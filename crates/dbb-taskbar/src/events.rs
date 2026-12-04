@@ -298,6 +298,15 @@ pub fn hook_mode(have_taskbar: bool, shell_pid: Option<u32>) -> HookMode {
     }
 }
 
+/// A show event is stale when explorer showed the window at or before the moment we last asked it to hide: our queued
+/// `ShowWindowAsync` runs after that show, so it needs no new sweep (and counts as no fight). `event_time` is the
+/// event's `dwmsEventTime` and `last_hide` the `GetTickCount64` stamp taken after our last hide, both as 32-bit tick
+/// counts (they wrap together). `None`: we never hid anything. The tick is about 15.6 ms: a real show inside the same
+/// tick as our hide is missed here and caught by the settle check (5.5).
+pub fn show_is_stale(event_time: u32, last_hide: Option<u32>) -> bool {
+    last_hide.is_some_and(|h| (event_time.wrapping_sub(h) as i32) <= 0)
+}
+
 /// The two pieces of shell state the loop follows: the hook mode and the process handle it waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShellWatch {
@@ -472,6 +481,17 @@ mod tests {
         assert_eq!(hook_mode(true, None), HookMode::ShellAbsent);
         assert_eq!(hook_mode(true, Some(0)), HookMode::ShellAbsent);
         assert_eq!(hook_mode(false, None), HookMode::ShellAbsent);
+    }
+
+    #[test]
+    fn a_show_at_or_before_our_hide_is_stale() {
+        assert!(!show_is_stale(100, None)); // nothing hidden yet
+        assert!(show_is_stale(99, Some(100)));
+        assert!(show_is_stale(100, Some(100))); // same tick: the settle check covers a real one
+        assert!(!show_is_stale(101, Some(100)));
+        // The 32-bit tick count wraps (about every 49.7 days): the order still holds.
+        assert!(show_is_stale(u32::MAX - 5, Some(3)));
+        assert!(!show_is_stale(3, Some(u32::MAX - 5)));
     }
 
     #[test]

@@ -503,6 +503,13 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
 
     /// Hide sweep of 5.2. Runs on the main thread from the sweep message; never from the WinEvent callback.
     pub fn hide_sweep(&mut self, now: u64) -> SweepReport {
+        self.hide_sweep_as(now, true)
+    }
+
+    /// `evidence`: this sweep has a sign that explorer showed a window after our last hide (a fresh show event, or a
+    /// settle check). Without it a hide may only repeat one that explorer has not processed yet (`ShowWindowAsync` is
+    /// queued behind a slow `ABM_SETSTATE`), so it does not count towards the fight breaker (5.6).
+    pub fn hide_sweep_as(&mut self, now: u64, evidence: bool) -> SweepReport {
         let mut report = SweepReport::default();
         match self.policy.begin_sweep(now) {
             SweepGate::Reentered => {
@@ -515,12 +522,12 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
             }
             SweepGate::Run => {}
         }
-        self.sweep_inner(now, &mut report);
+        self.sweep_inner(now, evidence, &mut report);
         report.rerun = self.policy.end_sweep();
         report
     }
 
-    fn sweep_inner(&mut self, now: u64, report: &mut SweepReport) {
+    fn sweep_inner(&mut self, now: u64, evidence: bool, report: &mut SweepReport) {
         // 2. Taskbars (cache refreshed when stale).
         let taskbars: Vec<Taskbar> = self.shell.taskbars().to_vec();
         if taskbars.is_empty() {
@@ -596,14 +603,14 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         }
 
         // 8. Fight breaker bookkeeping and the settle check.
-        if report.hid > 0 {
+        if report.hid > 0 && evidence {
             let h = self.policy.note_hide(now);
             report.settle_ms = Some(h.settle_delay_ms);
             if let Some(b) = h.backoff {
                 log::warn!("fight breaker: {} hiding sweeps in the window, back-off {} ms", b.hides, b.delay_ms);
             }
             report.backoff = h.backoff;
-        } else if report.autohide_written {
+        } else if report.hid > 0 || report.autohide_written {
             report.settle_ms = Some(self.policy.arm_settle());
         }
     }

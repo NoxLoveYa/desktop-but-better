@@ -23,18 +23,24 @@ pub struct Effects {
     /// The taskbar list or the shell process may have changed: refresh the hook's taskbar list, the hook mode and the
     /// process handle.
     pub resync: bool,
+    /// A sweep asked explorer to hide windows: the OS layer stamps the time (it filters out show events that are not
+    /// newer, see `events::show_is_stale`).
+    pub hid: bool,
 }
 
 pub struct Reactor<S: Shell, T: StateStore> {
     guard: Box<Guard<S, T>>,
     timers: Timers,
+    /// A show event came in since the last sweep that ran: explorer showed a window after our last hide, so the next
+    /// hide is fight evidence for the breaker (5.6).
+    show_seen: bool,
     /// An auto-hide check is owed (posted or about to run): the same pending-flag pattern as the sweep (6.7 step 1).
     check_pending: bool,
 }
 
 impl<S: Shell, T: StateStore> Reactor<S, T> {
     pub fn new(guard: Box<Guard<S, T>>) -> Self {
-        Self { guard, timers: Timers::default(), check_pending: false }
+        Self { guard, timers: Timers::default(), show_seen: false, check_pending: false }
     }
 
     pub fn guard_mut(&mut self) -> &mut Guard<S, T> {
@@ -77,7 +83,11 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
                 self.request_check(&mut fx);
                 self.request_sweep(&mut fx);
             }
-            Event::Resume | Event::Show => self.request_sweep(&mut fx),
+            Event::Resume => self.request_sweep(&mut fx),
+            Event::Show => {
+                self.show_seen = true;
+                self.request_sweep(&mut fx);
+            }
             Event::Sweep => self.run_sweep(now, &mut fx, false),
             Event::Check => {
                 if self.check_pending {
@@ -133,7 +143,15 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
     /// `from_settle`: the sweep is the one a settle timer asked for, so a hide in it is a "re-show without event"
     /// (5.5, build step 8 decides from these lines whether the settle check stays).
     fn run_sweep(&mut self, now: u64, fx: &mut Effects, from_settle: bool) {
-        let report: SweepReport = self.guard.hide_sweep(now);
+        // Evidence that explorer showed a window after our last hide: a show event, or the settle check finding one.
+        // Other triggers (a setting broadcast, a resume) can run while a hide is still queued in a busy explorer.
+        let evidence = self.show_seen || from_settle;
+        let report: SweepReport = self.guard.hide_sweep_as(now, evidence);
+        log::debug!("sweep: hid {}, evidence {evidence}, {:?}", report.hid, report.outcome);
+        if matches!(report.outcome, SweepOutcome::Ran | SweepOutcome::NoTaskbars) {
+            self.show_seen = false;
+        }
+        fx.hid |= report.hid > 0;
         if from_settle && report.hid > 0 {
             log::info!("re-show without event: settle check hid {} taskbar window(s)", report.hid);
         }
@@ -203,9 +221,20 @@ mod tests {
         get_states: u32,
         sets: u32,
         file: Option<String>,
+        /// Explorer is slow: a hide stays queued (window still visible) until `flush`.
+        lag: bool,
+        queued: Vec<usize>,
     }
 
     type W = Rc<RefCell<World>>;
+
+    /// Explorer works through the queued hides.
+    fn flush(w: &W) {
+        let mut w = w.borrow_mut();
+        for i in std::mem::take(&mut w.queued) {
+            w.visible[i] = false;
+        }
+    }
 
     struct FakeShell {
         w: W,
@@ -241,7 +270,13 @@ mod tests {
             Ok(())
         }
         fn hide_async(&self, t: &Taskbar) -> Result<()> {
-            self.w.borrow_mut().visible[(t.hwnd - 0x100) as usize] = false;
+            let mut w = self.w.borrow_mut();
+            let i = (t.hwnd - 0x100) as usize;
+            if w.lag {
+                w.queued.push(i);
+            } else {
+                w.visible[i] = false;
+            }
             Ok(())
         }
         fn show_async(&self, t: &Taskbar) -> Result<()> {
@@ -281,6 +316,8 @@ mod tests {
             get_states: 0,
             sets: 0,
             file: None,
+            lag: false,
+            queued: vec![],
         }))
     }
 
@@ -301,7 +338,7 @@ mod tests {
     fn start_requests_one_sweep_and_a_resync() {
         let w = world(true, 2);
         let mut r = reactor(&w);
-        assert_eq!(r.start(), Effects { post_sweep: true, post_check: false, resync: true });
+        assert_eq!(r.start(), Effects { post_sweep: true, post_check: false, resync: true, hid: false });
         assert_eq!(r.next_deadline(), None);
     }
 
@@ -398,6 +435,7 @@ mod tests {
         let mut t = 1000;
         for _ in 0..9 {
             w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t); // explorer shows it again, every time
             r.handle(Event::Sweep, t);
             t += 10;
         }
@@ -410,6 +448,50 @@ mod tests {
         // Expiry: the sweep runs and hides.
         r.handle(Event::Timer, t + 300);
         assert!(all_hidden(&w));
+    }
+
+    /// Start-up on the owner's PC: the first sweep waits in `ABM_SETSTATE` while explorer applies it, so its hides stay
+    /// queued; the setting broadcast of our own write sweeps again and finds the windows still visible. Then explorer
+    /// shows the taskbar 7 times while it settles. That is 9 hiding sweeps in one second, but only 7 are evidence of
+    /// explorer showing again; the other two repeat a hide that is still queued.
+    #[test]
+    fn queued_hides_are_not_fight_evidence() {
+        let w = world(false, 2);
+        w.borrow_mut().lag = true;
+        let mut r = reactor(&w);
+        r.start();
+        let fx = r.handle(Event::Sweep, 1000);
+        assert!(fx.hid && w.borrow().sets == 1);
+        // Our own write broadcasts a setting change; explorer has not processed the hide yet.
+        r.handle(Event::SettingChange, 1010);
+        r.handle(Event::Sweep, 1010);
+        assert_eq!(w.borrow().queued.len(), 4, "the queued hide is asked again");
+        flush(&w);
+        let mut t = 1100;
+        for i in 0..7 {
+            w.borrow_mut().visible[0] = true; // explorer's own re-show
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            flush(&w);
+            assert!(!r.guard_mut().policy_mut().in_backoff(t), "show {i}");
+            t += 40;
+        }
+        assert!(all_hidden(&w));
+        assert!(!r.timers.is_armed(TimerKind::Backoff));
+    }
+
+    #[test]
+    fn hides_without_a_show_event_never_enter_back_off() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        for t in 0..20u64 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Resume, t);
+            r.handle(Event::Sweep, t);
+            assert!(all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t));
+        }
+        assert!(r.timers.is_armed(TimerKind::Settle)); // the settle check still follows each hide
     }
 
     #[test]

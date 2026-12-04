@@ -292,7 +292,9 @@ All triggers are events. There is no polling loop.
 - Callback ([`WinEventProc`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nc-winuser-wineventproc)),
   cheapest test first. It allocates nothing, makes no blocking call and never panics:
   1. `idObject != OBJID_WINDOW` or `idChild != CHILDID_SELF`: return. (Integer compares.)
-  2. `hwnd` is in the cache: request a hide sweep and return.
+  2. `hwnd` is in the cache: request a hide sweep and return, unless the event's `dwmsEventTime` is not newer than the
+     tick stamped after our last hide (explorer showed it before our queued hide ran; that hide undoes it, and a real
+     show in the same ~15 ms tick is caught by the settle check, 5.5).
   3. Otherwise read the class with
      [`GetClassNameW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclassnamew) into a
      stack buffer of 32 UTF-16 units and compare it with the two class names. Child windows of the taskbar fail
@@ -361,7 +363,7 @@ clock in tests):
 
 | Rule | Default |
 | --- | --- |
-| Count sweeps that hid at least one window in a sliding window of `FIGHT_WINDOW`. | 1000 ms |
+| Count sweeps that hid at least one window in a sliding window of `FIGHT_WINDOW`. Only sweeps with evidence of a re-show count: a show event since the last sweep, or a settle check that found a visible window. A sweep started by another trigger (setting broadcast, resume) can find a window visible only because explorer has not run our queued `ShowWindowAsync` yet (a slow `ABM_SETSTATE` blocks it for about 400 ms); it hides again but does not count. | 1000 ms |
 | If the count exceeds `FIGHT_MAX_HIDES`, enter back-off: ignore sweep requests and arm one timer. | 8 hides |
 | Back-off delay starts at `BACKOFF_START` and doubles on each consecutive back-off, up to `BACKOFF_MAX`. | 250 ms to 8000 ms |
 | Reset the back-off level after `CALM_PERIOD` without a hide. | 10 s |

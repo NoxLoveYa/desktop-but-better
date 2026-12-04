@@ -13,8 +13,8 @@
 use super::proc::{self, Acquire};
 use super::{now_ms, process_created, session, version, wnd, WinShell};
 use crate::events::{
-    classify_wake, decode, session_message, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd, TimerSync, Wake,
-    TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    classify_wake, decode, session_message, show_is_stale, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd,
+    TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
 };
 #[cfg(debug_assertions)]
 use crate::events::{FAULT_TIMER_ID, WM_TIMER};
@@ -54,6 +54,8 @@ thread_local! {
     static HOOK_BITS: Cell<u8> = const { Cell::new(0) };
     /// ShellAbsent mode: the callback also checks that the window's process is explorer.
     static HOOK_ABSENT: Cell<bool> = const { Cell::new(true) };
+    /// `GetTickCount64` (low 32 bits) after our last hide; the callback drops show events that are not newer (5.5).
+    static LAST_HIDE: Cell<Option<u32>> = const { Cell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN_HWND: Cell<isize> = const { Cell::new(0) };
     /// An error to return from `run` (an incomplete restore on the way out).
@@ -245,6 +247,10 @@ impl Ctx {
     }
 
     fn apply(&mut self, fx: Effects, now: u64) {
+        if fx.hid {
+            // A fresh clock read: `now` was taken before the sweep, which may have waited in `ABM_SETSTATE`.
+            LAST_HIDE.set(Some(now_ms() as u32));
+        }
         if fx.resync {
             self.resync();
         }
@@ -487,6 +493,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     let ev = if msg == WM_APP_SHOW {
         let bits = HOOK_BITS.replace(0);
+
         Some(if bits & HOOK_REDISCOVER != 0 { Event::Rediscover } else { Event::Show })
     } else {
         decode(msg, wparam.0, TASKBAR_CREATED.get())
@@ -522,7 +529,7 @@ unsafe extern "system" fn win_event_proc(
     id_object: i32,
     id_child: i32,
     _thread: u32,
-    _time: u32,
+    event_time: u32,
 ) {
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 {
         return;
@@ -532,6 +539,10 @@ unsafe extern "system" fn win_event_proc(
         return;
     }
     let bit = if KNOWN.get().contains(&h) {
+        // Explorer showed it before our queued hide ran (a slow `ABM_SETSTATE` delays it): that hide undoes this show.
+        if show_is_stale(event_time, LAST_HIDE.get()) {
+            return;
+        }
         HOOK_SHOW
     } else if wnd::is_taskbar_candidate(h, HOOK_ABSENT.get()) {
         HOOK_REDISCOVER
