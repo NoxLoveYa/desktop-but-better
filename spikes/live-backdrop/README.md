@@ -110,7 +110,7 @@ the library reads no environment variable):
 
 ```
 --anim on|off           play DWM's window animations (default on); off is the negative control of the animation acceptance (it was LB_ANIM=0)
---anim-play K,K|all|none   which animations play: open, hide, close, minimize, restore, maximize, restore-down. Default open,hide,close.
+--anim-play K,K|all|none   which animations play: open, hide, close, minimize, restore, maximize, restore-down. Default all (the four LB2b-4 kinds miss their numeric gate but were approved by eye, 2026-12-04).
                         The last four (LB2b-4) did not meet their gate and are off until the owner decides; `--test anim --anim-events ...`
                         turns on the kinds of the events it measures.
 --shadows on|off        grow every thumbnail by its DWM shadow (default on); off is the LB2 layout, the negative control of --test shadow (it was LB_SHADOW=0)

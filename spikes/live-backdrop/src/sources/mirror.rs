@@ -295,6 +295,11 @@ mod tests {
     fn the_animation_test_turns_on_the_kinds_it_measures() {
         let o = options(&args("--test anim-window --anim-events open,minimize,restore"));
         assert!(o.anim.kinds.minimize && o.anim.kinds.restore && o.anim.kinds.open);
+        // With every kind switched off, the test still turns on exactly the kinds it measures.
+        let o = options(&args(
+            "--anim-play none --test anim-window --anim-events open,minimize,restore",
+        ));
+        assert!(o.anim.kinds.minimize && o.anim.kinds.restore && o.anim.kinds.open);
         assert!(!o.anim.kinds.maximize);
         // Without a test the events of the measurement do not switch anything on.
         let o = options(&args("--anim-events minimize"));

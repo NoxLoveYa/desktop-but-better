@@ -25,8 +25,7 @@ usage: live-backdrop [options]
                        control of --test anim-window)
   --anim-play K,K|all|none
                        mirror-thumbs: which animations play (open,hide,close,minimize,restore,
-                       maximize,restore-down; default open,hide,close: the others are off until the
-                       owner decides). --test anim-window adds the kinds of its --anim-events
+                       maximize,restore-down; default all, approved by the owner by eye). --test anim-window adds the kinds of its --anim-events
   --shadows on|off     mirror-thumbs: grow every thumbnail by its DWM shadow (default on; off is the
                        negative control of --test shadow)
   --occlude on|off     mirror-thumbs: drop the windows under an opaque window that covers the glass

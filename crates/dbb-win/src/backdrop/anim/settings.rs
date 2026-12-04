@@ -42,9 +42,9 @@ pub const DEFAULT_LEAD_FRAMES: f64 = 1.5;
 
 /// Which animation kinds play.
 ///
-/// Open, hide and close are on by default. Minimise, restore, maximise and restore-down are
-/// implemented and measured but did not meet their gate (LB2b-4): they are off until the owner
-/// decides, and one switch each turns them on.
+/// Every kind is on by default. Minimise, restore, maximise and restore-down miss their numeric
+/// gate (LB2b-4, single-frame steps under the blur) but the owner approved them by eye
+/// (2026-12-04); one switch each turns a kind off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KindSwitches {
     /// The first show of a framed window.
@@ -69,24 +69,18 @@ impl Default for KindSwitches {
             open: true,
             hide: true,
             close: true,
-            minimize: false,
-            restore: false,
-            maximize: false,
-            restore_down: false,
+            minimize: true,
+            restore: true,
+            maximize: true,
+            restore_down: true,
         }
     }
 }
 
 impl KindSwitches {
-    /// Every kind on.
+    /// Every kind on (the default).
     pub fn all() -> Self {
-        Self {
-            minimize: true,
-            restore: true,
-            maximize: true,
-            restore_down: true,
-            ..Self::default()
-        }
+        Self::default()
     }
 
     /// Every kind off.
@@ -95,7 +89,10 @@ impl KindSwitches {
             open: false,
             hide: false,
             close: false,
-            ..Self::default()
+            minimize: false,
+            restore: false,
+            maximize: false,
+            restore_down: false,
         }
     }
 
@@ -304,18 +301,24 @@ mod tests {
     }
 
     #[test]
-    fn open_hide_and_close_play_by_default_and_the_rest_wait_for_the_owner() {
+    fn every_kind_plays_by_default_and_each_can_be_switched_off() {
         let kinds = KindSwitches::default();
-        for k in [Kind::Open, Kind::Hide, Kind::Close] {
+        for k in [
+            Kind::Open,
+            Kind::Hide,
+            Kind::Close,
+            Kind::Minimize,
+            Kind::Restore,
+            Kind::Maximize,
+            Kind::RestoreDown,
+        ] {
             assert!(kinds.allows(k), "{k:?}");
-        }
-        for k in [Kind::Minimize, Kind::Restore, Kind::Maximize, Kind::RestoreDown] {
-            assert!(!kinds.allows(k), "{k:?}");
             assert!(KindSwitches::all().allows(k), "{k:?}");
-            assert!(kinds.with(k, true).allows(k), "{k:?}");
+            assert!(!kinds.with(k, false).allows(k), "{k:?}");
             assert!(!KindSwitches::none().allows(k), "{k:?}");
         }
-        assert!(!kinds.morphs() && kinds.with(Kind::Maximize, true).morphs());
+        assert!(kinds.morphs() && !KindSwitches::none().morphs());
+        assert!(KindSwitches::none().with(Kind::Maximize, true).morphs());
         assert!(!KindSwitches::none().allows(Kind::Open));
     }
 
