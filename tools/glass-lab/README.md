@@ -19,9 +19,14 @@ cargo run -- --bench --no-render            # GPU timing table (timestamp querie
 cargo run -- --layers                       # z-ordered layer demo scenes -> out/layers/, with checks
 cargo run -- --bench --no-render --layers   # the timing table, then the layer rows L1-L5
 cargo run -- --set appearance=0 --set scheme=0     # override any look parameter (names: the table below)
-cargo run -- --backend dx12 --image C:\path\to.jpg
+cargo run -- --image C:\path\to.jpg
+cargo run -- --backend vulkan               # Vulkan instead of the default DX12
 cargo test                                  # unit tests
 ```
+
+The default backend is DX12 (the libraries are DX12-only); `--backend vulkan` is still available. Both give the same
+PNGs except for differences of at most 1 level on a few pixels of 38 of the 52 files (WP0 measurement), so a baseline
+hash set belongs to one backend.
 
 The build output goes to the repo's shared `E:\project\desktop-but-better\target\` (set in `.cargo/config.toml`; the
 exe is `target\debug\glass-lab.exe`), not to a `target\` next to this README. `out/` is relative to the working directory,

@@ -19,7 +19,8 @@ pub(crate) fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         // Next to Cargo.toml, whatever the current directory is (like glass-preview).
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out"),
-        backends: wgpu::Backends::PRIMARY,
+        // The libraries are DX12-only (docs/code-structure.md, "Owner decisions"); Vulkan is opt-in.
+        backends: wgpu::Backends::DX12,
         image: None,
         no_wallpaper: false,
         sets: Vec::new(),

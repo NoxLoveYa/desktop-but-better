@@ -3,7 +3,7 @@
 //!
 //! Options (all optional):
 //!   --out DIR            output directory (default: out/ next to Cargo.toml, tools/glass-lab/out)
-//!   --backend vulkan|dx12  force a wgpu backend (default: wgpu chooses)
+//!   --backend vulkan|dx12  wgpu backend (default: dx12)
 //!   --image PATH         wallpaper image (default: Windows stock wallpaper if present)
 //!   --no-wallpaper       render the procedural pattern only
 //!   --set name=value     override a final-look parameter, repeatable (see params.rs)
