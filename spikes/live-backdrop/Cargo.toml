@@ -1,0 +1,61 @@
+[package]
+name = "live-backdrop"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Test harness for the live-backdrop spike (docs/live-backdrop.md): glass window, stage window, frame watcher, backdrop source trait"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The glass look and its render passes live in the glass-shader spike (read-only here).
+glass-shader = { path = "../glass-shader" }
+
+# Same versions and feature set as glass-preview, so the shared target/ reuses wgpu.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+
+pollster = "1"
+
+# Vector2 of the Windows.UI.Composition API (the version `windows` itself depends on).
+windows-numerics = "0.3"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Foundation",
+    "Foundation_Numerics",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
