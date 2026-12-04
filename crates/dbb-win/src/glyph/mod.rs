@@ -1,0 +1,126 @@
+//! Our own glyph set: icons drawn from vector primitives (rounded rectangles, circles, arcs,
+//! strokes, polygons) and rasterised to antialiased coverage at any size. No font and no image
+//! asset is involved, so nothing here comes from Apple or Microsoft.
+//!
+//! A [`GlyphImage`] has the same format as a [`crate::text::TextImage`]: straight-alpha RGBA,
+//! white with the coverage as alpha, so an icon is a quad's image and the quad's fill is the
+//! icon colour. Other code can build its own drawings from [`shape::Shape`] and
+//! [`raster::coverage`].
+
+pub mod raster;
+mod set;
+pub mod shape;
+
+#[cfg(test)]
+mod tests;
+
+/// The first glyph set. The directional glyphs share one drawing, turned by quarter turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    /// Check mark (menu rows, the active window).
+    Check,
+    /// Chevron pointing right (submenus, the tray).
+    ChevronRight,
+    /// Chevron pointing down.
+    ChevronDown,
+    /// Chevron pointing left.
+    ChevronLeft,
+    /// Chevron pointing up.
+    ChevronUp,
+    /// A window outline with a title bar (window list, New window).
+    Window,
+    /// A bar low in the box.
+    Minimise,
+    /// A cross.
+    Close,
+    /// A power symbol.
+    Quit,
+    /// A plus sign.
+    Plus,
+    /// A push pin.
+    Pin,
+    /// A push pin with a slash.
+    Unpin,
+    /// A folder (Show in Explorer).
+    Folder,
+    /// A gear.
+    Gear,
+    /// A sun with rays.
+    Sun,
+    /// A crescent.
+    Moon,
+    /// A circular arrow.
+    Restart,
+    /// A circled "i".
+    Info,
+    /// A bell (notifications).
+    Bell,
+    /// Arrow pointing right.
+    ArrowRight,
+    /// Arrow pointing down.
+    ArrowDown,
+    /// Arrow pointing left.
+    ArrowLeft,
+    /// Arrow pointing up.
+    ArrowUp,
+}
+
+impl Glyph {
+    /// Every glyph, in the order of the enum.
+    pub const ALL: [Glyph; 23] = [
+        Self::Check,
+        Self::ChevronRight,
+        Self::ChevronDown,
+        Self::ChevronLeft,
+        Self::ChevronUp,
+        Self::Window,
+        Self::Minimise,
+        Self::Close,
+        Self::Quit,
+        Self::Plus,
+        Self::Pin,
+        Self::Unpin,
+        Self::Folder,
+        Self::Gear,
+        Self::Sun,
+        Self::Moon,
+        Self::Restart,
+        Self::Info,
+        Self::Bell,
+        Self::ArrowRight,
+        Self::ArrowDown,
+        Self::ArrowLeft,
+        Self::ArrowUp,
+    ];
+}
+
+/// Straight-alpha RGBA8, white with the glyph coverage as alpha.
+pub struct GlyphImage {
+    /// `px * px` pixels, row by row from the top.
+    pub rgba: Vec<u8>,
+    /// Width and height in pixels: both are `px`.
+    pub size: [u32; 2],
+}
+
+/// Coverage (0 to 255) of `glyph` on a `px` by `px` image. `px` is clamped to `1..=2048`.
+pub fn coverage(glyph: Glyph, px: u32) -> Vec<u8> {
+    raster::coverage(&glyph.ops(), set::GRID, px)
+}
+
+/// Rasterises `glyph` into a square image `px` pixels on a side. The drawing fills the image
+/// except for the margin of its design (at least 1.5/24 of the side), so no ink touches the
+/// border. `None` for a zero size.
+pub fn rasterize(glyph: Glyph, px: u32) -> Option<GlyphImage> {
+    if px == 0 {
+        return None;
+    }
+    let px = px.min(2048);
+    let rgba = coverage(glyph, px)
+        .into_iter()
+        .flat_map(|a| [255, 255, 255, a])
+        .collect();
+    Some(GlyphImage {
+        rgba,
+        size: [px, px],
+    })
+}

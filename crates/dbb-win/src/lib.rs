@@ -13,7 +13,8 @@
 //!   a global hotkey.
 //! * [`hit_test`]: which pixels of a glass window take input. One [`hit_test::HitTest`] per
 //!   input window, no global state, so a bar and a dock can live in one process.
-//! * [`text`]: one line of CPU text, rasterised with GDI.
+//! * [`text`]: one line of CPU text, rasterised with GDI (styles, ellipsis, shadow).
+//! * [`glyph`]: our own icon set, drawn from vector primitives and rasterised at any size.
 //! * [`surface`]: the wgpu device and the DirectComposition (premultiplied alpha) surface of a
 //!   glass window (vsynced, or `Mailbox` when offered), and the surface of an ordinary opaque
 //!   window.
@@ -32,6 +33,7 @@
 pub mod backdrop;
 pub mod clock;
 pub mod dpi;
+pub mod glyph;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;

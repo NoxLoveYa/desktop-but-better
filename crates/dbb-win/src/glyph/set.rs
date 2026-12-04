@@ -1,0 +1,248 @@
+//! The drawings of the first glyph set, on a 24 by 24 grid. Everything stays at least 1.5
+//! units from the edge, so strokes and antialiasing never touch the image border.
+
+use std::f32::consts::PI;
+
+use super::{
+    Glyph,
+    shape::{Op, Shape, Vec2},
+};
+
+/// Grid units on a side.
+pub const GRID: f32 = 24.0;
+
+const C: Vec2 = [12.0, 12.0];
+/// Half width of the normal stroke.
+const HW: f32 = 1.2;
+
+fn line(a: Vec2, b: Vec2, half_width: f32) -> Op {
+    Op::Add(Shape::Line { a, b, half_width })
+}
+
+/// A stroked path through `points`.
+fn path(points: &[Vec2], half_width: f32) -> Vec<Op> {
+    points
+        .windows(2)
+        .map(|w| line(w[0], w[1], half_width))
+        .collect()
+}
+
+fn circle(center: Vec2, radius: f32) -> Shape {
+    Shape::Circle { center, radius }
+}
+
+fn round_rect(center: Vec2, half: Vec2, radius: f32) -> Shape {
+    Shape::RoundRect {
+        center,
+        half,
+        radius,
+    }
+}
+
+/// `p` turned by `turns` quarter turns clockwise on screen around the centre of the grid.
+fn turn(p: Vec2, turns: u8) -> Vec2 {
+    let (mut dx, mut dy) = (p[0] - C[0], p[1] - C[1]);
+    for _ in 0..turns % 4 {
+        (dx, dy) = (-dy, dx);
+    }
+    [C[0] + dx, C[1] + dy]
+}
+
+fn turned(points: &[Vec2], turns: u8) -> Vec<Vec2> {
+    points.iter().map(|&p| turn(p, turns)).collect()
+}
+
+/// A point at `angle_deg` and `radius` around the centre of the grid.
+fn polar(radius: f32, angle_deg: f32) -> Vec2 {
+    let a = angle_deg * PI / 180.0;
+    [C[0] + radius * a.cos(), C[1] + radius * a.sin()]
+}
+
+/// `count` radial strokes from `inner` to `outer` radius.
+fn rays(count: u32, inner: f32, outer: f32, half_width: f32) -> Vec<Op> {
+    (0..count)
+        .map(|i| {
+            let angle = 360.0 * i as f32 / count as f32;
+            line(polar(inner, angle), polar(outer, angle), half_width)
+        })
+        .collect()
+}
+
+/// Chevron pointing right, turned for the other directions.
+fn chevron(turns: u8) -> Vec<Op> {
+    path(
+        &turned(&[[9.0, 5.0], [16.0, 12.0], [9.0, 19.0]], turns),
+        1.25,
+    )
+}
+
+/// Arrow pointing right, turned for the other directions.
+fn arrow(turns: u8) -> Vec<Op> {
+    let mut ops = path(&turned(&[[5.0, 12.0], [19.0, 12.0]], turns), HW);
+    ops.extend(path(
+        &turned(&[[13.0, 6.0], [19.0, 12.0], [13.0, 18.0]], turns),
+        HW,
+    ));
+    ops
+}
+
+/// The push pin: plate, body, base plate and needle (filled).
+fn pin() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect([12.0, 4.8], [5.5, 1.3], 1.3)),
+        Op::Add(round_rect([12.0, 9.4], [3.4, 4.2], 1.0)),
+        Op::Add(round_rect([12.0, 13.6], [5.5, 1.2], 1.2)),
+        line([12.0, 14.5], [12.0, 20.5], 0.9),
+    ]
+}
+
+fn power() -> Vec<Op> {
+    vec![
+        Op::Add(Shape::Arc {
+            center: [12.0, 13.0],
+            radius: 7.5,
+            half_width: HW,
+            start_deg: -50.0,
+            sweep_deg: 280.0,
+        }),
+        line([12.0, 4.2], [12.0, 12.5], HW),
+    ]
+}
+
+fn restart() -> Vec<Op> {
+    let (radius, start, sweep) = (7.0, -50.0, 290.0);
+    let end_angle: f32 = start + sweep;
+    let a = end_angle * PI / 180.0;
+    // The arc runs clockwise: the arrow head sits at its end and points along the tangent.
+    let tip_dir = [-a.sin(), a.cos()];
+    let radial = [a.cos(), a.sin()];
+    let base = polar(radius, end_angle);
+    let at = |along: f32, across: f32| {
+        [
+            base[0] + tip_dir[0] * along + radial[0] * across,
+            base[1] + tip_dir[1] * along + radial[1] * across,
+        ]
+    };
+    vec![
+        Op::Add(Shape::Arc {
+            center: C,
+            radius,
+            half_width: HW,
+            start_deg: start,
+            sweep_deg: sweep,
+        }),
+        Op::Add(Shape::Polygon(vec![
+            at(0.0, -3.4),
+            at(0.0, 3.4),
+            at(4.2, 0.0),
+        ])),
+    ]
+}
+
+fn bell() -> Vec<Op> {
+    vec![
+        Op::Add(circle([12.0, 4.4], 1.3)),
+        Op::Add(circle([12.0, 10.5], 5.8)),
+        Op::Add(Shape::Polygon(vec![
+            [6.2, 10.5],
+            [17.8, 10.5],
+            [19.6, 16.2],
+            [4.4, 16.2],
+        ])),
+        Op::Add(round_rect([12.0, 16.5], [8.0, 1.2], 1.2)),
+        Op::Add(circle([12.0, 20.0], 1.5)),
+    ]
+}
+
+fn gear() -> Vec<Op> {
+    let mut ops = vec![Op::Add(circle(C, 7.4))];
+    ops.extend(rays(8, 7.0, 8.3, 1.6));
+    ops.push(Op::Sub(circle(C, 3.0)));
+    ops
+}
+
+fn folder() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect([12.0, 14.0], [9.0, 5.8], 2.0)),
+        Op::Add(round_rect([8.5, 7.6], [4.5, 2.6], 1.5)),
+        Op::Sub(round_rect([12.0, 14.6], [7.6, 4.4], 1.0)),
+    ]
+}
+
+fn window() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect(C, [8.5, 7.5], 2.2)),
+        Op::Sub(round_rect([12.0, 13.1], [7.2, 5.0], 1.0)),
+        line([4.0, 9.0], [20.0, 9.0], 0.65),
+    ]
+}
+
+fn info() -> Vec<Op> {
+    vec![
+        Op::Add(circle(C, 9.5)),
+        Op::Sub(circle(C, 7.4)),
+        Op::Add(circle([12.0, 7.7], 1.3)),
+        line([12.0, 11.2], [12.0, 16.6], 1.1),
+    ]
+}
+
+fn sun() -> Vec<Op> {
+    let mut ops = vec![Op::Add(circle(C, 4.4))];
+    ops.extend(rays(8, 7.2, 9.2, 0.95));
+    ops
+}
+
+fn moon() -> Vec<Op> {
+    vec![Op::Add(circle(C, 8.5)), Op::Sub(circle([16.2, 9.2], 7.0))]
+}
+
+fn unpin() -> Vec<Op> {
+    let mut ops = pin();
+    let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
+    ops.push(Op::Sub(Shape::Line {
+        a,
+        b,
+        half_width: 2.4,
+    }));
+    ops.push(line(a, b, 1.0));
+    ops
+}
+
+impl Glyph {
+    /// The drawing of the glyph on a [`GRID`] by [`GRID`] square.
+    pub fn ops(self) -> Vec<Op> {
+        match self {
+            Self::Check => path(&[[5.0, 12.5], [10.0, 17.5], [19.0, 7.0]], HW),
+            Self::ChevronRight => chevron(0),
+            Self::ChevronDown => chevron(1),
+            Self::ChevronLeft => chevron(2),
+            Self::ChevronUp => chevron(3),
+            Self::Window => window(),
+            Self::Minimise => path(&[[6.0, 16.0], [18.0, 16.0]], HW),
+            Self::Close => {
+                let mut ops = path(&[[6.0, 6.0], [18.0, 18.0]], HW);
+                ops.extend(path(&[[18.0, 6.0], [6.0, 18.0]], HW));
+                ops
+            }
+            Self::Quit => power(),
+            Self::Plus => {
+                let mut ops = path(&[[12.0, 5.0], [12.0, 19.0]], HW);
+                ops.extend(path(&[[5.0, 12.0], [19.0, 12.0]], HW));
+                ops
+            }
+            Self::Pin => pin(),
+            Self::Unpin => unpin(),
+            Self::Folder => folder(),
+            Self::Gear => gear(),
+            Self::Sun => sun(),
+            Self::Moon => moon(),
+            Self::Restart => restart(),
+            Self::Info => info(),
+            Self::Bell => bell(),
+            Self::ArrowRight => arrow(0),
+            Self::ArrowDown => arrow(1),
+            Self::ArrowLeft => arrow(2),
+            Self::ArrowUp => arrow(3),
+        }
+    }
+}
