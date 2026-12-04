@@ -1,0 +1,15 @@
+[package]
+name = "dbb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "dbb.exe: phase 1 binary. Hides the Windows taskbar and restores it (docs/taskbar-hide-restore.md)."
+
+[[bin]]
+name = "dbb"
+path = "src/main.rs"
+
+[dependencies]
+dbb-taskbar = { workspace = true }
+log = { workspace = true }
