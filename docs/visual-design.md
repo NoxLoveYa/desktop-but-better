@@ -1,0 +1,91 @@
+# Visual design decisions (top bar and dock)
+
+Owner choices from interactive mockups (coordinator session, 2026-12-04). The mockups are CSS approximations; the
+renderer is `dbb-glass` (see `liquid-glass-look.md`). Layout and behaviour background: `shell-design.md` (§6, §12a).
+Sizes are at 100 % scale.
+
+## Overall (see `shell-design.md` §12a)
+
+- Top bar: three floating glass islands (left: "dbb" monogram + foreground app name; centre: clock "Fri 4 Dec 21:42";
+  right: status items, drawn only when it has items).
+- Dock: floating, centred, 6 px above the bottom edge, 79 px tall, 56 px icons, 8 px gap, 12 px side padding.
+- Running indicator: bar under the icon (18 × 3 px; foreground 30 px and opaque; attention orange).
+
+## 1. Dock interactions
+
+| Part | Decision | Notes |
+|---|---|---|
+| Hover effect | **Magnification** (default): the icon under the cursor grows most, neighbours grow less with distance, like a classic dock | Customisable alternatives: lift (3 px up), grow (8 % scale on the hovered icon only), none. Magnification is an animation that resizes the dock glass while the cursor moves: needs per-frame layout, the dock window sized for the largest magnified state, and `BlurChain::set_region` (glass-layers risk list). Scope (M1 or later) to be set when planning |
+| Name label | **Plain text** above the icon, with a text shadow, no glass pill | |
+| Press | **Shrink** (about 92 %) while the button is down | |
+| App starting | **Bounce** (two bounces, about 0.8 s each) until the app's first window appears | |
+| Click on the app in front with several windows | **Minimise all its windows** | One window: minimise it (as `shell-design.md` §6.1) |
+| Pinned / running divider | **Line** (1 px, 48 px tall) | |
+
+## 2. Top bar widgets
+
+| Part | Decision | Notes |
+|---|---|---|
+| "dbb" monogram | **Left click: Windows Start. Right click: dbb menu** (About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb) | Start via `SC_TASKLIST` post or the Win-key fallback (`shell-design.md` §6.4) |
+| Left island text | **App name (semibold) + window title (regular, about 70 % opacity)** | Title from `EVENT_OBJECT_NAMECHANGE`; truncate with an ellipsis so the left island never reaches the centre island |
+| App name click | **App menu**: app name header, New window, Minimise, Hide others, Close window, Quit app | "New window" and "Quit app" need a per-app action (launch again; `WM_CLOSE` to every window); details in page 3 |
+| Clock | Centre island, **no seconds**, "Fri 4 Dec 21:42" | |
+| Clock click | **Calendar popover** (glass, month grid, today highlighted) | |
+| Notifications | **A notification icon right of the time, in the centre island**; click opens the Windows notification centre (`ms-actioncenter:` [U]) | Owner note. An unread badge needs a source we may not have [U]: plain icon first |
+| Item hover | **Brighten** the hovered item | |
+
+## 3. Menus
+
+| Part | Decision | Notes |
+|---|---|---|
+| Style | **Our glass menus** (rounded 14 px, row radius 9 px, hover plate), for every menu, from the start | Changes `shell-design.md`: M1 planned native `TrackPopupMenuEx` menus and glass menus in M3. Glass menus need a popup window per menu, keyboard navigation (arrows, Enter, Esc, access keys), dismissal on outside click and focus loss, submenus, and UI Automation later. Planned as their own package |
+| Row icons | **Yes** | Own glyph set, no Windows or Apple assets |
+| Shortcut hints | **Yes**, right-aligned, dimmed | Only where the action has a real shortcut |
+| Dock icon menu | **App actions only**: window list (check mark on the active one), New window, Unpin/Pin, Show in Explorer, Close all windows, Quit | Dock settings are not in this menu |
+| Empty dock area | **Dock settings menu**: Magnification on/off, Appearance (submenu), Light/dark (Auto, Light, Dark), Hide automatically (M3), Dock settings… | |
+| Top bar app menu | App name header, New window (Ctrl+N), Minimise (Win+↓), Hide others, Close window (Alt+F4), Quit app | From page 2 |
+| dbb menu | About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb | From page 2 (right click on "dbb") |
+
+## 4. Status items (right island, M3)
+
+| Part | Decision | Notes |
+|---|---|---|
+| Items, left to right | Tray chevron, volume, network, battery (icon + percentage) | Battery only on machines with one |
+| Popovers | **One small glass popover per item**, not a combined control centre | Volume: slider + output device; network: Wi-Fi list + settings link; battery: time left + power mode |
+| Battery | **Icon + percentage** | |
+| Tray icons | **Behind a chevron**: a glass popover with the background apps' icons | Only if the tray-host spike passes (`shell-design.md` §6.5); otherwise the chevron opens the "show Windows taskbar" fallback |
+| Mouse wheel on the volume icon | **Changes the volume** | |
+| Notification icon | In the centre island right of the clock (page 2) | |
+
+## 5. Settings window
+
+| Part | Decision | Notes |
+|---|---|---|
+| Style | **Our glass window** (sidebar + content, cards of rows) | Needs a real top-level window with text input, keyboard focus and scrolling: egui on `dbb-glass`/wgpu is the likely route (the preview already uses egui) [U] |
+| Changes | **Apply instantly** (no Apply/Cancel) | Writes `settings.json`; the shell already reloads it on change (`shell-design.md` §7.1) |
+| Live preview | **Yes**, a preview strip on the Appearance page | |
+| Sections | General (start at sign-in, monitors, hide the Windows taskbar), Appearance (glass mode, clarity, light/dark, opacity, darkened edge), Top bar (show, window title, clock format, seconds, notification icon, status items), Dock (show, size, icon size, hover effect, magnification amount, name label, space, unpinned running apps), Pinned apps, Advanced (log folder, restore Windows taskbar, reset), About | Opened from the dbb menu and the empty-dock menu |
+
+## 6. Multi-monitor and edge cases
+
+| Part | Decision | Notes |
+|---|---|---|
+| Top bar | **On every monitor** | |
+| App name on each top bar | **The front app on that monitor** (the most recently active window whose monitor is this one) | Needs a per-monitor "last active" in the app model |
+| Dock | **One dock that follows the cursor** to the monitor it is on | Open: what triggers the move (cursor entering the monitor, or pushing against its bottom edge, which avoids jumping when the cursor just passes through), and the screen strip: reserving it only on the dock's current monitor would resize maximised windows every time the dock moves. Recommended: move on a push against the bottom edge; the dock overlays maximised windows on the other monitors (reserve only where it sits, and accept the resize) or overlay everywhere. Owner to confirm |
+| Apps in the dock | **All apps** (pinned + every running app, any monitor) | |
+| Fullscreen app | **Hide the bars on that monitor only** | As `shell-design.md` §4.4 |
+| Dock edge | **Bottom only** | |
+| First start (no pins) | **Import the Windows taskbar pins** | Pinned shortcuts are `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar` [U on Windows 11; packaged-app pins may live elsewhere] |
+
+## Scope changes against `shell-design.md`
+
+These choices move work into M1 or add packages; to be scheduled when M1 is planned in detail:
+
+- Dock magnification (default hover effect) and the bounce: per-frame dock animation (M1 had no dock animations).
+- Glass menus everywhere (M1 had native menus).
+- Glass settings window (planned after M3).
+- Calendar popover on the clock, and the notification icon.
+- Top bar app menu with per-app actions (New window, Hide others, Quit).
+- One dock following the cursor across monitors (M1 had one dock per monitor).
+- Importing the Windows taskbar pins.
