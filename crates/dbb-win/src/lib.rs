@@ -36,6 +36,7 @@ pub mod backdrop;
 pub mod clock;
 pub mod comp;
 pub mod dpi;
+pub mod frame_clock;
 pub mod glyph;
 pub mod hit_test;
 pub mod hotkey;
