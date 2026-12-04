@@ -34,6 +34,7 @@ use windows::{
 };
 
 use crate::appbar::{self, Placed, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::bar::render;
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
 use crate::dock::placement::{self, Transition};
@@ -47,6 +48,8 @@ use crate::top_bar;
 const CLASS_NAME: PCWSTR = w!("DesktopButBetter.Shell");
 /// `SPI_SETWORKAREA`, the `wParam` of the `WM_SETTINGCHANGE` that follows every reservation change.
 const SPI_SETWORKAREA: usize = 0x2F;
+/// `SPI_SETHIGHCONTRAST`: high contrast was switched; the glass becomes an opaque panel (or back).
+const SPI_SETHIGHCONTRAST: usize = 0x43;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
 /// While explorer's tray window is hung nothing can be reserved: one bounded retry per second until it answers.
@@ -86,6 +89,8 @@ struct App {
     settings: Settings,
     watch: Option<SettingsWatch>,
     _system: Option<SystemWatch>,
+    /// Theme, transparency and high contrast as the glass sees them (`on_system` reads them again).
+    glass_env: render::Env,
     monitors: Vec<MonitorDesc>,
     top_bars: Vec<BarWindow>,
     dock: Option<BarWindow>,
@@ -103,6 +108,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_SETTINGCHANGE => {
             if wp.0 == SPI_SETWORKAREA {
                 arm_relayout(hwnd, RELAYOUT_QUIET_MS);
+            } else if wp.0 == SPI_SETHIGHCONTRAST {
+                msgs::post_system();
             }
             LRESULT(0)
         }
@@ -270,7 +277,10 @@ impl App {
         let m = self.monitor(device)?;
         let corner = Rect { left: m.rect.left, top: m.rect.top, right: m.rect.left + 1, bottom: m.rect.top + 1 };
         match BarWindow::create(kind, device, &self.host, corner) {
-            Ok(bar) => Some(bar),
+            Ok(mut bar) => {
+                bar.set_look(self.look());
+                Some(bar)
+            }
             Err(e) => {
                 log::error!("cannot create the {kind:?} on {device}: {e}");
                 None
@@ -427,10 +437,19 @@ impl App {
         self.apply_z_order();
     }
 
+    /// The look of the bars now: `glass.*` from the settings, the theme, transparency and high contrast from Windows.
+    fn look(&self) -> crate::glass_window::Look {
+        render::look(&self.settings.glass, &self.glass_env)
+    }
+
+    /// A system setting changed (transparency, theme, high contrast, animations) or the GPU device was lost: every bar
+    /// takes the new look and draws again, and a GPU side that failed or was lost is built again.
     fn on_system(&mut self) {
-        // W4b applies the transparency, theme and animation settings to the glass; the skeleton only notes them.
-        if let Some(s) = &self._system {
-            log::debug!("system settings: {:?}", s.snapshot());
+        self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot));
+        log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
+        let look = self.look();
+        for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+            bar.apply_system(look);
         }
     }
 
@@ -451,7 +470,10 @@ impl App {
             self.layout_all();
         }
         if plan.look {
-            log::debug!("glass settings changed; the real glass (W4b) applies them");
+            let look = self.look();
+            for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+                bar.set_look(look);
+            }
         }
     }
 
@@ -478,6 +500,7 @@ impl App {
         if let Some(dock) = self.dock.take() {
             self.retire(dock);
         }
+        crate::glass_window::release();
         self.watch = None;
         self._system = None;
     }
@@ -597,6 +620,7 @@ pub fn run(mode: Mode) -> Result<u32, String> {
         guard,
         settings: settings_watch::load_initial(),
         watch: SettingsWatch::new(),
+        glass_env: render::Env::read(system.as_ref().map(SystemWatch::snapshot)),
         _system: system,
         monitors: Vec::new(),
         top_bars: Vec::new(),

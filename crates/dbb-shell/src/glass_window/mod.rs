@@ -1,0 +1,407 @@
+//! `GlassWindow`: the window every glass surface of the shell is made of (docs/shell-design.md 4.1, 5, 9 "Contracts"),
+//! used by the bars and later by menus and popovers.
+//!
+//! ```text
+//! GlassWindow
+//!   visible window (click-through)   WinComp target, non-topmost:  one DWM glass sprite per piece
+//!                                    DComp target, topmost:        one wgpu swap chain, drawn by one Scene
+//!   input window (invisible)         window region = the glass shape (`set_input`)
+//! ```
+//!
+//! # The model
+//!
+//! Setters change a CPU model (`content`): glass pieces, images, quads, text labels. Nothing touches a compositor or the
+//! GPU until [`GlassWindow::draw`], which does nothing when nothing changed. The model holds no GPU object, so a lost
+//! device is repaired by building a new swap chain and scene from it.
+//!
+//! # `draw` is the frame tick of `dbb_win::comp`
+//!
+//! 1. the model goes into the scene (overlay glass for every piece, then images and quads), which draws and presents a
+//!    frame only if something in it changed;
+//! 2. every sprite gets its rectangle and look (`GlassSprite::set_rect`, `set_look`, `set_fallback`);
+//! 3. `GlassTarget::commit`, then `WindowSurface::commit_visual`.
+//!
+//! In that order the overlay and the sprite of a piece change in the same DWM frame (S1a-2: 0 mismatched frames in
+//! 22 000 when the post is within 0 to 0.25 frame of the compositor tick; a caller that animates calls `draw` from
+//! `dbb_win::frame_clock`). Rectangles are used as given by the sprite and snapped to whole pixels by the overlay: pass
+//! pixel-aligned rectangles when sprite and overlay must agree to the pixel.
+//!
+//! # Look
+//!
+//! One [`Look`] per window (appearance, scheme, opacity, dark edge, [`Paint`]) and the monitor scale the window sits on
+//! (read from the window itself). The sprite and the overlay of every piece come from one `GlassParams`, so the
+//! overlay's body `b0` matches the sprite's veil. With "Transparency effects" off the sprites are an opaque tint; in high
+//! contrast an opaque system colour with a plain edge.
+
+#![allow(dead_code)] // the setters are used by the dock and top bar content (W7a, W7b) and the popups (W11)
+
+mod content;
+mod gpu;
+pub mod look;
+mod native;
+
+use dbb_glass::RectF;
+use dbb_win::{
+    backdrop::Rect,
+    comp::{CompHost, GlassSprite, GlassTarget, OverlayTarget, RectMode},
+    hit_test::{apply_region, HitTest, Span},
+    window::set_window_rect,
+};
+
+pub use content::{QuadSpec, TextSpec};
+pub use gpu::{device_lost, release};
+pub use look::{Look, Paint};
+pub use native::{default_proc, Spec};
+
+use content::Content;
+use gpu::{Outcome, Render};
+use look::sprite_look;
+
+/// One glass window. Everything runs on the UI thread that made it.
+pub struct GlassWindow {
+    pair: native::Pair,
+    hit: HitTest,
+    // Dropped in this order by `Drop`: the swap chain and its scene, the DirectComposition target they present into,
+    // the glass tree, then the windows.
+    render: Option<Render>,
+    overlay: Option<OverlayTarget>,
+    sprites: Vec<GlassSprite>,
+    target: Option<GlassTarget>,
+    rect: Rect,
+    dpi: u32,
+    look: Look,
+    content: Content,
+    dirty: bool,
+    /// The last attempt to make the GPU side failed; `refresh` tries again.
+    render_failed: bool,
+    input: Option<(Vec<Span>, (i32, i32))>,
+    shown: bool,
+    topmost: bool,
+    presents: u64,
+    rebuilds: u64,
+    last_error: Option<String>,
+}
+
+impl GlassWindow {
+    /// Makes the hidden window pair at `rect` (the real place comes from `move_to`) and its composition trees. The GPU
+    /// side is made by the first `draw`.
+    pub fn new(host: &CompHost, spec: &Spec, rect: Rect) -> Result<Self, String> {
+        let pair = native::Pair::create(spec, rect)?;
+        let hit = HitTest::new(pair.input);
+        let dpi = pair.dpi();
+        // A failure below drops `window`, which destroys the pair.
+        let mut window = Self {
+            pair,
+            hit,
+            render: None,
+            overlay: None,
+            sprites: Vec::new(),
+            target: None,
+            rect,
+            dpi,
+            look: Look::default(),
+            content: Content::default(),
+            dirty: true,
+            render_failed: false,
+            input: None,
+            shown: false,
+            topmost: true,
+            presents: 0,
+            rebuilds: 0,
+            last_error: None,
+        };
+        let size = [rect.width().max(1) as f32, rect.height().max(1) as f32];
+        window.target = Some(GlassTarget::new(host, window.pair.visible, size).map_err(|e| e.to_string())?);
+        window.overlay = Some(OverlayTarget::new(window.pair.visible).map_err(|e| e.to_string())?);
+        Ok(window)
+    }
+
+    // --- identity ---------------------------------------------------------------------------------------------
+
+    /// The visible window: what the app-bar API, the guard and the message procedure know.
+    pub fn hwnd(&self) -> isize {
+        self.pair.visible.0 as isize
+    }
+
+    /// Both windows, for the fullscreen watchers' ignore list.
+    pub fn hwnds(&self) -> [isize; 2] {
+        [self.pair.visible.0 as isize, self.pair.input.0 as isize]
+    }
+
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The scale of the monitor the window is on (96 = 100 %).
+    pub fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
+    /// Frames presented so far; an idle window does not count up.
+    pub fn presents(&self) -> u64 {
+        self.presents
+    }
+
+    /// How often the GPU side was rebuilt after a lost device.
+    pub fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+
+    // --- placement --------------------------------------------------------------------------------------------
+
+    /// Puts both windows at `rect` and sizes the composition to it. A move to another monitor re-reads the scale.
+    /// Only what changed is touched.
+    pub fn move_to(&mut self, rect: Rect) -> Result<(), String> {
+        if rect != self.rect {
+            let size_changed = rect.width() != self.rect.width() || rect.height() != self.rect.height();
+            set_window_rect(self.pair.visible, rect.left, rect.top, Some((rect.width().max(1) as u32, rect.height().max(1) as u32)))?;
+            self.hit.follow((rect.left, rect.top, rect.right, rect.bottom))?;
+            self.rect = rect;
+            if size_changed {
+                let target = self.target.as_ref().ok_or("no glass target")?;
+                target.set_size([rect.width() as f32, rect.height() as f32]).map_err(|e| e.to_string())?;
+                self.dirty = true;
+            }
+            let dpi = self.pair.dpi();
+            if dpi != self.dpi {
+                self.dpi = dpi;
+                self.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows both windows without activating them (once).
+    pub fn show(&mut self) {
+        if !self.shown {
+            self.pair.show();
+            self.shown = true;
+        }
+    }
+
+    /// Topmost (normal) or at the bottom of the z-order (a fullscreen app runs on this monitor, 4.4). Never activates.
+    pub fn set_topmost(&mut self, topmost: bool) {
+        if self.topmost != topmost {
+            self.pair.set_topmost(topmost);
+            self.topmost = topmost;
+        }
+    }
+
+    /// Which pixels take input: `spans` in window pixels, applied as the input window's region.
+    pub fn set_input(&mut self, spans: &[Span]) -> Result<(), String> {
+        let key = (self.rect.width(), self.rect.height());
+        if self.input.as_ref().is_some_and(|(s, k)| s == spans && *k == key) {
+            return Ok(());
+        }
+        apply_region(self.pair.input, spans, (0, 0))?;
+        self.input = Some((spans.to_vec(), key));
+        Ok(())
+    }
+
+    // --- model ------------------------------------------------------------------------------------------------
+
+    /// The look of every piece. A change asks for a redraw.
+    pub fn set_look(&mut self, look: Look) {
+        if look != self.look {
+            self.look = look;
+            self.dirty = true;
+        }
+    }
+
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    /// Glass piece `i` (a rounded rectangle in window pixels): its sprite and its overlay, changed in one `draw`.
+    pub fn set_glass(&mut self, i: usize, rect: RectF, radius: f32) {
+        self.dirty |= self.content.set_piece(i, rect, radius);
+    }
+
+    /// The sprite of piece `i` stays at `bounds` (the largest rectangle the piece will have) and only its clip follows
+    /// `set_glass`: the blurred backdrop stays still while the glass grows (the magnifying dock). `None`: the sprite
+    /// follows the rectangle.
+    pub fn set_glass_bounds(&mut self, i: usize, bounds: Option<RectF>) {
+        self.dirty |= self.content.set_piece_bounds(i, bounds);
+    }
+
+    /// Keeps the first `n` pieces.
+    pub fn truncate_glass(&mut self, n: usize) {
+        self.dirty |= self.content.truncate_pieces(n);
+    }
+
+    pub fn glass_count(&self) -> usize {
+        self.content.piece_count()
+    }
+
+    /// Adds or replaces image `slot` (`w * h * 4` bytes). Re-uploaded only when the pixels differ.
+    pub fn set_image(&mut self, slot: usize, rgba: &[u8], w: u32, h: u32, alpha: dbb_glass::Alpha) -> Result<(), String> {
+        self.dirty |= self.content.set_image(slot, rgba, w, h, alpha)?;
+        Ok(())
+    }
+
+    pub fn clear_image(&mut self, slot: usize) {
+        self.dirty |= self.content.clear_image(slot);
+    }
+
+    /// Adds or replaces quad `slot`.
+    pub fn set_quad(&mut self, slot: usize, quad: QuadSpec) {
+        self.dirty |= self.content.set_quad(slot, quad);
+    }
+
+    pub fn clear_quad(&mut self, slot: usize) {
+        self.dirty |= self.content.clear_quad(slot);
+    }
+
+    /// Shows a line of text in label `slot` (its own slot space): rasterised again only when the text or style
+    /// changed, moved when only the place changed.
+    pub fn set_text(&mut self, slot: usize, text: &TextSpec<'_>) -> Result<(), dbb_win::text::TextError> {
+        self.dirty |= self.content.set_text(slot, text)?;
+        Ok(())
+    }
+
+    pub fn clear_text(&mut self, slot: usize) {
+        self.dirty |= self.content.clear_text(slot);
+    }
+
+    // --- drawing ----------------------------------------------------------------------------------------------
+
+    /// Brings the screen up to date with the model, in the order of the frame tick (see the module docs). Returns
+    /// `true` when a frame was presented. Does nothing, and costs no GPU work, when nothing changed. Failures are
+    /// logged (once per distinct message); the sprites are updated whatever the GPU side did.
+    pub fn draw(&mut self) -> bool {
+        self.check_device();
+        if !self.dirty {
+            return false;
+        }
+        self.dirty = false;
+        let presented = self.draw_overlay();
+        let result = self.sync_sprites();
+        if let Some(t) = &self.target {
+            if let Err(e) = t.commit() {
+                self.report(format!("glass commit: {e}"));
+            }
+        }
+        if let Some(r) = &self.render {
+            r.commit_visual();
+        }
+        if let Err(e) = result {
+            self.report(e);
+        }
+        presented
+    }
+
+    /// A system change (theme, transparency, high contrast, a lost device): redraw everything, and try the GPU side
+    /// again if it failed before.
+    pub fn refresh(&mut self) -> bool {
+        self.render_failed = false;
+        self.dirty = true;
+        self.draw()
+    }
+
+    /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model.
+    fn check_device(&mut self) {
+        if self.render.as_ref().is_some_and(Render::is_lost) {
+            log::warn!("glass window {:#x}: rebuilding the GPU side after a lost device", self.hwnd());
+            self.render = None;
+            self.rebuilds += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// Step 1 of the tick: the scene and its present. At most two tries: a device found lost while presenting is
+    /// rebuilt at once.
+    fn draw_overlay(&mut self) -> bool {
+        for attempt in 0..2 {
+            if self.render.is_none() && !self.render_failed {
+                let size = [self.rect.width().max(1) as u32, self.rect.height().max(1) as u32];
+                let made = match &self.overlay {
+                    Some(o) => Render::new(o, size),
+                    None => Err("no overlay target".to_string()),
+                };
+                match made {
+                    Ok(r) => self.render = Some(r),
+                    Err(e) => {
+                        self.render_failed = true;
+                        self.report(format!("glass GPU: {e} (bars show the glass without the overlay)"));
+                    }
+                }
+            }
+            let Some(render) = &mut self.render else { return false };
+            render.resize([self.rect.width().max(1) as u32, self.rect.height().max(1) as u32]);
+            render.sync(&self.content, &self.look, self.dpi);
+            match render.present() {
+                Ok(Outcome::Drawn) => {
+                    self.presents += 1;
+                    return true;
+                }
+                Ok(Outcome::Idle) => return false,
+                Ok(Outcome::Retry) => {
+                    // Occluded or timed out: the frame is owed, the next draw tries again.
+                    self.dirty = true;
+                    return false;
+                }
+                Ok(Outcome::Lost) => {
+                    self.render = None;
+                    self.rebuilds += 1;
+                    if attempt == 1 {
+                        self.dirty = true;
+                        return false;
+                    }
+                }
+                Err(e) => {
+                    self.report(format!("glass overlay: {e}"));
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Step 2 of the tick: the sprites follow the model.
+    fn sync_sprites(&mut self) -> Result<(), String> {
+        let target = self.target.as_ref().ok_or("no glass target")?;
+        let n = self.content.pieces.len();
+        while self.sprites.len() > n {
+            if let Some(s) = self.sprites.pop() {
+                let _ = target.remove_sprite(&s);
+            }
+        }
+        let glass = self.look.paint == Paint::Glass;
+        for (i, p) in self.content.pieces.iter().enumerate() {
+            let look = sprite_look(&self.look, [p.rect.w, p.rect.h], p.radius, self.dpi);
+            if i == self.sprites.len() {
+                self.sprites.push(target.add_sprite(&look).map_err(|e| e.to_string())?);
+            }
+            let s = &mut self.sprites[i];
+            s.set_look(&look).map_err(|e| e.to_string())?;
+            s.set_fallback(!glass).map_err(|e| e.to_string())?;
+            match p.bounds {
+                Some(b) => {
+                    s.set_mode(RectMode::ClipOnly).map_err(|e| e.to_string())?;
+                    s.set_bounds(b).map_err(|e| e.to_string())?;
+                }
+                None => s.set_mode(RectMode::Resize).map_err(|e| e.to_string())?,
+            }
+            s.set_rect(p.rect, p.radius).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Logs `message` unless it is the one logged last.
+    fn report(&mut self, message: String) {
+        if self.last_error.as_deref() != Some(message.as_str()) {
+            log::warn!("{message}");
+            self.last_error = Some(message);
+        }
+    }
+}
+
+impl Drop for GlassWindow {
+    fn drop(&mut self) {
+        self.render = None;
+        self.sprites.clear();
+        self.overlay = None;
+        self.target = None;
+        self.pair.destroy();
+    }
+}

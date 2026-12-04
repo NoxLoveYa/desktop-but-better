@@ -3,11 +3,15 @@
 //! `--standalone` (no guard, the Windows taskbar stays). W4a is the skeleton: windows, placement, reservation,
 //! monitors, fullscreen, settings watch and the guard link; the glass and the content come in later packages.
 
+mod actions;
+mod anim;
 mod app;
 mod appbar;
+mod apps;
 mod bar;
 mod dock;
 mod fullscreen;
+mod glass_window;
 mod guard;
 mod logger;
 mod monitors;

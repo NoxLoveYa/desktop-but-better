@@ -1,6 +1,8 @@
 //! What the top bar and the dock share: pixel scaling, the glass pieces of one bar window and the input region made
-//! from them. Pure (the window pair itself is `window.rs`).
+//! from them. Pure, apart from `window.rs` (the bar as a `GlassWindow` with its app-bar registration) and `render.rs`
+//! (the glass look from the settings and the Windows environment).
 
+pub mod render;
 pub mod window;
 
 use dbb_glass::Shape;
