@@ -93,8 +93,7 @@ pub fn post_taskbar_created() {
     post(WM_APP_TASKBAR, 0, 0);
 }
 
-/// For the dbb menu (W11); nothing in the skeleton asks for a restart yet.
-#[allow(dead_code)]
+/// The dbb menu's "Restart dbb" (W14).
 pub fn post_restart() {
     post(WM_APP_RESTART, 0, 0);
 }

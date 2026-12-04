@@ -156,6 +156,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         m if dock_wm::owns(m) => with_app(|a| {
             a.dock_message(m, wp, lp);
         }),
+        // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
+        crate::menus::WM_APP_MENU_OPEN => with_app(|a| a.on_menu_open()),
+        crate::menu::WM_APP_MENU => with_app(|a| a.on_menu_pick(wp.0 as u32)),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -576,6 +579,29 @@ impl App {
     #[allow(dead_code)] // first caller: the dock's tracker handler (W7a)
     pub(crate) fn sync_top_fronts(&mut self, model: &crate::apps::Model) {
         self.top.sync_fronts(&mut self.top_bars, &self.settings, model, &self.monitors);
+    }
+
+    // --- menus (W14) --------------------------------------------------------------------------------------------
+
+    /// A bar or the dock asked for a menu: build it from the settings and the window model and open it.
+    fn on_menu_open(&mut self) {
+        let Some(pending) = crate::menus::take_pending() else { return };
+        let model = self.apps.as_ref().map(Tracker::model);
+        let Some(opened) = crate::menus::build(pending, &self.settings, model, env!("CARGO_PKG_VERSION")) else { return };
+        let ctx = crate::menu::Context { host: &self.host, look: self.look() };
+        match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd) {
+            Ok(()) => crate::menus::set_active(Some(opened.ctx)),
+            Err(e) => {
+                crate::menus::set_active(None);
+                log::warn!("menu: {e}");
+            }
+        }
+    }
+
+    /// The user picked row `id` of the open menu.
+    fn on_menu_pick(&mut self, id: u32) {
+        let Some(ctx) = crate::menus::take_active() else { return };
+        crate::menus::perform(crate::menus::resolve(id, &ctx, &self.settings));
     }
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).

@@ -1,11 +1,13 @@
-//! The menu requests of the top bar. W7b only asks; W11 (`menu::open`, `popup::Host`) shows a menu and W14 fills these
-//! functions with the models of `visual-design.md` §3 (dbb menu, app menu) and their actions.
+//! The menu requests of the top bar. The bar only asks; `crate::menus` (W14) builds the models of `visual-design.md` §3
+//! (dbb menu, app menu) and runs their actions, `menu::open` (W11) shows them.
 //!
 //! The signatures are the contract: a request carries where the item is on the screen (the menu opens below it) and what
-//! it is about, and returns at once. The picked row comes back to `owner` as `WM_APP_MENU` (W11).
+//! it is about, and returns at once. The picked row comes back to the app window as `WM_APP_MENU` (W11).
 
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
+use crate::menus::{self, Pending};
+use crate::popup;
 
 /// The item a menu opens under.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,19 +30,39 @@ pub struct AppTarget {
     pub name: String,
 }
 
-/// Right click on the monogram: the dbb menu (About, Appearance…, Settings…, Restart dbb, Quit dbb).
+/// Right click on the monogram: the dbb menu (About, Appearance…, Settings…, Restart dbb, Quit dbb). Opens on the app's
+/// next turn of the loop (`crate::menus`), which is also where the pick arrives; `owner` is that window.
 pub fn open_dbb_menu(anchor: Anchor, owner: isize) {
-    log::debug!("dbb menu requested under {:?} on {} (owner {owner:#x}); W14 fills it", anchor.rect, anchor.device);
+    log::debug!("dbb menu requested under {:?} on {} (owner {owner:#x})", anchor.rect, anchor.device);
+    menus::submit(Pending::Dbb { anchor: below(&anchor) });
 }
 
 /// Click on the app name: the app menu (header, New window, Minimise, Hide others, Close window, Quit app).
 pub fn open_app_menu(anchor: Anchor, target: AppTarget, owner: isize) {
     log::debug!(
-        "app menu for {} ({:?}, window {:#x}) requested under {:?} on {} (owner {owner:#x}); W14 fills it",
+        "app menu for {} ({:?}, window {:#x}) requested under {:?} on {} (owner {owner:#x})",
         target.name,
         target.app,
         target.window,
         anchor.rect,
         anchor.device
     );
+    menus::submit(Pending::App { anchor: below(&anchor), target });
+}
+
+/// The glass menu hangs below the item, its left edge on the item's.
+fn below(anchor: &Anchor) -> popup::Anchor {
+    popup::Anchor::Below(anchor.rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menus_hang_below_the_item() {
+        let rect = Rect { left: 10, top: 4, right: 60, bottom: 28 };
+        let a = Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 };
+        assert_eq!(below(&a), popup::Anchor::Below(rect));
+    }
 }

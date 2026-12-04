@@ -610,6 +610,7 @@ impl DockUi {
                 app: item.app.clone(),
                 pinned: item.pinned,
                 name: item.name.clone(),
+                target: item.target.clone(),
                 anchor: at(r.x + r.w / 2.0, r.y),
             },
             None => Request::Empty { anchor: at(m.x, m.y) },

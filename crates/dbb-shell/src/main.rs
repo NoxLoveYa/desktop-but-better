@@ -16,6 +16,7 @@ mod glass_window;
 mod guard;
 mod logger;
 mod menu;
+mod menus;
 mod monitors;
 mod msgs;
 mod popup;
