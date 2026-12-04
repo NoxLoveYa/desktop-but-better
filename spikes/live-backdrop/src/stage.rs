@@ -71,6 +71,9 @@ pub enum StageStyle {
     Popup,
     /// A normal overlapped window (title bar, frame, rounded corners, DWM shadow).
     Framed,
+    /// `WS_POPUP`, not topmost, activatable: what a fullscreen game or video is to the fullscreen
+    /// switch (LB4). Meant to be sized to a whole monitor and made the foreground window.
+    Fullscreen,
 }
 
 /// A window the stage thread opens for a short while, on top of everything (what a menu or a
@@ -406,6 +409,7 @@ fn create_window(rect: Region, content: Content, style: StageStyle) -> Result<HW
     let (ex, window_style) = match style {
         StageStyle::Popup => (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP),
         StageStyle::Framed => (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW),
+        StageStyle::Fullscreen => (WS_EX_TOOLWINDOW, WS_POPUP),
     };
     let hwnd = unsafe {
         CreateWindowExW(

@@ -63,7 +63,9 @@ impl Handler {
         self.counters.published.fetch_add(1, Ordering::Relaxed);
         let published = BackdropFrame::new(region, bgra, frame.time, seq);
         if let Some(old) = lock(&self.shared.slot).replace(published) {
-            *lock(&self.shared.spare) = old.bgra;
+            if let Some(bgra) = old.into_bgra() {
+                *lock(&self.shared.spare) = bgra;
+            }
         }
         self.wake.call();
     }

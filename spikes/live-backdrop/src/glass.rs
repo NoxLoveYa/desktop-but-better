@@ -31,7 +31,11 @@ use winit::{
     window::{Window, WindowLevel},
 };
 
-use crate::{layout::Layout, source::BackdropFrame};
+use crate::{
+    layout::Layout,
+    share::GpuHandles,
+    source::{BackdropFrame, FrameData},
+};
 
 /// The backdrop texture format: captures are BGRA, the shaders sample it as RGBA.
 const BACKDROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -61,6 +65,33 @@ impl GlassMode {
             Self::PassThrough => 1,
             Self::Magenta => 2,
         }
+    }
+}
+
+/// The present mode of the glass. LB4 found that the swap chain's present queue, not the capture
+/// path, was most of the end-to-end lag once the CPU readback was gone: with `Fifo` (what `AutoVsync`
+/// picks, glass-preview's choice) every present waits for the previous one to be shown and
+/// the lag is 3 to 4 frames at 280 Hz; with `Mailbox` (DXGI flip model, sync interval 0 without the
+/// tearing flag: DWM shows the newest queued buffer, an older one is replaced) it is 1 to 2.
+/// `Mailbox` is the default when the surface offers it; `LB_PRESENT=fifo|mailbox|immediate|auto`
+/// overrides it (for the A/B numbers in the README).
+fn present_mode_from_env(caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    let asked = match std::env::var("LB_PRESENT").as_deref() {
+        Ok("fifo") => Some(wgpu::PresentMode::Fifo),
+        Ok("mailbox") | Err(_) => Some(wgpu::PresentMode::Mailbox),
+        Ok("immediate") => Some(wgpu::PresentMode::Immediate),
+        Ok(_) => None,
+    };
+    match asked {
+        Some(mode) if caps.present_modes.contains(&mode) => mode,
+        Some(mode) => {
+            println!(
+                "present mode {mode:?} is not offered ({:?}), using AutoVsync",
+                caps.present_modes
+            );
+            wgpu::PresentMode::AutoVsync
+        }
+        None => wgpu::PresentMode::AutoVsync,
     }
 }
 
@@ -189,7 +220,7 @@ impl Glass {
             format: FORMAT,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: present_mode_from_env(&caps),
             desired_maximum_frame_latency: 1,
             alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
             view_formats: vec![],
@@ -250,28 +281,76 @@ impl Glass {
         self.has_backdrop
     }
 
-    /// Uploads a source frame. False when its region is not the one the glass was built for.
-    pub fn upload(&mut self, frame: &BackdropFrame) -> bool {
+    /// The device a GPU-path source imports its textures into.
+    pub fn gpu_handles(&self) -> GpuHandles {
+        GpuHandles {
+            device: self.gfx.gpu.device.clone(),
+        }
+    }
+
+    /// Makes a source frame the backdrop. False when its region is not the one the glass was
+    /// built for. A CPU frame is uploaded (`write_texture`); a GPU frame is one region-sized
+    /// GPU copy from its shared slot, ordered by the fences of `share.rs`.
+    pub fn upload(&mut self, frame: &mut BackdropFrame) -> bool {
         if frame.region != self.layout.region {
             return false;
         }
         let (w, h) = (frame.region.w, frame.region.h);
-        self.gfx.gpu.queue.write_texture(
-            self.backdrop.as_image_copy(),
-            &frame.bgra,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
+        match &mut frame.data {
+            FrameData::Cpu(bgra) => {
+                self.gfx.gpu.queue.write_texture(
+                    self.backdrop.as_image_copy(),
+                    bgra,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            FrameData::Gpu(gpu) => {
+                let queue = &self.gfx.gpu.queue;
+                // Order of the staged fences: the next submit waits for the capture device's copy,
+                // runs the copy below, then signals that the slot may be reused.
+                if let Err(e) = gpu.wait_for_capture(queue) {
+                    println!("GPU frame skipped: {e}");
+                    return false;
+                }
+                let mut encoder =
+                    self.gfx
+                        .gpu
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("backdrop copy"),
+                        });
+                encoder.copy_texture_to_texture(
+                    gpu.texture().as_image_copy(),
+                    self.backdrop.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                if let Err(e) = gpu.done_reading(queue) {
+                    println!("GPU frame skipped: {e}");
+                    return false;
+                }
+                queue.submit([encoder.finish()]);
+            }
+        }
         self.has_backdrop = true;
         true
+    }
+
+    /// The backdrop texture as BGRA bytes (tests: blocks until the GPU is done).
+    pub fn read_backdrop(&self) -> Vec<u8> {
+        self.gfx.gpu.read_rgba8(&self.backdrop)
     }
 
     /// Draws one frame in `mode` and presents it.

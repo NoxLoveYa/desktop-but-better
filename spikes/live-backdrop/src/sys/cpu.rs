@@ -20,7 +20,8 @@ use windows::{
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             },
             Threading::{
-                GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes,
+                GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
+                GetProcessTimes,
                 GetThreadDescription, GetThreadTimes, OpenThread, THREAD_QUERY_INFORMATION,
                 THREAD_QUERY_LIMITED_INFORMATION,
             },
@@ -77,6 +78,15 @@ pub fn process_sample() -> CpuSample {
     let mut cycles = 0u64;
     let _ = unsafe { QueryProcessCycleTime(process, &mut cycles) };
     CpuSample { tick_ms, cycles }
+}
+
+/// TSC-clock cycles the calling thread has used so far (`Calibration::ms` turns a difference
+/// into milliseconds). Cheap enough to read around every captured frame.
+pub fn current_thread_cycles() -> u64 {
+    let mut cycles = 0u64;
+    // SAFETY: the pseudo handle of the current thread is always valid.
+    let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    cycles
 }
 
 /// A handle to one thread of this process, to read its CPU time from another thread.
@@ -256,6 +266,13 @@ pub struct Calibration {
 }
 
 impl Calibration {
+    /// Measured once (about 100 ms, the first time) and kept: the app asks for it at start so
+    /// that a later report never sleeps on the thread that is switching option B.
+    pub fn cached() -> Option<Self> {
+        static CAL: std::sync::OnceLock<Option<Calibration>> = std::sync::OnceLock::new();
+        *CAL.get_or_init(Self::measure)
+    }
+
     /// Takes about 100 ms (a sleep, not a spin).
     pub fn measure() -> Option<Self> {
         let (t0, c0) = (qpc_100ns(), tsc()?);

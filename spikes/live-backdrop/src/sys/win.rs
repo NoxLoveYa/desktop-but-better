@@ -14,17 +14,23 @@ use windows::{
                 MONITOR_DEFAULTTONEAREST,
             },
         },
-        System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+        System::{
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+            Threading::{AttachThreadInput, GetCurrentThreadId},
+        },
         UI::{
             HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Input::KeyboardAndMouse::{
-                SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+                SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+                MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+                MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, VK_F24,
             },
             WindowsAndMessaging::{
-                DispatchMessageW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-                GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW, SetCursorPos,
-                SetWindowLongPtrW, SetWindowPos, TranslateMessage, WindowFromPoint, GWL_EXSTYLE,
+                BringWindowToTop, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+                GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId,
+                MsgWaitForMultipleObjects, PeekMessageW, SetCursorPos, SetForegroundWindow,
+                SetWindowLongPtrW, SetWindowPos, SwitchToThisWindow, TranslateMessage,
+                WindowFromPoint, GWL_EXSTYLE,
                 HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
                 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             },
@@ -71,6 +77,60 @@ pub fn set_cloak(hwnd: HWND, cloaked: bool) -> Result<(), String> {
 /// The window that has the keyboard focus, as an integer (0 when none).
 pub fn foreground() -> isize {
     unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// Makes `hwnd` the foreground window although this process is not in the foreground (a test stands
+/// in for a game being started). The foreground lock refuses a plain `SetForegroundWindow`, so, in
+/// this order: (1) the calling thread attaches its input queue to the foreground thread's for the
+/// call; (2) an input event is injected (a press and release of F24, a key nothing uses: "the
+/// process that received the last input event" may take the foreground), then the call is
+/// repeated; (3) `SwitchToThisWindow`. True when `hwnd` is the foreground window afterwards.
+pub fn force_foreground(hwnd: HWND) -> bool {
+    let is_foreground = || {
+        for _ in 0..10 {
+            if unsafe { GetForegroundWindow() } == hwnd {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        false
+    };
+    let me = unsafe { GetCurrentThreadId() };
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_thread = if fg.0.is_null() {
+        0
+    } else {
+        unsafe { GetWindowThreadProcessId(fg, None) }
+    };
+    let attached = fg_thread != 0
+        && fg_thread != me
+        && unsafe { AttachThreadInput(me, fg_thread, true) }.as_bool();
+    let _ = unsafe { BringWindowToTop(hwnd) };
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    if attached {
+        let _ = unsafe { AttachThreadInput(me, fg_thread, false) };
+    }
+    if is_foreground() {
+        return true;
+    }
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_F24,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
+    let _ = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    if is_foreground() {
+        return true;
+    }
+    unsafe { SwitchToThisWindow(hwnd, true) };
+    is_foreground()
 }
 
 /// Adds extended window styles (never activated, no taskbar button).

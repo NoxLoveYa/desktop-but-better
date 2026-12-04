@@ -40,12 +40,14 @@ use crate::{
     layout::Region,
     mirror_backdrop::HostBackdrop,
     mirror_thumbs::{
-        self, ThumbTracker, TrackerShared, TrackerStats, CMD_REBUILD, CMD_REGION,
+        self, ThumbTracker, TrackerShared, CMD_PAUSE, CMD_REBUILD, CMD_REGION, CMD_RESUME,
     },
-    source::{BackdropFrame, BackdropSource, HideMode, SourceContext, SourceCounters},
+    share::GpuHandles,
+    source::{BackdropFrame, BackdropSource, HideMode, SourceContext, SourceCounters, Wake},
     sys::{
         affinity::Registry,
-        win::{hwnd_from_value, set_cloak},
+        cpu::Calibration,
+        win::{hwnd_from_value, set_cloak, MonitorInfo},
     },
     wgc::{FeedOptions, WindowFeed},
     windows_set::{self, WinEventWatcher},
@@ -150,6 +152,14 @@ struct Tracking {
     shared: Arc<mirror_thumbs::TrackerShared>,
 }
 
+/// What a capture session needs again when it is restarted after option B.
+struct FeedConfig {
+    monitor: MonitorInfo,
+    wake: Wake,
+    out: std::path::PathBuf,
+    gpu: Option<GpuHandles>,
+}
+
 /// The mirror source: mirror window + (host backdrop | thumbnails) + window capture.
 pub struct MirrorSource {
     fill: Fill,
@@ -160,8 +170,11 @@ pub struct MirrorSource {
     backdrop: Option<HostBackdrop>,
     tracking: Option<Tracking>,
     feed: Option<WindowFeed>,
+    feed_config: Option<FeedConfig>,
     registry: Option<Registry>,
     counters: Arc<SourceCounters>,
+    /// `CMD_PAUSE` / `CMD_RESUME` commands sent to the tracker so far.
+    tracker_commands: u64,
 }
 
 impl MirrorSource {
@@ -180,8 +193,83 @@ impl MirrorSource {
             backdrop: None,
             tracking: None,
             feed: None,
+            feed_config: None,
             registry: None,
             counters: Arc::new(SourceCounters::default()),
+            tracker_commands: 0,
+        }
+    }
+
+    fn feed_options(&self, quiet: bool) -> FeedOptions {
+        FeedOptions {
+            require_opaque: matches!(self.fill, Fill::Host),
+            min_update_us: matches!(self.fill, Fill::Thumbs).then_some(1000),
+            // The host backdrop mirror (LB1) stays on the CPU path: it is a negative result and
+            // LB4 is for the thumbnail mirror.
+            gpu: self
+                .feed_config
+                .as_ref()
+                .and_then(|c| c.gpu.clone())
+                .filter(|_| matches!(self.fill, Fill::Thumbs)),
+            quiet,
+        }
+    }
+
+    /// Starts a capture session on the mirror window.
+    fn start_feed(&mut self, quiet: bool) -> Result<(), String> {
+        let (Some(hwnd), Some(cfg)) = (self.hwnd, self.feed_config.as_ref()) else {
+            return Err("the mirror window is not made yet".into());
+        };
+        let feed = WindowFeed::start(
+            hwnd.0 as isize,
+            self.region,
+            cfg.monitor,
+            cfg.wake.clone(),
+            self.counters.clone(),
+            cfg.out.clone(),
+            self.feed_options(quiet),
+        )?;
+        self.feed = Some(feed);
+        Ok(())
+    }
+
+    /// Stops the capture session and prints what it counted.
+    fn stop_feed(&mut self) {
+        let Some(mut feed) = self.feed.take() else {
+            return;
+        };
+        feed.stop();
+        let s = feed.stats();
+        println!(
+            "mirror capture: {} OS frames, {} published, {} unsettled (alpha < 250, dropped), {} clean (no dirty rect, not read), {} size mismatches; settled after {:?} ms; dirty verify: {} missed changes, {} false alarms",
+            s.os_frames, s.published, s.unsettled, s.clean, s.size_mismatch, s.settle_ms, s.dirty_misses, s.dirty_false_alarms
+        );
+        if s.handled > 0 {
+            let cal = Calibration::cached();
+            let ms = |cycles: u64| cal.map_or(f64::NAN, |c| c.ms(cycles));
+            println!(
+                "capture handler (pool thread, {} path): {} frames handled, {:.3} ms CPU per frame on average, {:.3} ms at most",
+                if feed.ring().is_some() { "GPU" } else { "CPU readback" },
+                s.handled,
+                ms(s.handler_cycles) / s.handled as f64,
+                ms(s.handler_max_cycles),
+            );
+        }
+        if s.gpu_verified > 0 {
+            println!(
+                "GPU copies vs the CPU reference (LB_VERIFY_GPU): {} frames compared, {} differed",
+                s.gpu_verified, s.gpu_mismatched
+            );
+        }
+        if let Some(ring) = feed.ring() {
+            use std::sync::atomic::Ordering::Relaxed;
+            println!(
+                "GPU ring: {} frames written, {} unread frames replaced by a newer one, {} dropped (no free slot), {} failed (fence call)",
+                ring.stats.written.load(Relaxed),
+                ring.stats.replaced.load(Relaxed),
+                ring.stats.dropped.load(Relaxed),
+                ring.stats.failed.load(Relaxed),
+            );
         }
     }
 
@@ -232,11 +320,7 @@ impl MirrorSource {
 
     /// Thumbnail mirror: the tracker thread (WinEvent hooks and the thumbnails).
     fn start_tracking(&mut self, ctx: &SourceContext, hwnd: isize, region: Region) -> Result<(), String> {
-        let shared = Arc::new(TrackerShared {
-            region: std::sync::Mutex::new(region),
-            stats: TrackerStats::default(),
-            last_list: std::sync::Mutex::new(Vec::new()),
-        });
+        let shared = Arc::new(TrackerShared::new(region));
         let mut own = ctx.own_windows.clone();
         own.push(ctx.glass_hwnd);
         own.push(hwnd);
@@ -312,19 +396,13 @@ impl BackdropSource for MirrorSource {
             crate::sys::win::dwm_flush();
         }
 
-        self.feed = Some(WindowFeed::start(
-            hwnd.0 as isize,
-            region,
-            ctx.monitor,
-            ctx.wake.clone(),
-            self.counters.clone(),
-            ctx.out.clone(),
-            FeedOptions {
-                require_opaque: matches!(self.fill, Fill::Host),
-                min_update_us: matches!(self.fill, Fill::Thumbs).then_some(1000),
-            },
-        )?);
-        Ok(())
+        self.feed_config = Some(FeedConfig {
+            monitor: ctx.monitor,
+            wake: ctx.wake.clone(),
+            out: ctx.out.clone(),
+            gpu: ctx.gpu.clone(),
+        });
+        self.start_feed(false)
     }
 
     fn region(&self) -> Region {
@@ -377,6 +455,36 @@ impl BackdropSource for MirrorSource {
         }
     }
 
+    fn suspend(&mut self) {
+        // The capture session first (no more frames, the pool thread is gone when it returns),
+        // then the thumbnails: with nothing registered DWM has nothing to update for the mirror.
+        self.stop_feed();
+        if let Some(t) = self.tracking.as_ref() {
+            t.watcher.post(CMD_PAUSE);
+            self.tracker_commands += 1;
+            if !t.shared.wait_ack(self.tracker_commands, std::time::Duration::from_millis(500)) {
+                println!("thumbnail tracker did not acknowledge the pause within 500 ms");
+            }
+        }
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        if self.feed.is_some() {
+            return Ok(());
+        }
+        if let Some(t) = self.tracking.as_ref() {
+            t.watcher.post(CMD_RESUME);
+            self.tracker_commands += 1;
+            if !t.shared.wait_ack(self.tracker_commands, std::time::Duration::from_millis(500)) {
+                println!("thumbnail tracker did not acknowledge the resume within 500 ms");
+            }
+            // The thumbnails reach the mirror at the next DWM frame: a session that starts
+            // before that would deliver an empty first frame.
+            crate::sys::win::dwm_flush();
+        }
+        self.start_feed(true)
+    }
+
     fn counters(&self) -> Arc<SourceCounters> {
         self.counters.clone()
     }
@@ -391,15 +499,7 @@ impl BackdropSource for MirrorSource {
     }
 
     fn stop(&mut self) {
-        if let Some(feed) = self.feed.as_mut() {
-            feed.stop();
-            let s = feed.stats();
-            println!(
-                "mirror capture: {} OS frames, {} published, {} unsettled (alpha < 250, dropped), {} clean (no dirty rect, not read), {} size mismatches; settled after {:?} ms; dirty verify: {} missed changes, {} false alarms",
-                s.os_frames, s.published, s.unsettled, s.clean, s.size_mismatch, s.settle_ms, s.dirty_misses, s.dirty_false_alarms
-            );
-        }
-        self.feed = None;
+        self.stop_feed();
         self.backdrop = None;
         if let Some(mut t) = self.tracking.take() {
             use std::sync::atomic::Ordering::Relaxed;

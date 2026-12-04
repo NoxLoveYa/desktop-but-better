@@ -18,17 +18,18 @@ use windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
-        Foundation::{HMODULE, HWND},
+        Foundation::{HMODULE, HWND, LUID},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
             Direct3D11::{
-                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
-                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+                ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_STAGING,
             },
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
-                IDXGIDevice,
+                CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
             },
             Gdi::HMONITOR,
         },
@@ -61,14 +62,38 @@ pub struct D3d {
 }
 
 impl D3d {
+    /// A device on the default hardware adapter.
     pub fn new() -> Result<Self, String> {
+        Self::create(None)
+    }
+
+    /// A device on the adapter with this LUID: the one wgpu renders on, so textures can be shared
+    /// with it (LB4).
+    pub fn on_adapter(luid: LUID) -> Result<Self, String> {
+        Self::create(Some(luid))
+    }
+
+    fn create(luid: Option<LUID>) -> Result<Self, String> {
         let err = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
+        let adapter: Option<IDXGIAdapter> = match luid {
+            Some(luid) => {
+                let factory: IDXGIFactory4 =
+                    unsafe { CreateDXGIFactory1() }.map_err(err("CreateDXGIFactory1"))?;
+                Some(unsafe { factory.EnumAdapterByLuid(luid) }.map_err(err("EnumAdapterByLuid"))?)
+            }
+            None => None,
+        };
         let mut device = None;
         let mut context = None;
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                adapter.as_ref(),
+                // With an explicit adapter the driver type must be UNKNOWN.
+                if adapter.is_some() {
+                    D3D_DRIVER_TYPE_UNKNOWN
+                } else {
+                    D3D_DRIVER_TYPE_HARDWARE
+                },
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
@@ -81,6 +106,10 @@ impl D3d {
         .map_err(err("D3D11CreateDevice"))?;
         let device: ID3D11Device = device.ok_or("D3D11CreateDevice returned no device")?;
         let context = context.ok_or("D3D11CreateDevice returned no context")?;
+        // The capture runtime and our handler both use the immediate context: serialise them.
+        if let Ok(mt) = context.cast::<ID3D11Multithread>() {
+            let _ = unsafe { mt.SetMultithreadProtected(true) };
+        }
         let dxgi: IDXGIDevice = device.cast().map_err(err("cast to IDXGIDevice"))?;
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .map_err(err("CreateDirect3D11DeviceFromDXGIDevice"))?

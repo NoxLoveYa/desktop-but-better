@@ -24,7 +24,15 @@ usage: live-backdrop [options]
                        mirror-backdrop only: dirty the mirror window on purpose (default none;
                        see the README: without a poke no frame follows the backdrop)
   --passthrough        draw the backdrop 1:1 inside the glass instead of the glass shader
-  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow
+  --gpu-path on|off    LB4: keep captured frames on the GPU (shared texture + fences, no CPU
+                       readback or upload); off is the LB2 CPU path for A/B (default on; only
+                       mirror-thumbs has a GPU path)
+  --fps-cap N          the glass presents at most N times per second, newest frame always (0 = no
+                       cap; default 60, except 0 for the latency tests drag, anim, order, popups)
+  --fullscreen-switch on|off
+                       a fullscreen app on the bar's monitor stops the capture and shows option B
+                       (default on without --test and for --test fullscreen, off for the others)
+  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen
                        run a self-test and exit (drag and anim force --passthrough, purity
                        draws the glass magenta; the others are described in the README)
   --expect pass|fail   with --test: the result the run is expected to have; the exit code is 0
@@ -64,6 +72,10 @@ pub enum TestKind {
     Desktop,
     /// LB2 fidelity: a framed window with a DWM shadow behind the glass.
     Shadow,
+    /// LB4: the 60 fps cap, measured with a fast source behind the glass.
+    Cap,
+    /// LB4: a fullscreen window enters and leaves; option B switches on and off.
+    Fullscreen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +96,9 @@ pub struct Args {
     pub hide: HideMode,
     pub poke: PokeMode,
     pub passthrough: bool,
+    pub gpu_path: bool,
+    pub fps_cap: Option<u32>,
+    pub fullscreen_switch: Option<bool>,
     pub test: Option<TestKind>,
     pub expect_fail: bool,
     pub b_outside: bool,
@@ -105,6 +120,9 @@ impl Default for Args {
             hide: HideMode::Cloak,
             poke: PokeMode::None,
             passthrough: false,
+            gpu_path: true,
+            fps_cap: None,
+            fullscreen_switch: None,
             test: None,
             expect_fail: false,
             b_outside: false,
@@ -135,8 +153,27 @@ impl Args {
                     | TestKind::Order
                     | TestKind::Popups
                     | TestKind::Shadow
+                    | TestKind::Cap
+                    | TestKind::Fullscreen
             )
         ) || self.stage != StageKind::None
+    }
+
+    /// The presents-per-second cap in force: `--fps-cap`, else 60, except that the latency tests
+    /// measure the glass path itself and run uncapped (a cap adds up to one interval to every lag).
+    pub fn effective_fps_cap(&self) -> u32 {
+        self.fps_cap.unwrap_or(match self.test {
+            Some(TestKind::Drag | TestKind::Anim | TestKind::Order | TestKind::Popups) => 0,
+            _ => 60,
+        })
+    }
+
+    /// Whether the fullscreen watcher runs: `--fullscreen-switch`, else on for a plain run and
+    /// the fullscreen test, off for the other tests (so a game on the bar's monitor cannot turn
+    /// a measurement into option B, and the extra hook thread does not show in their CPU).
+    pub fn fullscreen_switch_on(&self) -> bool {
+        self.fullscreen_switch
+            .unwrap_or(matches!(self.test, None | Some(TestKind::Fullscreen)))
     }
 }
 
@@ -177,6 +214,12 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--hide" => out.hide = value("--hide")?.parse()?,
             "--poke" => out.poke = value("--poke")?.parse()?,
             "--passthrough" => out.passthrough = true,
+            "--gpu-path" => out.gpu_path = on_off("--gpu-path", &value("--gpu-path")?)?,
+            "--fps-cap" => out.fps_cap = Some(number("--fps-cap", &value("--fps-cap")?)?),
+            "--fullscreen-switch" => {
+                out.fullscreen_switch =
+                    Some(on_off("--fullscreen-switch", &value("--fullscreen-switch")?)?)
+            }
             "--test" => {
                 out.test = Some(match value("--test")?.as_str() {
                     "drag" => TestKind::Drag,
@@ -192,9 +235,11 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                     "popups" => TestKind::Popups,
                     "desktop" => TestKind::Desktop,
                     "shadow" => TestKind::Shadow,
+                    "cap" => TestKind::Cap,
+                    "fullscreen" => TestKind::Fullscreen,
                     other => {
                         return Err(format!(
-                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop or shadow, not {other}"
+                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop, shadow, cap or fullscreen, not {other}"
                         ))
                     }
                 })
@@ -239,6 +284,14 @@ fn number<T: std::str::FromStr>(name: &str, v: &str) -> Result<T, String> {
     v.parse().map_err(|_| format!("{name} wants a number, not {v}"))
 }
 
+fn on_off(name: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("{name} wants on or off, not {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,8 +324,31 @@ mod tests {
     }
 
     #[test]
+    fn lb4_options_and_their_defaults() {
+        let a = parse_str("").unwrap().unwrap();
+        assert!(a.gpu_path);
+        assert_eq!((a.effective_fps_cap(), a.fullscreen_switch_on()), (60, true));
+        let a = parse_str("--gpu-path off --fps-cap 30 --fullscreen-switch off").unwrap().unwrap();
+        assert!(!a.gpu_path);
+        assert_eq!((a.effective_fps_cap(), a.fullscreen_switch_on()), (30, false));
+        // The latency tests run uncapped and without the switch unless asked.
+        let a = parse_str("--test drag").unwrap().unwrap();
+        assert_eq!((a.effective_fps_cap(), a.fullscreen_switch_on()), (0, false));
+        let a = parse_str("--test drag --fps-cap 60").unwrap().unwrap();
+        assert_eq!(a.effective_fps_cap(), 60);
+        // The new tests: capped, and the fullscreen test has its switch.
+        let a = parse_str("--test cap").unwrap().unwrap();
+        assert_eq!((a.test, a.effective_fps_cap(), a.fullscreen_switch_on()), (Some(TestKind::Cap), 60, false));
+        let a = parse_str("--test fullscreen").unwrap().unwrap();
+        assert!(a.fullscreen_switch_on() && a.needs_stage());
+    }
+
+    #[test]
     fn rejects_bad_input() {
         for bad in [
+            "--gpu-path maybe",
+            "--fps-cap fast",
+            "--fullscreen-switch 1",
             "--source",
             "--hide never",
             "--poke often",

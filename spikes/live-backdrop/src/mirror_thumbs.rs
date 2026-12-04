@@ -15,7 +15,7 @@ use std::{
     ffi::c_void,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::Instant,
 };
@@ -209,6 +209,11 @@ pub struct TrackerStats {
 /// Commands posted to the tracker's thread.
 pub const CMD_REBUILD: usize = 1;
 pub const CMD_REGION: usize = 2;
+/// Option B (LB4): drop every thumbnail and ignore window events until `CMD_RESUME`. Acknowledged
+/// through [`TrackerShared::ack`].
+pub const CMD_PAUSE: usize = 3;
+/// Leave option B: register the thumbnails again. Acknowledged through [`TrackerShared::ack`].
+pub const CMD_RESUME: usize = 4;
 
 /// What the tracker shares with the source on the UI thread.
 pub struct TrackerShared {
@@ -216,6 +221,35 @@ pub struct TrackerShared {
     pub stats: TrackerStats,
     /// The window list of the last rebuild, for the log.
     pub last_list: Mutex<Vec<WinEntry>>,
+    /// Count of `CMD_PAUSE` / `CMD_RESUME` commands the tracker has finished.
+    pub ack: (Mutex<u64>, Condvar),
+}
+
+impl TrackerShared {
+    pub fn new(region: Region) -> Self {
+        Self {
+            region: Mutex::new(region),
+            stats: TrackerStats::default(),
+            last_list: Mutex::new(Vec::new()),
+            ack: (Mutex::new(0), Condvar::new()),
+        }
+    }
+
+    /// Waits until `count` pause / resume commands are done (at most `timeout`).
+    pub fn wait_ack(&self, count: u64, timeout: std::time::Duration) -> bool {
+        let guard = self.ack.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (guard, _) = self
+            .ack
+            .1
+            .wait_timeout_while(guard, timeout, |done| *done < count)
+            .unwrap_or_else(|p| p.into_inner());
+        *guard >= count
+    }
+
+    fn acknowledge(&self) {
+        *self.ack.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        self.ack.1.notify_all();
+    }
 }
 
 /// The WinEvent handler: owns the thumbnails.
@@ -224,6 +258,8 @@ pub struct ThumbTracker {
     mirror: isize,
     own: Vec<isize>,
     shared: Arc<TrackerShared>,
+    /// Option B: no thumbnails, events ignored.
+    paused: bool,
 }
 
 impl ThumbTracker {
@@ -238,6 +274,7 @@ impl ThumbTracker {
             mirror,
             own,
             shared,
+            paused: false,
         };
         t.rebuild();
         t
@@ -259,13 +296,26 @@ impl ThumbTracker {
     pub fn handle(&mut self, event: Event) {
         let started = Instant::now();
         match event {
-            Event::Command(CMD_REBUILD) => self.rebuild(),
+            Event::Command(CMD_REBUILD) if !self.paused => self.rebuild(),
             Event::Command(CMD_REGION) => {
                 let region = *self.shared.region.lock().unwrap_or_else(|p| p.into_inner());
                 self.set.set_region(region);
+                if !self.paused {
+                    self.rebuild();
+                }
+            }
+            Event::Command(CMD_PAUSE) => {
+                self.paused = true;
+                self.set.clear();
+                self.shared.acknowledge();
+            }
+            Event::Command(CMD_RESUME) => {
+                self.paused = false;
                 self.rebuild();
+                self.shared.acknowledge();
             }
             Event::Command(_) => {}
+            Event::Window { .. } if self.paused => {}
             Event::Window { kind, hwnd } => {
                 if self.own.contains(&hwnd) || hwnd == self.mirror {
                     return;

@@ -59,7 +59,7 @@ pub fn run(env: &TestEnv) -> Report {
         "source frame #{} {}x{}; stage covers region-local x {x0}..{x1}, y {y0}..{y1}",
         frame.seq, w, h
     ));
-    let src_stage = frame_stats(&crop(&frame.bgra, w, rect));
+    let src_stage = frame_stats(&crop(frame.bgra(), w, rect));
     let clean_stage = frame_stats(&crop(&clean, w, rect));
     rep.line(format!(
         "source over the stage: luma mean {:.1} std {:.2}, first pixel rgb {:?}; screen over the stage: luma mean {:.1} std {:.2}, first pixel rgb {:?}",
@@ -88,7 +88,7 @@ pub fn run(env: &TestEnv) -> Report {
         let i = (by * w as usize + bx) * 4;
         [img[i + 2], img[i + 1], img[i]]
     };
-    let (s, c) = (at(&frame.bgra), at(&clean));
+    let (s, c) = (at(frame.bgra()), at(&clean));
     let close = (0..3).all(|k| s[k].abs_diff(c[k]) <= MAX_DIFF);
     rep.check(
         "source pixel at probe B matches the screen (within 8 levels)",
@@ -96,13 +96,13 @@ pub fn run(env: &TestEnv) -> Report {
         format!("source rgb {s:?}, screen rgb {c:?}"),
     );
 
-    let (db, max) = psnr(&frame.bgra, &clean);
-    let (count, bbox) = diff_area(&frame.bgra, &clean, w, MAX_DIFF);
+    let (db, max) = psnr(frame.bgra(), &clean);
+    let (count, bbox) = diff_area(frame.bgra(), &clean, w, MAX_DIFF);
     rep.line(format!(
         "whole region vs screen: PSNR {db:.1} dB, max difference {max}, {count} pixels differ by more than {MAX_DIFF}{}",
         bbox.map_or(String::new(), |(a, b, c, d)| format!(" (box x {a}..{c}, y {b}..{d})"))
     ));
-    for (name, bgra) in [("source", &frame.bgra), ("clean", &clean)] {
+    for (name, bgra) in [("source", frame.bgra()), ("clean", &clean)] {
         let path = env.out_path(&format!("content-{}-{name}.bmp", env.source_slug()));
         match write_bmp(&path, w, h, bgra) {
             Ok(()) => rep.line(format!("picture: {}", path.display())),

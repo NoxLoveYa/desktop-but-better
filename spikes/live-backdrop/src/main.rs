@@ -2,6 +2,7 @@
 
 mod app;
 mod cli;
+mod fullscreen;
 mod glass;
 mod hit_test;
 mod input_window;
@@ -10,7 +11,9 @@ mod leaky;
 mod mirror;
 mod mirror_backdrop;
 mod mirror_thumbs;
+mod pacing;
 mod selftest;
+mod share;
 mod shared;
 mod snapshot;
 mod source;

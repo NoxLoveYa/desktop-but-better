@@ -93,13 +93,13 @@ pub fn run(env: &TestEnv) -> Report {
     ));
     let frame = BackdropFrame::new(region, source, grab_time + dt, 0);
     let (w, h) = (frame.region.w, frame.region.h);
-    let (db, max) = psnr(&frame.bgra, &clean);
+    let (db, max) = psnr(frame.bgra(), &clean);
     rep.check(
         "PSNR >= 40 dB and max difference <= 8 levels",
         db >= MIN_PSNR_DB && max <= MAX_DIFF,
         format!("{db:.1} dB, max difference {max}"),
     );
-    let (count, bbox) = diff_area(&frame.bgra, &clean, w, MAX_DIFF);
+    let (count, bbox) = diff_area(frame.bgra(), &clean, w, MAX_DIFF);
     match bbox {
         Some((x0, y0, x1, y1)) => rep.line(format!(
             "{count} pixels differ by more than {MAX_DIFF} levels, inside region-local box x {x0}..{x1}, y {y0}..{y1} (screen x {}..{}, y {}..{})",
@@ -110,12 +110,54 @@ pub fn run(env: &TestEnv) -> Report {
         )),
         None => rep.line(format!("no pixel differs by more than {MAX_DIFF} levels")),
     }
-    for (name, bgra) in [("source", &frame.bgra), ("clean", &clean)] {
+    for (name, bgra) in [("source", frame.bgra()), ("clean", &clean)] {
         let path = env.out_path(&format!("fidelity-{}-{name}.bmp", env.source_slug()));
         match write_bmp(&path, w, h, bgra) {
             Ok(()) => rep.line(format!("picture: {}", path.display())),
             Err(e) => rep.line(format!("could not write {}: {e}", path.display())),
         }
     }
+    if env.args.gpu_path && env.source_name == "mirror-thumbs" {
+        gpu_chain(env, &mut rep);
+    }
     rep
+}
+
+/// LB4: the texture the shader samples (the glass's backdrop, filled by the GPU copy from a shared
+/// slot) is bit for bit one of the frames the mirror delivered. Those frames are read from the
+/// shared slots themselves (`counters.ring`), so with `LB_VERIFY_GPU=1` (slot against the CPU
+/// reference) the chain from the capture frame to the glass is covered end to end.
+fn gpu_chain(env: &TestEnv, rep: &mut Report) {
+    for attempt in 1..=6 {
+        *lock(&env.shared.backdrop_copy) = None;
+        env.shared.readback.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = env.proxy.send_event(crate::shared::UserEvent::Redraw);
+        let mut copy = None;
+        for _ in 0..200 {
+            copy = lock(&env.shared.backdrop_copy).take();
+            if copy.is_some() {
+                break;
+            }
+            env.sleep(10);
+        }
+        let Some(copy) = copy else {
+            rep.check("GPU chain: glass backdrop readback", false, "the glass did not answer in 2 s");
+            return;
+        };
+        if let Some(t) = env.counters.ring.find_equal(&copy) {
+            rep.check(
+                "GPU chain: the glass's backdrop texture equals a shared-slot frame, pixel for pixel",
+                true,
+                format!("matched a frame captured at {t} (attempt {attempt})"),
+            );
+            return;
+        }
+        // The newest frame can be in the glass before the handler has put it in the ring.
+        env.sleep(30);
+    }
+    rep.check(
+        "GPU chain: the glass's backdrop texture equals a shared-slot frame, pixel for pixel",
+        false,
+        "no kept frame matched after 6 attempts",
+    );
 }

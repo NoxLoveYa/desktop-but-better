@@ -4,14 +4,17 @@ Test harness for the live-backdrop spike of [`docs/live-backdrop.md`](../../docs
 glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. This crate holds package **LB0** (the harness),
 package **LB1** (the host-backdrop mirror, `--source mirror-backdrop`, a **negative result**: ["LB1
 results"](#lb1-results-m1-host-backdrop-mirror)) and package **LB2** (the thumbnail mirror, `--source mirror-thumbs`, a
-**working live source with two known costs**: **read ["LB2 results"](#lb2-results-m2-thumbnail-mirror) first**). The
-per-window capture of LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
+**working live source with two known costs**: **read ["LB2 results"](#lb2-results-m2-thumbnail-mirror) first**) and package **LB4**
+(the GPU-only path for `mirror-thumbs`, the 60 fps cap and the fullscreen switch to option B: **["LB4
+results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch) has the latest numbers**). The per-window capture of
+LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
 
 ```
 cd E:\project\desktop-but-better
 cargo build -p live-backdrop
 target\debug\live-backdrop.exe --test drag --expect fail      # the snapshot must fail the latency test
 target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --test cadence   # LB2 gate 0
+target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --test drag      # LB4: GPU path, end-to-end latency
 ```
 
 Stop a running `live-backdrop.exe` before rebuilding (Windows locks the exe). The tests open windows on the real desktop
@@ -25,7 +28,10 @@ Nothing here sets a display affinity; every window of ours is checked for it (A1
 | glass window | `src/glass.rs`, `shaders/debug.wgsl` | Borderless topmost `WS_EX_NOREDIRECTIONBITMAP` window, never activated, **click-through everywhere** (`WS_EX_LAYERED \| WS_EX_TRANSPARENT` through winit's `set_cursor_hittest(false)`). wgpu DX12 with `Dx12SwapchainKind::DxgiFromVisual` (DirectComposition, premultiplied alpha, `AutoVsync`, frame latency 1). Three looks: the real glass shader (`GlassRenderer`, Layer output), **pass-through** (backdrop texel 1:1, opaque, inside the shape) and solid **magenta**. GPU pass times from timestamp queries. |
 | glass input window | `src/input_window.rs`, `src/hit_test.rs` | LB2 fix of the LB1 click-through finding (the approach of `tools/glass-preview`): an invisible `WS_EX_NOREDIRECTIONBITMAP` window of the glass window's size above the glass, shaped like the glass with `SetWindowRgn` (`glass_spans`, unit-tested against `Shape::contains_pixel`). Only the glass shape takes input; the margin lets every click through to other programs. Registered for A1. |
 | geometry | `src/layout.rs` | `glass` (the bar) ⊂ `window` (glass + draw margin, the swap chain size) ⊂ `region` (window + blur reach, what a source delivers). Bar presets, probes, stage rectangle. Pure, unit-tested. |
-| source trait | `src/source.rs` | `BackdropSource`, `SourceContext`, `BackdropFrame`, `HideMode`, `Wake`, `create()`. |
+| source trait | `src/source.rs` | `BackdropSource`, `SourceContext`, `BackdropFrame` (`FrameData::Cpu` or `Gpu`), `HideMode`, `Wake`, `create()`. |
+| GPU path (LB4) | `src/share.rs` | The capture device (D3D11, on wgpu's adapter) to the glass device (DX12) without the CPU: a ring of 4 shared textures (`SHARED_NTHANDLE`, opened as `ID3D12Resource`, wrapped by `create_texture_from_hal`), two shared fences (A: capture → glass, B: glass → capture) staged on wgpu's queue with `Queue::add_wait_fence` / `add_signal_fence`, and the copy plan that repeats the monitor edge on the GPU (`plan_copies`). Slot bookkeeping (`SlotTable`) is unit-tested. |
+| 60 fps cap (LB4) | `src/pacing.rs` | `FrameCap`: minimum interval between presents, one `WaitUntil` deadline only while a frame waits. |
+| fullscreen switch (LB4) | `src/fullscreen.rs` | WinEvent-triggered rectangle test of the foreground window against the bar's monitor; `FullscreenWatcher` posts `UserEvent::Fullscreen`. |
 | sources | `src/snapshot.rs`, `src/leaky.rs` | `snapshot`: one clean monitor grab at start (not live). `monitor`: a live monitor capture that contains our own glass (leaky control, must fail purity). |
 | mirror (LB1, LB2) | `src/mirror.rs`, `src/wgc.rs` | The mirror window (styles, z-order directly under the glass, hide variants `cloak\|under\|offscreen\|alpha`) and the `CreateForWindow` capture session that turns it into frames (off-monitor edge repeat, dirty-region bookkeeping, diagnostics, per-frame probe log and frame ring for the tests). What fills the window is the only difference between the two mirrors: |
 | LB1 fill | `src/mirror_backdrop.rs` | `mirror-backdrop`: a Windows.UI.Composition host-backdrop sprite. Negative result. |
@@ -51,7 +57,10 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 --hide cloak|under|offscreen|alpha   (passed to the source; ignored by snapshot and monitor; alpha = layered window at 1/255)
 --poke none|once|every  mirror-backdrop only: dirty the mirror window on purpose (default none, see LB1 results)
 --passthrough           draw the backdrop 1:1 inside the glass instead of the glass shader
---test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow   run a self-test and exit
+--gpu-path on|off       LB4: frames stay on the GPU (default on; only mirror-thumbs has the path; off = the LB2 CPU readback, for A/B)
+--fps-cap N             LB4: at most N presents per second, newest frame always (default 60; 0 = off; the tests drag, anim, order and popups default to 0)
+--fullscreen-switch on|off   LB4: a fullscreen app on the bar's monitor stops the capture (option B) (default on without --test and for --test fullscreen, off for the other tests)
+--test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen   run a self-test and exit
 --expect pass|fail      with --test: the exit code is 0 when the result matches
 --b-outside             control for drag/anim: probe B on the real screen next to A (lag must be 0)
 --runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30, cadence: 5)
@@ -76,6 +85,11 @@ which is how the idle test is run on a desktop where a game or a live wallpaper 
 `LB_MIRROR_REDIRECT=1` (give the mirror window a redirection bitmap; not needed, the default `WS_EX_NOREDIRECTIONBITMAP`
 window gets its thumbnails captured).
 
+Switches of LB4 (diagnostics): `LB_PRESENT=fifo|mailbox|immediate|auto` (the swap chain's present mode; **default `mailbox`**, LB2 and
+glass-preview used `AutoVsync` = `fifo`; see "LB4 results"), `LB_VERIFY_GPU=1` (every GPU frame is read back and held against the CPU
+reference (frame read back, monitor edge repeated by `fill_off_monitor`) on the pool thread: slow, so never with a latency test; the
+count of compared and differing frames is printed when the source stops).
+
 CSV and BMP output goes to `out/` (not tracked): `latency-<test>-<source>[-control].csv` (one row per step: time, palette
 index, lag in ms and frames or `never`), `purity-<source>.csv` (magenta pixels per source frame), `fidelity-<source>-{source,clean}.bmp`.
 
@@ -91,10 +105,16 @@ pub trait BackdropSource {
     fn recycle(&mut self, bgra: Vec<u8>) {}                      // buffer give-back
     fn counters(&self) -> Arc<SourceCounters>;                   // os_frames, published: read by the idle test
     fn glass_raised(&mut self) {}                                // the glass was re-raised: stack under it again
+    fn suspend(&mut self) {}                                     // LB4, option B: stop capturing, drop per-window resources
+    fn resume(&mut self) -> Result<(), String> { Ok(()) }        // LB4: capture again; the next frame is live
     fn stop(&mut self) {}                                        // destroy windows and sessions; safe to call twice
 }
-pub struct SourceContext { monitor: MonitorInfo, glass_hwnd: isize, hide: HideMode, registry: Registry, wake: Wake }
-pub struct BackdropFrame { region: Region, bgra: Vec<u8> /* region.w*h*4, BGRA, edge pixels repeat off-monitor */, captured_at: i64 /* qpc 100 ns, 0 = unknown */, seq: u64 }
+pub struct SourceContext { monitor: MonitorInfo, glass_hwnd: isize, hide: HideMode, registry: Registry, wake: Wake, gpu: Option<GpuHandles> /* LB4 */ }
+pub struct BackdropFrame { region: Region, data: FrameData, captured_at: i64 /* qpc 100 ns, 0 = unknown */, seq: u64 }
+pub enum FrameData {
+    Cpu(Vec<u8>),   // region.w*h*4, BGRA, edge pixels repeat off-monitor
+    Gpu(GpuFrame),  // LB4: a slot of the shared ring; `Glass::upload` = one region-sized GPU copy into the backdrop texture
+}
 ```
 
 `Region` is a virtual-desktop rectangle in physical pixels (`layout.rs`). A source is created, started, polled and stopped
@@ -104,8 +124,10 @@ window it creates, every window registered with `ctx.registry.register(name, hwn
 start, while running and at exit), event-driven delivery, frames never contain our own glass. Adding a source is one line
 in `source::create`; the harness, the glass and the tests do not change.
 
-Frames are CPU buffers in LB0 (the glass uploads them with `write_texture`); the GPU-shared path is LB4 and will extend
-`BackdropFrame` (it is `#[non_exhaustive]`).
+Frames are CPU buffers in LB0 to LB2 (the glass uploads them with `write_texture`). LB4 added the GPU variant for
+`mirror-thumbs`: `FrameData::Gpu`, a slot of the shared ring, which the glass copies into its backdrop texture on its own queue
+(`share.rs`). A GPU frame has no CPU pixels: the tests that need pixels (purity, the frame ring of fidelity) read the glass's backdrop
+texture or the shared slot back, which is also what proves the path.
 
 ## The tests
 
@@ -209,6 +231,19 @@ colour in every compositor frame. Run it with the mirror and with `--source snap
 - **Clicks** (`--test clicks`, LB1 gate 3) now send 5 clicks per point, each as ONE `SendInput` call (absolute move + press +
   release), and judge both the system hit test (`WindowFromPoint`, which skips layered transparent windows like the real hit
   test) and the clicks that reach the stage.
+
+**LB4 tests** (both take `--source mirror-thumbs`; they are described with their numbers in "LB4 results").
+
+- **`--test cap`**: the stage changes colour once per compositor frame; presents per second, the intervals between presents, newest
+  frame wins (last published = last taken) and idle stays idle (no present, at most 2 event-loop wake-ups in 2 s). Run it with
+  `LB_THUMB_ONLY=ours` on a desktop where something else keeps the mirror busy. Prints the UI thread's CPU per draw and per frame taken.
+- **`--test fullscreen`**: a monitor-sized borderless window of ours is shown, made the foreground window and destroyed again `--runs`
+  times (3 to 10); per cycle the WinEvent decision time, the time until the capture is stopped (option B on), the mirror OS frames and
+  glass presents while fullscreen (must be 0), and the time until the first live frame is drawn after leaving. **It covers the desktop for
+  about two seconds per cycle.**
+- **A3** now also prints the lag in ms at 144 Hz and 60 Hz (projection in whole frames) and judges separately the lag over the steps that
+  reached B and "the steps the mirror delivered reach B (at most 2 % lost)". **`fidelity`** has a `GPU chain` check (the glass's backdrop
+  texture equals a frame of the shared ring). `LB_VERIFY_GPU=1` checks every GPU frame against the CPU reference.
 
 **A5 GPU.** The glass logs GPU time per pass (timestamp queries). `scripts/gpu-usage.ps1 -Seconds 30` prints the average
 3D-engine utilisation of `dwm.exe` and of the spike from the `GPU Engine` counters; run it per state with the spike running
@@ -578,6 +613,195 @@ someone is using**. Run `--test clicks` hands off the mouse to get the clean res
    `Win32_UI_Accessibility` feature is **not** in the workspace root (this spike declares `SetWinEventHook` itself through
    `user32`); the product adds the feature to the root `Cargo.toml`.
 
+## LB4 results (the GPU path, the 60 fps cap, the fullscreen switch)
+
+**Verdict.** The GPU path works: captured frames never touch the CPU (a shared-texture ring and two fences), the glass copies them
+into its backdrop texture on the GPU, and the end-to-end latency gate is met at 280 Hz in a debug build: **drag p50 / p95 / max =
+1 / 1 / 2 frames (3.6 / 3.6 / 7.1 ms), anim 1 / 2 / 2** against p95 ≤ 2, max ≤ 3 (LB2: 3 / 4 / 4 and 3 / 4 / 5). **But the GPU path
+is not what bought the latency**: the swap chain's present mode is. The gate fails with the GPU path and `Fifo` (2 / 3 / 4) and passes with
+the CPU path and `Mailbox` (1 / 1 / 2); the GPU path is what makes the capture side cheap (0.05 ms per frame instead of 0.8 to 1.5 ms) and
+stops it losing frames. Also done: the 60 fps cap (56.5 presents per second behind a 280 fps source, idle stays idle) and the
+fullscreen switch (capture stopped 12 ms after the foreground switch, 0 mirror frames while fullscreen, live again 68 ms after the
+app closes). Nothing sets a display affinity (`WDA_NONE` logged at start, while running and at exit in every run).
+
+Machine as LB0 to LB2 (RTX 5080, driver 621.40, 2560×1440 at 280 Hz, 1 frame = 3.57 ms, Windows 11 26300, **debug build**), top bar at
+scale 1 (region 2580×57, 0.15 Mpx) unless noted, `--hide cloak`. The owner's desktop was in use: Wallpaper Engine, Chrome, Discord,
+the NVIDIA overlay window. Numbers that depend on that are marked.
+
+### The interop design, and why
+
+```
+WGC frame (D3D11, device on wgpu's adapter LUID)
+  -> CopySubresourceRegion x (1 + 5 per off-monitor side)   pool thread, ID3D11DeviceContext4
+  -> ring slot k: D3D11 texture SHARED | SHARED_NTHANDLE  --NT handle-->  ID3D12Resource --> wgpu::Texture (COPY_SRC only)
+  -> Signal(fence A, n)                                                      |
+  -> UI thread: Queue::add_wait_fence(A, n); copy_texture_to_texture(slot k -> backdrop); Queue::add_signal_fence(B, m); submit
+  -> the writer's next use of slot k: ID3D11DeviceContext4::Wait(B, m)
+```
+
+* **Chosen: D3D11 device on wgpu's adapter, shared NT-handle textures, shared fences.** Documented cross-API route: `IDXGIResource1::
+  CreateSharedHandle` + `ID3D12Device::OpenSharedHandle` for the textures, `ID3D12Device::CreateFence(D3D12_FENCE_FLAG_SHARED)` +
+  `CreateSharedHandle` + `ID3D11Device5::OpenSharedFence` for the fences, `ID3D11DeviceContext4::Signal` / `Wait`. wgpu 30's DX12 hal
+  has exactly the two hooks it needs: `Device::texture_from_raw` with `wgpu::Device::create_texture_from_hal`, and `Queue::add_wait_fence`
+  / `add_signal_fence`, which enqueue `ID3D12CommandQueue::Wait` before and `Signal` after the lists of the next `queue.submit` on the
+  queue wgpu submits to (read in `wgpu-hal-30.0.2/src/dx12/mod.rs`). No CPU wait anywhere; the only `unsafe` is COM calls and the hal
+  wrapping (`share.rs`, each with a SAFETY comment).
+* **Rejected: D3D11On12** (the WGC pool on a device over wgpu's D3D12 queue). No fence would be needed, but WGC on an 11on12 device is
+  not a documented configuration, every WGC copy would be submitted to wgpu's queue from a pool thread, and wgpu's resource-state
+  tracking would have to agree with 11on12's acquire / release states.
+* **Four slots**, never one: the writer cannot touch what the glass reads (fence B), a newer frame replaces an unread one (the glass always
+  gets the newest), and the slot bookkeeping (`SlotTable`) is plain code with unit tests. LB4's first run found a real bug there (an unread
+  frame that was replaced kept its slot, so after 4 frames everything dropped); it is fixed and has a regression test.
+* **Slot textures are `COPY_SRC` only**, declared to wgpu as already in `COPY_SRC`: wgpu never emits a barrier for memory it does not
+  own; D3D12 promotes a shared (simultaneous-access) texture from COMMON to COPY_SOURCE implicitly and decays it back after the submit.
+  wgpu reported 0 validation errors in every run; the D3D12 debug layer's own messages (debugger output) were **not** inspected.
+* **The glass's backdrop texture stays `dbb-glass`'s** (`Gpu::backdrop_texture`, `COPY_DST | COPY_SRC | TEXTURE_BINDING`), so the
+  renderer and its bind groups are untouched; the cost is one region-sized `copy_texture_to_texture` per frame (a few µs of GPU time).
+* **The monitor edge is repeated on the GPU too**: the part of the region that sticks out of the monitor (10 px at scale 1, up to 135
+  px for the dock at 200 %) is filled by doubling copies (`plan_copies`: 16 copies at scale 1, 25 for the widest top bar, 10 for the dock),
+  bit-identical to the CPU path's `fill_off_monitor` (unit-tested against it, and checked live below). Alpha is left as DWM drew it; the
+  shaders read RGB only.
+* `--gpu-path off` is the LB2 CPU path, for A/B. The host-backdrop mirror (LB1) stays on it.
+
+### A3 end-to-end latency (30 runs × 12 steps, pass-through glass, uncapped)
+
+| path | present mode | `drag` p50 / p95 / max frames | steps at B | `anim` p50 / p95 / max | steps at B | pool thread CPU per frame |
+|---|---|---|---|---|---|---|
+| **GPU** | **Mailbox** (new default) | **1 / 1 / 2** (3.6 / 3.6 / 7.1 ms); a second run 1 / 1 / 1 | 360 / 360 | **1 / 2 / 2** (3.6 / 7.1 / 7.1 ms) | 293 / 348 | 0.06 ms |
+| CPU readback | Mailbox | 1 / 1 / 2 | 342 / 360 | 1 / 2 / 3 | 291 / 350 | 0.81 ms (0.38 on anim) |
+| GPU | Fifo (`AutoVsync`, LB2) | 2 / 3 / 4 | 358 / 360 | 1 / 3 / 3 | 290 / 352 | 0.06 ms |
+| CPU readback | Fifo (= LB2) | 2 / 3 / 4 | 358 / 359 | 1 / 2 / 4 | 295 / 355 | 0.81 ms (0.35) |
+| LB2 as recorded (README above) | Fifo | 3 / 4 / 4 | 331 / 360 | 3 / 4 / 5 | 257 / 359 | |
+
+* **Pass bar: p95 ≤ 2 frames, max ≤ 3** (frame = 3.57 ms at 280 Hz): **met by the GPU path with Mailbox**, by the CPU path with Mailbox,
+  missed by both with Fifo. `--test` now judges the lag over the steps that reached B, and, separately, that the steps the *mirror*
+  delivered reach B (at most 2 % lost to newest-frame-wins): the steps of `anim` that never reach B are mostly steps the capture itself
+  coalesced (two stage steps inside one compositor frame: 54 to 62 of 348, the same with every path), not the glass. With the GPU path
+  the glass lost 0 to 2 steps of 360 (CPU path: 18 of 360 on `drag`).
+* **Scale 2** (top bar 2560×74, region 2592×106): GPU + Mailbox `drag` 1 / 2 / 3 (357 / 360), `anim` 1 / 2 / 2; CPU + Mailbox `drag`
+  1 / 2 / 2 but **63 of 360 steps lost by the glass path** (the handler took 1.5 ms per frame, 15 ms at worst, and frames coalesced).
+* **What it would be at other refresh rates**, if the lag stays the same number of whole compositor frames (the capture hand-over is
+  about 0.2 ms and does not scale): the 1 / 1 / 2 of `drag` is 6.9 / 6.9 / 13.9 ms at 144 Hz and 16.7 / 16.7 / 33.3 ms at 60 Hz; the
+  1 / 2 / 2 of `anim` is 6.9 / 13.9 / 13.9 ms and 16.7 / 33.3 / 33.3 ms. The test prints these projections.
+* **Where LB2's 3 to 4 frames went**: removing the CPU readback and upload alone changed nothing (Fifo rows); the present queue did.
+  With `Fifo` (what `AutoVsync` picks, frame latency 1) every present waits for the previous one to be shown; `Mailbox` (DXGI flip model,
+  sync interval 0 without the tearing flag: DWM shows the newest queued buffer, an older one is replaced) took 2 frames off.
+  `Immediate` gave 1 / 1 / 1 on `drag` but needs `DXGI_PRESENT_ALLOW_TEARING` on a composition swap chain and was not adopted.
+  **Product: use `Mailbox` for the refraction mode** (glass-preview and `dbb-win` use `AutoVsync` today).
+* With `LB_VERIFY_GPU=1` (two readbacks per frame on the pool thread) the latency is worse (scale 2 `anim` p95 4, max 6): never run
+  the latency test with it.
+
+### CPU per captured frame (the pass bar is ≤ 0.3 ms; debug build; source at 280 frames per second)
+
+| region | pool thread, GPU path | pool thread, CPU path | UI thread, take one frame (GPU copy + fences / CPU upload) |
+|---|---|---|---|
+| top bar ×1, 2580×57 (0.15 Mpx) | **0.05 ms** (max 0.2 to 0.4) | 0.8 to 0.9 ms | |
+| top bar ×2, 2592×106 (0.27 Mpx) | 0.05 to 0.06 ms | 0.65 to 1.5 ms | |
+| top bar ×2, widest blur, 2696×210 (0.57 Mpx) | **0.05 ms** (0.057 uncapped) | 1.23 ms (max 32 to 40) | 0.10 ms uncapped, 0.21 capped / 0.155, 0.30 |
+| dock ×2, widest blur, 1886×464 (0.88 Mpx) | 0.05 ms (max 0.23) | | 0.22 ms capped |
+
+* **The hand-over of a captured frame to the glass costs 0.05 + 0.10 = 0.16 ms at the 0.57 Mpx size** (CPU path 1.23 + 0.155 = 1.4 ms):
+  the target is met, by a factor of two with room to spare, in a debug build. The cost does not depend on the region size any more
+  (it did: the CPU copy was linear in pixels).
+* A glass draw (take, render, present) costs the UI thread 0.39 ms uncapped and 0.70 ms capped per draw (the capped number includes a
+  cold wake-up); per captured frame that is 0.44 ms uncapped (over the 0.3 target if every frame were drawn) and **0.19 ms with the 60 fps
+  cap** (0.05 + 0.7 × 227 draws / 1120 frames). The cap is what makes the whole bar cheap behind a 280 fps source.
+
+### The 60 fps cap (`--test cap`, run with `LB_THUMB_ONLY=ours`; stage at one colour per compositor frame for 6 s)
+
+56.5 presents per second against a 280 fps source (1 681 mirror frames, 340 taken, 1 341 replaced by newer ones before they were
+drawn): intervals min 17.2 / p50 17.7 / p95 18.1 / max 18.5 ms. **At most 60 holds; the effective cap is about 56 fps** because winit's
+one-shot `WaitUntil` wakes up with about 1 ms of slack (a cap interval of 16.67 ms becomes 17.7). No interval shorter than the cap
+interval. **Newest wins**: after the stage stopped, the last published frame was the last one the glass took (published 1 682, taken
+#1 682). **Idle stays idle**: 0 presents and 0 event-loop wake-ups in 2 s once the stage stopped (the deadline timer exists only while a
+frame waits). The first change after a pause is drawn at once. Without `LB_THUMB_ONLY=ours` this machine's wallpaper and games keep the
+mirror delivering frames, so the last two checks cannot hold there (they did not, 113 presents in 2 s: that is the cap working, at 60
+presents per second behind a busy desktop).
+
+### The fullscreen switch (`--test fullscreen`, 4 and 5 cycles of a monitor-sized borderless window, in the foreground, held 1.5 s)
+
+* **Detection: WinEvents plus a rectangle test, not `SHQueryUserNotificationState`** (`fullscreen.rs`): the hook thread (the same
+  `SetWinEventHook` machinery as the thumbnail tracker, asleep in `GetMessageW`) reacts to foreground change, show / hide / destroy,
+  minimise, cloak, move / size end and the location change of the foreground or fullscreen window; the decision is: the foreground
+  window is visible, not minimised or cloaked, not one of the bar's windows, not a shell window (desktop, taskbar), not click-through,
+  has no `WS_CAPTION`, and its `DWMWA_EXTENDED_FRAME_BOUNDS` cover the whole monitor of the bar. Why not the shell state: it has **no
+  monitor parameter** (a game on this PC's second monitor reads `QUNS_BUSY` all day) and it is a query, so it would have to be polled. It
+  is queried and printed at each transition as a cross-check: it read `QUNS_BUSY` for the test window, as expected. The rule is
+  unit-tested (borderless window yes, maximised framed window no, a window that stops short, the other monitor, a click-through
+  overlay no).
+* **Option B in this spike** = `suspend()`: the capture session is closed and the thumbnails of the mirror are unregistered (the
+  tracker thread acknowledges), the glass keeps its last frame (the shader over a frozen backdrop; the window title says `[OPTION B ...]` and
+  the log says `OPTION B ON`). The product swaps in the DWM host-backdrop glass here. Leaving: `resume()` registers the thumbnails,
+  waits one DWM frame, starts a new session; the first live frame is drawn and logged.
+* **Measured** (p50 / max over 4 cycles, times from the QPC clock): the WinEvent thread decided **18.7 / 21.1 ms** after the window
+  was shown (that includes the test's own window creation and `force_foreground`, about 6 to 25 ms; the clean number is the leave
+  decision, **0.7 / 0.9 ms** after the window is destroyed); the capture was **stopped 31.8 / 46.6 ms after the window was shown, 11.9 / 25.0 ms
+  after the foreground switch returned**; **mirror OS frames during the fullscreen period: 0 in every cycle (9 of 9 over the 5-cycle and
+  4-cycle runs, with the stage animating behind at 280 steps per second); glass presents: 0**; leaving, the **first live frame was drawn 68.0 / 70.8 ms after the
+  window was destroyed** (session start, first frame, glass draw). A stale wake-up (queued before the switch) used to present once
+  during the hold; a wake-up with no new frame now presents nothing.
+* Not covered: exclusive-fullscreen D3D and video players (the rule passes them by construction, not tried), a second monitor's fullscreen
+  app (the rule is per monitor; unit-tested only), hysteresis (a game that flips between fullscreen and windowed makes the bar thrash;
+  the product should wait ~150 ms before leaving option B), a shared hook thread (this watcher is a second one; the product should
+  use the tracker's).
+
+### A1, A4, A5, A6, fidelity
+
+* **A1:** `WDA_NONE` for the stage, the glass, the input window and the mirror, at start, running and exit, in every run.
+* **A4 idle** (GPU path, `LB_THUMB_ONLY=ours`, 10 s phases): still: **app threads 0.64 ms** (LB2 3.75 ms), 0 event-loop wake-ups, 0 glass
+  frames, 0 mirror frames (1 at start), whole process 11.96 ms of which the graphics driver's threads 11.28 ms (the budget as written is
+  again not met by the driver alone). Mouse elsewhere: win-events thread 10.7 ms; over the glass window: 158 ms of app threads (the input
+  window's hit tests, unchanged); animation elsewhere: 0.60 ms, 0 glass frames. The ring, the fences and the cap add no timer and no
+  wake-up.
+* **A5 GPU** (`gpu-usage.ps1` logic, 20 s, top bar ×2, `LB_THUMB_ONLY=ours`, 3D engine; `dwm.exe` with the spike closed 2.82 %, with
+  the snapshot source in the same session as the no-mirror reference):
+
+  | state | `dwm.exe` snapshot | GPU, cap 60 | GPU, uncapped | CPU path, uncapped (LB2 config) | spike: GPU cap 60 | GPU uncapped | CPU uncapped |
+  |---|---|---|---|---|---|---|---|
+  | idle | 2.86 % | 3.05 % | 3.03 % | 3.06 % | 0.00 % | 0.00 % | 0.00 % |
+  | stage animating behind the bar | 6.09 % | **8.84 %** | 10.47 % | 10.61 % | **2.86 %** | 5.16 % | 5.02 % |
+  | stage dragged behind the bar | 4.28 % | **6.22 %** | 6.78 % | 6.55 % | **1.56 %** | 2.52 % | 2.54 % |
+
+  The mirror adds **+2.8 / +1.9 points to `dwm.exe` and costs the spike 2.9 % / 1.6 % with the cap** (LB2, uncapped CPU path: +5.2 / +3.2 and
+  5.85 % / 2.84 %; this session's uncapped CPU path: +4.5 / +2.3 and 5.0 % / 2.5 %). **The GPU path does not change GPU use** (uncapped 5.16 %
+  against 5.02 %: the readback cost the CPU, not the GPU); **the cap does** (about 45 % less for the spike, 37 % less extra for `dwm.exe`).
+  The shader pass times are unchanged (blur H 7 to 9 µs, V 2.6 µs, glass 2.8 µs). 1080p60 video was not available to script.
+* **A6 purity** (GPU path, magenta glass, stage animating, 20 s): **PASS**, 0 of 1 104 frames over the baseline (read back from the
+  glass's backdrop texture), the magenta glass seen at probe B in 5 930 of 5 942 watcher frames.
+* **Fidelity of the GPU path: exact.** `LB_VERIFY_GPU=1` holds every slot (what the glass copies from) against the CPU reference (the
+  frame read back, the edge repeated by `fill_off_monitor`): **0 of 6 084 frames differed** (purity run), 0 of 430 (top bar ×2, widest
+  blur, 25 copies), 0 of 316 and 898 (dock ×2 and ×1, bottom margins), 0 of 1 329, 155, 1 122; and `--test fidelity` shows the glass's
+  backdrop texture, read back, equal pixel for pixel to a frame of the shared ring (`GPU chain` check).
+* **Fidelity against a clean monitor grab is NOT exact on today's desktop, for either path**: 11.6 dB (whole region, top bar ×1) on the
+  GPU path and the same 11.2 to 11.6 dB on the CPU path; the dock ×2 33.5 dB (GPU) and 33.7 dB (CPU). LB2 measured inf dB. What changed
+  is the desktop: the NVIDIA overlay window (`CEF-OSC-WIDGET`, "NVIDIA GeForce Overlay", 2560×1440) is now in the window list and its
+  thumbnail is drawn black over the wallpaper (the left of the region, outside the stage, is black in the mirror and not on the screen).
+  With `LB_THUMB_SKIP=CEF-OSC-WIDGET` only a 210×57 px box at the top left still differs (the cause is not identified; identical for both
+  paths). This is an LB2 finding to fix before shipping (a window like that must be skipped or its thumbnail composed with its
+  alpha), not an LB4 regression, and it also means the mirror can show black behind a bar on a PC with that overlay on.
+
+### What the product needs (library changes; none were made here)
+
+* **`dbb-glass`: nothing required.** The glass already samples a texture the harness owns. Optional, saves one region-sized copy per
+  frame: let the renderer take its backdrop as a view per ring slot (e.g. `GlassRenderer::with_backdrops(&[&Texture])` and a
+  `set_backdrop(index)`), so the shader samples the shared slot directly.
+* **`dbb-win`** (surface creation): its surface configuration hard-codes `PresentMode::AutoVsync` (`surface.rs:155`, asserted by
+  a unit test); the refraction mode needs a **`Mailbox`** option there (check `caps.present_modes`, fall back to `AutoVsync`). The
+  capture device is made from the wgpu device's adapter LUID (`share.rs` reads it through `Device::as_hal`), so dbb-win needs to hand out
+  the `wgpu::Device` only; keep `Dx12SwapchainKind::DxgiFromVisual`.
+* **`share.rs` and `wgc.rs` (`on_frame_gpu`) are the pieces to lift**, with `fullscreen.rs`, `pacing.rs` and the tracker's pause / resume.
+  Root `Cargo.toml` got two `windows` features, `Win32_Graphics_Direct3D12` and `Win32_Security` (wgpu-hal already enables both).
+  `Win32_UI_Accessibility` is still missing from the root (WinEvents stay declared by hand).
+* **A resize of the region is not handled**: the ring's textures have the size of the region at start (`set_region` of the mirror is
+  still untested, as in LB2). The product recreates the ring on a resize.
+
+### Not run, or not conclusive
+
+* **A2 NVIDIA** (steps below), not claimed. A real video behind the bar and a real mouse drag were not run (the stage stands in).
+* A second monitor, HDR, other DPI. The fullscreen switch with a real game or video player. `--source mirror-backdrop` (LB1) was
+  only compiled.
+* The D3D12 debug layer's messages. Release-build numbers (everything above is a debug build).
+
 ## A2 NVIDIA check: steps for the owner
 
 Not run, not claimed. M2 passed its gates, so this is the check that decides whether it can ship: does a window capture of a
@@ -604,8 +828,9 @@ proves nothing.
 
 ## Known limits
 
-- Frames are CPU readbacks and uploads (LB4 is the GPU path). The glass presents `AutoVsync` with frame latency 1 like
-  glass-preview; that is part of every measured lag.
+- `mirror-thumbs` frames stay on the GPU by default (LB4); `--gpu-path off`, the other sources and the host-backdrop mirror use
+  CPU readbacks and uploads. The glass presents `Mailbox` with frame latency 1 (`LB_PRESENT=fifo` for glass-preview's `AutoVsync`);
+  the present queue is part of every measured lag.
 - Only the primary monitor, one glass, no moving or resizing (so `set_region` and the monitor-change paths are not
   exercised; the mirror's `set_region` moves and resizes the window, the sprite or the thumbnails (a command to the tracker
   thread) and is untested; the capture session is not re-made at the new size).
@@ -629,7 +854,9 @@ read-only: `GlassPipeline` / `BlurPipeline` / `GlassRenderer::with_pipelines` (L
 `GlassParams`. No change to glass-shader or glass-preview was needed. LB1 adds `windows-numerics` 0.3 (the `Vector2` of
 the Composition API; the version `windows` itself uses) and the `windows` features `UI_Composition`,
 `UI_Composition_Desktop`, `System`, `Foundation_Numerics`, `Win32_System_WinRT_Composition`, `Win32_System_Power`,
-`Win32_System_Registry` and `Win32_UI_Input_KeyboardAndMouse`. LB2 needed no new crate and no new `windows` feature
+`Win32_System_Registry` and `Win32_UI_Input_KeyboardAndMouse`. LB4 needed no new crate; it added `Win32_Graphics_Direct3D12` and `Win32_Security` to the root
+manifest's `windows` features (wgpu-hal already enables both, so no rebuild) and uses `wgpu::hal::api::Dx12` (`Device::texture_from_raw`,
+`Queue::add_wait_fence` / `add_signal_fence`) and `wgpu::Device::create_texture_from_hal`. LB2 needed no new crate and no new `windows` feature
 (`DwmRegisterThumbnail` and friends are in `Win32_Graphics_Dwm`, `EnumWindows` and the menu functions in
 `Win32_UI_WindowsAndMessaging`, `SetWinEventHook` is declared by hand through `user32` because the root manifest, which this
 spike does not edit, lacks `Win32_UI_Accessibility`; `SetWindowRgn` and `ExtCreateRegion` are in `Win32_Graphics_Gdi`).

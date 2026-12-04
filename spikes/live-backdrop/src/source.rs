@@ -29,6 +29,7 @@ use std::{
 
 use crate::{
     layout::Region,
+    share::{GpuFrame, GpuHandles},
     sys::{affinity::Registry, win::MonitorInfo},
 };
 
@@ -123,15 +124,27 @@ pub struct SourceContext {
     pub wake: Wake,
     /// The `--out` directory: a source may drop diagnostic pictures there.
     pub out: PathBuf,
+    /// The glass's wgpu device and queue when the GPU path is on (`--gpu-path on`, the default):
+    /// a source that can deliver [`FrameData::Gpu`] frames does; `None` means CPU frames.
+    pub gpu: Option<GpuHandles>,
 }
 
-/// One delivered backdrop: `region` of the virtual desktop, BGRA, tightly packed
-/// (`region.w * region.h * 4` bytes). Pixels outside the monitor repeat its edge.
-#[derive(Clone, Debug)]
+/// The pixels of a frame: in CPU memory (the LB0 to LB2 path, uploaded with `write_texture`) or in a
+/// slot of the shared GPU ring (LB4: never touched by the CPU).
+#[derive(Debug)]
+pub enum FrameData {
+    /// BGRA, tightly packed (`region.w * region.h * 4` bytes).
+    Cpu(Vec<u8>),
+    Gpu(GpuFrame),
+}
+
+/// One delivered backdrop: `region` of the virtual desktop. Pixels outside the monitor repeat its
+/// edge (on the CPU for [`FrameData::Cpu`], by the copy plan of `share.rs` for [`FrameData::Gpu`]).
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct BackdropFrame {
     pub region: Region,
-    pub bgra: Vec<u8>,
+    pub data: FrameData,
     /// When the OS composed the frame, in `win::qpc_100ns` units; 0 when the source cannot
     /// tell (a snapshot).
     pub captured_at: i64,
@@ -144,11 +157,45 @@ impl BackdropFrame {
         debug_assert_eq!(bgra.len() as u64, region.pixels() * 4);
         Self {
             region,
-            bgra,
+            data: FrameData::Cpu(bgra),
             captured_at,
             seq,
         }
     }
+
+    pub fn gpu(region: Region, frame: GpuFrame, captured_at: i64) -> Self {
+        let seq = frame.seq;
+        Self {
+            region,
+            data: FrameData::Gpu(frame),
+            captured_at,
+            seq,
+        }
+    }
+
+    /// The CPU pixels; empty for a GPU frame (the tests that need pixels of a GPU frame read
+    /// the glass's backdrop texture back instead).
+    pub fn bgra(&self) -> &[u8] {
+        match &self.data {
+            FrameData::Cpu(b) => b,
+            FrameData::Gpu(_) => &[],
+        }
+    }
+
+    /// The CPU buffer, to give back to the source for reuse; `None` for a GPU frame.
+    pub fn into_bgra(self) -> Option<Vec<u8>> {
+        match self.data {
+            FrameData::Cpu(b) => Some(b),
+            FrameData::Gpu(_) => None,
+        }
+    }
+}
+
+/// A CPU copy of a delivered frame (what the tests keep).
+#[derive(Clone, Debug)]
+pub struct CpuFrame {
+    pub region: Region,
+    pub bgra: Vec<u8>,
 }
 
 /// A pixel of the source's region, in region-local pixels, read from every OS frame.
@@ -240,6 +287,23 @@ impl FrameRing {
             .map(|(t, f)| (f.clone(), t - time))
     }
 
+    /// The capture time of a kept frame whose colours equal `bgra`, pixel for pixel (alpha ignored).
+    pub fn find_equal(&self, bgra: &[u8]) -> Option<i64> {
+        let frames = self.frames.lock().unwrap_or_else(|p| p.into_inner());
+        frames
+            .iter()
+            .rev()
+            .find(|(_, f)| {
+                f.len() == bgra.len()
+                    && f.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(bgra.as_chunks::<4>().0)
+                        .all(|(a, b)| a[..3] == b[..3])
+            })
+            .map(|(t, _)| *t)
+    }
+
     /// Every kept frame whose capture time is within `span` (100 ns) of `time`, as `(offset,
     /// frame)` with the offset from `time`.
     pub fn around(&self, time: i64, span: i64) -> Vec<(i64, Vec<u8>)> {
@@ -310,6 +374,16 @@ pub trait BackdropSource {
 
     /// The harness re-raised the glass (z-order): a mirror puts itself right under it.
     fn glass_raised(&mut self) {}
+
+    /// Option B (a fullscreen app covers the bar's monitor): stop capturing and drop every
+    /// per-window resource that costs DWM or the CPU something. No frame is delivered until
+    /// [`resume`](Self::resume); the last one the harness took stays on the glass.
+    fn suspend(&mut self) {}
+
+    /// Leaves option B: capture again; the next frame is a live one.
+    fn resume(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Stops delivery and destroys the source's windows and sessions. Also called on drop
     /// paths, so it must be safe to call twice.

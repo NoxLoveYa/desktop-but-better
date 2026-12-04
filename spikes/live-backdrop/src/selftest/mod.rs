@@ -11,10 +11,12 @@
 
 pub mod analysis;
 mod cadence;
+mod cap;
 mod content;
 mod desktop;
 pub mod dump;
 mod fidelity;
+mod fullscreen;
 mod clicks;
 mod idle;
 mod latency;
@@ -177,6 +179,8 @@ pub fn spawn(env: TestEnv, test: TestKind) -> Result<JoinHandle<()>, String> {
                 TestKind::Popups => popups::run(&env),
                 TestKind::Shadow => shadow::run(&env),
                 TestKind::Desktop => desktop::run(&env),
+                TestKind::Cap => cap::run(&env),
+                TestKind::Fullscreen => fullscreen::run(&env),
             };
             finish(&env, &report);
             let _ = env.proxy.send_event(UserEvent::Quit);
