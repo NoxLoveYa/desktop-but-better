@@ -15,14 +15,19 @@
 //!   input window, no global state, so a bar and a dock can live in one process.
 //! * [`text`]: one line of CPU text, rasterised with GDI.
 //! * [`surface`]: the wgpu device and the DirectComposition (premultiplied alpha) surface of a
-//!   glass window, and the surface of an ordinary opaque window.
+//!   glass window (vsynced, or `Mailbox` when offered), and the surface of an ordinary opaque
+//!   window.
 //!
-//! Capture and the backdrop sources are not here yet; they move in once the live backdrop has
-//! settled on a source. `unsafe` is allowed in this crate, in small blocks with a `SAFETY`
-//! comment.
+//! * [`backdrop`]: the live backdrop, the pixels behind a glass window without display affinity:
+//!   the [`backdrop::BackdropSource`] trait, the DWM-thumbnail mirror
+//!   ([`backdrop::ThumbnailMirror`]) with its window tracker, the GPU-only frame path (shared
+//!   textures and fences into wgpu), the 60 fps cap and fullscreen detection.
+//!
+//! `unsafe` is allowed in this crate, in small blocks with a `SAFETY` comment.
 
 #![cfg(windows)]
 
+pub mod backdrop;
 pub mod clock;
 pub mod dpi;
 pub mod hit_test;
