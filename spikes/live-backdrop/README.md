@@ -6,7 +6,9 @@ package **LB1** (the host-backdrop mirror, `--source mirror-backdrop`, a **negat
 results"](#lb1-results-m1-host-backdrop-mirror)) and package **LB2** (the thumbnail mirror, `--source mirror-thumbs`, a
 **working live source with two known costs**: **read ["LB2 results"](#lb2-results-m2-thumbnail-mirror) first**) and package **LB4**
 (the GPU-only path for `mirror-thumbs`, the 60 fps cap and the fullscreen switch to option B: **["LB4
-results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch) has the latest numbers**). The per-window capture of
+results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch) has the latest numbers**) and package **LB2b-1** (window
+shadows through grown thumbnails, and the fidelity rule that brought `mirror-thumbs` back to an exact copy of the screen: ["LB2b-1
+results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule)). The per-window capture of
 LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
 
 ```
@@ -35,10 +37,12 @@ Nothing here sets a display affinity; every window of ours is checked for it (A1
 | sources | `src/snapshot.rs`, `src/leaky.rs` | `snapshot`: one clean monitor grab at start (not live). `monitor`: a live monitor capture that contains our own glass (leaky control, must fail purity). |
 | mirror (LB1, LB2) | `src/mirror.rs`, `src/wgc.rs` | The mirror window (styles, z-order directly under the glass, hide variants `cloak\|under\|offscreen\|alpha`) and the `CreateForWindow` capture session that turns it into frames (off-monitor edge repeat, dirty-region bookkeeping, diagnostics, per-frame probe log and frame ring for the tests). What fills the window is the only difference between the two mirrors: |
 | LB1 fill | `src/mirror_backdrop.rs` | `mirror-backdrop`: a Windows.UI.Composition host-backdrop sprite. Negative result. |
-| LB2 fill | `src/mirror_thumbs.rs`, `src/windows_set.rs` | `mirror-thumbs`: one `DwmRegisterThumbnail` per window behind the region (`ThumbSet`: diff, draw order, `rcSource`/`rcDestination` clipped to the region), kept in z-order by `SetWinEventHook` out of context on a thread of its own (`WinEventWatcher`; `ThumbTracker` handles the events; `behind()` is the `EnumWindows` filter incl. the occlusion cull). No timers, no polling. |
+| LB2 fill | `src/mirror_thumbs.rs`, `src/windows_set.rs` | `mirror-thumbs`: one `DwmRegisterThumbnail` per window behind the region (`ThumbSet`: diff, draw order, `rcSource`/`rcDestination` = the window rectangle **grown by its shadow margin** (LB2b-1), 1:1, clipped by DWM), kept in z-order by `SetWinEventHook` out of context on a thread of its own (`WinEventWatcher`; `ThumbTracker` handles the events; `behind()` is the `EnumWindows` filter: `skip_reason` (the fidelity rule), the grown rectangle meets the region, the occlusion cull). No timers, no polling. |
+| shadow margin (LB2b-1) | `src/shadow_margin.rs` | `Margin`, `SHADOW_MARGIN_96` (48 / 40 / 48 / 88 px at 96 DPI), `shadow_margin(dpi)` (scaled, rounded up), `window_margin(hwnd)` (`GetDpiForWindow`; zero with `LB_SHADOW=0`), `reach`. Pure parts unit-tested. |
+| window facts (LB2b-1) | `src/window_detail.rs` | Class, process, styles, display affinity, cloak value, layered attributes (`layered_opacity`), owner, `DWMWA_EXTENDED_FRAME_BOUNDS`, as one line (`describe_detail`): the evidence behind the fidelity rule and the input of the shadow test. |
 | stage | `src/stage.rs` | A plain Win32 window on its own thread (sleeps in `GetMessageW`): vertical bars 8 px wide in a 16-colour palette, or a single colour that steps through the palette. Scripted per compositor frame (`DwmFlush`). Topmost, created before the glass. LB2 added: a framed style (title bar, DWM shadow), `place_below` (a z-order swap that does not cross the glass), and popups opened by script (a real `#32768` menu through `TrackPopupMenuEx`, a tooltip-style window). |
 | frame watcher | `src/watch.rs` | WGC monitor session with `MinUpdateInterval` 1 ms, reads probe pixels of every compositor frame. A test tool: it runs during tests only. |
-| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs`, `desktop.rs`; pure analysis in `analysis.rs`, BMP dump. |
+| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs` (LB2b-1: three placements, active and inactive, zones, `shadow_reach.rs`: the margin measurement), `desktop.rs`; pure analysis in `analysis.rs`, BMP dump. |
 | plumbing | `src/sys/` | Win32 helpers, the A1 affinity registry, process/thread CPU time, WGC capture sessions and GPU readers. |
 | app | `src/app.rs`, `src/main.rs`, `src/cli.rs`, `src/shared.rs` | winit loop (`ControlFlow::Wait`), start-up order, CLI, state shared with the test driver thread. |
 
@@ -84,6 +88,11 @@ which is how the idle test is run on a desktop where a game or a live wallpaper 
 (leave classes out), `LB_OCCLUDE=0` (switch the occlusion cull off), `LB_LOG_EVENTS=1` (print every structural WinEvent),
 `LB_MIRROR_REDIRECT=1` (give the mirror window a redirection bitmap; not needed, the default `WS_EX_NOREDIRECTIONBITMAP`
 window gets its thumbnails captured).
+
+Switches of LB2b-1 (diagnostics): `LB_SHADOW=0` (the LB2 layout: thumbnails of the window rectangle only, no shadow; the negative
+control of `--test shadow`), `LB_LOG_THUMBS=1` (print every thumbnail DWM shows as its no-preview placeholder and that is hidden),
+`LB_STAGE_ALPHA=N` (the stage as a layered window at alpha N, to see the mirror compose a partly transparent window: with N = 128 the
+fidelity test must still pass, and fails with 20.7 dB when the thumbnail opacity is left at 255).
 
 Switches of LB4 (diagnostics): `LB_PRESENT=fifo|mailbox|immediate|auto` (the swap chain's present mode; **default `mailbox`**, LB2 and
 glass-preview used `AutoVsync` = `fifo`; see "LB4 results"), `LB_VERIFY_GPU=1` (every GPU frame is read back and held against the CPU
@@ -163,7 +172,11 @@ delivers one frame and is pure by construction; `--source monitor` (the leaky co
 **Fidelity: `--test fidelity`** (the LB1 content gate, built here for every source). Pass-through glass over a static stage;
 the newest source frame is compared with a clean monitor grab of the same rectangle (glass cloaked, one `DwmFlush`, a new
 WGC session whose first frame is composed after that): **PSNR ≥ 40 dB and largest channel difference ≤ 8** (threshold G).
-Prints the number and bounding box of pixels over the limit; both images go to `out/` as BMP.
+Prints the number and bounding box of pixels over the limit; both images go to `out/` as BMP. LB2b-1: the comparison is taken again up
+to 5 times while it fails (a live wallpaper can move between the two captures); when pixels differ it also prints the count per band of 8
+region rows, the PSNR of the rows above the first differing band, and the detail line (`window_detail::describe_detail`: class, process,
+rectangle, styles, affinity, cloak, layered attributes, owner) of every visible window that reaches the box that differs, with the verdict
+of the filter (`in the mirror` or `SKIPPED: <reason>`).
 
 **Content: `--test content`** (LB1 gate 1). Pass-through glass over a static bar stage. The source frame and a clean
 monitor grab are cut to the part of the region the stage covers: the source there must not be uniform (luma std > 2), the
@@ -194,9 +207,17 @@ colour in every compositor frame. Run it with the mirror and with `--source snap
   not behind it) over the probe column; the driver sends the glass a re-raise as soon as the popup shows at A (a stand-in for the
   shell keeping the bar above popups); lag from "popup at A" to "popup in the mirror" and back, with where the time went.
   A third variant opens a tooltip-style window directly below the mirror (behind the glass, no re-raise). Pass: ≤ 3 frames.
-- **`--test shadow`**: a framed window (title bar, rounded corners, DWM shadow) with its left edge in the middle of the region;
-  the mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window, the shadow strip,
-  the invisible resize border (inside the window rectangle, outside the visible frame) and the visible window.
+- **`--test shadow`** (LB2b-1): a framed window (title bar, rounded corners, DWM shadow) in up to three placements, each inactive
+  and then active (made the foreground window with `force_foreground`): `left-edge` (its left edge in the middle of the region),
+  `below-topbar` (top shadow reaches into a top bar's region; run with the default `--bar topbar`) and `above-dock` (bottom shadow
+  falls into a dock's region; run with `--bar dock`); the placements that do not fit the bar are named and skipped, so the three
+  need two runs. The mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window and its
+  shadow reach, the shadow strip, the shadow corner (diagonal), the invisible resize border (inside the window rectangle, outside the
+  visible frame) and the visible window. **Pass:** every shadow zone >= 50 dB and max difference <= 2 levels, the visible window max
+  <= 1 (and >= 80 dB for zones of 10 000 px or more). Pixels that already differ from the screen *before* the test window is shown
+  (a translucent taskbar, a live wallpaper) are excluded, and a measurement that fails is taken again up to 5 times (a live wallpaper
+  moves between the two captures). It ends with `shadow_reach.rs`: the shadow reach per side, inactive and active, on a white
+  backdrop window, held against the margin. `LB_SHADOW=0 ... --expect fail` is the negative control.
 - **`--test desktop`**: the class tree under `Progman`/`WorkerW`, and a hidden off-screen window the size of `Progman` holding one
   thumbnail of it, captured to `out/desktop-progman.bmp` with the picture statistics.
 - **Fidelity and content** now pair the clean monitor grab with the mirror frame of the **same compositor frame** (the source
@@ -218,9 +239,17 @@ colour in every compositor frame. Run it with the mirror and with `--source snap
   not behind it) over the probe column; the driver sends the glass a re-raise as soon as the popup shows at A (a stand-in for the
   shell keeping the bar above popups); lag from "popup at A" to "popup in the mirror" and back, with where the time went.
   A third variant opens a tooltip-style window directly below the mirror (behind the glass, no re-raise). Pass: ≤ 3 frames.
-- **`--test shadow`**: a framed window (title bar, rounded corners, DWM shadow) with its left edge in the middle of the region;
-  the mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window, the shadow strip,
-  the invisible resize border (inside the window rectangle, outside the visible frame) and the visible window.
+- **`--test shadow`** (LB2b-1): a framed window (title bar, rounded corners, DWM shadow) in up to three placements, each inactive
+  and then active (made the foreground window with `force_foreground`): `left-edge` (its left edge in the middle of the region),
+  `below-topbar` (top shadow reaches into a top bar's region; run with the default `--bar topbar`) and `above-dock` (bottom shadow
+  falls into a dock's region; run with `--bar dock`); the placements that do not fit the bar are named and skipped, so the three
+  need two runs. The mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window and its
+  shadow reach, the shadow strip, the shadow corner (diagonal), the invisible resize border (inside the window rectangle, outside the
+  visible frame) and the visible window. **Pass:** every shadow zone >= 50 dB and max difference <= 2 levels, the visible window max
+  <= 1 (and >= 80 dB for zones of 10 000 px or more). Pixels that already differ from the screen *before* the test window is shown
+  (a translucent taskbar, a live wallpaper) are excluded, and a measurement that fails is taken again up to 5 times (a live wallpaper
+  moves between the two captures). It ends with `shadow_reach.rs`: the shadow reach per side, inactive and active, on a white
+  backdrop window, held against the margin. `LB_SHADOW=0 ... --expect fail` is the negative control.
 - **`--test desktop`**: the class tree under `Progman`/`WorkerW`, and a hidden off-screen window the size of `Progman` holding one
   thumbnail of it, captured to `out/desktop-progman.bmp` with the picture statistics.
 - **Fidelity and content** now pair the clean monitor grab with the mirror frame of the **same compositor frame** (the source
@@ -779,6 +808,9 @@ presents per second behind a busy desktop).
   With `LB_THUMB_SKIP=CEF-OSC-WIDGET` only a 210×57 px box at the top left still differs (the cause is not identified; identical for both
   paths). This is an LB2 finding to fix before shipping (a window like that must be skipped or its thumbnail composed with its
   alpha), not an LB4 regression, and it also means the mirror can show black behind a bar on a PC with that overlay on.
+  **Resolved in LB2b-1** (top bar inf dB again; the 210×57 box was the 16×16 layered message windows of Tao, winit and the like, whose
+  thumbnails DWM fills with a "no preview" placeholder; the dock keeps a 33 dB gap that is the translucent Windows taskbar, not a
+  thumbnail error of the kind above): see ["LB2b-1 results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule).
 
 ### What the product needs (library changes; none were made here)
 
@@ -801,6 +833,126 @@ presents per second behind a busy desktop).
 * A second monitor, HDR, other DPI. The fullscreen switch with a real game or video player. `--source mirror-backdrop` (LB1) was
   only compiled.
 * The D3D12 debug layer's messages. Release-build numbers (everything above is a debug build).
+
+## LB2b-1 results (shadows through grown thumbnails, and the fidelity rule)
+
+**Verdict.** Both parts work. (1) **Shadows:** growing each thumbnail's `rcSource` by a per-side margin gives DWM's own shadow, exact:
+every shadow zone **inf dB, max difference 0** (the doc asked >= 50 dB, <= 2), inactive and active, in the three placements; with
+`LB_SHADOW=0` (the LB2 layout) the same test fails with up to 54 levels. (2) **Fidelity:** the mirror matches a clean monitor grab again,
+**top bar inf dB / max 0** (scale 1 and 2), with a rule that names no class. **One gap remains and is not a thumbnail bug: the dock
+reads 33.3 dB because the Windows 11 taskbar is translucent** (below). Machine as LB0 to LB4 (RTX 5080, 2560×1440 at 280 Hz, Windows 11
+26300, **96 DPI on both monitors**, debug build, the owner's desktop in use: Wallpaper Engine, Chrome, Discord, the NVIDIA overlay).
+
+### The fidelity rule (`windows_set::skip_reason`, `mirror_thumbs::is_placeholder`, `ThumbSet::lay_out`)
+
+The mirror holds the windows DWM composes on the monitor, and a thumbnail draws what a window's DWM surface holds. Where those differ,
+the mirror is wrong. Found on today's desktop, bisected with `LB_THUMB_ONLY` (windows of ours + one class at a time) and dumped with
+`describe_detail` for every window that reaches the box that differs (`--test fidelity` prints that dump whenever a pixel differs):
+
+| window | what it is | what DWM does on the screen | what its thumbnail drew | rule |
+|---|---|---|---|---|
+| `CEF-OSC-WIDGET` "NVIDIA GeForce Overlay", 2560×1440, process `NVIDIA Overlay.exe` | `WS_EX_LAYERED` + `LWA_ALPHA` **alpha 0**, tool window, visible, not cloaked, `WDA_NONE` | nothing | **opaque black** over the whole region (11.2 dB) | **skip a layered window with `LWA_ALPHA` and alpha 0** (it is invisible by definition); a partial alpha is **thumbnailed at that opacity** (`DWM_TNP_OPACITY` = alpha) |
+| six 16×16 windows at (0,0): `Tao Thread Event Target` ×2, `Winit Thread Event Target` ×2 (one is ours), `dev.bettermic.app-sic`, `dev.bettercam.app-sic` | `WS_EX_LAYERED` with **per-pixel alpha that was never painted** (`GetLayeredWindowAttributes` fails), `WS_EX_TRANSPARENT`, `WS_EX_NOACTIVATE`, tool windows, visible | nothing (a layered window with no bitmap is not drawn) | DWM's **"no preview" placeholder**: a white-to-grey gradient with a window icon, **200×109 px regardless of the window's size**, drawn at the destination rectangle's origin: **exactly the 210×57 box** of the LB4 open issue (200 + the 10 px of the region left of the monitor, 57 rows) | **hide a thumbnail whose `DwmQueryThumbnailSourceSize` is 200×109 while the window is not about that size** (a window with a real surface reports its own size, less its invisible border) |
+
+Evidence: with only our windows and `Progman` in the mirror the 210×57 box is absent; adding one of the 16×16 windows brings it back
+(39 330 pixels = the stage's 27 360, which `LB_THUMB_ONLY` removes, + 11 970 = 210×57). `DwmQueryThumbnailSourceSize` reported
+**(200, 109) for every one of them and the true size for every other window** (Chrome (2560, 1392) for a 2576×1408 window, `Progman`
+(2560, 1440), the stage (480, 114)). `--test fidelity` after the rule, top bar: **inf dB, max 0**, in 1 of 1 comparison (scale 1 and 2).
+
+* What the rule does **not** need: a class list. `LB_THUMB_SKIP` stays a diagnostic. The two causes above are two properties of a
+  window, read from the window itself (the layered attributes) or from DWM's answer for its thumbnail (the source size).
+* **Checked and not found on this desktop:** a display affinity (`GetWindowDisplayAffinity` was `WDA_NONE` for every visible window, ours
+  included, since nothing here may set one: not testable, no rule added), a cloaked window that is visible (already skipped:
+  `TextInputHost`, `ThumbnailDeviceHelperWnd`, `EdgeUiInputTopWndClass` are `DWM_CLOAKED_APP/SHELL`), off-monitor and zero-size windows
+  (the rectangle test), owned tool windows that DWM never draws (the owned `SDL_app` windows of `steamwebhelper` are hidden, not visible).
+* **Cost.** `DwmQueryThumbnailSourceSize` is about 50 µs for a window with content and **about 1 ms for a placeholder** (DWM makes the
+  picture), so it is asked once per window and the answer is remembered (`ThumbSet::placeholders`, forgotten when the window leaves the
+  list) and asked again when that window announces itself (any WinEvent for it: `recheck`). The tracker's 5 rebuilds of a start-up cost 7
+  to 8 ms in the handler (10 ms before LB2b-1; 38 ms when the query was repeated at every rebuild). A thumbnail is laid out again only
+  when its rectangle or layered opacity changed (an unchanged `DwmUpdateThumbnailProperties` would still make DWM produce a mirror frame).
+* **Known limit.** A layered window's alpha and a placeholder window's first paint are **not announced by any WinEvent**: a window that goes
+  from alpha 0 to 255 (the NVIDIA overlay appearing) stays out of the mirror until the next structural event (show, reorder, foreground
+  change), and a placeholder window that starts painting stays hidden until it shows, moves or is uncloaked. The overlay is on screen for
+  seconds and a foreground change comes with it, but this is not measured; the product should re-read the alpha of the few layered
+  windows over the region on its own events.
+* **Partial alpha, verified live** (`LB_STAGE_ALPHA=128`): with the opacity of the thumbnail set from the layered alpha the fidelity test
+  gives **inf dB / max 0**; with it left at 255 it gives **20.7 dB / max 102**. So the thumbnail ignores `LWA_ALPHA` and the mirror must
+  apply it.
+
+### The remaining gap: a translucent taskbar (the dock)
+
+`--test fidelity --bar dock`: **33.3 dB, max 36 to 37** in every run (LB4 recorded 33.5 dB and called it unexplained; LB2 recorded inf, so
+the taskbar must have been solid or hidden then; not checked). **Every difference is in the rows of `Shell_TrayWnd`** (region rows 48 to
+110 of 0..110; the 8-row bands above that have 0 pixels over 8 levels, and rows 0..48 are **inf dB, max 0**; in a run where the live
+wallpaper moved between the two captures: 59.6 dB, max 7). The Windows 11 taskbar is composed over a **blurred backdrop** with the wallpaper's
+colour in it (the clean grab shows a red tint under the red part of the wallpaper); its thumbnail is the window's own surface, a flat
+dark grey (35, 35, 35): the thumbnail has no backdrop, and DWM does not apply one to a thumbnail. The mirror and the screen then differ by
+the tint, up to 37 levels, in about 1 160 pixels per 8 rows (where the wallpaper is bright). `DwmGetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`
+says `DWMSBT_AUTO` for it, so the window does not announce the effect, and a mirror with a redirection bitmap
+(`LB_MIRROR_REDIRECT=1`) gives the same. Skipping the taskbar (`LB_THUMB_SKIP=Shell_TrayWnd`) is **worse** (22.5 dB, max 173): the wallpaper
+then shows where the screen shows a dark bar. **Not fixed, and not fixable with thumbnails.** For the product, where the Windows taskbar is
+hidden and the dock is ours, the gap goes away; any other window composed over a backdrop (Mica, acrylic, blur-behind: a translucent
+Terminal, Settings) has the same error under the glass. The doc's gate (>= 40 dB at the dock) is therefore **not met on a desktop with the
+taskbar showing**; it is met over the rows without a backdrop window. Owner decision: accept, or hide the taskbar for the dock runs.
+
+### Shadows: the layout and the numbers
+
+* **Layout** (`mirror_thumbs::layout_thumbnail(window, margin, region)`): `rcSource` = `(-m.left, -m.top, w + m.right, h + m.bottom)` (negative,
+  past the window), `rcDestination` = the same rectangle in mirror coordinates, 1:1, **no hand clipping** (DWM clips the destination to the
+  mirror; a window that sticks out keeps its whole rectangle). `behind()` and the move handler use the grown rectangle, so a window whose
+  shadow alone reaches the region joins the list. Z-order is unchanged: a shadow is part of its own window's thumbnail.
+* **The margin was too short at the top.** Measured from `GetWindowRect` on a white backdrop (`shadow_reach.rs`, 96 DPI, the outermost pixel
+  darker than 255; levels below white at the darkest pixel in brackets):
+
+  | window | left | top | right | bottom |
+  |---|---|---|---|---|
+  | inactive | 35 (17) | **13 (16)** | 36 (18) | 70 (44) |
+  | **active** | 38 (32) | **30 (27)** | 38 (33) | 72 (68) |
+
+  The design note had 37 / 13 / 35 / 69 and said active and inactive are identical. **They are not at the top**: an active window's top
+  shadow is 30 px tall and twice as dark. With the note's margin of 16 the first run failed the active `below-topbar` case (clear zone,
+  max 4 levels, 601 px, screen rows y 34..36 = 17 to 19 px above the window); the margin is now **48 / 40 / 48 / 88** (headroom 1.26 to
+  1.33 over the active reach). `shadow_margin(dpi)` scales each side by `dpi / 96`, rounded up.
+* **Shadow acceptance** (`--test shadow`, one run per bar; "px" are the pixels judged in the zone after the baseline exclusion; every
+  line below is *inf dB, max difference 0* unless stated):
+
+  | placement | state | clear | shadow strip | corner | invisible border | visible window |
+  |---|---|---|---|---|---|---|
+  | `left-edge` (top bar) | inactive / active | 88 500 px | 3 792 px | none in the region | 573 px | 17 090 px: 83.8 / 82.7 dB, max 1 |
+  | `below-topbar` (top bar) | inactive / active | 94 407 px | 12 739 px | 2 809 px | none (window below the region) | none |
+  | `left-edge` (dock) | inactive / active | 29 373 px | 5 546 px | none | 2 707 px | 30 169 px: 89.9 dB, max 1 |
+  | `above-dock` (dock) | inactive / active | 24 453 px | **33 143 px** | 6 373 px | 2 690 px | 1 136 px: max 1 (PSNR 77.4 / 73.9 dB, not judged: under 10 000 px) |
+
+  **Negative control**, `LB_SHADOW=0 --bar dock --test shadow --expect fail`: **fails as it must**: `above-dock` shadow strip **29.1 dB (inactive,
+  max 35) and 25.0 dB (active, max 54)**, 18 996 and 20 511 px over 2 levels; corner 45.4 dB (max 13) and 41.4 dB (max 22); `left-edge`
+  strip 38.0 dB (max 16) and 31.9 dB (max 27). The clear, border and window zones stay exact, so the failure is the shadow and only it.
+  The `above-dock` window stands 10 px into the region, so its bottom shadow (up to 68 levels) covers the dock.
+* **The baseline exclusion** is needed on the dock: before the test window is shown, 19 000 to 27 000 of 91 242 px already differ from the
+  screen (the translucent taskbar and the wallpaper beneath it). Those pixels are left out of the zones (a difference of 1 level or more in
+  any of three measurements), so the zones judge what the test window adds. Without it the dock's clear zone failed at 32 dB in every
+  placement, with or without shadows (that run is how the taskbar was found). On the top bar the baseline excluded 0 to 13 000 px, all
+  wallpaper noise.
+* **DPI.** `shadow_margin` scaling and rounding are unit-tested at 96, 120, 144, 192 and 106 DPI (the reach at 96 DPI times the scale,
+  rounded up). **No real run at another DPI:** both monitors are 96 DPI and a display scale cannot be changed without disturbing the owner's
+  desktop. Whether the shadow really scales linearly with the DPI (DWM draws it from fixed layer assets in DIPs) is [U]; `shadow_reach.rs`
+  re-measures it on any machine and prints measured / margin per side (run `--test shadow` at 125 %, 150 % and 200 %).
+* **Gates rerun** (top bar, scale 1, GPU path, `--hide cloak`, final build): `drag` end to end **1 / 1 / 2 frames** (p50 / p95 / max, 3.6 / 3.6 / 7.1 ms),
+  359 of 359 steps seen; `anim` **1 / 2 / 2** frames; `purity` **PASS**, 0 of 1 626 frames over the baseline; `order` **PASS**, lag
+  0 / 1 / 2 frames; `content` **PASS**; `fidelity` top bar **PASS**; `A1`: `WDA_NONE` everywhere, in every run. **`popups` FAILS one of
+  its four bars as it did in LB2:** the tooltip opened above the glass and the glass re-raised reaches the source in 4 frames (15.5 to 16 ms;
+  bar: 3), the menu in 3, the tooltip below the glass in 0: the cost is the re-raise path, not the thumbnails (LB2: "max 14.3 ms (4 frames)").
+* **Cost.** Idle is unchanged by construction (nothing new runs between events; a thumbnail is updated only when its rectangle or opacity
+  changed). A5 and A4 were not rerun.
+
+### Not run, or open
+
+* A real run at another DPI (above). The `LB_STAGE_ALPHA` check covers one partial alpha (128), not a fading window. `--test idle` and the
+  GPU runs (A4, A5) were not repeated. LB2b-2 to LB2b-5 (animations) are not part of this package.
+* The three `--test shadow` placements need two runs (top bar, dock); one bar cannot hold both a window below it and above it.
+* **For the design note** (docs not edited here): the margin is **48 / 40 / 48 / 88**, not 48 / 16 / 48 / 88; active and inactive windows
+  differ at the top (30 vs 13 px); `Shell_TrayWnd` and every backdrop-composed window cannot be reproduced by a thumbnail; the fidelity
+  rule above belongs in the recommendation; the file split is `shadow_margin.rs` (margin, scaling) and `window_detail.rs` (facts) instead
+  of everything in `mirror_thumbs.rs`.
 
 ## A2 NVIDIA check: steps for the owner
 

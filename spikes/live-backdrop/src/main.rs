@@ -13,6 +13,7 @@ mod mirror_backdrop;
 mod mirror_thumbs;
 mod pacing;
 mod selftest;
+mod shadow_margin;
 mod share;
 mod shared;
 mod snapshot;
@@ -21,6 +22,7 @@ mod stage;
 mod sys;
 mod watch;
 mod wgc;
+mod window_detail;
 mod windows_set;
 
 use std::{process::ExitCode, sync::OnceLock};

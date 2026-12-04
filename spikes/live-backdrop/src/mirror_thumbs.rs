@@ -12,6 +12,7 @@
 //! a window already in the set only updates its two rectangles. Nothing runs between events.
 
 use std::{
+    collections::HashSet,
     ffi::c_void,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -23,13 +24,15 @@ use std::{
 use windows::Win32::{
     Foundation::{RECT, HWND},
     Graphics::Dwm::{
-        DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
-        DWM_THUMBNAIL_PROPERTIES,
+        DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+        DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
     },
 };
 
 use crate::{
     layout::Region,
+    shadow_margin::{reach, window_margin, Margin},
+    window_detail::layered_opacity,
     windows_set::{self, behind, hwnd, Event, Kind, Rect, WinEntry},
 };
 
@@ -43,6 +46,10 @@ struct Thumb {
     handle: isize,
     /// The window rectangle the thumbnail was last laid out for.
     rect: Rect,
+    /// DWM showed its no-preview placeholder for this window: the thumbnail is hidden.
+    placeholder: bool,
+    /// The layered opacity the thumbnail was last laid out with.
+    opacity: u8,
 }
 
 /// The thumbnails of one mirror window, bottom to top.
@@ -50,6 +57,8 @@ pub struct ThumbSet {
     dest: isize,
     region: Region,
     thumbs: Vec<Thumb>,
+    /// Windows in the list whose thumbnail is DWM's no-preview placeholder (hidden).
+    placeholders: HashSet<isize>,
     /// Registrations DWM refused (the window cannot be thumbnailed).
     pub refused: u64,
 }
@@ -64,23 +73,43 @@ fn rect_of(r: Rect) -> RECT {
 }
 
 /// `(rcSource, rcDestination)` of the thumbnail of a window at `window` for a mirror that
-/// covers `region`: the part of the window inside the region, in window and in mirror
-/// coordinates. `None` when the window does not touch the region.
-pub fn layout_thumbnail(window: Rect, region: Region) -> Option<(Rect, Rect)> {
-    let inside = window.intersect(&Rect::of_region(region))?;
+/// covers `region`. The source is the window rectangle grown by `margin` (window coordinates,
+/// negative on the left and top: DWM draws the window's own shadow in the part past the
+/// window), the destination is the same rectangle in mirror coordinates, 1:1. No hand
+/// clipping: DWM clips the destination to the mirror, the part of the destination that is
+/// outside it (negative or past the mirror's size) is not drawn. `None` when the grown
+/// rectangle does not touch the region.
+pub fn layout_thumbnail(window: Rect, margin: Margin, region: Region) -> Option<(Rect, Rect)> {
+    let grown = margin.grow(window);
+    grown.intersect(&Rect::of_region(region))?;
     let source = Rect {
-        left: inside.left - window.left,
-        top: inside.top - window.top,
-        right: inside.right - window.left,
-        bottom: inside.bottom - window.top,
+        left: -margin.left,
+        top: -margin.top,
+        right: window.width() + margin.right,
+        bottom: window.height() + margin.bottom,
     };
     let dest = Rect {
-        left: inside.left - region.x,
-        top: inside.top - region.y,
-        right: inside.right - region.x,
-        bottom: inside.bottom - region.y,
+        left: grown.left - region.x,
+        top: grown.top - region.y,
+        right: grown.right - region.x,
+        bottom: grown.bottom - region.y,
     };
     Some((source, dest))
+}
+
+/// The source size DWM reports for a thumbnail whose window has no surface of its own (a
+/// layered window nobody ever painted: the 16×16 message windows of Tao, winit and the like):
+/// the generic "no preview" picture, a white gradient with a window icon, 200×109 on build
+/// 26300, whatever the window's size. Drawn into the mirror it is a visible error.
+const PLACEHOLDER_SIZE: (i32, i32) = (200, 109);
+
+/// True when `source` (what `DwmQueryThumbnailSourceSize` says) is the placeholder and the
+/// window is not itself about that size (a real 200×109 window reports its own size; a window
+/// reports at most its frame less the invisible resize border, 16 px).
+pub fn is_placeholder(source: (i32, i32), window: Rect) -> bool {
+    source == PLACEHOLDER_SIZE
+        && ((window.width() - PLACEHOLDER_SIZE.0).abs() > 16
+            || (window.height() - PLACEHOLDER_SIZE.1).abs() > 16)
 }
 
 impl ThumbSet {
@@ -89,6 +118,7 @@ impl ThumbSet {
             dest,
             region,
             thumbs: Vec::new(),
+            placeholders: HashSet::new(),
             refused: 0,
         }
     }
@@ -101,23 +131,50 @@ impl ThumbSet {
         self.thumbs.iter().any(|t| t.src == src)
     }
 
-    fn lay_out(&self, handle: isize, rect: Rect) {
-        let props = match layout_thumbnail(rect, self.region) {
-            Some((source, dest)) => DWM_THUMBNAIL_PROPERTIES {
+    /// Sets a thumbnail's rectangles, opacity and visibility. Hidden when the grown window
+    /// misses the region or the window has no content of its own (`placeholder`).
+    fn lay_out(&self, src: isize, handle: isize, rect: Rect, placeholder: bool) {
+        let layout = layout_thumbnail(rect, window_margin(src), self.region);
+        let props = match layout {
+            Some((source, dest)) if !placeholder => DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
                 rcDestination: rect_of(dest),
                 rcSource: rect_of(source),
-                opacity: 255,
+                // A layered window with LWA_ALPHA is composed at that opacity on the monitor;
+                // its thumbnail would be drawn at full opacity.
+                opacity: layered_opacity(src),
                 fVisible: true.into(),
                 fSourceClientAreaOnly: false.into(),
             },
-            None => DWM_THUMBNAIL_PROPERTIES {
+            _ => DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_VISIBLE,
                 fVisible: false.into(),
                 ..Default::default()
             },
         };
         let _ = unsafe { DwmUpdateThumbnailProperties(handle, &props) };
+    }
+
+    /// Whether the registered thumbnail shows DWM's no-preview placeholder.
+    /// The query is a round trip to DWM: 50 µs for a window with content, about 1 ms when DWM has
+    /// to make the placeholder. So it is asked once per window (`ThumbSet::placeholders`) and
+    /// again only when that window announces itself (`recheck`).
+    fn placeholder_at(handle: isize, src: isize, rect: Rect) -> bool {
+        let Ok(size) = (unsafe { DwmQueryThumbnailSourceSize(handle) }) else {
+            return false;
+        };
+        let placeholder = is_placeholder((size.cx, size.cy), rect);
+        if placeholder && std::env::var_os("LB_LOG_THUMBS").is_some() {
+            println!(
+                "thumbnail of 0x{src:X} {} is DWM's placeholder (source {}x{}, window {}x{}): hidden",
+                windows_set::class_name(src),
+                size.cx,
+                size.cy,
+                rect.width(),
+                rect.height()
+            );
+        }
+        placeholder
     }
 
     /// Makes the registered thumbnails the list `entries` (bottom to top). The longest common
@@ -138,34 +195,62 @@ impl ThumbSet {
         for e in &entries[keep..] {
             match unsafe { DwmRegisterThumbnail(hwnd(self.dest), hwnd(e.hwnd)) } {
                 Ok(handle) => {
-                    self.lay_out(handle, e.rect);
+                    // A window found to have no content stays so until it announces itself.
+                    let placeholder = self.placeholders.contains(&e.hwnd)
+                        || Self::placeholder_at(handle, e.hwnd, e.rect);
+                    if placeholder {
+                        self.placeholders.insert(e.hwnd);
+                    }
+                    self.lay_out(e.hwnd, handle, e.rect, placeholder);
                     self.thumbs.push(Thumb {
                         src: e.hwnd,
                         handle,
                         rect: e.rect,
+                        placeholder,
+                        opacity: layered_opacity(e.hwnd),
                     });
                     registered += 1;
                 }
                 Err(_) => self.refused += 1,
             }
         }
-        // Entries that were refused leave the lists different lengths; update by window.
-        let handles: Vec<(isize, isize, Rect)> = self
-            .thumbs
-            .iter()
-            .map(|t| (t.src, t.handle, t.rect))
-            .collect();
-        for (src, handle, old) in handles {
-            if let Some(e) = entries.iter().find(|e| e.hwnd == src) {
-                if e.rect != old {
-                    self.lay_out(handle, e.rect);
-                    if let Some(t) = self.thumbs.iter_mut().find(|t| t.src == src) {
-                        t.rect = e.rect;
-                    }
-                }
+        // Entries that were refused leave the lists different lengths; update by window. A
+        // thumbnail is laid out again only when something it depends on changed (an unchanged
+        // update would still make DWM produce a mirror frame): the rectangle or the layered
+        // opacity.
+        for i in 0..self.thumbs.len() {
+            let Some(e) = entries.iter().find(|e| e.hwnd == self.thumbs[i].src) else {
+                continue;
+            };
+            let opacity = layered_opacity(e.hwnd);
+            let t = &self.thumbs[i];
+            if e.rect != t.rect || opacity != t.opacity {
+                let (handle, placeholder) = (t.handle, t.placeholder);
+                self.lay_out(e.hwnd, handle, e.rect, placeholder);
+                let t = &mut self.thumbs[i];
+                (t.rect, t.opacity) = (e.rect, opacity);
             }
         }
+        // Windows that left the list are forgotten (their handle may be reused).
+        self.placeholders.retain(|h| entries.iter().any(|e| e.hwnd == *h));
         registered
+    }
+
+    /// The window `src` announced itself (shown, moved, uncloaked): if its thumbnail was hidden
+    /// as a placeholder, ask again whether it has content now.
+    pub fn recheck(&mut self, src: isize) {
+        if !self.placeholders.contains(&src) {
+            return;
+        }
+        let Some(i) = self.thumbs.iter().position(|t| t.src == src) else {
+            return;
+        };
+        let (handle, rect) = (self.thumbs[i].handle, self.thumbs[i].rect);
+        if !Self::placeholder_at(handle, src, rect) {
+            self.placeholders.remove(&src);
+            self.thumbs[i].placeholder = false;
+            self.lay_out(src, handle, rect, false);
+        }
     }
 
     /// A window of the set moved or resized: lay its thumbnail out again. False when the
@@ -175,8 +260,8 @@ impl ThumbSet {
             return false;
         };
         if self.thumbs[i].rect != rect {
-            let handle = self.thumbs[i].handle;
-            self.lay_out(handle, rect);
+            let (handle, placeholder) = (self.thumbs[i].handle, self.thumbs[i].placeholder);
+            self.lay_out(src, handle, rect, placeholder);
             self.thumbs[i].rect = rect;
         }
         true
@@ -320,6 +405,8 @@ impl ThumbTracker {
                 if self.own.contains(&hwnd) || hwnd == self.mirror {
                     return;
                 }
+                // A window that was hidden for having no content may have some now.
+                self.set.recheck(hwnd);
                 if kind.is_structural() {
                     self.rebuild();
                 } else if kind == Kind::Location {
@@ -338,15 +425,17 @@ impl ThumbTracker {
             return;
         };
         let clip = Rect::of_region(self.region());
+        // The shadow counts as part of the window.
+        let touches = reach(h, rect).intersect(&clip).is_some();
         if self.set.contains(h) {
             // Still touching the region: two rectangles. Otherwise the list changes.
-            if rect.intersect(&clip).is_some() {
+            if touches {
                 self.set.move_window(h, rect);
                 self.shared.stats.moves.fetch_add(1, Ordering::Relaxed);
             } else {
                 self.rebuild();
             }
-        } else if rect.intersect(&clip).is_some() {
+        } else if touches {
             // A window that was elsewhere now reaches the region.
             self.rebuild();
         } else {
@@ -421,44 +510,77 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_window_inside_the_region_maps_one_to_one() {
-        let region = Region {
+    fn region() -> Region {
+        Region {
             x: 100,
             y: 50,
             w: 400,
             h: 100,
-        };
-        let (src, dst) = layout_thumbnail(r(150, 60, 300, 140), region).unwrap();
+        }
+    }
+
+    #[test]
+    fn without_a_margin_a_window_inside_the_region_maps_one_to_one() {
+        let (src, dst) = layout_thumbnail(r(150, 60, 300, 140), Margin::ZERO, region()).unwrap();
         assert_eq!(src, r(0, 0, 150, 80));
         assert_eq!(dst, r(50, 10, 200, 90));
     }
 
     #[test]
-    fn a_window_sticking_out_is_clipped_on_both_sides() {
-        let region = Region {
-            x: 0,
-            y: 0,
-            w: 200,
-            h: 50,
-        };
-        // Starts 30 px left of the region and ends 100 px below it.
-        let (src, dst) = layout_thumbnail(r(-30, 10, 120, 150), region).unwrap();
-        assert_eq!(src, r(30, 0, 150, 40));
-        assert_eq!(dst, r(0, 10, 120, 50));
-        assert_eq!(src.width(), dst.width());
-        assert_eq!(src.height(), dst.height());
+    fn the_source_is_negative_on_the_left_and_top_and_past_the_window_on_the_right_and_bottom() {
+        let m = Margin { left: 48, top: 16, right: 48, bottom: 88 };
+        let (src, dst) = layout_thumbnail(r(150, 60, 300, 140), m, region()).unwrap();
+        assert_eq!(src, r(-48, -16, 198, 168));
+        // The destination is the grown rectangle in mirror coordinates, same size as the source.
+        assert_eq!(dst, r(2, -6, 248, 178));
+        assert_eq!((src.width(), src.height()), (dst.width(), dst.height()));
+    }
+
+    #[test]
+    fn a_window_sticking_out_keeps_its_whole_rectangle_and_leaves_the_clipping_to_dwm() {
+        let region = Region { x: 0, y: 0, w: 200, h: 50 };
+        // Starts 30 px left of the region and ends 100 px below it: the destination is
+        // partly negative and partly past the mirror, the source is the whole window.
+        let (src, dst) = layout_thumbnail(r(-30, 10, 120, 150), Margin::ZERO, region).unwrap();
+        assert_eq!(src, r(0, 0, 150, 140));
+        assert_eq!(dst, r(-30, 10, 120, 150));
+    }
+
+    #[test]
+    fn only_a_shadow_in_the_region_is_enough() {
+        let region = Region { x: 0, y: 0, w: 200, h: 50 };
+        let m = Margin { left: 48, top: 16, right: 48, bottom: 88 };
+        // The window starts 10 px below the region: its top shadow (16 px) reaches 6 rows in.
+        let (src, dst) = layout_thumbnail(r(20, 60, 120, 200), m, region).unwrap();
+        assert_eq!(src.top, -16);
+        assert_eq!(dst.top, 44);
+        // 17 px below: out of reach. A window left of the region whose right shadow (48 px)
+        // reaches in, and one whose shadow stops short.
+        assert!(layout_thumbnail(r(20, 67, 120, 200), m, region).is_none());
+        assert!(layout_thumbnail(r(-100, 0, -40, 50), m, region).is_some());
+        assert!(layout_thumbnail(r(-100, 0, -48, 50), m, region).is_none());
+        // Below the window: its bottom shadow (88 px) falls into a region under it.
+        let under = Region { x: 0, y: 200, w: 200, h: 50 };
+        assert!(layout_thumbnail(r(20, 10, 120, 150), m, under).is_some());
+        assert!(layout_thumbnail(r(20, 10, 120, 110), m, under).is_none());
     }
 
     #[test]
     fn a_window_outside_the_region_has_no_thumbnail() {
-        let region = Region {
-            x: 0,
-            y: 0,
-            w: 200,
-            h: 50,
-        };
-        assert!(layout_thumbnail(r(0, 50, 100, 100), region).is_none());
-        assert!(layout_thumbnail(r(-100, 0, 0, 50), region).is_none());
+        let region = Region { x: 0, y: 0, w: 200, h: 50 };
+        assert!(layout_thumbnail(r(0, 50, 100, 100), Margin::ZERO, region).is_none());
+        assert!(layout_thumbnail(r(-100, 0, 0, 50), Margin::ZERO, region).is_none());
+    }
+
+    #[test]
+    fn the_no_preview_placeholder_is_told_from_a_real_window() {
+        let big = r(0, 0, 16, 16);
+        assert!(is_placeholder((200, 109), big));
+        // Real windows report their own size (less the invisible border).
+        assert!(!is_placeholder((2560, 1392), r(-8, -8, 2568, 1400)));
+        assert!(!is_placeholder((16, 16), big));
+        // A genuine 200x109 window (or one whose frame is that size) is not hidden.
+        assert!(!is_placeholder((200, 109), r(0, 0, 200, 109)));
+        assert!(!is_placeholder((200, 109), r(0, 0, 214, 117)));
     }
 }

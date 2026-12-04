@@ -39,7 +39,7 @@ use windows::{
     },
 };
 
-use crate::layout::Region;
+use crate::{layout::Region, shadow_margin::reach};
 
 // ---------------------------------------------------------------------------------------
 // The window list
@@ -146,11 +146,33 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// Visible, not cloaked, not minimised.
-fn on_screen(h: isize) -> bool {
-    unsafe { IsWindowVisible(hwnd(h)) }.as_bool()
-        && !unsafe { IsIconic(hwnd(h)) }.as_bool()
-        && !is_cloaked(h)
+/// Why a window is left out of the backdrop although it is in the z-order, `None` when the
+/// mirror must thumbnail it. The rule: the mirror holds exactly the windows DWM composes on
+/// the monitor, and a thumbnail draws what the window's DWM surface holds, which is not always
+/// what the monitor shows. So a window is left out when it is
+///
+/// * not visible, minimised, or cloaked: DWM does not compose it;
+/// * layered with `LWA_ALPHA` and alpha 0: DWM composes nothing of it on the monitor, but its
+///   thumbnail draws the surface at full opacity, opaque black when the program never painted
+///   it (the NVIDIA overlay, `CEF-OSC-WIDGET`, sits like this over the whole monitor).
+///
+/// A layered window with a partial alpha is thumbnailed at that opacity (`ThumbSet::lay_out`).
+/// A window with no content of its own is found when its thumbnail is registered, not here
+/// (`mirror_thumbs::is_placeholder`).
+pub fn skip_reason(h: isize) -> Option<&'static str> {
+    if !unsafe { IsWindowVisible(hwnd(h)) }.as_bool() {
+        return Some("not visible");
+    }
+    if unsafe { IsIconic(hwnd(h)) }.as_bool() {
+        return Some("minimised");
+    }
+    if is_cloaked(h) {
+        return Some("cloaked");
+    }
+    if crate::window_detail::layered_opacity(h) == 0 {
+        return Some("layered, alpha 0 (DWM composes nothing, its thumbnail would be opaque)");
+    }
+    None
 }
 
 /// The windows below `mirror` that intersect `region`, bottom to top. `own` are windows of
@@ -174,11 +196,12 @@ pub fn behind(mirror: isize, region: Region, own: &[isize]) -> Vec<WinEntry> {
         })
         .filter(|&&h| diag.skip.is_empty() || !diag.skip.contains(&class_name(h)))
         .filter_map(|&h| {
-            if !on_screen(h) {
+            if skip_reason(h).is_some() {
                 return None;
             }
             let rect = window_rect(h)?;
-            rect.intersect(&clip)?;
+            // The shadow counts: a window whose shadow alone reaches the region is behind it.
+            reach(h, rect).intersect(&clip)?;
             Some(WinEntry { hwnd: h, rect })
         })
         .collect();

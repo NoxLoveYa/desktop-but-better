@@ -28,8 +28,8 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
-            UpdateWindow, HBRUSH, PAINTSTRUCT,
+            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetStockObject,
+            InvalidateRect, UpdateWindow, HBRUSH, PAINTSTRUCT, WHITE_BRUSH,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
@@ -100,6 +100,9 @@ pub enum Content {
     Bars,
     /// One colour, `palette[index]`.
     Stripe(u8),
+    /// Plain white: the backdrop for measuring a window's shadow (255 everywhere, so any darker
+    /// pixel is shadow).
+    White,
 }
 
 /// A scripted motion, one step per compositor frame.
@@ -269,6 +272,15 @@ impl Stage {
         rx
     }
 
+    /// Makes the window layered with a uniform `alpha` (`LWA_ALPHA`): DWM composes it at that
+    /// opacity on the monitor.
+    pub fn set_layered_alpha(&self, alpha: u8) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA};
+        let hwnd = hwnd_from_value(self.hwnd);
+        crate::sys::win::add_ex_style(hwnd, windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED.0);
+        let _ = unsafe { SetLayeredWindowAttributes(hwnd, Default::default(), alpha, LWA_ALPHA) };
+    }
+
     /// Stacks this window directly below `upper` (a z-order change the stage normally
     /// refuses). Both windows keep their position.
     pub fn place_below(&self, upper: isize) {
@@ -408,7 +420,10 @@ fn create_window(rect: Region, content: Content, style: StageStyle) -> Result<HW
     let title = wide("live-backdrop stage");
     let (ex, window_style) = match style {
         StageStyle::Popup => (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP),
-        StageStyle::Framed => (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW),
+        // Activatable (no `WS_EX_NOACTIVATE`): the shadow test makes it the foreground window
+        // to see the active frame. `ShowWindow(SW_SHOWNOACTIVATE)` and the z-order guard of the
+        // window proc keep it inactive and in place until a test activates it.
+        StageStyle::Framed => (WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW),
         StageStyle::Fullscreen => (WS_EX_TOOLWINDOW, WS_POPUP),
     };
     let hwnd = unsafe {
@@ -488,6 +503,10 @@ unsafe extern "system" fn window_proc(
                     }
                     Content::Stripe(i) => {
                         unsafe { FillRect(hdc, &client, p.brushes[usize::from(i) % PALETTE_LEN]) };
+                    }
+                    Content::White => {
+                        let white = HBRUSH(unsafe { GetStockObject(WHITE_BRUSH) }.0);
+                        unsafe { FillRect(hdc, &client, white) };
                     }
                 }
             });

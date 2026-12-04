@@ -207,6 +207,11 @@ impl App {
                 _ => Content::Bars,
             };
             let stage = Stage::start(&self.registry, layout::stage_rect(&probes, &mon), content)?;
+            // Diagnostic (README, "LB_STAGE_ALPHA"): the stage as a layered window at this
+            // alpha, to see the mirror compose a partly transparent window.
+            if let Some(alpha) = std::env::var("LB_STAGE_ALPHA").ok().and_then(|v| v.parse::<u8>().ok()) {
+                stage.set_layered_alpha(alpha);
+            }
             win::dwm_flush();
             win::dwm_flush();
             Some(stage)

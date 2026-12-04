@@ -24,6 +24,7 @@ mod order;
 mod popups;
 mod purity;
 mod shadow;
+mod shadow_reach;
 mod visibility;
 
 use std::{

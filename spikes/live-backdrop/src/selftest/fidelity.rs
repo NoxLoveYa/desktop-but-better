@@ -5,7 +5,7 @@
 //! `docs/live-backdrop.md`). The stage shows static bars. Both images go to `out/` as BMP.
 
 use super::{
-    analysis::{diff_area, psnr},
+    analysis::{crop, diff_area, psnr},
     dump::write_bmp,
     Report, TestEnv,
 };
@@ -15,16 +15,27 @@ use crate::{
     shared::lock,
     snapshot::grab_monitor,
     source::BackdropFrame,
-    sys::win::{dwm_flush, hwnd_from_value, qpc_100ns, set_cloak},
+    sys::{
+        capture::LocalRect,
+        win::{dwm_flush, hwnd_from_value, qpc_100ns, set_cloak},
+    },
 };
 
 const MIN_PSNR_DB: f64 = 40.0;
 const MAX_DIFF: u8 = 8;
+/// Comparisons taken at most (a live wallpaper can differ between the two captures).
+const ATTEMPTS: u32 = 5;
 
 /// The region as the screen shows it without our glass: the glass off the screen, one
 /// compositor frame, then a session whose first frame is the desktop as it is now. (A
 /// mirror that is uncloaked under the glass is on the screen and in this grab.)
 pub fn clean_grab(env: &TestEnv) -> Result<(Vec<u8>, i64), String> {
+    clean_grab_rect(env, env.region_local())
+}
+
+/// `clean_grab` for any monitor-local rectangle (the shadow reach measurement reads a window and
+/// its surroundings, far from the region).
+pub fn clean_grab_rect(env: &TestEnv, rect: LocalRect) -> Result<(Vec<u8>, i64), String> {
     let hwnd = hwnd_from_value(env.glass_hwnd);
     set_cloak(hwnd, true).map_err(|e| format!("cannot cloak the glass: {e}"))?;
     dwm_flush();
@@ -34,9 +45,9 @@ pub fn clean_grab(env: &TestEnv) -> Result<(Vec<u8>, i64), String> {
     let mut grabbed = grabbed.map_err(|e| format!("clean grab: {e}"))?;
     let time = grabbed.time;
     grabbed
-        .read(env.region_local(), Vec::new())
+        .read(rect, Vec::new())
         .map(|bgra| (bgra, time))
-        .ok_or_else(|| "the clean grab has nothing in the region".to_string())
+        .ok_or_else(|| "the clean grab has nothing in the rectangle".to_string())
 }
 
 /// The source's frame to hold against a clean grab composed at `time`. A source that feeds
@@ -74,18 +85,33 @@ pub fn run(env: &TestEnv) -> Report {
     env.set_mode(GlassMode::PassThrough);
     prepare(env);
     env.registry.check("running");
-    let (clean, grab_time) = match clean_grab(env) {
-        Ok(c) => c,
-        Err(e) => return rep.abort(e),
-    };
-    let Some((source, region, dt)) = matching_frame(env, grab_time, &clean) else {
-        return rep.abort("the source delivered no frame");
-    };
-    if region != env.layout.region {
-        return rep.abort("the source frame has the wrong region");
+    // A live wallpaper or a game behind the region can change between the monitor capture and the
+    // window capture even when they are paired by compositor frame (the pairing is within a frame
+    // or two): the comparison is taken again, up to `ATTEMPTS` times, until it passes.
+    let mut taken = None;
+    for attempt in 1..=ATTEMPTS {
+        let (clean, grab_time) = match clean_grab(env) {
+            Ok(c) => c,
+            Err(e) => return rep.abort(e),
+        };
+        let Some((source, region, dt)) = matching_frame(env, grab_time, &clean) else {
+            return rep.abort("the source delivered no frame");
+        };
+        if region != env.layout.region {
+            return rep.abort("the source frame has the wrong region");
+        }
+        let (db, max) = psnr(&source, &clean);
+        let pass = db >= MIN_PSNR_DB && max <= MAX_DIFF;
+        taken = Some((attempt, clean, grab_time, source, region, dt));
+        if pass {
+            break;
+        }
     }
+    let Some((attempt, clean, grab_time, source, region, dt)) = taken else {
+        return rep.abort("no measurement");
+    };
     rep.line(format!(
-        "source frame of region {}x{} ({} px), captured {:.2} ms from the clean grab's compositor frame",
+        "comparison {attempt} of at most {ATTEMPTS}; source frame of region {}x{} ({} px), captured {:.2} ms from the clean grab's compositor frame",
         region.w,
         region.h,
         region.pixels(),
@@ -110,6 +136,22 @@ pub fn run(env: &TestEnv) -> Report {
         )),
         None => rep.line(format!("no pixel differs by more than {MAX_DIFF} levels")),
     }
+    if let Some((x0, y0, x1, y1)) = bbox {
+        let bands = differing_bands(frame.bgra(), &clean, w, h);
+        let text: Vec<String> = bands.iter().map(|(y, n)| format!("{y}:{n}")).collect();
+        rep.line(format!(
+            "pixels over {MAX_DIFF} levels per band of 8 region rows (region row: count): {}",
+            text.join(" ")
+        ));
+        // What is left of the region above the first band that differs (the rows a window with a
+        // backdrop DWM composes at screen time, like a translucent taskbar, does not reach).
+        if let Some(&(first, _)) = bands.first().filter(|(y, _)| *y > 0) {
+            let rect = (0, 0, w, first);
+            let (db, max) = psnr(&crop(frame.bgra(), w, rect), &crop(&clean, w, rect));
+            rep.line(format!("region rows 0..{first}, above the first differing band: PSNR {db:.1} dB, max difference {max}"));
+        }
+        explain_difference(&mut rep, frame.region, (x0, y0, x1, y1));
+    }
     for (name, bgra) in [("source", frame.bgra()), ("clean", &clean)] {
         let path = env.out_path(&format!("fidelity-{}-{name}.bmp", env.source_slug()));
         match write_bmp(&path, w, h, bgra) {
@@ -121,6 +163,42 @@ pub fn run(env: &TestEnv) -> Report {
         gpu_chain(env, &mut rep);
     }
     rep
+}
+
+/// `(first row, count)` for every band of 8 rows that has pixels differing by more than `MAX_DIFF`.
+fn differing_bands(a: &[u8], b: &[u8], w: u32, h: u32) -> Vec<(u32, u64)> {
+    (0..h.div_ceil(8))
+        .filter_map(|band| {
+            let (y0, y1) = (band * 8, ((band + 1) * 8).min(h));
+            let rect = (0, y0, w, y1);
+            let (count, _) = diff_area(&crop(a, w, rect), &crop(b, w, rect), w, MAX_DIFF);
+            (count > 0).then_some((y0, count))
+        })
+        .collect()
+}
+
+/// Names the windows that reach the box where the source differs from the screen (region-local
+/// `(x0, y0, x1, y1)`), top to bottom, with everything the mirror's filter looks at, and says
+/// whether the mirror's window list holds them. The evidence for the rule in
+/// `windows_set::skip_reason`.
+fn explain_difference(rep: &mut Report, region: Region, (x0, y0, x1, y1): (u32, u32, u32, u32)) {
+    use crate::windows_set::{self, Rect};
+    let bbox = Rect {
+        left: region.x + x0 as i32,
+        top: region.y + y0 as i32,
+        right: region.x + x1 as i32,
+        bottom: region.y + y1 as i32,
+    };
+    rep.line(format!("windows reaching the box (screen {},{}-{},{}), top to bottom:", bbox.left, bbox.top, bbox.right, bbox.bottom));
+    for h in windows_set::top_level_windows() {
+        let Some(r) = windows_set::window_rect(h) else { continue };
+        // Windows that are not visible draw nothing anywhere: not evidence.
+        if r.intersect(&bbox).is_none() || !crate::window_detail::is_visible(h) {
+            continue;
+        }
+        let skip = windows_set::skip_reason(h).map_or("in the mirror".to_string(), |s| format!("SKIPPED: {s}"));
+        rep.line(format!("    [{skip}] {}", crate::window_detail::describe_detail(h)));
+    }
 }
 
 /// LB4: the texture the shader samples (the glass's backdrop, filled by the GPU copy from a shared
