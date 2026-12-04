@@ -25,7 +25,7 @@ use super::{
 use crate::{
     layout::Region,
     mirror::create_hidden_window,
-    mirror_thumbs::{desktop_tree, ThumbSet},
+    mirror_thumbs::{desktop_tree, Posing, ThumbSet},
     sys::{
         capture::{item_for_window, lock, CaptureSession, D3d, LocalRect, Reader, SessionOptions},
         win::set_cloak,
@@ -68,10 +68,13 @@ pub fn run(env: &TestEnv) -> Report {
     env.registry.register("desktop probe", dest);
     let _ = set_cloak(hwnd, true);
     let mut set = ThumbSet::new(dest, region);
-    let registered = set.apply(&[WinEntry {
-        hwnd: progman,
-        rect,
-    }]);
+    let registered = set.apply(
+        &[WinEntry {
+            hwnd: progman,
+            rect,
+        }],
+        &Posing::none(),
+    );
     rep.line(format!("thumbnail of Progman registered: {registered} (refused {})", set.refused));
     env.sleep(300);
 

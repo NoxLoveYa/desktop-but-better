@@ -65,6 +65,24 @@ pub fn layered_opacity(h: isize) -> u8 {
     }
 }
 
+/// Whether DWM plays its open, hide and close animations for a window with these styles: only a
+/// window with a system frame does (`WS_CAPTION`: a `WS_OVERLAPPEDWINDOW`, an owned dialog), and not
+/// when it is a tool window or layered. Popups, tooltips, menus, tool windows and layered windows
+/// appear and vanish in one frame (the LB2b-2 matrix, `anim_curves::kind_is_animated`). A window
+/// whose app set `DWMWA_TRANSITIONS_FORCEDISABLED` also does not animate; that attribute is set-only,
+/// so those windows cannot be told apart and get a short synthetic animation they should not have.
+pub fn animates_by_style(style: u32, ex_style: u32) -> bool {
+    /// `WS_CAPTION` = `WS_BORDER | WS_DLGFRAME`.
+    const WS_CAPTION_BITS: u32 = 0x00C0_0000;
+    style & WS_CAPTION_BITS == WS_CAPTION_BITS
+        && ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0) == 0
+}
+
+/// [`animates_by_style`] for a window that exists.
+pub fn animates(h: isize) -> bool {
+    animates_by_style(style(h), ex_style(h))
+}
+
 pub fn style(h: isize) -> u32 {
     unsafe { GetWindowLongPtrW(hwnd(h), GWL_STYLE) as u32 }
 }
@@ -194,6 +212,29 @@ mod tests {
         assert_eq!(layered_opacity(h), 0);
         assert!(skip_reason(h).is_some_and(|r| r.contains("alpha 0")));
         let _ = unsafe { DestroyWindow(w) };
+    }
+
+    #[test]
+    fn only_windows_with_a_system_frame_animate() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CAPTION, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
+        };
+        let styles = |s: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE| s.0;
+        // A framed window and an owned dialog (`WS_POPUP | WS_CAPTION`) animate.
+        assert!(animates_by_style(styles(WS_OVERLAPPEDWINDOW), 0));
+        assert!(animates_by_style(
+            styles(WS_POPUP | WS_CAPTION | WS_SYSMENU),
+            WS_EX_DLGMODALFRAME.0
+        ));
+        // A popup, a tool window and a layered window do not.
+        assert!(!animates_by_style(styles(WS_POPUP), 0));
+        assert!(!animates_by_style(styles(WS_OVERLAPPEDWINDOW), WS_EX_TOOLWINDOW.0));
+        assert!(!animates_by_style(styles(WS_OVERLAPPEDWINDOW), WS_EX_LAYERED.0));
+        assert!(!animates_by_style(styles(WS_POPUP), WS_EX_LAYERED.0));
+        // A window that is gone has no styles.
+        assert!(!animates_by_style(0, 0));
+        // The message-only / thickframe-only styles of some apps are not "framed" (not measured).
+        assert!(!animates_by_style(0x0004_0000, 0));
     }
 
     #[test]

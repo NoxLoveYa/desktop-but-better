@@ -5,12 +5,12 @@ use std::ffi::c_void;
 use windows::{
     core::BOOL,
     Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK},
             Gdi::{
-                EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, DEVMODEW,
-                ENUM_CURRENT_SETTINGS, HMONITOR, MONITORINFO, MONITORINFOEXW,
+                EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, DEVMODEW,
+                ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
                 MONITOR_DEFAULTTONEAREST,
             },
         },
@@ -178,6 +178,26 @@ pub struct MonitorInfo {
 pub fn monitor_at(x: i32, y: i32) -> Option<MonitorInfo> {
     let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
     monitor_info(monitor)
+}
+
+/// A monitor that is not the primary one (the first by enumeration order), `None` on a one-monitor
+/// desktop. The desktop tests that must not touch the primary monitor (a game may be running on it)
+/// run here (`--monitor secondary`).
+pub fn secondary_monitor() -> Option<MonitorInfo> {
+    unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
+        // Safety: `lparam` is the `&mut Vec<HMONITOR>` of `secondary_monitor`.
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
+        list.push(m.0 as isize);
+        BOOL(1)
+    }
+    let mut all: Vec<isize> = Vec::new();
+    let _ = unsafe {
+        EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut all as *mut Vec<isize> as isize))
+    };
+    let primary = monitor_at(0, 0)?.handle;
+    all.into_iter()
+        .filter(|&m| m != primary)
+        .find_map(|m| monitor_info(HMONITOR(m as *mut c_void)))
 }
 
 pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {

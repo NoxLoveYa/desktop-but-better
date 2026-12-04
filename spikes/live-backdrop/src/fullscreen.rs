@@ -188,7 +188,7 @@ impl FullscreenWatcher {
         let watcher = WinEventWatcher::start(move || {
             let mut state: Option<isize> = current(&monitor, &ignore).map(|a| a.hwnd);
             Ok(move |event: Event| {
-                let Event::Window { kind, hwnd: h } = event else {
+                let Event::Window { kind, hwnd: h, .. } = event else {
                     return;
                 };
                 if !relevant(kind, h, state) {

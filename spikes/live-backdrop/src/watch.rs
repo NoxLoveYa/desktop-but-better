@@ -6,14 +6,17 @@
 //! It runs during tests only (the idle check runs without it). Ideas from glass-preview's
 //! `FrameWatcher`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 use crate::{
     anim_trace::ProbePlan,
     sys::{
         capture::{
-            item_for_monitor, lock, CaptureSession, D3d, LineProbe, PixelProbe, SessionInfo,
-            SessionOptions,
+            item_for_monitor, lock, CaptureSession, D3d, LineProbe, LocalRect, PixelProbe, Reader,
+            SessionInfo, SessionOptions,
         },
         win::MonitorInfo,
     },
@@ -80,6 +83,76 @@ impl Watcher {
     /// Stops the session and returns the frames.
     pub fn finish(mut self) -> Vec<WatchFrame> {
         self.session = None;
+        std::mem::take(&mut *lock(&self.frames))
+    }
+}
+
+/// One compositor frame's pixels of the watched rectangle.
+pub struct RegionFrame {
+    /// `SystemRelativeTime`, 100 ns, the clock of `win::qpc_100ns`.
+    pub time: i64,
+    /// BGRA, tightly packed; the part of the rectangle that sticks out of the monitor repeats its edge.
+    pub bgra: Vec<u8>,
+}
+
+/// LB2b-3: a monitor session at the compositor rate that, while armed, keeps the pixels of one
+/// rectangle (the glass's region) of every frame: what the screen showed in the region, frame by
+/// frame, to hold against the mirror's frames. Disarmed it reads nothing. A frame arrives only when
+/// the screen changed, so a still screen gives none.
+pub struct RegionWatcher {
+    /// Held for its `Drop`, which stops the session.
+    _session: CaptureSession,
+    armed: Arc<AtomicBool>,
+    frames: Arc<Mutex<Vec<RegionFrame>>>,
+    pub info: SessionInfo,
+}
+
+impl RegionWatcher {
+    pub fn start(monitor: MonitorInfo, rect: LocalRect) -> Result<Self, String> {
+        let armed = Arc::new(AtomicBool::new(false));
+        let frames: Arc<Mutex<Vec<RegionFrame>>> = Arc::new(Mutex::new(Vec::new()));
+        let (handler_armed, handler_frames) = (armed.clone(), frames.clone());
+        let mut reader = Reader::default();
+        let session = CaptureSession::start(
+            D3d::new()?,
+            item_for_monitor(monitor.handle)?,
+            SessionOptions {
+                min_update_100ns: Some(10_000),
+                buffers: 8,
+                every_frame: true,
+                dirty_report: false,
+            },
+            move |d3d, frame| {
+                if !handler_armed.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Some(mut bgra) = reader.read(d3d, &frame.texture, frame.size, rect, Vec::new()) {
+                    // Opaque, like the mirror's frames (the comparison ignores alpha, and equal
+                    // alpha lets it skip identical rows by comparing bytes).
+                    for px in bgra.as_chunks_mut::<4>().0 {
+                        px[3] = 255;
+                    }
+                    let mut kept = lock(&handler_frames);
+                    // The pool hands the same compositor frame twice now and then.
+                    if kept.last().is_none_or(|l| l.time != frame.time) {
+                        kept.push(RegionFrame { time: frame.time, bgra });
+                    }
+                }
+            },
+        )?;
+        let info = session.info;
+        Ok(Self { _session: session, armed, frames, info })
+    }
+
+    /// Starts keeping frames (the ones kept so far are dropped).
+    pub fn arm(&self) {
+        lock(&self.frames).clear();
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops keeping frames and returns the ones of the armed period, oldest first.
+    pub fn disarm(&self) -> Vec<RegionFrame> {
+        self.armed.store(false, Ordering::SeqCst);
         std::mem::take(&mut *lock(&self.frames))
     }
 }

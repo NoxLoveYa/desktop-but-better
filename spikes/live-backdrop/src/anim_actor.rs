@@ -34,9 +34,10 @@ use windows::{
         UI::WindowsAndMessaging::{
             AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             GetClientRect, GetMessageW, LoadCursorW, PostMessageW, PostQuitMessage,
-            RegisterClassExW, SetLayeredWindowAttributes, ShowWindow, TranslateMessage,
-            CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, LWA_ALPHA, MSG, SW_HIDE, SW_MAXIMIZE,
-            SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
+            RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+            CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, LWA_ALPHA, MSG, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE,
+            SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
             WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
             WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
@@ -161,13 +162,24 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 impl Actor {
-    /// Creates the window hidden, its client area at `client` (`x, y, w, h`, screen pixels).
+    /// Creates the window hidden, its client area at `client` (`x, y, w, h`, screen pixels), painted
+    /// with the colour the measurement looks for (`anim_trace::WINDOW_COLOUR`).
     pub fn start(kind: WindowKind, client: (i32, i32, u32, u32)) -> Result<Self, String> {
+        Self::start_coloured(kind, client, WINDOW_COLOUR)
+    }
+
+    /// [`start`](Self::start) with another client colour (RGB): the acceptance test of LB2b-3 paints the
+    /// client of its windows with a colour that is not the saturated red of the measurement.
+    pub fn start_coloured(
+        kind: WindowKind,
+        client: (i32, i32, u32, u32),
+        colour: [u8; 3],
+    ) -> Result<Self, String> {
         let (commands, rx) = mpsc::channel::<Command>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(isize, Option<isize>), String>>();
         let thread = thread::Builder::new()
             .name(format!("anim-{}", kind.name()))
-            .spawn(move || actor_thread(kind, client, rx, ready_tx))
+            .spawn(move || actor_thread(kind, client, colour, rx, ready_tx))
             .map_err(|e| format!("spawn actor thread: {e}"))?;
         let (hwnd, owner) = ready_rx
             .recv()
@@ -188,6 +200,23 @@ impl Actor {
     /// The hidden owner of a dialog (a window of ours for the A1 check), `None` for other kinds.
     pub fn owner(&self) -> Option<isize> {
         self.owner
+    }
+
+    /// Stacks the window directly below `upper` without moving, sizing or activating it (also while it
+    /// is hidden: a window keeps the place it was given until it is shown). LB2b-3 puts the test windows
+    /// right under the mirror, where the thumbnail mirror looks for windows.
+    pub fn place_below(&self, upper: isize) {
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd_from_value(self.hwnd),
+                Some(hwnd_from_value(upper)),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
     }
 
     /// Performs `action` on the window's thread and returns the clock around the call. `Err` when
@@ -318,15 +347,14 @@ fn create_one(
 fn actor_thread(
     kind: WindowKind,
     client: (i32, i32, u32, u32),
+    colour: [u8; 3],
     commands: Receiver<Command>,
     ready: Sender<Result<(isize, Option<isize>), String>>,
 ) {
     BRUSH.with(|b| {
         b.set(unsafe {
             CreateSolidBrush(COLORREF(
-                u32::from(WINDOW_COLOUR[0])
-                    | u32::from(WINDOW_COLOUR[1]) << 8
-                    | u32::from(WINDOW_COLOUR[2]) << 16,
+                u32::from(colour[0]) | u32::from(colour[1]) << 8 | u32::from(colour[2]) << 16,
             ))
         })
     });

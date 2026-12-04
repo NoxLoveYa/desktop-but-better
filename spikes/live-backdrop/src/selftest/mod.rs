@@ -10,7 +10,10 @@
 //! | `fidelity` | LB1 gate | source frame vs a clean monitor grab: PSNR and max difference |
 //! | `anim-measure` | LB2b-2 | DWM's window animations at the compositor rate (`anim_measure.rs`, `anim_report.rs`) |
 //! | `mica` | LB2b-2 | the Mica / acrylic gap of the thumbnail mirror (`mica.rs`) |
+//! | `anim-window` (`anim` with `--anim-events`) | LB2b-3 | the mirror against the screen while windows open, hide and close (`anim.rs`, `anim_compare.rs`) |
 
+mod anim;
+mod anim_compare;
 mod anim_measure;
 mod anim_report;
 pub mod analysis;
@@ -189,6 +192,7 @@ pub fn spawn(env: TestEnv, test: TestKind) -> Result<JoinHandle<()>, String> {
                 TestKind::Fullscreen => fullscreen::run(&env),
                 TestKind::AnimMeasure => anim_measure::run(&env),
                 TestKind::Mica => mica::run(&env),
+                TestKind::AnimWindow => anim::run(&env),
             };
             finish(&env, &report);
             let _ = env.proxy.send_event(UserEvent::Quit);

@@ -1,28 +1,21 @@
 //! M2, the thumbnail mirror: the mirror window holds one DWM thumbnail
-//! (`DwmRegisterThumbnail`) per window behind the region, at 1:1, in z-order.
+//! (`DwmRegisterThumbnail`) per window behind the region, in z-order.
 //!
 //! [`ThumbSet`] is the thumbnails of one mirror window: it diffs a window list (`windows_set::
 //! behind`, bottom to top) against what is registered, registers the thumbnails of the
 //! windows that changed (DWM draws them in registration order: the first one registered is the
 //! bottom one, see the README) and sets `rcSource` / `rcDestination` so each window lands at
-//! its screen position minus the region origin, clipped to the region.
+//! its screen position minus the region origin, clipped to the region. A window that is being
+//! animated (LB2b-3, `anim.rs`) is laid out scaled and faded by its [`Pose`].
 //!
-//! [`ThumbTracker`] runs it on the WinEvent thread (`windows_set::WinEventWatcher`): every
-//! structural event rebuilds the list (cheap: an `EnumWindows` and a diff), a location change of
-//! a window already in the set only updates its two rectangles. Nothing runs between events.
+//! [`crate::thumb_tracker::ThumbTracker`] runs it on the WinEvent thread: every structural event
+//! rebuilds the list, a location change of a window already in the set only updates its two
+//! rectangles, an animation tick only updates the poses. Nothing runs between events.
 
-use std::{
-    collections::HashSet,
-    ffi::c_void,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    time::Instant,
-};
+use std::{collections::HashSet, ffi::c_void};
 
 use windows::Win32::{
-    Foundation::{RECT, HWND},
+    Foundation::{HWND, RECT},
     Graphics::Dwm::{
         DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
         DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
@@ -30,16 +23,26 @@ use windows::Win32::{
 };
 
 use crate::{
+    anim::{Animator, Pose},
     layout::Region,
-    shadow_margin::{reach, window_margin, Margin},
-    window_detail::layered_opacity,
-    windows_set::{self, behind, hwnd, Event, Kind, Rect, WinEntry},
+    shadow_margin::{shadow_margin, window_dpi, window_margin, Margin},
+    window_detail::{animates, layered_opacity},
+    windows_set::{self, hwnd, Rect, WinEntry},
 };
 
 const DWM_TNP_RECTDESTINATION: u32 = 0x1;
 const DWM_TNP_RECTSOURCE: u32 = 0x2;
 const DWM_TNP_OPACITY: u32 = 0x4;
 const DWM_TNP_VISIBLE: u32 = 0x8;
+
+/// What DWM was last told about a thumbnail (an unchanged update would still make DWM produce a
+/// mirror frame, so nothing is sent when it would say the same).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    Never,
+    Hidden,
+    Shown { source: Rect, dest: Rect, opacity: u8 },
+}
 
 struct Thumb {
     src: isize,
@@ -50,6 +53,50 @@ struct Thumb {
     placeholder: bool,
     /// The layered opacity the thumbnail was last laid out with.
     opacity: u8,
+    /// The shadow margin of the window's DPI, and `dpi / 96`: read while the window is alive, kept for
+    /// a window that is leaving (a destroyed window has no DPI).
+    margin: Margin,
+    dpi_scale: f32,
+    /// DWM animates this window (`window_detail::animates`), read while the window is alive.
+    animated: bool,
+    /// The pose of the running animation, `None` for a window at rest.
+    pose: Option<Pose>,
+    applied: Applied,
+}
+
+/// The poses to lay the thumbnails out with: the animator asked at one time (the time of the frame the
+/// update shows in), or none.
+pub struct Posing<'a> {
+    animator: Option<&'a Animator>,
+    at: i64,
+}
+
+impl<'a> Posing<'a> {
+    pub fn none() -> Self {
+        Self { animator: None, at: 0 }
+    }
+
+    pub fn at(animator: &'a Animator, at: i64) -> Self {
+        Self { animator: Some(animator), at }
+    }
+
+    fn pose(&self, h: isize) -> Option<Pose> {
+        self.animator.and_then(|a| a.pose_of(h, self.at))
+    }
+
+    /// The window is leaving (hidden or destroyed): its styles, DPI and layered attributes cannot be
+    /// read from it any more.
+    fn leaving(&self, h: isize) -> bool {
+        self.animator.is_some_and(|a| a.is_exiting(h))
+    }
+}
+
+/// What the tracker needs to know about one registered thumbnail.
+#[derive(Clone, Copy, Debug)]
+pub struct ThumbInfo {
+    pub rect: Rect,
+    pub dpi_scale: f32,
+    pub animated: bool,
 }
 
 /// The thumbnails of one mirror window, bottom to top.
@@ -79,20 +126,42 @@ fn rect_of(r: Rect) -> RECT {
 /// clipping: DWM clips the destination to the mirror, the part of the destination that is
 /// outside it (negative or past the mirror's size) is not drawn. `None` when the grown
 /// rectangle does not touch the region.
+#[cfg(test)]
 pub fn layout_thumbnail(window: Rect, margin: Margin, region: Region) -> Option<(Rect, Rect)> {
+    layout_posed(window, margin, region, None)
+}
+
+/// [`layout_thumbnail`] for a window that is being animated: the grown rectangle scaled by the pose
+/// about its anchor (the window and its shadow scale together) is the destination, and the source is
+/// the grown window with each end moved by a few pixels (`Pose::fit`), so DWM scales the thumbnail and
+/// the window's edges land to a fraction of a pixel. `None` when the scaled rectangle does not touch
+/// the region.
+pub fn layout_posed(
+    window: Rect,
+    margin: Margin,
+    region: Region,
+    pose: Option<&Pose>,
+) -> Option<(Rect, Rect)> {
     let grown = margin.grow(window);
-    grown.intersect(&Rect::of_region(region))?;
-    let source = Rect {
-        left: -margin.left,
-        top: -margin.top,
-        right: window.width() + margin.right,
-        bottom: window.height() + margin.bottom,
+    let (source, shown) = match pose {
+        None => (
+            Rect {
+                left: -margin.left,
+                top: -margin.top,
+                right: window.width() + margin.right,
+                bottom: window.height() + margin.bottom,
+            },
+            grown,
+        ),
+        // The source moves by a pixel or two too, so the window's edges land to a fraction of a pixel.
+        Some(p) => p.fit(window, margin),
     };
+    shown.intersect(&Rect::of_region(region))?;
     let dest = Rect {
-        left: grown.left - region.x,
-        top: grown.top - region.y,
-        right: grown.right - region.x,
-        bottom: grown.bottom - region.y,
+        left: shown.left - region.x,
+        top: shown.top - region.y,
+        right: shown.right - region.x,
+        bottom: shown.bottom - region.y,
     };
     Some((source, dest))
 }
@@ -112,6 +181,27 @@ pub fn is_placeholder(source: (i32, i32), window: Rect) -> bool {
             || (window.height() - PLACEHOLDER_SIZE.1).abs() > 16)
 }
 
+/// How many thumbnails at the bottom of `current` (windows, bottom to top) `wanted` keeps: the longest
+/// common prefix.
+fn common_bottom(current: &[isize], wanted: &[isize]) -> usize {
+    current.iter().zip(wanted).take_while(|(a, b)| a == b).count()
+}
+
+/// True when making `current` into `wanted` unregisters the thumbnail of a window `leaving` says
+/// is leaving (its exit animation runs): `apply` registers every thumbnail above the common bottom
+/// again, and the window of a close may be destroyed by then, so DWM refuses it and the fade is lost.
+pub fn drops_leaving(current: &[isize], wanted: &[isize], leaving: impl Fn(isize) -> bool) -> bool {
+    current[common_bottom(current, wanted)..].iter().any(|&h| leaving(h))
+}
+
+/// `dpi / 96` of a window (a DPI of 0, a window that is gone, counts as 96).
+fn dpi_scale(src: isize) -> f32 {
+    match window_dpi(src) {
+        0 => 1.0,
+        dpi => dpi as f32 / 96.0,
+    }
+}
+
 impl ThumbSet {
     pub fn new(dest: isize, region: Region) -> Self {
         Self {
@@ -123,6 +213,10 @@ impl ThumbSet {
         }
     }
 
+    pub fn region(&self) -> Region {
+        self.region
+    }
+
     pub fn set_region(&mut self, region: Region) {
         self.region = region;
     }
@@ -131,28 +225,66 @@ impl ThumbSet {
         self.thumbs.iter().any(|t| t.src == src)
     }
 
-    /// Sets a thumbnail's rectangles, opacity and visibility. Hidden when the grown window
-    /// misses the region or the window has no content of its own (`placeholder`).
-    fn lay_out(&self, src: isize, handle: isize, rect: Rect, placeholder: bool) {
-        let layout = layout_thumbnail(rect, window_margin(src), self.region);
-        let props = match layout {
-            Some((source, dest)) if !placeholder => DWM_THUMBNAIL_PROPERTIES {
+    /// How many thumbnails are registered.
+    pub fn len(&self) -> usize {
+        self.thumbs.len()
+    }
+
+    /// Whether `apply(entries, ..)` would unregister the thumbnail of a window `leaving` says is
+    /// leaving ([`drops_leaving`]).
+    pub fn would_drop_leaving(&self, entries: &[WinEntry], leaving: impl Fn(isize) -> bool) -> bool {
+        let current: Vec<isize> = self.thumbs.iter().map(|t| t.src).collect();
+        let wanted: Vec<isize> = entries.iter().map(|e| e.hwnd).collect();
+        drops_leaving(&current, &wanted, leaving)
+    }
+
+    pub fn info(&self, src: isize) -> Option<ThumbInfo> {
+        self.thumbs.iter().find(|t| t.src == src).map(|t| ThumbInfo {
+            rect: t.rect,
+            dpi_scale: t.dpi_scale,
+            animated: t.animated,
+        })
+    }
+
+    /// Tells DWM how thumbnail `i` looks now, unless it was told the same already. Hidden when the
+    /// grown, posed window misses the region or the window has no content of its own (`placeholder`);
+    /// the thumbnail's opacity is the window's layered opacity times the pose's.
+    fn lay_out(&mut self, i: usize) {
+        let region = self.region;
+        let t = &mut self.thumbs[i];
+        let want = match layout_posed(t.rect, t.margin, region, t.pose.as_ref()) {
+            Some((source, dest)) if !t.placeholder => {
+                let fade = t.pose.map_or(1.0, |p| p.opacity.clamp(0.0, 1.0));
+                Applied::Shown {
+                    source,
+                    dest,
+                    // A layered window with LWA_ALPHA is composed at that opacity on the monitor;
+                    // its thumbnail would be drawn at full opacity.
+                    opacity: (f32::from(t.opacity) * fade).round() as u8,
+                }
+            }
+            _ => Applied::Hidden,
+        };
+        if want == t.applied {
+            return;
+        }
+        let props = match want {
+            Applied::Shown { source, dest, opacity } => DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
                 rcDestination: rect_of(dest),
                 rcSource: rect_of(source),
-                // A layered window with LWA_ALPHA is composed at that opacity on the monitor;
-                // its thumbnail would be drawn at full opacity.
-                opacity: layered_opacity(src),
+                opacity,
                 fVisible: true.into(),
                 fSourceClientAreaOnly: false.into(),
             },
-            _ => DWM_THUMBNAIL_PROPERTIES {
+            Applied::Hidden | Applied::Never => DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_VISIBLE,
                 fVisible: false.into(),
                 ..Default::default()
             },
         };
-        let _ = unsafe { DwmUpdateThumbnailProperties(handle, &props) };
+        let _ = unsafe { DwmUpdateThumbnailProperties(t.handle, &props) };
+        t.applied = want;
     }
 
     /// Whether the registered thumbnail shows DWM's no-preview placeholder.
@@ -178,16 +310,13 @@ impl ThumbSet {
     }
 
     /// Makes the registered thumbnails the list `entries` (bottom to top). The longest common
-    /// bottom part is kept (only its rectangles are updated); the rest is unregistered and
-    /// registered again in order, so the draw order follows the z-order. Returns how many
-    /// thumbnails were (re)registered.
-    pub fn apply(&mut self, entries: &[WinEntry]) -> usize {
-        let keep = self
-            .thumbs
-            .iter()
-            .zip(entries)
-            .take_while(|(t, e)| t.src == e.hwnd)
-            .count();
+    /// bottom part is kept (only its layout is updated); the rest is unregistered and
+    /// registered again in order, so the draw order follows the z-order. `posing` gives the poses of
+    /// the windows that are being animated. Returns how many thumbnails were (re)registered.
+    pub fn apply(&mut self, entries: &[WinEntry], posing: &Posing) -> usize {
+        let current: Vec<isize> = self.thumbs.iter().map(|t| t.src).collect();
+        let wanted: Vec<isize> = entries.iter().map(|e| e.hwnd).collect();
+        let keep = common_bottom(&current, &wanted);
         for t in self.thumbs.drain(keep..) {
             let _ = unsafe { DwmUnregisterThumbnail(t.handle) };
         }
@@ -195,19 +324,24 @@ impl ThumbSet {
         for e in &entries[keep..] {
             match unsafe { DwmRegisterThumbnail(hwnd(self.dest), hwnd(e.hwnd)) } {
                 Ok(handle) => {
-                    // A window found to have no content stays so until it announces itself.
+                    // A window found to have no content stays so until it announces itself (a
+                    // leaving window is not asked: it may be gone).
                     let placeholder = self.placeholders.contains(&e.hwnd)
-                        || Self::placeholder_at(handle, e.hwnd, e.rect);
+                        || (!posing.leaving(e.hwnd) && Self::placeholder_at(handle, e.hwnd, e.rect));
                     if placeholder {
                         self.placeholders.insert(e.hwnd);
                     }
-                    self.lay_out(e.hwnd, handle, e.rect, placeholder);
                     self.thumbs.push(Thumb {
                         src: e.hwnd,
                         handle,
                         rect: e.rect,
                         placeholder,
-                        opacity: layered_opacity(e.hwnd),
+                        opacity: 255,
+                        margin: shadow_margin(96),
+                        dpi_scale: 1.0,
+                        animated: false,
+                        pose: None,
+                        applied: Applied::Never,
                     });
                     registered += 1;
                 }
@@ -215,25 +349,54 @@ impl ThumbSet {
             }
         }
         // Entries that were refused leave the lists different lengths; update by window. A
-        // thumbnail is laid out again only when something it depends on changed (an unchanged
-        // update would still make DWM produce a mirror frame): the rectangle or the layered
-        // opacity.
+        // thumbnail is told something only when the layout it results in changed.
         for i in 0..self.thumbs.len() {
-            let Some(e) = entries.iter().find(|e| e.hwnd == self.thumbs[i].src) else {
+            let src = self.thumbs[i].src;
+            let Some(e) = entries.iter().find(|e| e.hwnd == src) else {
                 continue;
             };
-            let opacity = layered_opacity(e.hwnd);
-            let t = &self.thumbs[i];
-            if e.rect != t.rect || opacity != t.opacity {
-                let (handle, placeholder) = (t.handle, t.placeholder);
-                self.lay_out(e.hwnd, handle, e.rect, placeholder);
-                let t = &mut self.thumbs[i];
-                (t.rect, t.opacity) = (e.rect, opacity);
+            let leaving = posing.leaving(src);
+            let t = &mut self.thumbs[i];
+            t.rect = e.rect;
+            if !leaving {
+                t.opacity = layered_opacity(src);
+                t.margin = window_margin(src);
+                t.dpi_scale = dpi_scale(src);
+                t.animated = animates(src);
             }
+            t.pose = posing.pose(src);
+            self.lay_out(i);
         }
         // Windows that left the list are forgotten (their handle may be reused).
         self.placeholders.retain(|h| entries.iter().any(|e| e.hwnd == *h));
         registered
+    }
+
+    /// The poses changed (an animation tick): lays out again every thumbnail whose pose differs from
+    /// the one it has. Returns how many changed.
+    pub fn update_poses(&mut self, posing: &Posing) -> usize {
+        let mut changed = 0;
+        for i in 0..self.thumbs.len() {
+            let pose = posing.pose(self.thumbs[i].src);
+            if pose != self.thumbs[i].pose {
+                self.thumbs[i].pose = pose;
+                self.lay_out(i);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Unregisters the thumbnail of `src` and leaves the others (and their draw order) as they are.
+    /// False when there is none.
+    pub fn remove(&mut self, src: isize) -> bool {
+        let Some(i) = self.thumbs.iter().position(|t| t.src == src) else {
+            return false;
+        };
+        let t = self.thumbs.remove(i);
+        let _ = unsafe { DwmUnregisterThumbnail(t.handle) };
+        self.placeholders.remove(&src);
+        true
     }
 
     /// The window `src` announced itself (shown, moved, uncloaked): if its thumbnail was hidden
@@ -249,7 +412,7 @@ impl ThumbSet {
         if !Self::placeholder_at(handle, src, rect) {
             self.placeholders.remove(&src);
             self.thumbs[i].placeholder = false;
-            self.lay_out(src, handle, rect, false);
+            self.lay_out(i);
         }
     }
 
@@ -260,9 +423,8 @@ impl ThumbSet {
             return false;
         };
         if self.thumbs[i].rect != rect {
-            let (handle, placeholder) = (self.thumbs[i].handle, self.thumbs[i].placeholder);
-            self.lay_out(src, handle, rect, placeholder);
             self.thumbs[i].rect = rect;
+            self.lay_out(i);
         }
         true
     }
@@ -277,170 +439,6 @@ impl ThumbSet {
 impl Drop for ThumbSet {
     fn drop(&mut self) {
         self.clear();
-    }
-}
-
-/// Counters the tracker keeps, printed when the source stops.
-#[derive(Debug, Default)]
-pub struct TrackerStats {
-    pub rebuilds: AtomicU64,
-    pub registered: AtomicU64,
-    pub moves: AtomicU64,
-    pub ignored_moves: AtomicU64,
-    /// Nanoseconds spent in the handler (rebuilds and moves), thread CPU is in the idle test.
-    pub busy_ns: AtomicU64,
-}
-
-/// Commands posted to the tracker's thread.
-pub const CMD_REBUILD: usize = 1;
-pub const CMD_REGION: usize = 2;
-/// Option B (LB4): drop every thumbnail and ignore window events until `CMD_RESUME`. Acknowledged
-/// through [`TrackerShared::ack`].
-pub const CMD_PAUSE: usize = 3;
-/// Leave option B: register the thumbnails again. Acknowledged through [`TrackerShared::ack`].
-pub const CMD_RESUME: usize = 4;
-
-/// What the tracker shares with the source on the UI thread.
-pub struct TrackerShared {
-    pub region: Mutex<Region>,
-    pub stats: TrackerStats,
-    /// The window list of the last rebuild, for the log.
-    pub last_list: Mutex<Vec<WinEntry>>,
-    /// Count of `CMD_PAUSE` / `CMD_RESUME` commands the tracker has finished.
-    pub ack: (Mutex<u64>, Condvar),
-}
-
-impl TrackerShared {
-    pub fn new(region: Region) -> Self {
-        Self {
-            region: Mutex::new(region),
-            stats: TrackerStats::default(),
-            last_list: Mutex::new(Vec::new()),
-            ack: (Mutex::new(0), Condvar::new()),
-        }
-    }
-
-    /// Waits until `count` pause / resume commands are done (at most `timeout`).
-    pub fn wait_ack(&self, count: u64, timeout: std::time::Duration) -> bool {
-        let guard = self.ack.0.lock().unwrap_or_else(|p| p.into_inner());
-        let (guard, _) = self
-            .ack
-            .1
-            .wait_timeout_while(guard, timeout, |done| *done < count)
-            .unwrap_or_else(|p| p.into_inner());
-        *guard >= count
-    }
-
-    fn acknowledge(&self) {
-        *self.ack.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-        self.ack.1.notify_all();
-    }
-}
-
-/// The WinEvent handler: owns the thumbnails.
-pub struct ThumbTracker {
-    set: ThumbSet,
-    mirror: isize,
-    own: Vec<isize>,
-    shared: Arc<TrackerShared>,
-    /// Option B: no thumbnails, events ignored.
-    paused: bool,
-}
-
-impl ThumbTracker {
-    pub fn new(
-        mirror: isize,
-        own: Vec<isize>,
-        region: Region,
-        shared: Arc<TrackerShared>,
-    ) -> Self {
-        let mut t = Self {
-            set: ThumbSet::new(mirror, region),
-            mirror,
-            own,
-            shared,
-            paused: false,
-        };
-        t.rebuild();
-        t
-    }
-
-    fn region(&self) -> Region {
-        self.set.region
-    }
-
-    pub fn rebuild(&mut self) {
-        let list = behind(self.mirror, self.region(), &self.own);
-        let registered = self.set.apply(&list);
-        let s = &self.shared.stats;
-        s.rebuilds.fetch_add(1, Ordering::Relaxed);
-        s.registered.fetch_add(registered as u64, Ordering::Relaxed);
-        *self.shared.last_list.lock().unwrap_or_else(|p| p.into_inner()) = list;
-    }
-
-    pub fn handle(&mut self, event: Event) {
-        let started = Instant::now();
-        match event {
-            Event::Command(CMD_REBUILD) if !self.paused => self.rebuild(),
-            Event::Command(CMD_REGION) => {
-                let region = *self.shared.region.lock().unwrap_or_else(|p| p.into_inner());
-                self.set.set_region(region);
-                if !self.paused {
-                    self.rebuild();
-                }
-            }
-            Event::Command(CMD_PAUSE) => {
-                self.paused = true;
-                self.set.clear();
-                self.shared.acknowledge();
-            }
-            Event::Command(CMD_RESUME) => {
-                self.paused = false;
-                self.rebuild();
-                self.shared.acknowledge();
-            }
-            Event::Command(_) => {}
-            Event::Window { .. } if self.paused => {}
-            Event::Window { kind, hwnd } => {
-                if self.own.contains(&hwnd) || hwnd == self.mirror {
-                    return;
-                }
-                // A window that was hidden for having no content may have some now.
-                self.set.recheck(hwnd);
-                if kind.is_structural() {
-                    self.rebuild();
-                } else if kind == Kind::Location {
-                    self.on_location(hwnd);
-                }
-            }
-        }
-        self.shared
-            .stats
-            .busy_ns
-            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    }
-
-    fn on_location(&mut self, h: isize) {
-        let Some(rect) = windows_set::window_rect(h) else {
-            return;
-        };
-        let clip = Rect::of_region(self.region());
-        // The shadow counts as part of the window.
-        let touches = reach(h, rect).intersect(&clip).is_some();
-        if self.set.contains(h) {
-            // Still touching the region: two rectangles. Otherwise the list changes.
-            if touches {
-                self.set.move_window(h, rect);
-                self.shared.stats.moves.fetch_add(1, Ordering::Relaxed);
-            } else {
-                self.rebuild();
-            }
-        } else if touches {
-            // A window that was elsewhere now reaches the region.
-            self.rebuild();
-        } else {
-            self.shared.stats.ignored_moves.fetch_add(1, Ordering::Relaxed);
-        }
     }
 }
 
@@ -570,6 +568,42 @@ mod tests {
         let region = Region { x: 0, y: 0, w: 200, h: 50 };
         assert!(layout_thumbnail(r(0, 50, 100, 100), Margin::ZERO, region).is_none());
         assert!(layout_thumbnail(r(-100, 0, 0, 50), Margin::ZERO, region).is_none());
+    }
+
+    #[test]
+    fn a_posed_window_keeps_its_source_and_scales_its_destination_about_the_anchor() {
+        let m = Margin { left: 48, top: 40, right: 48, bottom: 88 };
+        let window = r(200, 100, 400, 300);
+        let (src, plain) = layout_thumbnail(window, m, region()).unwrap();
+        // The identity pose is the plain layout.
+        let identity = Pose { scale: 1.0, anchor: (250.0, 120.0), opacity: 1.0 };
+        assert_eq!(layout_posed(window, m, region(), Some(&identity)), Some((src, plain)));
+        // Half size about the top-left of the grown rectangle (152, 60): the same source, a
+        // destination of half the size whose corner stays put.
+        let half = Pose { scale: 0.5, anchor: (152.0, 60.0), opacity: 1.0 };
+        let (src2, dst2) = layout_posed(window, m, region(), Some(&half)).unwrap();
+        assert_eq!(src2, src);
+        assert_eq!((dst2.left, dst2.top), (152 - 100, 60 - 50));
+        assert_eq!((dst2.width(), dst2.height()), (148, 164));
+        // Scaled out of the region: no thumbnail (the plain window reaches it).
+        let gone = Pose { scale: 0.01, anchor: (-5000.0, -5000.0), opacity: 1.0 };
+        assert!(layout_posed(window, m, region(), Some(&gone)).is_none());
+    }
+
+    #[test]
+    fn a_rebuild_that_would_register_a_leaving_window_again_is_seen() {
+        let leaving = |h: isize| h == 3;
+        // The same order, or only windows above it changing: its thumbnail stays registered.
+        assert!(!drops_leaving(&[1, 2, 3], &[1, 2, 3], leaving));
+        assert!(!drops_leaving(&[1, 2, 3], &[1, 2, 3, 4], leaving));
+        assert!(!drops_leaving(&[1, 2, 3, 5], &[1, 2, 3, 6], leaving));
+        // A window that was raised under it (closing the foreground window activates the next one): the
+        // common bottom ends before the leaving window, which would be unregistered and registered again.
+        assert!(drops_leaving(&[1, 2, 3], &[2, 1, 3], leaving));
+        assert!(drops_leaving(&[1, 2, 3], &[1, 3], leaving));
+        assert!(drops_leaving(&[1, 2, 3], &[], leaving));
+        // Nothing leaving: any change is fine.
+        assert!(!drops_leaving(&[1, 2, 3], &[2, 1], |_| false));
     }
 
     #[test]

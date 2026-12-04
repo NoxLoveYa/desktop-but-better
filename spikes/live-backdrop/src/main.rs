@@ -1,9 +1,12 @@
 //! live-backdrop: the LB0 test harness of `docs/live-backdrop.md`. See README.md.
 
+mod anim;
 mod anim_actor;
+mod anim_clock;
 mod anim_curves;
 mod anim_fit;
 mod anim_hook;
+mod anim_settings;
 mod anim_trace;
 mod app;
 mod cli;
@@ -25,6 +28,7 @@ mod snapshot;
 mod source;
 mod stage;
 mod sys;
+mod thumb_tracker;
 mod watch;
 mod wgc;
 mod window_detail;
@@ -67,6 +71,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if args.list_monitors {
+        for (name, m) in [
+            ("primary", sys::win::monitor_at(0, 0)),
+            ("secondary", sys::win::secondary_monitor()),
+        ] {
+            match m {
+                Some(m) => println!("{name}: {}x{} at ({}, {}), {} Hz", m.w, m.h, m.x, m.y, m.refresh_hz),
+                None => println!("{name}: none"),
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {

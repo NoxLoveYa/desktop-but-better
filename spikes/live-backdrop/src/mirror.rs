@@ -29,7 +29,8 @@ use windows::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, LoadCursorW,
             RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, IDC_ARROW,
             LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
-            WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE,
             WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_POPUP, WINDOW_EX_STYLE,
         },
@@ -37,17 +38,19 @@ use windows::{
 };
 
 use crate::{
+    anim_settings,
     layout::Region,
     mirror_backdrop::HostBackdrop,
-    mirror_thumbs::{
-        self, ThumbTracker, TrackerShared, CMD_PAUSE, CMD_REBUILD, CMD_REGION, CMD_RESUME,
-    },
+    mirror_thumbs,
     share::GpuHandles,
     source::{BackdropFrame, BackdropSource, HideMode, SourceContext, SourceCounters, Wake},
     sys::{
         affinity::Registry,
         cpu::Calibration,
         win::{hwnd_from_value, set_cloak, MonitorInfo},
+    },
+    thumb_tracker::{
+        AnimConfig, ThumbTracker, TrackerShared, CMD_PAUSE, CMD_REBUILD, CMD_REGION, CMD_RESUME,
     },
     wgc::{FeedOptions, WindowFeed},
     windows_set::{self, WinEventWatcher},
@@ -77,6 +80,12 @@ unsafe extern "system" fn window_proc(
         WM_NCHITTEST => LRESULT(HTTRANSPARENT),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_ERASEBKGND => LRESULT(1),
+        // The animation settings are read again when the person changes one (LB2b-3); the broadcast
+        // reaches every top-level window, hidden and cloaked ones included.
+        WM_SETTINGCHANGE => {
+            anim_settings::on_setting_change(wparam.0);
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -149,7 +158,7 @@ enum Fill {
 /// The thumbnail mirror's tracker thread and what it shares.
 struct Tracking {
     watcher: WinEventWatcher,
-    shared: Arc<mirror_thumbs::TrackerShared>,
+    shared: Arc<TrackerShared>,
 }
 
 /// What a capture session needs again when it is restarted after option B.
@@ -321,14 +330,23 @@ impl MirrorSource {
     /// Thumbnail mirror: the tracker thread (WinEvent hooks and the thumbnails).
     fn start_tracking(&mut self, ctx: &SourceContext, hwnd: isize, region: Region) -> Result<(), String> {
         let shared = Arc::new(TrackerShared::new(region));
+        *self.counters.tracker.lock().unwrap_or_else(|p| p.into_inner()) = Some(shared.clone());
         let mut own = ctx.own_windows.clone();
         own.push(ctx.glass_hwnd);
         own.push(hwnd);
         let thread_shared = shared.clone();
+        let config = AnimConfig::new(ctx.anim_fps_cap, ctx.monitor.refresh_hz);
         let watcher = WinEventWatcher::start(move || {
-            let mut tracker = ThumbTracker::new(hwnd, own, region, thread_shared);
+            let mut tracker = ThumbTracker::new(hwnd, own, region, thread_shared, config);
             Ok(move |event| tracker.handle(event))
         })?;
+        println!(
+            "window animations: {} (settings: {}), ticks at most {} per second, lead {} frame(s)",
+            if anim_settings::enabled() { "played" } else { "off" },
+            crate::sys::win::AnimationSettings::read().describe(),
+            if config.fps_cap == 0 { "one per compositor frame".to_string() } else { config.fps_cap.to_string() },
+            config.lead_frames
+        );
         let list = shared
             .last_list
             .lock()
@@ -514,6 +532,15 @@ impl BackdropSource for MirrorSource {
                 s.busy_ns.load(Relaxed) / 1_000_000,
                 t.watcher.stats.callbacks.load(Relaxed),
                 t.watcher.stats.delivered.load(Relaxed),
+            );
+            println!(
+                "window animations: {} opens, {} hides, {} closes played; {} ticks handled in {} ms; {} thumbnails registered at the end",
+                s.opens.load(Relaxed),
+                s.hides.load(Relaxed),
+                s.closes.load(Relaxed),
+                s.ticks.load(Relaxed),
+                s.tick_ns.load(Relaxed) / 1_000_000,
+                s.thumbs.load(Relaxed),
             );
         }
         if let Some(hwnd) = self.hwnd.take() {

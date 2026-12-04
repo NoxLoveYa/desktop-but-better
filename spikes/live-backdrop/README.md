@@ -60,12 +60,14 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 
 ```
 --source snapshot|monitor|mirror-backdrop|mirror-thumbs|per-window   (default snapshot; mirror-backdrop is LB1, mirror-thumbs LB2, per-window LB3 and not built)
+--monitor primary|secondary   which monitor the glass, stage and test windows are on (default primary; secondary refuses to start without a second monitor)
+--list-monitors         print the primary and secondary monitor and exit (no window)
 --bar topbar|dock       --scale 1|2      --appearance F (0..1, default 0.5; 1 = widest blur margin)
 --hide cloak|under|offscreen|alpha   (passed to the source; ignored by snapshot and monitor; alpha = layered window at 1/255)
 --poke none|once|every  mirror-backdrop only: dirty the mirror window on purpose (default none, see LB1 results)
 --passthrough           draw the backdrop 1:1 inside the glass instead of the glass shader
 --gpu-path on|off       LB4: frames stay on the GPU (default on; only mirror-thumbs has the path; off = the LB2 CPU readback, for A/B)
---fps-cap N             LB4: at most N presents per second, newest frame always (default 60; 0 = off; the tests drag, anim, order and popups default to 0)
+--fps-cap N             LB4: at most N presents per second, newest frame always (default 60; 0 = off; the tests drag, anim, order and popups default to 0; `--test anim --anim-events ...` runs with 60)
 --fullscreen-switch on|off   LB4: a fullscreen app on the bar's monitor stops the capture (option B) (default on without --test and for --test fullscreen, off for the other tests)
 --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen|anim-measure|mica   run a self-test and exit
 --expect pass|fail      with --test: the exit code is 0 when the result matches
@@ -73,6 +75,7 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 --runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30, cadence: 5)
 --stage none|bars|anim|drag  a stage behind the glass without a test       --run-secs N   --out DIR
 --anim-kinds K,K  --anim-events E,E  --anim-runs N (10)  --anim-other-runs N (3)  --anim-at X,Y  --anim-size W,H   LB2b-2, with --test anim-measure (see "LB2b-2 results")
+--test anim --anim-events open,hide,close  --anim-cycles N (20)  --anim-backdrop white|bars   LB2b-3 acceptance, needs --source mirror-thumbs (see "LB2b-3 results"); `LB_ANIM=0` is its negative control
 ```
 
 Without `--test` it shows the glass until Ctrl+C (or `--run-secs`). Bars: `topbar` is full monitor width and 37 px tall
@@ -1229,6 +1232,98 @@ of ours were measured; another program's Mica or acrylic window was not.
 * Files of the work package: `src/anim_actor.rs`, `anim_trace.rs`, `anim_fit.rs`, `anim_hook.rs`, `anim_curves.rs`,
   `selftest/anim_measure.rs`, `anim_report.rs`, `mica.rs`; `watch.rs` (`LineWatcher`), `sys/capture.rs` (`LineProbe`), `sys/win.rs`
   (`AnimationSettings`, `work_area`), `stage.rs` (`Content::Black`), `snapshot.rs` (`Grabbed::read_lines`).
+
+## LB2b-3 results (the animator: open, hide, close)
+
+Files: `anim.rs` (poses from the LB2b-2 curves, the edge-exact layout `Pose::fit`), `anim_clock.rs` (the clock thread, parked
+while nothing animates), `anim_settings.rs`, `thumb_tracker.rs` (the WinEvent handler: starts, ends and holds the animations),
+`mirror_thumbs.rs` (`ThumbSet` lays thumbnails out with a pose), `selftest/anim.rs` and `anim_compare.rs` (the gate). The
+tracker plays an animation for the first show of a framed window or dialog (open), for its hide and for its destroy (close);
+the leaving window's thumbnail stays registered in its old z slot until the fade is over. Popups, tool windows, layered
+windows and re-shows get none. The tick rate is the glass's 60 fps cap.
+
+### The gate (`--test anim --anim-events open,hide,close`), the run that counts
+
+Run on the **secondary monitor** (2560×1440 at (-2560, 0), **240 Hz**, frame 4.17 ms) with `--monitor secondary --bar dock`, the
+shipped **60 fps cap** (the test now defaults to 60, not 0), flat white backdrop, glass cloaked, debug build, idle process
+priority, a game running on the primary monitor:
+
+```
+live-backdrop --source mirror-thumbs --monitor secondary --bar dock --test anim --anim-events open,hide,close
+```
+
+`--monitor secondary` puts the glass, mirror, stage and every test window on the second monitor and refuses to start when
+there is none; `--list-monitors` prints both and exits without a window. The **dock** bar, not the top bar: the top bar's
+region is the monitor's whole width plus its margin, which reaches onto the primary monitor (the secondary is to its left).
+Keyboard focus was unchanged before and after (`0x141B58`). Nothing in the test sends input.
+
+| kind, event | runs | blurred PSNR min / median / max | max level after the blur (bar ≤ 12) | pop-in (bar ≤ 0.15) |
+|---|---|---|---|---|
+| framed, open | 10 | 43.0 / 53.4 / 67.6 dB | **8.4** | 0.01 |
+| framed, hide | 10 | 42.8 / 55.6 / inf dB | **9.4** | 0.01 |
+| framed, close | 10 | 44.1 / 52.9 / inf dB | **8.3** | 0.01 |
+| dialog, open | 3 | 44.6 / 54.9 / 69.8 dB | 6.8 | 0.02 |
+| dialog, hide | 3 | 46.2 / 55.4 / inf dB | 7.0 | 0.01 |
+| dialog, close | 3 | 47.3 / 54.5 / inf dB | 6.7 | 0.00 |
+| popup, tool (open, hide, close) | 3 each | exact: worst raw difference 0 (popup), 1 (tool) | no animation started | |
+
+Bars: every frame ≥ 36 dB and ≤ 12 levels, median ≥ 42 dB. **PASS.** Idle: 0 clock wake-ups and 0 mirror frames in 3 s.
+`WM_SETTINGCHANGE` reads the settings for `SPI_SETANIMATION` only. 20 open/close cycles: 40 animations, tracker thread
+**1.19 ms CPU per animation**, clock thread 0.84 ms (debug build; the target of 1 ms is not met by the tracker in a debug build and
+was not measured in a release build), registered thumbnails 1 before and 1 after, clock parked afterwards.
+**Negative control** (`LB_ANIM=0 ... --expect fail`, framed and dialog, 5 and 3 runs): FAIL as it must, worst frame 174.7
+levels, PSNR down to 12.9 dB, pop-in 0.87, exit code 0.
+
+### Calibration (the lead and the per-kind trims)
+
+The poses are evaluated `DEFAULT_LEAD_FRAMES` (1.5) compositor frames after the clock's tick plus a trim per kind
+(`Kind::lead_trim_frames`), found from the paired offsets of `anim_compare` (how many mirror frames were closest to the screen's
+state one frame earlier, the same, one frame later). They were found at 280 Hz uncapped (open 0.75, hide 0.25, close -0.25) and
+**again for the shipped setting, the 60 fps cap on the 240 Hz monitor: open 0.0, hide -0.1, close -0.25.** Offsets -1/0/+1
+(framed, 16 runs): open 0.75: 13/50/78 (ten runs), 0.25: 28/97/100, 0.0: 30/119/60; hide 0.0: 10/124/35, -0.15: 13/150/9. Worst
+frame at the first trims (10 runs): open 13.0, hide 7.4, close 8.4; at 0.25 and 0.0, open 7.9 and 8.0 over 16 runs. The trims
+are in frames, but the 280 and 240 Hz calibrations differ (and the tick interval changed from 3.6 ms to 16.7 ms), so whether the
+difference is frames or milliseconds is still not known; both monitors have a different frame length, so it was not separated.
+
+### The open miss (open 16 to 24 levels, uncapped at 280 Hz, top bar on the primary monitor)
+
+Not reproduced with the 60 fps cap on the dock on the secondary monitor, so the top-bar numbers are the only ones of that
+failure. What was checked here: the worst frames of an open do **not** fall in the first 30 ms. In the one run that went over the
+bar (13.0 and 12.8 levels, trim 0.75) the frames were at 47.9 and 65.8 ms, the middle of the scale curve; the frames before 30 ms
+peak at 7.9 and the frames after 100 ms at 7.6. The one try of snapping `t0` to the compositor frame grid
+(`DwmGetCompositionTimingInfo`: `qpcVBlank` plus a whole number of `qpcRefreshPeriod`s, Open only, 20 runs) moved the offsets to
+55/200/6 (the mirror a frame late: a snap up adds half a frame on average) and the max stayed at 13.1; it was removed. DWM's start
+is tied to the frame phase for an open (correlation +0.58, slope +0.76 ms per ms over 10 runs; a dialog +0.67 and +0.83) and not
+for a hide or close (+0.08 and -0.13), which is a floor of about one frame on an open that the trim cannot remove. **The bar on the primary monitor with the
+top bar (the region reaching the screen's top) was not run: it needs the primary monitor.** The owner decides whether the
+bar (12 levels) stays for an open.
+
+### Fixes from the review
+
+* A rebuild that would unregister and register again the thumbnail of a **leaving** window (closing the foreground window
+  activates the next one and reorders the windows under it) is held back (`ThumbTracker::dirty`) until the last exit animation
+  is over: DWM refuses a destroyed window and the fade used to vanish. Pure test: `drops_leaving` and `deferred_rebuild_due`. While
+  it is held back a window that opens or moves shows when the fades are over (at most 150 ms). **The desktop case (close an
+  activated window) was not run: it needs activation.**
+* The event's time `t0` is taken at the first line of the hook callback (`Event::Window { at }`), not when the handler runs.
+* `anim_clock.rs` looks `DCompositionWaitForCompositorClock` up with `GetProcAddress` (no import that stops the program on a
+  build without it; the clock then ticks on timeouts). The monitor is looked up again before a failed screen grab is retried.
+  `Animator::expire` and the per-tick monitor query allocate nothing when no animation ends. `seen` is rebuilt on resume; a hide
+  that a destroy turns into a close is counted as a close.
+* Removed: `LB_ANIM_DUMP`, `LB_ANIM_TRACE`, `LB_ANIM_LEAD`, `LB_ANIM_DELAY` and `Animator::describe`.
+* `Pose::fit` lets the far end of the source move inwards by up to 20 px (the start by 10, the length by 10): the bottom margin
+  (88 px, shadow reach 72) loses 4 px of a shadow below one level. A clamp to 10 px raised the worst edge error from 0.2 to
+  0.3 px, so it was not applied.
+
+### Not run, or open
+
+* **App cloaks** (`DWM_CLOAKED_APP`, a window that hides itself with `DWMWA_CLOAK`, Chromium): the design table counts them
+  as a hide; the tracker does not (a cloak is a rebuild, the thumbnail goes at once). DWM's behaviour for a cloak was not
+  measured, so no fade is invented for it. A gap, small for the bar.
+* Needs the owner (activation, input or the primary monitor): `--test idle` (it moves the mouse), closing an **activated** (foreground)
+  window behind the bar (the case of the held-back rebuild), the top bar on the primary monitor, and the LB2 regression gates
+  (`order`, `popups`, `cadence`, `content`, `fidelity`, `shadow`, `purity`, A1, A3 to A6): none was re-run, only the animation
+  gate and its own idle and cost checks.
 
 ## A2 NVIDIA check: steps for the owner
 

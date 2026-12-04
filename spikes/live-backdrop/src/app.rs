@@ -25,7 +25,7 @@ use winit::{
 use windows::Win32::UI::WindowsAndMessaging::{WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
 
 use crate::{
-    cli::{Args, StageKind, TestKind},
+    cli::{Args, MonitorChoice, StageKind, TestKind},
     fullscreen::{self, FullscreenWatcher},
     glass::{self, Glass, GlassMode, RenderOutcome},
     input_window::InputWindow,
@@ -142,7 +142,11 @@ impl App {
         let _ = crate::sys::cpu::Calibration::cached();
         let args = &self.args;
         let focus_before = win::foreground();
-        let mon = win::monitor_at(0, 0).ok_or("no primary monitor")?;
+        let mon = match args.monitor {
+            MonitorChoice::Primary => win::monitor_at(0, 0).ok_or("no primary monitor")?,
+            MonitorChoice::Secondary => win::secondary_monitor()
+                .ok_or("--monitor secondary: this desktop has no second monitor; nothing was started")?,
+        };
         let glass_rect = layout::bar_glass(args.bar, args.scale, &mon);
         let params = layout::bar_params(&glass_rect, args.appearance);
         let lay = layout::layout(glass_rect, &params);
@@ -302,6 +306,7 @@ impl App {
             wake,
             out: args.out.clone(),
             gpu: args.gpu_path.then(|| gl.gpu_handles()),
+            anim_fps_cap: args.effective_fps_cap(),
         };
         source.start(&ctx, lay.region)?;
         println!(

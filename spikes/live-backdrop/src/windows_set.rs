@@ -175,16 +175,45 @@ pub fn skip_reason(h: isize) -> Option<&'static str> {
     None
 }
 
-/// The windows below `mirror` that intersect `region`, bottom to top. `own` are windows of
-/// ours that are never part of the backdrop (the glass, its input window, the mirror).
-pub fn behind(mirror: isize, region: Region, own: &[isize]) -> Vec<WinEntry> {
+/// The window list of a rebuild.
+pub struct Behind {
+    /// The windows below the mirror that matter for the region, bottom to top.
+    pub entries: Vec<WinEntry>,
+    /// Every window below the mirror (ours excluded), bottom to top, the region not looked at: what
+    /// is under a window that leaves, whether or not it reaches the region (LB2b-3: an exiting
+    /// window keeps its place above the first of them that is in the list).
+    pub order: Vec<isize>,
+}
+
+/// The windows below `mirror` that intersect `region`, bottom to top, and the whole order under the
+/// mirror. `own` are windows of ours that are never part of the backdrop (the glass, its input
+/// window, the mirror). `animating(h)` windows count as translucent for the occlusion cull: a window
+/// that is fading in (LB2b-3) hides nothing yet, so what is under it stays in the list until its
+/// animation is over.
+pub fn behind(
+    mirror: isize,
+    region: Region,
+    own: &[isize],
+    animating: &dyn Fn(isize) -> bool,
+) -> Behind {
     let clip = Rect::of_region(region);
     let all = top_level_windows();
     let below = match all.iter().position(|&h| h == mirror) {
         Some(i) => &all[i + 1..],
         // The mirror is not enumerated (being created or destroyed): nothing is known.
-        None => return Vec::new(),
+        None => {
+            return Behind {
+                entries: Vec::new(),
+                order: Vec::new(),
+            }
+        }
     };
+    let order: Vec<isize> = below
+        .iter()
+        .rev()
+        .copied()
+        .filter(|h| !own.contains(h))
+        .collect();
     let diag = diagnostics();
     let mut out: Vec<WinEntry> = below
         .iter()
@@ -207,21 +236,28 @@ pub fn behind(mirror: isize, region: Region, own: &[isize]) -> Vec<WinEntry> {
         .collect();
     out.reverse();
     if diag.occlude {
-        // The part of the region that is on a monitor: what an opaque window has to cover.
-        let (cx, cy) = (region.x + (region.w / 2) as i32, region.y + (region.h / 2) as i32);
-        let visible = crate::sys::win::monitor_at(cx, cy)
-            .and_then(|m| {
-                clip.intersect(&Rect {
-                    left: m.x,
-                    top: m.y,
-                    right: m.x + m.w as i32,
-                    bottom: m.y + m.h as i32,
-                })
-            })
-            .unwrap_or(clip);
-        out = cull_occluded(out, &visible, is_opaque);
+        out = cull_occluded(out, &visible_region(region), |h| is_opaque(h) && !animating(h));
     }
-    out
+    Behind {
+        entries: out,
+        order,
+    }
+}
+
+/// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is below it.
+pub fn visible_region(region: Region) -> Rect {
+    let clip = Rect::of_region(region);
+    let (cx, cy) = (region.x + (region.w / 2) as i32, region.y + (region.h / 2) as i32);
+    crate::sys::win::monitor_at(cx, cy)
+        .and_then(|m| {
+            clip.intersect(&Rect {
+                left: m.x,
+                top: m.y,
+                right: m.x + m.w as i32,
+                bottom: m.y + m.h as i32,
+            })
+        })
+        .unwrap_or(clip)
 }
 
 /// Drops every window below the highest one that covers `visible` and is opaque: what is
@@ -405,8 +441,9 @@ unsafe extern "system" {
 /// What the hook thread hands to the handler.
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    /// A window event (already filtered to top-level windows).
-    Window { kind: Kind, hwnd: isize },
+    /// A window event (already filtered to top-level windows). `at` is when the hook callback was
+    /// entered (`win::qpc_100ns`), before the handler's own work.
+    Window { kind: Kind, hwnd: isize, at: i64 },
     /// A command posted with [`WinEventWatcher::post`].
     Command(usize),
 }
@@ -439,6 +476,9 @@ unsafe extern "system" fn on_win_event(
     _thread: u32,
     _time: u32,
 ) {
+    // Before anything else (`EnumWindows`, `GetAncestor` and the handler come later): the time the callback
+    // was entered is what the animations count from.
+    let at = crate::sys::win::qpc_100ns();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some((handler, stats)) = s.as_mut() else {
@@ -447,9 +487,10 @@ unsafe extern "system" fn on_win_event(
         stats.callbacks.fetch_add(1, Ordering::Relaxed);
         if LOG_EVENTS.load(Ordering::Relaxed) && Kind::from_event(event).is_some_and(|k| k != Kind::Location) {
             println!(
-                "winevent 0x{event:X} hwnd 0x{:X} class {} object {id_object} child {id_child}",
+                "winevent 0x{event:X} hwnd 0x{:X} class {} object {id_object} child {id_child} at {:.2} ms",
                 h.0 as isize,
-                class_name(h.0 as isize)
+                class_name(h.0 as isize),
+                crate::sys::win::qpc_100ns() as f64 / 10_000.0
             );
         }
         // A change of the z-order of top-level windows is announced as a REORDER of the
@@ -464,16 +505,26 @@ unsafe extern "system" fn on_win_event(
             return;
         };
         let value = h.0 as isize;
-        if !desktop_reorder && !is_top_level(value) {
+        // `GetAncestor` fails for a window that is gone, and an out-of-context callback runs after
+        // the window was destroyed: the `Destroy` of a top-level window would never get through the
+        // test (LB2b-2 found it, `anim_hook.rs`). It is delivered without it; a child window's
+        // `Destroy` comes too, so the handler must ignore windows it does not know.
+        if !desktop_reorder && kind != Kind::Destroy && !is_top_level(value) {
             return;
         }
         stats.delivered.fetch_add(1, Ordering::Relaxed);
-        handler(Event::Window { kind, hwnd: value });
+        handler(Event::Window { kind, hwnd: value, at });
     });
 }
 
 /// Message that carries a command to the hook thread (`wparam` is the command).
 const WM_COMMAND_FOR_HOOK: u32 = WM_APP + 7;
+
+/// Posts `command` to the hook thread `thread_id` (what [`WinEventWatcher::post`] does, for a thread
+/// that only has the id: the animation clock). False when the thread has no message queue.
+pub fn post_command(thread_id: u32, command: usize) -> bool {
+    unsafe { PostThreadMessageW(thread_id, WM_COMMAND_FOR_HOOK, WPARAM(command), LPARAM(0)) }.is_ok()
+}
 
 /// Owns the hook thread. Dropping it unhooks and joins.
 pub struct WinEventWatcher {
@@ -559,9 +610,7 @@ impl WinEventWatcher {
 
     /// Sends a command to the handler, on the hook thread.
     pub fn post(&self, command: usize) {
-        let _ = unsafe {
-            PostThreadMessageW(self.thread_id, WM_COMMAND_FOR_HOOK, WPARAM(command), LPARAM(0))
-        };
+        post_command(self.thread_id, command);
     }
 
     /// Unhooks and joins the thread. Safe to call twice.

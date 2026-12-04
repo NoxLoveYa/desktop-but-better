@@ -518,7 +518,7 @@ visible too (no display affinity)".
 
 ## Shadows and animations (LB2b)
 
-Status: 2026-12-04, after LB2. LB2b-1 (shadows and the fidelity rule, commit f7c11af) and LB2b-2 (DWM's animations measured, commit 71bd05d) are done; their measured results are in this section and correct the design below. LB2b-3 (animator: open, hide, close) is in progress. Scope: how M2 (the thumbnail mirror)
+Status: 2026-12-04, after LB2. LB2b-1 (shadows and the fidelity rule, commit f7c11af) and LB2b-2 (DWM's animations measured, commit 71bd05d) are done; their measured results are in this section and correct the design below. LB2b-3 (animator: open, hide, close) is built and passes its gate (README "LB2b-3 results"). Scope: how M2 (the thumbnail mirror)
 gets back the window shadows and DWM's window animations behind the glass, which the owner ruled required ("Owner
 decisions" above). Clean room: nothing here comes from Seelen UI; sources are Microsoft Learn and our own measurements.
 
@@ -861,7 +861,7 @@ parks the clock. Build rules of `AGENTS.md` apply.
   - Done when: curves fit with RMS ≤ 1 px and ≤ 0.02 opacity, the 280 Hz runs confirm or correct every [P] row of the
     animation table, the matrix says which kind animates which event under which setting, and the curve table is copied
     into this section.
-- **LB2b-3 Animator: open, hide, close.** **In progress.** Not done yet.
+- **LB2b-3 Animator: open, hide, close.** **Built; acceptance passes** on the secondary monitor with the dock and the 60 fps cap (framed and dialog: every frame ≤ 9.4 levels, ≥ 42.8 dB after the blur; negative control fails). Open at 280 Hz uncapped with the top bar on the primary monitor (16 to 24 levels) was not re-run; the owner decides on the bar for an open. Results and open items: README "LB2b-3 results".
   - Files: `src/anim.rs` (curves as data from LB2b-2, `props_at`, Bézier evaluation, unit tests),
     `src/anim_clock.rs`, `src/mirror_thumbs.rs` (tracker: start and end animations, exiting windows keep their z slot,
     the "seen" set, settings read and `WM_SETTINGCHANGE`), `src/selftest/anim.rs` (`--test anim`).

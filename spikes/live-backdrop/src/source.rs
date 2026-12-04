@@ -127,6 +127,9 @@ pub struct SourceContext {
     /// The glass's wgpu device and queue when the GPU path is on (`--gpu-path on`, the default):
     /// a source that can deliver [`FrameData::Gpu`] frames does; `None` means CPU frames.
     pub gpu: Option<GpuHandles>,
+    /// The glass's frame cap (presents per second, 0 = none): the window animations of the thumbnail
+    /// mirror tick at most this often (LB2b-3), since the bar never shows more.
+    pub anim_fps_cap: u32,
 }
 
 /// The pixels of a frame: in CPU memory (the LB0 to LB2 path, uploaded with `write_texture`) or in a
@@ -254,15 +257,24 @@ impl ProbeLog {
 #[derive(Debug, Default)]
 pub struct FrameRing {
     on: std::sync::atomic::AtomicBool,
+    /// How many frames to keep (0: `RING_LEN`).
+    capacity: std::sync::atomic::AtomicUsize,
     frames: std::sync::Mutex<std::collections::VecDeque<(i64, Vec<u8>)>>,
 }
 
-/// How many frames the ring keeps.
+/// How many frames the ring keeps unless a test asks for more.
 const RING_LEN: usize = 64;
 
 impl FrameRing {
     pub fn start(&self) {
+        self.start_with_capacity(RING_LEN);
+    }
+
+    /// Starts the ring keeping the last `capacity` frames (the animation test records every frame
+    /// of 0.45 s: 126 at 280 Hz).
+    pub fn start_with_capacity(&self, capacity: usize) {
         self.frames.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.capacity.store(capacity.max(1), Ordering::SeqCst);
         self.on.store(true, Ordering::SeqCst);
     }
 
@@ -271,11 +283,29 @@ impl FrameRing {
     }
 
     pub fn push(&self, time: i64, bgra: &[u8]) {
+        let capacity = match self.capacity.load(Ordering::Relaxed) {
+            0 => RING_LEN,
+            n => n,
+        };
         let mut frames = self.frames.lock().unwrap_or_else(|p| p.into_inner());
-        if frames.len() == RING_LEN {
+        while frames.len() >= capacity {
             frames.pop_front();
         }
         frames.push_back((time, bgra.to_vec()));
+    }
+
+    /// Every kept frame with its capture time, oldest first, emptying the ring.
+    pub fn drain(&self) -> Vec<(i64, Vec<u8>)> {
+        self.frames
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect()
+    }
+
+    /// Stops keeping frames (the kept ones stay).
+    pub fn stop(&self) {
+        self.on.store(false, Ordering::SeqCst);
     }
 
     /// The frame whose capture time is closest to `time`, and how far from it (100 ns).
@@ -336,6 +366,8 @@ pub struct SourceCounters {
     pub probe: ProbeLog,
     /// The last few full frames (tests only).
     pub ring: FrameRing,
+    /// The thumbnail mirror's tracker (animation counters, thumbnail count), set when it starts.
+    pub tracker: std::sync::Mutex<Option<Arc<crate::thumb_tracker::TrackerShared>>>,
 }
 
 impl SourceCounters {

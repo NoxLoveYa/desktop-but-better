@@ -15,6 +15,12 @@ usage: live-backdrop [options]
   --source snapshot|monitor|mirror-backdrop|mirror-thumbs|per-window
                        where the pixels behind the glass come from (default snapshot);
                        monitor is the leaky control, the mirrors are LB1 to LB3
+  --monitor primary|secondary
+                       which monitor the glass, the stage and the test windows are on (default
+                       primary). secondary refuses to start on a one-monitor desktop: the desktop
+                       tests run there while the owner uses the primary one
+  --list-monitors      print the primary and the secondary monitor (position, size, refresh rate)
+                       and exit; no window is made
   --bar topbar|dock    which bar the glass is (default topbar)
   --scale 1|2          UI scale of the bar (default 1)
   --appearance F       glass appearance 0..1 (default 0.5; 1 gives the widest blur margin)
@@ -28,23 +34,31 @@ usage: live-backdrop [options]
                        readback or upload); off is the LB2 CPU path for A/B (default on; only
                        mirror-thumbs has a GPU path)
   --fps-cap N          the glass presents at most N times per second, newest frame always (0 = no
-                       cap; default 60, except 0 for the latency tests drag, anim, order, popups)
+                       cap; default 60, except 0 for the latency tests drag, anim, order, popups;
+                       --test anim-window runs with the shipped 60)
   --fullscreen-switch on|off
                        a fullscreen app on the bar's monitor stops the capture and shows option B
                        (default on without --test and for --test fullscreen, off for the others)
-  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen|anim-measure|mica
+  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen|anim-measure|mica|anim-window
                        run a self-test and exit (drag and anim force --passthrough, purity
                        draws the glass magenta; the others are described in the README;
                        anim-measure opens, hides, minimises, maximises and closes test windows
-                       on the real desktop, mica needs --source mirror-thumbs)
+                       on the real desktop, mica needs --source mirror-thumbs; anim-window (also
+                       `--test anim` with --anim-events) is the LB2b-3 acceptance: the mirror
+                       holds DWM's open, hide and close animations of windows behind the glass,
+                       needs --source mirror-thumbs)
   --anim-kinds K,K     anim-measure: window kinds (framed,popup,popup-shadow,tool,dialog,layered,
                        no-transitions; default all)
   --anim-events E,E    anim-measure: events (open,hide,reshow,minimize,restore,maximize,
-                       restore-down,close; default all)
+                       restore-down,close; default all); anim-window: open,hide,close (default)
   --anim-runs N        anim-measure: runs of the chain for the framed kind (default 10)
   --anim-other-runs N  anim-measure: runs for each other kind (default 3)
   --anim-at X,Y        anim-measure: client area of the test window starts at X,Y (default 640,300)
   --anim-size W,H      anim-measure: client area size (default 480,320)
+  --anim-cycles N      anim-window: open/close cycles of the cost check (default 20)
+  --anim-backdrop white|bars
+                       anim-window: what is behind the test windows: flat white (default) or the
+                       stage's saturated 8 px bars (the stress case)
   --expect pass|fail   with --test: the result the run is expected to have; the exit code is 0
                        when the result matches (the snapshot source must fail drag)
   --b-outside          control for drag / anim: put probe B on the real screen next to A instead
@@ -90,9 +104,22 @@ pub enum TestKind {
     AnimMeasure,
     /// LB2b-2: a Mica / acrylic window under the bar, thumbnail vs the screen.
     Mica,
+    /// LB2b-3: open, hide and close of windows behind the glass, the mirror against the screen.
+    AnimWindow,
 }
 
-/// Options of `--test anim-measure`.
+/// What `--test anim-window` puts behind its test windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Flat white: a document-like backdrop, the window's own edges are what differs.
+    #[default]
+    White,
+    /// The stage's 8 px bars in 16 saturated colours: the stress case, every edge of the window is a
+    /// 200-level edge over a different colour.
+    Bars,
+}
+
+/// Options of `--test anim-measure` and `--test anim-window`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnimArgs {
     /// Window kinds (`anim_actor::WindowKind` names), `None` for all.
@@ -106,11 +133,24 @@ pub struct AnimArgs {
     /// defaults (640, 300) and 480 x 320. Moving it shows what the scale animation is anchored to.
     pub at: Option<(i32, i32)>,
     pub size: Option<(u32, u32)>,
+    /// `anim-window`: open/close cycles of the cost check.
+    pub cycles: u32,
+    /// `anim-window`: what is behind the test windows.
+    pub backdrop: Backdrop,
 }
 
 impl Default for AnimArgs {
     fn default() -> Self {
-        Self { kinds: None, events: None, runs: 10, other_runs: 3, at: None, size: None }
+        Self {
+            kinds: None,
+            events: None,
+            runs: 10,
+            other_runs: 3,
+            at: None,
+            size: None,
+            cycles: 20,
+            backdrop: Backdrop::default(),
+        }
     }
 }
 
@@ -128,6 +168,14 @@ fn name_list(name: &str, v: &str, valid: impl Fn(&str) -> bool) -> Result<Vec<St
     }
 }
 
+/// Which monitor the harness puts its windows on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MonitorChoice {
+    #[default]
+    Primary,
+    Secondary,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageKind {
     None,
@@ -140,6 +188,9 @@ pub enum StageKind {
 #[derive(Clone, Debug)]
 pub struct Args {
     pub source: SourceKind,
+    pub monitor: MonitorChoice,
+    /// `--list-monitors`: print them and exit.
+    pub list_monitors: bool,
     pub bar: Bar,
     pub scale: u32,
     pub appearance: f32,
@@ -165,6 +216,8 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             source: SourceKind::Snapshot,
+            monitor: MonitorChoice::Primary,
+            list_monitors: false,
             bar: Bar::TopBar,
             scale: 1,
             appearance: 0.5,
@@ -216,7 +269,9 @@ impl Args {
     /// measure the glass path itself and run uncapped (a cap adds up to one interval to every lag).
     pub fn effective_fps_cap(&self) -> u32 {
         self.fps_cap.unwrap_or(match self.test {
-            Some(TestKind::Drag | TestKind::Anim | TestKind::Order | TestKind::Popups) => 0,
+            Some(
+                TestKind::Drag | TestKind::Anim | TestKind::Order | TestKind::Popups,
+            ) => 0,
             _ => 60,
         })
     }
@@ -243,6 +298,14 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--source" => out.source = value("--source")?.parse()?,
+            "--monitor" => {
+                out.monitor = match value("--monitor")?.as_str() {
+                    "primary" => MonitorChoice::Primary,
+                    "secondary" => MonitorChoice::Secondary,
+                    other => return Err(format!("--monitor wants primary or secondary, not {other}")),
+                }
+            }
+            "--list-monitors" => out.list_monitors = true,
             "--bar" => {
                 out.bar = match value("--bar")?.as_str() {
                     "topbar" => Bar::TopBar,
@@ -292,9 +355,10 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                     "fullscreen" => TestKind::Fullscreen,
                     "anim-measure" => TestKind::AnimMeasure,
                     "mica" => TestKind::Mica,
+                    "anim-window" => TestKind::AnimWindow,
                     other => {
                         return Err(format!(
-                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop, shadow, cap, fullscreen, anim-measure or mica, not {other}"
+                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop, shadow, cap, fullscreen, anim-measure, mica or anim-window, not {other}"
                         ))
                     }
                 })
@@ -307,6 +371,14 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             }
             "--anim-runs" => out.anim.runs = number("--anim-runs", &value("--anim-runs")?)?,
             "--anim-other-runs" => out.anim.other_runs = number("--anim-other-runs", &value("--anim-other-runs")?)?,
+            "--anim-cycles" => out.anim.cycles = number("--anim-cycles", &value("--anim-cycles")?)?,
+            "--anim-backdrop" => {
+                out.anim.backdrop = match value("--anim-backdrop")?.as_str() {
+                    "white" => Backdrop::White,
+                    "bars" => Backdrop::Bars,
+                    other => return Err(format!("--anim-backdrop wants white or bars, not {other}")),
+                }
+            }
             "--anim-at" => out.anim.at = Some(pair("--anim-at", &value("--anim-at")?)?),
             "--anim-size" => out.anim.size = Some(pair("--anim-size", &value("--anim-size")?)?),
             "--expect" => {
@@ -341,6 +413,11 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
     }
     if out.steps >= 16 {
         return Err("--steps must be below 16 (the palette repeats after 16 steps)".into());
+    }
+    // `--test anim --anim-events ...` is the window animation acceptance of LB2b-3; without
+    // --anim-events `--test anim` is the A3 latency test.
+    if out.test == Some(TestKind::Anim) && out.anim.events.is_some() {
+        out.test = Some(TestKind::AnimWindow);
     }
     Ok(Some(out))
 }
@@ -413,7 +490,19 @@ mod tests {
         let a = parse_str("--test anim-measure").unwrap().unwrap();
         assert_eq!(a.test, Some(TestKind::AnimMeasure));
         assert!(!a.needs_stage(), "anim-measure makes its own stage");
-        assert_eq!(a.anim, AnimArgs { kinds: None, events: None, runs: 10, other_runs: 3, at: None, size: None });
+        assert_eq!(
+            a.anim,
+            AnimArgs {
+                kinds: None,
+                events: None,
+                runs: 10,
+                other_runs: 3,
+                at: None,
+                size: None,
+                cycles: 20,
+                backdrop: Backdrop::White
+            }
+        );
         let a = parse_str(
             "--test anim-measure --anim-kinds framed,dialog --anim-events open,restore-down --anim-runs 5 --anim-other-runs 2 --anim-at 300,200 --anim-size 300,150",
         )
@@ -427,6 +516,33 @@ mod tests {
         let m = parse_str("--source mirror-thumbs --test mica").unwrap().unwrap();
         assert_eq!(m.test, Some(TestKind::Mica));
         assert!(m.needs_stage());
+    }
+
+    #[test]
+    fn the_window_animation_test_is_anim_with_events_or_anim_window() {
+        // Without --anim-events `--test anim` is the A3 latency test, uncapped like the other latency tests.
+        let a = parse_str("--test anim").unwrap().unwrap();
+        assert_eq!(a.test, Some(TestKind::Anim));
+        assert!(a.needs_stage());
+        // With them it is the LB2b-3 acceptance; it makes its own backdrop, and runs with the shipped cap of 60.
+        for line in ["--test anim --anim-events open,hide,close", "--test anim-window"] {
+            let a = parse_str(&format!("--source mirror-thumbs {line} --anim-cycles 5")).unwrap().unwrap();
+            assert_eq!(a.test, Some(TestKind::AnimWindow), "{line}");
+            assert!(!a.needs_stage() && a.effective_fps_cap() == 60 && !a.fullscreen_switch_on());
+            assert_eq!(a.anim.cycles, 5);
+        }
+        assert!(parse_str("--anim-cycles x").is_err());
+        let a = parse_str("--test anim-window --fps-cap 0 --anim-backdrop bars").unwrap().unwrap();
+        assert_eq!((a.effective_fps_cap(), a.anim.backdrop), (0, Backdrop::Bars));
+        assert!(parse_str("--anim-backdrop grey").is_err());
+    }
+
+    #[test]
+    fn the_monitor_defaults_to_the_primary_and_the_secondary_is_asked_for() {
+        assert_eq!(parse_str("").unwrap().unwrap().monitor, MonitorChoice::Primary);
+        let a = parse_str("--monitor secondary").unwrap().unwrap();
+        assert_eq!(a.monitor, MonitorChoice::Secondary);
+        assert!(parse_str("--monitor third").is_err());
     }
 
     #[test]
