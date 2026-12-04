@@ -1,7 +1,8 @@
 # Phase 1 spec: hide and restore the Windows taskbar
 
-Status: draft for implementation. Audience: the developers and agents who build phase 1. This document and the
-Microsoft documentation it links are the only inputs you need. Do not look at other shells' source code.
+Status: ready for implementation. Every product question is decided (section 13). Audience: the developers and
+agents who build phase 1. This document and the Microsoft documentation it links are the only inputs you need. Do not
+look at other shells' source code.
 
 Legend: every factual claim is marked **[V]** (verified, with a Microsoft Learn link or a direct observation) or
 **[U]** (unverified: plausible, widely reported, or inferred; the QA plan in section 12 checks it).
@@ -9,7 +10,9 @@ Legend: every factual claim is marked **[V]** (verified, with a Microsoft Learn 
 read-only Win32 calls (`FindWindowExW`, `GetWindowThreadProcessId`, `IsWindowVisible`, `GetClassNameW`,
 `ABM_GETSTATE`, `GetMonitorInfoW`).
 
-Placeholders: the binary is called `dbb.exe` and the library crate `taskbar-guard` in this document. Rename freely.
+Names: the binary is `dbb` (`dbb.exe`). The workspace has two crates: `dbb`, the binary crate, and `dbb-taskbar`, the
+library that holds the hide/restore logic and its OS layer. A separate library keeps the logic unit-testable without
+the binary and lets the phase 2 GUI reuse it; the `dbb-` prefix groups the workspace's crates.
 
 ---
 
@@ -26,12 +29,16 @@ Placeholders: the binary is called `dbb.exe` and the library crate `taskbar-guar
    rate-limit it. Only send asynchronous calls to explorer's windows. Move focus off a focused taskbar first.
 6. The user's original auto-hide preference is read once and written to a state file **before** anything changes.
    Restore puts back exactly that preference. It never forces a value.
-7. Restore runs on normal exit, Ctrl+C or console close, panic, and logoff or shutdown.
-8. A tiny **watchdog** child process (same exe, `--watchdog`) waits on the main process handle and restores after a
+7. If the user changes the auto-hide setting in Windows Settings while `dbb` runs, `dbb` adopts the new value as the
+   one to restore and writes it to the state file at once. Detection is event-driven (`WM_SETTINGCHANGE`) with a
+   self-write guard (6.7).
+8. Restore runs on normal exit, Ctrl+C or console close, panic, and logoff or shutdown.
+9. A tiny **watchdog** child process (same exe, `--watchdog`) waits on the main process handle and restores after a
    crash or kill.
-9. Two backstops: a **`RunOnce`** registry entry restores at the next logon, and the next start adopts a stale state
-   file instead of re-reading the forced state. A manual `dbb --restore` always works.
-10. Targets: about 0% idle CPU with zero wakeups when nothing happens, under 3 MB private memory, under 512 KB binary,
+10. If both processes die, the state file remains: the next start adopts it instead of re-reading the forced state,
+    and a manual `dbb --restore` always works. There is no logon backstop.
+11. Windows 11 only, build 26100 or later (section 14).
+12. Targets: about 0% idle CPU with zero wakeups when nothing happens, under 3 MB private memory, under 512 KB binary,
     and a re-hide in under 2 ms of our CPU time per explorer show event.
 
 ---
@@ -44,18 +51,18 @@ Placeholders: the binary is called `dbb.exe` and the library crate `taskbar-guar
 | R2  | Keep it hidden when explorer brings it back: Win key and Start menu, explorer restart, monitor hot-plug, DPI or resolution change, fullscreen app exit, notifications and flashing buttons, sleep and resume, lock and unlock. |
 | R3  | Maximized windows get the full monitor: work area = monitor rectangle on every monitor while hidden. |
 | R4  | Always restore: normal exit, Ctrl+C or console close, panic, hard crash, kill, logoff, shutdown. |
-| R5  | Restore the user's original auto-hide preference, never a forced value. |
+| R5  | Restore the user's original auto-hide preference, never a forced value. If the user changes the setting while `dbb` runs, restore the new value. |
 | R6  | Never crash or hang explorer. Never hang ourselves because explorer is hung. |
 | R7  | Never fight explorer in an endless hide/show loop. |
 | R8  | Event-driven only: no polling loops. Idle CPU about 0%, minimal memory, small binary, fast start. |
 | R9  | Testable: pure logic is unit-tested without a GUI. GUI-dependent behaviour is covered by the manual QA list. |
 | R10 | Leave a clean seam for phase 2, a native GUI (top bar and dock). |
 
-Platforms: Windows 11 (primary target; the owner runs build 26300 Insider) and Windows 10 22H2. Whether Windows 10
-support is required is an open question (section 13).
+Platform: Windows 11 only, build 26100 (24H2) or later; the owner runs build 26300 (26H2). Section 14 gives the
+reasons and the start-up check. Windows 10 is out of scope.
 
-Non-goals for phase 1: any visible UI, autostart at logon, hiding the Start menu, notification center or flyouts,
-replacing the notification area, and running as the system shell (`Winlogon\Shell`).
+Non-goals for phase 1: any visible UI, hiding the Start menu, notification center or flyouts, replacing the
+notification area, and running as the system shell (`Winlogon\Shell`). Autostart at logon is deferred to phase 2.
 
 Phase 1 consequence: while the taskbar is hidden, the user has no taskbar UI. The Win key and Start menu still work
 because Start is a separate window. Tray icons are unreachable. That is expected until phase 2.
@@ -79,8 +86,8 @@ because Start is a separate window. Tray icons are unreachable. That is expected
   `Windows.UI.Input.InputSite.WindowClass`, `Windows.UI.Core.CoreWindow`, `Start`, `TrayDummySearchControl`,
   `TrayNotifyWnd`, `ReBarWindow32`, `MSTaskSwWClass`, `MSTaskListWClass` and `WorkerW`. These show and hide as part
   of the taskbar's own layout. They must be ignored. [V: observed on 26300]
-- Windows 11 hosts the taskbar content in a XAML island inside `Shell_TrayWnd`. Windows 10 uses classic Win32 child
-  windows. The two top-level class names are the same on both. [V for 11: observed; U for 10]
+- Windows 11 hosts the taskbar content in a XAML island inside `Shell_TrayWnd`. [V: observed on 26300] Only the two
+  top-level class names matter to us. Whether they stay the same on every supported build is [U] (risk K1).
 
 ### 3.2 App-bar state (auto-hide)
 
@@ -102,9 +109,16 @@ because Start is a separate window. Tray icons are unreachable. That is expected
   reboots. [U] This is why a crash without restore leaves the user's preference changed, and why section 6 exists.
 - Changing the state with `ABM_SETSTATE` makes explorer re-run its auto-hide logic. It re-lays out and **re-shows**
   the taskbar, which produces a new show event. [U: reported in the field by other shell replacements] Calling it
-  repeatedly, for example on every show event, has been reported to **crash explorer on Windows 10 21H2**. [U:
-  field report from another shell replacement] Rule: call it only when the state really differs, and rate-limit it
-  (section 5.6).
+  repeatedly, for example on every show event, has been reported to **crash explorer** on an earlier Windows release.
+  [U: field report from another shell replacement] Rule: call it only when the state really differs, and rate-limit
+  it (section 5.6).
+- The documented way to be told about auto-hide changes is
+  [`ABN_STATECHANGE`](https://learn.microsoft.com/en-us/windows/win32/shell/abn-statechange), sent to **registered
+  app bars** (`ABM_NEW`) when the auto-hide or always-on-top state changes. [V:
+  [The Taskbar, display options](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-display-options);
+  [Application desktop toolbars](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars)]
+  The docs describe the old taskbar property sheet; whether the Windows 11 Settings toggle sends it is [U]. Phase 1
+  does not register an app bar (6.7 explains why).
 - Calling it while explorer is still creating the taskbar (on `EVENT_OBJECT_CREATE`) has been reported to crash
   explorer. Act on show, never on create. [U: field report]
 
@@ -120,7 +134,11 @@ because Start is a separate window. Tray icons are unreachable. That is expected
   still exists. [U] That is why auto-hide is required.
 - Explorer broadcasts
   [`WM_SETTINGCHANGE`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) with `SPI_SETWORKAREA`
-  when the work area changes. [U for explorer specifically; the message itself is V]
+  when the work area changes. [U for explorer specifically; the message itself is V] `WM_SETTINGCHANGE` is sent to
+  all top-level windows; `lParam` names the changed area and "does not usually indicate which specific system
+  parameter changed", so a receiver should "check and reload any system parameter settings" it uses. [V:
+  WM_SETTINGCHANGE doc] Explorer is widely reported to broadcast it with `lParam = "TraySettings"` when a taskbar
+  setting changes. [U: not on Microsoft Learn; QA Q30]
 - Some browsers shrink a maximized window by 1 or 2 px on the edge where they detect an auto-hide taskbar, so the
   user can still reveal it. That edge may show a thin gap. [U] Phase 1 accepts this. See risk K9.
 
@@ -128,8 +146,9 @@ because Start is a separate window. Tray icons are unreachable. That is expected
 
 - When the taskbar is created (explorer start or restart), explorer registers the message string `TaskbarCreated`
   with [`RegisterWindowMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerwindowmessagew)
-  and **broadcasts it to all top-level windows**. On Windows 10 it is also broadcast when the primary display's DPI
-  changes. [V: [The Taskbar](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)]
+  and **broadcasts it to all top-level windows**. [V: [The Taskbar](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)]
+  The same page documents an extra broadcast on a primary-display DPI change for the previous Windows release only;
+  on Windows 11 that is [U] (risk K11), and nothing in this design depends on it.
 - Message-only windows (`HWND_MESSAGE` parent) do **not** receive broadcasts. So the receiver must be a hidden
   top-level window. [V: [Message-only windows](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows)]
 - If our process is elevated, User Interface Privilege Isolation (UIPI) blocks this registered message from the
@@ -206,17 +225,19 @@ A hide sweep runs on the main thread, from the window procedure (never from insi
 2. Refresh the cache if needed (5.1). If there are no taskbars, stop. Explorer is not up yet.
 3. `visible` = cached taskbars where
    [`IsWindowVisible`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible) is
-   true. If empty, stop. This keeps a sweep cheap and idempotent.
+   true. If empty and step 5 has nothing to do (cached auto-hide on, or the policy forbids a write now), stop. This
+   keeps a sweep cheap and idempotent. If empty but step 5 must write, run step 5 only.
 4. If the primary taskbar's window is hung
    ([`IsHungAppWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-ishungappwindow)), skip
    steps 5 and 6, which talk to explorer synchronously.
-5. **Auto-hide**: know whether `ABS_AUTOHIDE` is on. `SHAppBarMessage` is a synchronous cross-process call into
-   explorer, so do not read it on every sweep. Cache the value and re-read `ABM_GETSTATE` only on the first sweep after
-   start or after a shell (re)start, after a `WM_SETTINGCHANGE` with `SPI_SETWORKAREA` (the user may have changed the
-   setting, which changes the work area), and on the sweep after
-   our own `ABM_SETSTATE` (to confirm it stuck). If it is off and the policy allows it (5.6), send `ABM_SETSTATE` with
-   `hWnd` = primary and `lParam` = `ABS_AUTOHIDE | ABS_ALWAYSONTOP`. Expect explorer to re-show the taskbar in
-   response. That show is handled by the normal event path.
+5. **Auto-hide**: use the cached auto-hide value kept by the auto-hide check (6.7). `SHAppBarMessage` is a
+   synchronous cross-process call into explorer, so the sweep never reads it itself; only the auto-hide check reads
+   `ABM_GETSTATE`, at the moments listed in 6.7. If the cached value is unknown, run the auto-hide check inline first.
+   If the cached value is off and the policy allows it (5.6: rate limit, attempt cap, and the re-assert delay after
+   an adopted user change), send `ABM_SETSTATE` with `hWnd` = primary and `lParam` = `ABS_AUTOHIDE |
+   ABS_ALWAYSONTOP`, set the self-write token and the cache to on (6.7), and request a confirm check with the next
+   settle timer (5.5). Expect explorer to re-show the taskbar in response. That show is handled by the normal event
+   path.
 6. **Focus**: if [`GetForegroundWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow)
    is one of the cached taskbars and the policy allows it (5.3), move the focus to the desktop.
 7. **Hide**: `ShowWindowAsync(hwnd, SW_HIDE)` for each window in `visible`.
@@ -293,12 +314,13 @@ All triggers are events. There is no polling loop.
 
 | Message | Action |
 | --- | --- |
-| `TaskbarCreated` (registered) | Shell restarted or DPI changed: rebuild the cache, re-resolve `shell_pid`, switch the hook to ShellPresent, request a hide sweep. Never act synchronously inside creation: the broadcast comes after the taskbar exists. [V: doc] |
+| `TaskbarCreated` (registered) | Shell restarted: rebuild the cache, re-resolve `shell_pid`, switch the hook to ShellPresent, mark the auto-hide cache unknown, request a hide sweep. Never act synchronously inside creation: the broadcast comes after the taskbar exists. [V: doc] |
 | [`WM_DISPLAYCHANGE`](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange) | Monitor or resolution change: rebuild the cache, request a hide sweep. |
-| [`WM_SETTINGCHANGE`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange) with `SPI_SETWORKAREA` | Request a hide sweep (cheap when nothing is visible). |
+| [`WM_SETTINGCHANGE`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange), any `wParam` and `lParam` | Request an auto-hide check (6.7) and a hide sweep. Both are coalesced, so a burst of broadcasts (a theme change sends many) costs one check. In debug builds, log `wParam` and the `lParam` string at `debug` for QA Q30. |
 | [`WM_POWERBROADCAST`](https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast) with [`PBT_APMRESUMEAUTOMATIC`](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic) | After resume: request a hide sweep. |
 | `WM_APP_HIDE_SWEEP` (private) | Run the hide sweep. |
-| `WM_TIMER` | Settle check or back-off expiry: request a hide sweep. |
+| `WM_APP_AUTOHIDE_CHECK` (private) | Run the auto-hide check (6.7). Same `pending` flag pattern as the sweep. |
+| `WM_TIMER` | Settle check or back-off expiry: request a hide sweep (plus the confirm check after our own `ABM_SETSTATE`). Re-assert delay expiry (6.7): request an auto-hide check, then a hide sweep. |
 | [`WM_QUERYENDSESSION`](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-queryendsession) / [`WM_ENDSESSION`](https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-endsession) | See 6.5. |
 | `WM_CLOSE` | Clean exit: restore, then `DestroyWindow`, then `PostQuitMessage`. Also sent by `dbb --quit`. |
 
@@ -320,15 +342,17 @@ This is still fully event-driven: the thread sleeps in the kernel until a messag
   of them collapse into one sweep. There is no fixed debounce delay, so latency stays below 1 ms after the burst is
   drained.
 - **Async vs sync**: every call that changes explorer's windows is asynchronous (`ShowWindowAsync`). The only
-  synchronous calls into explorer are `SHAppBarMessage` (rare, rate-limited, skipped when explorer is hung) and the
-  focus move (rare, rate-limited).
+  synchronous calls into explorer are `SHAppBarMessage` (rare: `ABM_SETSTATE` is rate-limited, `ABM_GETSTATE` runs
+  only in the auto-hide check, both are skipped when explorer is hung) and the focus move (rare, rate-limited).
 - **Settle check**: after a sweep that hid something, arm a one-shot
   [`SetTimer`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer) at `SETTLE_DELAYS`
   = 300 ms and then 2000 ms. When it fires, run a sweep. The sweep does nothing if every taskbar is still hidden. This
   catches any re-show that produced no show event (for example a style change, or a show we missed while the hook was
   switching modes). It is armed only after we act, so an idle desktop has no timers and no wakeups.
   - Log at `info` every time a settle check finds a visible taskbar ("re-show without event"). If QA never sees this
-    line on Windows 10 and 11, the settle check can be removed. Decide in build step 8.
+    line on Windows 11, the settle check can be removed. Decide in build step 8.
+  - The first settle timer after a sweep that sent `ABM_SETSTATE` also runs the confirm check (6.7). It is 300 ms
+    after the write, so explorer has had time to apply it.
 
 ### 5.6 Fight breaker (no hide/show loops)
 
@@ -342,7 +366,8 @@ clock in tests):
 | Back-off delay starts at `BACKOFF_START` and doubles on each consecutive back-off, up to `BACKOFF_MAX`. | 250 ms to 8000 ms |
 | Reset the back-off level after `CALM_PERIOD` without a hide. | 10 s |
 | At most one `ABM_SETSTATE` per `AUTOHIDE_MIN_INTERVAL`. | 2000 ms |
-| At most `AUTOHIDE_MAX_ATTEMPTS` per explorer instance. If auto-hide still does not stick, stop setting it (a policy or the user may block it), keep hiding the windows, log `error`. R3 is then not met; the diagnostics show why. | 3 |
+| At most `AUTOHIDE_MAX_ATTEMPTS` consecutive unconfirmed writes per explorer instance. A write is unconfirmed when the auto-hide check after it reads off; a check that reads on after a write resets the count. At the cap, stop setting it (a policy or another tool blocks it), keep hiding the windows, log `error`. R3 is then not met; the diagnostics show why. | 3 |
+| After adopting a user change to off (6.7), wait `ADOPT_REASSERT_DELAY` before setting auto-hide on again. | 3000 ms |
 | At most one focus move per `FOCUS_MOVE_MIN_INTERVAL`. | 1000 ms |
 
 Each entry into back-off is logged once at `warn` with the count and the delay. These limits mean a misbehaving
@@ -367,13 +392,15 @@ Shared by the main process, the watchdog and `dbb --restore`. It is idempotent: 
 
 1. (Main process only) Unhook the WinEvent hook and kill the timers first, so we never fight our own restore.
 2. Find the taskbars fresh (5.1). Do not trust the cache.
-3. Read `ABM_GETSTATE`. If the auto-hide bit differs from `original_autohide`, send `ABM_SETSTATE` to the primary
-   taskbar with `lParam` = `ABS_ALWAYSONTOP | (original_autohide ? ABS_AUTOHIDE : 0)`. `ABS_ALWAYSONTOP` is always on
-   since Windows 7, so setting it is harmless and matches the system's own state. [V: ABM_GETSTATE note]
+3. Read `ABM_GETSTATE` (`current`). The value to put back is `target = restore_autohide && current` (the restore
+   rule, 6.7): it also catches a user change to off that no event reported. If `current` differs from `target`,
+   send `ABM_SETSTATE` to the primary taskbar with `lParam` = `ABS_ALWAYSONTOP | (target ? ABS_AUTOHIDE : 0)`.
+   `ABS_ALWAYSONTOP` is always on since Windows 7, so setting it is harmless and matches the system's own state. [V:
+   ABM_GETSTATE note]
 4. For each taskbar that is not visible: `ShowWindowAsync(hwnd, SW_SHOWNA)`. This shows it without activating it.
    Explorer then applies its own auto-hide behaviour if the user had auto-hide on. [U: QA Q16]
-5. Delete the `RunOnce` value, then the state file (6.1). In the logoff path, do this only if step 3 was confirmed by
-   a second `ABM_GETSTATE` (6.5).
+5. Delete the state file (6.1). In the logoff path, do this only if step 3 was confirmed by a second
+   `ABM_GETSTATE` (6.5).
 
 ---
 
@@ -381,7 +408,8 @@ Shared by the main process, the watchdog and `dbb --restore`. It is idempotent: 
 
 ### 6.1 The original preference and the state file
 
-The single most important piece of data is `original_autohide`, the user's auto-hide setting before we touched it. A
+The single most important piece of data is `restore_autohide`, the auto-hide value to put back. It starts as the
+user's setting before we touched it, and changes only when the user changes the setting while `dbb` runs (6.7). A
 common bug in naive implementations is to restore a fixed value ("auto-hide off"), which silently changes the
 preference of users who had auto-hide on. A subtler one: after a crash, the current state is the forced auto-hide, so
 reading it again at the next start records the wrong "original".
@@ -392,7 +420,7 @@ State file: `%LOCALAPPDATA%\desktop-but-better\taskbar-state.txt`, UTF-8, one `k
 format=1
 pid=12345
 pid_created=133779264000000000
-original_autohide=0
+restore_autohide=0
 ```
 
 `pid_created` is the process creation time (`FILETIME` as u64) from
@@ -403,19 +431,18 @@ It protects against PID reuse. Unknown keys are ignored (forward-compatible). Wr
 
 Startup selection (pure function, fully unit-tested):
 
-| State file | Meaning | `original_autohide` to use |
+| State file | Meaning | `restore_autohide` to use |
 | --- | --- | --- |
 | Absent | Clean start | Current `ABM_GETSTATE` auto-hide bit |
 | Present, its `pid` + `pid_created` is a live process | Another instance runs (the mutex should have caught it) | Exit without changes |
-| Present, process gone or different creation time | Previous run ended uncleanly. Adopt it. | The file's value. **Not** the current state. Log `warn` "recovered from unclean exit". |
+| Present, process gone or different creation time | Previous run ended uncleanly. Adopt it. | The restore rule: `file value && current` (6.7). If the current state is on, that is the forced state, so the file wins; if it is off, someone turned it off after the unclean exit, so off wins. Log `warn` "recovered from unclean exit". |
 | Present but unparsable | Corruption (unlikely with atomic writes) | Current state. Log `error`. Documented limitation. |
 
 Then rewrite the file with our own `pid`, `pid_created` and the chosen value. This happens **before** the first
-`ABM_SETSTATE` or `SW_HIDE`. The `RunOnce` value (6.6) is written at the same time.
+`ABM_SETSTATE` or `SW_HIDE`.
 
-User changes the auto-hide setting while we run: in phase 1 we keep the value captured at start and re-assert
-auto-hide on the next sweep. That is documented behaviour. Whether to adopt the user's change instead is an open
-question (section 13).
+The file is rewritten (same atomic write) every time `restore_autohide` changes while we run (6.7), before any
+other action, so the watchdog, `dbb --restore` and the next start always see the current value.
 
 ### 6.2 Coverage matrix
 
@@ -427,8 +454,9 @@ question (section 13).
 | Hard crash (access violation, stack overflow, abort) | Watchdog | No in-process code runs. |
 | Kill of the main process (`taskkill /F /PID`, Task Manager "End task") | Watchdog | `TerminateProcess` runs no code in the victim. |
 | Kill of the watchdog only | Main respawns it (5.4 C) | |
-| Kill of both (`taskkill /F /T`, kill of the tree) | Next start adopts the state file; `RunOnce` restores at next logon; manual `dbb --restore` | The taskbar stays hidden until one of these runs. Explorer restart shows it again, but auto-hide stays on. [U] |
-| Logoff, shutdown, restart | `WM_QUERYENDSESSION` / `WM_ENDSESSION` (6.5) | Bounded to 1 s; `RunOnce` covers a timeout. |
+| Kill of both (`taskkill /F /T`, kill of the tree) | State file only: manual `dbb --restore`, or the next start adopts the file | No automatic restore. What the user sees is described in 6.6. |
+| Logoff, shutdown, restart | `WM_QUERYENDSESSION` / `WM_ENDSESSION` (6.5) | Restores the auto-hide setting. Bounded to 1 s; on a timeout the state file stays and 6.6 applies. The taskbar is visible at the next logon until `dbb` runs again (accepted flash). |
+| User changes auto-hide in Settings while we run | Auto-hide check adopts the new value and rewrites the state file (6.7) | Every path above then restores the new value. |
 | Explorer crash or restart while we run | Nothing to restore; re-hide the new taskbar (5.4) | |
 | Sleep and resume, lock and unlock | Nothing to restore; re-hide if explorer re-shows | |
 
@@ -443,7 +471,7 @@ question (section 13).
 | Scheduled task on process exit | No built-in trigger without security auditing | High | Rejected |
 | Rely on explorer to self-heal | An explorer restart shows the taskbar again [U], but the persisted auto-hide stays forced, so R5 fails | 0 | Fallback only, not a guarantee |
 | Next-start adoption of the state file | Yes, when the app runs again | 0 | **Chosen** (backstop) |
-| `RunOnce` entry `dbb --restore` ([Run and RunOnce keys](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)) | Yes, at the next logon | One registry value | **Chosen** (backstop) |
+| `RunOnce` entry `dbb --restore` at the next logon | Yes, at the next logon | One registry value, visible in startup tools | Rejected by the owner (decision D5, section 13) |
 | Manual `dbb --restore` | Yes | 0 | **Chosen** (documented escape hatch) |
 
 ### 6.4 Watchdog
@@ -471,7 +499,8 @@ Watchdog behaviour:
 1. [`WaitForSingleObject`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)`(parent,
    INFINITE)`.
 2. Read the state file. If it is absent, exit 0 (clean exit). If its `pid` and `pid_created` match the parent, run the
-   restore procedure (5.8) with the file's `original_autohide`, then exit.
+   restore procedure (5.8) with the file's `restore_autohide`, then exit. Read the file only now, after the wait,
+   so a value adopted while the main process ran (6.7) is used.
 3. It has no window, no hook and no timer. Optional: lower its priority (`IDLE_PRIORITY_CLASS`); it only waits.
 
 ### 6.5 Console, panic and end-session details
@@ -488,37 +517,104 @@ only services, so logoff is handled by window messages. [V: HandlerRoutine]
 [`std::panic::set_hook`](https://doc.rust-lang.org/std/panic/fn.set_hook.html): it runs before the abort runtime. [V:
 "the hook will run with both the aborting and unwinding runtimes"] The hook writes the panic message to the log,
 flushes it, and if the watchdog is not alive (an atomic flag the main thread maintains), runs the restore procedure
-using only data held in atomics (`original_autohide`) and fresh enumeration. It never takes locks. Since Rust 1.81 a
+using only data held in atomics (`restore_autohide`, updated on every adoption) and fresh enumeration. It never takes locks. Since Rust 1.81 a
 panic that unwinds out of an `extern "system"` function aborts. [V:
 [Rust 1.81 release notes](https://blog.rust-lang.org/2024/09/05/Rust-1.81.0.html)] With `panic = "abort"` this is
 moot, but keep the WinEvent callback panic-free anyway.
 
 **Logoff and shutdown**:
 
+Decision D2: at logoff we restore the user's auto-hide setting. The cost is accepted: at the next logon the taskbar
+shows normally until `dbb` runs again (autostart is phase 2).
+
 - `WM_QUERYENDSESSION`: return `TRUE` at once. Never veto. Do no work here.
 - `WM_ENDSESSION` with `wParam = TRUE`: the session can end any time after we return, so finish the work before
   returning. [V: WM_ENDSESSION doc] Steps: unhook; run the app-bar part of the restore (5.8 step 3) on a short-lived
   worker thread and wait for it at most 1000 ms, because `SHAppBarMessage` is a synchronous call into an explorer that
   may itself be shutting down. Skip showing the windows (pointless at logoff). If a second `ABM_GETSTATE` confirms the
-  original state, delete the `RunOnce` value and the state file; otherwise leave both, and `RunOnce` restores at the
-  next logon. Then exit.
+  restored value, delete the state file; otherwise leave it (6.6 then applies at the next run). Then exit.
 - `WM_ENDSESSION` with `wParam = FALSE` (the logoff was cancelled): do nothing.
 - Background: apps get about 5 s at shutdown before Windows offers to close them. [V:
   [shutdown changes for Windows Vista](https://learn.microsoft.com/en-us/windows/win32/shutdown/shutdown-changes-for-windows-vista)]
 
-### 6.6 `RunOnce` and manual recovery
+### 6.6 Manual recovery, and what the user sees if both processes die
 
-- Value under `HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`: name `!desktop-but-better-restore`, data
-  `"<full path to dbb.exe>" --restore`. The `!` prefix defers deletion until the command has run. [V: Run and RunOnce
-  doc] It runs once at the next logon of this user, then Windows removes it.
-- `dbb --restore`:
-  1. If the single-instance mutex exists (check with `OpenMutexW`; do not create it), an instance runs: exit 0. That
-     instance owns the state.
-  2. Else, if the state file exists: if a valid `Shell_TrayWnd` exists, restore at once. Otherwise (logon, explorer
-     still starting) wait for one with the global show hook plus `TaskbarCreated`, with a 30 s timeout; this is a
-     bounded event wait, not a poll. Run the restore procedure with the file's value, exit.
-  3. Else (no state file): show any hidden taskbar with `SW_SHOWNA` and leave the auto-hide setting alone. We do not
-     know the original, so we do not guess.
+There is no logon backstop (decision D5: no `RunOnce`). If the main process and the watchdog both die without
+restoring (kill of the process tree, a crash of both, or a logoff restore that timed out), only the state file
+remains. What the user experiences:
+
+- The taskbar stays hidden: nothing restores it, and `SW_HIDE` lasts until explorer shows it again.
+- The Win key and the Start menu still work. Explorer re-shows the taskbar on its own triggers (Win key, Win+T, a
+  flashing button, explorer restart, signing out and in) [U: 3.5]. Nothing hides it again, so from then on it behaves
+  as an **auto-hide** taskbar, even if the user had auto-hide off: the forced setting is persisted [U: K7].
+- Maximized windows keep the full screen, because auto-hide reserves no work area.
+- This lasts until the user does one of these: runs `dbb --restore` (puts back the saved value and shows the
+  taskbar); starts `dbb` again (it adopts the state file, 6.1, and restores the saved value when it quits); or
+  changes the setting in Windows Settings by hand.
+
+`dbb --restore`:
+
+1. If the single-instance mutex exists (check with `OpenMutexW`; do not create it), an instance runs: exit 0. That
+   instance owns the state.
+2. Else, if the state file exists: if a valid `Shell_TrayWnd` exists, restore at once. Otherwise (explorer still
+   starting or restarting) wait for one with the global show hook plus `TaskbarCreated`, with a 30 s timeout; this
+   is a bounded event wait, not a poll. Run the restore procedure (5.8) with the file's value and the restore rule,
+   then exit.
+3. Else (no state file): show any hidden taskbar with `SW_SHOWNA` and leave the auto-hide setting alone. We do not
+   know the original, so we do not guess.
+
+### 6.7 Adopting a change the user makes in Settings (decision D3)
+
+If the user changes the taskbar auto-hide setting while `dbb` runs, the new value becomes `restore_autohide`, is
+written to the state file at once, and every restore path (5.8, watchdog, panic hook, logoff, `--restore`, next
+start) uses it.
+
+What the user sees: while `dbb` runs, Settings shows auto-hide on, because `dbb` holds it on (R3). Turning it off
+records "restore off"; `ADOPT_REASSERT_DELAY` (3 s) later `dbb` turns auto-hide on again, so the work area is full
+again [U: whether the Settings switch flips back on screen; QA Q27]. A change to on is only visible while the state
+is off, so to record "restore on" the user turns it off and back on within those 3 s. This is the documented phase 1
+behaviour; the phase 2 GUI can offer a direct setting.
+
+**Signals considered**
+
+| Signal | Facts | Verdict |
+| --- | --- | --- |
+| `WM_SETTINGCHANGE` on our hidden top-level window | Sent to all top-level windows; `lParam` is only a hint, receivers should re-read what they use [V: WM_SETTINGCHANGE]. Explorer is reported to send `lParam = "TraySettings"` on a taskbar setting change [U: Q30], and `SPI_SETWORKAREA` when the work area changes, which turning auto-hide off does [U: Q30]. No extra handle, thread or wakeup: we already receive it. | **Chosen**, as a trigger only. We never trust its parameters; we re-read the state. |
+| `ABN_STATECHANGE` | The documented notification for this state change [V: ABN_STATECHANGE, The Taskbar]. It goes only to registered app bars, so our hidden window would have to call `ABM_NEW`, then `ABM_REMOVE` on every exit path [V: Application desktop toolbars] and honour `ABN_FULLSCREENAPP` z-order duties [V]. A crash would leave a stale registration [U]. Whether the Windows 11 Settings toggle sends it is [U]. | Contingency only (risk K13) |
+| `RegNotifyChangeKeyValue` on `StuckRects3` | The API is one-shot with an event, re-armed after each signal [V: RegNotifyChangeKeyValue], and its event fits our wait set. But the key is explorer's undocumented private state (rule 5.7.7), explorer also writes it for position and size, and when it writes is [U]. | Rejected |
+| Reading `ABM_GETSTATE` on a timer or on every show event | Polling is forbidden (R8); a read per show event adds a synchronous call to every Win key press. | Rejected |
+
+**Design: trigger, then compare with an expected-state token**
+
+1. Triggers. Each posts `WM_APP_AUTOHIDE_CHECK` (coalesced by a `pending` flag): any `WM_SETTINGCHANGE`; the first
+   sweep after start or after `TaskbarCreated` (cache unknown); the confirm 300 ms after our own `ABM_SETSTATE`
+   (5.5); the expiry of the `ADOPT_REASSERT_DELAY` timer.
+2. The check, on the main thread: if there is no taskbar or the primary one is hung (`IsHungAppWindow`), keep the
+   cache and wait for the next trigger. Otherwise read `ABM_GETSTATE` (`current`) and pass it to the pure
+   `AutohideTracker::observe(current, now)` in `policy`.
+3. Self-write guard. The tracker keeps `last_seen: Option<bool>`, the last value we read **or wrote**. Right after
+   each `ABM_SETSTATE`, `last_seen` is set to the written value: that is the expected-state token.
+   - `last_seen` is `None` (first read): store `current`, adopt nothing.
+   - `current == last_seen`: no change, or our own write landed. Nothing to do.
+   - `current != last_seen`: someone else changed it, the user through Settings in practice. Store `current`. If it
+     differs from `restore_autohide`: set `restore_autohide = current`, rewrite the state file (6.1), update the
+     atomic, log `info` "adopted auto-hide change: on|off". Then, if `current` is off, arm the one-shot
+     `ADOPT_REASSERT_DELAY` timer; if it is on, cancel that timer.
+   - Attempt accounting (5.6): a check that confirms a write (reads on) resets the count; one that reads off counts
+     an unconfirmed attempt.
+4. Why our own writes can never be adopted by mistake: `dbb` writes only "on", and only when `last_seen` is off. At
+   that moment `restore_autohide` is off too, because every path that sets `last_seen` to off also sets
+   `restore_autohide` to off (start-up selection, adoption). So a read that still sees off after our write (not yet
+   applied [U: whether `ABM_GETSTATE` reflects `ABM_SETSTATE` as soon as it returns], or reverted by a policy) can only
+   re-adopt off, which changes nothing. No timing window or event attribution is needed. Unit-tested.
+5. Restore rule, for events we missed: every restore path puts back `restore_autohide && current`. While `dbb` holds
+   auto-hide on, the only change a user can make is to off; if no trigger reported it, the state is still off at
+   restore time and off wins. The same rule makes the next start safe after an unclean exit (6.1).
+6. Cost: no thread, no handle and no timer while idle. One `ABM_GETSTATE` per burst of `WM_SETTINGCHANGE`
+   broadcasts, which are rare (QA Q30 counts them). The re-assert timer exists only for 3 s after an adoption.
+7. Another program or a Group Policy refresh that changes the setting is indistinguishable from the user, and is
+   adopted the same way. That is acceptable: it is what the user's session now says. A policy that keeps reverting is
+   stopped by the attempt cap (5.6).
 
 ---
 
@@ -539,8 +635,8 @@ Recommendation: **one non-elevated user process plus its watchdog. No service, n
 - Single instance per session: a named mutex in the `Local\` namespace
   ([CreateMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw),
   [kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)),
-  name `Local\desktop-but-better.taskbar-guard`. A second plain start exits with a message.
-- The hidden window's class name is `DesktopButBetter.TaskbarGuard`. `dbb --quit` finds it with
+  name `Local\desktop-but-better.dbb`. A second plain start exits with a message.
+- The hidden window's class name is `DesktopButBetter.Dbb`. `dbb --quit` finds it with
   `FindWindowW(class, NULL)` and posts `WM_CLOSE`.
 - If a user starts `dbb` elevated anyway: it still works, thanks to the message filter. Log `warn`.
 
@@ -578,8 +674,9 @@ from the Windows SDK, and Spy++ from Visual Studio.
     small. [U: measure in build step 1]
   - `windows` features, minimal set (adjust to what the compiler asks for): `Win32_Foundation`,
     `Win32_UI_WindowsAndMessaging`, `Win32_UI_Accessibility`, `Win32_UI_Shell`, `Win32_System_Threading`,
-    `Win32_System_LibraryLoader`, `Win32_System_Registry`, `Win32_System_Console`, `Win32_Security`,
-    `Win32_Graphics_Gdi` (for `GetMonitorInfoW` in `--diag`).
+    `Win32_System_LibraryLoader`, `Win32_System_Console`, `Win32_Security`, `Win32_System_SystemInformation` and
+    `Wdk_System_SystemServices` (for the build check, section 14), `Win32_Graphics_Gdi` (for `GetMonitorInfoW` in
+    `--diag`). Phase 1 writes no registry value.
   - `log` with the `release_max_level_info` feature, so `debug` and `trace` calls compile to nothing in release. [V:
     [log compile-time filters](https://docs.rs/log/latest/log/#compile-time-filters)]
 - Release profile ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)): `opt-level = 3`
@@ -600,14 +697,17 @@ from the Windows SDK, and Spy++ from Visual Studio.
 desktop-but-better/
   Cargo.toml                   workspace
   crates/
-    taskbar-guard/             library: everything about hiding and restoring
+    dbb-taskbar/               library: everything about hiding and restoring
       src/lib.rs               public API (9.5)
-      src/policy.rs            PURE: sweep requests, settle schedule, fight breaker, rate limits
-      src/state.rs             PURE: state-file model, parse/serialize, startup selection (6.1)
-      src/sweep.rs             glue: runs a hide sweep or a restore through the Shell trait
+      src/policy.rs            PURE: sweep requests, settle schedule, fight breaker, rate limits,
+                               AutohideTracker (6.7)
+      src/state.rs             PURE: state-file model, parse/serialize, startup selection and
+                               restore rule (6.1, 6.7), build floor check (14)
+      src/sweep.rs             glue: runs a hide sweep, an auto-hide check or a restore through the
+                               Shell trait
       src/os/mod.rs            the Shell trait (the thin OS boundary)
       src/os/windows/          #[cfg(windows)]: taskbar discovery, app-bar, show/hide, focus,
-                               hook, hidden window, message loop, process handles, registry
+                               hook, hidden window, message loop, process handles, build number
     dbb/                       binary
       src/main.rs              argument dispatch, single instance, logger, panic hook, ctrl handler
       src/watchdog.rs          --watchdog
@@ -637,14 +737,17 @@ pub trait Shell {
 }
 ```
 
-`sweep.rs` implements the hide sweep (5.2) and the restore procedure (5.8) on top of `Shell` and `Policy`. Tests use a
-`FakeShell` that records calls.
+`sweep.rs` implements the hide sweep (5.2), the auto-hide check (6.7) and the restore procedure (5.8) on top of
+`Shell` and `Policy`. Tests use a `FakeShell` that records calls and lets a test change the auto-hide state "behind
+our back" to simulate the user.
 
 ### 9.3 Threading model
 
 - **Main thread**: creates the hidden window, installs the hook, runs the `MsgWaitForMultipleObjectsEx` loop, runs
-  every sweep. All mutable state lives in a thread-local context owned by this thread, so there are no locks.
-- **Shared with other threads**: only atomics. `original_autohide` (`AtomicU8`), `watchdog_alive` (`AtomicBool`) and
+  every sweep and auto-hide check, and writes the state file. All mutable state lives in a thread-local context owned
+  by this thread, so there are no locks.
+- **Shared with other threads**: only atomics. `restore_autohide` (`AtomicU8`, stored after each adoption is
+  persisted), `watchdog_alive` (`AtomicBool`) and
   `restored` (`AtomicBool`, compare-and-swap so only one restore path runs per process). The console handler thread
   and the panic hook read these.
 - **Transient threads**: the end-session app-bar worker (6.5). The system creates the console control thread.
@@ -659,27 +762,32 @@ pub trait Shell {
   level comes from the `DBB_LOG` environment variable (default `info`).
 - No logging inside the WinEvent callback except at `trace`, which is compiled out of release builds.
 - Log lines worth having at `info`: start (version, Windows build, original state, adopted or fresh), each mode switch
-  (ShellPresent or ShellAbsent), each `ABM_SETSTATE`, each focus move, each "re-show without event", each back-off,
-  each restore and its result.
+  (ShellPresent or ShellAbsent), each `ABM_SETSTATE`, each adopted auto-hide change (6.7), each focus move, each
+  "re-show without event", each back-off, each restore and its result.
 
 ### 9.5 Testability and the phase 2 seam
 
 Unit tests (no GUI; `cargo test` on any machine):
 
 - `state`: parse and serialize round trip; unknown keys ignored; corrupt input; every row of the startup selection
-  table in 6.1, including PID reuse (same pid, different creation time).
+  table in 6.1, including PID reuse (same pid, different creation time) and both current values for a stale file;
+  the restore rule (all four input pairs); the build floor check (section 14).
 - `policy`: one sweep per burst; settle schedule (300 ms, then 2000 ms, then nothing); fight breaker thresholds,
-  back-off doubling, cap and calm reset; auto-hide rate limit and the attempt cap per explorer instance; focus rate
-  limit.
+  back-off doubling, cap and calm reset; auto-hide rate limit and the consecutive-attempt cap per explorer instance;
+  focus rate limit. `AutohideTracker`: first read adopts nothing; a read equal to the token adopts nothing; an
+  external off adopts off and arms the 3 s re-assert delay; an external on within the delay adopts on and cancels it;
+  a stale off read right after our own write never changes `restore_autohide` (the invariant of 6.7 step 4, checked
+  over generated sequences of reads and writes).
 - `sweep` with `FakeShell`: auto-hide is set before any hide; focus moves before hide; nothing happens when nothing is
-  visible; `ABM_SETSTATE` is skipped when the state already matches; `ABM_GETSTATE` is read only at the moments
-  listed in 5.2 step 5; a hung taskbar skips synchronous calls; restore
-  sets the original value (both values), shows only hidden windows, and is idempotent.
+  visible; `ABM_SETSTATE` is skipped when the state already matches and during the re-assert delay; `ABM_GETSTATE` is
+  read only by the auto-hide check, at the triggers listed in 6.7; an adoption rewrites the state file before any
+  `ABM_SETSTATE`; a hung taskbar skips synchronous calls; restore applies the restore rule (all input pairs), shows
+  only hidden windows, and is idempotent.
 
 Everything that needs a real desktop (events, explorer, focus, monitors, logoff) is manual QA (section 12). Do not
 write automated tests that create windows or depend on the desktop.
 
-Seam for phase 2: `taskbar-guard` exposes
+Seam for phase 2: `dbb-taskbar` exposes
 
 ```rust
 pub struct Config { /* timings from 5.5 and 5.6, paths */ }
@@ -699,15 +807,15 @@ the GUI crashes.
 
 | Command | Behaviour |
 | --- | --- |
-| `dbb` | Run: hide and keep hidden until asked to quit. |
+| `dbb` | Run: hide and keep hidden until asked to quit. Below the build floor (section 14): log `error`, change nothing, exit code 2. |
 | `dbb --quit` | Ask the running instance to restore and exit. Exit code 0 if one was running. |
 | `dbb --restore` | Recovery (6.6). Safe to run any time. |
-| `dbb --diag` | Print: Windows build; each taskbar (hwnd, class, title, pid, tid, visible); the shell pid; `ABM_GETSTATE`; per monitor, `rcMonitor` and `rcWork`; the foreground window; the state file content; whether the `RunOnce` value exists; whether an instance runs. Read-only. |
+| `dbb --diag` | Print: Windows build and whether it meets the floor (section 14); each taskbar (hwnd, class, title, pid, tid, visible); the shell pid; `ABM_GETSTATE`; per monitor, `rcMonitor` and `rcWork`; the foreground window; the state file content; whether an instance runs. Read-only. Works on any build. |
 | `dbb --watchdog <h>` | Internal. |
 | `dbb --debug-panic`, `dbb --debug-crash` | Debug builds only (`cfg(debug_assertions)`): panic or crash with an access violation 5 s after the first hide, for QA of the restore guarantees. |
 
 Files: `%LOCALAPPDATA%\desktop-but-better\taskbar-state.txt`, `...\logs\dbb.log`, `...\logs\dbb.log.old`.
-Registry: `HKCU\...\RunOnce\!desktop-but-better-restore` (present only while hidden).
+Registry: phase 1 writes nothing (no `RunOnce`, decision D5; no autostart, decision D6).
 
 ---
 
@@ -717,15 +825,15 @@ Each step is one coding brief. Do them in order.
 
 | # | Step | Done when |
 | --- | --- | --- |
-| 1 | Workspace, two crates, release profile, `windows` and `log` deps, logger, argument dispatch with stubs. | `cargo check` and `cargo test` pass; release binary size recorded. |
-| 2 | `state` module (6.1) with unit tests. | All startup-selection rows covered by tests. |
-| 3 | `policy` module (5.5, 5.6) with a fake clock and unit tests. | Tests for coalescing, settle, fight breaker, rate limits pass. |
-| 4 | `os::windows` discovery and `--diag` (5.1, section 10). | `--diag` output matches reality on 1 and 2 monitors (compare with Spy++). |
-| 5 | `sweep` + `Shell` impl: hide sweep and restore; `FakeShell` tests; state-file write before the first change and `--restore` from the file (6.1, 6.6 without `RunOnce`). A temporary dev flag writes the state file, runs one sweep and exits. | Unit tests pass; manual: one sweep hides both taskbars and `--diag` shows `rcWork == rcMonitor`; `--restore` puts back the original auto-hide value and shows the taskbars. |
-| 6 | Event loop: hidden window, `TaskbarCreated` + message filter, `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`, `WM_POWERBROADCAST`, hook modes, shell-process wait, settle timers, back-off timer. | QA Q1 to Q15 pass; idle CPU target met. |
-| 7 | Guarantees: single instance, `--quit`, state file and `RunOnce` writes, watchdog spawn and respawn, ctrl handler, panic hook, end-session handling, `--restore`, debug fault flags. | QA Q16 to Q25 pass. |
+| 1 | Workspace, crates `dbb` and `dbb-taskbar`, release profile, `windows` and `log` deps, logger, argument dispatch with stubs. | `cargo check` and `cargo test` pass; release binary size recorded. |
+| 2 | `state` module (6.1, 6.7 restore rule, section 14 build floor) with unit tests. | All startup-selection rows, the four restore-rule pairs and the floor check covered by tests. |
+| 3 | `policy` module (5.5, 5.6) and `AutohideTracker` (6.7) with a fake clock and unit tests. | Tests for coalescing, settle, fight breaker, rate limits, attempt cap, adoption and the self-write invariant pass. |
+| 4 | `os::windows` discovery, build number and `--diag` (5.1, section 10, section 14). | `--diag` output matches reality on 1 and 2 monitors (compare with Spy++); the build matches `winver`. |
+| 5 | `sweep` + `Shell` impl: hide sweep, auto-hide check and restore; `FakeShell` tests; state-file write before the first change and `--restore` from the file (6.1, 6.6). A temporary dev flag writes the state file, runs one sweep and exits. | Unit tests pass; manual: one sweep hides both taskbars and `--diag` shows `rcWork == rcMonitor`; `--restore` puts back the original auto-hide value and shows the taskbars. |
+| 6 | Event loop: hidden window, `TaskbarCreated` + message filter, `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` (auto-hide check), `WM_POWERBROADCAST`, hook modes, shell-process wait, settle and confirm timers, back-off timer, re-assert delay timer. | QA Q1 to Q15 and Q27, Q29, Q30 pass; idle CPU target met. |
+| 7 | Guarantees: build floor refusal, single instance, `--quit`, state-file writes (start and every adoption), watchdog spawn and respawn, ctrl handler, panic hook, end-session handling, `--restore`, debug fault flags. | QA Q16 to Q26, Q31 and Q32 pass. |
 | 8 | Performance pass: measure every row of 8.1; try `opt-level = "s"`; decide whether the settle check and the process filter stay (keep them unless data says otherwise). | Every target met or a written exception approved by the owner. |
-| 9 | Full QA run on Windows 11 26300 (and Windows 10 22H2 if supported); record results in `docs/qa/phase1-results.md`. | All QA rows pass or have a filed issue. |
+| 9 | Full QA run on Windows 11 26300, plus Q1, Q4, Q8, Q16, Q25, Q27 and Q30 on a 26100 machine or VM (the floor); record results in `docs/qa/phase1-results.md`. If Q30 shows no trigger for a Settings toggle, apply the K13 contingency first. | All QA rows pass or have a filed issue. |
 
 ---
 
@@ -754,65 +862,100 @@ log. After the whole run, check Event Viewer for explorer crashes.
 | Q15 | Explorer hang | Suspend `explorer.exe` with Process Explorer for 10 s, trigger a show (Win key), resume. | `dbb` never hangs (`--diag` from another console answers); after resume, the taskbar is hidden. |
 | Q16 | Original auto-hide ON | Turn auto-hide on in Settings, run `dbb`, then `dbb --quit`. | Auto-hide is still on afterwards, and the taskbar behaves as auto-hide. |
 | Q17 | Original auto-hide OFF | Same with auto-hide off. | Auto-hide off; taskbar visible; work area reserved again. |
-| Q18 | Normal quit | `dbb --quit`. | Restored within 1 s; state file and `RunOnce` value gone; watchdog exited. |
+| Q18 | Normal quit | `dbb --quit`. | Restored within 1 s; state file gone; watchdog exited; no registry value written (check with `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`). |
 | Q19 | Ctrl+C / console close | Debug build in a console: Ctrl+C. Again: close the console window. | Restored both times. |
 | Q20 | Panic | Debug build with `--debug-panic`. | Panic logged; restored (by the watchdog); state file gone. |
 | Q21 | Hard crash | Debug build with `--debug-crash`. | Restored by the watchdog within 1 s. |
 | Q22 | Kill -9 | `taskkill /F /PID <dbb main pid>`. | Restored by the watchdog within 1 s. |
 | Q23 | Kill watchdog only | `taskkill /F /PID <watchdog pid>`. | Main logs and respawns it; still hidden. Then Q22 still restores. |
-| Q24 | Kill tree | `taskkill /F /T /PID <main pid>` (kills both). Then (a) run `dbb` again and quit it; separately (b) log off and on without running `dbb`. | (a) The new run logs "recovered from unclean exit" and the final restore uses the original preference. (b) At logon, `RunOnce` restores the original preference and the taskbar is visible. |
-| Q25 | Logoff / shutdown | Log off while hidden; log back on (no autostart). Repeat with a restart. | The taskbar is visible at logon with the original auto-hide preference; the log shows the end-session restore; no "app is preventing shutdown" screen. |
+| Q24 | Kill both | Start with auto-hide off. `taskkill /F /T /PID <main pid>` (kills both). Observe for 1 min, press Win once. Then (a) run `dbb --restore`; separately, repeat the kill and (b) run `dbb` again and `dbb --quit`; separately, repeat the kill and (c) log off and on without running `dbb`. | Before recovery: matches 6.6 (taskbar hidden until explorer re-shows it, then it behaves as auto-hide; state file present). (a) Auto-hide off again, taskbar visible, state file gone. (b) The new run logs "recovered from unclean exit" and its quit restores auto-hide off. (c) Taskbar visible at logon in auto-hide mode (documented, K7); then (a) still fixes it. |
+| Q25 | Logoff / shutdown | Log off while hidden; log back on (`dbb` does not start: autostart is phase 2). Repeat with a restart, and once with auto-hide on before starting `dbb`. | The taskbar is visible at logon with the original auto-hide preference (the accepted flash, D2); the log shows the end-session restore; state file gone; no "app is preventing shutdown" screen. |
 | Q26 | Second instance | Run `dbb` twice. | The second exits with a message; nothing breaks. |
-| Q27 | User changes setting while running | Toggle auto-hide in Settings while hidden. | The taskbar is re-hidden (documented phase 1 behaviour); quitting restores the value captured at start. |
+| Q27 | Adopt a change to off | Turn auto-hide on in Settings, run `dbb`, keep Settings open. Turn auto-hide off in Settings. Read the state file at once. After 5 s, `dbb --diag`. Then `dbb --quit`. | Log: "adopted auto-hide change: off". State file shows `restore_autohide=0` within 1 s of the toggle. After about 3 s: auto-hide on again, taskbars hidden, `rcWork == rcMonitor`. After quit: auto-hide off, taskbar visible. Record whether the Settings switch flips back to on by itself. |
 | Q28 | Idle soak | Leave it hidden 1 h, then measure per 8.1. | All 8.1 targets met. |
+| Q29 | Adopt a change to on | Auto-hide off, run `dbb`. In Settings turn auto-hide off, then on again within 3 s. `dbb --quit`. | Log shows two adoptions (off, then on); state file shows `restore_autohide=1`; no `ABM_SETSTATE` after the second toggle; after quit, auto-hide on. |
+| Q30 | Which signal a Settings toggle sends | Debug build with `DBB_LOG=debug`. Toggle auto-hide in Settings 5 times. Separately run `dbb` alone for 10 min of normal use. | Each toggle logs at least one `WM_SETTINGCHANGE` (record `wParam` and the `lParam` string: expected `TraySettings` and/or `SPI_SETWORKAREA`) followed by one auto-hide check. Record the count of checks in 10 min of normal use (expected: a handful). If a toggle logs no trigger, apply the K13 contingency. Our own `ABM_SETSTATE` never logs an adoption. |
+| Q31 | Adopt, then crash or kill | Auto-hide on, run `dbb`, turn it off in Settings (Q27), wait 5 s. Then `taskkill /F /PID <main pid>`. Repeat with a kill of both followed by `dbb --restore`. | The watchdog restores auto-hide **off**. After kill-both, `dbb --restore` restores off. |
+| Q32 | Build floor | Run `dbb --diag`, compare with `winver`. If a machine below build 26100 is available, run `dbb` there. | The build matches. Below the floor, `dbb` exits with code 2 and changes nothing; `--diag` and `--restore` still work. |
 
 ---
 
-## 13. Risks and open questions
+## 13. Decisions and risks
 
-### Risks
+### Decisions
+
+The owner decided every product question on 2026-12-04. They are final; do not reopen them in a coding brief.
+
+| # | Decision | Date | Effect on this spec |
+| --- | --- | --- | --- |
+| D1 | Windows 11 only. Windows 10 is out of scope. | 2026-12-04 | Floor build 26100 with a start-up check (section 14). Windows 10 paths, fallbacks and QA removed. QA on 26300 plus a floor subset on 26100 (build step 9). |
+| D2 | At logoff and shutdown, restore the user's auto-hide setting. Accept the brief taskbar flash at the next logon. | 2026-12-04 | 6.5 end-session handling; coverage matrix 6.2; QA Q25. |
+| D3 | If the user changes auto-hide in Settings while `dbb` runs, adopt the new value as the one to restore. | 2026-12-04 | New 6.7 (event-driven detection, self-write guard, restore rule); `restore_autohide` replaces `original_autohide`; state file rewritten on each adoption; QA Q27, Q29, Q30, Q31. |
+| D4 | Keep the watchdog: a tiny same-exe `--watchdog` process. | 2026-12-04 | 6.4 unchanged; it reads the state file after the main process dies, so it uses adopted values. |
+| D5 | No `RunOnce` backstop. | 2026-12-04 | Removed from 5.8, 6.1, 6.2, 6.3, 6.5, 10 and QA. Kill-both recovery is the state file plus `dbb --restore` or the next start (6.6); the user experience is stated there. Phase 1 writes no registry value. |
+| D6 | Autostart at logon is deferred to phase 2. | 2026-12-04 | Non-goal in section 2. |
+| D7 | Names: binary `dbb`; crates `dbb` (binary) and `dbb-taskbar` (library); mutex `Local\desktop-but-better.dbb`; window class `DesktopButBetter.Dbb`; data folder `%LOCALAPPDATA%\desktop-but-better\`. | 2026-12-04 | Header, 7, 9.1, 9.5, 10. |
+| D8 | No synthetic input (`SendInput`) for the focus move. This was the spec's recommendation and was not reopened. | 2026-12-04 | 5.3 step 4. |
+
+Glass rendering for phase 2 is decided in `glass-rendering-options.md` (same date).
+
+### Risks (technical, verified by QA)
 
 | # | Risk | Status | Mitigation |
 | --- | --- | --- | --- |
-| K1 | Windows 11 Insider builds may rename or restructure the taskbar windows, for example a new WinUI-based taskbar. | [U] | If no `Shell_TrayWnd` is found while explorer runs, do nothing and log `error`. Never thrash. `--diag` shows what exists. |
+| K1 | Future Windows 11 builds may rename or restructure the taskbar windows, for example a new WinUI-based taskbar. | [U] | If no `Shell_TrayWnd` is found while explorer runs, do nothing and log `error`. Never thrash. `--diag` shows what exists. |
 | K2 | Explorer may re-show a hidden taskbar without any show event (cloaking, a style change). | [U] | Settle check (5.5) and its `info` log; QA watches for it. If it shows up, consider adding `EVENT_OBJECT_UNCLOAKED` (0x8018) as a second one-event hook. |
-| K3 | `ABM_SETSTATE` crash paths in some builds (reported on Windows 10 21H2). | [U] | Act only on show; only when the state differs; rate limit and attempt cap. |
+| K3 | `ABM_SETSTATE` crash paths in some builds (reported on an earlier Windows release). | [U] | Act only on show; only when the state differs; rate limit and attempt cap. |
 | K4 | Explorer's mouse-at-edge reveal re-shows a hidden taskbar, which would flicker under the phase 2 dock. | [U] | QA Q14. If it happens, the phase 2 dock may need to register its own app bar on that edge; study before phase 2. |
 | K5 | The focus move fails on some builds (foreground lock). | [U] | Two documented methods; no synthetic input; the fight breaker caps any loop. QA Q4 and Q5. |
 | K6 | Whether the WinEvent process filter really avoids wakeups. | [U] | Measured in build step 8; fall back to a global hook with a cheap filter if the gain is nil. |
-| K7 | `ABM_SETSTATE` persistence: if it does not persist, the kill-tree backstops are unnecessary; if it does, they are essential. | [U] | Keep the backstops; QA Q24 checks the effect. |
+| K7 | `ABM_SETSTATE` persistence: if it persists, a kill of both processes leaves the user's preference changed until 6.6 recovery; if not, an explorer restart puts it back by itself. | [U] | State file, next-start adoption and `dbb --restore`; QA Q24 (c) records which. The restore rule (6.7) is correct either way. |
 | K8 | `DWMWA_CLOAK` on another process's window is expected to be refused. | [U] | Not used. |
 | K9 | Browsers shrink maximized windows by 1 or 2 px on an auto-hide taskbar edge. | [U] | Accept in phase 1. Phase 2 can register its own app bar if needed. |
-| K10 | A parent job without breakaway rights kills the watchdog together with the main process (some terminals and IDEs). | [U] | Breakaway attempt plus the `RunOnce` and adoption backstops. Release users start from Explorer, which does not use such a job. [U] |
-| K11 | `TaskbarCreated` on DPI change is documented for Windows 10; Windows 11 behaviour is unknown. | [U] | `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` and show events cover it too. |
-| K12 | Group Policy or kiosk settings can lock the auto-hide setting. | [U] | Attempt cap, `error` log, keep hiding the windows. |
-
-### Open questions for the owner
-
-1. Is Windows 10 22H2 a supported target, or Windows 11 only? This affects QA scope and the phase 2 glass options.
-2. At logoff, restore the auto-hide preference (correct, but the taskbar flashes at the next logon until `dbb`
-   starts), or leave it forced (no flash, but the preference stays changed if `dbb` does not start)? The
-   recommendation is to restore.
-3. If the user changes the auto-hide setting while `dbb` runs, adopt it as the new original, or keep the value from
-   start (phase 1 default)?
-4. Is the watchdog process (a second `dbb.exe` in Task Manager, about 1 MB) acceptable?
-5. Is the `RunOnce` entry acceptable? It shows up in tools like Autoruns while the taskbar is hidden.
-6. Autostart at logon: in phase 1 or phase 2?
-7. Final names for the binary, crates, folders and registry value.
-8. Synthetic input as a last-resort focus move: keep it excluded (recommended)?
+| K10 | A parent job without breakaway rights kills the watchdog together with the main process (some terminals and IDEs). | [U] | Breakaway attempt, then the 6.6 recovery (state file, next start, `dbb --restore`). Release users start from Explorer, which does not use such a job. [U] |
+| K11 | `TaskbarCreated` on a primary-display DPI change is documented only for the previous Windows release; Windows 11 behaviour is unknown. | [U] | `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` and show events cover it too. |
+| K12 | Group Policy or kiosk settings can lock the auto-hide setting. | [U] | Attempt cap, `error` log, keep hiding the windows. The adopted value matches the policy, so restore is correct. |
+| K13 | The Windows 11 Settings toggle may send no `WM_SETTINGCHANGE` (neither `TraySettings` nor `SPI_SETWORKAREA`), so an adoption is missed. | [U] | QA Q30. A missed change to off is still caught at restore time by the restore rule, unless a later `ABM_SETSTATE` overwrote it. Contingency (spec amendment, not built by default): register the hidden window as an app bar with `ABM_NEW` and no `ABM_SETPOS`, treat `ABN_STATECHANGE` as a fourth trigger, send `ABM_REMOVE` on every exit path. |
+| K14 | `ABM_GETSTATE` may not reflect an `ABM_SETSTATE` the moment it returns. | [U] | Harmless by the 6.7 step 4 invariant; the confirm check waits 300 ms anyway. |
+| K15 | Windows 11's "hide the taskbar when using your device as a tablet" may change what `ABM_GETSTATE` reports on a posture change, which 6.7 would adopt as a user change. | [U] | On a convertible device, add a posture switch to Q27; if it happens, ignore checks while `SM_CONVERTIBLESLATEMODE` reports tablet posture. |
 
 ---
 
-## 14. Windows 10 vs Windows 11 notes
+## 14. Windows 11 version support
 
-| Topic | Windows 10 | Windows 11 |
-| --- | --- | --- |
-| Top-level classes | `Shell_TrayWnd`, `Shell_SecondaryTrayWnd` [U] | Same [V: observed on 26300] |
-| Taskbar content | Classic Win32 children [U] | XAML island children (`DesktopWindowContentBridge`, `InputSite`) [V: observed] |
-| `ABM_SETSTATE` crash reports | Reported on 21H2 when called in a loop [U] | None known [U] |
-| `TaskbarCreated` on primary DPI change | Yes [V: doc] | Unknown [U] |
-| Auto-hide setting UI | Taskbar settings | Settings > Personalization > Taskbar > Taskbar behaviors [U] |
-| Start menu | Separate host process; reveals the auto-hide taskbar [U] | Same [U] |
+Decision D1: Windows 11 only. **Minimum build: 26100 (version 24H2).**
+
+Why 26100:
+
+- It is the oldest Windows 11 build Microsoft still services: on 2026-12-04, 23H2 (22631) has reached end of updates
+  for every edition, while 24H2 gets updates until 2027-10-12 (Enterprise, Education) and 2029-10-09 (Enterprise LTSC
+  2024). [V: [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information)]
+  Supporting older, unpatched builds would add QA work for no users we want.
+- It costs no feature. Phase 1 uses only APIs available on every Windows 11 build. Phase 2's default glass needs
+  `DWMWA_USE_HOSTBACKDROPBRUSH` (build 22000) and its fallback the system backdrop (build 22621). [V:
+  [DWMWINDOWATTRIBUTE](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)]
+  So the floor will not have to rise in phase 2.
+- Builds in service on that date: 26100 (24H2), 26200 (25H2), 26300 (26H2, the owner's) and 28000 (26H1, new devices
+  only). [V: same page] A numeric check `build >= 26100` accepts all of them, including 28000.
+
+Check at start-up: read the build with
+[`RtlGetVersion`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlgetversion)
+(`dwBuildNumber`). It is documented as the kernel-mode equivalent of `GetVersionEx` [V]; it is exported by
+`ntdll.dll` to user mode and, unlike `GetVersionExW`, it does not depend on an application manifest [U: QA Q32
+compares with `winver`]. The comparison is a pure function in `state` (unit-tested). Below the floor, `dbb` refuses
+to hide (section 10). `--diag` and `--restore` work on any build, because the escape hatch must always work.
+
+Windows 11 facts this spec relies on:
+
+| Topic | Windows 11 |
+| --- | --- |
+| Top-level classes | `Shell_TrayWnd`, `Shell_SecondaryTrayWnd` [V: observed on 26300] |
+| Taskbar content | XAML island children (`DesktopWindowContentBridge`, `InputSite`) [V: observed on 26300] |
+| `ABM_SETSTATE` crash reports | None known [U] |
+| `TaskbarCreated` on primary DPI change | Unknown [U] (K11) |
+| Auto-hide setting UI | Settings > Personalization > Taskbar > Taskbar behaviors [U] |
+| Signal sent by the auto-hide toggle | `WM_SETTINGCHANGE` reported [U] (K13, Q30) |
+| Start menu | Separate host process; reveals the auto-hide taskbar [U] |
 
 ---
 
@@ -822,6 +965,8 @@ App bars and taskbar: [SHAppBarMessage](https://learn.microsoft.com/en-us/window
 [APPBARDATA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-appbardata),
 [ABM_GETSTATE](https://learn.microsoft.com/en-us/windows/win32/shell/abm-getstate),
 [ABM_SETSTATE](https://learn.microsoft.com/en-us/windows/win32/shell/abm-setstate),
+[ABM_NEW](https://learn.microsoft.com/en-us/windows/win32/shell/abm-new),
+[ABN_STATECHANGE](https://learn.microsoft.com/en-us/windows/win32/shell/abn-statechange),
 [Application desktop toolbars](https://learn.microsoft.com/en-us/windows/win32/shell/application-desktop-toolbars),
 [The Taskbar](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar).
 
@@ -875,10 +1020,14 @@ Processes and lifetime: [CreateProcessW](https://learn.microsoft.com/en-us/windo
 [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces),
 [Job objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
 [RegisterApplicationRestart](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-registerapplicationrestart),
-[Run and RunOnce registry keys](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys),
+[RegNotifyChangeKeyValue](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue)
+(considered, rejected),
 [SetConsoleCtrlHandler](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler),
 [HandlerRoutine](https://learn.microsoft.com/en-us/windows/console/handlerroutine),
 [Mandatory Integrity Control](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control).
+
+Versions: [RtlGetVersion](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlgetversion),
+[Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information).
 
 Rust: [std::panic::set_hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html),
 [Rust 1.81 release notes](https://blog.rust-lang.org/2024/09/05/Rust-1.81.0.html),

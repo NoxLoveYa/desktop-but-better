@@ -57,7 +57,7 @@ for the same problem. **No code was copied.**
 - Other programs (shell replacements) can own a `Shell_TrayWnd` too; skip windows that are not explorer's.
   [`src/ManagedShell.Common/Helpers/WindowHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.Common/Helpers/WindowHelper.cs)
 - The undocumented accent-policy blur (`SetWindowCompositionAttribute`) as a Windows 10 glass fallback, considered in
-  the glass note.
+  the glass note and later dropped, because the project is Windows 11 only.
   [`src/ManagedShell.Common/Helpers/WindowHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.Common/Helpers/WindowHelper.cs)
 - A contrast that shaped our design: it re-checks the taskbar on a 100 ms timer; this project reacts to events
   instead, to keep idle CPU at zero.

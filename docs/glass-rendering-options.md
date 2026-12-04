@@ -1,8 +1,9 @@
-# Glass rendering options (preliminary)
+# Glass rendering options
 
-Status: feasibility note for phase 2. It does not design the shader. It answers one architecture question: how can a
-native Windows app draw a real-time glass effect (refraction or lensing, blur, specular edge, tint) over whatever is
-behind its window, at the lowest cost?
+Status: feasibility note for phase 2, with the owner's decision of 2026-12-04 (see "Decision" below). It answers one
+architecture question: how can a native Windows app draw a real-time glass effect (refraction or lensing, blur,
+specular edge, tint) over whatever is behind its window, at the lowest cost? Platform: Windows 11 only, build 26100 or
+later (see `taskbar-hide-restore.md`, section 14).
 
 Legend: **[V]** verified (Microsoft Learn link), **[U]** unverified (estimate or field knowledge, to be measured).
 
@@ -28,8 +29,8 @@ So only route 2 gives true refraction.
 | --- | --- | --- | --- | --- | --- |
 | A. DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`) | Blur + tint + noise preset only. No refraction, no specular, no custom shape | ~0 / done by DWM | None | Windows 11 22621+ [V] | Trivial |
 | B. Windows.UI.Composition host backdrop brush + effect graph | Blur, saturation, tint, blend, exposure, affine transform, lighting. No smooth refraction; stepped edge magnification possible [U] | ~0 CPU / low GPU, done by DWM | None | Win32: Windows 11 22000+ (`DWMWA_USE_HOSTBACKDROPBRUSH`) [V] | Medium |
-| C. Screen capture + own shader (WGC or Desktop Duplication, D3D11, composition swap chain) | Full: any refraction, dispersion, blur, specular | Low CPU / medium GPU: a monitor-sized copy per changed frame plus the shader [U] | 1 to 2 frames behind the content [U] | WGC: Windows 10 1803+ [V]; excluding our window from capture: Windows 10 2004+ [V] | High |
-| D. Undocumented `SetWindowCompositionAttribute` accent (acrylic blur-behind) | Blur + tint only | ~0 | None | Windows 10 1803+ and 11 [U] | Low, but undocumented |
+| C. Screen capture + own shader (WGC or Desktop Duplication, GPU shader, composition swap chain) | Full: any refraction, dispersion, blur, specular | Low CPU / medium GPU: a monitor-sized copy per changed frame plus the shader (the shader alone measured at about 7 µs, see the decision) [U for the capture] | 1 to 2 frames behind the content [U] | Every supported Windows 11 build: WGC and capture exclusion predate Windows 11 [V] | High |
+| D. Undocumented `SetWindowCompositionAttribute` accent (acrylic blur-behind) | Blur + tint only | ~0 | None | Undocumented [U] | Out of scope (was a fallback for the previous Windows release only) |
 | E. Refract the wallpaper image only (own shader, no capture) | True lensing over the wallpaper; wrong whenever a window is behind | Very low | None | Any | Medium |
 | F. Patch or inject into DWM (third-party mods do this) | Full, in-compositor | Low | None | Breaks with updates | High; needs injection into a system process |
 
@@ -76,8 +77,8 @@ Pipeline: capture each monitor that has a bar with Windows.Graphics.Capture
 [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api). Exclude our own
 windows from the capture with
 [`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
-to avoid a feedback loop. Run a D3D11 shader on the region under the bar (displacement from a signed-distance shape,
-downsampled blur, dispersion, specular, tint). Present through a swap chain from
+to avoid a feedback loop. Run our shader on the region under the bar (displacement from a signed-distance shape,
+blur, dispersion, specular, tint); the prototype is `spikes/glass-shader/` (see the decision). Present through a swap chain from
 [`CreateSwapChainForComposition`](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgifactory2-createswapchainforcomposition)
 with premultiplied alpha, hosted by DirectComposition or Windows.UI.Composition in a `WS_EX_NOREDIRECTIONBITMAP` window.
 
@@ -91,14 +92,15 @@ Costs and drawbacks:
   2560x1440 [U: estimate]. That can be throttled (WGC has `MinUpdateInterval` and `DirtyRegionMode` on recent builds
   [V: properties exist; minimum version U]), and frames can be skipped when no dirty region touches the bar.
 - Protected video and windows of other apps that use display affinity appear black or missing behind the glass. [U]
-- WGC draws a yellow capture border unless `IsBorderRequired = false` is granted after a consent prompt (Windows 10
-  2104+). [V: [IsBorderRequired](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired)]
+- WGC draws a yellow capture border unless `IsBorderRequired = false` is granted after a consent prompt (available
+  on every supported Windows 11 build). [V: [IsBorderRequired](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired)]
   Behaviour for unpackaged apps is to be tested. [U]
 - HDR formats, multi-GPU laptops, capture loss on the secure desktop (UAC), and device loss all need handling. [U]
 
 ### D, E, F
 
-- D is undocumented and gives nothing beyond A or B. A possible Windows 10 fallback only.
+- D is undocumented and gives nothing beyond A or B. Out of scope: its only use was a fallback for the previous
+  Windows release, and the project is Windows 11 only (decision D1 of the phase 1 spec).
 - E is cheap true lensing, but only over the wallpaper. It suits a dock over an empty desktop and fails over maximized
   windows, which is where a top bar usually sits. Possible later as an enhancement layered on B.
 - F (injecting into dwm.exe) is rejected: fragile across updates, a security risk, and flagged by anti-cheat and
@@ -107,34 +109,48 @@ Costs and drawbacks:
 The Magnification API and `DwmEnableBlurBehindWindow` were also considered and dropped: the first offers only colour
 effects and is legacy, and the second no longer blurs on Windows 8 and later. [U]
 
-## Recommendation
+## Decision (owner, 2026-12-04)
+
+| Decision | Date | Effect |
+| --- | --- | --- |
+| The built-in **Windows.UI.Composition** glass (option B) is the default. | 2026-12-04 | No lag, almost no app cost, bars visible in screenshots, recordings and screen shares. |
+| **True refraction** (option C: desktop capture plus our own shader) is an **opt-in mode**, off by default. | 2026-12-04 | Users who switch it on accept its costs: bars invisible in captures, 1 to 2 frames of lag, extra GPU. |
+| Windows 11 only (phase 1 decision D1). | 2026-12-04 | Option D is out of scope; B is available on every supported build. |
+
+How phase 2 builds it:
 
 1. Build the phase 2 window as a Win32 `WS_EX_NOREDIRECTIONBITMAP` window hosting a **Windows.UI.Composition** visual
-   tree. This one tree can hold both the DWM-side glass (B) and our own D3D11 content (icons, text, highlights) through
+   tree. This one tree can hold both the DWM-side glass (B) and our own GPU content (icons, text, highlights) through
    swap-chain or drawing surfaces.
-2. Make **option B the baseline glass**: host backdrop, blur, saturation, tint and a lighting-based specular edge. It
-   has no lag, costs almost nothing, and the bars stay visible in screenshots. Windows 11 22000+.
-3. Treat **true refraction (C)** as an opt-in experiment, only if the references show that refraction is essential
-   and the owner accepts the costs: invisible in captures, 1 to 2 frames of lag, extra GPU. Build it as a separate
-   layer in the same visual tree so it can be switched off.
-4. Fallbacks: A where B is unavailable, and a plain translucent tint when transparency effects are off or on battery
-   saver.
-5. Prefer plain D3D11 through the `windows` crate over a larger GPU abstraction such as wgpu: smaller binary, faster
-   start, and direct access to composition swap chains. [U: confirm with a size and start-time measurement]
+2. **Default glass, option B**: host backdrop, blur, saturation, tint and a lighting-based specular edge. Needs
+   `DWMWA_USE_HOSTBACKDROPBRUSH` (build 22000), below the project's floor of 26100.
+3. **Opt-in refraction, option C**: a separate layer in the same visual tree, so switching it off falls back to B
+   with no other change. Its shader is the prototype in `spikes/glass-shader/` (wgpu 30.0.2): Gaussian pre-blur of
+   the rect only (two passes), then one glass pass (refraction from a signed-distance lens, dispersion, Fresnel rim,
+   directional specular) that outputs a premultiplied layer, which is what a composition swap chain needs. Measured
+   in the spike's README (RTX 5080, Vulkan, 1920x1080 backdrop, 400x160 glass): about **7 µs per frame** with the
+   σ 2 pre-blur, and **2.2 µs** for the glass pass alone. These numbers exclude the capture and the present, which
+   still have to be measured [U].
+4. Fallbacks: A if the host backdrop fails at runtime [U], and a plain translucent tint when transparency effects are
+   off or on battery saver.
+5. GPU API, kept open until phase 2: the earlier preference was plain D3D11 through the `windows` crate over a larger
+   GPU abstraction such as wgpu (smaller binary, faster start, direct access to composition swap chains) [U: confirm
+   with a size and start-time measurement]. The spike uses wgpu 30, so its shader is WGSL. The final choice (port the
+   shader to HLSL on D3D11, or ship wgpu) is made in phase 2, from those measurements.
 
 First prototype measurements (on the owner's hardware): GPU engine usage of our process and of `dwm.exe` (Task
 Manager, or WPA GPU view), frame timing and latency with [PresentMon](https://github.com/GameTechDev/PresentMon), and
 GPU use in three states: idle desktop, a video playing behind the bar, and a window dragged behind the bar.
 
-## What we need from the owner
+## Inputs still needed for phase 2 (look and budget, not architecture)
+
+Answered by the decision: bars must appear in captures by default (B is the default; only the opt-in C hides them);
+the default has no lag (C's 1 to 2 frames are accepted only in opt-in mode); Windows 11 only.
 
 1. Liquid Glass references: stills and short videos. Most useful: a dock over busy content, a window moving behind
    it, small controls, and light and dark backgrounds.
 2. The must-have list, ranked: smooth refraction at the edges, whole-surface magnification, chromatic dispersion,
    specular highlight, adaptive tint, blur strength.
-3. Must the bars appear in screenshots, recordings and screen shares? A "yes" rules out option C as the default.
-4. Acceptable lag of the glass behind moving content: none, or 1 to 2 frames?
-5. Hardware: GPU model, monitors (resolution, refresh rate, HDR), laptop or desktop, battery use.
-6. GPU budget: for example "under 1% GPU at idle, under 3% with video behind".
-7. Is Windows 10 required? Option B for Win32 needs Windows 11.
-8. Should the glass follow Windows' "Transparency effects" setting and battery saver?
+3. Hardware: GPU model, monitors (resolution, refresh rate, HDR), laptop or desktop, battery use.
+4. GPU budget: for example "under 1% GPU at idle, under 3% with video behind".
+5. Should the glass follow Windows' "Transparency effects" setting and battery saver?
