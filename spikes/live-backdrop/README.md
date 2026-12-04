@@ -16,8 +16,8 @@ results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule
 measured at the compositor rate, and the Mica / acrylic gap: ["LB2b-2
 results"](#lb2b-2-results-dwms-window-animations-measured-the-mica--acrylic-gap)), **LB2b-3** (the animator: open, hide,
 close) and **LB2b-4** (minimise, restore, maximise, restore-down: gate not met). The numbers were measured on the spike's
-own copies of the code; **WP-L3 moved that code into the library without a desktop run**, so the gates of "Re-running the
-gates after WP-L3" below have to be run again against the library code. A member of the root workspace (shared `target/`).
+own copies of the code; **WP-L3 moved that code into the library**, and the gates that fit the secondary monitor were run again
+against the library code: ["Re-running the gates after WP-L3"](#re-running-the-gates-after-wp-l3) lists them and the ones still open. A member of the root workspace (shared `target/`).
 
 ```
 cd E:\project\desktop-but-better
@@ -189,6 +189,43 @@ fullscreen`, `--test shadow` (and its negative control `--shadows off --expect f
 close (and `--anim off --expect fail`), `--test order`, `--test popups`, `--test desktop`, `--test mica`, `--test clicks`
 and the A1 line of any of them. The LB2b-4 kinds are off by default now: their gate re-run needs `--anim-events
 minimize,restore,maximize,restore-down` (which turns them on).
+
+**Run on 2026-12-04** (commit 83eef09, debug build, idle priority, the owner gaming on the primary monitor). Every run used
+`--monitor secondary --bar dock` (2560×1440 at (-2560, 0), 240 Hz; the top bar's region reaches 5 px onto the primary monitor, so it was not
+used), `--source mirror-thumbs`; A1 `WDA_NONE` at start, running and exit in every run; the keyboard focus was the same before and
+after the windows appeared in every run; nothing sent input. "Spike" is the number recorded on the spike's own code (README sections named).
+
+| gate | spike | library (WP-L3) | |
+|---|---|---|---|
+| `cadence` (LB2 gate 0) | 99 % of compositor frames (266.4 of 269.4/s), 98 % of the changes (primary, 280 Hz) | 1399 mirror frames for 1398 compositor frames, 1397 of 1397 changes, interval median = p95 = max 3.57 ms | pass |
+| `drag` (A3, GPU path, Mailbox) | 1 / 1 / 2 frames, 360/360 | **1 / 1 / 2** frames (3.6 / 3.6 / 7.1 ms), 360/360; source side 0 / 0 / 1; 0 lost by the glass path | pass |
+| `drag --source snapshot --expect fail` | 0 of 360 steps reach B | 0 of 360, exit 0 (as expected) | pass |
+| `order` | 0 / 1 / 2 frames (LB2b-1) | 30/30 swaps, p50 0 / p95 1 / max 1 frame | pass |
+| `fidelity` (dock) | 33.3 dB, max 36 to 37, rows 0..48 inf dB (the translucent taskbar, LB2b-1) | 33.3 dB, max 36, rows 0..48 inf dB max 0; `GPU chain` check passes | same as spike (gate not met on a desktop with the taskbar showing, known) |
+| `content` | pass | pass: std 41.84 over the stage, probe B equal to the screen | pass |
+| `purity` (10 s) | 0 of 1 626 frames over the baseline | 0 of 581 frames, magenta seen at B in 2933 of 2942 watcher frames | pass |
+| `cap` (`--thumb-only ours`) | 56.5 presents/s, intervals 17.2 / 17.7 / 18.1 / 18.5 ms | 55.8/s, 17.37 / 17.87 / 18.29 / 18.99 ms; newest wins; idle 0 presents, 0 wake-ups | pass |
+| `desktop` | Progman thumbnail is a picture | std 47.65 | pass |
+| `anim open,hide,close` (60 fps cap), framed open / hide / close | 8.4 / 9.4 / 8.3 levels (bar 12); PSNR min 43.0 / 42.8 / 44.1 dB | 7.6 / 9.7 / 9.3 levels; PSNR min 42.3 / 42.8 / 40.2 dB (bar 36) | pass |
+| same, dialog open / hide / close | 6.8 / 7.0 / 6.7 levels | 7.5 / 6.6 / 10.4 levels | pass |
+| same, popup and tool (exact, bar 2 levels) | 0 (popup), 1 (tool) | 0 and 1 in the final run, **but one earlier run failed `popup open` / `tool open` at 175 levels (one frame off), reproducibly in 3 runs back to back** | pass on the re-run, see below |
+| same, cost per animation | tracker 1.19 ms, clock 0.84 ms | tracker 1.30 ms (not met in a debug build, as before), clock 0.82 ms (met); thumbnails 1 before and 1 after 20 cycles; clock parked, 0 idle wake-ups | pass / as before |
+| `--anim off --expect fail` | worst 174.7 levels, PSNR 12.9 dB, pop-in 0.87 | 174.6 levels, 12.9 dB, pop-in 0.87, exit 0 | pass |
+
+**The popup / tool failure was not caused by the lift.** The first run failed `popup open` and `tool open` (one mirror frame
+that matched no screen frame, 175 levels = the window present in one picture and not in the other), and so did two re-runs
+straight after. The spike's code (812bd38, built from `git archive` into a scratch folder) failed the same check under the same load:
+`tool open` at 175 in one run and `tool hide` at 71 in two others (3 of 7 runs), while the library passed 3 of 3 alternating runs later and the
+final full run. These windows have no animation, so the check is a race between the mirror's first frame and the screen's; it
+fails when the desktop is busy (the owner switched windows during those runs: 7 chains were discarded as `FOREIGN`). Not fixed, no
+code change. If it matters, give the check a tolerance of one frame for windows DWM does not animate.
+
+**Not run (the owner, or when the machine is free):** `idle` (A4: `set_cursor_pos` moves the mouse), `clicks` (`SendInput`),
+`fullscreen` (a monitor-sized window made the foreground window, covers the desktop for seconds), `shadow` and its negative
+control `--shadows off --expect fail` (the active state calls `force_foreground`), `mica` (`force_foreground`), `popups` (a real
+`TrackPopupMenuEx` menu, which captures mouse and keyboard), the top bar (its region reaches the primary monitor), the LB2b-4
+kinds (the owner judges them by eye). `fidelity --bar topbar` and `shadow` need the primary monitor or activation.
+
 ## The tests
 
 **A1 affinity (every run).** `GetWindowDisplayAffinity` of every registered window is logged at start, while running and
