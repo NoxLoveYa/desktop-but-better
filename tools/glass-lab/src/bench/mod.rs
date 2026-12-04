@@ -8,7 +8,7 @@ mod single;
 pub use layers::run_layers;
 pub use single::run;
 
-use crate::gpu::Gpu;
+use dbb_glass::Gpu;
 pub const FRAMES: u32 = 200;
 pub const WARMUP: u32 = 100;
 

@@ -3,13 +3,9 @@
 
 use dbb_glass::{
     content::quad_bounds,
-    glass::{GlassRenderer, OutputMode},
-    gpu::{copy_full, Gpu, Rect},
-    layers::{
-        Alpha, Fill, GlassItem, ImageId, ItemId, ItemKind, LayerPipelines, Quad, RectF, Scene,
-        SceneOutput,
-    },
-    params::GlassParams,
+    gpu::copy_full,
+    Alpha, Fill, GlassItem, GlassParams, GlassRenderer, Gpu, ImageId, ItemId, ItemKind,
+    LayerPipelines, OutputMode, Quad, Rect, RectF, Scene, SceneOutput,
 };
 
 pub const W: u32 = 640;

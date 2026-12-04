@@ -8,7 +8,9 @@
 //! (`diagnose::flat_composite`) next to the GPU values; a cell off by more than 1.5 levels fails.
 
 use super::diagnose;
-use crate::{gpu::Gpu, params::GlassParams, render::composite};
+use dbb_glass::{GlassParams, Gpu};
+
+use crate::render::composite;
 
 /// Largest accepted difference between the GPU and the CPU replica of the fragment, in 8-bit
 /// levels: rounding of the premultiplied target and of the blend.

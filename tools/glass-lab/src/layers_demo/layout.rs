@@ -5,14 +5,10 @@ use super::{
     art, centre_of, BADGE_INK, BADGE_SIDE, BADGE_Z, BELOW_GLASS_Z, BELOW_Z, BUTTON_SIZE, ICONS_Z,
     LABEL_Z, PANEL_Z, WINDOW_STAGE_PX,
 };
-use crate::{
-    gpu::{Gpu, Rect},
-    layers::{
-        Alpha, Fill, GlassItem, ImageId, ItemId, ItemKind, LayerPipelines, Quad, RectF, Scene,
-        SceneError, SceneOutput,
-    },
-    params::GlassParams,
-    plan,
+use dbb_glass::{
+    geom::{clamp, grow, union},
+    Alpha, Fill, GlassItem, GlassParams, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, Quad,
+    Rect, RectF, Scene, SceneError, SceneOutput,
 };
 /// What a built scene looks like, for the checks and for sizing the layer window.
 pub struct Placed {
@@ -126,10 +122,10 @@ impl Builder<'_> {
                 w: 0,
                 h: 0,
             },
-            plan::union,
+            union,
         );
         Placed {
-            window: plan::clamp(plan::grow(all, stage_px), canvas),
+            window: clamp(grow(all, stage_px), canvas),
             bounds: self.bounds,
             glass: glass.0,
             glass_rect: glass.1,

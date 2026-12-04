@@ -1,7 +1,6 @@
 use dbb_glass::{
     content::quad_bounds,
-    gpu::Rect,
-    layers::{Alpha, Fill, ImageError, ItemKind, Quad, RectF, SceneError},
+    Alpha, Fill, ImageError, ItemKind, Quad, Rect, RectF, SceneError,
 };
 
 use super::support::*;

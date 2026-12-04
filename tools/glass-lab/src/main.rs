@@ -29,15 +29,10 @@ mod imageio;
 mod layers_demo;
 mod render;
 
-// The shader code lives in the library (shared with the glass-preview tool); the helper
-// modules above refer to it as `crate::blur` etc.
-use dbb_glass::{blur, glass, gpu, layers, params, plan, reference};
-
 use std::process::ExitCode;
 
 use checks::{diagnose, look};
-use gpu::Gpu;
-use params::GlassParams;
+use dbb_glass::{GlassParams, Gpu};
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,

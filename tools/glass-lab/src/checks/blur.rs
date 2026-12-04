@@ -1,6 +1,8 @@
 //! Check D: the blur chain against an exact CPU Gaussian.
 
-use crate::{gpu::Gpu, params::GlassParams, render};
+use dbb_glass::{GlassParams, Gpu};
+
+use crate::render;
 /// One blur self-test row: sigma in full-resolution px, decimation, and the PASS band
 /// against the exact CPU Gaussian (mean and max error in 8-bit levels, minimum PSNR in dB).
 struct BlurCheck {

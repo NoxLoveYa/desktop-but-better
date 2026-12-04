@@ -1,7 +1,6 @@
 use dbb_glass::{
     content::{premultiply_rgba8, quad_bounds},
-    gpu::Rect,
-    layers::ItemKind,
+    ItemKind, Rect,
 };
 
 use super::support::*;

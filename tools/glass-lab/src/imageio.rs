@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::gpu::Rect;
+use dbb_glass::Rect;
 
 pub fn save_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
     image::save_buffer(path, rgba, w, h, image::ColorType::Rgba8)

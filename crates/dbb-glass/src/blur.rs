@@ -26,7 +26,10 @@
 
 use wgpu::util::DeviceExt;
 
-use crate::gpu::{clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, Gpu, Rect};
+use crate::{
+    geom::Rect,
+    gpu::{clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, Gpu},
+};
 
 /// Taps per side after pairing (radius 32 px, sigma up to ~10.6).
 pub const MAX_TAPS: usize = 16;

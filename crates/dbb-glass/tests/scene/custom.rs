@@ -2,8 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use dbb_glass::{
     content::{quad_bounds, ContentPipeline, QuadBinding, QuadParams, View, ViewBinding},
-    gpu::{Gpu, Rect},
-    layers::{CustomPaint, Fill, ItemKind, PaintView, Scene},
+    CustomPaint, Fill, Gpu, ItemKind, PaintView, Rect, Scene,
 };
 
 use super::support::*;

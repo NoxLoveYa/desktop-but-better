@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use crate::{gpu::Rect, plan};
+use dbb_glass::{geom::intersect, Rect};
 
 /// Counts the check rows that FAILED; every row prints one PASS / FAIL line.
 #[derive(Default)]
@@ -24,7 +24,7 @@ impl Report {
 fn coverage_mask(bounds: &[Rect], area: Rect) -> Vec<bool> {
     let mut mask = vec![false; area.w as usize * area.h as usize];
     for b in bounds {
-        let Some(r) = plan::intersect(*b, area) else {
+        let Some(r) = intersect(*b, area) else {
             continue;
         };
         for y in r.y..r.y + r.h as i32 {

@@ -1,6 +1,6 @@
 //! Quad description, packing and canvas bounds, and the destination [`View`].
 
-use crate::gpu::Rect;
+use crate::geom::Rect;
 
 /// Bytes of the `View` uniform.
 pub const VIEW_UNIFORM_SIZE: u64 = 16;

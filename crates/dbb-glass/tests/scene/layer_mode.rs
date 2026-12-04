@@ -1,7 +1,4 @@
-use dbb_glass::{
-    gpu::Rect,
-    layers::{ItemKind, SceneOutput},
-};
+use dbb_glass::{ItemKind, Rect, SceneOutput};
 
 use super::support::*;
 

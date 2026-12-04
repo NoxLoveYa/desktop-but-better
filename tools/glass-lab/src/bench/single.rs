@@ -1,13 +1,13 @@
 //! The single-glass rows of the timing table, and the half-resolution quality numbers.
 
 use super::{measure, stats, Stats, FRAMES, WARMUP};
-use crate::{
+use crate::render;
+use dbb_glass::{
     blur::{SLOT_HORIZONTAL, SLOT_VERTICAL},
-    glass::{GlassRenderer, OutputMode, SLOT_GLASS},
-    gpu::{copy_full, Gpu, Rect},
-    params::{GlassParams, RefParams},
+    gpu::copy_full,
     reference::ReferenceRenderer,
-    render,
+    renderer::SLOT_GLASS,
+    GlassParams, GlassRenderer, Gpu, OutputMode, RefParams, Rect,
 };
 pub(super) struct Row {
     label: String,
@@ -91,7 +91,7 @@ fn bench_floor(gpu: &Gpu, rect: Rect) -> Row {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: crate::gpu::timestamp_writes(ts, 0),
+            timestamp_writes: dbb_glass::gpu::timestamp_writes(ts, 0),
             occlusion_query_set: None,
             multiview_mask: None,
         });

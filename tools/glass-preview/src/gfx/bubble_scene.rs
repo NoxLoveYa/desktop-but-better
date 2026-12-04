@@ -1,8 +1,8 @@
 //! The bubble's per-size scene: backdrop texture, glass / reference renderers, layers demo.
 
 use dbb_glass::{
-    glass::GlassRenderer,
     reference::{ReferenceLayer, ReferenceRenderer},
+    GlassRenderer,
 };
 
 use super::{Gfx, BACKDROP_FORMAT};
@@ -287,7 +287,7 @@ impl Scene {
 #[derive(Clone, Copy)]
 pub enum PassNames<'a> {
     Fixed(&'static [&'static str]),
-    Plan(&'a [dbb_glass::layers::PassLabel]),
+    Plan(&'a [dbb_glass::scene::PassLabel]),
 }
 
 impl PassNames<'_> {
@@ -303,7 +303,7 @@ impl PassNames<'_> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
-        let (fixed, plan): (&[&'static str], &[dbb_glass::layers::PassLabel]) = match self {
+        let (fixed, plan): (&[&'static str], &[dbb_glass::scene::PassLabel]) = match self {
             PassNames::Fixed(n) => (n, &[]),
             PassNames::Plan(n) => (&[], n),
         };

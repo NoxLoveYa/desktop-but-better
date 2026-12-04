@@ -2,13 +2,36 @@
 //! the reference port. The `glass-lab` binary (headless PNG renders and benchmarks) and
 //! the `glass-preview` tool both build on this, so there is one source of the shaders and
 //! of the parameter packing.
+//!
+//! The crate root re-exports what a consumer needs; every module stays `pub` for the less
+//! common items. There is no prelude.
+
+#![forbid(unsafe_code)]
 
 pub mod blur;
 pub mod content;
 pub mod geom;
-pub mod glass;
+// temporary: spikes/live-backdrop still uses this path; remove in WP-L
+#[doc(hidden)]
+pub mod glass {
+    pub use crate::renderer::{GlassPipeline, GlassRenderer, OutputMode};
+}
 pub mod gpu;
-pub mod layers;
 pub mod params;
-pub mod plan;
 pub mod reference;
+pub mod renderer;
+pub mod scene;
+
+pub use wgpu;
+
+pub use blur::BlurPipeline;
+pub use content::{Alpha, ContentImage, Fill, ImageError};
+pub use geom::{Rect, RectF};
+pub use gpu::{Gpu, FORMAT};
+pub use params::{GlassParams, Resolved};
+pub use reference::RefParams;
+pub use renderer::{GlassPipeline, GlassRenderer, OutputMode};
+pub use scene::{
+    CustomPaint, GlassItem, ImageId, ItemId, ItemKind, LayerPipelines, PaintView, PrepareStats,
+    Quad, Scene, SceneError, SceneOutput,
+};

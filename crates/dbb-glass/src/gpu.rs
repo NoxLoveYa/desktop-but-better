@@ -7,10 +7,6 @@ use std::sync::{
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-// `Rect` lives in `geom`; this re-export keeps the old `gpu::Rect` path valid until the public
-// API pass.
-pub use crate::geom::Rect;
-
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,

@@ -5,7 +5,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use dbb_glass::gpu::Gpu;
+use dbb_glass::Gpu;
 
 use super::PassNames;
 

@@ -1,10 +1,8 @@
 //! Rendering one demo layout in Composite or Layer mode and reading the pixels back.
 
 use super::layout::{composite_scene, layer_scene, Layout, Placed};
-use crate::{
-    gpu::{copy_full, Gpu, Rect},
-    layers::{LayerPipelines, PrepareStats, Scene, SceneError},
-    params::GlassParams,
+use dbb_glass::{
+    gpu::copy_full, GlassParams, Gpu, LayerPipelines, PrepareStats, Rect, Scene, SceneError,
 };
 pub(super) struct Ctx<'a> {
     pub(super) gpu: &'a Gpu,

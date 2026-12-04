@@ -8,11 +8,10 @@ use super::{
 };
 use crate::{
     backdrop::Backdrop,
-    gpu::{Gpu, Rect},
     imageio::{save_png, Image},
-    params::GlassParams,
     render::composite,
 };
+use dbb_glass::{GlassParams, Gpu, Rect};
 /// Band of a contrast ratio, inclusive.
 #[derive(Clone, Copy)]
 struct Limit {

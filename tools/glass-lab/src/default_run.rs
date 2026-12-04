@@ -1,13 +1,13 @@
 //! The default run of one backdrop: the reference / final / transparent / compare PNGs, the
 //! layer sanity rows, and checks A (edge profile) and D (blur self-tests).
 
+use dbb_glass::{GlassParams, Gpu, RefParams, Rect};
+
 use crate::{
     backdrop,
     checks::{blur::blur_checks, edge},
     cli::Args,
-    gpu::{Gpu, Rect},
     imageio::{self, Image},
-    params::{GlassParams, RefParams},
     render,
 };
 pub(crate) fn render_set(

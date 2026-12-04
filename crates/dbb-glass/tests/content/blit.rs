@@ -1,4 +1,4 @@
-use dbb_glass::{content::quad_bounds, gpu::Rect};
+use dbb_glass::{content::quad_bounds, Rect};
 
 use super::support::*;
 

@@ -7,11 +7,10 @@
 //! GPU, so every rule is covered by plain unit tests.
 
 
-use crate::{geom::Rect, params::GlassParams};
-
-// The rect helpers live in `geom`; these re-exports keep the old `plan::` paths valid until the
-// public API pass.
-pub use crate::geom::{clamp, grow, intersect, intersects, is_empty, union, RectF};
+use crate::{
+    geom::{clamp, grow, intersects, union, Rect},
+    params::GlassParams,
+};
 
 /// Identifies a scene item. Never reused within a scene.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

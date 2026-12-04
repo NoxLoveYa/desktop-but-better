@@ -1,13 +1,9 @@
 //! The layer rows L1 to L5 of the timing table (`--bench --layers`).
 
 use super::{measure_timed, single::bench_final, stats, Stats, FRAMES, WARMUP};
-use crate::{
-    glass::OutputMode,
-    gpu::{copy_full, Gpu},
-    layers::LayerPipelines,
-    layers_demo::{self, Dock, Layout, BUTTON_Z},
-    params::GlassParams,
-};
+use crate::layers_demo::{self, Dock, Layout, BUTTON_Z};
+use dbb_glass::{gpu::copy_full, GlassParams, Gpu, LayerPipelines, OutputMode};
+
 /// L1 (one glass as a scene) must match the single-glass row within this many µs, the noise
 /// floor of the README.
 const L1_TOLERANCE_US: f64 = 0.2;
@@ -46,7 +42,7 @@ fn bench_scene(
     layout: Layout,
     composite: bool,
 ) -> Result<SceneRow, String> {
-    let fail = |e: crate::layers::SceneError| format!("{id}: {e}");
+    let fail = |e: dbb_glass::SceneError| format!("{id}: {e}");
     let (labels, timings) = if composite {
         let (mut scene, _, target) =
             layers_demo::composite_scene(gpu, pipelines, backdrop, layout, params).map_err(fail)?;

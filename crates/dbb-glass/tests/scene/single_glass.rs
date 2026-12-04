@@ -1,7 +1,4 @@
-use dbb_glass::{
-    layers::{GlassItem, ItemKind},
-    params::GlassParams,
-};
+use dbb_glass::{GlassItem, GlassParams, ItemKind};
 
 use super::support::*;
 

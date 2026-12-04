@@ -1,4 +1,5 @@
 use super::*;
+use crate::geom::intersect;
 
 const CANVAS: [u32; 2] = [640, 360];
 

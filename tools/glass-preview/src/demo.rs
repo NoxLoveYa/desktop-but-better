@@ -13,11 +13,8 @@ mod icons;
 mod text;
 
 use dbb_glass::{
-    gpu::Gpu,
-    layers::{
-        Alpha, Fill, GlassItem, ImageId, ItemId, ItemKind, PassLabel, Quad, RectF, Scene,
-        SceneError, SceneOutput,
-    },
+    scene::PassLabel, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind, Quad, RectF, Scene,
+    SceneError, SceneOutput,
 };
 
 use crate::{gfx::Gfx, settings::Settings};

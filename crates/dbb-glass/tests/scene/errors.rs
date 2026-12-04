@@ -1,4 +1,4 @@
-use dbb_glass::layers::{ItemKind, Scene, SceneError, SceneOutput};
+use dbb_glass::{ItemKind, Scene, SceneError, SceneOutput};
 
 use super::support::*;
 

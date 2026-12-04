@@ -3,13 +3,13 @@
 use crate::{
     blur::BlurPipeline,
     content::{BlitPipeline, ContentPipeline, ImageError},
-    glass::{GlassPipeline, OutputMode},
-    gpu::Rect,
+    geom::{Rect, RectF},
     params::GlassParams,
-    plan::{ItemId, RectF},
+    renderer::{GlassPipeline, OutputMode},
 };
 
-use super::{CustomPaint, Fill};
+use super::{plan::ItemId, CustomPaint};
+use crate::content::Fill;
 
 /// Label of one timed render pass, in encode order (see [`Scene::passes`]).
 pub type PassLabel = String;

@@ -13,7 +13,7 @@ pub use json::{from_json, load_file, save_file, to_json};
 
 use std::path::PathBuf;
 
-use dbb_glass::params::{GlassParams, RefParams};
+use dbb_glass::{GlassParams, RefParams};
 
 /// Files live next to the crate, wherever the tool is started from.
 pub fn crate_dir() -> PathBuf {

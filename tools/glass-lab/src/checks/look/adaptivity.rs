@@ -1,7 +1,8 @@
 //! Check B: the default look on dark and light backdrops against bands.
 
 use super::{glass_rect, inner_half, luma_rgb, mean_rgb, saturation, verdict};
-use crate::{backdrop::Backdrop, gpu::Gpu, params::GlassParams, render::composite};
+use crate::{backdrop::Backdrop, render::composite};
+use dbb_glass::{GlassParams, Gpu};
 /// What a check B row measures on the inner half of the glass.
 #[derive(Clone, Copy, Debug)]
 enum Measure {

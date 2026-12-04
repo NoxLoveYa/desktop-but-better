@@ -5,7 +5,7 @@ use dbb_glass::{
         quad_bounds, BlitPipeline, ContentImage, ContentPipeline, Fill, QuadParams, View,
         ViewBinding,
     },
-    gpu::Gpu,
+    Gpu,
 };
 
 pub struct Ctx {

@@ -4,12 +4,14 @@
 use crate::{
     blur::BlurChain,
     content::{BlitBinding, ContentImage, QuadBinding, QuadParams, ViewBinding},
-    gpu::Rect,
+    geom::{is_empty, Rect},
     params::GlassParams,
-    plan::{self, GlassGeom, ItemId, PlanItem, Source},
 };
 
-use super::types::{GlassItem, ImageId, ItemKind, Quad};
+use super::{
+    plan::{self, GlassGeom, ItemId, PlanItem, Source},
+    types::{GlassItem, ImageId, ItemKind, Quad},
+};
 
 #[derive(Default)]
 pub(super) struct Dirty {
@@ -185,7 +187,7 @@ pub(super) fn same_quad(a: &Quad, b: &Quad) -> bool {
 
 /// A quad draws something: opacity above 0 and a rect with area.
 pub(super) fn quad_draws(quad: &Quad) -> bool {
-    quad.opacity > 0.0 && !plan::is_empty(quad_pixel_bounds(quad))
+    quad.opacity > 0.0 && !is_empty(quad_pixel_bounds(quad))
 }
 
 // ---- the draw order ----
@@ -199,7 +201,7 @@ pub(super) fn in_order(item: &Item) -> bool {
         && match &item.kind {
             ItemKind::Glass(_) => true,
             ItemKind::Quad(quad) => quad_draws(quad),
-            ItemKind::Custom(custom) => !plan::is_empty(custom.bounds()),
+            ItemKind::Custom(custom) => !is_empty(custom.bounds()),
         }
 }
 

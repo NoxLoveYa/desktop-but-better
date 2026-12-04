@@ -7,8 +7,7 @@
 
 use dbb_glass::{
     blur::{source_reads, BlurChain},
-    gpu::{Gpu, Rect},
-    params::GlassParams,
+    GlassParams, Gpu, Rect,
 };
 
 const SIZE: u32 = 768;

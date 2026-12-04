@@ -13,11 +13,8 @@ pub use timer::{GpuTimer, PassTime};
 use std::sync::Arc;
 
 use dbb_glass::{
-    blur::BlurPipeline,
-    glass::{GlassPipeline, OutputMode},
-    gpu::{Gpu, FORMAT},
-    layers::LayerPipelines,
     reference::{ReferenceLayerPipeline, ReferencePipeline},
+    BlurPipeline, GlassPipeline, Gpu, LayerPipelines, OutputMode, FORMAT,
 };
 use winit::window::Window;
 

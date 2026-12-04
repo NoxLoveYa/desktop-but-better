@@ -1,11 +1,10 @@
 //! One-shot renders to CPU memory, and the checks that go with them.
 
-use crate::{
+use dbb_glass::{
     blur::{discrete_weights, max_sigma_px, pad_px},
-    glass::{GlassRenderer, OutputMode},
-    gpu::{copy_full, Gpu, Rect},
-    params::{GlassParams, RefParams},
+    gpu::copy_full,
     reference::ReferenceRenderer,
+    GlassParams, GlassRenderer, Gpu, OutputMode, RefParams, Rect,
 };
 
 fn view(tex: &wgpu::Texture) -> wgpu::TextureView {

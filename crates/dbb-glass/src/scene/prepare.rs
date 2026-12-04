@@ -3,12 +3,13 @@
 use crate::{
     blur::BlurChain,
     content::{View, ViewBinding},
-    gpu::{Gpu, Rect, FORMAT},
+    geom::{is_empty, Rect},
+    gpu::{Gpu, FORMAT},
     params::GLASS_UNIFORM_BYTES,
-    plan::{self, GlassPlan, PlanItem, PlanMode, Source, Step},
 };
 
 use super::{
+    plan::{self, GlassPlan, PlanItem, PlanMode, Source, Step},
     encode::{output_view, paint_view, pass_labels, texture_view},
     item::{
         in_order, plan_item, quad_params, DestBinding, GlassGpu, GlassKey, GlassSetup, Item,
@@ -97,7 +98,7 @@ impl Scene {
             match &item.kind {
                 ItemKind::Glass(glass) => {
                     let rect = glass.draw_rect();
-                    if plan::is_empty(rect) {
+                    if is_empty(rect) {
                         return Err(SceneError::GlassEmpty { id: item.id });
                     }
                     let inside = rect.x >= 0

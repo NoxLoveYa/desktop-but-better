@@ -1,6 +1,6 @@
 //! The hook for items the scene does not know how to draw.
 
-use crate::{gpu::{Gpu, Rect}};
+use crate::{geom::Rect, gpu::Gpu};
 
 /// One destination a custom item is painted into this frame (see [`CustomPaint::prepare`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

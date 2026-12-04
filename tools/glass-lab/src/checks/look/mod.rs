@@ -18,7 +18,7 @@ mod sweep;
 pub use adaptivity::adaptivity;
 pub use sweep::appearance_sweep;
 
-use crate::{gpu::Rect, params::GlassParams};
+use dbb_glass::{GlassParams, Rect};
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
 fn luma_of(px: &[u8]) -> f64 {

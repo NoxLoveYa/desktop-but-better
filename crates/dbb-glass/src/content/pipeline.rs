@@ -3,7 +3,10 @@
 use wgpu::util::DeviceExt;
 
 use super::{ContentImage, QuadBinding, ViewBinding, QUAD_UNIFORM_SIZE};
-use crate::gpu::{clamp_linear_sampler, pass_bind_group_layout, Rect, FORMAT};
+use crate::{
+    geom::Rect,
+    gpu::{clamp_linear_sampler, pass_bind_group_layout, FORMAT},
+};
 
 fn view_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

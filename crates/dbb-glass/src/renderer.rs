@@ -10,9 +10,9 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     blur::{BlurChain, BlurPipeline},
+    geom::Rect,
     gpu::{
         clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, timestamp_writes, Gpu,
-        Rect,
     },
     params::{GlassParams, GLASS_UNIFORM_BYTES},
 };

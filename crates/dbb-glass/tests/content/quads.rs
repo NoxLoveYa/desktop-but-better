@@ -2,7 +2,7 @@ use dbb_glass::{
     content::{
         premultiply_rgba8, quad_bounds, Alpha, ContentImage, Fill, ImageError, QuadParams, View,
     },
-    gpu::Rect,
+    Rect,
 };
 
 use super::support::*;

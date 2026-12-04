@@ -11,7 +11,7 @@
 //! `encode_layer` (record the planned passes, allocate nothing).
 //!
 //! A scene with one glass item runs exactly the passes, uniforms and pixels of
-//! [`GlassRenderer`](crate::glass::GlassRenderer) in both modes.
+//! [`GlassRenderer`](crate::renderer::GlassRenderer) in both modes.
 //!
 //! * [`Quad`]: a rounded rect with a solid or gradient fill and an optional image. Its
 //!   uniform holds canvas coordinates only, so one binding serves every destination.
@@ -23,18 +23,19 @@
 mod custom;
 mod encode;
 mod item;
+pub mod plan;
 mod prepare;
 mod types;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::{
-    content::{ContentImage, ViewBinding},
+    content::{Alpha, ContentImage, ViewBinding},
     gpu::Gpu,
-    plan::Plan,
 };
 
 use self::{
+    plan::Plan,
     encode::{composite_view_of, output_view},
     item::{
         in_order, quad_draws, quad_pixel_bounds, same_glass, same_quad, Dirty, GlassSetup,
@@ -47,8 +48,7 @@ pub use self::types::{
     GlassItem, ImageId, ItemKind, LayerPipelines, PassLabel, PrepareStats, Quad, SceneError,
     SceneOutput,
 };
-pub use crate::content::{Alpha, Fill, ImageError};
-pub use crate::plan::{ItemId, RectF};
+pub use self::plan::ItemId;
 
 /// Hands out a distinct tag to every scene, so an [`ImageId`] is only valid in the scene that
 /// made it.

@@ -4,7 +4,7 @@ use super::{
     resolve::{unit, MAX_DISPERSION, MIN_RIM_POWER},
     GlassParams, GLASS_UNIFORM_FLOATS,
 };
-use crate::gpu::Rect;
+use crate::geom::Rect;
 
 impl GlassParams {
     /// 13 vec4 = 208 bytes, the layout of `struct Glass` in glass.wgsl.

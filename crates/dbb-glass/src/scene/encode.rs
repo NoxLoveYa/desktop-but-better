@@ -2,11 +2,12 @@
 
 use crate::{
     content::View,
-    gpu::{timestamp_writes, Rect},
-    plan::{self, ItemId, Plan, Step},
+    geom::{intersect, Rect},
+    gpu::timestamp_writes,
 };
 
 use super::{
+    plan::{ItemId, Plan, Step},
     item::{quad_pixel_bounds, Dest, GlassGpu, ItemGpu},
     GlassItem, ItemKind, PaintView, PassLabel, Scene, SceneOutput,
 };
@@ -36,10 +37,10 @@ pub(super) fn composite_view_of(output: &SceneOutput) -> Option<wgpu::TextureVie
 /// `bounds` clipped to the destination `view` and to `region`, in canvas pixels.
 fn clip(view: View, bounds: Rect, region: Option<Rect>) -> Option<Rect> {
     let bounds = match region {
-        Some(region) => plan::intersect(bounds, region)?,
+        Some(region) => intersect(bounds, region)?,
         None => bounds,
     };
-    plan::intersect(
+    intersect(
         bounds,
         Rect {
             x: view.origin[0],
@@ -231,7 +232,7 @@ impl Scene {
                     Dest::Work(region) => match &self.work {
                         Some(work) => (
                             &work.binding,
-                            plan::intersect(quad_pixel_bounds(quad), region),
+                            intersect(quad_pixel_bounds(quad), region),
                         ),
                         None => return,
                     },
@@ -282,7 +283,7 @@ impl Scene {
         let rect = glass.draw_rect();
         let (view, bounds, pipeline, binding) = match dest {
             Dest::Work(region) => {
-                let (Some(work), Some(bounds)) = (&self.work, plan::intersect(rect, region)) else {
+                let (Some(work), Some(bounds)) = (&self.work, intersect(rect, region)) else {
                     return;
                 };
                 let binding = match (&state.work, self.separate_work()) {

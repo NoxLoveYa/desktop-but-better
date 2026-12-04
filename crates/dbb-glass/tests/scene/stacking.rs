@@ -1,4 +1,4 @@
-use dbb_glass::layers::ItemKind;
+use dbb_glass::ItemKind;
 
 use super::support::*;
 

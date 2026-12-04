@@ -20,11 +20,9 @@ use std::path::Path;
 
 use crate::{
     backdrop::Backdrop,
-    gpu::Gpu,
     imageio::{self, Image},
-    layers::{LayerPipelines, PrepareStats},
-    params::GlassParams,
 };
+use dbb_glass::{GlassParams, Gpu, LayerPipelines, PrepareStats};
 use checks::Report;
 pub use layout::{composite_scene, layer_scene, Dock, Layout};
 use render::Ctx;
