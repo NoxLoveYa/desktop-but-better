@@ -149,7 +149,7 @@ Only one autohide app bar per edge.
 | Top bar | `ABE_TOP` | full monitor width × 37 px (scaled) | the strip + film margin below (overlaps windows, click-through) |
 | Dock, M1 mode `reserve` | `ABE_BOTTOM` of the dock's current monitor only | full width × (79 + bottom gap 6) px (scaled) [U: gap is a starting value] | centred, as wide as its content at full magnification, + margin; as tall as the strip + magnification headroom + label (the part above the strip overlaps windows, click-through at rest) |
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
-| Dock, mode `autohide` (M3) | `ABM_SETAUTOHIDEBAREX` on the bottom edge [U: free while explorer's taskbar is autohide on the same edge; S1b checks] | — | hidden; revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden on `WM_MOUSELEAVE` + 400 ms |
+| Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own reveal instead | — | hidden; revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden on `WM_MOUSELEAVE` + 400 ms |
 
 - All `SHAppBarMessage` calls are synchronous calls into explorer. Rule (as phase 1 5.7.6): skip them while
   explorer's `Shell_TrayWnd` is hung (`IsHungAppWindow`), retry on the next `ABN_POSCHANGED` or `TaskbarCreated`.
@@ -189,8 +189,9 @@ Only one autohide app bar per edge.
 Per monitor, the rule of the spike's `fullscreen.rs` [M: LB4]: the foreground window is visible, not minimised or
 cloaked, not ours, not a shell window, not click-through, has no `WS_CAPTION`, and its extended frame bounds cover the
 monitor. Triggers: `EVENT_SYSTEM_FOREGROUND`, show/hide/destroy, minimise, cloak, move/size end, location change of the
-foreground window (the dock's WinEvent hook, 6.2) and `ABN_FULLSCREENAPP` (no monitor in it, so it only triggers the
-rule). While true on a monitor: its bars drop out of topmost (`SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE…)`) and switch
+foreground window (the dock's WinEvent hook, 6.2) and `ABN_FULLSCREENAPP` (S1b: `lParam` 1 on open, 0 on close, 3 to 22 ms
+after the window appears; sent only to the bars on the fullscreen window's monitor, so it identifies the monitor; still
+used as a trigger for the rule, not as its only input). While true on a monitor: its bars drop out of topmost (`SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE…)`) and switch
 to option B (refraction source paused, owner decision). Leaving waits 150 ms before restoring topmost (LB4's hysteresis
 note).
 
