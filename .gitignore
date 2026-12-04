@@ -1,0 +1,15 @@
+# Rust build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Windows
+Thumbs.db
+
+# Editors and IDEs
+.vs/
+.vscode/
+.idea/
+
+# Logs
+*.log
