@@ -6,7 +6,7 @@
 //!   shader still ships (`reference.png`), so its table stays.
 //! - `flat_composite` replicates the whole reworked fragment of `shaders/glass.wgsl` on a flat
 //!   grey backdrop, where refraction and blur change nothing and what remains is the edge
-//!   model: edge light, dark line, film, veil. `edge_check.rs` prints it next to the values
+//!   model: edge light, dark line, film, veil. `checks/edge.rs` prints it next to the values
 //!   measured on the GPU (check A, "CPU replica vs GPU"). The two share no code, so a
 //!   difference beyond 8-bit rounding means the shader no longer computes the documented
 //!   formulas (`docs/liquid-glass-look.md`, "Overview of the glass fragment").
@@ -145,7 +145,7 @@ const FILM_CUT: f32 = 1.0 / 512.0;
 ///
 /// On a flat grey the refracted and blurred backdrop is `level` everywhere (the luma of a
 /// grey is the grey itself), so the body is the veil mix of `level` and the rest is the edge
-/// model. Green is the channel measured by `edge_check.rs`, so the veil base is its green
+/// model. Green is the channel measured by `checks/edge.rs`, so the veil base is its green
 /// component.
 pub fn flat_composite(params: &GlassParams, level: f32, pos: [f32; 2]) -> f32 {
     let r = params.resolve();
@@ -278,7 +278,7 @@ mod tests {
     }
 
     // Green level (0..255) of the pixel `k` px inside the middle of the top, bottom and left
-    // edge (negative k: outside), as `edge_check.rs` walks them.
+    // edge (negative k: outside), as `checks/edge.rs` walks them.
     fn top(k: i32) -> f32 {
         255.0 * flat_composite(&glass(), GREY, [0.5, -80.0 + k as f32 + 0.5])
     }

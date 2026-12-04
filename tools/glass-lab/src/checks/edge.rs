@@ -7,7 +7,8 @@
 //! After the bands it prints the same profile from the CPU replica of the fragment
 //! (`diagnose::flat_composite`) next to the GPU values; a cell off by more than 1.5 levels fails.
 
-use crate::{diagnose, gpu::Gpu, params::GlassParams, render::composite};
+use super::diagnose;
+use crate::{gpu::Gpu, params::GlassParams, render::composite};
 
 /// Largest accepted difference between the GPU and the CPU replica of the fragment, in 8-bit
 /// levels: rounding of the premultiplied target and of the blend.
@@ -169,7 +170,7 @@ pub fn run(
         rows.len() + 4
     );
 
-    // The same profile from the CPU replica of the fragment (diagnose.rs), in levels over the
+    // The same profile from the CPU replica of the fragment (checks/diagnose.rs), in levels over the
     // backdrop, next to the GPU: a difference beyond 8-bit rounding means the shader no longer
     // computes the documented formulas.
     let (gcx, gcy) = ((x0 + gw / 2) as f32, (y0 + gh / 2) as f32);
