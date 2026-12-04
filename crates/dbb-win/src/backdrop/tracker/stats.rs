@@ -1,0 +1,127 @@
+//! What the tracker shares with the source on the UI thread: the region it lays out for, its
+//! counters, the animation clock's counters and the acknowledgement counter of the commands the
+//! source waits on.
+
+use std::{
+    sync::{
+        atomic::{AtomicU64, AtomicUsize},
+        Arc, Condvar, Mutex,
+    },
+    time::Duration,
+};
+
+use super::super::{
+    anim::clock::ClockShared,
+    geometry::Region,
+    windows_set::WinEntry,
+};
+
+/// Counters the tracker keeps. All are monotonic except `thumbs`.
+#[derive(Debug, Default)]
+pub struct TrackerStats {
+    /// Window list rebuilds.
+    pub rebuilds: AtomicU64,
+    /// Thumbnails registered by them.
+    pub registered: AtomicU64,
+    /// Location changes applied as two rectangles.
+    pub moves: AtomicU64,
+    /// Location changes of windows that do not reach the region.
+    pub ignored_moves: AtomicU64,
+    /// Nanoseconds spent in the handler (rebuilds and moves; wall time, DWM calls included).
+    pub busy_ns: AtomicU64,
+    /// TSC cycles the tracker thread used inside the handler: the CPU of the tracker, which
+    /// `busy_ns` overstates.
+    pub busy_cycles: AtomicU64,
+    /// Open animations started.
+    pub opens: AtomicU64,
+    /// Hide animations started.
+    pub hides: AtomicU64,
+    /// Close animations started.
+    pub closes: AtomicU64,
+    /// Minimise animations started.
+    pub minimizes: AtomicU64,
+    /// Restore (from minimised) animations started.
+    pub restores: AtomicU64,
+    /// Maximise animations started.
+    pub maximizes: AtomicU64,
+    /// Restore-down animations started.
+    pub restore_downs: AtomicU64,
+    /// Clock ticks the tracker handled.
+    pub ticks: AtomicU64,
+    /// Nanoseconds spent in them (the pose updates).
+    pub tick_ns: AtomicU64,
+    /// Thumbnails registered now (after each change): the leak check of the animation test.
+    pub thumbs: AtomicUsize,
+}
+
+/// What the tracker shares with the source.
+pub struct TrackerShared {
+    /// The region to lay out for; read by the tracker on [`Command::Region`](super::Command).
+    pub region: Mutex<Region>,
+    /// Counters.
+    pub stats: TrackerStats,
+    /// The window list of the last rebuild.
+    pub last_list: Mutex<Vec<WinEntry>>,
+    /// Count of acknowledged commands (`Region`, `Pause`, `Resume`) the tracker has finished.
+    ack: (Mutex<u64>, Condvar),
+    /// The animation clock's counters, set when the tracker thread has made the clock.
+    pub clock: Mutex<Option<Arc<ClockShared>>>,
+    /// Why the animation clock could not start (no animations then), if it could not.
+    pub clock_error: Mutex<Option<String>>,
+    /// The taskbar button minimises and restores scale about, when something knows it (nothing in
+    /// the product yet; the spike's acceptance test measures it from a minimise and puts it here).
+    /// `None`: the middle of the taskbar's top edge.
+    pub button: Mutex<Option<(f32, f32)>>,
+}
+
+impl std::fmt::Debug for TrackerShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackerShared").field("stats", &self.stats).finish_non_exhaustive()
+    }
+}
+
+impl TrackerShared {
+    /// State for a tracker that starts with `region`.
+    pub fn new(region: Region) -> Self {
+        Self {
+            region: Mutex::new(region),
+            stats: TrackerStats::default(),
+            last_list: Mutex::new(Vec::new()),
+            ack: (Mutex::new(0), Condvar::new()),
+            clock: Mutex::new(None),
+            clock_error: Mutex::new(None),
+            button: Mutex::new(None),
+        }
+    }
+
+    /// Waits until `count` acknowledged commands are done (at most `timeout`).
+    pub fn wait_ack(&self, count: u64, timeout: Duration) -> bool {
+        let guard = self.ack.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (guard, _) = self
+            .ack
+            .1
+            .wait_timeout_while(guard, timeout, |done| *done < count)
+            .unwrap_or_else(|p| p.into_inner());
+        *guard >= count
+    }
+
+    /// Counts one finished acknowledged command.
+    pub(super) fn acknowledge(&self) {
+        *self.ack.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        self.ack.1.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_for_an_acknowledgement_times_out_and_then_succeeds() {
+        let shared = TrackerShared::new(Region { x: 0, y: 0, w: 10, h: 10 });
+        assert!(!shared.wait_ack(1, Duration::from_millis(5)));
+        shared.acknowledge();
+        assert!(shared.wait_ack(1, Duration::from_millis(5)));
+        assert!(!shared.wait_ack(2, Duration::from_millis(5)));
+    }
+}

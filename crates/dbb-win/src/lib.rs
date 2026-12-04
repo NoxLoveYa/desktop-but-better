@@ -20,8 +20,10 @@
 //!
 //! * [`backdrop`]: the live backdrop, the pixels behind a glass window without display affinity:
 //!   the [`backdrop::BackdropSource`] trait, the DWM-thumbnail mirror
-//!   ([`backdrop::ThumbnailMirror`]) with its window tracker, the GPU-only frame path (shared
-//!   textures and fences into wgpu), the 60 fps cap and fullscreen detection.
+//!   ([`backdrop::ThumbnailMirror`]) with its window tracker, DWM's window animations played on the
+//!   thumbnails ([`backdrop::anim`]), the GPU-only frame path (shared textures and fences into
+//!   wgpu), the 60 fps cap and fullscreen detection. Every switch is a value in
+//!   [`backdrop::MirrorOptions`]; the library reads no environment variable.
 //!
 //! `unsafe` is allowed in this crate, in small blocks with a `SAFETY` comment.
 

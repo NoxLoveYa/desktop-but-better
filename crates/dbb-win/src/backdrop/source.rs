@@ -20,7 +20,9 @@ use super::{
     error::Result,
     frame::BackdropFrame,
     geometry::Region,
+    options::MirrorOptions,
     share::GpuHandles,
+    tap::FrameTap,
 };
 use crate::monitor::MonitorInfo;
 
@@ -69,6 +71,10 @@ pub struct SourceContext {
     /// The glass's wgpu device when the GPU path is on: a source that can deliver GPU frames does.
     /// `None` means CPU frames.
     pub gpu: Option<GpuHandles>,
+    /// Shadows, occlusion, window filter and window animations.
+    pub options: MirrorOptions,
+    /// A look at every captured frame, for tests; `None` in the product.
+    pub tap: Option<Arc<dyn FrameTap>>,
 }
 
 /// Counters a source updates from any thread.

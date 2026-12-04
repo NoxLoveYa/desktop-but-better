@@ -4,19 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Test harness for the live-backdrop spike (docs/live-backdrop.md): glass window, stage window, frame watcher, backdrop source trait"
+description = "Test harness for the live backdrop (docs/live-backdrop.md): glass window, stage window, frame watcher and the self-tests of dbb_win::backdrop"
 
 [dependencies]
-# The glass look and its render passes live in dbb-glass (read-only here).
+# The glass look and its render passes live in dbb-glass; the live backdrop, the window animations,
+# the surface and the hit test in dbb-win (both read-only here).
 dbb-glass = { workspace = true }
+dbb-win = { workspace = true }
 
 wgpu = { workspace = true }
 winit = { workspace = true }
-
-pollster = { workspace = true }
-
-# Vector2 of the Windows.UI.Composition API (the version `windows` itself depends on).
-windows-numerics = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }

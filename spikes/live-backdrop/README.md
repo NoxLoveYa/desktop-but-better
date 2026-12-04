@@ -1,17 +1,23 @@
-﻿# live-backdrop
+# live-backdrop
 
-Test harness for the live-backdrop spike of [`docs/live-backdrop.md`](../../docs/live-backdrop.md): where the refraction
-glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. This crate holds package **LB0** (the harness),
-package **LB1** (the host-backdrop mirror, `--source mirror-backdrop`, a **negative result**: ["LB1
-results"](#lb1-results-m1-host-backdrop-mirror)) and package **LB2** (the thumbnail mirror, `--source mirror-thumbs`, a
-**working live source with two known costs**: **read ["LB2 results"](#lb2-results-m2-thumbnail-mirror) first**) and package **LB4**
-(the GPU-only path for `mirror-thumbs`, the 60 fps cap and the fullscreen switch to option B: **["LB4
-results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch) has the latest numbers**) and package **LB2b-1** (window
-shadows through grown thumbnails, and the fidelity rule that brought `mirror-thumbs` back to an exact copy of the screen: ["LB2b-1
-results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule)) and package **LB2b-2** (DWM's window animations
-measured at the compositor rate and stored as data, and the Mica / acrylic gap: ["LB2b-2
-results"](#lb2b-2-results-dwms-window-animations-measured-the-mica--acrylic-gap)). The per-window capture of
-LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
+Test harness for the live-backdrop work of [`docs/live-backdrop.md`](../../docs/live-backdrop.md): where the refraction
+glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. **The code under test is not in this crate any
+more**: since WP-L3 the thumbnail mirror (`--source mirror-thumbs`), its WinEvent tracker, the window animator, the GPU
+path, the 60 fps cap and the fullscreen detection are `dbb_win::backdrop` (`crates/dbb-win`), and the glass is `dbb-glass`.
+This crate is the harness that runs them on the real desktop and measures them: the glass window and its input window, a
+stage window, the frame watcher, the self-tests and the tools that measured DWM's window animations. The results below
+are the measurements of packages **LB0**, **LB1** (the host-backdrop mirror, a **negative result**: ["LB1
+results"](#lb1-results-m1-host-backdrop-mirror); its code was removed in WP-L3 and is in the git history, commit 812bd38),
+**LB2** (the thumbnail mirror, a **working live source with two known costs**: **read ["LB2
+results"](#lb2-results-m2-thumbnail-mirror) first**), **LB4** (the GPU-only path, the 60 fps cap and the fullscreen switch to
+option B: ["LB4 results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch)), **LB2b-1** (window shadows through
+grown thumbnails, and the fidelity rule: ["LB2b-1
+results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule)), **LB2b-2** (DWM's window animations
+measured at the compositor rate, and the Mica / acrylic gap: ["LB2b-2
+results"](#lb2b-2-results-dwms-window-animations-measured-the-mica--acrylic-gap)), **LB2b-3** (the animator: open, hide,
+close) and **LB2b-4** (minimise, restore, maximise, restore-down: gate not met). The numbers were measured on the spike's
+own copies of the code; **WP-L3 moved that code into the library without a desktop run**, so the gates of "Re-running the
+gates after WP-L3" below have to be run again against the library code. A member of the root workspace (shared `target/`).
 
 ```
 cd E:\project\desktop-but-better
@@ -22,33 +28,54 @@ target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --test drag  
 ```
 
 Stop a running `live-backdrop.exe` before rebuilding (Windows locks the exe). The tests open windows on the real desktop
-(a topmost stage window and the glass bar, a few seconds to 30 s each): do not run them while someone uses the machine.
-Nothing here sets a display affinity; every window of ours is checked for it (A1).
+(a topmost stage window and the glass bar, a few seconds to 30 s each): do not run them while someone uses the machine
+(`--monitor secondary` keeps them off the primary one). Nothing here sets a display affinity; every window of ours is
+checked for it (A1).
 
-## What it is
+## Files
 
-| piece | file | what |
-|---|---|---|
-| glass window | `src/glass.rs`, `shaders/debug.wgsl` | Borderless topmost `WS_EX_NOREDIRECTIONBITMAP` window, never activated, **click-through everywhere** (`WS_EX_LAYERED \| WS_EX_TRANSPARENT` through winit's `set_cursor_hittest(false)`). wgpu DX12 with `Dx12SwapchainKind::DxgiFromVisual` (DirectComposition, premultiplied alpha, `AutoVsync`, frame latency 1). Three looks: the real glass shader (`GlassRenderer`, Layer output), **pass-through** (backdrop texel 1:1, opaque, inside the shape) and solid **magenta**. GPU pass times from timestamp queries. |
-| glass input window | `src/input_window.rs`, `src/hit_test.rs` | LB2 fix of the LB1 click-through finding (the approach of `tools/glass-preview`): an invisible `WS_EX_NOREDIRECTIONBITMAP` window of the glass window's size above the glass, shaped like the glass with `SetWindowRgn` (`glass_spans`, unit-tested against `Shape::contains_pixel`). Only the glass shape takes input; the margin lets every click through to other programs. Registered for A1. |
-| geometry | `src/layout.rs` | `glass` (the bar) ⊂ `window` (glass + draw margin, the swap chain size) ⊂ `region` (window + blur reach, what a source delivers). Bar presets, probes, stage rectangle. Pure, unit-tested. |
-| source trait | `src/source.rs` | `BackdropSource`, `SourceContext`, `BackdropFrame` (`FrameData::Cpu` or `Gpu`), `HideMode`, `Wake`, `create()`. |
-| GPU path (LB4) | `src/share.rs` | The capture device (D3D11, on wgpu's adapter) to the glass device (DX12) without the CPU: a ring of 4 shared textures (`SHARED_NTHANDLE`, opened as `ID3D12Resource`, wrapped by `create_texture_from_hal`), two shared fences (A: capture → glass, B: glass → capture) staged on wgpu's queue with `Queue::add_wait_fence` / `add_signal_fence`, and the copy plan that repeats the monitor edge on the GPU (`plan_copies`). Slot bookkeeping (`SlotTable`) is unit-tested. |
-| 60 fps cap (LB4) | `src/pacing.rs` | `FrameCap`: minimum interval between presents, one `WaitUntil` deadline only while a frame waits. |
-| fullscreen switch (LB4) | `src/fullscreen.rs` | WinEvent-triggered rectangle test of the foreground window against the bar's monitor; `FullscreenWatcher` posts `UserEvent::Fullscreen`. |
-| sources | `src/snapshot.rs`, `src/leaky.rs` | `snapshot`: one clean monitor grab at start (not live). `monitor`: a live monitor capture that contains our own glass (leaky control, must fail purity). |
-| mirror (LB1, LB2) | `src/mirror.rs`, `src/wgc.rs` | The mirror window (styles, z-order directly under the glass, hide variants `cloak\|under\|offscreen\|alpha`) and the `CreateForWindow` capture session that turns it into frames (off-monitor edge repeat, dirty-region bookkeeping, diagnostics, per-frame probe log and frame ring for the tests). What fills the window is the only difference between the two mirrors: |
-| LB1 fill | `src/mirror_backdrop.rs` | `mirror-backdrop`: a Windows.UI.Composition host-backdrop sprite. Negative result. |
-| LB2 fill | `src/mirror_thumbs.rs`, `src/windows_set.rs` | `mirror-thumbs`: one `DwmRegisterThumbnail` per window behind the region (`ThumbSet`: diff, draw order, `rcSource`/`rcDestination` = the window rectangle **grown by its shadow margin** (LB2b-1), 1:1, clipped by DWM), kept in z-order by `SetWinEventHook` out of context on a thread of its own (`WinEventWatcher`; `ThumbTracker` handles the events; `behind()` is the `EnumWindows` filter: `skip_reason` (the fidelity rule), the grown rectangle meets the region, the occlusion cull). No timers, no polling. |
-| shadow margin (LB2b-1) | `src/shadow_margin.rs` | `Margin`, `SHADOW_MARGIN_96` (48 / 40 / 48 / 88 px at 96 DPI), `shadow_margin(dpi)` (scaled, rounded up), `window_margin(hwnd)` (`GetDpiForWindow`; zero with `LB_SHADOW=0`), `reach`. Pure parts unit-tested. |
-| window facts (LB2b-1) | `src/window_detail.rs` | Class, process, styles, display affinity, cloak value, layered attributes (`layered_opacity`), owner, `DWMWA_EXTENDED_FRAME_BOUNDS`, as one line (`describe_detail`): the evidence behind the fidelity rule and the input of the shadow test. |
-| stage | `src/stage.rs` | A plain Win32 window on its own thread (sleeps in `GetMessageW`): vertical bars 8 px wide in a 16-colour palette, or a single colour that steps through the palette. Scripted per compositor frame (`DwmFlush`). Topmost, created before the glass. LB2 added: a framed style (title bar, DWM shadow), `place_below` (a z-order swap that does not cross the glass), and popups opened by script (a real `#32768` menu through `TrackPopupMenuEx`, a tooltip-style window). |
-| frame watcher | `src/watch.rs` | WGC monitor session with `MinUpdateInterval` 1 ms, reads probe pixels of every compositor frame. A test tool: it runs during tests only. LB2b-2 added `LineWatcher`: the same session keeping the rows and columns of a `ProbePlan` of every frame (`sys/capture.rs`: `LineProbe`). |
-| animation measurement (LB2b-2) | `src/anim_actor.rs`, `anim_trace.rs`, `anim_fit.rs`, `anim_hook.rs`, `anim_curves.rs`, `selftest/anim_measure.rs`, `anim_report.rs` | `anim_actor`: test windows of seven kinds on a thread of their own and the Win32 calls on them (clock taken around each). `anim_trace` (pure): raw screen lines of a frame to a window's edges and opacity. `anim_fit` (pure): Nelder-Mead fit of a start, an end, a delay, a duration and one cubic Bezier. `anim_hook`: a raw WinEvent recorder for the call-to-hook delay. `anim_curves`: **the fitted curves as data for the animator**, with their tests. The test driver and its CSV and text output are in `selftest/`. |
-| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs` (LB2b-1: three placements, active and inactive, zones, `shadow_reach.rs`: the margin measurement), `desktop.rs`; LB2b-2: `anim_measure.rs` + `anim_report.rs` (window animations), `mica.rs` (Mica / acrylic fidelity); pure analysis in `analysis.rs`, BMP dump. |
-| plumbing | `src/sys/` | Win32 helpers, the A1 affinity registry, process/thread CPU time, WGC capture sessions and GPU readers. |
-| app | `src/app.rs`, `src/main.rs`, `src/cli.rs`, `src/shared.rs` | winit loop (`ControlFlow::Wait`), start-up order, CLI, state shared with the test driver thread. |
+```text
+src/
+  main.rs, cli/            entry point; the command line (mod.rs: options, usage.rs: --help, tests.rs)
+  harness/                 the glass and what drives it
+    app/                   the winit application: start-up order (mod.rs), drawing, option B (draw.rs)
+    glass/                 the glass window on dbb_win::surface (mod.rs), the pass-through and magenta looks (debug.rs)
+    input_window.rs        the invisible input window shaped like the glass (dbb_win::hit_test::HitTest)
+    layout.rs              glass, window and region rectangles, bar presets, probes, stage rectangle
+    shared.rs              state shared with the test driver thread, UserEvent, ErrText
+    registry.rs            the A1 affinity registry
+    cpu.rs                 process and thread CPU time, the TSC calibration
+    os.rs                  Win32 helpers the library does not have: force_foreground, click_at, message pumping
+  sources/                 the sources the harness can run
+    mod.rs                 SourceKind, create(); snapshot.rs (LB0, not live), leaky.rs (LB0, sees our glass)
+    mirror.rs              the library's ThumbnailMirror with the handles the tests read; CLI -> MirrorOptions
+    tap.rs                 the FrameTap of the tests: probe log and frame ring
+  stage/                   the stage window: mod.rs (types, Stage), window.rs, popup.rs, script.rs, helpers.rs
+  measure/                 the tools that measured DWM's animations (LB2b-2)
+    anim_actor.rs          test windows of seven kinds on their own threads and the Win32 calls on them
+    anim_trace.rs          raw screen lines of a frame -> a window's edges and opacity (pure)
+    anim_fit.rs            Nelder-Mead fit of a start, an end, a delay, a duration and one cubic Bezier (pure)
+    anim_hook.rs           a raw WinEvent recorder for the call-to-hook delay
+    lines.rs               PixelProbe and LineProbe: single pixels and the rows and columns of a probe plan
+  selftest/                the --test ... runs
+    mod.rs                 TestEnv, Report, the driver thread
+    support/               analysis.rs (pure), dump.rs (BMP), watch.rs (frame watcher), window_detail.rs
+    latency/               lag.rs (drag, anim: A3), cadence.rs, order.rs, popups.rs
+    fidelity/              frames.rs (fidelity), content.rs, purity.rs, visibility.rs, desktop.rs, mica.rs
+    shadow/                gate.rs (the shadow gate), reach.rs (the margin measurement)
+    anim/                  measure/ + report/ (anim-measure: DWM's curves), window/ + compare/ (the animator's acceptance)
+    gates/                 idle.rs (A4), cap.rs, clicks.rs, fullscreen.rs
+shaders/debug.wgsl         the pass-through and magenta looks
+scripts/                   crop-bmp.ps1, fit-blur.py, gpu-usage.ps1
+```
 
+What the harness uses from the libraries: `dbb_win::backdrop` (`ThumbnailMirror`, `BackdropSource`, `MirrorOptions`, `FrameTap`,
+`FrameCap`, `FullscreenWatcher`, the capture session and its readers, `anim`, `thumbs`, `tracker`, `windows_set`),
+`dbb_win::surface::LayerDevice` (the DirectComposition surface, `Mailbox` present), `dbb_win::hit_test::HitTest`,
+`dbb_win::{clock, dpi, input, monitor, window}` and `dbb_glass` (`GlassRenderer`, `PassTimer`, `Shape`). Deleted from the
+spike in WP-L3 (now the library's): `sys/capture.rs`, `share.rs`, `wgc.rs`, `mirror.rs`, `mirror_thumbs.rs`, `thumb_tracker.rs`,
+`windows_set.rs`, `shadow_margin.rs`, `pacing.rs`, `fullscreen.rs`, `hit_test.rs`, `anim.rs`, `anim_curves.rs`, `anim_clock.rs`,
+`anim_settings.rs`, and the LB1 mirror (`mirror_backdrop.rs`, `--source mirror-backdrop`, `--poke`, `--hide alpha`).
 Start-up order (matters for a clean first grab): stage created and painted → glass window and its input window created hidden, A1 logged →
 source `start` with the glass never yet on screen → wait up to 2 s for the first frame, upload it → show the glass → first
 frame drawn → the test driver thread starts. The loop sleeps; a frame is drawn on a source wake-up, a mode change or an
@@ -59,12 +86,12 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 ## Options
 
 ```
---source snapshot|monitor|mirror-backdrop|mirror-thumbs|per-window   (default snapshot; mirror-backdrop is LB1, mirror-thumbs LB2, per-window LB3 and not built)
+--source snapshot|monitor|mirror-thumbs|per-window   (default snapshot; mirror-thumbs is the library's mirror, per-window LB3 and not built)
 --monitor primary|secondary   which monitor the glass, stage and test windows are on (default primary; secondary refuses to start without a second monitor)
 --list-monitors         print the primary and secondary monitor and exit (no window)
 --bar topbar|dock       --scale 1|2      --appearance F (0..1, default 0.5; 1 = widest blur margin)
---hide cloak|under|offscreen|alpha   (passed to the source; ignored by snapshot and monitor; alpha = layered window at 1/255)
---poke none|once|every  mirror-backdrop only: dirty the mirror window on purpose (default none, see LB1 results)
+--hide cloak|under|offscreen   (passed to the source; ignored by snapshot and monitor)
+--present mailbox|auto  the glass's present mode: Mailbox when the surface offers it (default, LB4), else vsynced (the LB2 and glass-preview default)
 --passthrough           draw the backdrop 1:1 inside the glass instead of the glass shader
 --gpu-path on|off       LB4: frames stay on the GPU (default on; only mirror-thumbs has the path; off = the LB2 CPU readback, for A/B)
 --fps-cap N             LB4: at most N presents per second, newest frame always (default 60; 0 = off; the tests drag, anim, order and popups default to 0; `--test anim --anim-events ...` runs with 60)
@@ -75,7 +102,22 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 --runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30, cadence: 5)
 --stage none|bars|anim|drag  a stage behind the glass without a test       --run-secs N   --out DIR
 --anim-kinds K,K  --anim-events E,E  --anim-runs N (10)  --anim-other-runs N (3)  --anim-at X,Y  --anim-size W,H   LB2b-2, with --test anim-measure (see "LB2b-2 results")
---test anim --anim-events open,hide,close  --anim-cycles N (20)  --anim-backdrop white|bars   LB2b-3 acceptance, needs --source mirror-thumbs (see "LB2b-3 results"); `LB_ANIM=0` is its negative control
+--test anim --anim-events open,hide,close  --anim-cycles N (20)  --anim-backdrop white|bars   LB2b-3 acceptance, needs --source mirror-thumbs (see "LB2b-3 results")
+```
+
+The switches of the library's mirror (`MirrorOptions`; WP-L3 turned the old `LB_*` environment variables into these options,
+the library reads no environment variable):
+
+```
+--anim on|off           play DWM's window animations (default on); off is the negative control of the animation acceptance (it was LB_ANIM=0)
+--anim-play K,K|all|none   which animations play: open, hide, close, minimize, restore, maximize, restore-down. Default open,hide,close.
+                        The last four (LB2b-4) did not meet their gate and are off until the owner decides; `--test anim --anim-events ...`
+                        turns on the kinds of the events it measures.
+--shadows on|off        grow every thumbnail by its DWM shadow (default on); off is the LB2 layout, the negative control of --test shadow (it was LB_SHADOW=0)
+--occlude on|off        drop the windows under an opaque window that covers the glass (default on; it was LB_OCCLUDE=0)
+--thumb-only ours,Class only windows of this process (`ours`) and of the listed classes (idle measurements on a desktop where a game renders
+                        continuously under the region; it was LB_THUMB_ONLY)
+--thumb-skip Class,Class   leave classes out of the backdrop (it was LB_THUMB_SKIP)
 ```
 
 Without `--test` it shows the glass until Ctrl+C (or `--run-secs`). Bars: `topbar` is full monitor width and 37 px tall
@@ -83,49 +125,38 @@ Without `--test` it shows the glass until Ctrl+C (or `--run-secs`). Bars: `topba
 0.34 of the height. `drag`, `anim`, `fidelity`, `content`, `clicks` and `visibility` force pass-through, `purity` forces
 magenta. `--out DIR` is relative to the current directory: run from the crate folder or give an absolute path.
 
-Environment switches of the LB1 source (diagnostics, never needed for a normal run): `LB_BRUSH=solid` (an opaque orange
-sprite instead of the host backdrop: control for "the capture sees this window's Composition content"),
-`LB_BRUSH=orange-under-host`, `LB_VERIFY_DIRTY=1` (read and compare frames the OS reports as clean), `LB_ALLOW_UNSETTLED=1`
-(publish frames while the host backdrop is still fading in; used for the idle test of the no-poke design).
-
-Switches of the LB2 source (diagnostics): `LB_MIN_UPDATE_US=N` (the `MinUpdateInterval` of the mirror session; the thumbnail
-mirror asks for 1000 by default, the LB1 default was one refresh period, 3571 at 280 Hz), `LB_THUMB_ONLY=ours,Progman` (only
-windows of this process and of the listed classes are thumbnailed: with `ours` alone nothing but the stage is behind the region,
-which is how the idle test is run on a desktop where a game or a live wallpaper keeps rendering), `LB_THUMB_SKIP=Class,Class`
-(leave classes out), `LB_OCCLUDE=0` (switch the occlusion cull off), `LB_LOG_EVENTS=1` (print every structural WinEvent),
-`LB_MIRROR_REDIRECT=1` (give the mirror window a redirection bitmap; not needed, the default `WS_EX_NOREDIRECTIONBITMAP`
-window gets its thumbnails captured).
-
-Switches of LB2b-1 (diagnostics): `LB_SHADOW=0` (the LB2 layout: thumbnails of the window rectangle only, no shadow; the negative
-control of `--test shadow`), `LB_LOG_THUMBS=1` (print every thumbnail DWM shows as its no-preview placeholder and that is hidden),
-`LB_STAGE_ALPHA=N` (the stage as a layered window at alpha N, to see the mirror compose a partly transparent window: with N = 128 the
-fidelity test must still pass, and fails with 20.7 dB when the thumbnail opacity is left at 255).
-
-Switches of LB4 (diagnostics): `LB_PRESENT=fifo|mailbox|immediate|auto` (the swap chain's present mode; **default `mailbox`**, LB2 and
-glass-preview used `AutoVsync` = `fifo`; see "LB4 results"), `LB_VERIFY_GPU=1` (every GPU frame is read back and held against the CPU
-reference (frame read back, monitor edge repeated by `fill_off_monitor`) on the pool thread: slow, so never with a latency test; the
-count of compared and differing frames is printed when the source stops).
+Environment switches that stay in the harness (diagnostics of the spike, never needed for a normal run): `LB_STAGE_ALPHA=N`
+(the stage as a layered window at alpha N, to see the mirror compose a partly transparent window: with N = 128 the fidelity
+test must still pass, and fails with 20.7 dB when the thumbnail opacity is left at 255), `LB_LOG_EVENTS=1` (the animation
+test prints the raw WinEvents of its test window), `LB_MIN_ANCHOR=x,y` (the taskbar button of the minimise measurement).
+Removed with the code they switched (the library has no such switches): `LB_BRUSH`, `LB_VERIFY_DIRTY`, `LB_ALLOW_UNSETTLED`
+(the LB1 mirror), `LB_MIN_UPDATE_US`, `LB_MIRROR_REDIRECT`, `LB_LOG_THUMBS`, `LB_VERIFY_GPU` (diagnostics of the capture
+handler: the frame tap of the tests replaces the read-back of the slots), `LB_PRESENT` (now `--present`). The older results
+below name those variables where they were used.
 
 CSV and BMP output goes to `out/` (not tracked): `latency-<test>-<source>[-control].csv` (one row per step: time, palette
 index, lag in ms and frames or `never`), `purity-<source>.csv` (magenta pixels per source frame), `fidelity-<source>-{source,clean}.bmp`.
 
 ## The `BackdropSource` trait
 
+The trait, `SourceContext`, `BackdropFrame` and the frame types are in `dbb_win::backdrop` (`source.rs`, `frame.rs`); the harness
+only implements it for the two LB0 controls. The shape, as of WP-L3:
+
 ```rust
 pub trait BackdropSource {
     fn name(&self) -> &'static str;
-    fn start(&mut self, ctx: &SourceContext, region: Region) -> Result<(), String>; // glass hidden; call ctx.wake when a frame is ready
+    fn start(&mut self, ctx: &SourceContext, region: Region) -> Result<(), BackdropError>; // glass hidden; call ctx.wake when a frame is ready
     fn region(&self) -> Region;                                  // the rectangle delivered now
-    fn set_region(&mut self, region: Region);                    // the glass moved or resized
+    fn set_region(&mut self, region: Region) -> Result<(), BackdropError>; // the glass moved or resized
     fn take(&mut self) -> Option<BackdropFrame>;                 // newest frame not yet taken; never blocks
     fn recycle(&mut self, bgra: Vec<u8>) {}                      // buffer give-back
-    fn counters(&self) -> Arc<SourceCounters>;                   // os_frames, published: read by the idle test
+    fn counters(&self) -> Arc<SourceCounters>;                   // os_frames, published, skipped, clean: read by the idle test
     fn glass_raised(&mut self) {}                                // the glass was re-raised: stack under it again
     fn suspend(&mut self) {}                                     // LB4, option B: stop capturing, drop per-window resources
-    fn resume(&mut self) -> Result<(), String> { Ok(()) }        // LB4: capture again; the next frame is live
+    fn resume(&mut self) -> Result<(), BackdropError> { Ok(()) } // LB4: capture again; the next frame is live
     fn stop(&mut self) {}                                        // destroy windows and sessions; safe to call twice
 }
-pub struct SourceContext { monitor: MonitorInfo, glass_hwnd: isize, hide: HideMode, registry: Registry, wake: Wake, gpu: Option<GpuHandles> /* LB4 */ }
+pub struct SourceContext { monitor, glass_hwnd, own_windows, hide: HideMode, wake: Wake, gpu: Option<GpuHandles>, options: MirrorOptions, tap: Option<Arc<dyn FrameTap>> }
 pub struct BackdropFrame { region: Region, data: FrameData, captured_at: i64 /* qpc 100 ns, 0 = unknown */, seq: u64 }
 pub enum FrameData {
     Cpu(Vec<u8>),   // region.w*h*4, BGRA, edge pixels repeat off-monitor
@@ -133,18 +164,31 @@ pub enum FrameData {
 }
 ```
 
-`Region` is a virtual-desktop rectangle in physical pixels (`layout.rs`). A source is created, started, polled and stopped
-on the UI (winit) thread, the thread of the glass window, so LB1 can make its dispatcher queue and `Compositor` there; it
-may run its own threads and wake the UI thread with `ctx.wake.call()` (coalesced). Rules: no display affinity on any
-window it creates, every window registered with `ctx.registry.register(name, hwnd)` (the A1 check logs all of them at
-start, while running and at exit), event-driven delivery, frames never contain our own glass. Adding a source is one line
-in `source::create`; the harness, the glass and the tests do not change.
+`Region` is a virtual-desktop rectangle in physical pixels. A source is created, started, polled and stopped on the UI (winit)
+thread, the thread of the glass window; it may run its own threads and wake the UI thread with `ctx.wake.call()` (coalesced).
+Rules: no display affinity on any window it creates (the harness registers the mirror window with the A1 registry after
+`start`), event-driven delivery, frames never contain our own glass. Adding a source is one line in `sources::create`; the
+harness, the glass and the tests do not change.
 
-Frames are CPU buffers in LB0 to LB2 (the glass uploads them with `write_texture`). LB4 added the GPU variant for
-`mirror-thumbs`: `FrameData::Gpu`, a slot of the shared ring, which the glass copies into its backdrop texture on its own queue
-(`share.rs`). A GPU frame has no CPU pixels: the tests that need pixels (purity, the frame ring of fidelity) read the glass's backdrop
-texture or the shared slot back, which is also what proves the path.
+The tests need two things the product does not: the colour at a few points of **every** frame the compositor made, and the last
+few whole frames. They get them from a `FrameTap` (`sources/tap.rs`: `ProbeLog`, `FrameRing`) that the source calls with the
+pixels of every OS frame while a test has it on; on the GPU path the source reads the published slot back for it. The library
+without a tap pays nothing.
 
+Frames are CPU buffers on the CPU path (the glass uploads them with `write_texture`). The GPU variant for `mirror-thumbs` is
+`FrameData::Gpu`, a slot of the shared ring, which the glass copies into its backdrop texture on its own queue. A GPU frame has
+no CPU pixels: the tests that need pixels (purity, the frame ring of fidelity) read the glass's backdrop texture or the shared
+slot back, which is also what proves the path.
+
+### Re-running the gates after WP-L3
+
+WP-L3 changed no behaviour on purpose, but no desktop run was made (the owner was using the machine), so the numbers above
+stand for the spike's old copies. On the secondary monitor, when the owner is away, run: `--source mirror-thumbs --test
+fidelity`, `--test cadence`, `--test drag` (A3, GPU path), `--test idle` (A4) with `--thumb-only ours`, `--test cap`, `--test
+fullscreen`, `--test shadow` (and its negative control `--shadows off --expect fail`), `--test anim-window` for open, hide and
+close (and `--anim off --expect fail`), `--test order`, `--test popups`, `--test desktop`, `--test mica`, `--test clicks`
+and the A1 line of any of them. The LB2b-4 kinds are off by default now: their gate re-run needs `--anim-events
+minimize,restore,maximize,restore-down` (which turns them on).
 ## The tests
 
 **A1 affinity (every run).** `GetWindowDisplayAffinity` of every registered window is logged at start, while running and

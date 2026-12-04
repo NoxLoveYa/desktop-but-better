@@ -122,11 +122,6 @@
 pub mod blur;
 pub mod content;
 pub mod geom;
-// temporary: spikes/live-backdrop still uses this path; remove in WP-L
-#[doc(hidden)]
-pub mod glass {
-    pub use crate::renderer::{GlassPipeline, GlassRenderer, OutputMode};
-}
 pub mod gpu;
 pub mod params;
 #[cfg(feature = "reference")]

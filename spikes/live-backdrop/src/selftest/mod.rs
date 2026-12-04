@@ -8,55 +8,46 @@
 //! | `idle` | A4 | CPU and frames with nothing moving behind the glass |
 //! | `purity` | A6 | magenta pixels in the source while the glass is magenta |
 //! | `fidelity` | LB1 gate | source frame vs a clean monitor grab: PSNR and max difference |
-//! | `anim-measure` | LB2b-2 | DWM's window animations at the compositor rate (`anim_measure.rs`, `anim_report.rs`) |
-//! | `mica` | LB2b-2 | the Mica / acrylic gap of the thumbnail mirror (`mica.rs`) |
-//! | `anim-window` (`anim` with `--anim-events`) | LB2b-3 | the mirror against the screen while windows open, hide and close (`anim.rs`, `anim_compare.rs`) |
+//! | `anim-measure` | LB2b-2 | DWM's window animations at the compositor rate (`anim/measure.rs`, `anim/report.rs`) |
+//! | `mica` | LB2b-2 | the Mica / acrylic gap of the thumbnail mirror (`fidelity/mica.rs`) |
+//! | `anim-window` (`anim` with `--anim-events`) | LB2b-3 | the mirror against the screen while windows open, hide and close (`anim/window.rs`, `anim/compare.rs`) |
+//!
+//! The tests are grouped by what they check: `latency/` (A3 and the LB2 gates), `fidelity/` (what
+//! the mirror shows), `gates/` (idle cost, cap, clicks, fullscreen), `shadow/`, `anim/` and
+//! `support/` (analysis, dumps, the frame watcher).
 
 mod anim;
-mod anim_compare;
-mod anim_measure;
-mod anim_report;
-pub mod analysis;
-mod cadence;
-mod cap;
-mod content;
-mod desktop;
-pub mod dump;
 mod fidelity;
-mod fullscreen;
-mod clicks;
-mod idle;
+mod gates;
 mod latency;
-mod mica;
-mod order;
-mod popups;
-mod purity;
 mod shadow;
-mod shadow_reach;
-mod visibility;
+pub mod support;
 
 use std::{
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
 
+use dbb_glass::PassTimer;
+use dbb_win::{
+    backdrop::{capture::LocalRect, SourceCounters},
+    monitor::MonitorInfo,
+};
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
     cli::{Args, TestKind},
-    glass::GlassMode,
-    layout::{Layout, Probes},
-    shared::{Shared, UserEvent},
-    source::SourceCounters,
-    stage::Stage,
-    sys::{
-        affinity::Registry,
-        capture::LocalRect,
-        win::MonitorInfo,
+    harness::{
+        glass::GlassMode,
+        layout::{Layout, Probes, RegionExt},
+        registry::Registry,
+        shared::{Shared, UserEvent},
     },
+    sources::{mirror::MirrorHandles, tap::Taps},
+    stage::Stage,
 };
 
 /// Everything a test needs; owned by the driver thread.
@@ -69,9 +60,13 @@ pub struct TestEnv {
     pub shared: Arc<Shared>,
     pub registry: Registry,
     pub counters: Arc<SourceCounters>,
+    /// The probe log and the frame ring the source fills for the tests.
+    pub taps: Arc<Taps>,
+    /// The mirror's window and tracker (empty unless the source is the mirror).
+    pub mirror: Arc<MirrorHandles>,
     pub source_name: String,
     pub proxy: EventLoopProxy<UserEvent>,
-    pub gpu_us: Arc<Mutex<Vec<(&'static str, f64)>>>,
+    pub gpu_timer: Arc<PassTimer>,
     pub glass_hwnd: isize,
 }
 
@@ -115,7 +110,7 @@ impl TestEnv {
 
     /// GPU time per pass of the last timed glass frame (A5), one line.
     pub fn gpu_line(&self) -> String {
-        let passes = crate::shared::lock(&self.gpu_us).clone();
+        let passes = self.gpu_timer.latest();
         if passes.is_empty() {
             return "GPU time per pass: not recorded (no timestamp queries or no timed frame)"
                 .into();
@@ -162,8 +157,8 @@ impl Report {
     }
 
     /// For a harness problem that makes the run meaningless.
-    pub fn abort(mut self, why: impl AsRef<str>) -> Self {
-        println!("  [FAIL] harness: {}", why.as_ref());
+    pub fn abort(mut self, why: impl std::fmt::Display) -> Self {
+        println!("  [FAIL] harness: {why}");
         self.pass = false;
         self
     }
@@ -175,24 +170,24 @@ pub fn spawn(env: TestEnv, test: TestKind) -> Result<JoinHandle<()>, String> {
         .name("test driver".into())
         .spawn(move || {
             let report = match test {
-                TestKind::Drag => latency::run(&env, latency::Kind::Drag),
-                TestKind::Anim => latency::run(&env, latency::Kind::Anim),
-                TestKind::Idle => idle::run(&env),
-                TestKind::Purity => purity::run(&env),
-                TestKind::Fidelity => fidelity::run(&env),
-                TestKind::Content => content::run(&env),
-                TestKind::Clicks => clicks::run(&env),
-                TestKind::Visibility => visibility::run(&env),
-                TestKind::Cadence => cadence::run(&env),
-                TestKind::Order => order::run(&env),
-                TestKind::Popups => popups::run(&env),
-                TestKind::Shadow => shadow::run(&env),
-                TestKind::Desktop => desktop::run(&env),
-                TestKind::Cap => cap::run(&env),
-                TestKind::Fullscreen => fullscreen::run(&env),
-                TestKind::AnimMeasure => anim_measure::run(&env),
-                TestKind::Mica => mica::run(&env),
-                TestKind::AnimWindow => anim::run(&env),
+                TestKind::Drag => latency::lag::run(&env, latency::lag::Kind::Drag),
+                TestKind::Anim => latency::lag::run(&env, latency::lag::Kind::Anim),
+                TestKind::Idle => gates::idle::run(&env),
+                TestKind::Purity => fidelity::purity::run(&env),
+                TestKind::Fidelity => fidelity::frames::run(&env),
+                TestKind::Content => fidelity::content::run(&env),
+                TestKind::Clicks => gates::clicks::run(&env),
+                TestKind::Visibility => fidelity::visibility::run(&env),
+                TestKind::Cadence => latency::cadence::run(&env),
+                TestKind::Order => latency::order::run(&env),
+                TestKind::Popups => latency::popups::run(&env),
+                TestKind::Shadow => shadow::gate::run(&env),
+                TestKind::Desktop => fidelity::desktop::run(&env),
+                TestKind::Cap => gates::cap::run(&env),
+                TestKind::Fullscreen => gates::fullscreen::run(&env),
+                TestKind::AnimMeasure => anim::measure::run(&env),
+                TestKind::Mica => fidelity::mica::run(&env),
+                TestKind::AnimWindow => anim::window::run(&env),
             };
             finish(&env, &report);
             let _ = env.proxy.send_event(UserEvent::Quit);

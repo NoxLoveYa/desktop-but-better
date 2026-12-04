@@ -80,6 +80,16 @@ impl Rect {
         (r.right > r.left && r.bottom > r.top).then_some(r)
     }
 
+    /// The smallest rectangle that holds both.
+    pub fn union(&self, other: &Rect) -> Rect {
+        Rect {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
     /// True when `self` contains every pixel of `inner`.
     pub fn covers(&self, inner: &Rect) -> bool {
         self.left <= inner.left
@@ -219,7 +229,14 @@ mod tests {
             y: 0,
             w: 2560,
             h: 1440,
+            refresh_hz: 60,
         }
+    }
+
+    #[test]
+    fn the_union_holds_both_rectangles() {
+        assert_eq!(r(0, 10, 5, 20).union(&r(3, 0, 9, 12)), r(0, 0, 9, 20));
+        assert_eq!(r(1, 2, 3, 4).union(&r(1, 2, 3, 4)), r(1, 2, 3, 4));
     }
 
     #[test]

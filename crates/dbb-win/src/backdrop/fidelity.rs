@@ -53,6 +53,20 @@ pub enum SkipReason {
     LayeredAlphaZero,
 }
 
+impl SkipReason {
+    /// The reason in words, for logs.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::NotVisible => "not visible",
+            Self::Minimised => "minimised",
+            Self::Cloaked => "cloaked",
+            Self::LayeredAlphaZero => {
+                "layered, alpha 0 (DWM composes nothing, its thumbnail would be opaque)"
+            }
+        }
+    }
+}
+
 impl WindowFacts {
     /// Reads the facts of window `h` (`HWND` as an integer).
     pub fn read(h: isize) -> Self {
@@ -195,6 +209,12 @@ mod tests {
     fn a_plain_visible_window_is_thumbnailed_at_full_opacity() {
         assert_eq!(facts().skip_reason(), None);
         assert_eq!(facts().opacity(), 255);
+    }
+
+    #[test]
+    fn every_reason_has_words() {
+        assert!(SkipReason::LayeredAlphaZero.describe().contains("alpha 0"));
+        assert_eq!(SkipReason::Minimised.describe(), "minimised");
     }
 
     #[test]

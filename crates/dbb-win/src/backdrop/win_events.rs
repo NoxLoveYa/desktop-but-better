@@ -34,6 +34,7 @@ use windows::Win32::{
 };
 
 use super::error::{BackdropError, Result};
+use crate::clock::qpc_100ns;
 
 /// What happened to a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,9 @@ pub enum Event {
         kind: Kind,
         /// The window (`HWND` as an integer).
         hwnd: isize,
+        /// When the hook callback was entered ([`qpc_100ns`] units), before the handler's own work:
+        /// the time an animation counts from.
+        at: i64,
     },
     /// A command posted with [`WinEventWatcher::post`].
     Command(usize),
@@ -150,6 +154,9 @@ unsafe extern "system" fn on_win_event(
     _thread: u32,
     _time: u32,
 ) {
+    // Before anything else (`EnumWindows`, `GetAncestor` and the handler come later): the time the
+    // callback was entered is what the animations count from.
+    let at = qpc_100ns();
     STATE.with(|s| {
         // The handler is already running (it pumped messages): drop the event.
         let Ok(mut s) = s.try_borrow_mut() else {
@@ -167,19 +174,31 @@ unsafe extern "system" fn on_win_event(
         let Some(kind) = Kind::from_event(event) else {
             return;
         };
-        if !desktop_reorder && !is_top_level(h) {
+        // `GetAncestor` fails for a window that is gone, and an out-of-context callback runs after
+        // the window was destroyed: the `Destroy` of a top-level window would never get through the
+        // test. It is delivered without it (a child window's `Destroy` comes too, so the handler
+        // ignores windows it does not know).
+        if !desktop_reorder && kind != Kind::Destroy && !is_top_level(h) {
             return;
         }
         stats.delivered.fetch_add(1, Ordering::Relaxed);
         handler(Event::Window {
             kind,
             hwnd: h.0 as isize,
+            at,
         });
     });
 }
 
 /// Message that carries a command to the hook thread (`wparam` is the command).
 const WM_COMMAND_FOR_HOOK: u32 = WM_APP + 7;
+
+/// Posts `command` to the hook thread `thread_id` (what [`WinEventWatcher::post`] does, for a
+/// thread that only has the id: the animation clock). False when the thread has no message queue.
+pub fn post_command(thread_id: u32, command: usize) -> bool {
+    // SAFETY: a plain call with values only; it fails when the thread is gone.
+    unsafe { PostThreadMessageW(thread_id, WM_COMMAND_FOR_HOOK, WPARAM(command), LPARAM(0)) }.is_ok()
+}
 
 /// Owns the hook thread. Dropping it unhooks and joins.
 pub struct WinEventWatcher {
@@ -217,10 +236,7 @@ impl WinEventWatcher {
 
     /// Sends a command to the handler, on the hook thread.
     pub fn post(&self, command: usize) {
-        // SAFETY: a plain call with values only; it fails when the thread is gone.
-        let _ = unsafe {
-            PostThreadMessageW(self.thread_id, WM_COMMAND_FOR_HOOK, WPARAM(command), LPARAM(0))
-        };
+        post_command(self.thread_id, command);
     }
 
     /// Unhooks and joins the thread. Safe to call twice.

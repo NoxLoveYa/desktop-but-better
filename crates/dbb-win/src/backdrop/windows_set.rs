@@ -12,12 +12,17 @@ use windows::{
     core::BOOL,
     Win32::{
         Foundation::{LPARAM, RECT},
+        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
         UI::{
             HiDpi::GetDpiForWindow,
-            WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowRect},
+            WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW,
+            },
         },
     },
 };
+
+use std::ffi::c_void;
 
 use super::{
     fidelity::{cull_occluded, hwnd, is_opaque, HasRect, WindowFacts},
@@ -44,17 +49,39 @@ impl HasRect for WinEntry {
     }
 }
 
+fn rect_from(r: RECT) -> Rect {
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
 /// `GetWindowRect` of a window, `None` when it is gone.
 pub fn window_rect(hwnd_value: isize) -> Option<Rect> {
     let mut r = RECT::default();
     // SAFETY: `r` is a live local; the call only writes through the pointer.
     unsafe { GetWindowRect(hwnd(hwnd_value), &mut r) }.ok()?;
-    Some(Rect {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    })
+    Some(rect_from(r))
+}
+
+/// The window's `DWMWA_EXTENDED_FRAME_BOUNDS` (the visible frame, without the invisible resize
+/// border), when DWM answers.
+pub fn frame_bounds(h: isize) -> Option<Rect> {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a live local and the size passed is that of a `RECT`, which is what the
+    // attribute writes.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd(h),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .ok()?;
+    Some(rect_from(r))
 }
 
 unsafe extern "system" fn collect(h: windows::Win32::Foundation::HWND, lparam: LPARAM) -> BOOL {
@@ -81,55 +108,124 @@ pub fn class_name(h: isize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// The shadow margin of window `h`: its DPI's reach. A window that is gone has DPI 0, which
-/// counts as 96.
-pub fn window_margin(h: isize) -> Margin {
+/// The window's title (empty when it has none or is gone).
+pub fn title(h: isize) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: `buf` is a live local slice the call writes into.
+    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// The DPI of window `h` (0 when the window is gone).
+pub fn window_dpi(h: isize) -> u32 {
     // SAFETY: a plain call with a handle by value.
-    shadow_margin(unsafe { GetDpiForWindow(hwnd(h)) })
+    unsafe { GetDpiForWindow(hwnd(h)) }
+}
+
+/// The shadow margin of window `h`: its DPI's reach (a window that is gone has DPI 0, which counts
+/// as 96), or none when `shadows` is off (the plain window rectangle, for A/B measurements).
+pub fn window_margin(h: isize, shadows: bool) -> Margin {
+    if shadows {
+        shadow_margin(window_dpi(h))
+    } else {
+        Margin::ZERO
+    }
 }
 
 /// The rectangle of window `h` (at `rect`) together with its shadow.
-pub fn reach(h: isize, rect: Rect) -> Rect {
-    window_margin(h).grow(rect)
+pub fn reach(h: isize, rect: Rect, shadows: bool) -> Rect {
+    window_margin(h, shadows).grow(rect)
 }
 
-/// The windows below `mirror` that intersect `region`, bottom to top. `own` are windows of ours
-/// that are never part of the backdrop (the glass, its input window, the mirror).
+/// How [`behind`] cuts the z-order.
+pub struct Rules<'a> {
+    /// Windows that count as translucent for the occlusion cull: a window that is fading in hides
+    /// nothing yet, so what is under it stays in the list until its animation is over.
+    pub animating: &'a dyn Fn(isize) -> bool,
+    /// Drop every window below the highest opaque one that covers the region.
+    pub occlusion_cull: bool,
+    /// Count a window's DWM shadow as part of it ([`window_margin`]).
+    pub shadows: bool,
+    /// Only the windows this accepts are listed (measurements on a desktop where another program
+    /// renders continuously); `None`: every window.
+    pub include: Option<&'a dyn Fn(isize) -> bool>,
+}
+
+/// The window list of a rebuild.
+pub struct Behind {
+    /// The windows below the mirror that matter for the region, bottom to top.
+    pub entries: Vec<WinEntry>,
+    /// Every window below the mirror (ours excluded), bottom to top, the region not looked at: what
+    /// is under a window that leaves, whether or not it reaches the region (an exiting window keeps
+    /// its place above the first of them that is in the list).
+    pub order: Vec<isize>,
+}
+
+/// The windows below `mirror` that intersect `region`, bottom to top, and the whole order under the
+/// mirror. `own` are windows of ours that are never part of the backdrop (the glass, its input
+/// window, the mirror).
 ///
 /// A window whose shadow alone reaches the region is in the list. An opaque window that covers
 /// the part of the region on a monitor ends the list's bottom: nothing below it can show.
-pub fn behind(mirror: isize, region: Region, own: &[isize]) -> Vec<WinEntry> {
+pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Behind {
     let clip = region.rect();
     let all = top_level_windows();
     let below = match all.iter().position(|&h| h == mirror) {
         Some(i) => &all[i + 1..],
         // The mirror is not enumerated (being created or destroyed): nothing is known.
-        None => return Vec::new(),
+        None => {
+            return Behind {
+                entries: Vec::new(),
+                order: Vec::new(),
+            }
+        }
     };
-    let mut out: Vec<WinEntry> = below
+    let order: Vec<isize> = below
+        .iter()
+        .rev()
+        .copied()
+        .filter(|h| !own.contains(h))
+        .collect();
+    let mut entries: Vec<WinEntry> = below
         .iter()
         .filter(|h| !own.contains(h) && **h != mirror)
+        .filter(|&&h| rules.include.is_none_or(|accept| accept(h)))
         .filter_map(|&h| {
             if WindowFacts::read(h).skip_reason().is_some() {
                 return None;
             }
             let rect = window_rect(h)?;
-            reach(h, rect).intersect(&clip)?;
+            reach(h, rect, rules.shadows).intersect(&clip)?;
             Some(WinEntry { hwnd: h, rect })
         })
         .collect();
-    out.reverse();
-    // The part of the region that is on a monitor: what an opaque window has to cover.
+    entries.reverse();
+    if rules.occlusion_cull {
+        let animating = rules.animating;
+        entries = cull_occluded(entries, &visible_region(region), |h| {
+            is_opaque(h) && !animating(h)
+        });
+    }
+    Behind { entries, order }
+}
+
+/// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is
+/// below it.
+pub fn visible_region(region: Region) -> Rect {
+    let clip = region.rect();
     let (cx, cy) = (region.x + (region.w / 2) as i32, region.y + (region.h / 2) as i32);
-    let visible = monitor_at(cx, cy)
+    monitor_at(cx, cy)
         .and_then(|m| clip.intersect(&Rect::of_monitor(&m)))
-        .unwrap_or(clip);
-    cull_occluded(out, &visible, is_opaque)
+        .unwrap_or(clip)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rules<'a>(animating: &'a dyn Fn(isize) -> bool) -> Rules<'a> {
+        Rules { animating, occlusion_cull: true, shadows: true, include: None }
+    }
 
     #[test]
     fn the_desktop_has_windows() {
@@ -141,12 +237,32 @@ mod tests {
     #[test]
     fn a_mirror_that_is_not_in_the_z_order_has_nothing_behind_it() {
         let region = Region { x: 0, y: 0, w: 100, h: 50 };
-        assert!(behind(1, region, &[]).is_empty());
+        let none = |_| false;
+        let found = behind(1, region, &[], &rules(&none));
+        assert!(found.entries.is_empty() && found.order.is_empty());
     }
 
     #[test]
     fn a_window_that_is_gone_has_no_rect_and_the_default_margin() {
         assert_eq!(window_rect(1), None);
-        assert_eq!(window_margin(1), shadow_margin(96));
+        assert_eq!(frame_bounds(1), None);
+        assert_eq!(window_margin(1, true), shadow_margin(96));
+        assert_eq!(window_margin(1, false), Margin::ZERO);
+        assert_eq!(window_dpi(1), 0);
+    }
+
+    #[test]
+    fn the_shadow_counts_as_part_of_the_window_only_when_asked() {
+        let rect = Rect { left: 100, top: 100, right: 200, bottom: 200 };
+        assert_eq!(reach(1, rect, false), rect);
+        assert_eq!(reach(1, rect, true), shadow_margin(96).grow(rect));
+    }
+
+    #[test]
+    fn the_visible_region_is_the_part_on_a_monitor() {
+        let region = Region { x: 10, y: 10, w: 100, h: 40 };
+        let visible = visible_region(region);
+        assert!(region.rect().covers(&visible));
+        assert!(visible.width() > 0 && visible.height() > 0);
     }
 }

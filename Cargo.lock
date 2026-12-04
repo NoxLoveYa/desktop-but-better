@@ -956,10 +956,9 @@ name = "live-backdrop"
 version = "0.1.0"
 dependencies = [
  "dbb-glass",
- "pollster",
+ "dbb-win",
  "wgpu",
  "windows",
- "windows-numerics",
  "winit",
 ]
 

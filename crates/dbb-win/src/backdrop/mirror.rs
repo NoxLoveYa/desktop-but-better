@@ -7,24 +7,17 @@
 //! ([`WindowFeed`]). The glass is above the mirror, so it is never in the mirror's pixels: no
 //! feedback, no display affinity.
 //!
-//! This file owns the window: its styles, its place in the z-order and how it is hidden
-//! ([`HideMode`]).
+//! This file owns the source's life: the window ([`mirror_window`](super::mirror_window) makes it)
+//! in its place in the z-order and hidden as [`HideMode`] says, the tracker thread and the capture
+//! session.
 
 use std::{sync::Arc, time::Duration};
 
-use windows::{
-    core::PCWSTR,
-    Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW,
-            SetLayeredWindowAttributes, SetWindowPos, ShowWindow, IDC_ARROW, LWA_ALPHA,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
-            WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
-        },
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        DestroyWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, LWA_ALPHA,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
     },
 };
 
@@ -34,8 +27,11 @@ use super::{
     feed::WindowFeed,
     frame::BackdropFrame,
     geometry::Region,
+    mirror_window::{create_window, position},
+    options::MirrorOptions,
     share::{GpuHandles, RingStats},
     source::{BackdropSource, HideMode, SourceContext, SourceCounters, Wake},
+    tap::FrameTap,
     tracker::{Command, ThumbTracker, TrackerShared, TrackerStats},
     win_events::WinEventWatcher,
 };
@@ -45,98 +41,13 @@ use crate::{
     window::{hide, HideMethod},
 };
 
-/// `HTTRANSPARENT`: the hit test passes to the window below.
-const HTTRANSPARENT: isize = -1;
-/// `MA_NOACTIVATE`: a click does not activate the window.
-const MA_NOACTIVATE: isize = 3;
-
-/// Where "off every monitor" is.
-const OFFSCREEN: i32 = -30_000;
-
 /// How long the source waits for the tracker to finish a command.
 const ACK_TIMEOUT: Duration = Duration::from_millis(500);
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        // The mirror never takes input: the window itself hands every click to what is below.
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT),
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
-        WM_ERASEBKGND => LRESULT(1),
-        // SAFETY: forwarding the message this procedure was called with.
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
-/// Where the mirror window goes for `region`.
-fn position(region: Region, hide: HideMode) -> (i32, i32) {
-    if hide == HideMode::Offscreen {
-        (OFFSCREEN, OFFSCREEN)
-    } else {
-        (region.x, region.y)
-    }
-}
 
 /// A change of size needs a new capture session; a pure move does not.
 fn is_resize(old: Region, new: Region) -> bool {
     (old.w, old.h) != (new.w, new.h)
 }
-
-/// The mirror window, created on the calling (UI) thread: no redirection bitmap (the thumbnails
-/// are its only content), layered and click-through (the system hit test skips the window
-/// altogether, also for windows of other threads: `HTTRANSPARENT` from the window procedure only
-/// reaches windows of the same thread).
-fn create_window(region: Region, hide: HideMode) -> Result<HWND> {
-    // SAFETY: a plain call; null asks for this process's module.
-    let instance = unsafe { GetModuleHandleW(None) }.map_err(win32("GetModuleHandleW"))?;
-    let class_name = wide("dbb-backdrop-mirror");
-    let class = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(window_proc),
-        hInstance: instance.into(),
-        // SAFETY: a plain call loading a system cursor.
-        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    // SAFETY: `class` points at live strings. Registering twice fails with "class exists": harmless.
-    unsafe { RegisterClassExW(&class) };
-    let ex = WS_EX_TOPMOST
-        | WS_EX_TOOLWINDOW
-        | WS_EX_NOACTIVATE
-        | WS_EX_LAYERED
-        | WS_EX_TRANSPARENT
-        | WS_EX_NOREDIRECTIONBITMAP;
-    let (x, y) = position(region, hide);
-    let title = wide("dbb backdrop mirror");
-    // SAFETY: the class and title strings are live for the call.
-    unsafe {
-        CreateWindowExW(
-            ex,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_POPUP,
-            x,
-            y,
-            region.w as i32,
-            region.h as i32,
-            None,
-            None,
-            Some(instance.into()),
-            None,
-        )
-    }
-    .map_err(win32("CreateWindowExW (mirror)"))
-}
-
 /// The thumbnail mirror's tracker thread and what it shares.
 struct Tracking {
     watcher: WinEventWatcher,
@@ -148,6 +59,7 @@ struct FeedConfig {
     monitor: MonitorInfo,
     wake: Wake,
     gpu: Option<GpuHandles>,
+    tap: Option<Arc<dyn FrameTap>>,
 }
 
 /// The thumbnail mirror: mirror window + thumbnails + window capture.
@@ -201,6 +113,22 @@ impl ThumbnailMirror {
         self.tracking.as_ref().map(|t| &t.shared.stats)
     }
 
+    /// What the tracker shares with the source (counters, the window list, the animation clock);
+    /// `None` before `start`.
+    pub fn tracker(&self) -> Option<Arc<TrackerShared>> {
+        self.tracking.as_ref().map(|t| t.shared.clone())
+    }
+
+    /// The mirror window (`HWND` as an integer); `None` before `start` and after `stop`.
+    pub fn window(&self) -> Option<isize> {
+        self.hwnd.map(|h| h.0 as isize)
+    }
+
+    /// The tracker's WinEvent callback counters; `None` before `start`.
+    pub fn event_stats(&self) -> Option<Arc<super::win_events::EventStats>> {
+        self.tracking.as_ref().map(|t| t.watcher.stats.clone())
+    }
+
     /// Starts a capture session on the mirror window.
     fn start_feed(&mut self) -> Result<()> {
         let (Some(hwnd), Some(cfg)) = (self.hwnd, self.feed_config.as_ref()) else {
@@ -213,6 +141,7 @@ impl ThumbnailMirror {
             cfg.wake.clone(),
             self.counters.clone(),
             cfg.gpu.clone(),
+            cfg.tap.clone(),
         )?;
         self.feed = Some(feed);
         Ok(())
@@ -257,13 +186,15 @@ impl ThumbnailMirror {
 
     /// The tracker thread: WinEvent hooks and the thumbnails.
     fn start_tracking(&mut self, ctx: &SourceContext, hwnd: isize, region: Region) -> Result<()> {
+        let options: MirrorOptions = ctx.options.clone();
+        let refresh_hz = ctx.monitor.refresh_hz;
         let shared = Arc::new(TrackerShared::new(region));
         let mut own = ctx.own_windows.clone();
         own.push(ctx.glass_hwnd);
         own.push(hwnd);
         let thread_shared = shared.clone();
         let watcher = WinEventWatcher::start(move || {
-            let mut tracker = ThumbTracker::new(hwnd, own, region, thread_shared);
+            let mut tracker = ThumbTracker::new(hwnd, own, region, thread_shared, options, refresh_hz);
             Ok(move |event| tracker.handle(event))
         })?;
         self.tracking = Some(Tracking { watcher, shared });
@@ -292,6 +223,7 @@ impl ThumbnailMirror {
             monitor: ctx.monitor,
             wake: ctx.wake.clone(),
             gpu: ctx.gpu.clone(),
+            tap: ctx.tap.clone(),
         });
         self.start_feed()
     }
@@ -437,14 +369,6 @@ impl Drop for ThumbnailMirror {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_window_is_off_every_monitor_only_for_the_offscreen_variant() {
-        let region = Region { x: 40, y: -10, w: 300, h: 60 };
-        assert_eq!(position(region, HideMode::Cloak), (40, -10));
-        assert_eq!(position(region, HideMode::Under), (40, -10));
-        assert_eq!(position(region, HideMode::Offscreen), (OFFSCREEN, OFFSCREEN));
-    }
 
     #[test]
     fn only_a_change_of_size_needs_a_new_session() {

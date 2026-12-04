@@ -290,6 +290,12 @@ impl SharedRing {
         }))
     }
 
+    /// The capture-device texture of `slot`, for the frame tap's read-back (tests only: the
+    /// product never reads a slot on the CPU).
+    pub(crate) fn slot_texture(&self, slot: usize) -> &ID3D11Texture2D {
+        &self.slots[slot].d3d11
+    }
+
     /// What the ring counted so far.
     pub fn stats(&self) -> RingStats {
         let c = &self.counters;

@@ -14,11 +14,7 @@
 //! in F11 do not), and its frame bounds cover the whole monitor rectangle. Exclusive and borderless
 //! fullscreen both pass it.
 
-use std::ffi::c_void;
-
 use windows::Win32::{
-    Foundation::RECT,
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
     UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowLongPtrW, IsIconic, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
         WS_EX_LAYERED, WS_EX_TRANSPARENT,
@@ -27,10 +23,9 @@ use windows::Win32::{
 
 use super::{
     error::Result,
-    fidelity::hwnd,
     geometry::Rect,
     win_events::{Event, Kind, WinEventWatcher},
-    windows_set::{class_name, window_rect},
+    windows_set::{class_name, frame_bounds, window_rect},
 };
 use crate::{
     clock::qpc_100ns,
@@ -64,30 +59,6 @@ pub struct App {
     pub class: String,
 }
 
-/// The visible frame of window `h`: `DWMWA_EXTENDED_FRAME_BOUNDS`, else `GetWindowRect`.
-fn frame_bounds(h: isize) -> Option<Rect> {
-    let mut r = RECT::default();
-    // SAFETY: `r` is a live local and the size passed is that of a `RECT`, which is what the
-    // attribute writes.
-    let dwm = unsafe {
-        DwmGetWindowAttribute(
-            hwnd(h),
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut r as *mut RECT as *mut c_void,
-            std::mem::size_of::<RECT>() as u32,
-        )
-    };
-    if dwm.is_err() {
-        return window_rect(h);
-    }
-    Some(Rect {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    })
-}
-
 /// The fullscreen app on `monitor` now: the foreground window if it passes the rule. `ignore` are
 /// windows of the bar (the glass, its input window, the mirror).
 pub fn current(monitor: &MonitorInfo, ignore: &[isize]) -> Option<App> {
@@ -109,7 +80,7 @@ pub fn current(monitor: &MonitorInfo, ignore: &[isize]) -> Option<App> {
     if SHELL_CLASSES.contains(&class.as_str()) {
         return None;
     }
-    let frame = frame_bounds(h)?;
+    let frame = frame_bounds(h).or_else(|| window_rect(h))?;
     // SAFETY: as above.
     let (style, ex) = unsafe {
         (
@@ -160,7 +131,7 @@ impl FullscreenWatcher {
         let watcher = WinEventWatcher::start(move || {
             let mut state: Option<isize> = current(&monitor, &ignore).map(|a| a.hwnd);
             Ok(move |event: Event| {
-                let Event::Window { kind, hwnd: h } = event else {
+                let Event::Window { kind, hwnd: h, .. } = event else {
                     return;
                 };
                 if !relevant(kind, h, state) {

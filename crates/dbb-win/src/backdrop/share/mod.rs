@@ -21,6 +21,6 @@ mod ring;
 mod slots;
 
 pub use copy_plan::{plan_copies, CopyOp, CopySource};
-pub(crate) use copy_plan::fill_off_monitor;
+pub use copy_plan::fill_off_monitor;
 pub use ring::{GpuFrame, GpuHandles, RingStats, SharedRing, FORMAT};
 pub use slots::SLOTS;

@@ -13,7 +13,8 @@ use std::{
 
 use dbb_win::{
     backdrop::{
-        BackdropSource, Decision, FrameCap, HideMode, Region as LiveRegion, SourceContext,
+        BackdropSource, Decision, FrameCap, HideMode, MirrorOptions, Region as LiveRegion,
+        SourceContext,
         ThumbnailMirror, Wake,
     },
     clock::qpc_100ns,
@@ -146,6 +147,8 @@ impl Running {
             hide: HideMode::default(),
             wake,
             gpu: None,
+            options: MirrorOptions::default(),
+            tap: None,
         };
         let mut mirror = ThumbnailMirror::new();
         mirror

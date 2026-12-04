@@ -13,6 +13,9 @@
 //!   ([`SharedRing`]) by the copy plan, a fence is signalled and the UI thread takes the slot.
 //!
 //! Either way a newer frame replaces an unread one, so `take` always returns the newest.
+//!
+//! A [`FrameTap`] (tests only) sees every OS frame: while it wants pixels the clean frames are read
+//! too, and on the GPU path each published slot is read back for it.
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -28,6 +31,7 @@ use super::{
     geometry::{valid_rect, Region},
     share::{fill_off_monitor, plan_copies, CopyOp, GpuHandles, RingStats, SharedRing},
     source::{SourceCounters, Wake},
+    tap::{FrameTap, TapFrame},
 };
 use crate::monitor::MonitorInfo;
 
@@ -57,6 +61,7 @@ struct Handler {
     ring: Option<Arc<SharedRing>>,
     /// The copy plan of the GPU path for the region it was made for.
     plan: Option<(Region, Vec<CopyOp>)>,
+    tap: Option<Arc<dyn FrameTap>>,
 }
 
 impl Handler {
@@ -67,7 +72,7 @@ impl Handler {
             .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
         let region = *lock(&self.shared.region);
         let first = self.published == 0;
-        if frame.dirty_count == Some(0) && !first {
+        if frame.dirty_count == Some(0) && !first && !self.tapping() {
             c.clean.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -76,7 +81,7 @@ impl Handler {
             c.size_mismatch.fetch_add(1, Ordering::Relaxed);
         }
         match self.ring.clone() {
-            Some(ring) if size_ok => self.on_frame_gpu(frame, &ring, region),
+            Some(ring) if size_ok => self.on_frame_gpu(d3d, frame, &ring, region),
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
             Some(_) => {}
@@ -84,19 +89,48 @@ impl Handler {
         }
     }
 
+    /// Whether the tap wants the pixels of this frame.
+    fn tapping(&self) -> bool {
+        self.tap.as_ref().is_some_and(|t| t.wants_pixels())
+    }
+
     /// One frame through the shared GPU ring. No pixel leaves the GPU: the per-frame work is the
-    /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up.
-    fn on_frame_gpu(&mut self, frame: &FrameView, ring: &Arc<SharedRing>, region: Region) {
+    /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up. A tap reads the slot back
+    /// afterwards, once the frame is published.
+    fn on_frame_gpu(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, region: Region) {
         if !matches!(&self.plan, Some((r, _)) if *r == region) {
             let ops = valid_rect(region, &self.monitor)
                 .map_or_else(Vec::new, |v| plan_copies(region.w, region.h, v));
             self.plan = Some((region, ops));
         }
         let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        if ring.write(&frame.texture, ops, frame.time, region).is_some() {
-            self.published += 1;
-            self.counters.published.fetch_add(1, Ordering::Relaxed);
-            self.wake.call();
+        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region) else {
+            return;
+        };
+        self.published += 1;
+        self.counters.published.fetch_add(1, Ordering::Relaxed);
+        self.wake.call();
+        if self.tapping() {
+            self.tap_gpu_slot(d3d, frame, ring, slot, region);
+        }
+    }
+
+    /// Reads the slot a frame was just copied into and hands it to the tap.
+    fn tap_gpu_slot(&mut self, d3d: &D3d, frame: &FrameView, ring: &SharedRing, slot: usize, region: Region) {
+        let spare = std::mem::take(&mut *lock(&self.shared.spare));
+        let rect = LocalRect { x: 0, y: 0, w: region.w, h: region.h };
+        let slot_texture = ring.slot_texture(slot);
+        let Some(bgra) = self.reader.read(d3d, slot_texture, frame.size, rect, spare) else {
+            return;
+        };
+        self.show_tap(frame.time, region, true, &bgra);
+        *lock(&self.shared.spare) = bgra;
+    }
+
+    /// Hands pixels to the tap.
+    fn show_tap(&self, time: i64, region: Region, gpu: bool, bgra: &[u8]) {
+        if let Some(tap) = &self.tap {
+            tap.frame(&TapFrame { time, region, valid: valid_rect(region, &self.monitor), gpu, bgra });
         }
     }
 
@@ -115,6 +149,9 @@ impl Handler {
         else {
             return;
         };
+        if self.tapping() {
+            self.show_tap(frame.time, region, false, &bgra);
+        }
         if let Some(v) = valid_rect(region, &self.monitor) {
             fill_off_monitor(&mut bgra, region.w, region.h, v);
         }
@@ -152,6 +189,7 @@ impl WindowFeed {
         wake: Wake,
         counters: Arc<SourceCounters>,
         gpu: Option<GpuHandles>,
+        tap: Option<Arc<dyn FrameTap>>,
     ) -> Result<Self> {
         let shared = Arc::new(Shared {
             region: Mutex::new(region),
@@ -178,14 +216,16 @@ impl WindowFeed {
             published: 0,
             ring: ring.clone(),
             plan: None,
+            tap,
         };
         let item = item_for_window(hwnd)?;
         let session = CaptureSession::start(
             d3d,
             item,
             SessionOptions {
-                min_update_100ns: MIN_UPDATE_100NS,
+                min_update_100ns: Some(MIN_UPDATE_100NS),
                 buffers: POOL_BUFFERS,
+                every_frame: false,
                 dirty_report: true,
             },
             move |d3d, frame| handler.on_frame(d3d, frame),

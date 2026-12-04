@@ -2,7 +2,8 @@
 //! to a closure, and the GPU to CPU [`Reader`].
 //!
 //! No window of ours gets a display affinity: a session captures one window (the mirror window,
-//! [`item_for_window`]) and nothing else.
+//! [`item_for_window`]) or, for tools and tests that want to see the real screen, a monitor
+//! ([`item_for_monitor`]).
 
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +31,7 @@ use windows::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
             },
+            Gdi::HMONITOR,
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -140,6 +142,18 @@ impl D3d {
     }
 }
 
+/// `IGraphicsCaptureItemInterop::CreateForMonitor`: the whole monitor, as it is shown (our own
+/// windows included).
+pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
+    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+        return Err(BackdropError::Unsupported("Windows.Graphics.Capture"));
+    }
+    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        .map_err(win32("GraphicsCaptureItem factory"))?;
+    // SAFETY: a plain call with a monitor handle by value; a stale handle makes it fail.
+    unsafe { interop.CreateForMonitor(HMONITOR(handle as *mut _)) }.map_err(win32("CreateForMonitor"))
+}
+
 /// `IGraphicsCaptureItemInterop::CreateForWindow`: the window alone, as DWM renders it.
 pub fn item_for_window(hwnd: isize) -> Result<GraphicsCaptureItem> {
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
@@ -157,7 +171,8 @@ fn frame_texture(frame: &Direct3D11CaptureFrame) -> windows::core::Result<ID3D11
     unsafe { access.GetInterface() }
 }
 
-fn bgra_staging(d3d: &D3d, w: u32, h: u32) -> Option<ID3D11Texture2D> {
+/// A CPU-readable BGRA staging texture of `w` x `h`, for tools that copy pixels out of a frame.
+pub fn bgra_staging(d3d: &D3d, w: u32, h: u32) -> Option<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
@@ -273,10 +288,12 @@ pub struct FrameView {
 /// How a capture session is set up.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionOptions {
-    /// `MinUpdateInterval` in 100 ns units.
-    pub min_update_100ns: i64,
+    /// `MinUpdateInterval` in 100 ns units; `None`: the system's default.
+    pub min_update_100ns: Option<i64>,
     /// Frames in the pool.
     pub buffers: i32,
+    /// Call the handler for every queued frame (a frame watcher) instead of only the newest.
+    pub every_frame: bool,
     /// `DirtyRegionMode = ReportOnly` (build 26100+): frames carry their dirty rectangles.
     pub dirty_report: bool,
 }
@@ -347,21 +364,21 @@ impl CaptureSession {
                     .SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly)
                     .is_ok(),
         };
-        let _ = session.SetMinUpdateInterval(TimeSpan {
-            Duration: options.min_update_100ns,
-        });
+        if let Some(interval) = options.min_update_100ns {
+            let _ = session.SetMinUpdateInterval(TimeSpan { Duration: interval });
+        }
         let state = Arc::new(StateCell(Mutex::new(State {
             d3d,
             handler: Box::new(handler),
         })));
         let handler_state = state.clone();
-        let dirty_report = info.dirty_report;
+        let (every_frame, dirty_report) = (options.every_frame, info.dirty_report);
         let token = pool
             .FrameArrived(
                 &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
                     move |pool, _| {
                         if let Some(pool) = pool.as_ref() {
-                            on_frames(pool, &handler_state, dirty_report);
+                            on_frames(pool, &handler_state, every_frame, dirty_report);
                         }
                         Ok(())
                     },
@@ -381,44 +398,48 @@ impl CaptureSession {
     }
 }
 
-/// Takes every queued frame, keeps the newest (closing an older one returns it to the pool) and
-/// calls the handler with it.
-fn on_frames(pool: &Direct3D11CaptureFramePool, state: &StateCell, dirty_report: bool) {
-    let mut newest: Option<Direct3D11CaptureFrame> = None;
+/// Takes every queued frame and calls the handler with the newest (closing an older one returns it
+/// to the pool), or with every one when `every_frame` is set.
+fn on_frames(pool: &Direct3D11CaptureFramePool, state: &StateCell, every_frame: bool, dirty_report: bool) {
+    let mut frames: Vec<Direct3D11CaptureFrame> = Vec::new();
     let mut skipped = 0u32;
     while let Ok(frame) = pool.TryGetNextFrame() {
-        if let Some(older) = newest.replace(frame) {
-            let _ = older.Close();
-            skipped += 1;
+        if !every_frame {
+            for older in frames.drain(..) {
+                let _ = older.Close();
+                skipped += 1;
+            }
         }
+        frames.push(frame);
     }
-    let Some(frame) = newest else {
+    if frames.is_empty() {
         return;
-    };
+    }
     let mut st = lock(&state.0);
     let State { d3d, handler } = &mut *st;
-    let time = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
-    if let Ok(texture) = frame_texture(&frame) {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: `desc` is a live local the call writes into.
-        unsafe { texture.GetDesc(&mut desc) };
-        let dirty_count = if dirty_report {
-            frame.DirtyRegions().and_then(|regions| regions.Size()).ok()
-        } else {
-            None
-        };
-        let view = FrameView {
-            texture,
-            size: (desc.Width, desc.Height),
-            time,
-            dirty_count,
-            skipped_before: skipped,
-        };
-        handler(d3d, &view);
+    for frame in frames {
+        let time = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
+        if let Ok(texture) = frame_texture(&frame) {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `desc` is a live local the call writes into.
+            unsafe { texture.GetDesc(&mut desc) };
+            let dirty_count = if dirty_report {
+                frame.DirtyRegions().and_then(|regions| regions.Size()).ok()
+            } else {
+                None
+            };
+            let view = FrameView {
+                texture,
+                size: (desc.Width, desc.Height),
+                time,
+                dirty_count,
+                skipped_before: std::mem::take(&mut skipped),
+            };
+            handler(d3d, &view);
+        }
+        let _ = frame.Close();
     }
-    let _ = frame.Close();
 }
-
 impl Drop for CaptureSession {
     fn drop(&mut self) {
         let _ = self.pool.RemoveFrameArrived(self.token);
