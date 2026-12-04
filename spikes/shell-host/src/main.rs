@@ -9,6 +9,7 @@
 
 mod effect;
 mod host;
+mod magnify;
 mod measure;
 mod stage;
 mod system;
@@ -51,6 +52,9 @@ struct Args {
     transp: bool,
     secondary: bool,
     shot: Option<String>,
+    /// `--magnify tick|anim`: the S1a-2 magnification rig instead of the S1a scenario.
+    magnify: Option<magnify::Approach>,
+    mg: magnify::Cfg,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -66,11 +70,49 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         transp: false,
         secondary: true,
         shot: None,
+        magnify: None,
+        mg: magnify::Cfg {
+            approach: magnify::Approach::Tick,
+            secs: 4.0,
+            present_first: true,
+            explicit_commit: true,
+            glass_overlay: false,
+            lead_ms: 0.0,
+            cost: false,
+            load: 0,
+            prio: 0,
+            backdrop: false,
+            still: false,
+            clip: false,
+            delay: 0.0,
+            work_us: 0.0,
+        },
     };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
+            "--magnify" => {
+                a.mg.approach = match value("--magnify")?.as_str() {
+                    "tick" => magnify::Approach::Tick,
+                    "anim" => magnify::Approach::Anim,
+                    other => return Err(format!("--magnify {other}?")),
+                };
+                a.magnify = Some(a.mg.approach);
+            }
+            "--mg-secs" => a.mg.secs = value("--mg-secs")?.parse().map_err(|_| "--mg-secs wants a number")?,
+            "--mg-lead" => a.mg.lead_ms = value("--mg-lead")?.parse().map_err(|_| "--mg-lead wants ms")?,
+            "--mg-comp-first" => a.mg.present_first = false,
+            "--mg-no-commit" => a.mg.explicit_commit = false,
+            "--mg-glass" => a.mg.glass_overlay = true,
+            "--mg-cost" => a.mg.cost = true,
+            "--mg-backdrop" => a.mg.backdrop = true,
+            "--mg-still" => a.mg.still = true,
+            "--mg-clip" => a.mg.clip = true,
+            "--mg-work" => a.mg.work_us = value("--mg-work")?.parse().map_err(|_| "--mg-work wants us")?,
+            "--mg-delay" => a.mg.delay = value("--mg-delay")?.parse().map_err(|_| "--mg-delay wants frames")?,
+            "--mg-prio" => a.mg.prio = value("--mg-prio")?.parse().map_err(|_| "--mg-prio wants 0, 1 or 2")?,
+            "--mg-load" => a.mg.load = value("--mg-load")?.parse().map_err(|_| "--mg-load wants a count")?,
             "--glass" => a.glass = parse_glass(&value("--glass")?)?,
             "--tint" => {
                 let alpha: f32 = value("--tint")?.parse().map_err(|_| "--tint wants a number")?;
@@ -622,7 +664,7 @@ fn main() {
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("shell-host: {e}\nusage: shell-host [--glass plain|blur:S|veil:S:A:SLOPE:BASE|color:R:G:B:A] [--tint A] [--order wincomp-first|dcomp-first] [--layered] [--no-commit] [--no-bar] [--drag] [--gpu] [--transp] [--monitor primary|secondary] [--shot PNG]");
+            eprintln!("shell-host: {e}\nusage: shell-host [--glass plain|blur:S|veil:S:A:SLOPE:BASE|color:R:G:B:A] [--tint A] [--order wincomp-first|dcomp-first] [--layered] [--no-commit] [--no-bar] [--drag] [--gpu] [--transp] [--monitor primary|secondary] [--shot PNG]\n       shell-host --magnify tick|anim [--mg-secs S] [--mg-clip] [--mg-delay FRAMES] [--mg-work US] [--mg-lead MS] [--mg-comp-first] [--mg-no-commit] [--mg-glass] [--mg-cost] [--mg-load N] [--mg-prio 0|1|2] [--mg-backdrop] [--mg-still]");
             std::process::exit(2);
         }
     };
@@ -637,6 +679,14 @@ fn main() {
         "monitor {}x{} at ({},{}), {} Hz; bar {:?}; args {:?}",
         mon.w, mon.h, mon.x, mon.y, mon.refresh_hz, env.bar, args
     );
+
+    if args.magnify.is_some() {
+        if let Err(e) = magnify::run(args.mg, mon, env.stage, env.split_x, args.shot.as_deref()) {
+            println!("MAGNIFY FAILED: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let mut bar = None;
     if !args.no_bar {

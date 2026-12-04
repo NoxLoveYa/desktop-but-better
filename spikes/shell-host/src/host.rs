@@ -9,7 +9,7 @@
 //! Everything runs on the UI thread that owns the window.
 
 use dbb_glass::{
-    wgpu, Fill, Gpu, ItemKind, LayerPipelines, Quad, RectF, Scene, SceneOutput, FORMAT,
+    wgpu, Fill, Gpu, ItemId, ItemKind, LayerPipelines, Quad, RectF, Scene, SceneOutput, FORMAT,
 };
 use windows::{
     core::{Interface, BOOL, PCWSTR},
@@ -17,8 +17,8 @@ use windows::{
     UI::{
         Color,
         Composition::{
-            CompositionBrush, CompositionClip, CompositionGeometry, Compositor, ContainerVisual,
-            SpriteVisual, Visual,
+            CompositionBrush, CompositionClip, CompositionGeometry,
+            CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual, Visual,
         },
         Composition::Desktop::DesktopWindowTarget,
     },
@@ -167,6 +167,8 @@ pub struct WinComp {
     _root: ContainerVisual,
     pub glass: SpriteVisual,
     pub tint: SpriteVisual,
+    /// The rounded-rect geometry of the clip shared by `glass` and `tint` (local to the sprite).
+    pub geometry: CompositionRoundedRectangleGeometry,
     backdrop: CompositionBrush,
 }
 
@@ -215,6 +217,7 @@ impl WinComp {
         let geometry = compositor.CreateRoundedRectangleGeometry().map_err(e("CreateRoundedRectangleGeometry"))?;
         geometry.SetSize(vec2(gw, gh)).map_err(e("geometry.SetSize"))?;
         geometry.SetCornerRadius(vec2(opts.radius, opts.radius)).map_err(e("SetCornerRadius"))?;
+        let rounded = geometry.clone();
         let geometry: CompositionGeometry = geometry.cast().map_err(e("geometry cast"))?;
         let clip = compositor.CreateGeometricClipWithGeometry(&geometry).map_err(e("CreateGeometricClip"))?;
         let clip: CompositionClip = clip.cast().map_err(e("clip cast"))?;
@@ -237,7 +240,16 @@ impl WinComp {
             .map_err(e("CreateHostBackdropBrush"))?
             .cast()
             .map_err(e("backdrop cast"))?;
-        let mut me = Self { _queue: queue, compositor, _target: target, _root: root, glass, tint, backdrop };
+        let mut me = Self {
+            _queue: queue,
+            compositor,
+            _target: target,
+            _root: root,
+            glass,
+            tint,
+            geometry: rounded,
+            backdrop,
+        };
         me.set_glass(opts.glass)?;
         me.set_tint(opts.tint)?;
         Ok(me)
@@ -288,6 +300,32 @@ impl WinComp {
     pub fn set_glass_visible(&self, visible: bool) -> Result<(), String> {
         self.glass.SetIsVisible(visible).map_err(|e| format!("glass visibility: {e}"))
     }
+
+    /// Moves and sizes the glass and tint sprites and their shared clip to `(x, y, w, h)` in
+    /// window px (magnification: one call per frame).
+    pub fn set_glass_rect(&self, x: f32, y: f32, w: f32, h: f32) -> Result<(), String> {
+        let e = |what: &'static str| move |err: windows::core::Error| format!("{what}: {err}");
+        let (size, offset) = (vec2(w, h), Vector3 { X: x, Y: y, Z: 0.0 });
+        self.glass.SetSize(size).map_err(e("glass.SetSize"))?;
+        self.glass.SetOffset(offset).map_err(e("glass.SetOffset"))?;
+        self.tint.SetSize(size).map_err(e("tint.SetSize"))?;
+        self.tint.SetOffset(offset).map_err(e("tint.SetOffset"))?;
+        self.geometry.SetSize(size).map_err(e("geometry.SetSize"))
+    }
+
+    /// Approach 4: the sprites stay where `set_glass_rect` put them; only the shared clip moves
+    /// and grows. `x` is relative to the sprite.
+    pub fn set_clip_rect(&self, x: f32, w: f32, h: f32) -> Result<(), String> {
+        let e = |what: &'static str| move |err: windows::core::Error| format!("{what}: {err}");
+        self.geometry.SetOffset(vec2(x, 0.0)).map_err(e("geometry.SetOffset"))?;
+        self.geometry.SetSize(vec2(w, h)).map_err(e("geometry.SetSize"))
+    }
+
+    /// Asks the compositor to send what is pending now instead of at the end of the dispatcher
+    /// turn. The returned action is dropped.
+    pub fn commit(&self) -> Result<(), String> {
+        self.compositor.RequestCommitAsync().map(|_| ()).map_err(|e| format!("RequestCommitAsync: {e}"))
+    }
 }
 
 /// The DirectComposition side: one device, one topmost target, one visual.
@@ -323,6 +361,8 @@ pub struct Content {
     pub config: wgpu::SurfaceConfiguration,
     pub scene: Scene,
     pub frames: u32,
+    /// The two demo quads of S1a (the magnify rig removes them).
+    pub quad_ids: Vec<ItemId>,
     _pipelines: LayerPipelines,
     _dummy: wgpu::Texture,
 }
@@ -408,9 +448,11 @@ impl Content {
                 opacity: 0.5,
             },
         ];
-        for (i, q) in quads.iter().enumerate() {
-            scene.insert(10 + i as i32, ItemKind::Quad(q.clone()));
-        }
+        let quad_ids = quads
+            .iter()
+            .enumerate()
+            .map(|(i, q)| scene.insert(10 + i as i32, ItemKind::Quad(q.clone())))
+            .collect();
         Ok(Self {
             gpu,
             adapter_name,
@@ -418,6 +460,7 @@ impl Content {
             config,
             scene,
             frames: 0,
+            quad_ids,
             _pipelines: pipelines,
             _dummy: dummy,
         })
@@ -458,7 +501,7 @@ fn describe(s: &wgpu::CurrentSurfaceTexture) -> &'static str {
 pub struct Bar {
     pub hwnd: HWND,
     pub comp: Option<WinComp>,
-    _dcomp: DComp,
+    pub dcomp: DComp,
     pub content: Content,
     pub opts: Options,
 }
@@ -482,7 +525,7 @@ impl Bar {
         let content = Content::new(&dcomp, [w as u32, h as u32], opts.commit)?;
         // SAFETY: plain call on the window made above.
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-        let mut bar = Self { hwnd, comp: Some(comp), _dcomp: dcomp, content, opts };
+        let mut bar = Self { hwnd, comp: Some(comp), dcomp, content, opts };
         bar.content.draw()?;
         Ok(bar)
     }

@@ -34,7 +34,11 @@ target\debug\shell-host.exe [--glass plain|blur:S|veil:S:A:SLOPE:BASE|color:R:G:
     [--monitor primary|secondary] [--shot out.png]
 ```
 
-Every run: creates the bar and a topmost stage on the secondary monitor (the stage covers it and overhangs its left edge,
+S1a-2 (magnification, section below): `target\debug\shell-host.exe --magnify tick [--mg-secs 10] [--mg-clip] [--mg-delay 0]
+[--mg-work US] [--mg-glass --mg-cost --mg-prio 2] [--mg-load N] [--mg-backdrop] [--mg-lead MS]` (a skew of 4.17 ms is the
+control); `--magnify anim` is the failed WinComp-animation approach.
+
+Every S1a run: creates the bar and a topmost stage on the secondary monitor (the stage covers it and overhangs its left edge,
 which has no neighbour; the bar is re-raised above the stage), takes the edge profile of the glass row and of a control
 row above the bar, checks the pixels of the two quads, hides and shows the glass sprite. `--drag`, `--gpu`, `--transp`
 add the drag, GPU and transparency phases. Windows never activate; nothing sends input or moves the mouse.
@@ -133,6 +137,118 @@ Reading: the bar costs `dwm.exe` about +0.6 to +1.5 points while the desktop com
 drag (the two plain runs differ by 0.7, so the resolution is about half a point; the effects add at most another point).
 This process: 0.00 % 3D in every phase, one frame presented in the whole run (idle = 0 frames, as designed). What a
 truly static desktop costs is not measured: the animated wallpaper keeps DWM composing on this machine.
+
+## S1a-2: dock magnification (glass sprite and wgpu overlay resized together, every frame)
+
+Question: the WinComp sprite and the wgpu overlay commit separately; can both change size and position every frame
+with no visible mismatch? **Verdict: yes. Approach 1 (both updated in the same UI-thread tick) gives 0 mismatched
+frames in about 22 000 captured frames when the frame tick is posted right after the compositor's tick (no half-frame
+delay) and the tick's work ends within about 2.4 ms of it. Nothing more than the S1a host (R1) is needed: R2 is not
+required for magnification.** Measured 2026-12-04, same machine as above (secondary monitor, 2560x1440; DWM composed
+about 270 frames/s there, 3.6 ms between captured frames, not 240).
+
+### Rig (`src/magnify.rs`, `--magnify`)
+
+- Window 720x120, glass 79 px tall, centred, width 460 -> 600 -> 460 px as a smoothstep over 300 ms each way (period 600 ms;
+  fractional widths, so edges are anti-aliased as in the product). Stage: uniform grey 215 behind the bar.
+- WinComp: glass sprite (host backdrop brush) + tint sprite (opaque-ish blue) + rounded clip, all resized. DComp: wgpu
+  `Scene` in Layer mode with two red 2 px hairline quads 8 px outside the sprite edges (the shape of the real overlay's
+  hairlines; the real overlay-only glass item is used for the cost run).
+- Ticks: `AnimClock` of `dbb_win::backdrop::anim` (the W10 recipe: compositor-clock wait, tick posted to the UI thread),
+  one tick per DWM frame. Each tick sets the quads, draws and presents, updates the sprites, `RequestCommitAsync` and
+  `IDCompositionDevice::Commit`.
+- **Measurement of every composed frame:** WGC monitor capture (`dbb_win::backdrop::capture`, every frame, `MinUpdateInterval`
+  1 ms), one row through the middle of the glass read per frame. Sprite edge = coverage of "blue minus red" (sub-pixel);
+  hairline = centroid of the green darkening outside the sprite. Mismatch = (edge to line distance) minus the designed 9 px,
+  per side, in px. Unit-tested on synthetic rows (0.2 px accuracy at any sub-pixel position).
+- **Control that the rig can see a mismatch:** overlay deliberately drawn for a time one frame (4.17 ms) ahead: 80.7 % of
+  frames at 0.5 px or more, max 1.48 px, median lead measured +4.15 ms. Two frames: 90.7 %, max 2.94 px. One frame behind:
+  80.9 %, lead -4.16 ms.
+
+### Results
+
+All runs: 10 s of animation (about 2 700 frames) unless noted. "Bad" = a frame with an edge error of 0.5 px or more on
+either side. Sprite and overlay both moved on every frame (about 2 680 of 2 690 moving frames).
+
+| run | bad frames | worst |
+|---|---|---|
+| **1. same tick, tick posted at once (delay 0)**, 4 runs, 3.6 ms frames | **0 of 10 974** | 0.04 px (measurement floor) |
+| same, tick delayed 0.25 frames | 1 of 10 975 | 0.51 px |
+| same, tick delayed 0.5 frames (`AnimClock`'s default, "half a frame") | 38 of 10 967 (0.35 %) | 1.27 px |
+| tick delay 0.75 or more | ticks halve (the pending flag drops every other frame); not usable | |
+| delay 0, 16 busy threads (all cores), normal priority, 2 runs | 0 and 0 | 0.04 px |
+| delay 0, 16 busy threads, UI thread highest, 2 runs | 0 and 0 | 0.04 px |
+| delay 0.5, 16 busy threads, normal / above normal / highest | 24 (0.9 %) / 14 (0.5 %) / 6 (0.2 %) | 1.97 / 1.25 / 1.21 px |
+| delay 0.5, order: comp first / present first / no explicit commits | 0 / 0 to 2 / 3 (per 10 s) | 1.25 px |
+
+Time budget (delay 0, the tick's work simulated by a busy wait counted from the compositor's tick, 6 s each, ~1 620 frames
+and then the real work of 0.37 ms for draw, present and the update comes on top):
+
+| work after the compositor tick | 0 / 0.5 / 1 / 1.5 / 2 ms | 2.5 ms | 3 ms |
+|---|---|---|---|
+| bad frames | 0 | 1 (1.12 px) | 79 (4.9 %, worst 2.46 px) |
+
+So DWM picks the updates up about 2.9 to 3 ms (0.8 of a 3.6 ms frame) after the compositor tick: both updates must have
+been made before that. An update that crosses it shows as a one-frame offset (up to 1.5 px per side at the fastest part
+of this curve). The 0.5-frame delay puts the posted tick, the wake-up and the work close to that pick-up (the delay is
+2.1 ms of nominal frame time plus the work), which is why it fails now and then and why load makes it worse.
+
+**2. WinComp keyframe + expression animation for the sprite (failed).** One looping scalar (301 linear keyframes, 600 ms)
+drives `Size` and `Offset` of both sprites and the clip through expressions; the overlay is redrawn per tick for the same
+time. The sprite moved on only **26 % of the frames (about 65 Hz) while the overlay moved on all**; errors reach 40 px; the
+fitted time offset flips from +27 ms to -26 ms between runs, so no constant lead helps. Not pursued (approach 1 works).
+
+**3. Wgpu content in the WinComp tree** was not tried: not needed.
+
+**4. Fixed max-size sprite, animated clip only (`--mg-clip`):** same sync as approach 1 (delay 0: 0 and 0 bad frames in
+two 10 s runs; delay 0.5: 3 and 4, worst 1.27 px), and it fixes a second finding (below).
+
+### Backdrop under a resizing sprite (`--mg-backdrop`)
+
+Window centred on the stage's sharp dark | light step, no tint: the blurred step's 50 % crossing, per frame, should stay at
+the split. Static sprite (control, frames forced by the hairlines): 359.50 in every one of 1 624 frames, spread 0. Sprite
+resized and moved per frame (approach 1): median 359.75, range 358.2 to 361.3; **146 of 1 624 frames more than 0.5 px away,
+50 more than 1 px, none more than 2 px**: the host backdrop's content swims up to about 1.7 px while the sprite's offset
+changes. Clip only (approach 4): range 359.25 to 360.17, **0 frames more than 0.5 px**. Behind a σ 30 px blur this is
+small (a 2.3 grey levels per px slope on this worst-case sharp step), so approach 1 is acceptable; the clip is cleaner.
+
+### Cost (debug build, `--mg-glass --mg-cost --mg-prio 2`, real overlay-only glass item 79 px tall in the scene, 4 s, 2 rounds)
+
+| | approach 1 (resize sprites) | approach 4 (clip only) |
+|---|---|---|
+| UI-thread tick, mean / p95 / max | 372 / 461 / 1 377 us | 372 / 449 / 2 390 us |
+| of which draw + present + DComp commit | 344 us | 346 us |
+| of which WinComp update + `RequestCommitAsync` | 18 us (5 property sets) | 16 us (2 property sets) |
+| this process CPU while animating (280 ticks/s) | 11.9 % of one core | 11.3 % of one core |
+| this process GPU 3D | 0 -> 1.87 % | 0 -> 1.87 % |
+| `dwm.exe` 3D, idle bar -> animating | 14.10 -> 17.57 % (+3.5 points) | 14.77 -> 18.12 % (+3.4 points) |
+
+The CPU is a debug build of the spike (dependencies at opt-level 1): an upper bound, nothing measured in release. The `dwm.exe`
+baseline is the animated wallpaper of the owner's primary monitor (never idle); the difference is the animation.
+
+### What W3, W10 and W7a must do
+
+1. **W10 frame clock: post the tick at once after the compositor tick (delay 0 to 0.25 frames), not at half a frame.**
+   The half-frame delay of the backdrop clock was for the mirror's thumbnail jitter; for glass + overlay it costs 0.35 % of
+   frames with a 1.3 px offset. Take the frame time from the measured clock ticks, not from `refresh_hz` (240 vs about 270
+   here). Keep the clock thread HIGHEST as it is.
+2. **W7a tick work**: everything that decides this frame's positions (cursor -> scales -> widths) is computed from the
+   tick's time stamp; both updates (overlay `Scene` change + present, sprite or clip update) must be made within about 2.4 ms
+   after the tick at 270 Hz (0.7 of the frame; at 60 Hz the frame is 16.7 ms, the deadline is a fraction of the frame, not
+   verified). Layout and text shaping happen before the tick (on the hover, not per frame); the tick only sets numbers.
+3. **Order in a tick**: set quads/glass, draw + present, then WinComp update + commit, then `DComp::Commit`. Order does not
+   matter (comp first gave 0 bad frames as well); explicit commits cost about 10 us; the one run without them had 3 bad
+   frames against 0 to 2 with them (not distinguishable), so keep them.
+4. **W3 `dbb_win::comp`**: add `set_rect(x, y, w, h)` for sprites and clip, and a clip-only mode. Prefer **clip-only** for the
+   dock: sprites and window at the widest magnified size, the shared geometric clip's `Offset` and `Size` per frame (2
+   property sets, backdrop does not swim). The tint sprite shares the clip.
+5. **Do not drive the sprite with WinComp animations/expressions** for magnification (approach 2): it updates at about 65 Hz.
+6. The swap chain keeps one size (the window's widest state); magnification redraws the overlay in it. The wgpu `Present`
+   path and the WinComp property updates on one UI thread land in the same DWM frame without any cross-compositor
+   primitive.
+7. **Not tested**: a 60 Hz monitor, the product's overlay content (many icon quads; only two hairlines for the sync
+   measurement, the real glass item for the cost), several bars at once, the real host backdrop under an arbitrary
+   wallpaper while moving (only the sharp step), release-build CPU.
 
 ## What W3 (`dbb_win::comp`) must contain
 
