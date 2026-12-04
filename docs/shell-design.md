@@ -489,6 +489,24 @@ notification-centre click on the clock.
 
 ---
 
+## 12a. Visual direction (owner, 2026-12-04, from the mockup)
+
+- **Top bar: three floating islands.** Rounded glass pills inset from the screen edge (5 px top, 6 px sides at
+  100 %), 32 px tall inside the 37 px strip, radius = height / 2, padding 14 px, item gap 10 px.
+  - Left: Start glyph + foreground app name (semibold).
+  - Centre: clock, "Fri 4 Dec 21:42" style (`GetDateFormatEx` short day + day + short month, then the system time
+    format), regular weight; date on hover is not needed (it is shown).
+  - Right: status items (volume, network, battery; M3) and later the "show the Windows taskbar" button. **The right
+    island is not drawn while it has no items** (M1).
+  - The reserved app-bar strip stays 37 px + the island inset.
+- **Start glyph: "dbb" monogram**, our own lettering (no Windows logo), drawn as text in the island's text colour.
+- **Dock: floating**, centred, 6 px above the bottom edge, as wide as its content, radius from the look defaults
+  (about 0.34 × height); hover label as a small glass pill above the icon.
+- **Running indicator: bar** under the icon (18 × 3 px, radius 2, 8 px below the icon); the foreground app's bar is
+  wider (30 px) and fully opaque; attention (`HSHELL_FLASH`) tints it orange; text and bar colours follow the scheme
+  (near-black on light, near-white on dark).
+- Mockups: the two pages in the coordinator session of 2026-12-04 (CSS approximation, not the renderer).
+
 ## 12. Owner decisions (2026-12-04)
 
 The owner accepted all seven recommendations below as written; they are decisions now.
