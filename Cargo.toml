@@ -5,6 +5,7 @@ resolver = "2"                     # members stay on edition 2021; a virtual man
 members = [
     "crates/dbb-glass",
     "crates/dbb-win",
+    "crates/dbb-config",
     "tools/glass-lab",
     "tools/glass-preview",
     "spikes/live-backdrop",

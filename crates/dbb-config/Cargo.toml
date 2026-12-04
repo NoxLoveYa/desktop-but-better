@@ -1,0 +1,11 @@
+[package]
+name = "dbb-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Settings of the shell (docs/shell-design.md 7): the full key table, defaults, tolerant parse, atomic write. Pure: no windows crate, compiles and tests on any OS."
+
+[dependencies]
+log = { workspace = true }
+serde_json = { workspace = true }

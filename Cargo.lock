@@ -346,6 +346,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbb-config"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "dbb-glass"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +380,8 @@ dependencies = [
  "raw-window-handle",
  "wgpu",
  "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

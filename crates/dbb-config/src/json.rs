@@ -1,0 +1,518 @@
+//! Hand-mapped JSON (the `serde_json::Value` pattern of glass-preview's `settings/json.rs`): nothing here can fail
+//! on a bad value, only on text that is not a JSON object.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Map, Value};
+
+use crate::{
+    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, FILE_VERSION,
+};
+use crate::store::Error;
+
+type Obj = Map<String, Value>;
+
+/// The result of reading a file: the settings, plus one line per value that was replaced or clamped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed {
+    pub settings: Settings,
+    pub warnings: Vec<String>,
+}
+
+/// Reads one JSON object (the root or one section) and collects the warnings.
+struct Reader<'a> {
+    map: Option<&'a Obj>,
+    /// `"dock"`, or `""` for the root.
+    section: &'static str,
+    warnings: &'a mut Vec<String>,
+}
+
+impl<'a> Reader<'a> {
+    fn root(map: &'a Obj, warnings: &'a mut Vec<String>) -> Self {
+        Self { map: Some(map), section: "", warnings }
+    }
+
+    fn section(root: &'a Obj, section: &'static str, warnings: &'a mut Vec<String>) -> Self {
+        let map = match root.get(section) {
+            None => None,
+            Some(Value::Object(m)) => Some(m),
+            Some(_) => {
+                warnings.push(format!("{section}: expected an object, using the defaults"));
+                None
+            }
+        };
+        Self { map, section, warnings }
+    }
+
+    fn full(&self, key: &str) -> String {
+        if self.section.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}.{key}", self.section)
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        self.map.and_then(|m| m.get(key))
+    }
+
+    fn bad(&mut self, key: &str, expected: &str) {
+        let name = self.full(key);
+        self.warnings.push(format!("{name}: expected {expected}, using the default"));
+    }
+
+    fn flag(&mut self, key: &str, default: bool) -> bool {
+        match self.get(key) {
+            None => default,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                self.bad(key, "true or false");
+                default
+            }
+        }
+    }
+
+    fn num(&mut self, key: &str, r: &Num) -> f64 {
+        match self.get(key) {
+            None => r.default,
+            Some(v) => match v.as_f64() {
+                Some(n) if n.is_finite() => {
+                    let c = n.clamp(r.min, r.max);
+                    if c != n {
+                        let name = self.full(key);
+                        self.warnings.push(format!("{name}: {n} is outside {}..{}, clamped to {c}", r.min, r.max));
+                    }
+                    c
+                }
+                _ => {
+                    self.bad(key, "a number");
+                    r.default
+                }
+            },
+        }
+    }
+
+    fn px(&mut self, key: &str, r: &Num) -> u32 {
+        self.num(key, r).round() as u32
+    }
+
+    fn float(&mut self, key: &str, r: &Num) -> f32 {
+        self.num(key, r) as f32
+    }
+
+    fn choice<C: Choice>(&mut self, key: &str) -> C {
+        match self.get(key) {
+            None => C::default(),
+            Some(v) => match v.as_str().and_then(C::from_name) {
+                Some(c) => c,
+                None => {
+                    let expected = format!("one of {}", C::NAMES.join(", "));
+                    self.bad(key, &expected);
+                    C::default()
+                }
+            },
+        }
+    }
+
+    /// A non-empty string.
+    fn text(&mut self, key: &str, default: &str) -> String {
+        match self.get(key) {
+            None => default.to_string(),
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            Some(_) => {
+                self.bad(key, "a non-empty string");
+                default.to_string()
+            }
+        }
+    }
+
+    fn pins(&mut self, key: &str) -> Vec<Pin> {
+        let list = match self.get(key) {
+            None => return Vec::new(),
+            Some(Value::Array(list)) => list,
+            Some(_) => {
+                self.bad(key, "a list");
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        for (i, item) in list.iter().enumerate() {
+            let field = |k: &str| match item.get(k) {
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            };
+            let pin = Pin { aumid: field("aumid"), path: field("path"), args: field("args"), name: field("name") };
+            if pin.aumid.is_none() && pin.path.is_none() {
+                let name = self.full(key);
+                self.warnings.push(format!("{name}[{i}]: needs an \"aumid\" or a \"path\", entry dropped"));
+            } else {
+                out.push(pin);
+            }
+        }
+        out
+    }
+}
+
+/// Parses the text of `settings.json`. Unknown keys are ignored, missing keys take their default, a bad value takes
+/// its default (a number outside its range is clamped); each of those adds a line to `warnings`. Only text that is
+/// not a JSON object is an error.
+pub fn parse(text: &str) -> Result<Parsed, Error> {
+    let value: Value = serde_json::from_str(text).map_err(|e| Error::Json(e.to_string()))?;
+    let Value::Object(root) = &value else {
+        return Err(Error::NotObject);
+    };
+    let mut w = Vec::new();
+
+    let mut r = Reader::section(root, "glass", &mut w);
+    let glass = Glass {
+        mode: r.choice("mode"),
+        appearance: r.float("appearance", &range::GLASS_APPEARANCE),
+        scheme: r.choice("scheme"),
+        opacity: r.float("opacity", &range::GLASS_OPACITY),
+        edge_dark: r.float("edge_dark", &range::GLASS_EDGE_DARK),
+    };
+
+    let d = TopBar::default();
+    let mut r = Reader::section(root, "top_bar", &mut w);
+    let top_bar = TopBar {
+        enabled: r.flag("enabled", d.enabled),
+        height_px: r.px("height_px", &range::TOP_BAR_HEIGHT_PX),
+        window_title: r.flag("window_title", d.window_title),
+        notification_icon: r.flag("notification_icon", d.notification_icon),
+    };
+
+    let d = Dock::default();
+    let mut r = Reader::section(root, "dock", &mut w);
+    let dock = Dock {
+        enabled: r.flag("enabled", d.enabled),
+        height_px: r.px("height_px", &range::DOCK_HEIGHT_PX),
+        icon_px: r.px("icon_px", &range::DOCK_ICON_PX),
+        gap_px: r.px("gap_px", &range::DOCK_GAP_PX),
+        padding_px: r.px("padding_px", &range::DOCK_PADDING_PX),
+        bottom_gap_px: r.px("bottom_gap_px", &range::DOCK_BOTTOM_GAP_PX),
+        space: r.choice("space"),
+        monitor: r.choice("monitor"),
+        hover_effect: r.choice("hover_effect"),
+        magnification: r.float("magnification", &range::DOCK_MAGNIFICATION),
+        label: r.flag("label", d.label),
+        show_running: r.flag("show_running", d.show_running),
+        pinned: r.pins("pinned"),
+        pins_imported: r.flag("pins_imported", d.pins_imported),
+    };
+
+    let d = Clock::default();
+    let mut r = Reader::section(root, "clock", &mut w);
+    let clock = Clock { format: r.text("format", &d.format), seconds: r.flag("seconds", d.seconds) };
+
+    let mut r = Reader::root(root, &mut w);
+    let monitors = r.choice("monitors");
+    let start_at_signin = r.flag("start_at_signin", false);
+
+    let settings = Settings { glass, top_bar, dock, clock, monitors, start_at_signin };
+    for line in &w {
+        log::warn!("settings.json: {line}");
+    }
+    Ok(Parsed { settings, warnings: w })
+}
+
+/// Five decimals, so the file shows `0.25`, not `0.25000000298`, and a value does not drift on a round trip.
+fn float(v: f32) -> Value {
+    let rounded = (f64::from(v) * 1e5).round() / 1e5;
+    serde_json::Number::from_f64(rounded).map_or(Value::Null, Value::Number)
+}
+
+fn pin_value(p: &Pin) -> Value {
+    let mut m = Obj::new();
+    for (k, v) in [("aumid", &p.aumid), ("path", &p.path), ("args", &p.args), ("name", &p.name)] {
+        if let Some(s) = v {
+            m.insert(k.into(), Value::String(s.clone()));
+        }
+    }
+    Value::Object(m)
+}
+
+/// The whole settings as a nested JSON object, every key present, in table order.
+pub fn to_value(s: &Settings) -> Value {
+    json!({
+        "version": FILE_VERSION,
+        "glass": {
+            "mode": s.glass.mode.name(),
+            "appearance": float(s.glass.appearance),
+            "scheme": s.glass.scheme.name(),
+            "opacity": float(s.glass.opacity),
+            "edge_dark": float(s.glass.edge_dark),
+        },
+        "top_bar": {
+            "enabled": s.top_bar.enabled,
+            "height_px": s.top_bar.height_px,
+            "window_title": s.top_bar.window_title,
+            "notification_icon": s.top_bar.notification_icon,
+        },
+        "dock": {
+            "enabled": s.dock.enabled,
+            "height_px": s.dock.height_px,
+            "icon_px": s.dock.icon_px,
+            "gap_px": s.dock.gap_px,
+            "padding_px": s.dock.padding_px,
+            "bottom_gap_px": s.dock.bottom_gap_px,
+            "space": s.dock.space.name(),
+            "monitor": s.dock.monitor.name(),
+            "hover_effect": s.dock.hover_effect.name(),
+            "magnification": float(s.dock.magnification),
+            "label": s.dock.label,
+            "show_running": s.dock.show_running,
+            "pinned": s.dock.pinned.iter().map(pin_value).collect::<Vec<_>>(),
+            "pins_imported": s.dock.pins_imported,
+        },
+        "clock": {
+            "format": s.clock.format,
+            "seconds": s.clock.seconds,
+        },
+        "monitors": s.monitors.name(),
+        "start_at_signin": s.start_at_signin,
+    })
+}
+
+/// `to_value` as pretty text with a final newline.
+pub fn to_json(s: &Settings) -> String {
+    let mut text = serde_json::to_string_pretty(&to_value(s)).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// Writes every key of `new` into `existing`, descending into objects; keys only `existing` has (unknown to us, or
+/// written by a newer version) stay.
+pub(crate) fn merge(existing: &mut Obj, new: Obj) {
+    for (k, v) in new {
+        match (existing.get_mut(&k), v) {
+            (Some(Value::Object(old)), Value::Object(n)) => merge(old, n),
+            (_, v) => {
+                existing.insert(k, v);
+            }
+        }
+    }
+}
+
+fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                flatten(&key, v, out);
+            }
+        }
+        other => {
+            out.insert(prefix.to_string(), other.clone());
+        }
+    }
+}
+
+/// The dotted keys (`"dock.icon_px"`, `"dock.pinned"`) whose value differs between two settings, sorted. This is
+/// "apply the difference" of 7.1: the shell re-reads the file on a notification and acts on these keys only.
+pub fn changed_keys(old: &Settings, new: &Settings) -> Vec<String> {
+    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+    flatten("", &to_value(old), &mut a);
+    flatten("", &to_value(new), &mut b);
+    b.iter().filter(|(k, v)| a.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DockMonitor, DockSpace, GlassMode, HoverEffect, Monitors, Scheme};
+
+    fn pin(aumid: Option<&str>, path: Option<&str>) -> Pin {
+        Pin { aumid: aumid.map(Into::into), path: path.map(Into::into), ..Pin::default() }
+    }
+
+    #[test]
+    fn defaults_match_the_table() {
+        let s = Settings::default();
+        assert_eq!(s.glass.mode, GlassMode::Dwm);
+        assert_eq!(s.glass.appearance, 0.5);
+        assert_eq!(s.glass.scheme, Scheme::Auto);
+        assert_eq!(s.glass.opacity, 1.0);
+        assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon);
+        assert_eq!(s.top_bar.height_px, 37);
+        assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
+        assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
+        assert_eq!((s.dock.gap_px, s.dock.padding_px, s.dock.bottom_gap_px), (8, 12, 6));
+        assert_eq!(s.dock.space, DockSpace::Reserve);
+        assert_eq!(s.dock.monitor, DockMonitor::Primary);
+        assert_eq!(s.dock.hover_effect, HoverEffect::Magnify);
+        assert_eq!(s.dock.magnification, 1.6);
+        assert!(s.dock.pinned.is_empty());
+        assert_eq!((s.clock.format.as_str(), s.clock.seconds), ("system", false));
+        assert_eq!(s.monitors, Monitors::All);
+        assert!(!s.start_at_signin);
+    }
+
+    #[test]
+    fn empty_object_gives_defaults_without_warnings() {
+        let p = parse("{}").unwrap();
+        assert_eq!(p.settings, Settings::default());
+        assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn defaults_survive_a_round_trip() {
+        let text = to_json(&Settings::default());
+        let p = parse(&text).unwrap();
+        assert_eq!(p.settings, Settings::default());
+        assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn every_key_survives_a_round_trip() {
+        let mut s = Settings::default();
+        s.glass.mode = GlassMode::Refraction;
+        s.glass.appearance = 0.25;
+        s.glass.scheme = Scheme::Dark;
+        s.glass.opacity = 0.8;
+        s.glass.edge_dark = 0.3;
+        s.top_bar = TopBar { enabled: false, height_px: 40, window_title: false, notification_icon: false };
+        s.dock = Dock {
+            enabled: false,
+            height_px: 90,
+            icon_px: 64,
+            gap_px: 10,
+            padding_px: 14,
+            bottom_gap_px: 8,
+            space: DockSpace::Autohide,
+            monitor: DockMonitor::Follow,
+            hover_effect: HoverEffect::Lift,
+            magnification: 1.8,
+            label: false,
+            show_running: false,
+            pinned: vec![
+                Pin { aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()), name: Some("Terminal".into()), ..Pin::default() },
+                Pin { path: Some(r"C:\Program Files\App\app.exe".into()), args: Some("--x \"y\"".into()), ..Pin::default() },
+            ],
+            pins_imported: true,
+        };
+        s.clock = Clock { format: "HH:mm".into(), seconds: true };
+        s.monitors = Monitors::Primary;
+        s.start_at_signin = true;
+        let p = parse(&to_json(&s)).unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.settings, s);
+    }
+
+    #[test]
+    fn floats_print_short_and_do_not_drift() {
+        let mut s = Settings::default();
+        s.glass.appearance = 0.1;
+        s.dock.magnification = 1.3;
+        let text = to_json(&s);
+        assert!(text.contains("\"appearance\": 0.1,"), "{text}");
+        assert!(text.contains("\"magnification\": 1.3,"), "{text}");
+        assert_eq!(parse(&text).unwrap().settings, s);
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored() {
+        let p = parse(r#"{"future": 1, "dock": {"icon_px": 60, "sparkle": true}, "glass": {"foo": "bar"}}"#).unwrap();
+        assert_eq!(p.settings.dock.icon_px, 60);
+        assert_eq!(p.settings.glass, Glass::default());
+        assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn bad_values_fall_back_to_the_default_with_a_warning() {
+        let p = parse(
+            r#"{
+                "glass": { "mode": "plasma", "appearance": "high", "scheme": 3 },
+                "top_bar": { "enabled": "yes", "height_px": null },
+                "dock": { "hover_effect": "spin", "label": 1, "pinned": 5, "icon_px": [] },
+                "clock": { "format": "", "seconds": "no" },
+                "monitors": "none",
+                "start_at_signin": "true"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(p.settings, Settings::default());
+        for key in [
+            "glass.mode", "glass.appearance", "glass.scheme", "top_bar.enabled", "top_bar.height_px",
+            "dock.hover_effect", "dock.label", "dock.pinned", "dock.icon_px", "clock.format", "clock.seconds",
+            "monitors", "start_at_signin",
+        ] {
+            assert!(p.warnings.iter().any(|w| w.starts_with(&format!("{key}:"))), "no warning for {key}: {:?}", p.warnings);
+        }
+        assert_eq!(p.warnings.len(), 13);
+    }
+
+    #[test]
+    fn one_bad_value_does_not_touch_the_others() {
+        let p = parse(r#"{"dock": {"icon_px": "big", "height_px": 100, "hover_effect": "grow"}}"#).unwrap();
+        assert_eq!(p.settings.dock.icon_px, 56);
+        assert_eq!(p.settings.dock.height_px, 100);
+        assert_eq!(p.settings.dock.hover_effect, HoverEffect::Grow);
+        assert_eq!(p.warnings.len(), 1);
+    }
+
+    #[test]
+    fn numbers_are_clamped_to_their_range() {
+        let p = parse(
+            r#"{"glass": {"appearance": 7, "opacity": -1},
+                "top_bar": {"height_px": 500},
+                "dock": {"icon_px": 1, "height_px": 1000, "magnification": 9.5}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.settings.glass.appearance, 1.0);
+        assert_eq!(p.settings.glass.opacity, 0.0);
+        assert_eq!(p.settings.top_bar.height_px, 64);
+        assert_eq!(p.settings.dock.icon_px, 24);
+        assert_eq!(p.settings.dock.height_px, 128);
+        assert_eq!(p.settings.dock.magnification, 2.0);
+        assert_eq!(p.warnings.len(), 6);
+    }
+
+    #[test]
+    fn integers_accept_a_fractional_value_by_rounding() {
+        let p = parse(r#"{"dock": {"icon_px": 56.6}}"#).unwrap();
+        assert_eq!(p.settings.dock.icon_px, 57);
+    }
+
+    #[test]
+    fn a_section_that_is_not_an_object_takes_the_defaults() {
+        let p = parse(r#"{"dock": [1], "glass": "x"}"#).unwrap();
+        assert_eq!(p.settings, Settings::default());
+        assert_eq!(p.warnings.len(), 2);
+    }
+
+    #[test]
+    fn pins_without_a_target_are_dropped() {
+        let p = parse(r#"{"dock": {"pinned": [{"name": "x"}, 4, {"path": "a.exe"}, {"aumid": "A!B", "path": ""}]}}"#).unwrap();
+        assert_eq!(p.settings.dock.pinned, vec![pin(None, Some("a.exe")), pin(Some("A!B"), None)]);
+        assert_eq!(p.warnings.len(), 2);
+    }
+
+    #[test]
+    fn text_that_is_not_an_object_is_an_error() {
+        assert!(matches!(parse("[]"), Err(Error::NotObject)));
+        assert!(matches!(parse("{\"dock\": "), Err(Error::Json(_))));
+        assert!(matches!(parse(""), Err(Error::Json(_))));
+    }
+
+    #[test]
+    fn changed_keys_name_the_difference() {
+        let a = Settings::default();
+        let mut b = a.clone();
+        assert!(changed_keys(&a, &b).is_empty());
+        b.dock.icon_px = 60;
+        b.glass.scheme = Scheme::Dark;
+        b.dock.pinned.push(pin(None, Some("a.exe")));
+        assert_eq!(changed_keys(&a, &b), ["dock.icon_px", "dock.pinned", "glass.scheme"]);
+    }
+
+    #[test]
+    fn merge_keeps_unknown_keys_and_overwrites_known_ones() {
+        let mut existing = serde_json::from_str::<Value>(r#"{"extra": 1, "dock": {"icon_px": 1, "sparkle": true}}"#).unwrap();
+        let new = to_value(&Settings::default());
+        let (Value::Object(e), Value::Object(n)) = (&mut existing, new) else { panic!() };
+        merge(e, n);
+        assert_eq!(e["extra"], 1);
+        assert_eq!(e["dock"]["sparkle"], true);
+        assert_eq!(e["dock"]["icon_px"], 56);
+    }
+}
