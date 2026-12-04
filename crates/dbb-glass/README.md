@@ -102,6 +102,16 @@ What `shaders/glass.wgsl` computes per pixel (the design with the derivations is
 - **Appearance.** One 0..1 value: sigma, veil amount and chroma follow it (table below).
 - **Opacity.** `opacity` (`shape.w`) multiplies the whole premultiplied output, film included.
 - **Spill** (default off): `spill * glow * backdrop(p + n * spill_dist_px)`, one fetch in the glow band.
+- **Overlay** (`overlay`, default off): what a static overlay over DWM's own backdrop brush needs (option B of the
+  look doc, "Default mode (option B): static overlay"). The pass reads no backdrop and draws no body: inside the
+  shape it writes one premultiplied layer, white at alpha `(L - b0 * dark) / (1 - b0)` where that is positive (the
+  hairlines and the glow), else black at alpha `dark - L / b0`, with `L` the edge light above and `b0`
+  (`Resolved::overlay_body`, 0.457 light and 0.118 dark at appearance 0.5) the body of the scheme at a typical
+  backdrop luma; over a DWM body of `b0` that gives the shader's `b0 * (1 - dark) + L` (within the 8-bit rounding of
+  the alpha). Outside it writes the same film as above. No lens, chroma, veil, blur or spill, and no shadow light cut
+  (it needs the backdrop's luma): set `shadow_opacity` per scheme instead. The scene plans it as an independent glass
+  with no blur chain, no snapshot and an empty footprint, so it is one pass, never dependent, and nothing drawn below
+  makes it so. `--set overlay=true` in the CLI.
 
 The reference's Fresnel factor and colour spread stay as options (`fresnel`, `dispersion`, both 0 by default). They
 use a normal derived from the lens height field `h(t) = lens_height_px * t^0.25`; the reference's own normal is
@@ -153,6 +163,7 @@ except where noted.
 | `shadow_radius_rel` | 0.09 | 0..0.3 | shadow fade length (14.4 px); grows the margin |
 | `shadow_offset_rel` | 0.02 | -0.1..0.1 | shadow offset, positive = down (3.2 px) |
 | `shadow_light_cut` | 0.7 | 0..1 | less shadow over bright backdrops |
+| `overlay` | false | | overlay-only output for option B (see "The look"); the blur settings and spill are then ignored |
 | `debug_rect` | false | | outline the draw rect in magenta (for tools; never set by a product build) |
 
 Removed with the retune (`GlassParams::set` answers `ParamError::Unknown`): `rim_falloff`, `rim_intensity`,
@@ -195,7 +206,7 @@ Uniform buffer, 13 vec4 = 208 bytes (`GLASS_UNIFORM_BYTES`, `struct Glass` in th
 | 8 `veil` | veil base r | g | b | veil amount |
 | 9 `tone` | veil slope | saturation | f0 | fresnel |
 | 10 `shadow` | opacity | radius px | offset px | light cut |
-| 11 `misc` | spill distance px | debug rect | unused | unused |
+| 11 `misc` | spill distance px | debug rect | overlay flag | overlay body `b0` |
 | 12 `light` | key x | key y | unused | unused |
 
 ## The scene
@@ -302,4 +313,5 @@ images and custom items.
 - `src/reference/params.rs` `RefParams` and its uniform packing (MIT-derived)
 - `tests/blur.rs` GPU tests of the blur chain
 - `tests/content/` GPU tests of the quads and the blit (one test binary: `main.rs`, `support.rs`, `quads.rs`, `blit.rs`)
-- `tests/scene/` GPU tests of the scene (one test binary: `main.rs`, `support.rs` and one file per topic)
+- `tests/scene/` GPU tests of the scene (one test binary: `main.rs`, `support.rs` and one file per topic; `overlay.rs`
+  is the overlay glass: one pass, no backdrop read, film equal to the glass's)

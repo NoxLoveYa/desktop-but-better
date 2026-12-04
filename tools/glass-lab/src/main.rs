@@ -16,6 +16,9 @@
 //!   --layers             instead of the default run, render the z-ordered layer demo scenes
 //!                        (Composite and Layer) into out/layers/*.png and check them; with
 //!                        --bench also print the layer rows L1-L5 after the timing table
+//!   --overlay            instead of the default run, render the overlay-only glass (option B of
+//!                        the look doc) against the shader's Layer output into out/overlay/*.png
+//!                        and check the doc's overlay acceptance
 //!
 //! A plain run also renders the flat-dark, flat-light, night and daylight backdrops and
 //! prints checks A (edge profile), B (adaptivity) and D (layer and blur self-tests).
@@ -27,6 +30,7 @@ mod cli;
 mod default_run;
 mod imageio;
 mod layers_demo;
+mod overlay;
 mod render;
 
 use std::process::ExitCode;
@@ -60,6 +64,11 @@ fn run() -> Result<(), String> {
         gpu.info.driver_info,
         gpu.timestamps
     );
+
+    if args.overlay {
+        // The overlay acceptance only: it makes its own flat backdrops.
+        return finish(&gpu, overlay::run(&gpu, &params, &args.out)?);
+    }
 
     if !args.quiet_diagnose && !args.appearance_sweep && !args.layers {
         diagnose::run(&params);
@@ -132,6 +141,11 @@ fn run() -> Result<(), String> {
         }
     }
 
+    finish(&gpu, failed_checks)
+}
+
+/// Waits for the GPU, prints the wgpu error count and turns errors and FAILED rows into `Err`.
+fn finish(gpu: &Gpu, failed_checks: usize) -> Result<(), String> {
     gpu.wait();
     println!("\nwgpu validation errors: {}", gpu.error_count());
     if gpu.error_count() > 0 {

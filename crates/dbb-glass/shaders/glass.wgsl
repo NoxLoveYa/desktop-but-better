@@ -25,6 +25,8 @@
 //      takes one texture fetch.
 //   9. Faint drop shadow outside the shape (part of the film), optional colour spill.
 //  10. Glass opacity multiplies the whole premultiplied output (`shape.w`, default 1).
+//  11. Overlay-only output (`misc.z`): the hairlines, glow and dark line as one white or black
+//      layer over a body that DWM draws, plus the film; no backdrop read at all.
 
 struct Glass {
     // xy: top-left of the draw rect in render-target pixels, zw: draw rect size in pixels.
@@ -49,7 +51,8 @@ struct Glass {
     tone: vec4f,
     // x: shadow opacity, y: shadow radius (px), z: shadow offset down (px), w: light cut.
     shadow: vec4f,
-    // x: spill distance (px), y: draw the draw-rect outline when > 0.5, zw: unused.
+    // x: spill distance (px), y: draw the draw-rect outline when > 0.5, z: overlay-only output
+    // when > 0.5, w: overlay body `b0` (the body the overlay is matched at, 0..1).
     misc: vec4f,
     // xy: unit direction towards the light (x right, y down), zw: unused.
     light: vec4f,
@@ -183,6 +186,34 @@ fn film_alpha(position: vec2f, dark: f32) -> f32 {
     return 1.0 - (1.0 - dark) * (1.0 - shadow);
 }
 
+// Edge light added to the body: the hairline (core) plus the inner glow, where the edge faces
+// towards or away from the light. None on the sides.
+fn edge_light(depth_px: f32, gradient: vec2f) -> f32 {
+    let facing_light = dot(gradient, glass.light.xy);
+    let up = angle_falloff(facing_light);
+    let down = angle_falloff(-facing_light);
+    let core_arg = depth_px / max(glass.rim.x, 0.001);
+    let core = exp(-core_arg * core_arg);
+    let glow = exp(-depth_px / max(glass.glow.x, 0.001));
+    return core * glass.rim.y * (up + glass.rim.z * down)
+        + glow * (glass.glow.y * up + glass.glow.z * down);
+}
+
+// Overlay-only glass inside the silhouette: premultiplied (grey colour, alpha) that, over a
+// body `b0` drawn by DWM, gives the body's `b0 * (1 - dark) + light`. White at alpha
+// `(light - b0 * dark) / (1 - b0)` where that is positive (the hairlines), else black at alpha
+// `dark - light / b0`. Over a body `b` other than `b0` it is off by `(b - b0) * (dark - alpha)`.
+fn overlay_layer(depth_px: f32, gradient: vec2f, dark: f32) -> vec2f {
+    let light = edge_light(depth_px, gradient);
+    let body = glass.misc.w;
+    let white = (light - body * dark) / max(1.0 - body, 0.001);
+    if (white > 0.0) {
+        let alpha = min(white, 1.0);
+        return vec2f(alpha, alpha);
+    }
+    return vec2f(0.0, saturate(dark - light / max(body, 0.001)));
+}
+
 @fragment
 fn frag_main(@builtin(position) coord: vec4f) -> @location(0) vec4f {
     let position = coord.xy - glass.target_rect.xy - glass.target_rect.zw * 0.5;
@@ -221,6 +252,13 @@ fn frag_main(@builtin(position) coord: vec4f) -> @location(0) vec4f {
     let depth_px = max(-edge_distance, 0.0);
     let gradient = rounded_box_gradient(position, half_size, corner_radius);
 
+    if (glass.misc.z > 0.5) {
+        // Overlay only: the glass part weighs `coverage`, the film outside the rest.
+        let drawn = overlay_layer(depth_px, gradient, dark);
+        let overlay_alpha = glass_coverage * drawn.y + film * (1.0 - glass_coverage);
+        return vec4f(vec3f(drawn.x * glass_coverage), overlay_alpha) * opacity;
+    }
+
     // Glass body: refracted backdrop, saturation, veil.
     let travel = lens_travel(depth_px);
     var body = refract_backdrop(position, gradient, depth_px, travel);
@@ -234,17 +272,10 @@ fn frag_main(@builtin(position) coord: vec4f) -> @location(0) vec4f {
     }
 
     // Edge light: strong where the edge faces the light or away from it, none on the sides.
-    let facing_light = dot(gradient, glass.light.xy);
-    let up = angle_falloff(facing_light);
-    let down = angle_falloff(-facing_light);
-    let core_arg = depth_px / max(glass.rim.x, 0.001);
-    let core = exp(-core_arg * core_arg);
-    let glow = exp(-depth_px / max(glass.glow.x, 0.001));
-    var light = vec3f(
-        core * glass.rim.y * (up + glass.rim.z * down)
-        + glow * (glass.glow.y * up + glass.glow.z * down));
+    var light = vec3f(edge_light(depth_px, gradient));
     if (glass.edge.w > 0.0) {
         // Optional colour spill from just outside the edge.
+        let glow = exp(-depth_px / max(glass.glow.x, 0.001));
         light += glass.edge.w * glow * sample_backdrop(position + gradient * glass.misc.x);
     }
 

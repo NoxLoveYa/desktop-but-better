@@ -39,10 +39,21 @@ pub struct ItemId(pub(crate) u32);
 ///   outside the shape) stays inside the draw rect, so it grows by 2 px: the bilinear taps
 ///   and a 1 px safety margin.
 ///
+/// * Overlay glass (`GlassParams::overlay`): it reads nothing, so the footprint is empty and
+///   nothing drawn below makes it dependent.
+///
 /// The reach follows the resolved blur (`Resolved::chain_sigma_px`, `decimation`). The result
 /// is clamped to the canvas; the clamp-to-edge sampler gives the same values from any
 /// canvas-sized source there.
 pub fn footprint(draw_rect: Rect, params: &GlassParams, canvas: [u32; 2]) -> Rect {
+    if params.overlay {
+        return Rect {
+            x: draw_rect.x,
+            y: draw_rect.y,
+            w: 0,
+            h: 0,
+        };
+    }
     let resolved = params.resolve();
     let by = if resolved.blurs() {
         resolved.blur_reach_px() + 1

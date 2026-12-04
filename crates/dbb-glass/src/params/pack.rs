@@ -86,7 +86,8 @@ impl GlassParams {
             unit(self.edge_dark),
             self.dark_width_px,
             self.dark_offset_px,
-            self.spill,
+            // The overlay reads no backdrop: no spill, and below no shadow light cut.
+            if self.overlay { 0.0 } else { self.spill },
             // 8 veil
             r.veil_base_rgb[0],
             r.veil_base_rgb[1],
@@ -101,12 +102,16 @@ impl GlassParams {
             self.shadow_opacity,
             r.shadow_radius_px,
             r.shadow_offset_px,
-            self.shadow_light_cut,
+            if self.overlay {
+                0.0
+            } else {
+                self.shadow_light_cut
+            },
             // 11 misc
             self.spill_dist_px,
             if self.debug_rect { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
+            if self.overlay { 1.0 } else { 0.0 },
+            if self.overlay { r.overlay_body } else { 0.0 },
             // 12 light
             key[0],
             key[1],

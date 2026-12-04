@@ -18,6 +18,7 @@ cargo run -- --appearance-sweep             # check C: pattern, wallpaper and ni
 cargo run -- --bench --no-render            # GPU timing table (timestamp queries), no PNGs
 cargo run -- --layers                       # z-ordered layer demo scenes -> out/layers/, with checks
 cargo run -- --bench --no-render --layers   # the timing table, then the layer rows L1-L5
+cargo run -- --overlay                      # overlay-only glass (option B) against the shader's Layer output -> out/overlay/
 cargo run -- --set appearance=0 --set scheme=0     # override any look parameter (names: the parameter table in the library README)
 cargo run -- --image C:\path\to.jpg
 cargo run -- --backend vulkan               # Vulkan instead of the default DX12
@@ -64,6 +65,7 @@ backdrops, 400x160 glass at the look defaults); the bands come from the macOS 27
 | C. appearance sweep | `cargo run -- --appearance-sweep` | blur at appearance 0 / 0.5 / 1 as band-contrast ratios of glass to backdrop |
 | D. layer and blur self-tests | `cargo run` (`src/render.rs`, `src/checks/blur.rs`) | layer over backdrop equals Composite, nothing changes outside the draw rect, premultiplied validity, blur against an exact CPU Gaussian |
 | layers | `cargo run -- --layers` | planner, idle, content above and below glass (see Layers below) |
+| overlay | `cargo run -- --overlay` (`src/overlay.rs`) | the overlay-only glass against the shader's Layer output over a flat DWM-style body (see Overlay below) |
 | bench | `cargo run -- --bench --no-render` | GPU time per pass; printed only, no pass or fail (the doc's 4.4 µs glass-pass budget is read by eye) |
 | unit tests | `cargo test` | parameter resolution and packing, the replica's edge profile, band maths of check C |
 
@@ -309,6 +311,38 @@ What the numbers say:
   roughly 14 µs for the dock, 28 µs with a dependent button. Both are still far below a 60 Hz frame, and nothing is
   drawn while idle.
 
+## Overlay
+
+`cargo run -- --overlay` checks `GlassParams::overlay` (the static overlay of option B, "Default mode (option B)" in
+`docs/liquid-glass-look.md`) instead of the default run. Per scheme (light, dark; everything else as `--set` gives it) the
+window is what DWM would draw: a flat desktop grey (153) with a flat body clipped to the glass shape. The reference is
+the shader's own Layer output over a flat backdrop that makes its body equal to that DWM body, over the desktop; the
+overlay is the overlay layer over the DWM window. Both are compared as 8-bit images per region of the 400x160 glass
+(`src/overlay.rs` has the region rules): outside the shape, the sides (vertical straight edge, 1 to 20 px deep), the
+hairlines (top and bottom straight edge) and the arcs. The silhouette's anti-aliased ring is printed, not gated. The
+first table is the body `b0` of the scheme; the second moves the DWM body 0.2 and 0.4 away from `b0` where the veil can
+make such a body. PNGs: `out/overlay/<scheme>-{reference,overlay,diff-x16,overlay-layer}.png`.
+
+Current run (RTX 5080, DX12, debug build; default look, 400x160 glass, draw rect 436x196, 640x360 canvas). `b0` is
+0.4566 (116.4 levels) for the light scheme and 0.1179 (30.1) for the dark one. Max and mean error in 8-bit levels over
+the pixels of each region (sides 1520 px, hairlines 10640, arcs 5936, outside 23532 px):
+
+| body | scheme | outside max | sides max | hairlines max / mean | arcs max / mean | edge ring max (not gated) |
+|---|---|---|---|---|---|---|
+| `b0` | light | 0 | 0 | 1 / 0.18 | 1 / 0.16 | 5 |
+| `b0` | dark | 0 | 1 | 1 / 0.53 | 1 / 0.35 | 13 |
+| `b0` +0.2 | light / dark | 0 / 0 | 1 / 1 | 10 / 6 | 20 / 18 | |
+| `b0` -0.2 | light | 0 | 1 | 10 | 19 | |
+| `b0` +0.4 | light / dark | 0 / 0 | 0 / 1 | 19 / 13 | 38 / 36 | |
+
+Bands: outside 0; sides 1 (the doc says 0, but the overlay stores its alpha in 8 bits, half a level of alpha times a
+body of 0.46 flips the rounded result on a few pixels: 0 of 1520 light, a few dark); hairlines and arcs 2 at `b0`; away
+from `b0` the error is `(b - b0) * (dark - alpha)`: `55 * offset + 2` on the hairlines (22 at 0.4, the doc) and
+`127.5 * offset + 2` on the arcs, where the overlay is often the black layer and `dark - alpha` reaches the dark line's
+0.5 (the doc analysed the top edge only; measured 38 and 36 at 0.4, the bound is 51). The two bodies the veil cannot make
+(light `b0` -0.4, dark `b0` -0.2 and -0.4: below `amount * base`) print n/a. The reference has no shadow light cut
+(`shadow_light_cut` 0), which the overlay cannot do: over a bright body the shader's shadow is up to 3 levels weaker.
+
 ## Files
 
 The library parts (shaders, `gpu`, `params`, `blur`, `renderer`, `content`, `scene`, `reference`) are in
@@ -334,6 +368,7 @@ The library parts (shaders, `gpu`, `params`, `blur`, `renderer`, `content`, `sce
 - `src/bench/mod.rs` timestamp-query benchmark: frames, statistics, measurement helpers
 - `src/bench/single.rs` the single-glass rows of the timing table
 - `src/bench/layers.rs` the layer rows L1 to L5
+- `src/overlay.rs` `--overlay`: the overlay glass against the shader's Layer output, per region, with PNGs
 - `src/layers_demo/mod.rs` `--layers`: the demo scenes, rendering in both modes, PNGs
 - `src/layers_demo/layout.rs` the demo scene builders (shared with the bench)
 - `src/layers_demo/render.rs` rendering one layout in Composite or Layer mode and reading the pixels back

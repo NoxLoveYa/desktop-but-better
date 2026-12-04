@@ -13,5 +13,6 @@ mod errors;
 mod events;
 mod images;
 mod layer_mode;
+mod overlay;
 mod single_glass;
 mod stacking;

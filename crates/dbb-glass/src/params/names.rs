@@ -41,7 +41,7 @@ impl std::error::Error for ParamError {}
 impl GlassParams {
     /// Sets one field from a `name=value` override of a command line. `name` is the field name
     /// (every field except `size_px`); numbers parse as `f32` (`margin_px` as an integer),
-    /// `blur_decimation` takes 0, 1, 2, 4 or 8, `debug_rect` takes `true` or `1`, and
+    /// `blur_decimation` takes 0, 1, 2, 4 or 8, `overlay` and `debug_rect` take `true` or `1`, and
     /// `light_dir` takes `x,y,z`. The value is stored as given: clamping happens where it is
     /// read, see [`GlassParams`].
     ///
@@ -104,6 +104,7 @@ impl GlassParams {
             "shadow_radius_rel" => self.shadow_radius_rel = num(value)?,
             "shadow_offset_rel" => self.shadow_offset_rel = num(value)?,
             "shadow_light_cut" => self.shadow_light_cut = num(value)?,
+            "overlay" => self.overlay = value == "true" || value == "1",
             "debug_rect" => self.debug_rect = value == "true" || value == "1",
             "light_dir" => {
                 let parts: Vec<f32> = value.split(',').filter_map(|p| p.parse().ok()).collect();

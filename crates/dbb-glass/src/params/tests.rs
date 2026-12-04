@@ -238,6 +238,48 @@ fn margin_covers_the_dark_line() {
 }
 
 #[test]
+fn overlay_reads_nothing_and_matches_the_body_of_its_scheme() {
+    let overlay = |scheme: f32| GlassParams {
+        overlay: true,
+        scheme,
+        spill: 0.2,
+        ..GlassParams::default()
+    };
+    // No blur, no spill margin: the draw rect is the shadow's 18 px, spill or not.
+    let r = overlay(1.0).resolve();
+    assert_eq!((r.sigma_px, r.blur_reach_px(), r.margin), (0.0, 0, 18));
+    assert!(!r.blurs());
+    // `b0`: the veil mix at luma 0.35 (light) and 0.10 (dark) at appearance 0.5, about 0.46 and
+    // 0.12 in the doc.
+    assert!((r.overlay_body - 0.457).abs() < 2e-3, "{}", r.overlay_body);
+    let dark = overlay(0.0).resolve().overlay_body;
+    assert!((dark - 0.1185).abs() < 2e-3, "{dark}");
+    // The overlay's own veil amount follows Appearance: more veil, more of the veil colour.
+    let tinted = GlassParams {
+        appearance: 1.0,
+        ..overlay(1.0)
+    };
+    assert!(tinted.resolve().overlay_body > r.overlay_body);
+
+    // Uniform: misc.z (float 46) is the flag, misc.w (47) is `b0`; spill (31) and the shadow's
+    // light cut (43) are off, so the shader reads no backdrop.
+    let rect = GlassParams::default().draw_rect([100, 100]);
+    let pack = |p: &GlassParams| p.pack(rect, [0.0; 2], [1000, 1000], rect);
+    let on = pack(&overlay(1.0));
+    assert_eq!([on[46], on[31], on[43]], [1.0, 0.0, 0.0]);
+    assert_eq!(on[47], r.overlay_body);
+    // Off: the uniform is what it was before the overlay existed.
+    let plain = pack(&GlassParams {
+        spill: 0.2,
+        ..GlassParams::default()
+    });
+    assert_eq!(
+        [plain[46], plain[47], plain[31], plain[43]],
+        [0.0, 0.0, 0.2, 0.7]
+    );
+}
+
+#[test]
 fn pack_clamps_what_the_shader_cannot_take() {
     let rect = GlassParams::default().draw_rect([100, 100]);
     let pack = |p: &GlassParams| p.pack(rect, [0.0; 2], [1000, 1000], rect);

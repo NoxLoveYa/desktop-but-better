@@ -18,6 +18,11 @@ pub(super) const VEIL_LIGHT_BASE: [f32; 3] = [0.59, 0.59, 0.60];
 pub(super) const VEIL_LIGHT_SLOPE: f32 = 0.53;
 pub(super) const VEIL_DARK_BASE: [f32; 3] = [0.12, 0.12, 0.14];
 pub(super) const VEIL_DARK_SLOPE: f32 = 0.50;
+/// Luma of the typical backdrop the overlay is matched at, light and dark scheme (the doc's
+/// "Default mode (option B)": `b0` is the veil mix at this luma).
+const OVERLAY_LUMA_LIGHT: f32 = 0.35;
+const OVERLAY_LUMA_DARK: f32 = 0.10;
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// Values worked out from `GlassParams` once per change (`GlassParams::resolve`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +41,11 @@ pub struct Resolved {
     pub veil_base_rgb: [f32; 3],
     /// Veil `slope` of `V(luma) = base + slope * luma`; the veil is lighter over dark content.
     pub veil_slope: f32,
+    /// Luma `b0`, 0..1, of the body the overlay (`GlassParams::overlay`) is matched at: the
+    /// veil mix over a grey backdrop of luma 0.35 (light scheme) or 0.10 (dark), mixed by
+    /// `scheme`. About 0.46 and 0.12 at appearance 0.5. A DWM body of this luma gets the
+    /// shader's hairlines and dark line exactly.
+    pub overlay_body: f32,
     /// Width of the lens band in px (`lens_depth_rel` times the shorter side).
     pub lens_depth_px: f32,
     /// How far the backdrop lookup moves inward at the edge, px.
@@ -162,7 +172,8 @@ impl GlassParams {
             self.appearance.clamp(0.0, 1.0)
         };
 
-        let sigma_px = if self.blur_scale > 0.0 {
+        // The overlay reads nothing, so it blurs nothing.
+        let sigma_px = if self.blur_scale > 0.0 && !self.overlay {
             sigma_rel(a) * min_side * self.blur_scale
         } else {
             0.0
@@ -188,6 +199,14 @@ impl GlassParams {
         let scheme = self.scheme.clamp(0.0, 1.0);
         let veil_base_rgb = [0, 1, 2].map(|c| lerp(VEIL_DARK_BASE[c], VEIL_LIGHT_BASE[c], scheme));
         let veil_slope = lerp(VEIL_DARK_SLOPE, VEIL_LIGHT_SLOPE, scheme);
+        // Body over a grey backdrop of luma `l`: `mix(l, saturate(base + slope * l), amount)`.
+        let grey = lerp(OVERLAY_LUMA_DARK, OVERLAY_LUMA_LIGHT, scheme);
+        let overlay_body: f32 = (0..3)
+            .map(|c| {
+                let veil = (veil_base_rgb[c] + veil_slope * grey).clamp(0.0, 1.0);
+                LUMA[c] * lerp(grey, veil, veil_amount)
+            })
+            .sum();
 
         let shadow_radius_px = self.shadow_radius_rel * min_side;
         let shadow_offset_px = self.shadow_offset_rel * min_side;
@@ -201,7 +220,7 @@ impl GlassParams {
             let reach = shadow_radius_px.max(0.0) + shadow_offset_px.abs();
             margin = margin.max(reach.ceil() as u32);
         }
-        if self.spill > 0.0 {
+        if self.spill > 0.0 && !self.overlay {
             margin = margin.max(self.spill_dist_px.max(0.0).ceil() as u32 + 1);
         }
         if self.edge_dark > 0.0 {
@@ -216,6 +235,7 @@ impl GlassParams {
             chroma,
             veil_base_rgb,
             veil_slope,
+            overlay_body,
             lens_depth_px: self.lens_depth_rel * min_side,
             lens_disp_px: unit(self.lens_disp_rel) * min_side,
             glow_width_px: self.glow_rel * min_side,

@@ -13,6 +13,7 @@ pub(crate) struct Args {
     pub(crate) quiet_diagnose: bool,
     pub(crate) appearance_sweep: bool,
     pub(crate) layers: bool,
+    pub(crate) overlay: bool,
 }
 
 pub(crate) fn parse_args() -> Result<Args, String> {
@@ -29,6 +30,7 @@ pub(crate) fn parse_args() -> Result<Args, String> {
         quiet_diagnose: false,
         appearance_sweep: false,
         layers: false,
+        overlay: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -54,6 +56,7 @@ pub(crate) fn parse_args() -> Result<Args, String> {
             "--quiet-diagnose" => args.quiet_diagnose = true,
             "--appearance-sweep" => args.appearance_sweep = true,
             "--layers" => args.layers = true,
+            "--overlay" => args.overlay = true,
             other => return Err(format!("unknown option {other}")),
         }
     }

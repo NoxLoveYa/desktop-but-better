@@ -152,6 +152,18 @@ pub struct GlassParams {
     pub shadow_offset_rel: f32,
     /// Less shadow over bright backdrops.
     pub shadow_light_cut: f32,
+    // Overlay.
+    /// Overlay-only glass (the default mode, option B, of `docs/liquid-glass-look.md`): the
+    /// pass draws only what does not depend on the backdrop, for a window whose body DWM's
+    /// host backdrop brush already blurs and veils. Premultiplied `(C, alpha)`: the hairlines
+    /// and the inner glow as white (or black) at the alpha that reproduces the shader's result
+    /// over a body of [`Resolved::overlay_body`], the dark line as black, and the film outside
+    /// the shape. No lens, no chroma, no veil, no blur, no spill and no backdrop read (the
+    /// shadow's `shadow_light_cut` does not apply: set `shadow_opacity` per scheme instead).
+    /// A scene plans it as an independent glass without blur chain, so it costs one pass and
+    /// never makes another glass dependent. `Appearance` still drives the veil amount inside
+    /// `overlay_body`; the blur settings are ignored.
+    pub overlay: bool,
     // Debug.
     /// Outline the draw rect (glass + margin) in magenta, for tools. Never set by a product
     /// build.
@@ -195,6 +207,7 @@ impl Default for GlassParams {
             shadow_radius_rel: 0.09,
             shadow_offset_rel: 0.02,
             shadow_light_cut: 0.7,
+            overlay: false,
             debug_rect: false,
         }
     }

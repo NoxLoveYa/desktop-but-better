@@ -429,6 +429,39 @@ fn footprint_without_blur_is_the_draw_rect_plus_two() {
 }
 
 #[test]
+fn overlay_glass_reads_nothing_and_is_never_dependent() {
+    let params = GlassParams {
+        overlay: true,
+        ..GlassParams::default()
+    };
+    let draw = params.draw_rect([300, 200]);
+    // No blur chain either, whatever Appearance says.
+    assert!(!params.resolve().blurs());
+    assert_eq!(footprint(draw, &params, CANVAS).w, 0);
+    let overlay = |n: u32, z: i32| {
+        let bounds = params.draw_rect([300, 200]);
+        PlanItem {
+            id: id(n),
+            z,
+            seq: u64::from(n),
+            bounds,
+            glass: Some(GlassGeom {
+                footprint: footprint(bounds, &params, CANVAS),
+                blurred: params.resolve().blurs(),
+            }),
+        }
+    };
+    // A quad right under it: a blurred glass would depend on it, the overlay does not.
+    let items = [quad(1, -1, rect(280, 180, 40, 40)), overlay(2, 0)];
+    for mode in [PlanMode::Composite, layer(true)] {
+        let p = plan(CANVAS, mode, &items);
+        assert_eq!(p.glass_plan(id(2)).unwrap().source, Source::Backdrop);
+        assert_eq!(p.work_region, None);
+        assert_eq!(p.pass_count(), 1);
+    }
+}
+
+#[test]
 fn footprint_pad_follows_the_resolved_blur() {
     // Default appearance: sigma 3 on a 400x160 glass, full resolution: kernel radius 10,
     // pad 10, footprint grows by 12.
