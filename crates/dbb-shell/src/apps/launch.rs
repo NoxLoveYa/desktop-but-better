@@ -1,0 +1,307 @@
+//! Launching and activating apps (docs/shell-design.md 6.1, W6a). The dock's left-click rules are a pure function
+//! ([`click_action`]); the calls into other processes are asynchronous: `ShellExecuteExW` runs on a short-lived thread
+//! of its own (a slow shortcut or a network share never stalls the UI), windows are restored and minimised with
+//! `ShowWindowAsync`, and `SetForegroundWindow` does not wait for the target.
+
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        Foundation::HWND,
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::{
+            Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
+            WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindowAsync, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL},
+        },
+    },
+};
+
+/// Prefix of the parsing name of an app in the "Applications" virtual folder (`shell:AppsFolder\<AUMID>`).
+const APPS_FOLDER: &str = "shell:AppsFolder\\";
+
+/// What a dock item points at: a pin of `dock.pinned` (`aumid`, `path`, `args`), or the image path of a running app.
+/// Both fields may be set; the AUMID is tried first, the path is the fallback.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub aumid: Option<String>,
+    pub path: Option<String>,
+    pub args: Option<String>,
+}
+
+/// One way to start (or draw the icon of) a [`Target`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    /// A file path or a `shell:AppsFolder\<AUMID>` parsing name.
+    pub file: String,
+    /// Command line arguments; only paths take them.
+    pub args: Option<String>,
+}
+
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+impl Target {
+    pub fn from_aumid(aumid: impl Into<String>) -> Self {
+        Self { aumid: Some(aumid.into()), ..Self::default() }
+    }
+
+    pub fn from_path(path: impl Into<String>) -> Self {
+        Self { path: Some(path.into()), ..Self::default() }
+    }
+
+    /// `None` for a pin with neither an AUMID nor a path.
+    pub fn from_pin(pin: &dbb_config::Pin) -> Option<Self> {
+        let t = Self { aumid: pin.aumid.clone(), path: pin.path.clone(), args: pin.args.clone() };
+        (!t.attempts().is_empty()).then_some(t)
+    }
+
+    /// The app identity a launch of this target will show up as (for `Tracker::launched`): the AUMID, else the path.
+    pub fn app_id(&self) -> Option<super::AppId> {
+        non_empty(&self.aumid)
+            .and_then(super::AppId::from_aumid)
+            .or_else(|| non_empty(&self.path).and_then(super::AppId::from_path))
+    }
+
+    /// The ways to reach the target, best first: the AUMID in the apps folder, then the path with its arguments.
+    pub fn attempts(&self) -> Vec<Attempt> {
+        let mut v = Vec::new();
+        if let Some(a) = non_empty(&self.aumid) {
+            v.push(Attempt { file: format!("{APPS_FOLDER}{a}"), args: None });
+        }
+        if let Some(p) = non_empty(&self.path) {
+            v.push(Attempt { file: p.to_string(), args: non_empty(&self.args).map(str::to_string) });
+        }
+        v
+    }
+}
+
+/// A window of an app as the click rules see it. `hwnd` is the raw window handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppWindow {
+    pub hwnd: isize,
+    pub minimized: bool,
+}
+
+impl From<&super::WindowInfo> for AppWindow {
+    fn from(w: &super::WindowInfo) -> Self {
+        Self { hwnd: w.hwnd, minimized: w.minimized }
+    }
+}
+
+impl AppWindow {
+    /// Reads the minimised state of a window now (`IsIconic` does not wait for the window's thread).
+    pub fn probe(hwnd: isize) -> Self {
+        // SAFETY: a plain call; a window that is gone gives false.
+        let minimized = unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool();
+        Self { hwnd, minimized }
+    }
+}
+
+/// What a left click on a dock icon does (6.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClickAction {
+    /// Not running: start the target.
+    Launch,
+    /// Already starting, nothing to activate yet: a second click does nothing.
+    Ignore,
+    /// Bring a window forward, restoring it first when it is minimised.
+    Activate { hwnd: isize, restore: bool },
+    /// The app is in front: minimise all its windows that are not minimised yet.
+    MinimizeAll(Vec<isize>),
+}
+
+/// Left-click rules. `windows` are the app's windows, most recently active first; `foreground` = the app owns the
+/// foreground window; `starting` = a launch is under way (its first window has not appeared).
+pub fn click_action(windows: &[AppWindow], foreground: bool, starting: bool) -> ClickAction {
+    let Some(first) = windows.first() else {
+        return if starting { ClickAction::Ignore } else { ClickAction::Launch };
+    };
+    if foreground {
+        let open: Vec<isize> = windows.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+        if !open.is_empty() {
+            return ClickAction::MinimizeAll(open);
+        }
+    }
+    ClickAction::Activate { hwnd: first.hwnd, restore: first.minimized }
+}
+
+/// Restores (only when minimised: `SW_RESTORE` would un-maximise a maximised window) and foregrounds a window.
+pub fn activate(hwnd: isize, restore: bool) {
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: plain calls on a handle that may be stale; failure is fine. `ShowWindowAsync` posts to the window's
+    // thread; `SetForegroundWindow` does not wait for it.
+    unsafe {
+        if restore {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Minimises windows, each asynchronously.
+pub fn minimize_all(hwnds: &[isize]) {
+    for &hwnd in hwnds {
+        // SAFETY: a plain asynchronous call on a handle that may be stale.
+        let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_MINIMIZE) };
+    }
+}
+
+/// Starts the target on a thread of its own. `done` runs on that thread with the outcome (post a message from it;
+/// never touch UI state): `Ok` as soon as the shell accepted the launch, `Err` with the last failure otherwise.
+pub fn launch(target: Target, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("dbb-launch".into()).spawn({
+        let target = target.clone();
+        move || done(launch_blocking(&target))
+    });
+    if let Err(e) = spawned {
+        log::error!("launch thread: {e}");
+    }
+}
+
+/// Performs a click action. `Launch` starts `target` through [`launch`]; the other actions ignore `done`.
+pub fn run(action: &ClickAction, target: &Target, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    match action {
+        ClickAction::Launch => launch(target.clone(), done),
+        ClickAction::Ignore => {}
+        ClickAction::Activate { hwnd, restore } => activate(*hwnd, *restore),
+        ClickAction::MinimizeAll(hwnds) => minimize_all(hwnds),
+    }
+}
+
+fn launch_blocking(target: &Target) -> Result<(), String> {
+    let attempts = target.attempts();
+    if attempts.is_empty() {
+        return Err("the target has neither an AUMID nor a path".into());
+    }
+    // SAFETY: balanced with `CoUninitialize` below; an STA is what the shell's verbs and handlers expect.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let mut last = String::new();
+    let mut result = Err(String::new());
+    for a in &attempts {
+        match shell_execute(a) {
+            Ok(()) => {
+                result = Ok(());
+                break;
+            }
+            Err(e) => last = format!("{}: {e}", a.file),
+        }
+    }
+    if com {
+        // SAFETY: pairs with the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
+    }
+    result.map_err(|_| last)
+}
+
+fn shell_execute(a: &Attempt) -> windows::core::Result<()> {
+    let file: Vec<u16> = a.file.encode_utf16().chain(Some(0)).collect();
+    let args: Option<Vec<u16>> = a.args.as_ref().map(|s| s.encode_utf16().chain(Some(0)).collect());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOASYNC: this thread ends right after the call, so the shell must not hand the work to another thread.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` and the strings it points at live across the call; the shell does not keep them.
+    unsafe { ShellExecuteExW(&mut info) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(hwnd: isize, minimized: bool) -> AppWindow {
+        AppWindow { hwnd, minimized }
+    }
+
+    #[test]
+    fn not_running_launches_once() {
+        assert_eq!(click_action(&[], false, false), ClickAction::Launch);
+        assert_eq!(click_action(&[], false, true), ClickAction::Ignore);
+        // A stale foreground flag changes nothing without windows.
+        assert_eq!(click_action(&[], true, false), ClickAction::Launch);
+    }
+
+    #[test]
+    fn a_background_app_comes_forward_on_its_most_recent_window() {
+        assert_eq!(
+            click_action(&[w(5, false), w(6, false)], false, false),
+            ClickAction::Activate { hwnd: 5, restore: false }
+        );
+    }
+
+    #[test]
+    fn a_minimised_most_recent_window_is_restored() {
+        assert_eq!(
+            click_action(&[w(5, true), w(6, false)], false, false),
+            ClickAction::Activate { hwnd: 5, restore: true }
+        );
+    }
+
+    #[test]
+    fn the_foreground_app_minimises_all_its_open_windows() {
+        assert_eq!(click_action(&[w(5, false)], true, false), ClickAction::MinimizeAll(vec![5]));
+        assert_eq!(
+            click_action(&[w(5, false), w(6, true), w(7, false)], true, false),
+            ClickAction::MinimizeAll(vec![5, 7])
+        );
+    }
+
+    #[test]
+    fn a_foreground_app_with_everything_minimised_is_restored_instead() {
+        assert_eq!(
+            click_action(&[w(5, true), w(6, true)], true, false),
+            ClickAction::Activate { hwnd: 5, restore: true }
+        );
+    }
+
+    #[test]
+    fn starting_does_not_block_activating_an_existing_window() {
+        assert_eq!(
+            click_action(&[w(5, false)], false, true),
+            ClickAction::Activate { hwnd: 5, restore: false }
+        );
+    }
+
+    #[test]
+    fn attempts_prefer_the_aumid_then_the_path() {
+        let t = Target {
+            aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
+            path: Some(r"C:\Windows\System32\calc.exe".into()),
+            args: Some("/x".into()),
+        };
+        assert_eq!(
+            t.attempts(),
+            vec![
+                Attempt { file: r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), args: None },
+                Attempt { file: r"C:\Windows\System32\calc.exe".into(), args: Some("/x".into()) },
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_and_blank_fields_are_ignored() {
+        let t = Target { aumid: Some("  ".into()), path: Some("a.exe".into()), args: Some("".into()) };
+        assert_eq!(t.attempts(), vec![Attempt { file: "a.exe".into(), args: None }]);
+        assert!(Target::default().attempts().is_empty());
+        assert!(Target::from_pin(&dbb_config::Pin::default()).is_none());
+    }
+
+    #[test]
+    fn the_app_id_follows_the_aumid_then_the_path() {
+        use super::super::AppId;
+        let both = Target { aumid: Some("A!B".into()), path: Some("C:/X.exe".into()), args: None };
+        assert_eq!(both.app_id(), Some(AppId::Aumid("a!b".into())));
+        assert_eq!(Target::from_path("C:/X.exe").app_id(), Some(AppId::Path("c:\\x.exe".into())));
+        assert_eq!(Target::default().app_id(), None);
+    }
+
+    #[test]
+    fn a_pin_maps_to_a_target() {
+        let pin = dbb_config::Pin { aumid: Some("A!B".into()), path: None, args: None, name: Some("x".into()) };
+        assert_eq!(Target::from_pin(&pin), Some(Target::from_aumid("A!B")));
+    }
+}
