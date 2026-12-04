@@ -1,0 +1,30 @@
+# Build settings for every crate in this repo (found from spikes/* because they sit under the root).
+# Machine-wide settings (jobs) live in ~/.cargo/config.toml.
+
+[build]
+# One target dir for all crates: wgpu, egui and windows compile once, not once per crate.
+# Relative paths in a config file resolve against the folder that holds `.cargo`, so this is
+# <repo root>/target from any crate. Never set a per-crate target dir.
+target-dir = "target"
+
+[target.x86_64-pc-windows-msvc]
+# LLD (ships with the toolchain) instead of link.exe: relink after a one-line change 1.39 -> 1.27 s median
+# (12 runs, glass-preview). Changing this setting rebuilds every dependency once (about 1 to 1.5 min).
+# Revert: delete the next line.
+linker = "rust-lld.exe"
+
+[profile.dev]
+# File and line in backtraces, no variable info: smaller objects, faster compile and link,
+# target dir 3.2 GB -> about 1.1 GB per crate.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies need no debug info at all.
+debug = false
+# Dependencies at opt-level 1: wgpu, egui and the png encoder run about 4x faster in debug builds
+# (glass-shader `cargo run`: 7-9 s -> 2.2 s). Costs a longer clean build, paid once per dependency change.
+opt-level = 1
+
+[profile.dev.package.glass-shader]
+# glass-preview builds glass-shader as a dependency; keep line numbers for its backtraces.
+debug = "line-tables-only"

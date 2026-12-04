@@ -27,3 +27,23 @@ desktop-but-better is a native Rust shell for Windows (top bar and dock) with a 
 
 - Use `cargo check` for quick checks.
 - Never use `--release` for iteration.
+
+## Builds and tests
+
+Repo root: `E:\project\desktop-but-better`. Every crate (`spikes/*`) shares the root `target/` through `.cargo/config.toml`
+(also: dev debug info reduced to line tables, dependencies at `opt-level = 1`, `rust-lld` as linker). Never set a
+per-crate `target-dir` or `CARGO_TARGET_DIR`; that would compile wgpu, egui and `windows` again for each crate.
+
+- Iterate with `cargo check`. Run `cargo test` and `cargo clippy` once, at the end of the work.
+- Run builds in the foreground with a long shell timeout. A clean build of both spikes takes about 2.3 minutes (137 s:
+  93 s for glass-preview with every dependency, 44 s more for the glass-shader binary); use a timeout of 300000 ms (about 2x)
+  for the first build after a clean, and 900000 ms otherwise. An incremental rebuild after a one-line change takes
+  1 to 2 s, a `cargo check` under 1 s.
+- Never poll with `Start-Sleep` loops. If a command moved to the background, wait for its completion notice.
+- Stop `glass-preview.exe` before rebuilding (`Stop-Process -Name glass-preview -ErrorAction SilentlyContinue`);
+  Windows locks the running exe and the link fails.
+- No `--release` for iteration.
+- Changing anything in `.cargo/config.toml` that reaches rustc (linker, profiles) rebuilds all dependencies once
+  (about 1 to 1.5 minutes). Do not toggle it back and forth.
+- Desktop self-tests (`glass-preview --snapshot`, `--drop-test`) open windows on the real desktop. Run them once, at the
+  end, not while iterating. Do not run them while the owner is using the preview.
