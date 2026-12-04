@@ -1325,6 +1325,105 @@ bar (12 levels) stays for an open.
   (`order`, `popups`, `cadence`, `content`, `fidelity`, `shadow`, `purity`, A1, A3 to A6): none was re-run, only the animation
   gate and its own idle and cost checks.
 
+## LB2b-4 results (the animator: minimise, restore, maximise, restore-down)
+
+**Verdict: built, and the acceptance gate FAILS for all four events.** Minimise and restore are close in the median (51.6 and
+50.6 dB blurred, bar 42) but about 45 % of their frames are over the 12-level bar and the worst ones (175 levels) are the frames
+where the window vanishes or appears; maximise and restore-down miss the median too (38.4 and 37.4 dB) and 61 and 75 % of their
+frames are over. The negative control fails as it must. Snap was not built (it needs the keyboard, see the end).
+
+What was built (`anim.rs`, `anim_curves.rs`, `thumb_tracker.rs`, `mirror_thumbs.rs` unchanged in shape; `selftest/anim.rs`,
+`anim_compare.rs`, `anim_actor.rs`):
+
+* `anim::Kind` has `Minimize`, `Restore`, `Maximize`, `RestoreDown`. A minimise is an exit (its thumbnail stays registered in its
+  old slot while the window is iconic, then goes at 172.2 ms, `vanishes_ms`); a restore shows nothing until 7 ms after the call
+  (`appears_ms`, DWM's first frame is at 12.6 ms) and then grows from the button with no fade; both scale about the button.
+* Maximise and restore-down are a **morph**: `Pose::frame` is the window's visible frame (`DWMWA_EXTENDED_FRAME_BOUNDS`)
+  interpolated from the old frame to the new one on a **table** of the progress (`anim_curves::MAXIMIZE_TABLE`,
+  `RESTORE_DOWN_TABLE`: median of 4 runs of the LB2b-2 CSVs, each lined up on its half-way time, sampled every 6 ms and every 2 ms in
+  the knee at 100 to 150 ms). One Bezier does not follow it (6 px rms; the table keeps the 10 % at 96 ms and the 207 px frame).
+  The thumbnail's source is the visible frame (`Pose::crop` cuts the 7 to 8 px invisible border: stretched with the window it
+  would be 30 px thick), without the shadow margin (DWM shows none during the morph), and always holds the whole window.
+* Events: `EVENT_SYSTEM_MINIMIZESTART` and `MINIMIZEEND`; for maximise and restore-down a location change of a window whose
+  `IsZoomed` differs from the stored one, outside a move or size loop (a window dragged out of maximised gets no morph). The old
+  frame is the last one seen (`rects`, `visibles`). A rebuild between the structural events of the call and the location change keeps
+  the old rectangle of such a window (the list would show the new one a frame early: it had been the 175 and 255 level frames at
+  maximise). **The minimise is announced after the window is already iconic**, so the first rebuild notices a registered window
+  that is iconic and not in the list and starts the animation there; `MINIMIZESTART` then moves its start (`Animator::retime`).
+* **The minimise target.** `RegisterShellHookWindow` was tried (a hidden window of ours, `HSHELL_GETMINRECT`): it is sent **only
+  at the restore, and with a garbage rectangle** ((91290522, 94436251)-(0, 0)), never at the minimise, so it cannot give the
+  button. Removed. The tracker uses `TrackerShared::button` when something sets it, else `fallback_button` (the middle of the
+  top edge of the taskbar of the window's monitor, 48 px at 96 DPI). The acceptance test measures the real one from a minimise of
+  its own window (`anim_compare::minimise_anchor`: scale anchor of the shrinking client box, 8 or 9 frames, spread 1.2 x 1.7 px):
+  **(-1147.8, 1391.6)** on the secondary monitor against the fallback's (-1280, 1392): the button is 130 px off the middle, and
+  there is no source for it in the product yet (open question 1 of the design note: the dock as shell hook window would answer it).
+  What the fallback costs in fidelity was not measured (the gate runs with the measured button).
+* Test windows (`--anim-events` with minimize, restore, maximize or restore-down): `WS_EX_NOACTIVATE | WS_EX_APPWINDOW`
+  (`SW_SHOWMINNOACTIVE` for the minimise, `SW_SHOWNOACTIVATE` for the restore, **`SetWindowPlacement` with `SW_SHOWMAXIMIZED`
+  and `SW_SHOWNORMAL`** for maximise and restore-down: `SW_MAXIMIZE` and `SW_RESTORE` activate), the window procedure vetoes
+  z-order changes during those calls (`WM_WINDOWPOSCHANGING`; they raise a topmost window above the mirror), and the foreground
+  window is read before and after every step (`GetForegroundWindow`). No input is sent and nothing is activated.
+
+### The gate (`--test anim --anim-events minimize,restore,maximize,restore-down --anim-kinds framed,dialog`)
+
+```
+live-backdrop --source mirror-thumbs --monitor secondary --bar dock --test anim --anim-events minimize,restore,maximize,restore-down --anim-kinds framed,dialog --anim-cycles 0
+```
+
+Secondary monitor (the logged region was `822x111 at (-1691, 1337)`, x < 0: not the primary), 240 Hz, shipped 60 fps cap, dock,
+flat white backdrop, debug build, idle priority, the owner playing on the primary monitor. Final code, one run.
+
+| kind, event | chains | blurred PSNR min / median | max level median / worst (bar 12) | frames over the bars |
+|---|---|---|---|---|
+| framed, minimise | 14 | 20.1 / 51.6 dB | 10.0 / 175.0 | 66 of 144 (46 %) |
+| framed, restore | 13 | 12.5 / 50.6 dB | 10.0 / 175.0 | 69 of 154 (45 %) |
+| framed, maximise | 11 | 3.4 / 38.4 dB | 12.3 / 255.0 | 136 of 222 (61 %) |
+| framed, restore-down | 11 | 8.2 / 37.4 dB | 17.5 / 175.0 | 161 of 214 (75 %) |
+| dialog, maximise | 3 | 0.9 / 40.4 dB | 19.6 / 255.0 | not counted |
+| dialog, restore-down | 3 | 4.9 / 5.7 dB | 227.0 / 230.4 | not counted |
+| dialog, minimise, restore | not run | | | an owned dialog has no taskbar button |
+
+`FAIL` on every row's two bars. Where the worst frames are (`out/anim-synth-<event>-framed.csv`): minimise 170 to 172 ms in 3 chains
+(168 to 175 levels: the window vanishes in one frame, the thumbnail a tick or less off) and 154 to 155 ms in 6 (40 to 120 levels, the
+last steep frames); restore 7 to 14 ms in every chain (130 to 175 levels: the first frame, the thumbnail comes before or after
+it); maximise at 8 to 12 ms in 4 chains (175 and 255 levels: the first frame after the call) and at 84 to 105 ms (76 to 112, the
+knee); restore-down at 6 to 7 ms in 3 chains (175) and at 47 to 49 and 172 to 174 ms (45 to 76). **Negative control** (`LB_ANIM=0 ...
+--expect fail`, framed, 5 chains): FAIL as it must, exit code 0, medians 12.5 / 13.5 / 13.1 / 11.4 dB (minimise / restore / maximise
+/ restore-down), worst 175 levels.
+
+**The foreground window.** Not once did a window of ours become the foreground window. Five chains were discarded because the
+foreground window changed to or from another program's window between two steps (VALORANT, Discord: the owner switching windows;
+those are listed in the output as `chain N discarded: FOREIGN`), and a chain that finds the foreground window to be one of ours stops
+the whole test (`ABORT`). The first version of the check stopped on any change and could not finish on a desktop in use; this is the
+only change to the brief's rule (abort when the foreground window changed): a foreign change aborts the chain, not the test.
+
+### What the numbers say, and what was not tried
+
+* The error is **timing, not geometry**: in a frame the mirror's client box and the screen's differ by 1 to 8 px in the steep parts
+  (minimise 154 ms: 381 against 385; maximise 88 ms: 100 against 105), and the blur turns a few px of a high-contrast box edge into
+  12 to 80 levels. The 12-level bar was set on the open, hide and close curves; a morph that moves 7 % of 1440 px per ms is 1 level
+  per 0.1 px of timing. The ticks are 16.7 ms apart under the 60 fps cap, a window that moves 15 px per frame is up to 16.7 ms stale,
+  and a step (the vanish at 172.2 ms, the appearance at 12.6 ms, the first morph frame) lands between two ticks. An **uncapped** run
+  (`--fps-cap 0`, 2 to 3 chains of each, before the foreign-foreground rule, which stopped it early) was no better (74 to 78 % of the frames
+  over for minimise and restore, with trims that were found under the cap), so the cap alone does not explain it. **Not tried:**
+  a tick placed on the step (a timer for `vanishes_ms` and `appears_ms`), trims per kind for the uncapped clock, a per-kind lead
+  searched on the whole curve, and a judge bar for a step (one frame of a window of 100 px that is there or not).
+* Trims found here: minimise 0.5 frame, restore 0.6 frame (`Kind::lead_trim_frames`), by the client boxes of the mirror and the
+  screen at 3 to 4 chains; maximise and restore-down were **not calibrated** (left at 0.0).
+* **Dialog restore-down is wrong from the start** (5.7 dB median, the thumbnail's box is far from the screen's all along): the
+  cause was not found. The dialog's maximise is as bad as the framed window's. A dialog's frame bounds, owner or `WS_POPUP`
+  placement (`SetWindowPlacement` of a popup with a caption) are the suspects; not checked.
+* Not measured: **snap** (`SendInput` Win+Left is out of scope here: the keyboard); minimise with the top bar (the secondary
+  monitor's region for a top bar reaches the primary monitor, as in LB2b-3); with the Windows taskbar hidden; **the real activating
+  paths** (a title-bar click or a program's own `ShowWindow(SW_MAXIMIZE)`, which activates; here the test windows cannot activate);
+  the CPU per animation of the four kinds (`--anim-cycles` is the open/close cost check); DPI other than 96.
+* The idle checks pass (0 clock wake-ups, 0 mirror frames in 3 s). `cargo test -p live-backdrop`: **171 tests pass** (new: 4 for
+  the poses of `anim`, 2 for the tables and `appears_ms` of `anim_curves`, 1 for `minimise_anchor`, 2 for `thumb_tracker`);
+  `cargo clippy -p live-backdrop --all-targets`: clean.
+
+Debug aid: `LB_LOG_*` switches used during the work were removed; `out/anim-synth-<event>-<kind>.csv` (one row per frame) has the
+numbers behind the table.
+
 ## A2 NVIDIA check: steps for the owner
 
 Not run, not claimed. M2 passed its gates, so this is the check that decides whether it can ship: does a window capture of a

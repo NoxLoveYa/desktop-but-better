@@ -225,6 +225,11 @@ impl ThumbSet {
         self.thumbs.iter().any(|t| t.src == src)
     }
 
+    /// The windows whose thumbnails are registered, bottom to top.
+    pub fn windows(&self) -> impl Iterator<Item = isize> + '_ {
+        self.thumbs.iter().map(|t| t.src)
+    }
+
     /// How many thumbnails are registered.
     pub fn len(&self) -> usize {
         self.thumbs.len()
@@ -576,17 +581,17 @@ mod tests {
         let window = r(200, 100, 400, 300);
         let (src, plain) = layout_thumbnail(window, m, region()).unwrap();
         // The identity pose is the plain layout.
-        let identity = Pose { scale: 1.0, anchor: (250.0, 120.0), opacity: 1.0 };
+        let identity = Pose::scaled(1.0, (250.0, 120.0), 1.0);
         assert_eq!(layout_posed(window, m, region(), Some(&identity)), Some((src, plain)));
         // Half size about the top-left of the grown rectangle (152, 60): the same source, a
         // destination of half the size whose corner stays put.
-        let half = Pose { scale: 0.5, anchor: (152.0, 60.0), opacity: 1.0 };
+        let half = Pose::scaled(0.5, (152.0, 60.0), 1.0);
         let (src2, dst2) = layout_posed(window, m, region(), Some(&half)).unwrap();
         assert_eq!(src2, src);
         assert_eq!((dst2.left, dst2.top), (152 - 100, 60 - 50));
         assert_eq!((dst2.width(), dst2.height()), (148, 164));
         // Scaled out of the region: no thumbnail (the plain window reaches it).
-        let gone = Pose { scale: 0.01, anchor: (-5000.0, -5000.0), opacity: 1.0 };
+        let gone = Pose::scaled(0.01, (-5000.0, -5000.0), 1.0);
         assert!(layout_posed(window, m, region(), Some(&gone)).is_none());
     }
 

@@ -33,13 +33,14 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            GetClientRect, GetMessageW, LoadCursorW, PostMessageW, PostQuitMessage,
+            GetClientRect, GetMessageW, GetWindowPlacement, SetWindowPlacement, LoadCursorW, PostMessageW, PostQuitMessage,
             RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
             CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, LWA_ALPHA, MSG, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE,
-            SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+            SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WINDOWPOS, WM_WINDOWPOSCHANGING, WINDOW_EX_STYLE, WINDOW_STYLE,
             WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_CAPTION,
-            WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
             WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
         },
     },
@@ -141,6 +142,8 @@ pub struct CallTimes {
 
 type Command = (Action, Sender<CallTimes>);
 
+
+
 /// A test window and its thread. Dropping it destroys the window and joins the thread.
 pub struct Actor {
     pub kind: WindowKind,
@@ -154,6 +157,8 @@ pub struct Actor {
 const WM_COMMAND_READY: u32 = WM_APP + 3;
 
 thread_local! {
+    /// The window procedure of this thread's window vetoes z-order changes while this is set (`keep_z`).
+    static LOCK_Z: Cell<bool> = const { Cell::new(false) };
     static BRUSH: Cell<HBRUSH> = const { Cell::new(HBRUSH(std::ptr::null_mut())) };
 }
 
@@ -175,11 +180,23 @@ impl Actor {
         client: (i32, i32, u32, u32),
         colour: [u8; 3],
     ) -> Result<Self, String> {
+        Self::start_options(kind, client, colour, false)
+    }
+
+    /// [`start_coloured`](Self::start_coloured) with `passive`: the window gets `WS_EX_NOACTIVATE`, so no
+    /// call (`SW_MAXIMIZE`, `SW_RESTORE`) can make it the foreground window of a desktop in use, and
+    /// `WS_EX_APPWINDOW`, so it keeps its taskbar button (the minimise goes to it).
+    pub fn start_options(
+        kind: WindowKind,
+        client: (i32, i32, u32, u32),
+        colour: [u8; 3],
+        passive: bool,
+    ) -> Result<Self, String> {
         let (commands, rx) = mpsc::channel::<Command>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(isize, Option<isize>), String>>();
         let thread = thread::Builder::new()
             .name(format!("anim-{}", kind.name()))
-            .spawn(move || actor_thread(kind, client, colour, rx, ready_tx))
+            .spawn(move || actor_thread(kind, client, colour, passive, rx, ready_tx))
             .map_err(|e| format!("spawn actor thread: {e}"))?;
         let (hwnd, owner) = ready_rx
             .recv()
@@ -274,6 +291,7 @@ fn create_one(
     kind: WindowKind,
     client: (i32, i32, u32, u32),
     owner: Option<HWND>,
+    passive: bool,
 ) -> Result<HWND, String> {
     let instance =
         unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -300,7 +318,10 @@ fn create_one(
     };
     // Registered once per class; a second window of the class gets "class exists", harmless.
     unsafe { RegisterClassExW(&class) };
-    let (ex, style) = kind.styles();
+    let (mut ex, style) = kind.styles();
+    if passive {
+        ex |= WS_EX_NOACTIVATE | WS_EX_APPWINDOW;
+    }
     // The outer size that gives the wanted client area.
     let mut outer = RECT {
         left: 0,
@@ -348,6 +369,7 @@ fn actor_thread(
     kind: WindowKind,
     client: (i32, i32, u32, u32),
     colour: [u8; 3],
+    passive: bool,
     commands: Receiver<Command>,
     ready: Sender<Result<(isize, Option<isize>), String>>,
 ) {
@@ -360,7 +382,7 @@ fn actor_thread(
     });
     // A dialog is owned by a window that is never shown.
     let owner = if kind == WindowKind::Dialog {
-        match create_one(WindowKind::Framed, client, None) {
+        match create_one(WindowKind::Framed, client, None, false) {
             Ok(h) => Some(h),
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -370,7 +392,7 @@ fn actor_thread(
     } else {
         None
     };
-    let hwnd = match create_one(kind, client, owner) {
+    let hwnd = match create_one(kind, client, owner, passive) {
         Ok(h) => h,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -417,11 +439,40 @@ fn actor_thread(
     });
 }
 
+/// `SetWindowPlacement` with the window' own placement and show command `cmd`: maximises or restores
+/// it without the activation `ShowWindow(SW_MAXIMIZE)` and `SW_RESTORE` imply.
+fn set_show(hwnd: HWND, cmd: SHOW_WINDOW_CMD) {
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetWindowPlacement(hwnd, &mut placement).is_ok() {
+            placement.showCmd = cmd.0 as u32;
+            let _ = SetWindowPlacement(hwnd, &placement);
+        }
+    }
+}
+
+/// Runs `f` with the window procedure refusing every change of the window's z-order: those calls (restore,
+/// maximise, restore down) raise a topmost window to the top of its band, above the mirror, and for a
+/// moment the mirror would have no window.
+fn keep_z(f: impl FnOnce()) {
+    LOCK_Z.with(|l| l.set(true));
+    f();
+    LOCK_Z.with(|l| l.set(false));
+}
+
 fn perform(hwnd: HWND, action: Action) {
     unsafe {
         match action {
-            Action::Show | Action::Restore => {
+            Action::Show => {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            Action::Restore => {
+                keep_z(|| {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                });
             }
             Action::Hide => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -429,12 +480,8 @@ fn perform(hwnd: HWND, action: Action) {
             Action::Minimize => {
                 let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
             }
-            Action::Maximize => {
-                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-            }
-            Action::RestoreDown => {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
+            Action::Maximize => keep_z(|| set_show(hwnd, SW_SHOWMAXIMIZED)),
+            Action::RestoreDown => keep_z(|| set_show(hwnd, SW_SHOWNORMAL)),
             Action::Destroy => {
                 let _ = DestroyWindow(hwnd);
             }
@@ -449,6 +496,14 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_WINDOWPOSCHANGING => {
+            if LOCK_Z.with(Cell::get) {
+                // Safety: for this message `lParam` points to the `WINDOWPOS` the system is about to apply.
+                let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+                pos.flags |= SWP_NOZORDER;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         WM_PAINT => {

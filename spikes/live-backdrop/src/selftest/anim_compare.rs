@@ -385,6 +385,62 @@ pub fn compare(
     out
 }
 
+/// The box `(x0, y0, x1, y1)` (inclusive pixels) of the pixels of a BGRA frame that are at least half way
+/// from white to the client colour `rgb` along the blue-red axis (the client colour is bluish, the title
+/// bar and the shadow are grey), `None` when there is none.
+pub fn client_box(bgra: &[u8], w: usize, h: usize, rgb: [u8; 3]) -> Option<(usize, usize, usize, usize)> {
+    let axis = i32::from(rgb[2]) - i32::from(rgb[0]);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    let mut count = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            if i32::from(bgra[i]) - i32::from(bgra[i + 2]) > axis / 2 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+                count += 1;
+            }
+        }
+    }
+    (count > 0).then_some((x0, y0, x1, y1))
+}
+
+/// What a screen frame says about a minimise's scale anchor (LB2b-4): the client area of a window that
+/// shrinks about a fixed point `P` is a box of the client colour, `s` times its unscaled size, with its
+/// centre at `P + s (centre - P)`. Given the frame (`w` x `h` BGRA, its top-left corner at `origin` on the
+/// screen), the unscaled client rectangle `client` (`x, y, w, h`) and its colour `rgb`, this finds the box
+/// and returns `(s, Px, Py)`. `None` unless the box is whole (it touches no edge of the frame, is at least
+/// 16 px wide and has the client's aspect ratio) and the window is small enough for `P` to be well
+/// conditioned (`s` between 0.03 and 0.6).
+pub fn minimise_anchor(
+    bgra: &[u8],
+    w: usize,
+    h: usize,
+    origin: (i32, i32),
+    client: (i32, i32, u32, u32),
+    rgb: [u8; 3],
+) -> Option<(f64, f64, f64)> {
+    let (x0, y0, x1, y1) = client_box(bgra, w, h, rgb)?;
+    // The sides must be whole; the top may be cut by the frame (a region is a thin strip and the window
+    // flies in from above), the bottom edge then says where the box is.
+    if x0 == 0 || x1 + 1 >= w || y1 + 1 >= h {
+        return None;
+    }
+    let (bw, bh) = ((x1 + 1 - x0) as f64, (y1 + 1 - y0) as f64);
+    let s = bw / f64::from(client.2);
+    let aspect = (bh / bw) / (f64::from(client.3) / f64::from(client.2));
+    if bw < 16.0 || (y0 > 0 && !(0.92..=1.08).contains(&aspect)) || !(0.03..=0.6).contains(&s) {
+        return None;
+    }
+    let centre_x = f64::from(origin.0) + (x0 + x1 + 1) as f64 / 2.0;
+    let bottom = f64::from(origin.1) + (y1 + 1) as f64;
+    let c0x = f64::from(client.0) + f64::from(client.2) / 2.0;
+    let b0 = f64::from(client.1) + f64::from(client.3);
+    Some((s, (centre_x - s * c0x) / (1.0 - s), (bottom - s * b0) / (1.0 - s)))
+}
+
 /// Minimum, median and maximum of a series (`None` when empty). Infinite values (identical frames)
 /// take part: a median of "inf" is a series of exact frames.
 pub fn min_median_max(values: &[f64]) -> Option<(f64, f64, f64)> {
@@ -491,6 +547,43 @@ mod tests {
         let (db, got_max) = blurred_diff(&a, &b, W, H, sigma);
         assert!((got_max - max).abs() < 1e-2, "{got_max} against {max}");
         assert!((db - want_db).abs() < 1e-3, "{db} against {want_db}");
+    }
+
+    #[test]
+    fn the_anchor_of_a_shrinking_window_is_read_from_its_client_box() {
+        // A 480 x 320 client at (640, 300) shrunk to 0.1 about (1390, 1392): a 48 x 32 box whose centre is
+        // (1390 + 0.1 (880 - 1390), 1392 + 0.1 (460 - 1392)) = (1339, 1298.8). The frame is 200 x 100 at
+        // (1250, 1250): x 65..113, y 33..65 (the box is painted on whole pixels, a quarter off).
+        let (fw, fh) = (200usize, 100usize);
+        let mut img = vec![255u8; fw * fh * 4];
+        for y in 33..65 {
+            for x in 65..113 {
+                let i = (y * fw + x) * 4;
+                img[i..i + 3].copy_from_slice(&[160, 100, 80]); // BGR of (80, 100, 160)
+            }
+        }
+        let (s, px, py) = minimise_anchor(&img, fw, fh, (1250, 1250), (640, 300, 480, 320), [80, 100, 160]).expect("a box");
+        assert!((s - 0.1).abs() < 1e-9);
+        assert!((px - 1390.0).abs() < 2.0 && (py - 1392.0).abs() < 2.0, "({px}, {py})");
+        // The same box with its top cut off by the frame (the frame starts at row 40, in the middle of
+        // the box) still gives the anchor, from its bottom edge and its width.
+        let cut_top = &img[(40 * fw * 4)..];
+        let (s2, px2, py2) =
+            minimise_anchor(cut_top, fw, fh - 40, (1250, 1290), (640, 300, 480, 320), [80, 100, 160]).expect("cut top");
+        assert!((s2 - 0.1).abs() < 1e-9);
+        assert!((px2 - 1390.0).abs() < 2.0 && (py2 - 1392.0).abs() < 2.0, "({px2}, {py2})");
+        // A box whose side touches the frame's edge is cut off: nothing is claimed. Neither is a window
+        // that has not shrunk yet, and an empty frame.
+        let mut cut = img.clone();
+        for y in 33..65 {
+            for x in 0..65 {
+                let i = (y * fw + x) * 4;
+                cut[i..i + 3].copy_from_slice(&[160, 100, 80]);
+            }
+        }
+        assert!(minimise_anchor(&cut, fw, fh, (1250, 1250), (640, 300, 480, 320), [80, 100, 160]).is_none());
+        assert!(minimise_anchor(&vec![255u8; fw * fh * 4], fw, fh, (0, 0), (640, 300, 480, 320), [80, 100, 160]).is_none());
+        assert!(minimise_anchor(&img, fw, fh, (1250, 1250), (640, 300, 4800, 3200), [80, 100, 160]).is_none());
     }
 
     #[test]

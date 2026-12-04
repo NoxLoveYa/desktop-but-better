@@ -19,7 +19,8 @@ use crate::{
     windows_set::Rect,
 };
 
-/// The three events this package plays (minimise, restore, maximise and restore-down are LB2b-4).
+/// The events this animator plays: open, hide, close (LB2b-3), minimise, restore, maximise and
+/// restore-down (LB2b-4). Snap needs the keyboard to be measured and is not played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The first show of a window: fades in and grows to its size.
@@ -28,6 +29,15 @@ pub enum Kind {
     Hide,
     /// `DestroyWindow`: the same as `Hide`; DWM blanks the thumbnail 174 ms after the call.
     Close,
+    /// `EVENT_SYSTEM_MINIMIZESTART`: shrinks about the taskbar button and vanishes in one frame; DWM keeps
+    /// the thumbnail drawn.
+    Minimize,
+    /// `EVENT_SYSTEM_MINIMIZEEND`: grows from the taskbar button, no fade.
+    Restore,
+    /// The window became zoomed: its rectangle morphs from the old one to the maximised one.
+    Maximize,
+    /// The window stopped being zoomed: the morph backwards.
+    RestoreDown,
 }
 
 impl Kind {
@@ -36,14 +46,19 @@ impl Kind {
             Kind::Open => Event::Open,
             Kind::Hide => Event::Hide,
             Kind::Close => Event::Close,
+            Kind::Minimize => Event::Minimize,
+            Kind::Restore => Event::Restore,
+            Kind::Maximize => Event::Maximize,
+            Kind::RestoreDown => Event::RestoreDown,
         }
     }
 
     /// The window leaves: its thumbnail has to stay in the list, at its old place in the z-order, until
-    /// the animation is over.
+    /// the animation is over (a minimised window is not in the window list either).
     pub fn is_exit(self) -> bool {
-        self != Kind::Open
+        matches!(self, Kind::Hide | Kind::Close | Kind::Minimize)
     }
+
 
     /// How many compositor frames this kind's poses are evaluated ahead of the common lead
     /// (`thumb_tracker::DEFAULT_LEAD_FRAMES`), calibrated by `--test anim --anim-events open,hide,close`:
@@ -59,17 +74,39 @@ impl Kind {
             Kind::Open => 0.0,
             Kind::Hide => -0.1,
             Kind::Close => -0.25,
+            // LB2b-4: found from the boxes of the mirror and the screen (README, "LB2b-4 results").
+            Kind::Minimize => 0.5,
+            Kind::Restore => 0.6,
+            Kind::Maximize | Kind::RestoreDown => 0.0,
         }
     }
 }
 
 /// How a thumbnail is drawn during an animation: the grown window rectangle is scaled by `scale` about
-/// `anchor` (virtual-desktop pixels) and drawn at `opacity` (0 to 1).
+/// `anchor` (virtual-desktop pixels) and drawn at `opacity` (0 to 1). A morph (maximise, restore-down)
+/// has a `frame` instead: the window's rectangle now, the thumbnail's content stretched into it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub scale: f32,
     pub anchor: (f32, f32),
     pub opacity: f32,
+    /// `[left, top, right, bottom]` of the window's rectangle (virtual-desktop pixels, fractional). When
+    /// set, `scale` and `anchor` are unused, and the window is laid out without its shadow (DWM shows none
+    /// during the morph: a maximised window has none, and a restored one gets it back at the end).
+    pub frame: Option<[f32; 4]>,
+    /// With `frame`: how far the visible frame of the window lies inside its rectangle, `[left, top, right,
+    /// bottom]` pixels (the invisible resize border: 7 px left, right and bottom of a normal window, 8 px
+    /// all round of a maximised one). `frame` is the visible frame, so the source is the visible frame too:
+    /// stretching the border along with the window would make it 30 px thick.
+    pub crop: [i32; 4],
+}
+
+#[cfg(test)]
+impl Pose {
+    /// A pose that scales about a point.
+    pub fn scaled(scale: f32, anchor: (f32, f32), opacity: f32) -> Self {
+        Self { scale, anchor, opacity, frame: None, crop: [0; 4] }
+    }
 }
 
 /// How far the source span of a thumbnail may move from the nominal one (the window grown by the shadow
@@ -99,7 +136,9 @@ fn fit_axis(origin: f32, scale: f32, len: i32, nominal: (i32, i32)) -> (i32, i32
     // 1. The lengths.
     let nominal_len = nominal.1 - nominal.0;
     let mut lengths = (nominal_len, (scale * nominal_len as f32).round() as i32, f32::INFINITY);
-    for n in (nominal_len - SOURCE_SLACK).max(2)..=nominal_len + SOURCE_SLACK {
+    // The source always holds the whole window (`0..len`): with no margin (a morph) a source that stops
+    // short cuts the window off, scaled up by the whole scale.
+    for n in (nominal_len - SOURCE_SLACK).max(len).max(2)..=nominal_len + SOURCE_SLACK {
         for m in ((scale * n as f32).round() as i32 - 1).max(1)..=(scale * n as f32).round() as i32 + 1 {
             let off = (m as f32 / n as f32 - scale).abs();
             // Less ratio error wins; the same only with a length nearer the nominal.
@@ -113,7 +152,10 @@ fn fit_axis(origin: f32, scale: f32, len: i32, nominal: (i32, i32)) -> (i32, i32
     let (n, m) = (lengths.0, lengths.1);
     // 2. The position.
     let mut best = (nominal.0, nominal.0 + n, 0, 0, f32::INFINITY);
-    for s0 in nominal.0 - SOURCE_SLACK..=nominal.0 + SOURCE_SLACK {
+    for s0 in nominal.0 - SOURCE_SLACK..=(nominal.0 + SOURCE_SLACK).min(0) {
+        if s0 + n < len {
+            continue;
+        }
         let lo0 = exact(s0 as f32).round() as i32;
         for lo in lo0 - 1..=lo0 + 1 {
             let got = |p: f32| lo as f32 + (p - s0 as f32) * m as f32 / n as f32;
@@ -146,24 +188,30 @@ impl Pose {
     /// the destination on the screen, both whole pixels, chosen so that the window's own edges land as close
     /// as possible to where the exact scale puts them (`fit_axis`).
     pub fn fit(&self, window: Rect, margin: Margin) -> (Rect, Rect) {
-        let (ox, oy) = (
-            self.anchor.0 + self.scale * (window.left as f32 - self.anchor.0),
-            self.anchor.1 + self.scale * (window.top as f32 - self.anchor.1),
-        );
-        let (s0x, s1x, left, right) = fit_axis(
-            ox,
-            self.scale,
-            window.width(),
-            (-margin.left, window.width() + margin.right),
-        );
-        let (s0y, s1y, top, bottom) = fit_axis(
-            oy,
-            self.scale,
-            window.height(),
-            (-margin.top, window.height() + margin.bottom),
-        );
+        // A morph has its own rectangle (two scales) and no shadow; a scale is about the anchor.
+        // A morph has its own rectangle (two scales), no shadow and the visible frame as its source; a scale
+        // is about the anchor.
+        let (margin, crop, ox, oy, sx, sy, w, h) = match self.frame {
+            Some([l, t, r, b]) => {
+                let [cl, ct, cr, cb] = self.crop;
+                let (w, h) = ((window.width() - cl - cr).max(1), (window.height() - ct - cb).max(1));
+                (Margin::ZERO, self.crop, l, t, (r - l) / w as f32, (b - t) / h as f32, w, h)
+            }
+            None => (
+                margin,
+                [0; 4],
+                self.anchor.0 + self.scale * (window.left as f32 - self.anchor.0),
+                self.anchor.1 + self.scale * (window.top as f32 - self.anchor.1),
+                self.scale,
+                self.scale,
+                window.width(),
+                window.height(),
+            ),
+        };
+        let (s0x, s1x, left, right) = fit_axis(ox, sx, w, (-margin.left, w + margin.right));
+        let (s0y, s1y, top, bottom) = fit_axis(oy, sy, h, (-margin.top, h + margin.bottom));
         (
-            Rect { left: s0x, top: s0y, right: s1x, bottom: s1y },
+            Rect { left: s0x + crop[0], top: s0y + crop[1], right: s1x + crop[0], bottom: s1y + crop[1] },
             Rect { left, top, right, bottom },
         )
     }
@@ -187,6 +235,13 @@ pub struct Animation {
     /// animation keeps its slot directly above the first of them that is in the thumbnail list, or at
     /// the bottom when none is). Empty for a window that arrives.
     pub under: Vec<isize>,
+    /// Maximise and restore-down: the window's visible frame before the change (`rect` is the window rectangle
+    /// after it, `visible` its visible frame).
+    pub from: Option<Rect>,
+    pub visible: Option<Rect>,
+    /// Minimise and restore: the point the window shrinks to and grows from (the taskbar button),
+    /// virtual-desktop pixels. `None`: the centre of `rect`.
+    pub button: Option<(f32, f32)>,
 }
 
 impl Animation {
@@ -210,7 +265,8 @@ impl Animation {
             Anchor::WindowCentre { dx, dy } => {
                 (centre.0 + dx * self.dpi_scale, centre.1 + dy * self.dpi_scale)
             }
-            Anchor::None | Anchor::TaskbarButton => centre,
+            Anchor::TaskbarButton => self.button.unwrap_or(centre),
+            Anchor::None => centre,
         }
     }
 
@@ -218,24 +274,41 @@ impl Animation {
     pub fn pose_at(&self, now: i64) -> Pose {
         let t = self.elapsed_ms(now);
         let curves = self.curves();
+        // A window that shows in one frame some time after the call: nothing before.
+        let hidden = curves.appears_ms.is_some_and(|a| t < a);
+        let to = self.visible.unwrap_or(self.rect);
+        let frame = curves.morph_progress(t).map(|p| {
+            let from = self.from.unwrap_or(to);
+            let edge = |a: i32, b: i32| a as f32 + (b - a) as f32 * p;
+            [edge(from.left, to.left), edge(from.top, to.top), edge(from.right, to.right), edge(from.bottom, to.bottom)]
+        });
+        let crop = [
+            (to.left - self.rect.left).max(0),
+            (to.top - self.rect.top).max(0),
+            (self.rect.right - to.right).max(0),
+            (self.rect.bottom - to.bottom).max(0),
+        ];
         Pose {
             scale: curves.scale.map_or(1.0, |c| c.value_at(t)),
             anchor: self.anchor(),
-            opacity: curves.opacity.map_or(1.0, |c| c.value_at(t)),
+            opacity: if hidden { 0.0 } else { curves.opacity.map_or(1.0, |c| c.value_at(t)) },
+            frame,
+            crop: if frame.is_some() { crop } else { [0; 4] },
         }
     }
 
-    /// Milliseconds after the call at which the animation is over: the later of its fade and its
-    /// scale for a window that arrives; the end of the fade for one that leaves (a window at opacity 0
-    /// is gone, whatever its scale still does).
+    /// Milliseconds after the call at which the animation is over: the latest of its fade, its scale and
+    /// its morph for a window that arrives; the end of the fade for one that leaves (a window at opacity 0
+    /// is gone, whatever its scale still does), the frame it vanishes in for a minimised one.
     pub fn end_ms(&self) -> f32 {
         let c = self.curves();
         let fade = c.opacity.map_or(0.0, |o| o.end_ms());
         let scale = c.scale.map_or(0.0, |s| s.end_ms());
+        let morph = c.morph_end_ms().unwrap_or(0.0);
         if self.kind.is_exit() {
-            fade
+            c.vanishes_ms.unwrap_or(fade)
         } else {
-            fade.max(scale)
+            fade.max(scale).max(morph)
         }
     }
 
@@ -312,6 +385,13 @@ impl Animator {
         }
     }
 
+    /// Moves the start of the animation of `hwnd` (a later event is the time its curves count from).
+    pub fn retime(&mut self, hwnd: isize, t0: i64) {
+        if let Some(a) = self.running.iter_mut().find(|a| a.hwnd == hwnd) {
+            a.t0 = t0;
+        }
+    }
+
     /// Stops the animation of `hwnd` (its window came back, or its thumbnail is gone).
     pub fn cancel(&mut self, hwnd: isize) -> Option<Animation> {
         let i = self.running.iter().position(|a| a.hwnd == hwnd)?;
@@ -357,6 +437,9 @@ mod tests {
             rect: window(),
             dpi_scale: 1.0,
             under: Vec::new(),
+            from: None,
+            visible: None,
+            button: None,
         }
     }
 
@@ -407,7 +490,7 @@ mod tests {
         let anchor = a.anchor();
         // The window centre (880, 448) plus the measured offset (-63.8, -32.0).
         assert!((anchor.0 - 816.2).abs() < 1e-3 && (anchor.1 - 416.0).abs() < 1e-3, "{anchor:?}");
-        let pose = Pose { scale: 0.8, anchor, opacity: 1.0 };
+        let pose = Pose::scaled(0.8, anchor, 1.0);
         let r = pose.rect(window());
         // The anchor is the fixed point: a rectangle whose corner is the anchor keeps that corner.
         let corner = Rect { left: 816, top: 416, right: 900, bottom: 500 };
@@ -453,7 +536,7 @@ mod tests {
         let (mut fit_worst_below, mut count) = (0.0f32, 0.0);
         for i in 0..400 {
             let scale = 0.8 + 0.0005 * i as f32;
-            let pose = Pose { scale, anchor: (816.2 + 0.01 * i as f32, 416.0 - 0.013 * i as f32), opacity: 1.0 };
+            let pose = Pose::scaled(scale, (816.2 + 0.01 * i as f32, 416.0 - 0.013 * i as f32), 1.0);
             let exact = |v: i32, a: f32| a + scale * (v as f32 - a);
             let want = [
                 exact(win.left, pose.anchor.0),
@@ -495,15 +578,105 @@ mod tests {
         assert!(fit_total / count < 0.1, "mean {}", fit_total / count);
         assert!(fit_worst <= 0.6, "worst {fit_worst}");
         // An identity pose needs no fitting: the plain layout is exact.
-        let identity = Pose { scale: 1.0, anchor: (816.2, 416.0), opacity: 1.0 };
+        let identity = Pose::scaled(1.0, (816.2, 416.0), 1.0);
         let (source, dest) = identity.fit(win, margin);
         assert_eq!(dest, grown);
         assert_eq!(source, Rect { left: -48, top: -40, right: win.width() + 48, bottom: win.height() + 88 });
     }
 
     #[test]
+    fn minimise_shrinks_about_the_button_and_ends_when_the_window_vanishes() {
+        let button = (1390.0, 1392.0);
+        let a = Animation { button: Some(button), ..animation(Kind::Minimize) };
+        assert_eq!(a.anchor(), button);
+        let start = a.pose_at(a.t0);
+        assert_eq!((start.scale, start.opacity, start.frame), (1.0, 1.0, None));
+        // No fade at any time, scale 0.056 at the end of its curve, gone at 172.2 ms (the vanishing frame).
+        // (The curve is steep at its end: 0.2 at 170 ms, 0.056 at 174.2.)
+        let late = a.pose_at(a.t0 + 170 * MS);
+        assert!(late.scale < 0.25 && late.opacity == 1.0, "{late:?}");
+        assert!((a.pose_at(a.t0 + 175 * MS).scale - 0.056).abs() < 1e-3);
+        assert!((a.end_ms() - 172.2).abs() < 1e-3, "{}", a.end_ms());
+        assert!(Kind::Minimize.is_exit() && !Kind::Restore.is_exit());
+        // Without a known button the window's own centre is the anchor.
+        assert_eq!(animation(Kind::Minimize).anchor(), (880.0, 448.0));
+        // The thumbnail's rectangle shrinks towards the button, edges rounded like any scaled pose.
+        let near_end = a.pose_at(a.t0 + 160 * MS);
+        let r = near_end.rect(window());
+        assert!(r.width() < window().width() / 2 && r.bottom > window().bottom, "{r:?}");
+    }
+
+    #[test]
+    fn restore_is_hidden_until_the_window_appears_and_then_grows_from_the_button() {
+        let a = Animation { button: Some((1390.0, 1392.0)), ..animation(Kind::Restore) };
+        // The window first shows 12.6 ms after the call: before 7 ms (a tick ahead of it) nothing is drawn.
+        assert_eq!(a.pose_at(a.t0 + 3 * MS).opacity, 0.0);
+        let first = a.pose_at(a.t0 + 8 * MS);
+        assert_eq!(first.opacity, 1.0);
+        assert!((first.scale - 0.156).abs() < 0.01, "{first:?}");
+        let end = a.pose_at(a.t0 + 190 * MS);
+        assert_eq!((end.scale, end.opacity), (1.0, 1.0));
+        assert!(!Kind::Restore.is_exit());
+        assert!(a.end_ms() > 180.0 && a.end_ms() < 190.0, "{}", a.end_ms());
+    }
+
+    #[test]
+    fn a_morph_interpolates_the_visible_frame_on_its_table_and_crops_the_invisible_border() {
+        let old = Rect { left: 640, top: 300, right: 1120, bottom: 620 };
+        // The window rectangle after a maximise: the visible frame plus the 8 px border of a maximised window.
+        let visible = Rect { left: 0, top: 0, right: 2560, bottom: 1392 };
+        let rect = Rect { left: -8, top: -8, right: 2568, bottom: 1400 };
+        let a = Animation {
+            rect,
+            from: Some(old),
+            visible: Some(visible),
+            ..animation(Kind::Maximize)
+        };
+        let frame = |ms: i64| a.pose_at(a.t0 + ms * MS).frame.expect("a morph pose has a frame");
+        // Nothing moves before the curve starts, the end is the visible frame.
+        assert_eq!(frame(0), [640.0, 300.0, 1120.0, 620.0]);
+        assert_eq!(frame(400), [0.0, 0.0, 2560.0, 1392.0]);
+        // Half way in time (130 ms) the right edge is about half way (the curve is at 0.5 there), and the
+        // edges move together.
+        let mid = frame(130);
+        assert!((mid[2] - (1120.0 + 0.5 * 1440.0)).abs() < 120.0, "{mid:?}");
+        let progress = (mid[2] - 1120.0) / 1440.0;
+        assert!((mid[0] - 640.0 * (1.0 - progress)).abs() < 1.0);
+        // The table is what ends the animation (294 ms), not a Bezier's end.
+        assert!(a.end_ms() > 290.0 && a.end_ms() < 300.0, "{}", a.end_ms());
+        assert_eq!(a.pose_at(a.t0).crop, [8, 8, 8, 8]);
+        assert!(Kind::Maximize.event() == Event::Maximize && Kind::RestoreDown.event() == Event::RestoreDown);
+    }
+
+    #[test]
+    fn a_morph_lays_the_whole_window_out_without_its_shadow() {
+        let window = Rect { left: -8, top: -8, right: 2568, bottom: 1400 };
+        let margin = Margin { left: 48, top: 40, right: 48, bottom: 88 };
+        // Half way from a small window to the maximised one: the visible frame at (200, 100)-(1400, 900).
+        let pose = Pose {
+            scale: 1.0,
+            anchor: (0.0, 0.0),
+            opacity: 1.0,
+            frame: Some([200.0, 100.0, 1400.0, 900.0]),
+            crop: [8, 8, 8, 8],
+        };
+        let (source, dest) = pose.fit(window, margin);
+        // The source is the visible frame (the 8 px border is cut), a little longer or moved by the fit's
+        // slack, and holds all of it; no shadow margin is added.
+        assert!(source.left >= 8 - SOURCE_SLACK && source.left <= 8 + SOURCE_SLACK, "{source:?}");
+        assert!(source.right >= window.width() - 8 && source.right <= window.width() - 8 + 2 * SOURCE_SLACK, "{source:?}");
+        // Both edges land within a pixel of the frame: the destination maps the source span to the frame.
+        let landed = |p: i32, s: (i32, i32), d: (i32, i32)| d.0 as f32 + (p - s.0) as f32 * (d.1 - d.0) as f32 / (s.1 - s.0) as f32;
+        let (lx, rx) = (
+            landed(8, (source.left, source.right), (dest.left, dest.right)),
+            landed(window.width() - 8, (source.left, source.right), (dest.left, dest.right)),
+        );
+        assert!((lx - 200.0).abs() < 1.0 && (rx - 1400.0).abs() < 1.0, "{lx} {rx}");
+    }
+
+    #[test]
     fn the_identity_pose_is_the_window() {
-        let p = Pose { scale: 1.0, anchor: (816.2, 416.0), opacity: 1.0 };
+        let p = Pose::scaled(1.0, (816.2, 416.0), 1.0);
         assert_eq!(p.rect(window()), window());
     }
 
@@ -512,7 +685,15 @@ mod tests {
         // 10 ms frames, so that the trims are easy to read: each kind is evaluated its trim of a frame
         // ahead of (or, negative, behind) the time the update shows at.
         let mut animator = Animator::new(10.0);
-        for (kind, trim_frames) in [(Kind::Open, 0.0), (Kind::Hide, -0.1), (Kind::Close, -0.25)] {
+        for (kind, trim_frames) in [
+            (Kind::Open, 0.0),
+            (Kind::Hide, -0.1),
+            (Kind::Close, -0.25),
+            (Kind::Minimize, 0.5),
+            (Kind::Restore, 0.6),
+            (Kind::Maximize, 0.0),
+            (Kind::RestoreDown, 0.0),
+        ] {
             assert_eq!(kind.lead_trim_frames(), trim_frames, "{kind:?}");
             let a = Animation { hwnd: 7, ..animation(kind) };
             let at = a.t0 + 50 * MS;

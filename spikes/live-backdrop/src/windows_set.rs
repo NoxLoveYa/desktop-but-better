@@ -72,6 +72,16 @@ impl Rect {
         }
     }
 
+    /// The smallest rectangle that holds both.
+    pub fn union(&self, other: &Rect) -> Rect {
+        Rect {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
     /// The part of `self` that lies inside `clip`, if any.
     pub fn intersect(&self, clip: &Rect) -> Option<Rect> {
         let r = Rect {

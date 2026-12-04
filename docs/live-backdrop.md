@@ -683,7 +683,7 @@ The offset from the centre was the same at three other placements and sizes (wit
 | hide, close | `EVENT_OBJECT_HIDE`, `EVENT_OBJECT_DESTROY` | a window in the set. App cloaks (`DWM_CLOAKED_APP`) count; **shell cloaks (`DWM_CLOAKED_SHELL`, virtual desktop switch) do not** (other animation, out of scope) |
 | minimize, restore | `EVENT_SYSTEM_MINIMIZESTART`, `EVENT_SYSTEM_MINIMIZEEND` | direct |
 | maximize, restore-down | `EVENT_OBJECT_LOCATIONCHANGE` | `IsZoomed` differs from the value stored at the last event |
-| snap | `EVENT_OBJECT_LOCATIONCHANGE`, often after `EVENT_SYSTEM_MOVESIZEEND` | size change outside a move/size loop, not a zoom change, made by a thread of `explorer.exe` (`idEventThread`). App-driven `SetWindowPos` is not animated [U, measured in LB2b-4] |
+| snap | `EVENT_OBJECT_LOCATIONCHANGE`, often after `EVENT_SYSTEM_MOVESIZEEND` | size change outside a move/size loop, not a zoom change, made by a thread of `explorer.exe` (`idEventThread`). App-driven `SetWindowPos` is not animated [U; LB2b-4 could not measure snap without the keyboard] |
 | z-order | `EVENT_OBJECT_REORDER` on the desktop window, `OBJID_CLIENT` (LB2 finding) | unchanged |
 
 **Destroy (LB2b-2, read from the code, not run).** `on_win_event` filters with `is_top_level` (`GetAncestor`), which fails for a window that is already destroyed when an out-of-context callback runs. So a `Destroy` of a window in the set must be taken without that test. Measured delays from the call to the hook: hide 0.6 ms, destroy 1.5 ms.
@@ -867,7 +867,7 @@ parks the clock. Build rules of `AGENTS.md` apply.
     the "seen" set, settings read and `WM_SETTINGCHANGE`), `src/selftest/anim.rs` (`--test anim`).
   - Done when: the animation acceptance passes for open, hide and close; the idle and cost checks pass; the negative
     control fails.
-- **LB2b-4 Animator: minimize, restore, maximize, restore-down, snap.**
+- **LB2b-4 Animator: minimize, restore, maximize, restore-down, snap.** **Built; acceptance fails** (secondary monitor, dock, 60 fps cap: minimise and restore 51.6 and 50.6 dB median but 45 % of their frames over 12 levels; maximise and restore-down 38.4 and 37.4 dB; negative control fails). Snap was not built (keyboard). Results, causes and what was not tried: README "LB2b-4 results".
   - Files: as LB2b-3, plus the minimize target and the zoom and snap detection.
   - Done when: the animation acceptance passes for each event. Minimize runs with the top bar and with the dock (the
     dock is where the target matters). Snap can be reported "best effort" if the explorer-thread heuristic proves

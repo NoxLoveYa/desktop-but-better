@@ -19,13 +19,16 @@
 //! the idle and cost checks. `LB_ANIM=0` switches the synthesis off: the test must fail (`--expect fail`).
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fmt::Write as _,
     fs,
     sync::{atomic::Ordering::Relaxed, Arc},
 };
 
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_SETTINGCHANGE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, SendMessageW, WM_SETTINGCHANGE,
+};
 
 use super::{
     anim_compare::{
@@ -35,6 +38,7 @@ use super::{
     dump::write_bmp,
     Report, TestEnv,
 };
+use super::anim_compare::minimise_anchor;
 use crate::{
     anim_actor::{Action, Actor, CallTimes, WindowKind},
     anim_curves::{kind_is_animated, Event},
@@ -72,6 +76,16 @@ const TO_MS: f64 = 400.0;
 const RECORD_MS: u64 = 450;
 /// Mirror frames the ring keeps: 450 ms at 280 Hz is 126.
 const RING_FRAMES: usize = 400;
+/// A measured taskbar button: the point, the number of frames it was read from and the spread (px) of
+/// the readings in x and y.
+type Calibrated = ((f32, f32), usize, (f64, f64));
+
+/// The start of the error of a test that stopped because a window of ours became the foreground window.
+const FOREGROUND_ABORT: &str = "ABORT";
+/// The start of the error of a chain that was discarded because the person using the desktop switched windows.
+const FOREIGN_FOREGROUND: &str = "FOREIGN";
+/// Chains discarded for that before the test gives up (a desktop that never keeps still).
+const MAX_DISCARDED: usize = 40;
 /// The cost check's target per animation, ms of CPU, debug build.
 const COST_TARGET_MS: f64 = 1.0;
 
@@ -128,6 +142,13 @@ struct Rig<'a> {
     /// Kept for its `Drop`.
     _backdrop: Stage,
     sigma: f32,
+    /// The test windows are `WS_EX_NOACTIVATE` (the events that maximise or restore would activate them).
+    passive: bool,
+    /// The foreground window now, as far as the test has seen it. Nothing here may take the foreground: a
+    /// step after which it is a window of ours stops the test (`FOREGROUND_ABORT`); one after which it is
+    /// another program's (the person using the desktop switched windows) discards the chain of windows in
+    /// progress (`FOREIGN_FOREGROUND`) and the test goes on with a new one.
+    foreground: Cell<isize>,
 }
 
 impl Rig<'_> {
@@ -186,10 +207,36 @@ impl Rig<'_> {
         (x, y, cw, ch)
     }
 
-    /// Animations started so far, by kind: opens, hides, closes.
-    fn counts(&self) -> [u64; 3] {
+    /// Animations started so far, by kind: opens, hides, closes, minimises, restores, maximises,
+    /// restore-downs.
+    fn counts(&self) -> [u64; 7] {
         let s = &self.tracker.stats;
-        [s.opens.load(Relaxed), s.hides.load(Relaxed), s.closes.load(Relaxed)]
+        [
+            s.opens.load(Relaxed),
+            s.hides.load(Relaxed),
+            s.closes.load(Relaxed),
+            s.minimizes.load(Relaxed),
+            s.restores.load(Relaxed),
+            s.maximizes.load(Relaxed),
+            s.restore_downs.load(Relaxed),
+        ]
+    }
+
+    /// `Err` when the foreground window is not the one the test last saw.
+    fn check_foreground(&self, when: &str) -> Result<(), String> {
+        let now = unsafe { GetForegroundWindow() }.0 as isize;
+        let before = self.foreground.replace(now);
+        if now == before {
+            return Ok(());
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd_from_value(now), Some(&mut pid)) };
+        let ours = pid == std::process::id();
+        Err(format!(
+            "{}: the foreground window changed from 0x{before:X} to 0x{now:X} ({}) {when}",
+            if ours { FOREGROUND_ABORT } else { FOREIGN_FOREGROUND },
+            if ours { "a window of ours" } else { "another program's" },
+        ))
     }
 
     /// Records what `call` does: baseline, arm both recorders, call, wait, collect.
@@ -197,6 +244,7 @@ impl Rig<'_> {
         &self,
         call: impl FnOnce() -> Result<CallTimes, String>,
     ) -> Result<Recorded, String> {
+        self.check_foreground("before the step")?;
         let baseline = self.grab()?;
         let ring = &self.env.counters.ring;
         ring.start_with_capacity(RING_FRAMES);
@@ -215,6 +263,7 @@ impl Rig<'_> {
             .map(|f| Timed { time: f.time, bgra: f.bgra })
             .collect();
         ring.stop();
+        self.check_foreground("after the step")?;
         let mirror = ring.drain().into_iter().map(|(time, bgra)| Timed { time, bgra }).collect();
         Ok(Recorded { call: times.call, started, baseline, after: self.grab()?, screen, mirror })
     }
@@ -225,8 +274,8 @@ impl Rig<'_> {
         let period = self.env.period_100ns();
         // The window's opacity is read at the pixel it covers most of the time: against the picture
         // without it (before the call for an open, after it for a hide or a close).
-        let backdrop = if event == Event::Open { &rec.baseline } else { &rec.after };
-        let probe = animated
+        let backdrop = if matches!(event, Event::Open | Event::Restore) { &rec.baseline } else { &rec.after };
+        let probe = (animated && fades(event))
             .then(|| choose_probe(&rec.screen, backdrop.clone(), w, h, CLIENT_COLOUR))
             .flatten();
         let analysis = std::time::Instant::now();
@@ -248,7 +297,7 @@ impl Rig<'_> {
         into.started += rec.started;
         into.per_run.push(stats.len());
         into.probes += usize::from(probe.is_some());
-        if animated {
+        if animated && fades(event) {
             let half = half_change_ms(&rec.screen, &rec.baseline, rec.call);
             if let (Some(phase), Some(half)) = (call_phase_ms(&rec.screen, rec.call, period), half) {
                 into.phase_half.push((phase, half));
@@ -278,7 +327,7 @@ impl Rig<'_> {
 
     /// A test window of `kind` put right under the mirror, above the backdrop, never shown yet.
     fn window(&self, kind: WindowKind) -> Result<Actor, String> {
-        let actor = Actor::start_coloured(kind, self.client(), CLIENT_COLOUR)?;
+        let actor = Actor::start_options(kind, self.client(), CLIENT_COLOUR, self.passive)?;
         self.env.registry.register("anim", actor.hwnd());
         if let Some(o) = actor.owner() {
             self.env.registry.register("anim-owner", o);
@@ -299,6 +348,52 @@ impl Rig<'_> {
         lock(&self.tracker.last_list).iter().any(|e| e.hwnd == hwnd)
     }
 
+    /// The taskbar button a window minimises to, measured from a minimise of a test window: the scale
+    /// anchor of the shrinking client box (`anim_compare::minimise_anchor`) over the frames that show the
+    /// whole box. Stands in for the shell's answer (nothing in the product reads it yet): the tracker
+    /// scales minimises and restores about it. `Err` when no frame shows a whole box. Also returns how
+    /// many frames it was read from and their spread (px).
+    fn calibrate_button(&self) -> Result<Calibrated, String> {
+        let actor = self.window(WindowKind::Framed)?;
+        let client = self.client();
+        let result = (|| {
+            self.env.sleep(300);
+            actor.exec(Action::Show)?;
+            self.env.sleep(600);
+            let rec = self.record(|| actor.exec(Action::Minimize))?;
+            let (w, h) = self.pixels();
+            let mut points: Vec<(f64, f64)> = rec
+                .screen
+                .iter()
+                .filter_map(|f| {
+                    minimise_anchor(&f.bgra, w, h, (self.region.x, self.region.y), client, CLIENT_COLOUR)
+                })
+                .map(|(_, x, y)| (x, y))
+                .collect();
+            if points.len() < 3 {
+                return Err(format!("only {} frame(s) show the whole shrinking client box in the region", points.len()));
+            }
+            let median = |mut v: Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                (v[v.len() / 2], v[v.len() - 1] - v[0])
+            };
+            let n = points.len();
+            let (x, sx) = median(points.iter().map(|p| p.0).collect());
+            let (y, sy) = median(points.drain(..).map(|p| p.1).collect());
+            Ok(((x as f32, y as f32), n, (sx, sy)))
+        })();
+        // Back to a restored window and away again: nothing of this run is left behind.
+        self.env.sleep(600);
+        actor.place_below(self.mirror);
+        let _ = actor.exec(Action::Restore);
+        self.env.sleep(600);
+        self.release(&actor);
+        drop(actor);
+        self.env.sleep(400);
+        self.check_foreground("after the calibration")?;
+        result
+    }
+
     /// One window through open, (hide, re-show,) close.
     fn chain(
         &self,
@@ -310,26 +405,55 @@ impl Rig<'_> {
         let animated = kind_is_animated(kind.name());
         let actor = self.window(kind)?;
         let result = (|| {
+            let want = |e: Event| events.contains(&e);
+            // One step of the chain: recorded and pooled when the test is about its event, else only done
+            // (the windows go through minimise, restore, maximise and restore-down in this order, each
+            // one the state the next needs).
+            let step = |action: Action, event: Event, pooled: &mut BTreeMap<Event, Pooled>| -> Result<(), String> {
+                if want(event) {
+                    let rec = self.record(|| actor.exec(action))?;
+                    self.pool(&rec, animated, event, run, pooled.entry(event).or_default());
+                } else {
+                    self.check_foreground("before an unrecorded step")?;
+                    actor.exec(action)?;
+                    // The tracker and DWM settle before the next step or the list check.
+                    self.env.sleep(300);
+                }
+                self.check_foreground("after the step")?;
+                Ok(())
+            };
             self.env.sleep(300);
-            let open = self.record(|| actor.exec(Action::Show))?;
+            self.check_foreground("before the chain")?;
+            step(Action::Show, Event::Open, pooled)?;
             if !self.in_mirror(actor.hwnd()) {
                 return Err(format!("{}: the window never reached the mirror's list (z-order or region)", kind.name()));
             }
-            if events.contains(&Event::Open) {
-                self.pool(&open, animated, Event::Open, run, pooled.entry(Event::Open).or_default());
-            }
             self.env.sleep(600);
-            if events.contains(&Event::Hide) {
-                let hide = self.record(|| actor.exec(Action::Hide))?;
-                self.pool(&hide, animated, Event::Hide, run, pooled.entry(Event::Hide).or_default());
+            if want(Event::Hide) {
+                step(Action::Hide, Event::Hide, pooled)?;
                 self.env.sleep(500);
                 // Shown again: DWM does not animate that, and neither must the mirror.
                 actor.exec(Action::Show)?;
                 self.env.sleep(600);
             }
-            if events.contains(&Event::Close) {
-                let close = self.record(|| actor.exec(Action::Destroy))?;
-                self.pool(&close, animated, Event::Close, run, pooled.entry(Event::Close).or_default());
+            // An owned dialog has no taskbar button: DWM's minimise anchor for it was not measured.
+            if (want(Event::Minimize) || want(Event::Restore)) && kind != WindowKind::Dialog {
+                step(Action::Minimize, Event::Minimize, pooled)?;
+                self.env.sleep(600);
+                // A minimised window sits at the bottom of the z-order, under the stage: back under the mirror
+                // while it is minimised (the restore keeps the window where it is).
+                actor.place_below(self.mirror);
+                step(Action::Restore, Event::Restore, pooled)?;
+                self.env.sleep(600);
+            }
+            if want(Event::Maximize) || want(Event::RestoreDown) {
+                step(Action::Maximize, Event::Maximize, pooled)?;
+                self.env.sleep(600);
+                step(Action::RestoreDown, Event::RestoreDown, pooled)?;
+                self.env.sleep(600);
+            }
+            if want(Event::Close) {
+                step(Action::Destroy, Event::Close, pooled)?;
                 self.env.sleep(300);
             }
             Ok(())
@@ -339,9 +463,23 @@ impl Rig<'_> {
     }
 }
 
+/// Whether DWM's animation of the event changes the window's opacity (the "no pop-in" rule is about
+/// those): minimise, restore, maximise and restore-down move or scale an opaque window.
+fn fades(event: Event) -> bool {
+    matches!(event, Event::Open | Event::Hide | Event::Close)
+}
+
 /// The part of a framed window's chain the test is about, in the order the tables list them.
 fn events_of(wanted: Option<&Vec<String>>) -> Vec<Event> {
-    let all = [Event::Open, Event::Hide, Event::Close];
+    let all = [
+        Event::Open,
+        Event::Hide,
+        Event::Minimize,
+        Event::Restore,
+        Event::Maximize,
+        Event::RestoreDown,
+        Event::Close,
+    ];
     match wanted {
         None => all.to_vec(),
         Some(names) => all.into_iter().filter(|e| names.iter().any(|n| n == e.name())).collect(),
@@ -420,7 +558,7 @@ fn judge(rep: &mut Report, rig: &Rig, kind: WindowKind, event: Event, pooled: &P
     ));
     let pops: Vec<f32> = frames.iter().filter_map(|(_, s)| s.pop).collect();
     let worst_pop = pops.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if animated {
+    if animated && fades(event) {
         rep.line(format!(
             "    pop probe found in {} of {} runs; the window is at most {} more opaque in the mirror than on the screen",
             pooled.probes,
@@ -469,11 +607,13 @@ fn judge(rep: &mut Report, rig: &Rig, kind: WindowKind, event: Event, pooled: &P
             !frames.is_empty() && lo >= MIN_DB && mid >= MEDIAN_DB,
             format!("min {} dB, median {} dB", db_text(lo), db_text(mid)),
         );
-        rep.check(
-            &format!("{label}: no pop-in (never more than {MAX_POP} more opaque than the screen)"),
-            pooled.probes > 0 && worst_pop <= MAX_POP,
-            if pooled.probes == 0 { "no pixel the window covers solidly: nothing to measure".to_string() } else { format!("worst {worst_pop:.2}") },
-        );
+        if fades(event) {
+            rep.check(
+                &format!("{label}: no pop-in (never more than {MAX_POP} more opaque than the screen)"),
+                pooled.probes > 0 && worst_pop <= MAX_POP,
+                if pooled.probes == 0 { "no pixel the window covers solidly: nothing to measure".to_string() } else { format!("worst {worst_pop:.2}") },
+            );
+        }
         let want = if anim_settings::enabled() { pooled.runs as u64 } else { 0 };
         rep.check(
             &format!("{label}: the tracker played {} animations", if anim_settings::enabled() { "one per run" } else { "none (LB_ANIM=0)" }),
@@ -645,7 +785,7 @@ fn cost_checks(rep: &mut Report, rig: &Rig) {
 }
 
 pub fn run(env: &TestEnv) -> Report {
-    let mut rep = Report::new("LB2b-3: window animations behind the glass (open, hide, close)");
+    let mut rep = Report::new("LB2b-3/4: window animations behind the glass (open, hide, close, minimise, restore, maximise, restore-down)");
     if env.source_name != "mirror-thumbs" {
         return rep.abort("this test needs --source mirror-thumbs");
     }
@@ -688,8 +828,10 @@ pub fn run(env: &TestEnv) -> Report {
     );
     let events = events_of(env.args.anim.events.as_ref());
     if events.is_empty() {
-        return rep.abort("--anim-events names none of open, hide, close");
+        return rep.abort("--anim-events names none of open, hide, minimize, restore, maximize, restore-down, close");
     }
+    // The windows that are maximised, restored and minimised must not be activated by those calls.
+    let passive = events.iter().any(|e| matches!(e, Event::Minimize | Event::Restore | Event::Maximize | Event::RestoreDown));
 
     let glass = hwnd_from_value(env.glass_hwnd);
     if let Err(e) = set_cloak(glass, true) {
@@ -739,12 +881,62 @@ pub fn run(env: &TestEnv) -> Report {
         watcher,
         _backdrop: backdrop,
         sigma: 6.0 * env.args.scale as f32,
+        passive,
+        foreground: Cell::new(unsafe { GetForegroundWindow() }.0 as isize),
     };
+    rep.line(format!(
+        "foreground window at the start: 0x{:X}; test windows {}; it is checked before and after every step and the run stops when it changes",
+        rig.foreground.get(),
+        if passive { "WS_EX_NOACTIVATE | WS_EX_APPWINDOW" } else { "as before (no maximise, restore-down or minimise)" },
+    ));
     // Whatever the stage's own open animation and the glass's cloak did is over before anything is measured.
     env.sleep(1000);
     env.registry.check("running");
 
     let mut problems = Vec::new();
+    let mut aborted = false;
+    let mut discarded = 0usize;
+    // Minimises and restores scale about the window's taskbar button, which nothing in the product reads
+    // yet: the test measures it (or takes `LB_MIN_ANCHOR=x,y`) and gives it to the tracker.
+    if events.iter().any(|e| matches!(e, Event::Minimize | Event::Restore)) && anim_settings::enabled() {
+        let given = std::env::var("LB_MIN_ANCHOR").ok().and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+        });
+        let button = match given {
+            Some(p) => {
+                rep.line(format!("taskbar button: ({:.1}, {:.1}) from LB_MIN_ANCHOR", p.0, p.1));
+                Some(p)
+            }
+            None => match (0..5)
+                .map(|_| rig.calibrate_button())
+                .find(|r| !r.as_ref().is_err_and(|e| e.starts_with(FOREIGN_FOREGROUND)))
+                .unwrap_or_else(|| Err(format!("{FOREGROUND_ABORT}: the desktop's foreground window changed in every try")))
+            {
+                Ok((p, n, spread)) => {
+                    rep.line(format!(
+                        "taskbar button (scale anchor of a minimise, read from {n} screen frames): ({:.1}, {:.1}), spread {:.1} x {:.1} px; without it the tracker uses the middle of the taskbar's top edge of the monitor: ({:.1}, {:.1})",
+                        p.0,
+                        p.1,
+                        spread.0,
+                        spread.1,
+                        mon.x as f32 + mon.w as f32 / 2.0,
+                        (mon.y + mon.h as i32) as f32 - 48.0
+                    ));
+                    Some(p)
+                }
+                Err(e) if e.starts_with(FOREGROUND_ABORT) || e.starts_with(FOREIGN_FOREGROUND) => {
+                    drop(rig);
+                    return finish(rep.abort(e));
+                }
+                Err(e) => {
+                    rep.line(format!("taskbar button: not measured ({e}); the tracker uses its fallback"));
+                    None
+                }
+            },
+        };
+        *lock(&rig.tracker.button) = button;
+    }
     for &kind in &kinds {
         let runs = if kind == WindowKind::Framed { env.args.anim.runs } else { env.args.anim.other_runs } as usize;
         rep.line(format!(
@@ -753,21 +945,49 @@ pub fn run(env: &TestEnv) -> Report {
             if kind_is_animated(kind.name()) { "DWM animates it" } else { "DWM does not animate it" },
             events.iter().map(|e| e.name()).collect::<Vec<_>>().join(", ")
         ));
+        if kind == WindowKind::Dialog && events.iter().any(|e| matches!(e, Event::Minimize | Event::Restore)) {
+            rep.line("dialog minimize and restore: not run (an owned dialog has no taskbar button; DWM's anchor for it was not measured)");
+        }
         let mut pooled: BTreeMap<Event, Pooled> = BTreeMap::new();
-        for run in 0..runs {
-            if let Err(e) = rig.chain(kind, run, &events, &mut pooled) {
-                problems.push(format!("{} run {run}: {e}", kind.name()));
+        let (mut run, mut attempts) = (0, 0);
+        while run < runs {
+            attempts += 1;
+            match rig.chain(kind, run, &events, &mut pooled) {
+                Ok(()) => run += 1,
+                Err(e) if e.starts_with(FOREIGN_FOREGROUND) && discarded < MAX_DISCARDED => {
+                    // The person using the desktop switched windows: nothing of ours moved the foreground;
+                    // the chain is discarded (what it pooled before stays: those steps were measured) and
+                    // another runs.
+                    discarded += 1;
+                    rep.line(format!("{} chain {attempts} discarded: {e}", kind.name()));
+                }
+                Err(e) => {
+                    let abort = e.starts_with(FOREGROUND_ABORT);
+                    problems.push(format!("{} run {run}: {e}", kind.name()));
+                    run += 1;
+                    if abort || e.starts_with(FOREIGN_FOREGROUND) {
+                        aborted = true;
+                        break;
+                    }
+                }
             }
             env.sleep(200);
         }
         for (&event, p) in &pooled {
             judge(&mut rep, &rig, kind, event, p);
         }
+        if aborted {
+            break;
+        }
     }
     for p in &problems {
         rep.check("run", false, p);
     }
     env.registry.check("running");
+    if aborted {
+        drop(rig);
+        return finish(rep);
+    }
     cost_checks(&mut rep, &rig);
     env.registry.check("running");
     drop(rig);
@@ -779,11 +999,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_events_of_the_test_are_open_hide_and_close_in_that_order() {
-        assert_eq!(events_of(None), vec![Event::Open, Event::Hide, Event::Close]);
+    fn the_events_of_the_test_are_in_the_order_of_the_chain() {
+        assert_eq!(
+            events_of(None),
+            vec![
+                Event::Open,
+                Event::Hide,
+                Event::Minimize,
+                Event::Restore,
+                Event::Maximize,
+                Event::RestoreDown,
+                Event::Close
+            ]
+        );
         let names = vec!["close".to_string(), "open".to_string(), "minimize".to_string()];
-        assert_eq!(events_of(Some(&names)), vec![Event::Open, Event::Close]);
-        assert!(events_of(Some(&vec!["maximize".to_string()])).is_empty());
+        assert_eq!(events_of(Some(&names)), vec![Event::Open, Event::Minimize, Event::Close]);
+        // Reshow is a measurement event only, snap has no test (it needs the keyboard).
+        assert!(events_of(Some(&vec!["reshow".to_string()])).is_empty());
+        assert!(fades(Event::Open) && !fades(Event::Minimize) && !fades(Event::Maximize));
     }
 
     #[test]

@@ -143,6 +143,55 @@ pub struct EventCurves {
     /// How long after the call the window's DWM thumbnail went blank; `None` when it stays drawn for as
     /// long as the window exists (hidden or minimised).
     pub thumbnail_blank_ms: Option<f32>,
+    /// A window that shows at full opacity in one frame some time after the call (restore: the first
+    /// visible frame is 12.6 ms after it, sd 2.0), when the thumbnail may start to show: before that it is
+    /// drawn at opacity 0 (a small window at the taskbar button where the screen has nothing yet). Set
+    /// 5 ms ahead of the screen: the first update after the event is made at once and the next only a
+    /// tick later (16.7 ms at the 60 fps cap), so a thumbnail that waits for 12.6 ms shows up to a tick late.
+    pub appears_ms: Option<f32>,
+    /// Maximise and restore-down: the progress of the morph as a table `(ms after the call, progress)`,
+    /// linear between its points, when one Bezier does not follow it (it has a start as slow as a
+    /// tenth of the travel in 100 ms, and then a knee that moves 200 px in one frame). Used instead of
+    /// `morph` when there is one.
+    pub morph_table: Option<&'static [(f32, f32)]>,
+}
+
+/// The progress of a table at `ms`: its first value before the first point, its last after the last,
+/// linear in between.
+pub fn table_value(table: &[(f32, f32)], ms: f32) -> f32 {
+    let (Some(first), Some(last)) = (table.first(), table.last()) else {
+        return 0.0;
+    };
+    if ms <= first.0 {
+        return first.1;
+    }
+    if ms >= last.0 {
+        return last.1;
+    }
+    let i = table.partition_point(|p| p.0 <= ms);
+    let (a, b) = (table[i - 1], table[i]);
+    a.1 + (b.1 - a.1) * (ms - a.0) / (b.0 - a.0)
+}
+
+impl EventCurves {
+    /// The progress of the maximise or restore-down morph (0 to 1) at `ms` after the call, `None` for
+    /// an event that has none.
+    pub fn morph_progress(&self, ms: f32) -> Option<f32> {
+        match (self.morph_table, self.morph) {
+            (Some(table), _) => Some(table_value(table, ms)),
+            (None, Some(c)) => Some(c.value_at(ms)),
+            (None, None) => None,
+        }
+    }
+
+    /// When the morph is over.
+    pub fn morph_end_ms(&self) -> Option<f32> {
+        match (self.morph_table, self.morph) {
+            (Some(table), _) => table.last().map(|p| p.0),
+            (None, Some(c)) => Some(c.end_ms()),
+            (None, None) => None,
+        }
+    }
 }
 
 const fn curve(from: f32, to: f32, delay_ms: f32, duration_ms: f32, bezier: [f32; 4]) -> Curve {
@@ -175,6 +224,8 @@ pub const OPEN: EventCurves = EventCurves {
     call_to_hook_ms: 1.3,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: None,
 };
 
 /// hide: 10 runs. opacity rms 0.003, scale rms 0.0006 (0.3 px). The thumbnail stays drawn (at least
@@ -191,6 +242,8 @@ pub const HIDE: EventCurves = EventCurves {
     call_to_hook_ms: 0.6,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: None,
 };
 
 /// reshow: 10 runs. No animation: the window shows in one frame 10 to 14 ms after the call.
@@ -203,6 +256,8 @@ pub const RESHOW: EventCurves = EventCurves {
     call_to_hook_ms: 1.4,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: None,
 };
 
 /// minimize: 10 runs. scale rms 0.0046 (2.2 px). The scale was followed down to 0.14; the end value is
@@ -216,6 +271,8 @@ pub const MINIMIZE: EventCurves = EventCurves {
     call_to_hook_ms: 2.1,
     vanishes_ms: Some(172.2),
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: None,
 };
 
 /// restore (from minimised): 10 runs. scale rms 0.0026 (1.2 px). The window is at full opacity from its
@@ -229,6 +286,8 @@ pub const RESTORE: EventCurves = EventCurves {
     call_to_hook_ms: 1.7,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: Some(7.0),
+    morph_table: None,
 };
 
 /// maximize: 10 runs, the `right` edge of the client area (left and bottom follow the same curve within
@@ -244,6 +303,8 @@ pub const MAXIMIZE: EventCurves = EventCurves {
     call_to_hook_ms: 5.5,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: Some(MAXIMIZE_TABLE),
 };
 
 /// restore-down (from maximised): 10 runs, `right` edge, rms 6.1 px over 1440 px. Same curve as maximize
@@ -257,6 +318,8 @@ pub const RESTORE_DOWN: EventCurves = EventCurves {
     call_to_hook_ms: 2.8,
     vanishes_ms: None,
     thumbnail_blank_ms: None,
+    appears_ms: None,
+    morph_table: Some(RESTORE_DOWN_TABLE),
 };
 
 /// close: 10 runs. opacity rms 0.006, scale rms 0.0007 (0.3 px). The window's thumbnail went blank
@@ -273,7 +336,43 @@ pub const CLOSE: EventCurves = EventCurves {
     call_to_hook_ms: 1.5,
     vanishes_ms: None,
     thumbnail_blank_ms: Some(173.9),
+    appears_ms: None,
+    morph_table: None,
 };
+
+/// The progress of a maximise (the right edge of the client area, from 1120 to 2560 px on the test machine,
+/// as a fraction of its travel): the median over the 4 runs of `out/anim-maximize-framed.csv`, each run
+/// lined up on its own half-way time (130.4 ms, sd 2.1) and sampled every 6 ms (every 2 ms in the knee at
+/// 100 to 150 ms). Slower than the Bezier before 100 ms (10 % of the travel at 96 ms against the Bezier's
+/// 17 %) and steeper in the knee.
+const MAXIMIZE_TABLE: &[(f32, f32)] = &[
+    (12.0, 0.0), (18.0, 0.0011), (24.0, 0.0026), (30.0, 0.0049), (36.0, 0.0077), (42.0, 0.0109),
+    (48.0, 0.0155), (54.0, 0.0200), (60.0, 0.0262), (66.0, 0.0340), (72.0, 0.0426), (78.0, 0.0533),
+    (84.0, 0.0661), (90.0, 0.0802), (96.0, 0.0987), (102.0, 0.1219), (104.0, 0.1298), (106.0, 0.1407),
+    (108.0, 0.1538), (110.0, 0.1643), (112.0, 0.1764), (114.0, 0.1926), (116.0, 0.2103), (118.0, 0.2288),
+    (120.0, 0.2524), (122.0, 0.2871), (124.0, 0.3229), (126.0, 0.3592), (128.0, 0.4158), (130.0, 0.4856),
+    (132.0, 0.5504), (134.0, 0.5967), (136.0, 0.6289), (138.0, 0.6608), (140.0, 0.6897), (142.0, 0.7099),
+    (144.0, 0.7305), (146.0, 0.7467), (148.0, 0.7607), (150.0, 0.7750), (156.0, 0.8130), (162.0, 0.8380),
+    (168.0, 0.8600), (174.0, 0.8810), (180.0, 0.8958), (186.0, 0.9101), (192.0, 0.9228), (198.0, 0.9335),
+    (204.0, 0.9437), (210.0, 0.9515), (216.0, 0.9587), (222.0, 0.9657), (228.0, 0.9711), (234.0, 0.9761),
+    (240.0, 0.9805), (246.0, 0.9845), (252.0, 0.9881), (258.0, 0.9904), (264.0, 0.9927), (270.0, 0.9949),
+    (276.0, 0.9965), (282.0, 0.9977), (288.0, 0.9985), (294.0, 1.0),
+];
+
+/// The same for a restore-down (`out/anim-restore-down-framed.csv`, 4 runs, half-way 132.0 ms, sd 2.3).
+const RESTORE_DOWN_TABLE: &[(f32, f32)] = &[
+    (12.0, 0.0), (18.0, 0.0022), (24.0, 0.0032), (30.0, 0.0048), (36.0, 0.0079), (42.0, 0.0107),
+    (48.0, 0.0149), (54.0, 0.0204), (60.0, 0.0254), (66.0, 0.0323), (72.0, 0.0417), (78.0, 0.0513),
+    (84.0, 0.0630), (90.0, 0.0774), (96.0, 0.0948), (102.0, 0.1223), (104.0, 0.1297), (106.0, 0.1365),
+    (108.0, 0.1444), (110.0, 0.1559), (112.0, 0.1691), (114.0, 0.1822), (116.0, 0.1980), (118.0, 0.2179),
+    (120.0, 0.2447), (122.0, 0.2665), (124.0, 0.2939), (126.0, 0.3288), (128.0, 0.3767), (130.0, 0.4350),
+    (132.0, 0.5003), (134.0, 0.5635), (136.0, 0.6096), (138.0, 0.6474), (140.0, 0.6765), (142.0, 0.6975),
+    (144.0, 0.7178), (146.0, 0.7349), (148.0, 0.7515), (150.0, 0.7666), (156.0, 0.8043), (162.0, 0.8329),
+    (168.0, 0.8570), (174.0, 0.8779), (180.0, 0.8938), (186.0, 0.9086), (192.0, 0.9210), (198.0, 0.9320),
+    (204.0, 0.9423), (210.0, 0.9509), (216.0, 0.9585), (222.0, 0.9664), (228.0, 0.9707), (234.0, 0.9760),
+    (240.0, 0.9811), (246.0, 0.9844), (252.0, 0.9878), (258.0, 0.9909), (264.0, 0.9931), (270.0, 0.9954),
+    (276.0, 0.9969), (282.0, 0.9983), (288.0, 0.9990), (294.0, 1.0000),
+];
 
 /// The curves of an event.
 pub fn curves_for(event: Event) -> &'static EventCurves {
@@ -385,6 +484,38 @@ mod tests {
                     last = v;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_morph_tables_run_from_0_to_1_and_never_back() {
+        for e in [Event::Maximize, Event::RestoreDown] {
+            let c = curves_for(e);
+            let table = c.morph_table.expect("a table");
+            assert_eq!(table.first().map(|p| p.1), Some(0.0), "{e:?}");
+            assert_eq!(table.last().map(|p| p.1), Some(1.0), "{e:?}");
+            assert!(table.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 >= w[0].1), "{e:?}: not monotone");
+            // The table is what the morph follows, and its end is the end of the animation.
+            assert_eq!(c.morph_end_ms(), table.last().map(|p| p.0));
+            let steep = table.windows(2).map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0)).fold(0.0f32, f32::max);
+            // The knee: about 7 % of the travel per ms at 130 ms (README, "LB2b-2 results").
+            assert!(steep > 0.02 && steep < 0.1, "{e:?}: {steep}");
+            // Half way at about 130 ms, almost nothing before 90 ms.
+            assert!((c.morph_progress(130.0).unwrap() - 0.5).abs() < 0.1, "{e:?}");
+            assert!(c.morph_progress(90.0).unwrap() < 0.1, "{e:?}");
+        }
+        // An event without a table uses its Bezier or has no morph.
+        assert!(curves_for(Event::Open).morph_progress(10.0).is_none());
+        assert_eq!(table_value(&[(10.0, 0.0), (20.0, 1.0)], 15.0), 0.5);
+        assert_eq!(table_value(&[(10.0, 0.0), (20.0, 1.0)], 5.0), 0.0);
+        assert_eq!(table_value(&[(10.0, 0.0), (20.0, 1.0)], 25.0), 1.0);
+        assert_eq!(table_value(&[], 1.0), 0.0);
+    }
+
+    #[test]
+    fn only_restore_waits_for_its_window_to_appear() {
+        for e in Event::ALL {
+            assert_eq!(curves_for(e).appears_ms.is_some(), e == Event::Restore, "{e:?}");
         }
     }
 
