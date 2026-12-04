@@ -1,0 +1,141 @@
+//! The ways the process ends that do not come through the message loop's own `WM_CLOSE`: the console control handler,
+//! `WM_ENDSESSION` and the panic hook's emergency restore (docs/taskbar-hide-restore.md 6.5, 9.3). Build step 7.
+//!
+//! These run on other threads or inside the window procedure while the context may be busy, so they use only the
+//! atomics of [`crate::guarantees::SHARED`], a fresh [`WinShell`] and the state file store.
+
+use super::{wnd, WinShell};
+use crate::guarantees::{ctrl_closes, CONSOLE_RESTORE_WAIT_MS, END_SESSION_WAIT_MS, SHARED};
+use crate::sweep::{self, FileStore};
+use ::windows::core::BOOL;
+use ::windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+use ::windows::Win32::System::Console::SetConsoleCtrlHandler;
+use ::windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use ::windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// The "restored" event of 6.5: signaled by the main thread when its shutdown (restore included) is over. Created once;
+/// it lives until the process exits, because the console handler thread may still wait on it.
+static RESTORED_EVENT: AtomicIsize = AtomicIsize::new(0);
+
+/// Creates the "restored" event and installs the console control handler. Not fatal on failure: the other paths (watchdog,
+/// state file) still cover the process. Release builds have no console and never see these events; installing the
+/// handler there costs nothing.
+pub fn install() {
+    // SAFETY: plain calls; the handler is an `extern "system"` function that never unwinds.
+    unsafe {
+        match CreateEventW(None, true, false, None) {
+            Ok(h) => RESTORED_EVENT.store(h.0 as isize, Ordering::Release),
+            Err(e) => log::warn!("CreateEventW(restored) failed ({e}): the console handler will not wait for the restore"),
+        }
+        if let Err(e) = SetConsoleCtrlHandler(Some(ctrl_handler), true) {
+            log::warn!("SetConsoleCtrlHandler failed: {e}");
+        }
+    }
+}
+
+/// The main thread's shutdown is over (restore done or not needed): lets a waiting console handler return.
+pub fn signal_restored() {
+    let h = RESTORED_EVENT.load(Ordering::Acquire);
+    if h != 0 {
+        // SAFETY: the event handle is created by `install` and never closed.
+        let _ = unsafe { SetEvent(HANDLE(h as *mut c_void)) };
+    }
+}
+
+/// Runs on a new system thread (6.5). Ctrl+C, Ctrl+Break and console close post `WM_CLOSE` to the hidden window and wait
+/// up to 4 s for the main thread's restore; then return TRUE so the default handler does not end the process first.
+unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
+    if !ctrl_closes(ctrl_type) {
+        return false.into();
+    }
+    let hwnd = SHARED.hwnd();
+    if hwnd == 0 {
+        return false.into(); // no window: nothing was changed, the default handler may end the process
+    }
+    log::info!("console control event {ctrl_type}: closing");
+    // SAFETY: plain call; the window belongs to the main thread, which pumps its queue.
+    if unsafe { PostMessageW(Some(wnd::hwnd(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
+        return false.into();
+    }
+    let event = RESTORED_EVENT.load(Ordering::Acquire);
+    if event != 0 {
+        // SAFETY: the event handle lives for the process.
+        let _ = unsafe { WaitForSingleObject(HANDLE(event as *mut c_void), CONSOLE_RESTORE_WAIT_MS) };
+    }
+    true.into()
+}
+
+/// `WM_ENDSESSION` with `wParam = TRUE` (6.5), on the window procedure's thread. The session ends as soon as this
+/// returns, so the work is finished here. The app-bar part of the restore runs on a short-lived worker (explorer may be
+/// shutting down and `SHAppBarMessage` is a synchronous call into it); we wait at most 1000 ms. Windows are not shown.
+/// The state file goes only when a second `ABM_GETSTATE` confirmed the value, otherwise 6.6 applies at the next run.
+/// Then the loop is asked to end (`WM_CLOSE`): the shutdown there unhooks and finds the restore already done.
+///
+/// The hook is not removed first: this thread does not pump messages while it waits, so no callback can run.
+pub fn end_session() {
+    if let Some(restore) = SHARED.restore_autohide() {
+        if SHARED.claim_restore() {
+            run_end_session_worker(restore);
+        }
+    }
+    post_close();
+}
+
+fn run_end_session_worker(restore: bool) {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("dbb-end-session".into()).spawn(move || {
+        let result = match FileStore::default_location() {
+            Some(store) => sweep::end_session_restore(&mut WinShell::new(), &store, restore),
+            None => Err(crate::Error::StateFile("LOCALAPPDATA is not set".into())),
+        };
+        let _ = tx.send(result);
+    });
+    if let Err(e) = spawned {
+        log::error!("end session: cannot start the worker ({e}); state file kept");
+        return;
+    }
+    match rx.recv_timeout(Duration::from_millis(END_SESSION_WAIT_MS)) {
+        Ok(Ok(r)) if r.confirmed => log::info!("end session: restored auto-hide {}, state file deleted", on_off(r.target)),
+        Ok(Ok(r)) => log::warn!("end session: auto-hide {} not confirmed; state file kept", on_off(r.target)),
+        Ok(Err(e)) => log::warn!("end session: {e}"),
+        Err(_) => log::warn!("end session: no answer within {END_SESSION_WAIT_MS} ms; state file kept"),
+    }
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
+}
+
+fn post_close() {
+    let hwnd = SHARED.hwnd();
+    if hwnd != 0 {
+        // SAFETY: plain call on our own window.
+        let _ = unsafe { PostMessageW(Some(wnd::hwnd(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The panic hook's restore (6.5): only when the watchdog is not alive (it restores after the abort otherwise), only
+/// after the guard wrote its first state file, and only once per process. Uses the value in the atomics and a fresh
+/// enumeration, never the thread-local context (the panic may have happened while it was borrowed).
+pub fn emergency_restore(why: &str) {
+    if SHARED.watchdog_alive() {
+        log::error!("{why}: the watchdog is alive and restores when this process ends");
+        return;
+    }
+    let Some(restore) = SHARED.restore_autohide() else { return };
+    if !SHARED.claim_restore() {
+        return;
+    }
+    let Some(store) = FileStore::default_location() else { return };
+    log::error!("{why}: no watchdog; restoring in-process");
+    let report = sweep::restore_taskbars(&mut WinShell::new(), Some(restore));
+    if report.complete() {
+        let _ = crate::sweep::StateStore::delete(&store);
+    } else {
+        log::error!("{why}: restore incomplete; state file kept ({report:?})");
+    }
+}

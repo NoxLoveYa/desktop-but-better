@@ -1,5 +1,5 @@
-//! `dbb.exe`: argument dispatch (docs/taskbar-hide-restore.md section 10). Single instance, panic hook, the control
-//! handler and the watchdog arrive in build step 7; those commands are stubs until then.
+//! `dbb.exe`: argument dispatch (docs/taskbar-hide-restore.md section 10) and the panic hook (6.5). Single instance, the
+//! build floor, the control handler, the watchdog and end-session handling live in `dbb-taskbar`.
 //!
 //! Release builds have no console window; debug builds keep it for logs and Ctrl+C.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -8,6 +8,8 @@ mod diag;
 mod logger;
 mod watchdog;
 
+#[cfg(debug_assertions)]
+use dbb_taskbar::DebugFault;
 use dbb_taskbar::{Config, Error};
 use std::process::ExitCode;
 
@@ -62,11 +64,28 @@ fn dispatch(cmd: Command) -> Result<(), Error> {
         Command::Diag => diag::run(),
         Command::Watchdog(handle) => watchdog::run(&handle),
         #[cfg(debug_assertions)]
-        Command::DebugPanic => Err(Error::NotImplemented("--debug-panic (build step 7)")),
+        Command::DebugPanic => dbb_taskbar::run_on_current_thread(Config {
+            debug_fault: Some(DebugFault::Panic),
+            ..Config::default()
+        }),
         #[cfg(debug_assertions)]
-        Command::DebugCrash => Err(Error::NotImplemented("--debug-crash (build step 7)")),
+        Command::DebugCrash => dbb_taskbar::run_on_current_thread(Config {
+            debug_fault: Some(DebugFault::Crash),
+            ..Config::default()
+        }),
         Command::Help | Command::Usage(_) => unreachable!("handled in main"),
     }
+}
+
+/// 6.5: log and flush first, then restore in-process when the watchdog is not alive. In release builds
+/// (`panic = "abort"`) the process ends right after the hook; the watchdog then restores.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("panic: {info}");
+        logger::flush();
+        dbb_taskbar::restore_on_panic();
+        logger::flush();
+    }));
 }
 
 fn main() -> ExitCode {
@@ -84,14 +103,17 @@ fn main() -> ExitCode {
         _ => {}
     }
     logger::init();
+    install_panic_hook();
     log::info!("dbb {} start: {cmd:?}", env!("CARGO_PKG_VERSION"));
     let result = dispatch(cmd);
     let code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e}");
+            // Release builds have no console of their own: print into the one that started us.
+            dbb_taskbar::os::attach_parent_console();
             eprintln!("dbb: {e}");
-            ExitCode::from(1)
+            ExitCode::from(e.exit_code())
         }
     };
     logger::flush();

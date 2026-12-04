@@ -10,11 +10,15 @@
 //! *sent* message (a `WM_SETTINGCHANGE` broadcast from explorer). The window procedure then finds the context borrowed:
 //! it records the event in `DEFERRED` and returns; the handler that holds the context runs it when it is done.
 
-use super::{now_ms, process_created, wnd, WinShell};
+use super::proc::{self, Acquire};
+use super::{now_ms, process_created, session, version, wnd, WinShell};
 use crate::events::{
-    decode, Event, EventSet, HookMode, ShellWatch, TimerCmd, TimerSync, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP,
-    WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    classify_wake, decode, session_message, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd, TimerSync, Wake,
+    TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
 };
+#[cfg(debug_assertions)]
+use crate::events::{FAULT_TIMER_ID, WM_TIMER};
+use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RESPAWNS, SHARED};
 use crate::reactor::{Effects, Reactor};
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
@@ -56,6 +60,12 @@ thread_local! {
     static EXIT_ERROR: RefCell<Option<Error>> = const { RefCell::new(None) };
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The deliberate fault the one-shot `FAULT_TIMER_ID` timer fires (10).
+    static FAULT: Cell<Option<crate::DebugFault>> = const { Cell::new(None) };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Continue,
@@ -80,12 +90,77 @@ struct Ctx {
     shell_proc: Option<(u32, HANDLE)>,
     /// The pid whose handle was signaled: never wait on it again (the handle would stay signaled).
     dead_pid: Option<u32>,
+    /// The watchdog's process handle (5.4 C); signaled when the watchdog dies.
+    watchdog: Option<HANDLE>,
+    supervisor: WatchdogSupervisor,
     closed: bool,
 }
 
 impl Ctx {
     fn new(hwnd: isize, cfg: Config) -> Self {
-        Self { hwnd, cfg, reactor: None, timer: TimerSync::default(), hook: None, shell_proc: None, dead_pid: None, closed: false }
+        Self {
+            hwnd,
+            cfg,
+            reactor: None,
+            timer: TimerSync::default(),
+            hook: None,
+            shell_proc: None,
+            dead_pid: None,
+            watchdog: None,
+            supervisor: WatchdogSupervisor::new(),
+            closed: false,
+        }
+    }
+
+    /// 6.4: after the state file is written, before the first hide. A failure is logged, not fatal: crash coverage is then
+    /// the panic hook (it restores in-process while `watchdog_alive` is false) and `dbb --restore`. [Decision: the
+    /// guard still runs; refusing to hide because a helper process could not start would make `dbb` unusable.]
+    fn spawn_watchdog(&mut self) {
+        match proc::spawn_watchdog() {
+            Ok(h) => {
+                self.watchdog = Some(h);
+                SHARED.set_watchdog_alive(true);
+                log::info!("watchdog started");
+            }
+            Err(e) => {
+                SHARED.set_watchdog_alive(false);
+                log::error!("watchdog could not start ({e}); crashes are covered by the panic hook and dbb --restore only");
+            }
+        }
+    }
+
+    /// The watchdog's handle was signaled (5.4 C): respawn it, at most 3 times per run.
+    fn watchdog_exited(&mut self) {
+        if let Some(h) = self.watchdog.take() {
+            // SAFETY: from `CreateProcessW`, not used again.
+            let _ = unsafe { CloseHandle(h) };
+        }
+        SHARED.set_watchdog_alive(false);
+        match self.supervisor.on_exit() {
+            Respawn::Yes { attempt } => {
+                log::warn!("watchdog exited; respawning ({attempt} of {MAX_WATCHDOG_RESPAWNS})");
+                self.spawn_watchdog();
+            }
+            Respawn::GiveUp => log::error!("watchdog exited {MAX_WATCHDOG_RESPAWNS} times; not respawning it again"),
+        }
+    }
+
+    /// The atomics the panic hook and the end-session handler read (9.3): the value the state file holds.
+    fn publish(&mut self) {
+        if let Some(r) = self.reactor.as_mut() {
+            SHARED.arm(r.guard_mut().persisted_restore_autohide());
+        }
+    }
+
+    /// Debug builds: `--debug-panic` / `--debug-crash` fire 5 s after the guard started (10).
+    #[cfg(debug_assertions)]
+    fn arm_debug_fault(&self) {
+        if self.cfg.debug_fault.is_some() {
+            FAULT.set(self.cfg.debug_fault);
+            // SAFETY: our own window and a fixed id; a null callback delivers `WM_TIMER`.
+            let _ = unsafe { SetTimer(Some(wnd::hwnd(self.hwnd)), FAULT_TIMER_ID, crate::guarantees::DEBUG_FAULT_DELAY_MS, None) };
+            log::warn!("debug fault {:?} in {} ms", self.cfg.debug_fault, crate::guarantees::DEBUG_FAULT_DELAY_MS);
+        }
     }
 
     /// First start: the hook (global, ShellAbsent) comes first so no show is missed, then the guard.
@@ -97,7 +172,7 @@ impl Ctx {
                 log::info!("explorer has no taskbar yet; waiting for TaskbarCreated");
                 self.resync();
             }
-            StartResult::AnotherInstance => return Err(Error::Incomplete("another instance is running")),
+            StartResult::AnotherInstance => return Err(Error::AlreadyRunning),
         }
         Ok(())
     }
@@ -112,6 +187,11 @@ impl Ctx {
                 let mut r = Reactor::new(g);
                 let fx = r.start();
                 self.reactor = Some(r);
+                // The state file is written (`Guard::start`); the first hide has not run yet (it is a posted message).
+                self.publish();
+                self.spawn_watchdog();
+                #[cfg(debug_assertions)]
+                self.arm_debug_fault();
                 StartResult::Started(fx)
             }
             Started::NoTaskbar => StartResult::NoTaskbar,
@@ -131,12 +211,17 @@ impl Ctx {
                 self.dead_pid = self.shell_proc.map(|(pid, _)| pid);
                 self.set_wait_pid(None);
             }
+            Event::WatchdogExited => {
+                self.watchdog_exited();
+                return Flow::Continue;
+            }
             _ => {}
         }
         match self.reactor.as_mut() {
             Some(r) => {
                 let fx = r.handle(ev, now);
                 self.apply(fx, now);
+                self.publish(); // an adoption may have changed the persisted value
             }
             None => {
                 // Waiting for explorer (start-up found no taskbar): any sign of a taskbar retries the start.
@@ -146,7 +231,7 @@ impl Ctx {
                         Ok(StartResult::NoTaskbar) => {}
                         Ok(StartResult::AnotherInstance) => {
                             log::error!("another instance is running; exiting");
-                            set_exit_error(Error::Incomplete("another instance is running"));
+                            set_exit_error(Error::AlreadyRunning);
                             self.shutdown(false);
                             return Flow::Quit;
                         }
@@ -265,16 +350,27 @@ impl Ctx {
         kill_timer(self.hwnd);
         self.timer.fired();
         self.set_wait_pid(None);
+        if let Some(h) = self.watchdog.take() {
+            // Not killed: it wakes when we exit, finds no state file (or an incomplete restore to finish) and ends itself.
+            // SAFETY: from `CreateProcessW`, not used again.
+            let _ = unsafe { CloseHandle(h) };
+        }
         KNOWN.set([0; MAX_KNOWN]);
         if let (true, Some(r)) = (restore, self.reactor.as_mut()) {
-            match r.shutdown() {
-                Ok(report) => log::info!("quit: restored ({report:?})"),
-                Err(e) => {
-                    log::error!("quit: {e}");
-                    set_exit_error(e);
+            // One restore path per process (9.3): the end-session handler may have done it already.
+            if SHARED.claim_restore() {
+                match r.shutdown() {
+                    Ok(report) => log::info!("quit: restored ({report:?})"),
+                    Err(e) => {
+                        log::error!("quit: {e}");
+                        set_exit_error(e);
+                    }
                 }
+            } else {
+                log::info!("quit: the restore was done by another path");
             }
         }
+        session::signal_restored(); // lets a waiting console handler return
     }
 }
 
@@ -355,7 +451,40 @@ fn log_setting_change(wparam: WPARAM, lparam: LPARAM) {
     log::debug!("WM_SETTINGCHANGE wParam={:#x} lParam={:?}", wparam.0, text);
 }
 
+/// `--debug-panic` / `--debug-crash` (10), fired by the one-shot `FAULT_TIMER_ID` timer on the loop thread. The panic is
+/// raised inside the window procedure, which cannot unwind: after the hook runs the process aborts, like release builds
+/// (`panic = "abort"`). The crash is a write through a null pointer: no code of ours runs afterwards.
+#[cfg(debug_assertions)]
+fn fire_debug_fault(hwnd: HWND) {
+    let _ = unsafe { KillTimer(Some(hwnd), FAULT_TIMER_ID) }; // SAFETY: our own window; one-shot
+    match FAULT.get() {
+        Some(crate::DebugFault::Panic) => panic!("--debug-panic: deliberate panic on the loop thread"),
+        Some(crate::DebugFault::Crash) => {
+            log::error!("--debug-crash: writing through a null pointer");
+            log::logger().flush();
+            // SAFETY: deliberately invalid: an access violation is the point of this flag.
+            unsafe { std::ptr::null_mut::<u32>().write_volatile(0xDEAD) };
+        }
+        None => {}
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // 6.5: never veto, and finish the end-session work before returning (the session ends right after).
+    match session_message(msg, wparam.0) {
+        Some(SessionMsg::Query) => return LRESULT(1),
+        Some(SessionMsg::Ending) => {
+            session::end_session();
+            return LRESULT(0);
+        }
+        Some(SessionMsg::Cancelled) => return LRESULT(0),
+        None => {}
+    }
+    #[cfg(debug_assertions)]
+    if msg == WM_TIMER && wparam.0 == FAULT_TIMER_ID {
+        fire_debug_fault(hwnd);
+        return LRESULT(0);
+    }
     let ev = if msg == WM_APP_SHOW {
         let bits = HOOK_BITS.replace(0);
         Some(if bits & HOOK_REDISCOVER != 0 { Event::Rediscover } else { Event::Show })
@@ -452,10 +581,11 @@ fn create_window() -> Result<isize> {
 }
 
 /// 3.4: allow the registered `TaskbarCreated` through UIPI, harmless when not elevated. `WM_SETTINGCHANGE` too: it
-/// comes from explorer (medium integrity) and is our auto-hide trigger.
+/// comes from explorer (medium integrity) and is our auto-hide trigger. `WM_CLOSE` too, so `dbb --quit` from a normal
+/// console reaches an instance someone started elevated (7).
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
-    for msg in [tc, WM_SETTINGCHANGE] {
+    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE] {
         if msg == 0 {
             continue;
         }
@@ -466,31 +596,40 @@ fn allow_messages(hwnd: isize) {
     }
 }
 
-enum Wake {
-    Messages,
-    ShellExited,
+/// The wait set, in the order [`classify_wake`] expects: `[shell?, watchdog?]` (5.4 C).
+fn wait_handles() -> ([HANDLE; 2], usize, bool, bool) {
+    let mut set = [HANDLE::default(); 2];
+    let (mut n, mut has_shell, mut has_watchdog) = (0, false, false);
+    CTX.with(|c| {
+        if let Some(ctx) = c.try_borrow().ok().as_deref().and_then(Option::as_ref) {
+            if let Some((_, h)) = ctx.shell_proc {
+                set[n] = h;
+                n += 1;
+                has_shell = true;
+            }
+            if let Some(h) = ctx.watchdog {
+                set[n] = h;
+                n += 1;
+                has_watchdog = true;
+            }
+        }
+    });
+    (set, n, has_shell, has_watchdog)
 }
 
-fn shell_handle() -> Option<HANDLE> {
-    CTX.with(|c| c.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|ctx| ctx.shell_proc.map(|(_, h)| h))))
-}
-
-/// Sleep in the kernel until a message or the shell process handle arrives (5.4 C): no timeout, no polling.
+/// Sleep in the kernel until a message or the shell or watchdog process handle arrives (5.4 C): no timeout, no polling.
 fn wait() -> Result<Wake> {
-    let handle = shell_handle();
-    let handles = handle.as_ref().map(std::slice::from_ref);
-    let n = u32::from(handle.is_some());
-    // SAFETY: `handles` outlives the call and holds valid handles; `MWMO_INPUTAVAILABLE` returns for input that was
-    // already in the queue.
+    let (set, n, has_shell, has_watchdog) = wait_handles();
+    let handles = (n > 0).then(|| &set[..n]);
+    // SAFETY: `set` outlives the call and its first `n` entries are valid handles; `MWMO_INPUTAVAILABLE` returns for
+    // input that was already in the queue.
     let r = unsafe { MsgWaitForMultipleObjectsEx(handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     if r == WAIT_FAILED {
         return Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op: "MsgWaitForMultipleObjectsEx" });
     }
-    match r.0.checked_sub(WAIT_OBJECT_0.0) {
-        Some(i) if i == n => Ok(Wake::Messages),
-        Some(0) if n == 1 => Ok(Wake::ShellExited),
-        _ => Err(Error::Os { code: r.0 as i32, op: "MsgWaitForMultipleObjectsEx (unexpected result)" }),
-    }
+    r.0.checked_sub(WAIT_OBJECT_0.0)
+        .and_then(|i| classify_wake(has_shell, has_watchdog, i))
+        .ok_or(Error::Os { code: r.0 as i32, op: "MsgWaitForMultipleObjectsEx (unexpected result)" })
 }
 
 /// Drain the queue. `true` once `WM_QUIT` was taken.
@@ -517,14 +656,28 @@ fn message_loop() -> Result<()> {
                 }
             }
             Wake::ShellExited => dispatch(Event::ShellExited),
+            Wake::WatchdogExited => dispatch(Event::WatchdogExited),
         }
     }
 }
 
 /// `dbb` run: see [`crate::run_on_current_thread`].
 pub fn run(cfg: Config) -> Result<()> {
+    // Below the build floor: change nothing (10, 14). Then one instance per session (7). The mutex is held to the end.
+    let build = version().map(|v| v.build);
+    if let Err(e) = floor_gate(build) {
+        log::error!("{e}");
+        return Err(e);
+    }
+    let _instance = match proc::acquire_instance()? {
+        Acquire::Acquired(m) => m,
+        Acquire::AlreadyRunning => return Err(Error::AlreadyRunning),
+    };
+    session::install();
+
     let hwnd = create_window()?;
     HIDDEN_HWND.set(hwnd);
+    SHARED.set_hwnd(hwnd);
     // SAFETY: plain call with a literal.
     TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     allow_messages(hwnd);
@@ -555,6 +708,7 @@ fn teardown(hwnd: isize, restore: bool) {
     if let Some(mut ctx) = ctx {
         ctx.shutdown(restore); // no-op when `Close` did it
     }
+    SHARED.set_hwnd(0); // the console handler must not post to a window that is going away
     // SAFETY: our own window; fails harmlessly when it is already destroyed.
     let _ = unsafe { DestroyWindow(wnd::hwnd(hwnd)) };
 }
@@ -577,6 +731,8 @@ mod tests {
     #[test]
     fn message_numbers_of_the_pure_layer_are_the_os_values() {
         assert_eq!(events::WM_CLOSE, w32::WM_CLOSE);
+        assert_eq!(events::WM_QUERYENDSESSION, w32::WM_QUERYENDSESSION);
+        assert_eq!(events::WM_ENDSESSION, w32::WM_ENDSESSION);
         assert_eq!(events::WM_SETTINGCHANGE, w32::WM_SETTINGCHANGE);
         assert_eq!(events::WM_DISPLAYCHANGE, w32::WM_DISPLAYCHANGE);
         assert_eq!(events::WM_TIMER, w32::WM_TIMER);

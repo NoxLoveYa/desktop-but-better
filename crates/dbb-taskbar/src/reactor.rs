@@ -85,7 +85,8 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
                 }
             }
             Event::Timer => self.on_timer(now, &mut fx),
-            Event::Close => {} // the OS layer calls `shutdown` after it unhooked
+            // The OS layer calls `shutdown` after it unhooked; the watchdog is not the reactor's business.
+            Event::Close | Event::WatchdogExited => {}
         }
         fx
     }

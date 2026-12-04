@@ -1,6 +1,6 @@
 //! Windows implementation of [`super::Shell`]: taskbar discovery, app-bar, show/hide, focus, hook, hidden window,
 //! message loop, process handles, build number (docs/taskbar-hide-restore.md 9.1). The only module that may use
-//! `unsafe` and the `windows` crate. Build steps 4 to 7.
+//! `unsafe` and the `windows` crate. Build steps 4 to 7 (`proc`, `session` and `wait` are step 7).
 //!
 //! Discovery, `ABM_GETSTATE`, monitors, build number and the single-instance probe are read-only (step 4). Step 5 adds
 //! what changes the desktop: `set_autohide` (`ABM_SETSTATE`), `hide_async` / `show_async` (`ShowWindowAsync`) and the
@@ -8,7 +8,10 @@
 //!
 //! The module name shadows the crate, so the crate is written `::windows` here.
 
+pub mod proc;
 pub mod run;
+pub mod session;
+pub mod wait;
 mod wnd;
 
 use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVersion};
@@ -40,7 +43,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use ::windows::core::BOOL;
 use std::mem::size_of;
 
-/// Name of the single-instance mutex (decision D7). Step 4 only probes it; step 7 creates it.
+/// Name of the single-instance mutex (decision D7). `instance_running` only probes it; `proc::acquire_instance` creates it.
 const MUTEX_NAME: PCWSTR = w!("Local\\desktop-but-better.dbb");
 
 /// The real [`Shell`]. Holds the taskbar cache of 5.1.

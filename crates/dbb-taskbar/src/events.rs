@@ -7,6 +7,8 @@
 
 /// Message numbers, so decoding needs no `windows` crate. `os::windows::run` has a test that they equal the OS values.
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUERYENDSESSION: u32 = 0x0011;
+pub const WM_ENDSESSION: u32 = 0x0016;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_TIMER: u32 = 0x0113;
@@ -23,6 +25,8 @@ pub const WM_APP_SHOW: u32 = WM_APP + 3;
 
 /// The one OS timer id of the hidden window.
 pub const TIMER_ID: usize = 1;
+/// Debug builds: the one-shot timer of `--debug-panic` / `--debug-crash` (10). Never decoded as [`Event::Timer`].
+pub const FAULT_TIMER_ID: usize = 2;
 
 /// Extra milliseconds on every OS timer. `GetTickCount64` ticks about every 15.6 ms, so a timer can fire one tick
 /// "early" against a deadline computed from it; the slack makes the deadline reached when the timer fires.
@@ -52,12 +56,14 @@ pub enum Event {
     Timer = 8,
     /// The shell process handle was signaled: explorer died.
     ShellExited = 9,
+    /// The watchdog process handle was signaled: the watchdog died (5.4 C).
+    WatchdogExited = 10,
     /// `WM_CLOSE`: restore and exit. Last, so a deferred batch runs it after everything else.
-    Close = 10,
+    Close = 11,
 }
 
 impl Event {
-    const ALL: [Event; 11] = [
+    const ALL: [Event; 12] = [
         Event::TaskbarCreated,
         Event::DisplayChange,
         Event::SettingChange,
@@ -68,6 +74,7 @@ impl Event {
         Event::Check,
         Event::Timer,
         Event::ShellExited,
+        Event::WatchdogExited,
         Event::Close,
     ];
 
@@ -90,6 +97,49 @@ pub fn decode(msg: u32, wparam: usize, taskbar_created: u32) -> Option<Event> {
         WM_TIMER if wparam == TIMER_ID => Some(Event::Timer),
         WM_CLOSE => Some(Event::Close),
         m if taskbar_created != 0 && m == taskbar_created => Some(Event::TaskbarCreated),
+        _ => None,
+    }
+}
+
+/// The session-end messages (6.5). They are handled outside the [`Event`] set: `WM_ENDSESSION` must finish its work
+/// before the window procedure returns, so it cannot wait for a busy context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMsg {
+    /// `WM_QUERYENDSESSION`: answer TRUE at once, never veto, do no work.
+    Query,
+    /// `WM_ENDSESSION` with `wParam = TRUE`: the session ends after we return.
+    Ending,
+    /// `WM_ENDSESSION` with `wParam = FALSE`: the logoff was cancelled; do nothing.
+    Cancelled,
+}
+
+pub fn session_message(msg: u32, wparam: usize) -> Option<SessionMsg> {
+    match msg {
+        WM_QUERYENDSESSION => Some(SessionMsg::Query),
+        WM_ENDSESSION if wparam != 0 => Some(SessionMsg::Ending),
+        WM_ENDSESSION => Some(SessionMsg::Cancelled),
+        _ => None,
+    }
+}
+
+/// Why `MsgWaitForMultipleObjectsEx` returned (5.4 C).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    Messages,
+    ShellExited,
+    WatchdogExited,
+}
+
+/// The wait set is `[shell?, watchdog?]` in that order, then the message queue. `index` is the result minus
+/// `WAIT_OBJECT_0`; `None` for anything else (an abandoned handle, a bug).
+pub fn classify_wake(has_shell: bool, has_watchdog: bool, index: u32) -> Option<Wake> {
+    let n = u32::from(has_shell) + u32::from(has_watchdog);
+    if index == n {
+        return Some(Wake::Messages);
+    }
+    match (has_shell, has_watchdog, index) {
+        (true, _, 0) => Some(Wake::ShellExited),
+        (true, true, 1) | (false, true, 0) => Some(Wake::WatchdogExited),
         _ => None,
     }
 }
@@ -422,6 +472,38 @@ mod tests {
         assert_eq!(hook_mode(true, None), HookMode::ShellAbsent);
         assert_eq!(hook_mode(true, Some(0)), HookMode::ShellAbsent);
         assert_eq!(hook_mode(false, None), HookMode::ShellAbsent);
+    }
+
+    #[test]
+    fn session_messages_of_6_5() {
+        assert_eq!(session_message(WM_QUERYENDSESSION, 0), Some(SessionMsg::Query));
+        assert_eq!(session_message(WM_QUERYENDSESSION, 1), Some(SessionMsg::Query));
+        assert_eq!(session_message(WM_ENDSESSION, 1), Some(SessionMsg::Ending));
+        assert_eq!(session_message(WM_ENDSESSION, 0), Some(SessionMsg::Cancelled));
+        assert_eq!(session_message(WM_CLOSE, 1), None);
+        // They are not events of the reactor: decode leaves them alone.
+        assert_eq!(decode(WM_ENDSESSION, 1, TC), None);
+        assert_eq!(decode(WM_QUERYENDSESSION, 0, TC), None);
+    }
+
+    #[test]
+    fn wake_index_follows_the_wait_set_order() {
+        // [shell, watchdog, messages]
+        assert_eq!(classify_wake(true, true, 0), Some(Wake::ShellExited));
+        assert_eq!(classify_wake(true, true, 1), Some(Wake::WatchdogExited));
+        assert_eq!(classify_wake(true, true, 2), Some(Wake::Messages));
+        // [shell, messages]
+        assert_eq!(classify_wake(true, false, 0), Some(Wake::ShellExited));
+        assert_eq!(classify_wake(true, false, 1), Some(Wake::Messages));
+        // [watchdog, messages]
+        assert_eq!(classify_wake(false, true, 0), Some(Wake::WatchdogExited));
+        assert_eq!(classify_wake(false, true, 1), Some(Wake::Messages));
+        // [messages]
+        assert_eq!(classify_wake(false, false, 0), Some(Wake::Messages));
+        // out of range
+        assert_eq!(classify_wake(false, false, 1), None);
+        assert_eq!(classify_wake(true, true, 3), None);
+        assert_eq!(classify_wake(true, false, 2), None);
     }
 
     #[test]

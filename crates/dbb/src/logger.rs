@@ -93,7 +93,7 @@ impl Log for Logger {
         let line = format!("{} {:<5} {}\n", timestamp(SystemTime::now()), record.level(), record.args());
         #[cfg(debug_assertions)]
         eprint!("{line}");
-        let Ok(mut guard) = self.sink.lock() else { return };
+        let Some(mut guard) = self.lock() else { return };
         let Some(sink) = guard.as_mut() else { return };
         if sink.written >= MAX_BYTES && rotate(sink).is_err() {
             // Cannot rotate: keep appending rather than lose lines.
@@ -108,10 +108,22 @@ impl Log for Logger {
     }
 
     fn flush(&self) {
-        if let Ok(mut guard) = self.sink.lock() {
+        if let Some(mut guard) = self.lock() {
             if let Some(sink) = guard.as_mut() {
                 let _ = sink.out.flush();
             }
+        }
+    }
+}
+
+impl Logger {
+    /// The sink lock. Inside a panic hook (the thread is panicking) it never blocks: if the panic came from code that
+    /// holds this lock, waiting for it would hang the process before the restore (6.5 "never takes locks").
+    fn lock(&self) -> Option<std::sync::MutexGuard<'_, Option<Sink>>> {
+        if std::thread::panicking() {
+            self.sink.try_lock().ok()
+        } else {
+            self.sink.lock().ok()
         }
     }
 }

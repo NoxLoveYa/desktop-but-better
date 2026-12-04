@@ -6,6 +6,7 @@
 
 use crate::os::{Shell, Taskbar};
 use crate::policy::{AutohideTracker, BackoffEntry, Observation, Policy, ReassertTimer, SweepGate, Timings, WriteGate, WriteOutcome};
+use crate::guarantees::{watchdog_action, WatchdogAction};
 use crate::state::{self, StateFile, Startup};
 use crate::{Error, RestoreOutcome, Result};
 use std::path::PathBuf;
@@ -241,6 +242,117 @@ pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(shell: &mut
     })
 }
 
+/// `dbb --restore` (6.6 step 2): when a state file exists and explorer has no taskbar yet, wait for one, at most
+/// `timeout_ms`, then restore. An event wait, not a poll: `wait_for_taskbar(remaining_ms)` blocks until a taskbar may
+/// have appeared (`true`) or the time ran out (`false`), and the taskbar list is read fresh after each return. Without a
+/// state file nothing is waited for: no taskbar means nothing hidden to show (6.6 step 3).
+///
+/// `now`: monotonic milliseconds.
+pub fn restore_with_wait<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+    timeout_ms: u64,
+    mut now: impl FnMut() -> u64,
+    mut wait_for_taskbar: impl FnMut(u64) -> bool,
+) -> Result<RestoreOutcome> {
+    if store.read()?.is_some() {
+        let deadline = now().saturating_add(timeout_ms);
+        loop {
+            shell.invalidate();
+            if !shell.taskbars().is_empty() {
+                break;
+            }
+            let left = deadline.saturating_sub(now());
+            if left == 0 {
+                log::error!("restore: no taskbar after {timeout_ms} ms; state file kept");
+                break;
+            }
+            log::info!("restore: explorer has no taskbar yet; waiting up to {left} ms");
+            if !wait_for_taskbar(left) {
+                log::error!("restore: no taskbar appeared; state file kept");
+                break;
+            }
+        }
+    }
+    restore_from_store(shell, store)
+}
+
+/// What the watchdog did once its parent was gone (6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchdogOutcome {
+    /// No state file: the parent restored and exited cleanly.
+    NoStateFile,
+    /// The state file names another process: left alone.
+    NotOurs,
+    Restored(RestoreOutcome),
+}
+
+/// The watchdog's work after the wait (6.4 step 2). `parent`: pid and creation time of the process that ended. The file
+/// is read only now, so a value adopted while the parent ran (6.7) is the one restored. Same restore and same 30 s wait
+/// for a taskbar as `--restore`.
+pub fn watchdog_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+    parent: Option<(u32, u64)>,
+    timeout_ms: u64,
+    now: impl FnMut() -> u64,
+    wait_for_taskbar: impl FnMut(u64) -> bool,
+) -> Result<WatchdogOutcome> {
+    let text = store.read()?;
+    match watchdog_action(text.as_deref(), parent) {
+        WatchdogAction::Exit => Ok(WatchdogOutcome::NoStateFile),
+        WatchdogAction::NotOurs => {
+            log::warn!("watchdog: the state file is not the dead process's ({parent:?}); leaving it alone");
+            Ok(WatchdogOutcome::NotOurs)
+        }
+        WatchdogAction::Restore | WatchdogAction::Corrupt => {
+            restore_with_wait(shell, store, timeout_ms, now, wait_for_taskbar).map(WatchdogOutcome::Restored)
+        }
+    }
+}
+
+/// What the end-session restore did (6.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppBarRestore {
+    /// The auto-hide value put back (the restore rule).
+    pub target: bool,
+    /// A second `ABM_GETSTATE` showed `target`; only then the state file was deleted.
+    pub confirmed: bool,
+}
+
+/// `WM_ENDSESSION` (6.5): the app-bar part of the restore (5.8 step 3) only: windows are not shown (pointless at
+/// logoff). The state file is deleted only when a second read confirms the value; otherwise it stays and 6.6 applies at
+/// the next run. Runs on a worker thread because `SHAppBarMessage` calls into an explorer that may be shutting down.
+pub fn end_session_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+    restore_autohide: bool,
+) -> Result<AppBarRestore> {
+    shell.invalidate();
+    let taskbars: Vec<Taskbar> = shell.taskbars().to_vec();
+    let Some(primary) = taskbars.iter().find(|t| t.is_primary) else {
+        return Err(Error::Incomplete("end session: no primary taskbar. State file kept"));
+    };
+    if shell.is_hung(primary) {
+        return Err(Error::Incomplete("end session: the taskbar is hung; app-bar write skipped. State file kept"));
+    }
+    let Some(current) = shell.autohide() else {
+        return Err(Error::Incomplete("end session: ABM_GETSTATE unavailable. State file kept"));
+    };
+    let target = state::restore_value(restore_autohide, current);
+    let confirmed = if current == target {
+        true
+    } else {
+        shell.set_autohide(target)?;
+        log::info!("end session: ABM_SETSTATE auto-hide {}", on_off(target));
+        shell.autohide() == Some(target)
+    };
+    if confirmed {
+        store.delete()?;
+    }
+    Ok(AppBarRestore { target, confirmed })
+}
+
 fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }
 }
@@ -254,6 +366,8 @@ pub struct Guard<S: Shell, T: StateStore> {
     tracker: AutohideTracker,
     /// The tracker's `restore_autohide` changed and the state file write failed: retry before any `ABM_SETSTATE`.
     state_dirty: bool,
+    /// The `restore_autohide` value the state file holds now (what the watchdog and `--restore` will read).
+    persisted: bool,
 }
 
 impl<S: Shell, T: StateStore> Guard<S, T> {
@@ -293,12 +407,26 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         let mut tracker = AutohideTracker::new(restore, timings);
         // Seed the cache with the value just read (first read adopts nothing): a sweep never reads ABM_GETSTATE itself.
         tracker.observe(current, 0);
-        Ok(Started::Guard(Box::new(Self { shell, store, me, policy: Policy::new(timings), tracker, state_dirty: false })))
+        Ok(Started::Guard(Box::new(Self {
+            shell,
+            store,
+            me,
+            policy: Policy::new(timings),
+            tracker,
+            state_dirty: false,
+            persisted: restore,
+        })))
     }
 
     /// The value every restore path puts back (6.7).
     pub fn restore_autohide(&self) -> bool {
         self.tracker.restore_autohide()
+    }
+
+    /// The value the state file holds: the tracker's value once its write went through. The panic hook and the
+    /// end-session handler get this one (through the atomics), so they agree with the watchdog (9.3).
+    pub fn persisted_restore_autohide(&self) -> bool {
+        self.persisted
     }
 
     /// The next check is the confirm check: run [`Guard::check_autohide`] with the first settle timer (5.5).
@@ -335,11 +463,10 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     }
 
     fn persist(&mut self) -> Result<()> {
-        self.store.write(&StateFile {
-            pid: self.me.pid,
-            pid_created: self.me.created,
-            restore_autohide: self.tracker.restore_autohide(),
-        })
+        let restore = self.tracker.restore_autohide();
+        self.store.write(&StateFile { pid: self.me.pid, pid_created: self.me.created, restore_autohide: restore })?;
+        self.persisted = restore;
+        Ok(())
     }
 
     /// Auto-hide check (6.7 step 2): the only place that reads `ABM_GETSTATE`. Returns `None` when it was skipped (no
@@ -1122,6 +1249,243 @@ mod tests {
         put_file(&w, false);
         let mut sh = FakeShell::new(&w);
         assert!(matches!(restore_from_store(&mut sh, &FakeStore(w.clone())), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some());
+    }
+
+    // --- persisted value (what the atomics publish) ---
+
+    #[test]
+    fn persisted_value_follows_the_state_file() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        assert!(g.persisted_restore_autohide());
+        // The user turns auto-hide off: adopted, and persisted unless the write fails.
+        w.borrow_mut().autohide = false;
+        w.borrow_mut().fail_state_write = true;
+        g.check_autohide(1000).unwrap_err();
+        assert!(!g.restore_autohide());
+        assert!(g.persisted_restore_autohide(), "the file still says on: the failed write is not published");
+        w.borrow_mut().fail_state_write = false;
+        g.hide_sweep(5000); // retries the write before any ABM_SETSTATE
+        assert!(!g.persisted_restore_autohide());
+    }
+
+    // --- --restore waits for a taskbar (6.6 step 2) ---
+
+    fn add_taskbar(w: &W) {
+        w.borrow_mut().windows.push(Win { tb: Taskbar { hwnd: 0x100, is_primary: true }, visible: false });
+    }
+
+    #[test]
+    fn restore_waits_for_a_taskbar_and_then_restores() {
+        let w = world(true, 0);
+        put_file(&w, false);
+        let clock = std::cell::Cell::new(0u64);
+        let mut waits = vec![];
+        let r = restore_with_wait(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            30_000,
+            || clock.get(),
+            |left| {
+                waits.push(left);
+                clock.set(clock.get() + 4000);
+                add_taskbar(&w); // explorer came back during the wait
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, vec![30_000]);
+        assert_eq!(r, RestoreOutcome::Restored { autohide: false, shown: 1 });
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().windows[0].visible);
+        assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn restore_gives_up_after_the_timeout_and_keeps_the_file() {
+        let w = world(true, 0);
+        put_file(&w, false);
+        let clock = std::cell::Cell::new(0u64);
+        let mut waits = vec![];
+        let r = restore_with_wait(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            30_000,
+            || clock.get(),
+            |left| {
+                waits.push(left);
+                clock.set(clock.get() + left); // the whole remaining time passes
+                false
+            },
+        );
+        assert!(matches!(r, Err(Error::Incomplete(_))));
+        assert_eq!(waits, vec![30_000]);
+        assert!(w.borrow().file.is_some());
+    }
+
+    #[test]
+    fn restore_keeps_waiting_only_for_the_remaining_time() {
+        // Wakes without a taskbar (a spurious show event): the next wait gets what is left, never more.
+        let w = world(true, 0);
+        put_file(&w, false);
+        let clock = std::cell::Cell::new(0u64);
+        let mut waits = vec![];
+        let r = restore_with_wait(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            30_000,
+            || clock.get(),
+            |left| {
+                waits.push(left);
+                clock.set(clock.get() + 20_000);
+                true
+            },
+        );
+        assert!(matches!(r, Err(Error::Incomplete(_))));
+        assert_eq!(waits, vec![30_000, 10_000]);
+    }
+
+    #[test]
+    fn restore_does_not_wait_when_a_taskbar_exists_or_there_is_no_file() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        put_file(&w, false);
+        let r = restore_with_wait(&mut FakeShell::new(&w), &FakeStore(w.clone()), 30_000, || 0, |_| panic!("no wait"));
+        assert_eq!(r.unwrap(), RestoreOutcome::Restored { autohide: false, shown: 1 });
+
+        // No state file and no taskbar: nothing is hidden, nothing to wait for (6.6 step 3).
+        let w = world(true, 0);
+        let r = restore_with_wait(&mut FakeShell::new(&w), &FakeStore(w.clone()), 30_000, || 0, |_| panic!("no wait"));
+        assert!(matches!(r, Err(Error::Incomplete(_)))); // the no-taskbar error of restore_from_store, immediately
+    }
+
+    // --- the watchdog's restore (6.4) ---
+
+    fn watchdog(w: &W, parent: Option<(u32, u64)>) -> Result<WatchdogOutcome> {
+        watchdog_restore(&mut FakeShell::new(w), &FakeStore(w.clone()), parent, 30_000, || 0, |_| false)
+    }
+
+    #[test]
+    fn watchdog_restores_the_file_of_the_dead_main_process() {
+        // The main process died after adopting "restore off" while the taskbars were hidden and auto-hide forced on.
+        let w = world(true, 2);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
+        let r = watchdog(&w, Some((5, 7))).unwrap();
+        assert_eq!(r, WatchdogOutcome::Restored(RestoreOutcome::Restored { autohide: false, shown: 2 }));
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().windows.iter().all(|x| x.visible));
+        assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn watchdog_after_a_clean_exit_changes_nothing() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        assert_eq!(watchdog(&w, Some((5, 7))).unwrap(), WatchdogOutcome::NoStateFile);
+        assert!(!w.borrow().windows[0].visible);
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateDelete)));
+    }
+
+    #[test]
+    fn watchdog_leaves_a_newer_instances_file_alone() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 9, pid_created: 1, restore_autohide: false }));
+        assert_eq!(watchdog(&w, Some((5, 7))).unwrap(), WatchdogOutcome::NotOurs);
+        assert!(w.borrow().file.is_some());
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
+    }
+
+    #[test]
+    fn watchdog_waits_for_explorer_when_it_died_with_the_main_process() {
+        let w = world(true, 0);
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: true }));
+        let mut waited = false;
+        let r = watchdog_restore(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some((5, 7)),
+            30_000,
+            || 0,
+            |_| {
+                waited = true;
+                add_taskbar(&w);
+                true
+            },
+        );
+        assert!(waited);
+        assert_eq!(r.unwrap(), WatchdogOutcome::Restored(RestoreOutcome::Restored { autohide: true, shown: 1 }));
+    }
+
+    // --- end of session (6.5) ---
+
+    #[test]
+    fn end_session_puts_back_the_value_without_showing_windows_and_deletes_the_file() {
+        let w = world(true, 2);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        put_file(&w, false);
+        let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).unwrap();
+        assert_eq!(r, AppBarRestore { target: false, confirmed: true });
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().file.is_none());
+        let ev = take(&w);
+        assert_eq!(count(&ev, |e| matches!(e, Ev::GetState)), 2, "read, write, read again to confirm");
+        assert!(!ev.iter().any(|e| matches!(e, Ev::Show(_))), "windows stay hidden at logoff");
+        assert!(pos(&ev, &Ev::SetAutohide(false)) < pos(&ev, &Ev::StateDelete));
+    }
+
+    #[test]
+    fn end_session_keeps_the_file_when_the_second_read_disagrees() {
+        let w = world(true, 1);
+        put_file(&w, false);
+        w.borrow_mut().ignore_set = true; // explorer is going down: the write does not land
+        let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).unwrap();
+        assert_eq!(r, AppBarRestore { target: false, confirmed: false });
+        assert!(w.borrow().file.is_some());
+    }
+
+    #[test]
+    fn end_session_applies_the_restore_rule_and_skips_a_matching_state() {
+        // Original on, nobody changed it: nothing to write, the file goes.
+        let w = world(true, 1);
+        put_file(&w, true);
+        let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), true).unwrap();
+        assert_eq!(r, AppBarRestore { target: true, confirmed: true });
+        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert!(w.borrow().file.is_none());
+
+        // Original on, the user turned it off and no trigger reported it: off wins.
+        let w = world(false, 1);
+        put_file(&w, true);
+        let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), true).unwrap();
+        assert!(!r.target);
+        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+    }
+
+    #[test]
+    fn end_session_with_a_hung_or_missing_taskbar_keeps_the_file() {
+        let w = world(true, 1);
+        w.borrow_mut().hung = true;
+        put_file(&w, false);
+        assert!(matches!(
+            end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false),
+            Err(Error::Incomplete(_))
+        ));
+        assert!(w.borrow().file.is_some());
+        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+
+        let w = world(true, 0);
+        put_file(&w, false);
+        assert!(matches!(
+            end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false),
+            Err(Error::Incomplete(_))
+        ));
         assert!(w.borrow().file.is_some());
     }
 
