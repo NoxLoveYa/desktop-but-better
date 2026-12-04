@@ -12,8 +12,8 @@
 mod icons;
 
 use dbb_glass::{
-    scene::PassLabel, scheme::glyph_level, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind, Quad, RectF, Scene,
-    SceneError, SceneOutput,
+    scene::PassLabel, scheme::glyph_level, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind,
+    Quad, RectF, Scene, SceneError, SceneOutput,
 };
 use dbb_win::text::{self, Face, TextError};
 
@@ -224,7 +224,9 @@ impl LayersDemo {
             }
         };
         if text.face == Face::SystemDefault {
-            outln!("demo label: Segoe UI is not available, drawing it in the system's default face");
+            outln!(
+                "demo label: Segoe UI is not available, drawing it in the system's default face"
+            );
         }
         let [w, h] = text.size;
         let result = match self.label_image {

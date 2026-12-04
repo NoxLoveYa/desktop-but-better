@@ -14,7 +14,6 @@
 //! leaves the monitor. CPU readback instead of a shared D3D11 -> D3D12 texture: the rect is
 //! small (about 500x260 px), the copy is cheap, and it avoids cross-API synchronisation.
 
-
 mod live;
 mod reader;
 mod snapshot;

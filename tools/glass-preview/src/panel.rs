@@ -318,7 +318,13 @@ fn backdrop_block(
     }
 }
 
-fn switches(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, live: bool, out: &mut PanelOut) {
+fn switches(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    stats: &PanelStats,
+    live: bool,
+    out: &mut PanelOut,
+) {
     let mut check =
         |ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str, hint: &str| {
             if ui
@@ -394,7 +400,11 @@ fn switches(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, live: bool,
     let measured = sc.luma.map_or("not measured yet".to_string(), |l| {
         format!(
             "backdrop luma {l:.3} -> auto says {}",
-            if sc.auto_light.unwrap_or(true) { "light" } else { "dark" }
+            if sc.auto_light.unwrap_or(true) {
+                "light"
+            } else {
+                "dark"
+            }
         )
     });
     ui.label(format!(
@@ -416,15 +426,16 @@ fn switches(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, live: bool,
 
 /// The layers demo: the bubble as a z-ordered scene (panel, icons, label, glass button).
 fn demo_block(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, out: &mut PanelOut) {
-    let mut check = |ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str, hint: &str| {
-        if ui
-            .add_enabled(enabled, egui::Checkbox::new(value, label))
-            .on_hover_text(hint)
-            .changed()
-        {
-            out.changed = true;
-        }
-    };
+    let mut check =
+        |ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str, hint: &str| {
+            if ui
+                .add_enabled(enabled, egui::Checkbox::new(value, label))
+                .on_hover_text(hint)
+                .changed()
+            {
+                out.changed = true;
+            }
+        };
     ui.label(RichText::new("Layers demo").strong());
     let was_on = s.layers_demo;
     check(

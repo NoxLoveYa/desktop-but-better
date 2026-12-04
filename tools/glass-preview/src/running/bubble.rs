@@ -251,10 +251,7 @@ impl Running {
         let timer = &self.gfx.timer;
         let names = scene.pass_names(&self.settings);
         let ts = timer.begin(names.len());
-        let (frame_gen, blur) = (
-            scene.gen,
-            names.iter().any(|n| n.starts_with("blur H")),
-        );
+        let (frame_gen, blur) = (scene.gen, names.iter().any(|n| n.starts_with("blur H")));
         let mut encoder = self
             .gfx
             .gpu

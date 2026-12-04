@@ -305,11 +305,7 @@ fn create_bubble(
 }
 
 /// The control panel: a normal window with egui.
-fn create_panel(
-    el: &ActiveEventLoop,
-    gfx: &Gfx,
-    (mx, my): (i32, i32),
-) -> Result<PanelWin, String> {
+fn create_panel(el: &ActiveEventLoop, gfx: &Gfx, (mx, my): (i32, i32)) -> Result<PanelWin, String> {
     let panel_window = Arc::new(
         el.create_window(
             Window::default_attributes()

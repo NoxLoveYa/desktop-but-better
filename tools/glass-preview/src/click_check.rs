@@ -212,7 +212,11 @@ fn run(plan: &Plan) -> Report {
                 "glass {:?}: press and release {} the input window, window below {}",
                 plan.glass_point,
                 if taken { "reach" } else { "do NOT reach" },
-                if leaked { "ALSO GOT it" } else { "did not get it" }
+                if leaked {
+                    "ALSO GOT it"
+                } else {
+                    "did not get it"
+                }
             ),
             taken && !leaked,
         );
@@ -256,7 +260,11 @@ fn run(plan: &Plan) -> Report {
                 "drag by {:?}: press {}, release {}",
                 plan.drag_delta,
                 if pressed { "arrived" } else { "did NOT arrive" },
-                if released { "arrived" } else { "did NOT arrive" }
+                if released {
+                    "arrived"
+                } else {
+                    "did NOT arrive"
+                }
             ),
             pressed && released,
         );
@@ -400,7 +408,11 @@ fn key(vk: u16, up: bool) {
             ki: KEYBDINPUT {
                 wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 time: 0,
                 dwExtraInfo: 0,
             },

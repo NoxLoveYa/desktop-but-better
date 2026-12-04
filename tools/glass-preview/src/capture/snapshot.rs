@@ -14,8 +14,8 @@ use windows::{
         DirectX::DirectXPixelFormat,
     },
     Win32::Graphics::Direct3D11::{
-        ID3D11Texture2D, D3D11_BIND_FLAG, D3D11_BOX, D3D11_RESOURCE_MISC_FLAG, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_DEFAULT,
+        ID3D11Texture2D, D3D11_BIND_FLAG, D3D11_BOX, D3D11_RESOURCE_MISC_FLAG,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     },
 };
 

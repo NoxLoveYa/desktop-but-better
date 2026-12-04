@@ -348,7 +348,8 @@ impl Running {
         }
         outln!(
             "render: last frame CPU {:.2} ms (encode, submit, present), {} frames drawn",
-            self.timing.cpu_ms, self.timing.renders
+            self.timing.cpu_ms,
+            self.timing.renders
         );
         let errors = self.gfx.gpu.error_count();
         outln!("wgpu validation errors: {errors}");

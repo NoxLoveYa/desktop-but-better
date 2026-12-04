@@ -115,7 +115,8 @@ mod tests {
     #[test]
     fn logging_to_a_broken_path_does_not_panic() {
         // A file where a folder should be: create_dir_all fails, the write fails, nothing panics.
-        let dir = std::env::temp_dir().join(format!("glass-preview-log-bad-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("glass-preview-log-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let blocker = dir.join("file");
         std::fs::write(&blocker, "x").unwrap();

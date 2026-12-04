@@ -74,8 +74,14 @@ impl Gfx {
     /// bubble's surface, then the pipelines of the preview.
     pub fn new(bubble: Arc<Window>) -> Result<(Self, WindowSurface, PresentInfo), String> {
         let size = bubble.inner_size();
-        let (LayerDevice { instance, adapter, gpu }, surface) =
-            LayerDevice::new(bubble, [size.width, size.height], "glass-preview")?;
+        let (
+            LayerDevice {
+                instance,
+                adapter,
+                gpu,
+            },
+            surface,
+        ) = LayerDevice::new(bubble, [size.width, size.height], "glass-preview")?;
         let info = &gpu.info;
         let present = PresentInfo {
             adapter: info.name.clone(),

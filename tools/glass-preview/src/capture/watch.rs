@@ -125,10 +125,13 @@ impl WatchInner {
                 unsafe { texture.GetDesc(&mut desc) };
                 for (x, y) in probes {
                     let r = Region { x, y, w: 1, h: 1 };
-                    if let Some(px) =
-                        self.reader
-                            .read(&self.d3d, &texture, (desc.Width, desc.Height), r, Vec::new())
-                    {
+                    if let Some(px) = self.reader.read(
+                        &self.d3d,
+                        &texture,
+                        (desc.Width, desc.Height),
+                        r,
+                        Vec::new(),
+                    ) {
                         // BGRA: blue and red high, green low.
                         if px.len() >= 4 && px[2] > 240 && px[1] < 16 && px[0] > 240 {
                             seen = true;

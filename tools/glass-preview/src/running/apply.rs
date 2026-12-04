@@ -236,7 +236,14 @@ mod tests {
         let mut pos = (-300, 700); // a monitor to the left of the primary one
         let mut size = [496u32, 256];
         let start = centre(pos, size);
-        for next in [[678, 438], [497, 257], [411, 301], [1202, 802], [496, 256], [51, 25]] {
+        for next in [
+            [678, 438],
+            [497, 257],
+            [411, 301],
+            [1202, 802],
+            [496, 256],
+            [51, 25],
+        ] {
             pos = resized_origin(pos, size, next);
             size = next;
             assert_eq!(centre(pos, size), start, "{next:?}");

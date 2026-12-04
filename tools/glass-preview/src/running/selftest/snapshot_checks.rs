@@ -93,7 +93,8 @@ impl Running {
             let scene = self.bubble.scene.size;
             let capture = self.backdrop.as_ref().map(|b| b.size);
             let rendered = self.render_bubble();
-            let good = window == want && scene == want && capture == Some(want) && covers && rendered;
+            let good =
+                window == want && scene == want && capture == Some(want) && covers && rendered;
             outln!(
                 "stage check (appearance {appearance}): sigma {:.1} px, margin {} + reach {} -> stage {stage} px; window {}x{} (want {}x{}), scene {:?}, capture {:?}, frame rendered {} -> {}",
                 r.sigma_px,
@@ -158,10 +159,7 @@ impl Running {
             self.gfx.gpu.wait();
             let times = self.gfx.timer.latest();
             let gpu_us: f64 = times.iter().map(|(_, t)| t).sum();
-            let parts: Vec<String> = times
-                .iter()
-                .map(|(n, t)| format!("{n} {t:.1}"))
-                .collect();
+            let parts: Vec<String> = times.iter().map(|(n, t)| format!("{n} {t:.1}")).collect();
             outln!(
                 "demo timing: {} = {gpu_us:.1} us GPU, CPU {:.2} ms per frame",
                 parts.join(" + "),

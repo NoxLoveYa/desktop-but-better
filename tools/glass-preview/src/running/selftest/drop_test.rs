@@ -248,12 +248,7 @@ impl Running {
             DropPhase::Moving(_) => {
                 self.drop_test_probes(t);
                 t.phase = DropPhase::Holding;
-                t.due = now
-                    + if t.held() {
-                        DROP_HOLD
-                    } else {
-                        DROP_HOLD_SHORT
-                    };
+                t.due = now + if t.held() { DROP_HOLD } else { DROP_HOLD_SHORT };
                 Ok(Some(t.due))
             }
             DropPhase::Holding => {
@@ -305,9 +300,8 @@ impl Running {
         if magenta > t.baseline_magenta {
             // Where is it? Inside the bubble's rect it would be bubble pixels.
             let m = self.monitor_now().ok_or("no monitor")?;
-            let rect = win::window_rect(&self.bubble.window).map(|r| {
-                (r.0 - m.x, r.1 - m.y, r.2 - m.x, r.3 - m.y)
-            });
+            let rect = win::window_rect(&self.bubble.window)
+                .map(|r| (r.0 - m.x, r.1 - m.y, r.2 - m.x, r.3 - m.y));
             outln!(
                 "    magenta in the cache: {} px (desktop's own before: {}), bounding box {:?}, bubble window rect {:?}",
                 magenta,
@@ -316,9 +310,11 @@ impl Running {
                 rect
             );
         }
-        let gap = t.watcher.as_ref().filter(|_| t.held()).map(|w| {
-            analyse_gap(&w.frames(), q0 - 300_000, q0 + 3_000_000)
-        });
+        let gap = t
+            .watcher
+            .as_ref()
+            .filter(|_| t.held())
+            .map(|w| analyse_gap(&w.frames(), q0 - 300_000, q0 + 3_000_000));
         let run = DropRun {
             held: t.held(),
             hides,
@@ -362,7 +358,8 @@ impl Running {
             || !run.shown_always
             || run.stale > 0
             || magenta > t.baseline_magenta
-            || (t.style == DropStyle::Around && (run.hides > 0 || run.gap.is_some_and(|g| g.missing > 0)));
+            || (t.style == DropStyle::Around
+                && (run.hides > 0 || run.gap.is_some_and(|g| g.missing > 0)));
         if t.run < 2 || suspicious {
             for f in frames {
                 let rel = if f.at >= t0 {
@@ -389,7 +386,10 @@ impl Running {
     fn finish_drop_test(&mut self, t: &DropTest) {
         let r = &t.results;
         let n = r.len();
-        outln!("---- drop test summary: style {:?}, {n} drops ----", t.style);
+        outln!(
+            "---- drop test summary: style {:?}, {n} drops ----",
+            t.style
+        );
         outln!("{}", self.affinity_line("drop test, end"));
         let wda = |w: &Window| win::display_affinity(w).starts_with("WDA_NONE");
         let affinity_ok = wda(&self.bubble.window) && wda(&self.panel.window);
@@ -460,7 +460,11 @@ impl Running {
         }
         outln!(
             "affinity: {}",
-            if affinity_ok { "PASS (WDA_NONE on both windows)" } else { "FAIL" }
+            if affinity_ok {
+                "PASS (WDA_NONE on both windows)"
+            } else {
+                "FAIL"
+            }
         );
         outln!("drop test: {}", if ok { "PASS" } else { "FAIL" });
         if !ok {

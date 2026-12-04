@@ -138,8 +138,7 @@ impl Settings {
 
     pub fn ref_params(&self) -> RefParams {
         let g = &self.glass;
-        let shape =
-            RefParams::for_glass(g.size_px, g.corner_radius_px, g.resolve().lens_depth_px);
+        let shape = RefParams::for_glass(g.size_px, g.corner_radius_px, g.resolve().lens_depth_px);
         RefParams {
             sharp: self.reference.sharp,
             f0: self.reference.f0,

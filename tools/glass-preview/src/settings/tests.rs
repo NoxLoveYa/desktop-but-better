@@ -30,7 +30,12 @@ fn json_has_stable_order_and_short_numbers() {
     // The live backdrop is a runtime mode, never a saved setting.
     assert!(!text.contains("live"));
     // Removed keys are gone.
-    for removed in ["blur_half_res", "blur_sigma_px", "lens_depth_px", "rim_falloff"] {
+    for removed in [
+        "blur_half_res",
+        "blur_sigma_px",
+        "lens_depth_px",
+        "rim_falloff",
+    ] {
         assert!(!text.contains(removed), "{removed}");
     }
 }
@@ -83,7 +88,8 @@ fn old_version_one_file_still_loads() {
 #[test]
 fn version_two_files_and_files_without_a_version_apply_those_keys() {
     for head in ["\"version\": 2,", "\"version\": 3,", ""] {
-        let text = format!("{{ {head} \"rim_width_px\": 3.0, \"fresnel\": 0.5, \"dispersion\": 0.01 }}");
+        let text =
+            format!("{{ {head} \"rim_width_px\": 3.0, \"fresnel\": 0.5, \"dispersion\": 0.01 }}");
         let s = from_json(&text, &Settings::default()).unwrap();
         assert_eq!(s.glass.rim_width_px, 3.0, "{head}");
         assert_eq!(s.glass.fresnel, 0.5, "{head}");
@@ -124,7 +130,10 @@ fn loaded_numbers_are_clamped_to_their_table_range() {
     assert!((s.glass.light_dir[0] - 1.0).abs() < 1e-6 && s.glass.light_dir[1].abs() < 1e-6);
     // Whatever a field is, a value far out of range loads inside its range.
     for f in FIELDS {
-        for wild in [f64::from(f.max) * 10.0 + 1000.0, f64::from(f.min) * 10.0 - 1000.0] {
+        for wild in [
+            f64::from(f.max) * 10.0 + 1000.0,
+            f64::from(f.min) * 10.0 - 1000.0,
+        ] {
             let text = format!("{{ \"{}\": {wild} }}", f.key);
             let s = from_json(&text, &Settings::default()).unwrap();
             let v = (f.get)(&s);
