@@ -266,7 +266,7 @@ impl Running {
         self.gfx.gpu.queue.submit([encoder.finish()]);
         self.gfx.gpu.queue.present(frame);
         if ts.is_some() {
-            timer.after_submit(&names);
+            timer.after_submit(names.iter());
         }
         let _ = self.gfx.gpu.device.poll(wgpu::PollType::Poll);
 
@@ -352,7 +352,9 @@ fn surface_state(s: &wgpu::CurrentSurfaceTexture) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{scheme::SchemeState, settings};
+    use dbb_glass::SchemeState;
+
+    use crate::settings;
 
     #[test]
     fn a_running_fade_always_owes_a_follow_up() {

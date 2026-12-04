@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use dbb_glass::Shape;
 use winit::event_loop::ActiveEventLoop;
 
 use crate::{
@@ -14,7 +15,6 @@ use crate::{
         selftest::snapshot::{fail_snapshot, SnapPhase, ESCAPE_TIMEOUT},
         Running,
     },
-    shape::Shape,
     win,
 };
 

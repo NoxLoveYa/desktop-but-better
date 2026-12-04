@@ -8,7 +8,50 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{settings::SchemeMode, shape::Shape};
+use crate::shape::Shape;
+
+/// Where the veil's light/dark scheme comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemeMode {
+    /// Follows the mean luma of the backdrop under the glass (hysteresis, cross-fade).
+    Auto,
+    /// Pinned to the light scheme (`scheme` 1).
+    Light,
+    /// Pinned to the dark scheme (`scheme` 0).
+    Dark,
+}
+
+impl SchemeMode {
+    /// Every mode, in the order a UI lists them.
+    pub const ALL: [SchemeMode; 3] = [SchemeMode::Auto, SchemeMode::Light, SchemeMode::Dark];
+
+    /// The name used in `settings.json` and in the panel.
+    pub fn name(self) -> &'static str {
+        match self {
+            SchemeMode::Auto => "auto",
+            SchemeMode::Light => "light",
+            SchemeMode::Dark => "dark",
+        }
+    }
+
+    /// The mode with this `name`, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
+/// Glyph colour on the light scheme (L 26 of 255, "near black, L <= 30") and on the dark one
+/// (L 240, "near white, L >= 235"); `docs/liquid-glass-look.md`, "Content on glass".
+const GLYPH_ON_LIGHT: f32 = 26.0 / 255.0;
+const GLYPH_ON_DARK: f32 = 240.0 / 255.0;
+
+/// Solid grey of the label's glyphs for a scheme value (1 light, 0 dark); the two scheme
+/// colours, blended while the scheme cross-fades. Not a blended effect: the glyphs stay a
+/// flat colour.
+pub fn glyph_level(scheme: f32) -> f32 {
+    let s = scheme.clamp(0.0, 1.0);
+    GLYPH_ON_DARK + (GLYPH_ON_LIGHT - GLYPH_ON_DARK) * s
+}
 
 /// Auto goes dark when the luma falls below this (and was light).
 pub const DARK_BELOW: f32 = 0.45;
@@ -70,6 +113,8 @@ struct Fade {
     start: Instant,
 }
 
+/// The scheme value being drawn, the auto decision behind it and the cross-fade between
+/// two values.
 pub struct SchemeState {
     luma: Option<f32>,
     /// The auto decision; `None` until a luma was measured.
@@ -82,6 +127,7 @@ pub struct SchemeState {
 }
 
 impl SchemeState {
+    /// A state drawing `value` (1 light, 0 dark) with nothing measured yet.
     pub fn new(value: f32) -> Self {
         Self {
             luma: None,
@@ -239,6 +285,17 @@ mod tests {
         let (w, h) = (1300, 900);
         let l = mean_luma(&flat(w, h, [100, 100, 100, 255]), [w, h], big).unwrap();
         assert!((l - 100.0 / 255.0).abs() < 1e-3, "{l}");
+    }
+
+    #[test]
+    fn glyph_colours_follow_the_scheme_rule() {
+        // Light scheme: near black, L <= 30. Dark scheme: near white, L >= 235 (of 255).
+        assert!(glyph_level(1.0) * 255.0 <= 30.0);
+        assert!(glyph_level(0.0) * 255.0 >= 235.0);
+        let mid = glyph_level(0.5);
+        assert!(mid > glyph_level(1.0) && mid < glyph_level(0.0));
+        assert_eq!(glyph_level(2.0), glyph_level(1.0));
+        assert_eq!(glyph_level(-1.0), glyph_level(0.0));
     }
 
     #[test]

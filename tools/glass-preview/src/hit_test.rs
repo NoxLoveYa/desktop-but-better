@@ -23,7 +23,7 @@ use windows::Win32::{
     },
 };
 
-use crate::shape::Shape;
+use dbb_glass::Shape;
 
 /// `(left, top, right, bottom)`, right and bottom exclusive, in window pixels.
 pub type Span = (i32, i32, i32, i32);

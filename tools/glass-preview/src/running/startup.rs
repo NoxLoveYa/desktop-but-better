@@ -2,6 +2,7 @@
 
 use std::{sync::Arc, time::Instant};
 
+use dbb_glass::{SchemeState, Shape};
 use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::{ActiveEventLoop, EventLoopProxy},
@@ -23,9 +24,7 @@ use crate::{
         selftest::{drop_test::DropTest, snapshot::Snapshot},
         Applied, Backdrop, Bubble, PanelWin, Running, Timing,
     },
-    scheme::SchemeState,
     settings::{self, Settings},
-    shape::Shape,
     win,
 };
 

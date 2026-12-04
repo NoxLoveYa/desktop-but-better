@@ -13,6 +13,8 @@ pub use json::{from_json, load_file, save_file, to_json};
 
 use std::path::PathBuf;
 
+// SchemeMode lives with the scheme logic; the settings table and settings.json use it.
+pub use dbb_glass::SchemeMode;
 use dbb_glass::{GlassParams, RefParams};
 
 /// Files live next to the crate, wherever the tool is started from.
@@ -74,33 +76,6 @@ impl Card {
             Card::Probe => Some([1.0, 0.0, 1.0]),
             Card::Dark | Card::Light => self.level().map(|l| [l, l, l]),
         }
-    }
-}
-
-/// Where the veil's light/dark scheme comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SchemeMode {
-    /// Follows the mean luma of the backdrop under the glass (hysteresis, cross-fade).
-    Auto,
-    /// Pinned to the light scheme (`scheme` 1).
-    Light,
-    /// Pinned to the dark scheme (`scheme` 0).
-    Dark,
-}
-
-impl SchemeMode {
-    pub const ALL: [SchemeMode; 3] = [SchemeMode::Auto, SchemeMode::Light, SchemeMode::Dark];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            SchemeMode::Auto => "auto",
-            SchemeMode::Light => "light",
-            SchemeMode::Dark => "dark",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 

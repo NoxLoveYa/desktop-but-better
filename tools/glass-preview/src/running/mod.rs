@@ -18,6 +18,7 @@ pub(crate) use selftest::snapshot::SNAPSHOT_FAILED;
 
 use std::{sync::Arc, time::Instant};
 
+use dbb_glass::{SchemeState, Shape};
 use winit::{
     event_loop::{ActiveEventLoop, EventLoopProxy},
     window::Window,
@@ -38,9 +39,7 @@ use crate::{
             snapshot::{fail_snapshot, Snapshot},
         },
     },
-    scheme::SchemeState,
     settings::{Card, Settings},
-    shape::Shape,
     win::{self, HideMethod},
 };
 

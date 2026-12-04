@@ -1,20 +1,20 @@
-//! GPU pass timing from timestamp queries.
+//! GPU pass timing from timestamp queries: [`PassTimer`] gives each timed pass's GPU time,
+//! one frame late and without stalling. The caller owns the pass names (it passes them to
+//! [`PassTimer::after_submit`]); the timer only knows how many passes a frame has.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
 
-use dbb_glass::Gpu;
-
-use super::PassNames;
+use crate::Gpu;
 
 /// A pass name and its GPU time in microseconds.
 pub type PassTime = (Arc<str>, f64);
 
 /// GPU time per pass from timestamp queries, read back one frame late without stalling:
 /// while a readback is in flight the next frame just skips timing.
-pub struct GpuTimer {
+pub struct PassTimer {
     queries: Option<wgpu::QuerySet>,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
@@ -30,11 +30,13 @@ pub struct GpuTimer {
 /// passes is not timed).
 const MAX_QUERIES: u32 = 32;
 
-impl GpuTimer {
-    pub(super) fn new(gpu: &Gpu) -> Self {
+impl PassTimer {
+    /// A timer on `gpu`; `label` names its query set in GPU debuggers. When the device has
+    /// no timestamp queries it times nothing.
+    pub fn new(gpu: &Gpu, label: &str) -> Self {
         let queries = gpu.timestamps.then(|| {
             gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("glass-preview timestamps"),
+                label: Some(label),
                 ty: wgpu::QueryType::Timestamp,
                 count: MAX_QUERIES,
             })
@@ -79,12 +81,12 @@ impl GpuTimer {
 
     /// The shared label list for `names`: the one from the last frame when the names are the
     /// same (the usual case: no allocation), a new one otherwise.
-    fn labels_for(&self, names: &PassNames) -> Arc<[Arc<str>]> {
+    fn labels_for<'a>(&self, names: impl Iterator<Item = &'a str> + Clone) -> Arc<[Arc<str>]> {
         let mut current = self.labels.lock().unwrap_or_else(|p| p.into_inner());
-        let same = current.len() == names.len()
-            && current.iter().zip(names.iter()).all(|(a, b)| &**a == b);
+        let same = current.len() == names.clone().count()
+            && current.iter().zip(names.clone()).all(|(a, b)| &**a == b);
         if !same {
-            *current = names.iter().map(Arc::from).collect();
+            *current = names.map(Arc::from).collect();
         }
         current.clone()
     }
@@ -99,10 +101,12 @@ impl GpuTimer {
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, u64::from(count) * 8);
     }
 
-    /// After `submit`: start reading the copy back; the result shows up in `latest`.
-    pub fn after_submit(&self, names: &PassNames) {
+    /// After `submit`: start reading the copy back; the result shows up in `latest`. `names`
+    /// are the names of the timed passes, in slot order (one per pass given to `begin`); the
+    /// iterator is cloned, never collected, so a frame with the same names allocates nothing.
+    pub fn after_submit<'a>(&self, names: impl Iterator<Item = &'a str> + Clone) {
         // No pass, nothing to read (and an empty buffer slice must not be mapped).
-        if self.queries.is_none() || names.is_empty() {
+        if self.queries.is_none() || names.clone().next().is_none() {
             return;
         }
         self.in_flight.store(true, Ordering::Release);

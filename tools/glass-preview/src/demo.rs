@@ -13,7 +13,7 @@ mod icons;
 mod text;
 
 use dbb_glass::{
-    scene::PassLabel, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind, Quad, RectF, Scene,
+    scene::PassLabel, scheme::glyph_level, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind, Quad, RectF, Scene,
     SceneError, SceneOutput,
 };
 
@@ -33,11 +33,6 @@ const Z_ICONS_UNDER_PANEL: i32 = -10;
 const Z_BUTTON_ABOVE: i32 = 20;
 const Z_BUTTON_UNDER_ICONS: i32 = 5;
 
-/// Glyph colour on the light scheme (L 26 of 255, "near black, L <= 30") and on the dark one
-/// (L 240, "near white, L >= 235"); `docs/liquid-glass-look.md`, "Content on glass".
-const GLYPH_ON_LIGHT: f32 = 26.0 / 255.0;
-const GLYPH_ON_DARK: f32 = 240.0 / 255.0;
-
 /// What the panel shows about the plan: one line of live facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DemoFacts {
@@ -45,14 +40,6 @@ pub struct DemoFacts {
     pub dependent_glass: u32,
     /// Layer mode: the rect of the work texture that is drawn (`D`), width and height.
     pub work_region: Option<[u32; 2]>,
-}
-
-/// Solid grey of the label's glyphs for a scheme value (1 light, 0 dark); the two scheme
-/// colours, blended while the scheme cross-fades. Not a blended effect: the glyphs stay a
-/// flat colour.
-pub fn glyph_level(scheme: f32) -> f32 {
-    let s = scheme.clamp(0.0, 1.0);
-    GLYPH_ON_DARK + (GLYPH_ON_LIGHT - GLYPH_ON_DARK) * s
 }
 
 /// Where everything of the demo sits, in canvas pixels, derived from the panel.
@@ -361,7 +348,7 @@ impl LayersDemo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape::Shape;
+    use dbb_glass::Shape;
 
     /// The panel's box for a panel of `panel` px centred at `centre`: (left, top, right, bottom).
     fn panel_box(panel: [f32; 2], centre: [i32; 2]) -> [f32; 4] {
@@ -502,17 +489,6 @@ mod tests {
                 assert!(sdf < 0.0, "corner ({x}, {y}) of {r:?} is outside: {sdf}");
             }
         }
-    }
-
-    #[test]
-    fn glyph_colours_follow_the_scheme_rule() {
-        // Light scheme: near black, L <= 30. Dark scheme: near white, L >= 235 (of 255).
-        assert!(glyph_level(1.0) * 255.0 <= 30.0);
-        assert!(glyph_level(0.0) * 255.0 >= 235.0);
-        let mid = glyph_level(0.5);
-        assert!(mid > glyph_level(1.0) && mid < glyph_level(0.0));
-        assert_eq!(glyph_level(2.0), glyph_level(1.0));
-        assert_eq!(glyph_level(-1.0), glyph_level(0.0));
     }
 
     #[test]

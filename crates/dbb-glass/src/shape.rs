@@ -2,16 +2,21 @@
 //! hit test (what a click can grab) and the scheme measurement (which backdrop pixels lie
 //! under the glass) both ask it the same question.
 
-use dbb_glass::GlassParams;
+use crate::GlassParams;
 
+/// The rounded box of the glass: half extents and corner radius, in px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
+    /// Half the width.
     pub half_w: f32,
+    /// Half the height.
     pub half_h: f32,
+    /// Corner radius (clamped to the half extents when measured).
     pub radius: f32,
 }
 
 impl Shape {
+    /// The silhouette of a glass: its size and corner radius.
     pub fn from_params(p: &GlassParams) -> Self {
         Self {
             half_w: p.size_px[0] / 2.0,

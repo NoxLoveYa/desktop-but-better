@@ -4,17 +4,15 @@
 
 mod bubble_scene;
 mod offscreen;
-mod timer;
 
-pub use bubble_scene::{PassNames, Scene};
+pub use bubble_scene::Scene;
 pub use offscreen::{bgra_to_rgba_opaque, composite_over, render_offscreen};
-pub use timer::{GpuTimer, PassTime};
 
 use std::sync::Arc;
 
 use dbb_glass::{
     reference::{ReferenceLayerPipeline, ReferencePipeline},
-    BlurPipeline, GlassPipeline, Gpu, LayerPipelines, OutputMode, FORMAT,
+    BlurPipeline, GlassPipeline, Gpu, LayerPipelines, OutputMode, PassTimer, FORMAT,
 };
 use winit::window::Window;
 
@@ -55,7 +53,7 @@ pub struct Gfx {
     pub reference_layer: ReferenceLayerPipeline,
     /// Pipelines of the layers demo's scenes (built once, shared by every rebuilt scene).
     pub layers: LayerPipelines,
-    pub timer: GpuTimer,
+    pub timer: PassTimer,
 }
 
 pub struct SurfaceWin {
@@ -154,7 +152,7 @@ impl Gfx {
             reference: ReferencePipeline::new(&gpu.device),
             reference_layer: ReferenceLayerPipeline::new(&gpu.device),
             layers: LayerPipelines::new(&gpu.device, &gpu.queue),
-            timer: GpuTimer::new(&gpu),
+            timer: PassTimer::new(&gpu, "glass-preview timestamps"),
             instance,
             adapter,
             gpu,

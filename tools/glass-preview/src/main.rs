@@ -41,9 +41,7 @@ mod panel;
 mod pixels;
 mod report;
 mod running;
-mod scheme;
 mod settings;
-mod shape;
 mod win;
 
 use std::{process::ExitCode, sync::atomic::Ordering};

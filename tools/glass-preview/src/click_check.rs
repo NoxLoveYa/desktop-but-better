@@ -43,7 +43,9 @@ use windows::{
     },
 };
 
-use crate::{shape::Shape, win};
+use dbb_glass::Shape;
+
+use crate::win;
 
 /// Left-button presses, releases and wheel notches the input window has seen (counted by the
 /// app's window event handler, read here).

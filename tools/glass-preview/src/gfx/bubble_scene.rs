@@ -298,11 +298,7 @@ impl PassNames<'_> {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = &str> + Clone + '_ {
         let (fixed, plan): (&[&'static str], &[dbb_glass::scene::PassLabel]) = match self {
             PassNames::Fixed(n) => (n, &[]),
             PassNames::Plan(n) => (&[], n),

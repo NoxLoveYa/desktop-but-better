@@ -15,7 +15,9 @@ use winit::{
     window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel},
 };
 
-use crate::{hit_test, shape::Shape, win};
+use dbb_glass::Shape;
+
+use crate::{hit_test, win};
 
 pub struct InputWindow {
     window: Arc<Window>,

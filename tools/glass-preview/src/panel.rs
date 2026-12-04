@@ -75,7 +75,7 @@ pub struct PanelStats {
     pub cpu_ms: f32,
     pub renders: u64,
     /// GPU microseconds per pass.
-    pub gpu: Vec<crate::gfx::PassTime>,
+    pub gpu: Vec<dbb_glass::timer::PassTime>,
     /// The layers demo's plan, while it is drawing.
     pub demo: Option<DemoFacts>,
     /// Live backdrop mode: the capture session numbers.

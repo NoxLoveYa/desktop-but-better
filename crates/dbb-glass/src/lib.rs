@@ -25,6 +25,9 @@ pub mod params;
 pub mod reference;
 pub mod renderer;
 pub mod scene;
+pub mod scheme;
+pub mod shape;
+pub mod timer;
 
 pub use wgpu;
 
@@ -40,3 +43,6 @@ pub use scene::{
     CustomPaint, GlassItem, ImageId, ItemId, ItemKind, LayerPipelines, PaintView, PrepareStats,
     Quad, Scene, SceneError, SceneOutput,
 };
+pub use scheme::{SchemeMode, SchemeState};
+pub use shape::Shape;
+pub use timer::PassTimer;

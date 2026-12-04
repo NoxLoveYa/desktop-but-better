@@ -3,6 +3,7 @@
 
 use std::{path::PathBuf, time::Instant};
 
+use dbb_glass::{scheme, Shape};
 use winit::event_loop::EventLoopProxy;
 
 use crate::{
@@ -12,9 +13,7 @@ use crate::{
     pixels::save_png,
     report::utc_stamp,
     running::Running,
-    scheme,
     settings::{self, Card},
-    shape::Shape,
 };
 
 impl Running {
