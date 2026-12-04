@@ -480,6 +480,54 @@ mod tests {
         assert!(!r.timers.is_armed(TimerKind::Backoff));
     }
 
+    /// Explorer re-shows the taskbar 5 to 7 times right after our ABM_SETSTATE (5.6): inside the grace window these
+    /// hide again but never count, even when there are more than the breaker allows.
+    #[test]
+    fn reshow_burst_after_our_write_never_backs_off() {
+        let w = world(false, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000); // the write; the grace window is 1000..1300 (the fake write takes no time)
+        assert_eq!(w.borrow().sets, 1);
+        for i in 0..12u64 {
+            let t = 1005 + i * 20;
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            assert!(all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t), "show {i}");
+        }
+        assert!(!r.timers.is_armed(TimerKind::Backoff));
+        // The first sweep after the window reports the absorbed count (once).
+        assert_eq!(r.guard_mut().policy_mut().take_absorbed(1245), None);
+        assert_eq!(r.guard_mut().policy_mut().take_absorbed(1300), Some(12));
+    }
+
+    /// A loop that goes on after the window is a real fight: the breaker trips as before.
+    #[test]
+    fn a_loop_continuing_after_the_grace_window_still_trips_the_breaker() {
+        let w = world(false, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        let mut t = 1005;
+        for _ in 0..12 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            t += 20;
+        }
+        t = 1400; // the window ended at 1300
+        let mut tripped = false;
+        for _ in 0..9 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            tripped |= r.guard_mut().policy_mut().in_backoff(t);
+            t += 10;
+        }
+        assert!(tripped, "9 counted hides in a second enter back-off");
+    }
+
     #[test]
     fn hides_without_a_show_event_never_enter_back_off() {
         let w = world(true, 1);

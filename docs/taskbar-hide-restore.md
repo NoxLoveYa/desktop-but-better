@@ -364,6 +364,7 @@ clock in tests):
 | Rule | Default |
 | --- | --- |
 | Count sweeps that hid at least one window in a sliding window of `FIGHT_WINDOW`. Only sweeps with evidence of a re-show count: a show event since the last sweep, or a settle check that found a visible window. A sweep started by another trigger (setting broadcast, resume) can find a window visible only because explorer has not run our queued `ShowWindowAsync` yet (a slow `ABM_SETSTATE` blocks it for about 400 ms); it hides again but does not count. | 1000 ms |
+| Hides inside `AUTOHIDE_GRACE` after our own `ABM_SETSTATE` returned do not count (explorer re-shows the taskbar 5 to 7 times in about 300 ms while it applies the change). The sweep still hides; the window is measured from a clock reading taken after the call, which blocks for about 400 ms. A loop that goes on after the window counts as before. One `info` line reports how many hides it absorbed. | 300 ms |
 | If the count exceeds `FIGHT_MAX_HIDES`, enter back-off: ignore sweep requests and arm one timer. | 8 hides |
 | Back-off delay starts at `BACKOFF_START` and doubles on each consecutive back-off, up to `BACKOFF_MAX`. | 250 ms to 8000 ms |
 | Reset the back-off level after `CALM_PERIOD` without a hide. | 10 s |

@@ -26,6 +26,9 @@ pub struct Timings {
     /// Wait after an external change to off before setting auto-hide on again.
     pub adopt_reassert_delay: u64,
     pub focus_move_min_interval: u64,
+    /// After our own `ABM_SETSTATE` returned, explorer re-shows the taskbar several times; hides inside this window do
+    /// not count towards the fight breaker.
+    pub autohide_grace: u64,
 }
 
 impl Default for Timings {
@@ -41,6 +44,7 @@ impl Default for Timings {
             autohide_max_attempts: 3,
             adopt_reassert_delay: 3000,
             focus_move_min_interval: 1000,
+            autohide_grace: 300,
         }
     }
 }
@@ -89,6 +93,10 @@ pub struct Policy {
     backoff_until: Option<u64>,
     backoff_timer_armed: bool,
     last_focus_move: Option<u64>,
+    /// End of the grace window after our own auto-hide write (5.6).
+    grace_until: Option<u64>,
+    /// Hiding sweeps absorbed by the grace window since it opened.
+    absorbed: u32,
 }
 
 impl Policy {
@@ -105,6 +113,8 @@ impl Policy {
             backoff_until: None,
             backoff_timer_armed: false,
             last_focus_move: None,
+            grace_until: None,
+            absorbed: 0,
         }
     }
 
@@ -172,6 +182,31 @@ impl Policy {
             backoff = Some(BackoffEntry { hides: count, delay_ms: delay });
         }
         HideReport { backoff, settle_delay_ms: self.arm_settle() }
+    }
+
+    /// Our `ABM_SETSTATE` returned at `returned_at` (a clock reading taken after the call, which can block for about
+    /// 400 ms): hiding sweeps for `autohide_grace` from then on are explorer applying our change (5.6).
+    pub fn open_grace(&mut self, returned_at: u64) {
+        self.grace_until = Some(returned_at.saturating_add(self.t.autohide_grace));
+        self.absorbed = 0;
+    }
+
+    pub fn in_grace(&self, now: u64) -> bool {
+        self.grace_until.is_some_and(|u| now < u)
+    }
+
+    /// A hiding sweep inside the grace window: not counted by the breaker. Returns the count so far.
+    pub fn note_absorbed(&mut self) -> u32 {
+        self.absorbed += 1;
+        self.absorbed
+    }
+
+    /// Once the window is over, the number of hides it absorbed (once), for the log.
+    pub fn take_absorbed(&mut self, now: u64) -> Option<u32> {
+        if self.absorbed == 0 || self.in_grace(now) {
+            return None;
+        }
+        Some(std::mem::take(&mut self.absorbed))
     }
 
     fn backoff_delay(&self) -> u64 {
@@ -488,6 +523,24 @@ mod tests {
         let r = p.note_hide(799);
         assert_eq!(r.backoff, Some(BackoffEntry { hides: 9, delay_ms: 250 }));
         assert!(p.in_backoff(799));
+    }
+
+    #[test]
+    fn grace_window_runs_from_the_write_and_reports_absorbed_hides_once() {
+        let mut p = Policy::new(Timings::default());
+        assert!(!p.in_grace(0));
+        p.open_grace(1400); // the write returned at 1400
+        assert!(p.in_grace(1400) && p.in_grace(1699));
+        assert!(!p.in_grace(1700));
+        assert_eq!(p.take_absorbed(1500), None);
+        assert_eq!(p.note_absorbed(), 1);
+        assert_eq!(p.note_absorbed(), 2);
+        assert_eq!(p.take_absorbed(1500), None, "still inside the window");
+        assert_eq!(p.take_absorbed(1700), Some(2));
+        assert_eq!(p.take_absorbed(1800), None, "reported once");
+        p.note_absorbed();
+        p.open_grace(5000); // a new write starts a new count
+        assert_eq!(p.take_absorbed(6000), None);
     }
 
     #[test]

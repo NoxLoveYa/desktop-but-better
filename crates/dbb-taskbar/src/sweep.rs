@@ -528,6 +528,9 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     }
 
     fn sweep_inner(&mut self, now: u64, evidence: bool, report: &mut SweepReport) {
+        if let Some(n) = self.policy.take_absorbed(now) {
+            log::info!("auto-hide grace window over: {n} re-show hide(s) after our write did not count towards the breaker");
+        }
         // 2. Taskbars (cache refreshed when stale).
         let taskbars: Vec<Taskbar> = self.shell.taskbars().to_vec();
         if taskbars.is_empty() {
@@ -572,8 +575,11 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         if write_now && !self.state_dirty {
             if let Some(p) = &primary {
                 // An attempt counts even if the call fails: a failing call ends at the attempt cap.
-                if let Err(e) = self.shell.set_autohide(true) {
-                    log::warn!("ABM_SETSTATE failed: {e}");
+                let started = std::time::Instant::now();
+                match self.shell.set_autohide(true) {
+                    // `now` was stamped before the call, which can block; the window runs from when it returned.
+                    Ok(()) => self.policy.open_grace(now + started.elapsed().as_millis() as u64),
+                    Err(e) => log::warn!("ABM_SETSTATE failed: {e}"),
                 }
                 self.tracker.note_write(now);
                 report.autohide_written = true;
@@ -603,7 +609,12 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         }
 
         // 8. Fight breaker bookkeeping and the settle check.
-        if report.hid > 0 && evidence {
+        if report.hid > 0 && evidence && self.policy.in_grace(now) {
+            // Explorer re-showing after our own ABM_SETSTATE: hide again, but the breaker does not count it (5.6).
+            let n = self.policy.note_absorbed();
+            log::debug!("hide absorbed by the auto-hide grace window ({n} so far)");
+            report.settle_ms = Some(self.policy.arm_settle());
+        } else if report.hid > 0 && evidence {
             let h = self.policy.note_hide(now);
             report.settle_ms = Some(h.settle_delay_ms);
             if let Some(b) = h.backoff {
