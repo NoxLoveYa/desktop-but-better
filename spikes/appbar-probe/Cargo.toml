@@ -1,0 +1,10 @@
+[package]
+name = "appbar-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike S1b (docs/shell-design.md 9): measures the app-bar reservation behaviour that W4a depends on."
+
+[dependencies]
+windows = { workspace = true }
