@@ -8,6 +8,9 @@ members = [
     "tools/glass-lab",
     "tools/glass-preview",
     "spikes/live-backdrop",
+    "spikes/shell-host",
+    "spikes/appbar-probe",
+    "spikes/cursor-probe",
     "crates/dbb-taskbar",
     "crates/dbb",
 ]
@@ -36,6 +39,9 @@ pollster = "1"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# The `windows` crate's own support crates, already in Cargo.lock; shell-host needs them by name (`#[implement]`, Vector2).
+windows-core = "0.62"
+windows-numerics = "0.3"
 # Union of every member's needs; a new `windows` feature is added HERE, never in a member.
 windows = { version = "0.62", features = [
     "Foundation", "Foundation_Collections", "Foundation_Numerics", "Graphics", "Graphics_Capture",
@@ -49,6 +55,8 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    # spikes/shell-host (S1a): effect graph objects, DirectComposition target, UISettings.
+    "Graphics_Effects", "UI_ViewManagement", "Win32_Graphics_DirectComposition", "Win32_System_WinRT_Graphics_Direct2D",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

@@ -1,0 +1,10 @@
+[package]
+name = "cursor-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike S1c (docs/shell-design.md 9): which monitor is the cursor on, from a WinEvent hook (OBJID_CURSOR) or raw input."
+
+[dependencies]
+windows = { workspace = true }

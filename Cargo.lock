@@ -72,6 +72,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "appbar-probe"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,6 +329,13 @@ name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+
+[[package]]
+name = "cursor-probe"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "dbb"
@@ -1811,6 +1825,20 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "shell-host"
+version = "0.1.0"
+dependencies = [
+ "dbb-glass",
+ "dbb-win",
+ "image",
+ "pollster",
+ "wgpu",
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]
