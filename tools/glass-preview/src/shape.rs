@@ -2,7 +2,7 @@
 //! hit test (what a click can grab) and the scheme measurement (which backdrop pixels lie
 //! under the glass) both ask it the same question.
 
-use glass_shader::params::GlassParams;
+use dbb_glass::params::GlassParams;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {

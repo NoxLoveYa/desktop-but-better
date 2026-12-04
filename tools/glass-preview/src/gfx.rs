@@ -7,7 +7,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use glass_shader::{
+use dbb_glass::{
     blur::BlurPipeline,
     glass::{GlassPipeline, GlassRenderer, OutputMode},
     gpu::{Gpu, FORMAT},
@@ -494,7 +494,7 @@ impl Scene {
 #[derive(Clone, Copy)]
 pub enum PassNames<'a> {
     Fixed(&'static [&'static str]),
-    Plan(&'a [glass_shader::layers::PassLabel]),
+    Plan(&'a [dbb_glass::layers::PassLabel]),
 }
 
 impl PassNames<'_> {
@@ -510,7 +510,7 @@ impl PassNames<'_> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
-        let (fixed, plan): (&[&'static str], &[glass_shader::layers::PassLabel]) = match self {
+        let (fixed, plan): (&[&'static str], &[dbb_glass::layers::PassLabel]) = match self {
             PassNames::Fixed(n) => (n, &[]),
             PassNames::Plan(n) => (&[], n),
         };

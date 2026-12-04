@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use glass_shader::{
+use dbb_glass::{
     content::{
         premultiply_rgba8, quad_bounds, ContentPipeline, QuadBinding, QuadParams, View, ViewBinding,
     },

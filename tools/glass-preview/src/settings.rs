@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use glass_shader::params::{GlassParams, RefParams};
+use dbb_glass::params::{GlassParams, RefParams};
 use serde_json::{Map, Value};
 
 /// Files live next to the crate, wherever the tool is started from.

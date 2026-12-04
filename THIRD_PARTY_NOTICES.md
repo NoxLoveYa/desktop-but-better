@@ -14,10 +14,10 @@ projects below. Their notices are kept here as their licenses require.
 
 | File | Derived from | How |
 |---|---|---|
-| `spikes/glass-shader/shaders/reference.wgsl` | `src/glassPassShader.ts` | Line-for-line port of the WGSL. Only the unused second colour output (`mask`) is removed. |
-| `spikes/glass-shader/shaders/glass.wgsl` | `src/glassPassShader.ts` | Rewrite in pixel units. Keeps the rounded-box SDF, the `lens_bend` profile, the red/blue split, Schlick Fresnel and the rim term. Edge ring, normal, specular and backdrop sampling are replaced. |
-| `spikes/glass-shader/src/params.rs` | `src/glassUniforms.ts` | Default shape and look values, and the 15-float uniform packing of the reference. |
-| `spikes/glass-shader/src/reference.rs`, `spikes/glass-shader/src/glass.rs` | `src/GlassRenderer.ts` | Pipeline, sampler and uniform-buffer layout of the glass pass. |
+| `crates/dbb-glass/shaders/reference.wgsl` | `src/glassPassShader.ts` | Line-for-line port of the WGSL. Only the unused second colour output (`mask`) is removed. |
+| `crates/dbb-glass/shaders/glass.wgsl` | `src/glassPassShader.ts` | Rewrite in pixel units. Keeps the rounded-box SDF, the `lens_bend` profile, the red/blue split, Schlick Fresnel and the rim term. Edge ring, normal, specular and backdrop sampling are replaced. |
+| `crates/dbb-glass/src/params.rs` | `src/glassUniforms.ts` | Default shape and look values, and the 15-float uniform packing of the reference. |
+| `crates/dbb-glass/src/reference.rs`, `crates/dbb-glass/src/glass.rs` | `src/GlassRenderer.ts` | Pipeline, sampler and uniform-buffer layout of the glass pass. |
 
 ### Credits listed by liquid-glass-webgpu
 

@@ -8,7 +8,7 @@
 //! * `region`: the window grown by the blur reach; this is what a backdrop source must
 //!   deliver (`docs/live-backdrop.md`, "Requirement").
 
-use glass_shader::params::GlassParams;
+use dbb_glass::params::GlassParams;
 
 use crate::sys::{capture::LocalRect, win::MonitorInfo};
 

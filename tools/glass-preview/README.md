@@ -1,12 +1,12 @@
 # glass-preview
 
-Live tuning tool for the Liquid Glass shader of [`../glass-shader`](../glass-shader/README.md): a borderless glass
+Live tuning tool for the Liquid Glass shader of [`../glass-lab`](../glass-lab/README.md) (library: `crates/dbb-glass`): a borderless glass
 bubble floats on your real desktop and refracts what is behind it, and a small egui window has a slider for every
 shader parameter. Standalone crate (own `[workspace]`), not part of any root workspace.
 
 ```
 cd E:\project\desktop-but-better
-cargo run --manifest-path spikes/glass-preview/Cargo.toml
+cargo run -p glass-preview
 ```
 
 All crates of the repo share the root `target/` (set in `.cargo/config.toml`), so the exe is
@@ -58,8 +58,8 @@ exactly that. Consequences:
 - **Switches**: blur, reference shader (the original from the video, for A/B; disabled while the layers demo is on), show draw rect (magenta outline of
   glass + margin), pause capture (live backdrop only), test card off / dark / light (a flat grey drawn under the glass
   and used as its backdrop, to judge the lighting; the scheme follows its luma in auto mode).
-- **Buttons**: Reset all to defaults, Save settings (`spikes/glass-preview/settings.json`, pretty-printed, stable key
-  order, every value), Load settings, Save frame PNG (`spikes/glass-preview/out/frame-<UTC timestamp>.png`: the
+- **Buttons**: Reset all to defaults, Save settings (`tools/glass-preview/settings.json`, pretty-printed, stable key
+  order, every value), Load settings, Save frame PNG (`tools/glass-preview/out/frame-<UTC timestamp>.png`: the
   bubble composited over its backdrop, window-sized).
 - `settings.json` is loaded at startup when it exists; otherwise the glass-shader defaults apply. The live backdrop is
   a runtime mode and is never written to it. The file is `"version": 2`.
@@ -86,9 +86,9 @@ Command line (all optional): `--snapshot PATH` (self-test), `--drop-test` (self-
   `eprintln!` panic when the stream is gone (a closed pipe, a closed console), and that panic was the likely cause of a
   tool that ended without a word while its output was redirected.
 - A **panic hook** appends the panic (time, thread, location, message, backtrace) to
-  `spikes/glass-preview/out/panic.log` and prints it to stderr when stderr still works.
+  `tools/glass-preview/out/panic.log` and prints it to stderr when stderr still works.
 - **Every way out of the program records a reason** with `log::exit_reason`: one line on stderr and one in
-  `spikes/glass-preview/out/exit.log` (UTC time, reason): `Esc key`, `the bubble window was closed`,
+  `tools/glass-preview/out/exit.log` (UTC time, reason): `Esc key`, `the bubble window was closed`,
   `the input window was closed`, `the control panel was closed`, `error: ...` (a fatal error), `self-test ...`,
   `drop test ...`, `the event loop failed: ...`, a bad command line, and `a self-test check failed (exit code 1)`.
   When both streams are closed the file still says why the tool ended. A process that is killed from outside (task

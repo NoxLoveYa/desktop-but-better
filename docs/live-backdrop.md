@@ -1,5 +1,7 @@
 # Live backdrop without display affinity
 
+> **Layout note (2026-12-04):** the code moved. `spikes/glass-shader` is now the library `crates/dbb-glass` (renderer, shaders, tests) and the CLI `tools/glass-lab`; `spikes/glass-preview` is `tools/glass-preview`. `spikes/live-backdrop` stays, as a member of the root workspace. This design record keeps the old paths and the crate name `glass-shader`. See `docs/code-structure.md`.
+
 Status: design note and spike plan, 2026-12-04. Nothing in it is built. Scope: where the refraction mode (option C of
 `glass-rendering-options.md`, shader in `spikes/glass-shader`) gets the pixels behind the glass, live, without
 `SetWindowDisplayAffinity`.

@@ -1,4 +1,4 @@
-# Build settings for every crate in this repo (found from spikes/* because they sit under the root).
+# Build settings for every crate in this repo: every workspace member (crates/*, tools/*, spikes/*) uses them.
 # Machine-wide settings (jobs) live in ~/.cargo/config.toml.
 
 [build]
@@ -24,7 +24,3 @@ debug = false
 # Dependencies at opt-level 1: wgpu, egui and the png encoder run about 4x faster in debug builds
 # (glass-shader `cargo run`: 7-9 s -> 2.2 s). Costs a longer clean build, paid once per dependency change.
 opt-level = 1
-
-[profile.dev.package.glass-shader]
-# glass-preview builds glass-shader as a dependency; keep line numbers for its backtraces.
-debug = "line-tables-only"

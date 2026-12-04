@@ -30,17 +30,25 @@ desktop-but-better is a native Rust shell for Windows (top bar and dock) with a 
 
 ## Builds and tests
 
-Repo root: `E:\project\desktop-but-better`. Every crate (`spikes/*`) shares the root `target/` through `.cargo/config.toml`
+Repo root: `E:\project\desktop-but-better`. One Cargo workspace (root `Cargo.toml`, one `Cargo.lock`): libraries in `crates/`,
+tools in `tools/`, experiments in `spikes/`. Code layout and the restructure plan: `docs/code-structure.md`.
+Every member shares the root `target/` through `.cargo/config.toml`
 (also: dev debug info reduced to line tables, dependencies at `opt-level = 1`, `rust-lld` as linker). Never set a
 per-crate `target-dir` or `CARGO_TARGET_DIR`; that would compile wgpu, egui and `windows` again for each crate.
 
-- Iterate with `cargo check`. Run `cargo test` and `cargo clippy` once, at the end of the work.
-- Run builds in the foreground with a long shell timeout. A clean build of both spikes takes about 2.3 minutes (137 s:
-  93 s for glass-preview with every dependency, 44 s more for the glass-shader binary); use a timeout of 300000 ms (about 2x)
-  for the first build after a clean, and 900000 ms otherwise. An incremental rebuild after a one-line change takes
+- Iterate with `cargo check` (`cargo check --workspace` or `-p <crate>`). Run `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets` once, at the end of the work. Run a tool with `cargo run -p glass-lab`,
+  `-p glass-preview` or `-p live-backdrop`.
+- Dependency versions and features live in `[workspace.dependencies]` of the root `Cargo.toml`; members use
+  `workspace = true`. A new `windows` feature is added there, never in a member. The libraries build wgpu with DX12 only;
+  only `glass-lab` adds `vulkan`. Never run `cargo update` without asking: a changed `png` or `image` version can
+  change the PNG hashes.
+- Run builds in the foreground with a long shell timeout. A clean build of the workspace takes a few minutes
+  (before the move: 137 s for glass-preview and glass-shader); use a timeout of 300000 ms for the first build after a
+  clean, and 900000 ms otherwise. An incremental rebuild after a one-line change takes
   1 to 2 s, a `cargo check` under 1 s.
 - Never poll with `Start-Sleep` loops. If a command moved to the background, wait for its completion notice.
-- Stop `glass-preview.exe` before rebuilding (`Stop-Process -Name glass-preview -ErrorAction SilentlyContinue`);
+- Stop `glass-preview.exe` and `live-backdrop.exe` before rebuilding (`Stop-Process -Name glass-preview,live-backdrop -ErrorAction SilentlyContinue`);
   Windows locks the running exe and the link fails.
 - No `--release` for iteration.
 - Changing anything in `.cargo/config.toml` that reaches rustc (linker, profiles) rebuilds all dependencies once

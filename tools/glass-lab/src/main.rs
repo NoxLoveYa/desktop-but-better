@@ -31,7 +31,7 @@ mod render;
 
 // The shader code lives in the library (shared with the glass-preview tool); the helper
 // modules above refer to it as `crate::blur` etc.
-use glass_shader::{blur, glass, gpu, layers, params, plan, reference};
+use dbb_glass::{blur, glass, gpu, layers, params, plan, reference};
 
 use std::{path::PathBuf, process::ExitCode};
 

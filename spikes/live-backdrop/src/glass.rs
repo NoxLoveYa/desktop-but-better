@@ -17,7 +17,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use glass_shader::{
+use dbb_glass::{
     blur::BlurPipeline,
     glass::{GlassPipeline, GlassRenderer, OutputMode},
     gpu::{clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, Gpu, FORMAT},
@@ -375,7 +375,7 @@ impl DebugPipeline {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: glass_shader::gpu::timestamp_writes(ts, 0),
+            timestamp_writes: dbb_glass::gpu::timestamp_writes(ts, 0),
             occlusion_query_set: None,
             multiview_mask: None,
         });

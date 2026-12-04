@@ -12,7 +12,7 @@
 mod icons;
 mod text;
 
-use glass_shader::{
+use dbb_glass::{
     gpu::Gpu,
     layers::{
         Alpha, Fill, GlassItem, ImageId, ItemId, ItemKind, PassLabel, Quad, RectF, Scene,

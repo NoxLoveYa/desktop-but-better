@@ -324,6 +324,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "dbb-glass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -625,30 +634,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "glass-lab"
+version = "0.1.0"
+dependencies = [
+ "dbb-glass",
+ "image",
+ "wgpu",
+]
+
+[[package]]
 name = "glass-preview"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "dbb-glass",
  "egui",
  "egui-wgpu",
  "egui-winit",
- "glass-shader",
  "image",
  "pollster",
  "serde_json",
  "wgpu",
  "windows",
  "winit",
-]
-
-[[package]]
-name = "glass-shader"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "image",
- "pollster",
- "wgpu",
 ]
 
 [[package]]
@@ -929,6 +937,18 @@ name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
+name = "live-backdrop"
+version = "0.1.0"
+dependencies = [
+ "dbb-glass",
+ "pollster",
+ "wgpu",
+ "windows",
+ "windows-numerics",
+ "winit",
+]
 
 [[package]]
 name = "lock_api"

@@ -1,10 +1,10 @@
-# glass-shader spike
+# glass-lab (was the glass-shader spike)
 
 Headless Rust + wgpu 30.0.2 port of the Liquid Glass shader from
 [liquid-glass-webgpu](https://github.com/arya3d/liquid-glass-webgpu) (MIT, see `../../THIRD_PARTY_NOTICES.md`),
 reworked into a pixel-space glass pass with the macOS 27 look: edge light from above, a darkened edge, a luminosity
 veil, one Appearance slider that drives the blur, a lens that bends the same amount all around, and a faint shadow.
-Standalone crate (own `[workspace]`), not part of any root workspace.
+Workspace member `tools/glass-lab` (binary `glass-lab`); the renderer it drives is the library `crates/dbb-glass`.
 
 History: the first version of this spike (soft rim, diagonal specular, a fixed sigma 2 blur) was retuned on
 2026-12-04 to values measured on public macOS 27 screenshots. The measurements, the model, the owner's decisions and
@@ -12,7 +12,7 @@ the build plan are in [`docs/liquid-glass-look.md`](../../docs/liquid-glass-look
 code does now and the numbers of a fresh run.
 
 ```
-cd E:\project\desktop-but-better\spikes\glass-shader
+cd E:\project\desktop-but-better\tools\glass-lab       # or run `cargo run -p glass-lab -- ...` from the repo root; `out/` follows the working directory
 cargo run                                   # PNGs for 7 backdrops -> out/<backdrop>/, then checks A, B and D
 cargo run -- --appearance-sweep             # check C: pattern, wallpaper and night at appearance 0 / 0.5 / 1
 cargo run -- --bench --no-render            # GPU timing table (timestamp queries), no PNGs
@@ -24,7 +24,7 @@ cargo test                                  # unit tests
 ```
 
 The build output goes to the repo's shared `E:\project\desktop-but-better\target\` (set in `.cargo/config.toml`; the
-exe is `target\debug\glass-shader.exe`), not to a `target\` next to this README. `out/` is relative to the working directory,
+exe is `target\debug\glass-lab.exe`), not to a `target\` next to this README. `out/` is relative to the working directory,
 so run it from this folder. Every mode exits 1 on any FAIL row and on any wgpu validation error. `--quiet-diagnose`
 skips the two CPU shading tables of a plain run (`src/diagnose.rs`).
 

@@ -2,8 +2,8 @@
 //! behind it) plus an egui control panel with every shader parameter.
 //!
 //! ```text
-//! cargo run --manifest-path spikes/glass-preview/Cargo.toml
-//! cargo run --manifest-path spikes/glass-preview/Cargo.toml -- --snapshot out/snapshot.png
+//! cargo run -p glass-preview
+//! cargo run -p glass-preview -- --snapshot out/snapshot.png
 //! ```
 //!
 //! The backdrop is a snapshot of the desktop (default: no window ever has a display

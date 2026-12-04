@@ -1,5 +1,7 @@
 # Liquid Glass look: matching macOS 27
 
+> **Layout note (2026-12-04):** the code moved. `spikes/glass-shader` is now the library `crates/dbb-glass` (renderer, shaders, tests) and the CLI `tools/glass-lab`; `spikes/glass-preview` is `tools/glass-preview`. This design record keeps the old paths and the crate name `glass-shader`. See `docs/code-structure.md`.
+
 Status: look spec, 2026-12-04. Nothing in it is built yet. Scope: the glass pass of `spikes/glass-shader`
 (`shaders/glass.wgsl`, `shaders/blur.wgsl`, `src/params.rs`, `src/glass.rs`, `src/blur.rs`) and the parameter table
 of `spikes/glass-preview` (`src/settings.rs`). It covers the opt-in refraction mode (option C of

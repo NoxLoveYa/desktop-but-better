@@ -9,7 +9,7 @@ shared root `target/`).
 
 ```
 cd E:\project\desktop-but-better
-cargo build --manifest-path spikes/live-backdrop/Cargo.toml
+cargo build -p live-backdrop
 target\debug\live-backdrop.exe --test drag --expect fail      # the snapshot must fail the latency test
 ```
 
@@ -309,8 +309,8 @@ non-affinity mirror disturbs Instant Replay. Positive control first, otherwise t
 1. NVIDIA app: Instant Replay **on**, Desktop capture **on**, notifications **on**. Note the driver version (the
    development machine runs 621.40).
 2. Build and stop any running spike:
-   `cd E:\project\desktop-but-better` then `cargo build --manifest-path spikes/live-backdrop/Cargo.toml` and
-   `cargo build --manifest-path spikes/glass-preview/Cargo.toml`.
+   `cd E:\project\desktop-but-better` then `cargo build -p live-backdrop` and
+   `cargo build -p glass-preview`.
 3. **Positive control:** run `target\debug\glass-preview.exe --live`. The "A protected app is preventing desktop capture"
    toast must appear and Instant Replay must turn off. Close it, turn Instant Replay on again (Alt+Z).
 4. **The mirror, 2.5 minutes, with a window being dragged behind the bar and a non-DRM video playing behind it:**

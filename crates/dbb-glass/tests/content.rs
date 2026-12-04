@@ -4,7 +4,7 @@
 //! They fail when `Gpu::new` finds no adapter, because they must run on the owner's
 //! machine. Every test also requires `gpu.error_count() == 0`.
 
-use glass_shader::{
+use dbb_glass::{
     content::{
         premultiply_rgba8, quad_bounds, Alpha, BlitPipeline, ContentImage, ContentPipeline, Fill,
         ImageError, QuadParams, View, ViewBinding,

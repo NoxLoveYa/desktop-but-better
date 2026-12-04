@@ -5,7 +5,7 @@
 //! They fail when `Gpu::new` finds no adapter, because they must run on the owner's
 //! machine. Every test also requires `gpu.error_count() == 0`.
 
-use glass_shader::{
+use dbb_glass::{
     blur::{source_reads, BlurChain},
     gpu::{Gpu, Rect},
     params::GlassParams,

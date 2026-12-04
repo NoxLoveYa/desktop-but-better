@@ -1,5 +1,7 @@
 # Glass layers: a z-ordered scene for the Liquid Glass renderer
 
+> **Layout note (2026-12-04):** the code moved. `spikes/glass-shader` is now the library `crates/dbb-glass` (renderer, shaders, tests) and the CLI `tools/glass-lab`; `spikes/glass-preview` is `tools/glass-preview`. This design record keeps the old paths and the crate name `glass-shader`. See `docs/code-structure.md`.
+
 Status: design, 2026-12-04. Nothing in it is built yet. Scope: the `glass-shader` library
 (`spikes/glass-shader`) and a demo in `spikes/glass-preview`. The future shell uses the same library API.
 

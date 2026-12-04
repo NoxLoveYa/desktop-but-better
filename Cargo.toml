@@ -1,0 +1,44 @@
+# Virtual workspace: one lock file, one dependency feature set, one `cargo check --workspace` for every crate.
+# Layout and plan: docs/code-structure.md
+[workspace]
+resolver = "2"                     # members stay on edition 2021; a virtual manifest must name the resolver
+members = [
+    "crates/dbb-glass",
+    "tools/glass-lab",
+    "tools/glass-preview",
+    "spikes/live-backdrop",
+    # "crates/dbb-win",            added by WP6b
+    # "crates/dbb-taskbar", "crates/dbb"   phase 1, when they are built
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+dbb-glass = { path = "crates/dbb-glass" }
+# The libraries build wgpu with DX12 only (that is all DirectComposition presentation needs). Only glass-lab adds
+# `vulkan` locally (owner decision, 2026-12-04); it accepts a second wgpu build in target/ for `-p` builds.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui-winit = { version = "0.38", default-features = false }
+egui-wgpu = { version = "0.38", default-features = false }
+bytemuck = "1"
+pollster = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Union of every member's needs; a new `windows` feature is added HERE, never in a member.
+windows = { version = "0.62", features = [
+    "Foundation", "Foundation_Collections", "Foundation_Numerics", "Graphics", "Graphics_Capture",
+    "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "System", "UI", "UI_Composition", "UI_Composition_Desktop",
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Performance",
+    "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming",
+    "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }

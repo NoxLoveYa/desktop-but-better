@@ -1,5 +1,7 @@
 # Glass rendering options
 
+> **Layout note (2026-12-04):** the code moved. `spikes/glass-shader` is now the library `crates/dbb-glass` (renderer, shaders, tests) and the CLI `tools/glass-lab`. This design record keeps the old paths. See `docs/code-structure.md`.
+
 Status: feasibility note for phase 2, with the owner's decision of 2026-12-04 (see "Decision" below). It answers one
 architecture question: how can a native Windows app draw a real-time glass effect (refraction or lensing, blur,
 specular edge, tint) over whatever is behind its window, at the lowest cost? Platform: Windows 11 only, build 26100 or
