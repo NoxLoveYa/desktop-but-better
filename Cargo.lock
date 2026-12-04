@@ -364,6 +364,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbb-shell"
+version = "0.1.0"
+dependencies = [
+ "dbb-config",
+ "dbb-glass",
+ "dbb-taskbar",
+ "dbb-win",
+ "log",
+ "windows",
+]
+
+[[package]]
 name = "dbb-taskbar"
 version = "0.1.0"
 dependencies = [

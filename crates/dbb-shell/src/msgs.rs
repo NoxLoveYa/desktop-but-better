@@ -1,0 +1,135 @@
+//! Window messages and timers of the UI. Window procedures never touch the app state: they post one of these to the
+//! app window, and only the message loop's turn runs the handler (explorer can send us messages while a
+//! `SHAppBarMessage` call of ours waits, so a handler must not be re-entered from a window procedure).
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+};
+
+/// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the
+/// `ABN_*` code, `lParam` the notification's own value (1 = a fullscreen app opened).
+pub const WM_APP_ABN: u32 = WM_APP + 1;
+/// To the app window from a bar: an `ABN_*` arrived. `wParam` = code | value << 8, `lParam` = the bar's `HWND`.
+pub const WM_APP_APPBAR: u32 = WM_APP + 2;
+/// Something may have changed the monitors (display change, DPI change, work area): enumerate and diff.
+pub const WM_APP_MONITORS: u32 = WM_APP + 3;
+/// A fullscreen watcher or `ABN_FULLSCREENAPP` fired: re-evaluate the rule on every monitor.
+pub const WM_APP_FULLSCREEN: u32 = WM_APP + 4;
+/// Quit the UI normally (console Ctrl+C in `--standalone`, `WM_CLOSE`).
+pub const WM_APP_QUIT: u32 = WM_APP + 5;
+/// `UISettings` changed (a thread-pool thread posts it).
+pub const WM_APP_SYSTEM: u32 = WM_APP + 6;
+/// `TaskbarCreated` arrived (explorer restarted and forgot the app bars): register them again on this turn of the loop.
+pub const WM_APP_TASKBAR: u32 = WM_APP + 7;
+/// Leave with exit code 3 so the guard starts a new UI at once (the dbb menu's "Restart dbb", W11).
+pub const WM_APP_RESTART: u32 = WM_APP + 8;
+
+/// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
+pub const TIMER_RELAYOUT: usize = 1;
+pub const RELAYOUT_QUIET_MS: u32 = 100;
+/// Hysteresis before bars return to topmost after a fullscreen app left.
+pub const TIMER_FULLSCREEN_RESTORE: usize = 2;
+
+static APP_HWND: AtomicIsize = AtomicIsize::new(0);
+static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
+pub fn set_app_hwnd(h: isize) {
+    APP_HWND.store(h, Ordering::Release);
+}
+
+pub fn app_hwnd() -> isize {
+    APP_HWND.load(Ordering::Acquire)
+}
+
+fn post(msg: u32, w: usize, l: isize) {
+    let h = app_hwnd();
+    if h != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(l)) };
+    }
+}
+
+/// Posts [`WM_APP_MONITORS`] unless one is already queued (a display change arrives once per window).
+pub fn post_monitors() {
+    if !MONITORS_PENDING.swap(true, Ordering::AcqRel) {
+        post(WM_APP_MONITORS, 0, 0);
+    }
+}
+
+/// The handler calls this first, so a change during the handler queues the next one.
+pub fn take_monitors() {
+    MONITORS_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_FULLSCREEN`] unless one is already queued. Callable from any thread.
+pub fn post_fullscreen() {
+    if !FULLSCREEN_PENDING.swap(true, Ordering::AcqRel) {
+        post(WM_APP_FULLSCREEN, 0, 0);
+    }
+}
+
+pub fn take_fullscreen() {
+    FULLSCREEN_PENDING.store(false, Ordering::Release);
+}
+
+pub fn post_appbar(code: u32, value: isize, bar: isize) {
+    post(WM_APP_APPBAR, (code as usize) | ((value as usize & 0xFF) << 8), bar);
+}
+
+pub fn post_quit() {
+    post(WM_APP_QUIT, 0, 0);
+}
+
+pub fn post_system() {
+    post(WM_APP_SYSTEM, 0, 0);
+}
+
+pub fn post_taskbar_created() {
+    post(WM_APP_TASKBAR, 0, 0);
+}
+
+/// For the dbb menu (W11); nothing in the skeleton asks for a restart yet.
+#[allow(dead_code)]
+pub fn post_restart() {
+    post(WM_APP_RESTART, 0, 0);
+}
+
+/// Splits the `wParam` of [`WM_APP_APPBAR`] into the `ABN_*` code and its value.
+pub fn decode_appbar(w: usize) -> (u32, isize) {
+    ((w & 0xFF) as u32, ((w >> 8) & 0xFF) as isize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_appbar_notification_round_trips() {
+        for (code, value) in [(0, 0), (2, 1), (2, 0), (1, 1)] {
+            let packed = (code as usize) | ((value as usize & 0xFF) << 8);
+            assert_eq!(decode_appbar(packed), (code, value));
+        }
+    }
+
+    #[test]
+    fn the_app_messages_are_distinct() {
+        let all = [
+            WM_APP_ABN,
+            WM_APP_APPBAR,
+            WM_APP_MONITORS,
+            WM_APP_FULLSCREEN,
+            WM_APP_QUIT,
+            WM_APP_SYSTEM,
+            WM_APP_TASKBAR,
+            WM_APP_RESTART,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            assert!(all[i + 1..].iter().all(|b| a != b));
+        }
+    }
+}

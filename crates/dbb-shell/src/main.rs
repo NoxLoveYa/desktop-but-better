@@ -1,0 +1,146 @@
+//! `dbb-shell.exe`: the UI process of desktop-but-better (docs/shell-design.md 3 and 4): a top bar on every monitor
+//! and one dock, as app bars. Started by the guard as `dbb-shell.exe --guard <hwnd>`, or by a developer as
+//! `--standalone` (no guard, the Windows taskbar stays). W4a is the skeleton: windows, placement, reservation,
+//! monitors, fullscreen, settings watch and the guard link; the glass and the content come in later packages.
+
+mod app;
+mod appbar;
+mod bar;
+mod dock;
+mod fullscreen;
+mod guard;
+mod logger;
+mod monitors;
+mod msgs;
+mod settings_watch;
+mod top_bar;
+
+use std::process::ExitCode;
+
+use app::Mode;
+use windows::{
+    core::w,
+    Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    },
+};
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// Run the UI.
+    Run(Mode),
+    /// No arguments: start `dbb.exe` (which starts us as its child) and leave (3.5).
+    Launch,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut args = args.into_iter();
+    let command = match args.next().as_deref() {
+        None => return Ok(Command::Launch),
+        Some("--standalone") => Command::Run(Mode::Standalone),
+        Some("--guard") => {
+            let value = args.next().ok_or("--guard needs the guard's window handle")?;
+            let hwnd = value.parse::<isize>().map_err(|_| format!("--guard: {value:?} is not a window handle"))?;
+            Command::Run(Mode::Guard(hwnd))
+        }
+        Some(other) => return Err(format!("unknown argument {other:?} (use --guard <hwnd> or --standalone)")),
+    };
+    match args.next() {
+        None => Ok(command),
+        Some(extra) => Err(format!("unexpected argument {extra:?}")),
+    }
+}
+
+/// `dbb.exe` next to this exe.
+fn launch_guard() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("dbb.exe");
+    std::process::Command::new(&exe).spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
+}
+
+/// The UI mutex `Local\desktop-but-better.shell` (3.5); `None` when another UI runs.
+fn single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    // SAFETY: a plain call with a literal name; `GetLastError` is read right after the call that sets it.
+    unsafe {
+        let h = CreateMutexW(None, false, w!("Local\\desktop-but-better.shell")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(h);
+            return None;
+        }
+        Some(h)
+    }
+}
+
+fn main() -> ExitCode {
+    let command = match parse_args(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("dbb-shell: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    logger::init();
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("panic: {info}");
+        logger::flush();
+    }));
+    let mode = match command {
+        Command::Launch => {
+            let result = launch_guard();
+            if let Err(e) = &result {
+                log::error!("{e}");
+            }
+            logger::flush();
+            return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
+        Command::Run(mode) => mode,
+    };
+
+    dbb_win::dpi::make_dpi_aware();
+    let Some(_instance) = single_instance() else {
+        log::warn!("another dbb-shell is running");
+        logger::flush();
+        // A guard that starts a second UI must see a failure, a user who double-clicked must not.
+        return if matches!(mode, Mode::Guard(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+    };
+    log::info!("dbb-shell starts ({mode:?})");
+    let code = match app::run(mode) {
+        Ok(code) => code,
+        Err(e) => {
+            log::error!("{e}");
+            1
+        }
+    };
+    log::info!("dbb-shell exits with {code}");
+    logger::flush();
+    ExitCode::from(code as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Command, String> {
+        parse_args(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn no_arguments_launch_the_guard() {
+        assert_eq!(args(&[]), Ok(Command::Launch));
+    }
+
+    #[test]
+    fn the_two_modes() {
+        assert_eq!(args(&["--standalone"]), Ok(Command::Run(Mode::Standalone)));
+        assert_eq!(args(&["--guard", "263720"]), Ok(Command::Run(Mode::Guard(263720))));
+    }
+
+    #[test]
+    fn bad_command_lines_are_errors() {
+        assert!(args(&["--guard"]).is_err());
+        assert!(args(&["--guard", "abc"]).is_err());
+        assert!(args(&["--standalone", "--guard", "1"]).is_err());
+        assert!(args(&["--nope"]).is_err());
+    }
+}

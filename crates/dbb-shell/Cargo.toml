@@ -1,0 +1,20 @@
+[package]
+name = "dbb-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "dbb-shell.exe: the UI process of desktop-but-better (docs/shell-design.md): a top bar per monitor and one dock, as app bars. Windows only."
+
+[[bin]]
+name = "dbb-shell"
+path = "src/main.rs"
+
+[dependencies]
+# Not in [workspace.dependencies] (root Cargo.toml is limited to the members line for this package).
+dbb-config = { path = "../dbb-config" }
+dbb-glass = { workspace = true }
+dbb-taskbar = { workspace = true }
+dbb-win = { workspace = true }
+log = { workspace = true }
+windows = { workspace = true }
