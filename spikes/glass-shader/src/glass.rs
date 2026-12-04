@@ -1,0 +1,262 @@
+//! The glass pass: one draw over the glass rect, sampling the pre-blurred backdrop.
+//!
+//! Two output modes, same shader, same premultiplied output:
+//! * `Composite`: blended (src-over, premultiplied) onto a full-size image that already
+//!   holds the backdrop; viewport and scissor are the draw rect.
+//! * `Layer`: written as-is into a transparent rect-sized texture, the content of a
+//!   future DirectComposition premultiplied-alpha swap chain.
+
+use wgpu::util::DeviceExt;
+
+use crate::{
+    blur::{BlurChain, BlurPipeline},
+    gpu::{
+        clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, timestamp_writes, Gpu,
+        Rect,
+    },
+    params::GlassParams,
+};
+
+/// Glass pass slot inside one frame's timestamp range (after the two blur passes).
+pub const SLOT_GLASS: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputMode {
+    Composite,
+    Layer,
+}
+
+/// Shader module, layout, sampler and pipeline of the glass pass for one output mode.
+/// Built once per device; a live tool that rebuilds renderers while a slider moves reuses it.
+#[derive(Clone)]
+pub struct GlassPipeline {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    mode: OutputMode,
+}
+
+impl GlassPipeline {
+    pub fn new(device: &wgpu::Device, mode: OutputMode) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/glass.wgsl").into()),
+        });
+        let layout = pass_bind_group_layout(device, "glass layout");
+        let blend = match mode {
+            OutputMode::Composite => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            OutputMode::Layer => None,
+        };
+        let pipeline = fullscreen_pipeline(device, "glass", &module, &layout, blend);
+        Self {
+            layout,
+            pipeline,
+            sampler: clamp_linear_sampler(device),
+            mode,
+        }
+    }
+}
+
+pub struct GlassRenderer {
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    uniforms: wgpu::Buffer,
+    pub blur: Option<BlurChain>,
+    pub rect: Rect,
+    mode: OutputMode,
+    params: GlassParams,
+    backdrop_size: [u32; 2],
+    blur_region: Rect,
+}
+
+impl GlassRenderer {
+    /// `blur_region`: region of the backdrop to blur. `None` blurs the draw rect only.
+    pub fn new(
+        gpu: &Gpu,
+        backdrop: &wgpu::Texture,
+        centre: [i32; 2],
+        params: &GlassParams,
+        mode: OutputMode,
+        blur_region: Option<Rect>,
+    ) -> Self {
+        let glass = GlassPipeline::new(&gpu.device, mode);
+        let blur = (params.blur_sigma_px > 0.0).then(|| BlurPipeline::new(&gpu.device));
+        Self::with_pipelines(
+            gpu,
+            &glass,
+            blur.as_ref(),
+            backdrop,
+            centre,
+            params,
+            blur_region,
+        )
+    }
+
+    /// Same as `new`, reusing already built pipelines. `blur` is only used when
+    /// `params.blur_sigma_px > 0`.
+    pub fn with_pipelines(
+        gpu: &Gpu,
+        glass: &GlassPipeline,
+        blur: Option<&BlurPipeline>,
+        backdrop: &wgpu::Texture,
+        centre: [i32; 2],
+        params: &GlassParams,
+        blur_region: Option<Rect>,
+    ) -> Self {
+        let device = &gpu.device;
+        let rect = params.draw_rect(centre);
+        let backdrop_size = [backdrop.width(), backdrop.height()];
+
+        let blur = match (params.blur_sigma_px > 0.0, blur) {
+            (true, Some(shared)) => Some(BlurChain::with_pipeline(
+                gpu,
+                shared,
+                backdrop,
+                blur_region.unwrap_or(rect),
+                params.blur_sigma_px,
+                params.blur_half_res,
+            )),
+            _ => None,
+        };
+        // Whatever texture the glass samples, `blur_region` tells the shader what it covers.
+        let blur_region = blur.as_ref().map_or(
+            Rect {
+                x: 0,
+                y: 0,
+                w: backdrop_size[0],
+                h: backdrop_size[1],
+            },
+            |b| b.region,
+        );
+
+        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass uniforms"),
+            contents: &[0u8; 144],
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let source_view = match &blur {
+            Some(chain) => chain
+                .output()
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            None => backdrop.create_view(&wgpu::TextureViewDescriptor::default()),
+        };
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass"),
+            layout: &glass.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&glass.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&source_view),
+                },
+            ],
+        });
+
+        let renderer = Self {
+            pipeline: glass.pipeline.clone(),
+            bind_group,
+            uniforms,
+            blur,
+            rect,
+            mode: glass.mode,
+            params: params.clone(),
+            backdrop_size,
+            blur_region,
+        };
+        renderer.update_uniforms(&gpu.queue);
+        renderer
+    }
+
+    /// True when `new_params` changes something baked into textures, the blur kernel or
+    /// the draw rect, so the renderer has to be rebuilt instead of `set_params`.
+    pub fn needs_rebuild(&self, new_params: &GlassParams) -> bool {
+        let old = &self.params;
+        old.size_px != new_params.size_px
+            || old.margin_px != new_params.margin_px
+            || old.blur_sigma_px != new_params.blur_sigma_px
+            || old.blur_half_res != new_params.blur_half_res
+            || (old.blur_sigma_px > 0.0) != (new_params.blur_sigma_px > 0.0)
+    }
+
+    /// Live update of every parameter that only lives in the uniform buffer. Call
+    /// `needs_rebuild` first; one small buffer write, no allocation on our side.
+    pub fn set_params(&mut self, queue: &wgpu::Queue, params: &GlassParams) {
+        self.params = params.clone();
+        self.update_uniforms(queue);
+    }
+
+    /// One small buffer write, no allocation on our side.
+    pub fn update_uniforms(&self, queue: &wgpu::Queue) {
+        let origin = match self.mode {
+            OutputMode::Composite => [self.rect.x as f32, self.rect.y as f32],
+            OutputMode::Layer => [0.0, 0.0],
+        };
+        let data = self
+            .params
+            .pack(self.rect, origin, self.backdrop_size, self.blur_region);
+        queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&data));
+    }
+
+    /// Records blur passes (if any) and the single glass draw. `target` is the full-size
+    /// image (Composite, loaded as-is) or the rect-sized layer texture (Layer, cleared).
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+    ) {
+        if let Some(blur) = &self.blur {
+            blur.encode(encoder, ts);
+        }
+        let load = match self.mode {
+            OutputMode::Composite => wgpu::LoadOp::Load,
+            OutputMode::Layer => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("glass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: timestamp_writes(
+                ts,
+                if self.blur.is_some() { SLOT_GLASS } else { 0 },
+            ),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if self.mode == OutputMode::Composite {
+            let r = self.rect;
+            pass.set_viewport(r.x as f32, r.y as f32, r.w as f32, r.h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(r.x as u32, r.y as u32, r.w, r.h);
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
