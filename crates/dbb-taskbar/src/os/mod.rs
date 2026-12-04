@@ -5,10 +5,12 @@ use crate::Result;
 #[cfg(windows)]
 pub mod windows;
 
-/// One taskbar window. Placeholder until build step 4 (discovery, 5.1) adds class, pid, tid and monitor.
+/// One taskbar window kept by discovery (5.1): the cache entry `{ hwnd, is_primary }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taskbar {
     pub hwnd: isize,
+    /// Class `Shell_TrayWnd` (owns the auto-hide setting); `Shell_SecondaryTrayWnd` is `false`.
+    pub is_primary: bool,
 }
 
 pub trait Shell {
@@ -26,3 +28,88 @@ pub trait Shell {
     fn taskbar_is_foreground(&self) -> bool;
     fn move_focus_to_desktop(&self) -> Result<()>;
 }
+
+/// Pixel rectangle (`RECT` without the OS type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// One top-level window that looks like a taskbar (a class match), with the verdict of the 5.1 filter.
+#[derive(Debug, Clone)]
+pub struct TaskbarInfo {
+    pub hwnd: isize,
+    pub class: String,
+    pub title: String,
+    pub pid: u32,
+    pub tid: u32,
+    pub visible: bool,
+    pub rect: Rect,
+    /// `None`: kept as a taskbar. `Some(reason)`: dropped by the title or process check.
+    pub rejected: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MonitorInfo {
+    pub primary: bool,
+    pub device: String,
+    pub rc_monitor: Rect,
+    pub rc_work: Rect,
+}
+
+/// A window picked by handle only (the foreground window).
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    pub hwnd: isize,
+    pub class: String,
+    pub title: String,
+    pub pid: u32,
+}
+
+/// Windows version from `RtlGetVersion` (14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub build: u32,
+}
+
+/// Everything `dbb --diag` reads from the OS. Read-only: collecting it changes nothing on the desktop.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub version: Option<WindowsVersion>,
+    /// `GetShellWindow()` (`Progman`), 0 when there is none.
+    pub shell_hwnd: isize,
+    pub shell_pid: Option<u32>,
+    /// Every window of the two taskbar classes, kept or rejected.
+    pub taskbars: Vec<TaskbarInfo>,
+    /// Raw `ABM_GETSTATE` result.
+    pub abm_state: usize,
+    pub monitors: Vec<MonitorInfo>,
+    pub foreground: Option<WindowInfo>,
+    /// The single-instance mutex (`Local\desktop-but-better.dbb`) exists.
+    pub instance_running: bool,
+}
+
+/// Collect a [`Snapshot`]. Read-only.
+#[cfg(windows)]
+pub fn snapshot() -> Result<Snapshot> {
+    windows::snapshot()
+}
+
+#[cfg(not(windows))]
+pub fn snapshot() -> Result<Snapshot> {
+    Err(crate::Error::NotImplemented("snapshot (Windows only)"))
+}
+
+/// Make `println!` reach the console that started a GUI-subsystem build (release `dbb.exe`). No-op elsewhere.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    windows::attach_parent_console();
+}
+
+#[cfg(not(windows))]
+pub fn attach_parent_console() {}

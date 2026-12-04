@@ -9,6 +9,6 @@ description = "Phase 1 guard: hide the Windows taskbar and always restore it (do
 [dependencies]
 log = { workspace = true }
 
-# Build step 4 adds, for src/os/windows only:
-# [target.'cfg(windows)'.dependencies]
-# windows = { workspace = true }
+# Only src/os/windows uses it (docs/taskbar-hide-restore.md 9.1).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

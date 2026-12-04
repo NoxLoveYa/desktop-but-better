@@ -346,6 +346,7 @@ name = "dbb-taskbar"
 version = "0.1.0"
 dependencies = [
  "log",
+ "windows",
 ]
 
 [[package]]
