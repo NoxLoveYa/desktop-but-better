@@ -1,6 +1,7 @@
 //! What the preview adds to `dbb-win`: winit adapters that find the `HWND` of a `Window` and
-//! call the `dbb_win::window` functions, the legacy capture exclusion of live mode, the hide
-//! counter of the drop self-test, and the preview's refresh hotkey.
+//! call the `dbb_win::window` functions, the hide counter of the drop self-test, and the
+//! preview's refresh hotkey. No window of this tool ever gets a display affinity; the log only
+//! reads it back.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -8,25 +9,7 @@ use dbb_win::{
     hotkey::{self, Modifiers},
     window::{self, Edges, HideMethod},
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-};
 use winit::window::Window;
-
-/// Live backdrop only: keep the window out of every capture (WGC, desktop duplication,
-/// screenshots) so the bubble never shows up in its own backdrop. `exclude = false` removes
-/// the affinity again (`WDA_NONE`). NVIDIA's overlay treats any window with an affinity as
-/// protected content and stops Instant Replay, so the default mode never calls this with `true`.
-pub fn set_capture_exclusion(window: &Window, exclude: bool) -> Result<(), String> {
-    let hwnd = window::hwnd_of(window).ok_or("no Win32 window handle")?;
-    let affinity = if exclude {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
-    // SAFETY: a plain call with a handle and a constant by value.
-    unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.map_err(|e| e.to_string())
-}
 
 /// What `GetWindowDisplayAffinity` reports for the window, as `WDA_NONE (0x0)`.
 pub fn display_affinity(window: &Window) -> String {

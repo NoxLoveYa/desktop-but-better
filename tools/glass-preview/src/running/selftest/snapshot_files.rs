@@ -194,8 +194,9 @@ impl Running {
         self.write_snapshot_files(&path, &first, &fin)
     }
 
-    /// `--live` proof: the live capture, taken with the bubble on screen and excluded, equals
-    /// the baseline.
+    /// `--live` proof: the live mirror frame, taken with the bubble on screen, equals the
+    /// baseline (the first backdrop, before the bubble was shown): the bubble is not in its own
+    /// backdrop, though no window has a display affinity.
     pub(super) fn finish_snapshot_live(&mut self) -> Result<(), String> {
         let path = self.snapshot.as_ref().ok_or("no snapshot")?.path.clone();
         let baseline = self.snapshot_baseline()?;
@@ -211,60 +212,57 @@ impl Running {
         outln!("{}", self.affinity_line("snapshot test, live"));
         let inside = diff_stats(&baseline.bgra, &fin.bgra, w, self.glass_rect());
         let whole = diff_stats(&baseline.bgra, &fin.bgra, w, (0, 0, w, h));
-        let exclusion_on = !self.no_exclude;
         let absent = inside.changed_fraction < 0.002;
-        let verdict = match (exclusion_on, absent) {
-            (true, true) => "PASS (bubble absent from the capture)",
-            (true, false) => "FAIL (bubble present in the capture although excluded)",
-            (false, false) => "bubble present in the capture, as expected with --no-exclude",
-            (false, true) => "UNEXPECTED: --no-exclude but the bubble is absent",
-        };
         outln!(
-            "exclusion check: baseline (bubble hidden) vs live capture (bubble shown): inside glass rect {} of {} px differ by > 8 levels ({:.4} %), max diff {}; whole window {:.4} %",
+            "mirror check: baseline (before the bubble was shown) vs live mirror frame (bubble shown): inside glass rect {} of {} px differ by > 8 levels ({:.4} %), max diff {}; whole window {:.4} %",
             inside.changed, inside.total, inside.changed_fraction * 100.0, inside.max, whole.changed_fraction * 100.0
         );
-        outln!("exclusion check: {verdict}");
-        if exclusion_on && !absent {
+        outln!(
+            "mirror check: {}",
+            if absent {
+                "PASS (bubble absent from the mirror)"
+            } else {
+                "FAIL (bubble present in the mirror, or the desktop changed under the glass)"
+            }
+        );
+        if !absent {
             fail_snapshot();
         }
-        if let Some(c) = &self.live {
-            let s = c.stats();
+        if let Some(live) = &self.live {
+            let s = live.stats();
             outln!(
-                "live capture cost: last {:.3} ms, avg {:.3} ms, max {:.3} ms; frame age at publish {:.2} ms; frames {} seen / {} copied / {} published / {} re-reads",
-                ms(s.last_copy),
-                ms(s.avg_copy),
-                ms(s.max_copy),
+                "live mirror: frame age at install {:.2} ms; frames {} from the OS / {} published / {} drawn / {} stale / {} unchanged / {} skipped",
                 ms(s.last_age),
-                s.frames_seen,
-                s.frames_copied,
+                s.os_frames,
                 s.published,
-                s.rereads
+                s.drawn,
+                s.stale,
+                s.clean,
+                s.skipped
             );
         }
-        // The checkbox path: unchecking removes the affinity at once and goes back to the
-        // snapshot backdrop; checking sets it again.
+        // The checkbox path: unchecking stops the mirror and goes back to the snapshot
+        // backdrop; checking starts it again. No display affinity at any point.
+        let none = |w: &Window| win::display_affinity(w).starts_with("WDA_NONE");
         let proxy = self.proxy.clone();
         self.set_live(false, &proxy)?;
         outln!("{}", self.affinity_line("live backdrop unchecked"));
-        let off_ok = win::display_affinity(&self.bubble.window).starts_with("WDA_NONE")
-            && self.live.is_none();
+        let off_ok = none(&self.bubble.window) && none(&self.panel.window) && self.live.is_none();
         outln!(
             "live toggle off: {}",
             if off_ok {
-                "PASS (WDA_NONE right away, live session stopped, snapshot backdrop in use)"
+                "PASS (WDA_NONE, mirror stopped, snapshot backdrop in use)"
             } else {
                 "FAIL"
             }
         );
         self.set_live(true, &proxy)?;
         outln!("{}", self.affinity_line("live backdrop checked again"));
-        let on_ok = win::display_affinity(&self.bubble.window)
-            .starts_with("WDA_EXCLUDEFROMCAPTURE")
-            && self.live.is_some();
+        let on_ok = none(&self.bubble.window) && none(&self.panel.window) && self.live.is_some();
         outln!(
             "live toggle on: {}",
-            if on_ok || self.no_exclude {
-                "PASS (affinity set, live session running)"
+            if on_ok {
+                "PASS (WDA_NONE, mirror running)"
             } else {
                 "FAIL"
             }
@@ -274,7 +272,7 @@ impl Running {
             "{}",
             self.affinity_line("live backdrop unchecked at the end")
         );
-        if !off_ok || !(on_ok || self.no_exclude) {
+        if !off_ok || !on_ok {
             fail_snapshot();
         }
         self.write_snapshot_files(&path, &baseline, &fin)

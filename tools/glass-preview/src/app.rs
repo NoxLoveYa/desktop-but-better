@@ -17,7 +17,7 @@ use crate::{cli::Args, click_check, log, running::Running};
 
 #[derive(Debug)]
 pub(crate) enum UserEvent {
-    /// Live backdrop: a captured rect is waiting in `Capture::take`.
+    /// Live backdrop: a frame is waiting in the mirror (`BackdropSource::take`).
     CaptureReady,
     /// The global refresh hotkey was pressed.
     RefreshHotkey,

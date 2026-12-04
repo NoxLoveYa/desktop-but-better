@@ -5,7 +5,6 @@ use std::time::Duration;
 use egui::{CollapsingHeader, Grid, RichText, ScrollArea, Slider};
 
 use crate::{
-    capture::{CaptureInfo, CaptureStats},
     demo::DemoFacts,
     gfx::PresentInfo,
     settings::{Card, Field, Group, SchemeMode, Settings, FIELDS},
@@ -60,6 +59,27 @@ pub struct SchemeStats {
     pub fading: bool,
 }
 
+/// What the live mirror counted (`dbb_win::backdrop::SourceCounters` plus the preview's own).
+#[derive(Default, Clone, Copy)]
+pub struct LiveStats {
+    /// Frames the OS delivered to the mirror's capture session.
+    pub os_frames: u64,
+    /// Frames the mirror made available (new content).
+    pub published: u64,
+    /// Frames closed unread because the handler was busy.
+    pub skipped: u64,
+    /// Frames without a dirty rectangle (not read).
+    pub clean: u64,
+    /// Frames put on the glass.
+    pub drawn: u64,
+    /// Frames dropped because the bubble had moved on (another region).
+    pub stale: u64,
+    /// OS composition time of the last drawn frame to its install.
+    pub last_age: Duration,
+    /// "Pause capture": the mirror is suspended.
+    pub paused: bool,
+}
+
 /// Sliders that only show a value the app sets itself.
 const READ_ONLY_KEYS: &[&str] = &["scheme"];
 
@@ -78,9 +98,8 @@ pub struct PanelStats {
     pub gpu: Vec<dbb_glass::timer::PassTime>,
     /// The layers demo's plan, while it is drawing.
     pub demo: Option<DemoFacts>,
-    /// Live backdrop mode: the capture session numbers.
-    pub capture: Option<CaptureStats>,
-    pub capture_info: Option<CaptureInfo>,
+    /// Live backdrop mode: the mirror's numbers; `Some` exactly while it runs.
+    pub live_stats: Option<LiveStats>,
     pub live: bool,
     pub snapshot_age: Option<Duration>,
     pub refresh: RefreshStats,
@@ -178,29 +197,21 @@ fn stats_block(ui: &mut egui::Ui, s: &PanelStats) {
 
             ui.label("Backdrop");
             if s.live {
-                match (&s.capture, &s.capture_info) {
-                    (Some(c), Some(i)) => {
+                match &s.live_stats {
+                    Some(c) => {
                         ui.label(format!(
-                            "LIVE: copy {:.2} ms (avg {:.2}, max {:.2}), age {:.1} ms",
-                            ms(c.last_copy),
-                            ms(c.avg_copy),
-                            ms(c.max_copy),
+                            "LIVE (DWM thumbnail mirror{}): frame age {:.1} ms",
+                            if c.paused { ", paused" } else { "" },
                             ms(c.last_age)
                         ));
                         ui.end_row();
                         ui.label("");
                         ui.label(format!(
-                            "frames {} seen, {} copied, {} changed and published, {} re-reads; border hidden: {}, cursor hidden: {}, dirty regions: {}",
-                            c.frames_seen,
-                            c.frames_copied,
-                            c.published,
-                            c.rereads,
-                            yes(i.border_hidden),
-                            yes(i.cursor_hidden),
-                            yes(i.dirty_regions)
+                            "frames {} from the OS, {} published, {} drawn, {} stale, {} unchanged, {} skipped",
+                            c.os_frames, c.published, c.drawn, c.stale, c.clean, c.skipped
                         ));
                     }
-                    _ => {
+                    None => {
                         ui.label("LIVE: starting");
                     }
                 }
@@ -302,20 +313,10 @@ fn backdrop_block(
             out.changed = true;
         }
     });
-    ui.checkbox(
-        live,
-        "Live backdrop (pauses NVIDIA Instant Replay / some recorders)",
-    )
-    .on_hover_text(
-        "Sets WDA_EXCLUDEFROMCAPTURE on the bubble so it can be captured live. NVIDIA's overlay \
-         treats such a window as protected content and stops Instant Replay. Off by default, never saved.",
+    ui.checkbox(live, "Live backdrop").on_hover_text(
+        "The glass follows what moves behind it. A window of ours under the bubble mirrors the \
+         desktop (DWM thumbnails); no window gets a display affinity. Off by default, never saved.",
     );
-    if *live {
-        ui.label(
-            RichText::new("Live: the bubble has a display affinity and is invisible to recorders.")
-                .color(ui.visuals().warn_fg_color),
-        );
-    }
 }
 
 fn switches(
@@ -541,10 +542,3 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-fn yes(b: bool) -> &'static str {
-    if b {
-        "yes"
-    } else {
-        "no"
-    }
-}

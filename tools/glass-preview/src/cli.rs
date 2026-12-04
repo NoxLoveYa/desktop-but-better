@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use dbb_win::window::HideMethod;
 
-const USAGE: &str = "glass-preview [--snapshot PATH] [--drop-test] [--drop-runs N] [--drop-style around|clean|legacy] [--settings PATH] [--centre X,Y] [--live] [--no-exclude] [--hide-method cloak|hide] [--flushes N] [--refresh-runs N]";
+const USAGE: &str = "glass-preview [--snapshot PATH] [--drop-test] [--drop-runs N] [--drop-style around|clean|legacy] [--settings PATH] [--centre X,Y] [--live] [--hide-method cloak|hide] [--flushes N] [--refresh-runs N]";
 
 /// What a drop (end of a drag that moved the bubble) runs. `Around` is the app's behaviour;
 /// the other two exist for the drop self-test, to measure what they cost on screen.
@@ -26,7 +26,6 @@ pub(crate) struct Args {
     pub(crate) settings: Option<PathBuf>,
     pub(crate) centre: Option<(i32, i32)>,
     pub(crate) live: bool,
-    pub(crate) no_exclude: bool,
     pub(crate) hide_method: HideMethod,
     pub(crate) flushes: u32,
     pub(crate) refresh_runs: usize,
@@ -41,7 +40,6 @@ pub(crate) fn parse_args() -> Result<Args, String> {
         settings: None,
         centre: None,
         live: false,
-        no_exclude: false,
         hide_method: HideMethod::Cloak,
         flushes: 1,
         refresh_runs: 5,
@@ -75,7 +73,6 @@ pub(crate) fn parse_args() -> Result<Args, String> {
                 ));
             }
             "--live" => args.live = true,
-            "--no-exclude" => args.no_exclude = true,
             "--hide-method" => {
                 args.hide_method = match value("--hide-method")?.as_str() {
                     "cloak" => HideMethod::Cloak,

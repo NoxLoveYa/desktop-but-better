@@ -1,28 +1,17 @@
 //! Backdrop capture with Windows.Graphics.Capture, reduced to the sub-rectangle the bubble
-//! needs. Two ways to get the pixels behind the bubble:
+//! needs, for the snapshot mode: `Snapshotter` grabs one full frame of the monitor while the
+//! bubble is hidden and keeps it as our own D3D11 texture. The session is stopped right after the
+//! first frame, so nothing keeps capturing and no window needs a display affinity. A moved or
+//! resized bubble reads its new rect from that texture (`Reader`): a `CopySubresourceRegion`
+//! into a staging texture, then a CPU read of a few hundred KB, with edge pixels repeated where
+//! the rect leaves the monitor.
 //!
-//! * `Snapshotter` (default): one full frame of the monitor, grabbed while the bubble is
-//!   hidden, kept as our own D3D11 texture. The session is stopped right after the first
-//!   frame, so nothing keeps capturing and no window needs a display affinity. A moved or
-//!   resized bubble reads its new rect from that texture.
-//! * `Capture` (opt-in "live backdrop"): a running session that republishes the rect when
-//!   the desktop under the bubble changes. It needs the bubble to be excluded from capture
-//!   (`WDA_EXCLUDEFROMCAPTURE`), which NVIDIA's overlay treats as protected content.
-//!
-//! Both read the rect the same way (`Reader`): a `CopySubresourceRegion` into a staging
-//! texture, then a CPU read of a few hundred KB, with edge pixels repeated where the rect
-//! leaves the monitor. CPU readback instead of a shared D3D11 -> D3D12 texture: the rect is
-//! small (about 500x260 px), the copy is cheap, and it avoids cross-API synchronisation.
+//! The live backdrop is not here: it is `dbb_win::backdrop` (see `running/live.rs`).
 
-mod live;
 mod reader;
 mod snapshot;
 mod watch;
 
-// Every name that was `pub` in the old single file stays reachable as `capture::Name`, used
-// by the rest of the crate or not.
-#[allow(unused_imports)]
-pub use live::{Capture, CaptureInfo, CaptureStats, Captured};
 #[allow(unused_imports)]
 pub use snapshot::{GrabInfo, PendingGrab, Snapshotter};
 pub use watch::{FrameWatcher, WatchFrame};
@@ -58,7 +47,6 @@ use windows::{
 
 use dbb_win::monitor::MonitorInfo;
 
-const POOL_BUFFERS: i32 = 3;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// A rectangle in monitor-local physical pixels. May stick out of the monitor: the part

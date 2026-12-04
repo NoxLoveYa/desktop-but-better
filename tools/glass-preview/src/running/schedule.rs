@@ -62,6 +62,17 @@ impl Running {
                 }
             }
         }
+        // Live backdrop: the 60 fps cap held a frame back until this deadline.
+        if let Some(t) = self.live.as_ref().and_then(|l| l.due) {
+            if t <= now {
+                if let Err(e) = self.on_capture(el) {
+                    errln!("error: {e}");
+                    self.failure_exit(el, e);
+                }
+            } else {
+                soonest(t);
+            }
+        }
         if let Some(t) = self.snapshot_wake(el, proxy) {
             soonest(t);
         }

@@ -2,7 +2,7 @@
 //! loop does with them.
 //!
 //! `Running` is defined here, so the child files can use its private fields. Each child adds one
-//! area of its behaviour in an `impl Running` block: startup, backdrop refresh, live capture,
+//! area of its behaviour in an `impl Running` block: startup, backdrop refresh, the live mirror,
 //! applying settings, the bubble and the panel windows, the timers, and the self-tests.
 
 mod apply;
@@ -31,12 +31,13 @@ use winit::{
 
 use crate::{
     app::{quit, UserEvent},
-    capture::{Capture, Region, Snapshotter},
+    capture::{Region, Snapshotter},
     cli::DropStyle,
     gfx::{self, stage_px, window_size, Gfx, PresentInfo, Scene},
     input_window::InputWindow,
     panel::{PanelStats, RefreshStats},
     running::{
+        live::Live,
         refresh::RectHistory,
         selftest::{
             click::ClickAudit,
@@ -124,7 +125,7 @@ pub(crate) struct Running {
     defaults: Settings,
     applied: Applied,
     /// Live backdrop session; `Some` exactly while the live mode is on.
-    live: Option<Capture>,
+    live: Option<Live>,
     /// Snapshot backdrop (default mode).
     snap: Snapshotter,
     backdrop: Option<Backdrop>,
@@ -170,7 +171,6 @@ pub(crate) struct Running {
     rects: RectHistory,
     /// Per-frame log of the bubble; only kept while a self-test (or trace) wants it.
     frame_log: Option<Vec<FrameRec>>,
-    no_exclude: bool,
     /// Self-test: what the real drag and wheel did to the bubble during the click check.
     click_audit: Option<ClickAudit>,
 }

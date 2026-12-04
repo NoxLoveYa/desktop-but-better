@@ -25,15 +25,19 @@ and try again" and turns Instant Replay off: it treats any window with a display
 first version of this tool set `WDA_EXCLUDEFROMCAPTURE` on the bubble (to keep it out of its own capture) and triggered
 exactly that. Consequences:
 
-- This tool no longer sets any display affinity by default. The backdrop is a snapshot (below): grabbed while the bubble
-  is off the screen, or around the bubble. The live backdrop is an opt-in checkbox, off at every start and never saved,
-  and it says what it costs.
+- **This tool sets no display affinity in any mode.** The default backdrop is a snapshot (below): grabbed while the
+  bubble is off the screen, or around the bubble. The opt-in live backdrop no longer uses an affinity either: since the
+  move to `dbb_win::backdrop` (WP-L2) it is a window of ours under the bubble that DWM fills with thumbnails of the
+  windows behind it, and that window is what is captured, so the bubble is never in its own backdrop and nothing is
+  excluded from capture. **Live mode does not affect NVIDIA Instant Replay** (chosen and measured in
+  `docs/live-backdrop.md`; the desktop check of this tool, with Instant Replay on, is still to be run). Before L2 the
+  live mode set `WDA_EXCLUDEFROMCAPTURE` on the bubble and did stop it.
 - It matters for the production opt-in refraction mode in `docs/glass-rendering-options.md` (option C, "capture plus
-  our own shader", with its feedback-loop answer `SetWindowDisplayAffinity`): that mode, as designed, would pause
-  NVIDIA Instant Replay and similar recorders for as long as it is on. A snapshot (or a hide-grab-show refresh) design
-  avoids the affinity, at the price of a backdrop that is not live.
+  our own shader", with its feedback-loop answer `SetWindowDisplayAffinity`): that answer would pause NVIDIA Instant
+  Replay and similar recorders for as long as it is on; the thumbnail mirror of `docs/live-backdrop.md` is the answer
+  that does not.
 - Not tested here, but the same class of side effect: other capture and streaming tools may refuse or blank on a
-  protected window.
+  protected window (this tool has none now).
 
 ## Using it
 
@@ -54,7 +58,7 @@ exactly that. Consequences:
 - **Scheme mode** (auto / light / dark, default auto): the veil's light or dark colour. See "Scheme" below. The
   "Light scheme" slider is read-only: it shows the value being drawn.
 - **Backdrop** (see below): "Refresh backdrop (Ctrl+Alt+R)", "Auto-refresh around bubble on drop" (default on), and the
-  opt-in "Live backdrop (pauses NVIDIA Instant Replay / some recorders)".
+  opt-in "Live backdrop".
 - **Layers demo**: a group of four checkboxes that draws the bubble as a z-ordered scene (see "Layers demo" below).
 - **Switches**: blur, reference shader (the original from the video, for A/B; disabled while the layers demo is on), show draw rect (magenta outline of
   glass + margin), pause capture (live backdrop only), test card off / dark / light (a flat grey drawn under the glass
@@ -77,7 +81,7 @@ exactly that. Consequences:
 Command line (all optional): `--snapshot PATH` (self-test), `--drop-test` (self-test: `--drop-runs N`, default 30;
 `--drop-style around|clean|legacy`, default `around`), `--settings PATH` (use this file instead of
 `settings.json`), `--centre X,Y` (bubble centre on the virtual desktop), `--live` (start in live mode),
-`--no-exclude` (with `--live`: skip the affinity, a control for the self-test), `--hide-method cloak|hide`,
+`--hide-method cloak|hide`,
 `--flushes N` (DWM frames to wait after hiding in a clean refresh, default 1).
 `GLASS_PREVIEW_TRACE=1` prints how many events of each kind were handled per second (idle debugging).
 
@@ -133,13 +137,24 @@ Command line (all optional): `--snapshot PATH` (self-test), `--drop-test` (self-
 
 ### Live backdrop (opt-in, default off)
 
-"Live backdrop (pauses NVIDIA Instant Replay / some recorders)". Sets `WDA_EXCLUDEFROMCAPTURE` on the bubble and keeps a
-capture session running: the frame pool keeps the newest frame, and only when its dirty regions touch the bubble rect is
-that rect copied, and it is republished only if its pixels differ from the last one (the excluded bubble's own redraws
-still show up in the dirty regions; without that comparison live mode redraws itself about 58 times a second); a moved or resized bubble re-reads its rect from the held frame. Unchecking it sets
-`WDA_NONE` right away, stops the session and takes a fresh snapshot. Pause freezes the live capture; in snapshot mode
-the backdrop is always frozen, so the checkbox is disabled there. Cursor and capture border are switched off
-(`IsCursorCaptureEnabled = false`, `IsBorderRequired = false`); the panel shows whether the OS accepted them.
+"Live backdrop". `running/live.rs` runs a `dbb_win::backdrop::ThumbnailMirror` (see `docs/live-backdrop.md` and the
+module doc of `crates/dbb-win/src/backdrop/mod.rs`): a mirror window of ours sits directly under the bubble, covers the
+bubble's window rect, shows one DWM thumbnail per window behind it (kept in z-order by WinEvents) and is captured on its
+own with Windows.Graphics.Capture. **No window gets a display affinity**, so NVIDIA Instant Replay keeps running; the log
+and the panel still print `WDA_NONE` for both windows.
+
+- The mirror is started with the bubble's window rect as its region (virtual-desktop pixels) and the bubble, the input
+  window and the panel as the windows that are never part of the backdrop (it adds its own). Moves and resizes of the
+  bubble call `set_region`; a move to another monitor starts a new mirror for that monitor. A frame whose region is not
+  the bubble's current one is dropped (shown as "stale" in the panel).
+- Frames are CPU frames (BGRA read back, uploaded with `write_texture` through the same `install_backdrop` as the
+  snapshot); the GPU path of `dbb-win` is not used here. A `FrameCap` of 60 fps holds a frame that arrives sooner than
+  16.7 ms after the last present until one deadline (one `ControlFlow::WaitUntil`, no timer otherwise). The mirror's
+  threads wake the winit loop through a `UserEvent::CaptureReady`, sent once per waiting frame. With nothing changing
+  behind the bubble nothing is delivered and the loop is idle.
+- Unchecking stops the mirror (its window is destroyed) and takes a fresh snapshot. **Pause capture** suspends the mirror
+  (no frames, its thumbnails are dropped); the last frame stays on the glass, also when the bubble moves. In snapshot
+  mode the backdrop is always frozen, so the checkbox is disabled there.
 
 ### Transparent window: DirectComposition, premultiplied alpha
 
@@ -184,7 +199,7 @@ glass does not move: `resized_origin` keeps `position + size / 2` exactly, unit-
 position and size together, the real window size is compared with the request (a mismatch is logged), the scene
 (backdrop texture, blur chain) is rebuilt for the real size, the capture rect is read again and the bubble is
 **rendered before `apply_settings` returns**, so a resized window never shows an old or empty frame; in live mode the
-running capture is pointed at the new rect. A `ScaleFactorChanged` event (the bubble dragged to a monitor with another
+mirror is pointed at the new rect (`set_region`). A `ScaleFactorChanged` event (the bubble dragged to a monitor with another
 scale) is answered with the size from the settings: the window size is in device pixels whatever the scale. The scheme
 luma is measured after the backdrop has the new size, not before. The drop-refresh exclusion rect is built from
 the window's real rect, so it follows. Moving the Appearance slider therefore resizes the window while it moves; the
@@ -374,7 +389,7 @@ Measured on the owner's machine (RTX 5080, one 2560x1440 monitor, Windows 11 bui
 | CPU time of one bubble frame, LK5 | 0.45 ms (encode, submit, present) |
 | rect read out of the snapshot, LK5 (window 496x256) | 0.087 ms per drag move |
 | luma measurement of a backdrop (about 16 000 samples) | not timed separately; it runs on every backdrop change and adds to the move cost above |
-| idle CPU, live mode, 10 s (the desktop elsewhere is busy) | 62 ms, 0.6 % of one core (was 11 % before the unchanged-pixels check) |
+| idle CPU, live mode, 10 s (the desktop elsewhere is busy), **old affinity + monitor-capture version** | 62 ms, 0.6 % of one core (was 11 % before the unchanged-pixels check). Not measured for the thumbnail mirror (WP-L2): owner desktop check. |
 | working set | about 190 MB before, 208 MB with the new look (LK5; debug, wgpu + egui) |
 | snapshot grab (new session, first frame, copy, stop) | 12 to 25 ms: first frame 12 to 24 ms, rest about 1 ms |
 | **drop refresh** (grab around the bubble), 30 drops | bubble hidden **0 ms** (0 cloaks); grab 15 to 27 ms; new backdrop drawn 0.6 to 1.8 ms after install |
@@ -384,7 +399,7 @@ Measured on the owner's machine (RTX 5080, one 2560x1440 monitor, Windows 11 bui
 | rect read out of the snapshot (one drag move), before LK5 | 0.8 to 0.9 ms (GPU copy, map, row copy of 496x256) |
 | CPU time of one bubble frame (encode, submit, present), before LK5 | 0.8 to 1.5 ms |
 | GPU time of one frame (timestamp queries), before LK5 | blur H 6.4 + blur V 2.0 + glass 2.1 us; reference 6.1 + layer 1.7 us |
-| live mode: copy of one changed rect | 1.2 to 2.2 ms (GPU copy, map, copy), frame age at publish 0 to 1.5 ms |
+| live mode: copy of one changed rect, **old affinity + monitor-capture version** | 1.2 to 2.2 ms (GPU copy, map, copy), frame age at publish 0 to 1.5 ms. Not measured for the thumbnail mirror (WP-L2). |
 
 "Hidden by the app's clock" is the hide call to the show call returning, and includes the grab, the upload and the
 new frame; the frame watcher (a capture session reading probe pixels of every frame the compositor makes) measures what
@@ -459,9 +474,10 @@ any suspicious run, print every frame). It checks:
 `--drop-style clean` runs the hotkey refresh as the drop (cloaks on purpose; checks 2, 3 and 5 still apply, and it
 reports the gap), `legacy` the first version.
 
-`--live --snapshot PATH` runs the opt-in mode: live capture with the affinity, the old exclusion proof (capture with the
-bubble on screen equals the capture taken with the bubble hidden), and the checkbox path: uncheck (affinity removed at
-once, session stopped), check again, uncheck.
+`--live --snapshot PATH` runs the opt-in mode: the live mirror, the mirror check (a mirror frame taken with the bubble on
+screen equals the first backdrop, taken before the bubble was shown: the bubble is not in its own backdrop), and the
+checkbox path: uncheck (mirror stopped, `WDA_NONE`), check again (mirror running, still `WDA_NONE`), uncheck. The old
+affinity proof and `--no-exclude` are gone with the affinity.
 
 Results of the last run are in `out/` (not tracked): `snapshot.png` (default), `snapshot-reference.png` (run through a
 `settings.json` with `"reference_shader": true`), `snapshot-live.png`.
@@ -494,8 +510,11 @@ Results of the last run are in `out/` (not tracked): `snapshot.png` (default), `
   work per step than any other slider.
 - The control panel is in the backdrop where it overlaps the bubble; the bubble is in the screenshots you take
   (default mode has no affinity).
-- Live mode: needs the bubble excluded from capture, which NVIDIA treats as protected content (see Findings).
-  `IsBorderRequired = false` was accepted here; the OS may refuse it on other builds (the panel shows it).
+- Live mode (thumbnail mirror): shows what DWM draws as thumbnails of the windows behind the bubble, so a window that
+  DWM does not thumbnail, or that the mirror's fidelity rule hides, is not in it (rules in `docs/live-backdrop.md`). A
+  move or resize of the bubble restarts the mirror's capture session at the new region (frames of the old region are
+  dropped), which costs a `DwmFlush` per step; unmeasured for fast drags. Not run on the desktop yet (WP-L2 was built
+  without a desktop run).
 - Debug-build numbers only; a clean build takes about 1.5 minutes.
 - The hotkey is global: if another app owns Ctrl+Alt+R the panel says "unavailable".
 
@@ -517,7 +536,7 @@ monitor helpers, clocks, the DirectComposition surface, the input window's regio
 - `running/mod.rs` `Running` and its small types; each child file adds one area in an `impl Running` block
 - `running/startup.rs` `Running::new` and the first snapshot that shows the bubble
 - `running/refresh.rs` reading the bubble's rect from the snapshot, installing a backdrop, clean refresh and drop refresh
-- `running/live.rs` live backdrop: on/off, the capture session, following the bubble
+- `running/live.rs` live backdrop: on/off, the `dbb_win::backdrop::ThumbnailMirror`, the 60 fps cap, following the bubble
 - `running/apply.rs` scheme follow, `apply_settings`, resize around the centre, panel actions, frame export
 - `running/bubble.rs` bubble and input window events, wheel resize, drawing and presenting a bubble frame
 - `running/panel_window.rs` the control panel window: events, numbers, drawing with egui
@@ -529,10 +548,9 @@ monitor helpers, clocks, the DirectComposition surface, the input window's regio
 - `running/selftest/click.rs` the click check of `--snapshot`: real input at the frame and on the glass, Escape probe
 - `running/selftest/drop_test.rs` `--drop-test`: simulated drops, per-frame bookkeeping, summary
 - `running/selftest/drop_analysis.rs` pure analysis of the drop test: visible gap, magenta counts
-- `capture/mod.rs` Windows.Graphics.Capture: shared D3D11 types, constants, `Region`
+- `capture/mod.rs` Windows.Graphics.Capture for the snapshot mode: shared D3D11 types, constants, `Region`
 - `capture/reader.rs` `Reader`: copies a rect out of a GPU texture into a CPU buffer
 - `capture/snapshot.rs` the default backdrop: one full monitor frame grabbed while the bubble is hidden
-- `capture/live.rs` live backdrop (opt-in): a running session that republishes the rect
 - `capture/watch.rs` frame watcher (self-test only)
 - `gfx/mod.rs` the preview's pipelines on the `dbb_win::surface` device, per-size sizing helpers, present info
 - `gfx/bubble_scene.rs` the bubble's per-size scene: backdrop texture, glass and reference renderers, layers demo
@@ -548,7 +566,7 @@ monitor helpers, clocks, the DirectComposition surface, the input window's regio
 - `pixels.rs` CPU pixel helpers of the self-tests and the frame export
 - `report.rs` yes/no, milliseconds, absolute paths, UTC stamp for log lines and file names
 - `log.rs` `outln!` / `errln!` that cannot panic, the panic hook, the exit reasons
-- `win.rs` what the preview adds to `dbb-win`: winit `Window` adapters over `dbb_win::window`, the live-mode capture
-  exclusion, the hide counter of the drop test, the Ctrl+Alt+R hotkey
+- `win.rs` what the preview adds to `dbb-win`: winit `Window` adapters over `dbb_win::window`, the hide
+  counter of the drop test, the Ctrl+Alt+R hotkey (no display affinity is ever set)
 - the light/dark scheme (`scheme`), the glass silhouette (`Shape`) and the GPU pass timer (`PassTimer`) are in
   `dbb-glass`

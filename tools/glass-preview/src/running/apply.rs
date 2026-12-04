@@ -124,9 +124,7 @@ impl Running {
         }
         if self.settings.pause_capture != self.applied.paused {
             self.applied.paused = self.settings.pause_capture;
-            if let Some(c) = &self.live {
-                c.set_paused(self.settings.pause_capture);
-            }
+            self.live_sync_pause();
         }
         self.follow_bubble(proxy)?;
         if resized {

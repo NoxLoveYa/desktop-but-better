@@ -124,7 +124,6 @@ impl Running {
             rects: RectHistory::default(),
             frame_log: (args.drop_test || std::env::var_os("GLASS_PREVIEW_TRACE").is_some())
                 .then(Vec::new),
-            no_exclude: args.no_exclude,
             click_audit: None,
         };
         outln!("{}", run.affinity_line("startup"));
@@ -238,7 +237,7 @@ fn create_bubble(
     // Bubble window: borderless, transparent (no redirection bitmap: the content is a
     // DirectComposition swap chain with premultiplied alpha), always on top. Created
     // hidden: the first backdrop is grabbed before it is ever on screen. No display
-    // affinity is set here or anywhere else, unless live mode is switched on.
+    // affinity is set here or anywhere else.
     let window = window_size(settings);
     let size = PhysicalSize::new(window[0], window[1]);
     let monitor = el.primary_monitor();
