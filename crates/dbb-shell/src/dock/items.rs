@@ -42,10 +42,15 @@ impl Item {
 
     /// A number for animation ids: the same for the same key in one process.
     pub fn hash(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.key.hash(&mut h);
-        h.finish()
+        key_hash(&self.key)
     }
+}
+
+/// [`Item::hash`] of the item with this key.
+pub fn key_hash(key: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
 }
 
 /// One slot of the dock: an item or the divider.
@@ -76,6 +81,49 @@ pub fn pin_ids(pin: &Pin) -> Vec<AppId> {
     let aumid = pin.aumid.as_deref().and_then(AppId::from_aumid);
     let path = pin.path.as_deref().and_then(AppId::from_path);
     aumid.into_iter().chain(path).collect()
+}
+
+/// The key of the pinned item `ids` belongs to when `before` items precede it: its first identity, else its position.
+fn pin_key(ids: &[AppId], before: usize) -> String {
+    ids.first().map_or_else(|| format!("pin:{before}"), AppId::key)
+}
+
+/// The pins that make a pinned item, in order, as `(index into pins, the item's key)`. A pin with nothing to start
+/// and a repeat of an app make none (as in [`build`]); they keep their place in the list.
+pub fn pin_slots(pins: &[Pin]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for (i, pin) in pins.iter().enumerate() {
+        if Target::from_pin(pin).is_none() {
+            continue;
+        }
+        let key = pin_key(&pin_ids(pin), out.len());
+        if out.iter().any(|(_, k)| *k == key) {
+            continue;
+        }
+        out.push((i, key));
+    }
+    out
+}
+
+/// Moves the pinned item at position `from` to position `to` (positions among the pinned items, as [`pin_slots`]
+/// lists them). `expected` are the keys of the pinned items the caller saw: when `pins` no longer gives exactly those
+/// (the settings window or a hand edit changed them meanwhile) nothing moves. Pins that make no item stay where they
+/// are. `true` when the order changed.
+pub fn reorder_pins(pins: &mut [Pin], expected: &[String], from: usize, to: usize) -> bool {
+    let slots = pin_slots(pins);
+    if slots.len() != expected.len() || slots.iter().zip(expected).any(|((_, k), e)| k != e) {
+        return false;
+    }
+    if from >= slots.len() || to >= slots.len() || from == to {
+        return false;
+    }
+    let mut moved: Vec<Pin> = slots.iter().map(|(i, _)| pins[*i].clone()).collect();
+    let pin = moved.remove(from);
+    moved.insert(to, pin);
+    for ((i, _), pin) in slots.iter().zip(moved) {
+        pins[*i] = pin;
+    }
+    true
 }
 
 /// A label for an app with no name of its own: the pin's name, else the file name of its path without extension, else
@@ -125,7 +173,7 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
             used[i] = true;
         }
         let app = found.map(|i| apps[i].clone());
-        let key = ids.first().map_or_else(|| format!("pin:{}", out.len()), AppId::key);
+        let key = pin_key(&ids, out.len());
         let name = name_of(pin.name.as_deref(), ids.first(), pin.path.as_deref());
         // The same app pinned twice shows once.
         if out.iter().any(|s| s.item().is_some_and(|i| i.key == key)) {
@@ -255,6 +303,71 @@ mod tests {
     fn the_same_app_pinned_twice_shows_once() {
         let p = pin(None, Some(r"C:\a.exe"), None);
         assert_eq!(build(&[p.clone(), p], &[], true).len(), 1);
+    }
+
+    fn keys(pins: &[Pin]) -> Vec<String> {
+        pin_slots(pins).into_iter().map(|(_, k)| k).collect()
+    }
+
+    fn paths(pins: &[Pin]) -> Vec<&str> {
+        pins.iter().map(|p| p.path.as_deref().unwrap_or("-")).collect()
+    }
+
+    #[test]
+    fn pin_slots_match_what_build_shows_and_skip_dead_pins_and_repeats() {
+        let pins = [
+            pin(None, Some(r"C:\a.exe"), None),
+            Pin::default(),
+            pin(None, Some(r"C:\b.exe"), None),
+            pin(None, Some(r"c:\A.EXE"), None),
+            pin(None, Some(r"C:\c.exe"), None),
+        ];
+        let slots = pin_slots(&pins);
+        assert_eq!(slots.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0, 2, 4]);
+        let built: Vec<String> = build(&pins, &[], true).iter().filter_map(Slot::item).map(|i| i.key.clone()).collect();
+        assert_eq!(built, keys(&pins), "the same keys in the same order as the dock's items");
+    }
+
+    #[test]
+    fn a_pinned_item_moves_to_another_position() {
+        let mut pins = vec![
+            pin(None, Some(r"C:\a.exe"), None),
+            pin(None, Some(r"C:\b.exe"), None),
+            pin(None, Some(r"C:\c.exe"), None),
+            pin(None, Some(r"C:\d.exe"), None),
+        ];
+        let k = keys(&pins);
+        assert!(reorder_pins(&mut pins, &k, 0, 2));
+        assert_eq!(paths(&pins), [r"C:\b.exe", r"C:\c.exe", r"C:\a.exe", r"C:\d.exe"]);
+        let k = keys(&pins);
+        assert!(reorder_pins(&mut pins, &k, 3, 0));
+        assert_eq!(paths(&pins), [r"C:\d.exe", r"C:\b.exe", r"C:\c.exe", r"C:\a.exe"]);
+    }
+
+    #[test]
+    fn reordering_keeps_pins_that_make_no_item_where_they_are() {
+        let mut pins = vec![pin(None, Some(r"C:\a.exe"), None), Pin::default(), pin(None, Some(r"C:\b.exe"), None)];
+        let k = keys(&pins);
+        assert!(reorder_pins(&mut pins, &k, 0, 1));
+        assert_eq!(paths(&pins), [r"C:\b.exe", "-", r"C:\a.exe"]);
+    }
+
+    #[test]
+    fn a_stale_or_pointless_reorder_changes_nothing() {
+        let mut pins = vec![pin(None, Some(r"C:\a.exe"), None), pin(None, Some(r"C:\b.exe"), None)];
+        let before = pins.clone();
+        let k = keys(&pins);
+        assert!(!reorder_pins(&mut pins, &k, 1, 1), "same place");
+        assert!(!reorder_pins(&mut pins, &k, 0, 2), "past the end");
+        assert!(!reorder_pins(&mut pins, &k, 5, 0));
+        // The caller saw three pins, the file has two: the settings changed under the drag.
+        let mut stale = k.clone();
+        stale.push("path:c:\\c.exe".into());
+        assert!(!reorder_pins(&mut pins, &stale, 0, 1));
+        let mut other = k.clone();
+        other.swap(0, 1);
+        assert!(!reorder_pins(&mut pins, &other, 0, 1), "same pins in another order than the caller saw");
+        assert_eq!(pins, before);
     }
 
     #[test]

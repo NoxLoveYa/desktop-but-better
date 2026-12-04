@@ -105,6 +105,7 @@ fn action(button: Button, item: Item) -> Option<Action> {
 struct Geometry {
     window: Rect,
     strip_h: i32,
+    /// The layout DPI (`bar::ui_dpi`).
     dpi: u32,
 }
 
@@ -138,7 +139,9 @@ impl TopBars {
 
     /// Reserves the strip on `monitor`, then puts the bar window and its islands in it and draws the content.
     pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Settings) -> Placed {
-        let thickness = super::strip_thickness(settings.top_bar.height_px, monitor.dpi);
+        // Everything of the bar is laid out at the monitor's DPI times `ui.scale`.
+        let dpi = crate::bar::ui_dpi(monitor.dpi, settings.ui.scale);
+        let thickness = super::strip_thickness(settings.top_bar.height_px, dpi);
         let placed = crate::bar::reserve(bar, monitor.rect, thickness, true);
         let Placed::Strip { rect: strip, .. } = placed else { return placed };
 
@@ -156,7 +159,7 @@ impl TopBars {
             st.input = input_hwnd;
             st.pointer = input::State::default();
         }
-        st.geometry = Some(Geometry { window: super::window_rect(strip, monitor.dpi), strip_h: thickness, dpi: monitor.dpi });
+        st.geometry = Some(Geometry { window: super::window_rect(strip, dpi), strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
         present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
         arm_clock(settings);

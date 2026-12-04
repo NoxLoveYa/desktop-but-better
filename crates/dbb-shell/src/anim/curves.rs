@@ -9,6 +9,9 @@ pub const PRESS_SCALE: f32 = 0.92;
 pub const PRESS_DURATION: Duration = Duration::from_millis(100);
 /// Slide of the dock between monitors, each way (about 200 ms, ease-out) [U: tune].
 pub const SLIDE_DURATION: Duration = Duration::from_millis(200);
+/// Reordering pinned icons: the icons that make room slide aside, and the dropped icon settles, in this time,
+/// ease-out (visual-design 1).
+pub const REORDER_DURATION: Duration = Duration::from_millis(150);
 /// One hop of the launch bounce (about 0.8 s).
 pub const BOUNCE_HOP: Duration = Duration::from_millis(800);
 /// Hops per bounce: two. While the app is starting the bounce repeats until it is cancelled.

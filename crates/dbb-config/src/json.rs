@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, FILE_VERSION,
+    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, Ui, FILE_VERSION,
 };
 use crate::store::Error;
 
@@ -172,6 +172,9 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         edge_dark: r.float("edge_dark", &range::GLASS_EDGE_DARK),
     };
 
+    let mut r = Reader::section(root, "ui", &mut w);
+    let ui = Ui { scale: r.float("scale", &range::UI_SCALE) };
+
     let d = TopBar::default();
     let mut r = Reader::section(root, "top_bar", &mut w);
     let top_bar = TopBar {
@@ -208,7 +211,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let monitors = r.choice("monitors");
     let start_at_signin = r.flag("start_at_signin", false);
 
-    let settings = Settings { glass, top_bar, dock, clock, monitors, start_at_signin };
+    let settings = Settings { glass, ui, top_bar, dock, clock, monitors, start_at_signin };
     for line in &w {
         log::warn!("settings.json: {line}");
     }
@@ -241,6 +244,9 @@ pub fn to_value(s: &Settings) -> Value {
             "scheme": s.glass.scheme.name(),
             "opacity": float(s.glass.opacity),
             "edge_dark": float(s.glass.edge_dark),
+        },
+        "ui": {
+            "scale": float(s.ui.scale),
         },
         "top_bar": {
             "enabled": s.top_bar.enabled,
@@ -370,6 +376,7 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.glass.opacity = 0.8;
         s.glass.edge_dark = 0.3;
+        s.ui.scale = 1.25;
         s.top_bar = TopBar { enabled: false, height_px: 40, window_title: false, notification_icon: false };
         s.dock = Dock {
             enabled: false,
@@ -465,6 +472,21 @@ mod tests {
         assert_eq!(p.settings.dock.height_px, 128);
         assert_eq!(p.settings.dock.magnification, 2.0);
         assert_eq!(p.warnings.len(), 6);
+    }
+
+    #[test]
+    fn ui_scale_defaults_to_three_quarters_and_is_clamped() {
+        assert_eq!(Settings::default().ui.scale, 0.75);
+        // A file written before the key existed (all px keys explicit) reads with the default scale.
+        let p = parse(r#"{"top_bar": {"height_px": 37}, "dock": {"height_px": 79, "icon_px": 56}}"#).unwrap();
+        assert_eq!(p.settings.ui.scale, 0.75);
+        assert!(p.warnings.is_empty());
+        assert_eq!(parse(r#"{"ui": {"scale": 9}}"#).unwrap().settings.ui.scale, 1.5);
+        assert_eq!(parse(r#"{"ui": {"scale": 0.1}}"#).unwrap().settings.ui.scale, 0.5);
+        let p = parse(r#"{"ui": {"scale": "big"}}"#).unwrap();
+        assert_eq!(p.settings.ui.scale, 0.75);
+        assert!(p.warnings.iter().any(|w| w.starts_with("ui.scale:")));
+        assert_eq!(changed_keys(&Settings::default(), &parse(r#"{"ui": {"scale": 1}}"#).unwrap().settings), ["ui.scale"]);
     }
 
     #[test]

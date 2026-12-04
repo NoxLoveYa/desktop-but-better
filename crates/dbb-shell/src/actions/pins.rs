@@ -185,6 +185,17 @@ pub fn unpin_app(settings_file: &Path, app: &AppRef) -> Result<(), dbb_config::E
     .map(|_| ())
 }
 
+/// Moves pinned item `from` to place `to` in `dock.pinned` (`dock::items::reorder_pins`; the places are those of the
+/// pinned items the dock shows). `expected` are the keys of those items as the dock saw them: when the file's pins are
+/// no longer exactly those, nothing moves. The pins as saved after a move, `None` when nothing moved.
+pub fn reorder_app(settings_file: &Path, expected: &[String], from: usize, to: usize) -> Result<Option<Vec<Pin>>, dbb_config::Error> {
+    let mut moved = false;
+    let saved = dbb_config::update(settings_file, |s| {
+        moved = crate::dock::items::reorder_pins(&mut s.dock.pinned, expected, from, to);
+    })?;
+    Ok(moved.then_some(saved.dock.pinned))
+}
+
 /// The process environment, for `import_once` and `read_taskbar_pins`.
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -344,6 +355,28 @@ mod tests {
         // The window reports another path casing and no AUMID: still the same app.
         unpin_app(&settings, &app(None, Some(r"c:\D\D.exe"))).unwrap();
         assert!(dbb_config::load(&settings).unwrap().settings.dock.pinned.is_empty());
+    }
+
+    #[test]
+    fn reorder_writes_the_new_order_and_refuses_a_changed_file() {
+        let s = Scratch::new("reorder");
+        let settings = s.0.join("settings.json");
+        for p in ["a", "b", "c"] {
+            dbb_config::update(&settings, |c| c.dock.pinned.push(Pin { path: Some(format!(r"C:\{p}.exe")), ..Pin::default() })).unwrap();
+        }
+        let keys: Vec<String> = crate::dock::items::pin_slots(&dbb_config::load(&settings).unwrap().settings.dock.pinned)
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
+        let order = |pins: &[Pin]| pins.iter().map(|p| p.path.clone().unwrap()).collect::<Vec<_>>();
+
+        let saved = reorder_app(&settings, &keys, 0, 2).unwrap().expect("moved");
+        assert_eq!(order(&saved), [r"C:\b.exe", r"C:\c.exe", r"C:\a.exe"]);
+        assert_eq!(order(&dbb_config::load(&settings).unwrap().settings.dock.pinned), order(&saved), "on disk too");
+
+        // The dock still thinks the old order: the file changed under the drag, so nothing moves.
+        assert_eq!(reorder_app(&settings, &keys, 0, 1).unwrap(), None);
+        assert_eq!(order(&dbb_config::load(&settings).unwrap().settings.dock.pinned), order(&saved));
     }
 
     /// Dry run on this PC: lists what the import would take from the real folder; writes nothing.

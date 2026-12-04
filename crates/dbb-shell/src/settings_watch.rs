@@ -40,7 +40,7 @@ pub fn plan(keys: &[String]) -> Apply {
     for k in keys {
         match k.as_str() {
             "top_bar.enabled" | "dock.enabled" | "dock.monitor" | "monitors" => a.bars = true,
-            "top_bar.height_px" | "dock.height_px" | "dock.icon_px" | "dock.gap_px" | "dock.padding_px"
+            "ui.scale" | "top_bar.height_px" | "dock.height_px" | "dock.icon_px" | "dock.gap_px" | "dock.padding_px"
             | "dock.bottom_gap_px" | "dock.space" => a.layout = true,
             // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
             "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" => {
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn sizes_relayout_and_glass_keys_restyle() {
-        for k in ["top_bar.height_px", "dock.height_px", "dock.icon_px", "dock.gap_px", "dock.padding_px", "dock.bottom_gap_px", "dock.space"] {
+        for k in ["ui.scale", "top_bar.height_px", "dock.height_px", "dock.icon_px", "dock.gap_px", "dock.padding_px", "dock.bottom_gap_px", "dock.space"] {
             assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
         }
         assert_eq!(plan(&keys(&["glass.scheme", "glass.opacity"])), Apply { look: true, ..Apply::default() });

@@ -21,15 +21,17 @@ pub enum Transition {
 /// Reserves the bottom strip on `monitor` (when `dock.space` is `reserve`) and puts the dock window in it, sized for
 /// the placeholder glass. The first call registers the bar, later calls only move or resize. The content (W7a) uses
 /// [`layout_with`].
-pub fn layout(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock) -> Placed {
-    let m = metrics(dock, monitor.dpi, PLACEHOLDER_SLOTS);
-    layout_with(bar, monitor, dock, &m, piece(&m)).0
+///
+/// `dpi` is the layout DPI (`bar::ui_dpi`: the monitor's DPI times `ui.scale`).
+pub fn layout(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, dpi: u32) -> Placed {
+    let m = metrics(dock, dpi, PLACEHOLDER_SLOTS);
+    layout_with(bar, monitor, dock, dpi, &m, piece(&m)).0
 }
 
 /// [`layout`] for a window of `m` with the glass at `glass` (window pixels). Also returns the reserved strip, when
 /// there is one.
-pub fn layout_with(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, m: &Metrics, glass: Piece) -> (Placed, Option<Rect>) {
-    let thickness = strip_thickness(dock, monitor.dpi);
+pub fn layout_with(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, dpi: u32, m: &Metrics, glass: Piece) -> (Placed, Option<Rect>) {
+    let thickness = strip_thickness(dock, dpi);
     let reserved = dock.space == DockSpace::Reserve;
     if !reserved && dock.space == DockSpace::Autohide {
         log::debug!("dock.space = autohide is M3; the dock floats like overlay");
@@ -47,7 +49,7 @@ pub fn layout_with(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, m: &
 
 /// Moves the dock to `monitor`: one `QUERYPOS` + `SETPOS` on the same registration, then the window. The strip on
 /// the old monitor is released by explorer as part of that `SETPOS` (S1b: 2.7 ms later).
-pub fn move_to(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, _transition: Transition) -> Placed {
+pub fn move_to(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, dpi: u32, _transition: Transition) -> Placed {
     bar.device = monitor.device.clone();
-    layout(bar, monitor, dock)
+    layout(bar, monitor, dock, dpi)
 }

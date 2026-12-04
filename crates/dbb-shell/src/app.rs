@@ -27,7 +27,7 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx,
             PeekMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, MSG, MWMO_INPUTAVAILABLE,
-            PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOUSEMOVE, WM_QUERYENDSESSION, WM_QUIT,
+            PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEMOVE, WM_QUERYENDSESSION, WM_QUIT,
             WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
@@ -172,6 +172,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         m if dock_wm::owns(m) => with_app(|a| {
             a.dock_message(m, wp, lp);
         }),
+        // Esc during a drag of a pinned icon (the hot key exists only then).
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(|a| a.dock_ui.cancel_drag(a.dock.as_mut())),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(|a| a.on_menu_open()),
         crate::menu::WM_APP_MENU => with_app(|a| a.on_menu_pick(wp.0 as u32)),
@@ -370,7 +372,8 @@ impl App {
                 if &dock.device != device {
                     if let Some(m) = self.monitors.iter().find(|m| &m.device == device) {
                         log::info!("dock moves from {} to {}", dock.device, device);
-                        placement::move_to(&mut dock, m, &self.settings.dock, Transition::Instant);
+                        let dpi = crate::bar::ui_dpi(m.dpi, self.settings.ui.scale);
+                        placement::move_to(&mut dock, m, &self.settings.dock, dpi, Transition::Instant);
                     }
                 }
                 self.dock = Some(dock);
@@ -420,7 +423,7 @@ impl App {
         if let Some(dock) = &mut self.dock {
             if let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) {
                 let model = self.apps.as_ref().map(Tracker::model);
-                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, model) == Placed::ExplorerHung;
+                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, self.settings.ui.scale, model) == Placed::ExplorerHung;
             }
         }
         if hung {

@@ -177,10 +177,13 @@ pub struct Pose {
     pub lift: f32,
     /// Scale about the icon's centre that does not move the neighbours (grow effect, press).
     pub visual: f32,
+    /// Slides the whole slot (icon, click cell, indicator) sideways without moving its neighbours or changing the
+    /// glass (reordering pinned icons). Dividers ignore it.
+    pub dx: f32,
 }
 
 impl Pose {
-    pub const REST: Pose = Pose { scale: 1.0, lift: 0.0, visual: 1.0 };
+    pub const REST: Pose = Pose { scale: 1.0, lift: 0.0, visual: 1.0, dx: 0.0 };
 }
 
 /// One computed frame of the dock, in window pixels.
@@ -219,7 +222,7 @@ pub fn frame_into(out: &mut Frame, p: &Params, kinds: &[Kind], poses: &[Pose], c
     out.cell.clear();
     let bottom = glass_top + p.icon_bottom();
     for (i, k) in kinds.iter().enumerate() {
-        out.slots.left[i] += origin;
+        out.slots.left[i] += origin + if *k == Kind::Icon { pose(i).dx } else { 0.0 };
         let (x, w) = (out.slots.left[i], out.slots.width[i]);
         out.cell.push((x - p.gap / 2.0, x + w + p.gap / 2.0));
         out.rects.push(match k {
@@ -364,7 +367,7 @@ mod tests {
         let mut a = Frame::default();
         frame_into(&mut a, &p, &k, &[Pose::REST; 3], 200.0, 0.0);
         let mut b = Frame::default();
-        let posed = Pose { scale: 1.0, lift: 3.0, visual: 1.08 };
+        let posed = Pose { scale: 1.0, lift: 3.0, visual: 1.08, dx: 0.0 };
         frame_into(&mut b, &p, &k, &[Pose::REST, posed, Pose::REST], 200.0, 0.0);
         assert_eq!(a.glass, b.glass);
         assert_eq!(a.rects[0], b.rects[0]);
@@ -373,6 +376,23 @@ mod tests {
         assert!((r1.w - 56.0 * 1.08).abs() < 1e-3);
         assert!(((r1.x + r1.w / 2.0) - (r0.x + r0.w / 2.0)).abs() < 1e-3, "centred on the slot");
         assert!(r1.y + r1.h < r0.y + r0.h, "rises");
+    }
+
+    #[test]
+    fn dx_slides_one_slot_without_touching_the_glass_or_the_neighbours() {
+        let p = params();
+        let k = [Kind::Icon, Kind::Icon, Kind::Divider, Kind::Icon];
+        let mut a = Frame::default();
+        frame_into(&mut a, &p, &k, &[Pose::REST; 4], 300.0, 0.0);
+        let mut b = Frame::default();
+        let slid = Pose { dx: 20.0, ..Pose::REST };
+        frame_into(&mut b, &p, &k, &[Pose::REST, slid, slid, Pose::REST], 300.0, 0.0);
+        assert_eq!(a.glass, b.glass);
+        assert_eq!((a.rects[0], a.rects[3]), (b.rects[0], b.rects[3]));
+        assert_eq!(b.rects[1].x, a.rects[1].x + 20.0);
+        assert_eq!(b.cell[1].0, a.cell[1].0 + 20.0, "the click cell follows the icon");
+        assert_eq!(b.slots.left[1], a.slots.left[1] + 20.0, "so does the indicator's slot");
+        assert_eq!(b.rects[2], a.rects[2], "a divider never slides");
     }
 
     #[test]

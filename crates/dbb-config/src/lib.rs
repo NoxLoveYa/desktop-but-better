@@ -40,6 +40,9 @@ pub mod range {
     pub const GLASS_OPACITY: Num = Num::new(0.0, 1.0, 1.0);
     /// The darkened outline of the look doc (`edge_dark`): 0 off, 0.5 default.
     pub const GLASS_EDGE_DARK: Num = Num::new(0.0, 1.0, 0.5);
+    /// Overall size of the top bar and the dock: every pixel size below (and every fixed one in the shell) is
+    /// multiplied by it at layout time, on top of the monitor's DPI. 1.0 is the design size.
+    pub const UI_SCALE: Num = Num::new(0.5, 1.5, 0.75);
     pub const TOP_BAR_HEIGHT_PX: Num = Num::new(24.0, 64.0, 37.0);
     pub const DOCK_HEIGHT_PX: Num = Num::new(40.0, 128.0, 79.0);
     pub const DOCK_ICON_PX: Num = Num::new(24.0, 112.0, 56.0);
@@ -156,6 +159,13 @@ pub struct Glass {
     pub edge_dark: f32,
 }
 
+/// `ui.*`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ui {
+    /// Size of the top bar and the dock relative to the design size (`range::UI_SCALE`).
+    pub scale: f32,
+}
+
 /// `top_bar.*`
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopBar {
@@ -209,6 +219,7 @@ pub struct Clock {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub glass: Glass,
+    pub ui: Ui,
     pub top_bar: TopBar,
     pub dock: Dock,
     pub clock: Clock,
@@ -226,6 +237,12 @@ impl Default for Glass {
             opacity: range::GLASS_OPACITY.default as f32,
             edge_dark: range::GLASS_EDGE_DARK.default as f32,
         }
+    }
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self { scale: range::UI_SCALE.default as f32 }
     }
 }
 

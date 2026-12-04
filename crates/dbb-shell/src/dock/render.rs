@@ -19,6 +19,8 @@ pub const LABEL_SLOT: usize = 0;
 
 const Z_ICON: i32 = 100;
 const Z_INDICATOR: i32 = 101;
+/// The icon being dragged, above its neighbours and their indicators.
+const Z_RAISED: i32 = 102;
 const Z_LABEL: i32 = 130;
 
 /// The indicator of an app that wants attention (`HSHELL_FLASH`).
@@ -79,6 +81,8 @@ pub struct Drawing<'a> {
     pub scheme: f32,
     /// How many slots the previous frame had, so the quads of slots that went are cleared.
     pub previous: usize,
+    /// The slot of the icon being dragged: drawn above the others.
+    pub raised: Option<usize>,
 }
 
 /// Sets the glass, the icons, the indicators and the divider of `d`. The window draws them on its next `draw`.
@@ -99,11 +103,12 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
             }
             Slot::Item(item) => {
                 g.clear_quad(SLOT_DIVIDER + i);
+                let z = if d.raised == Some(i) { Z_RAISED } else { Z_ICON };
                 let quad = if d.has_image.get(i).copied().unwrap_or(false) {
-                    QuadSpec { z: Z_ICON, rect: r, radius: 0.0, fill: Fill::Solid([1.0; 4]), image: Some(i), opacity: 1.0 }
+                    QuadSpec { z, rect: r, radius: 0.0, fill: Fill::Solid([1.0; 4]), image: Some(i), opacity: 1.0 }
                 } else {
                     QuadSpec {
-                        z: Z_ICON,
+                        z,
                         rect: r,
                         radius: r.w * 0.22,
                         fill: colour(ink.rgb, PLACEHOLDER_ALPHA),

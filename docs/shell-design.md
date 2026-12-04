@@ -404,6 +404,7 @@ applies the difference. No polling.
 | `glass.appearance` | 0.5 | 0..1 | presets 0, 0.25, 0.5, 0.75, 1 |
 | `glass.scheme` | `"auto"` | auto \| light \| dark | yes |
 | `glass.opacity` | 1.0 | 0..1 | no |
+| `ui.scale` | 0.75 | 0.5..1.5 | Settings window, Appearance > Size |
 | `top_bar.enabled`, `top_bar.height_px` | true, 37 | 24..64 | no |
 | `dock.enabled`, `dock.height_px`, `dock.icon_px` | true, 79, 56 | 40..128, 24..112 | no |
 | `dock.space` | `"reserve"` | reserve \| overlay \| autohide (M3) | no |
@@ -417,6 +418,10 @@ applies the difference. No polling.
 | `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
+
+`ui.scale` multiplies every size of the top bar and the dock at layout time (the layout DPI is the monitor's DPI times
+`ui.scale`, `bar::ui_dpi`). The `*_px` keys keep their meaning as sizes at scale 1.0, so a file that already holds them
+(the pin import writes every key) is scaled too. A change relayouts live.
 
 The glass settings window (`visual-design.md` §5) comes in M1.5 (W15a, W15b); until then "Settings…" opens
 `settings.json` in the default editor. The full key table lives in `dbb-config` from W4a on, so later packages add no

@@ -20,7 +20,7 @@ mod pins;
 use dbb_config::Pin;
 
 pub use exec::perform;
-pub use pins::{find_pin, import_once, pin_from_app, process_env, taskbar_dir, Import};
+pub use pins::{find_pin, import_once, pin_from_app, process_env, reorder_app, taskbar_dir, Import};
 
 /// One window of an app, as the menus need it.
 #[derive(Clone, Debug, PartialEq, Eq)]

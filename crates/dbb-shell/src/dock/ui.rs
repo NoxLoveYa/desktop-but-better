@@ -20,15 +20,20 @@ use dbb_glass::{Alpha, RectF};
 use dbb_win::frame_clock::{FrameClock, FrameClockOptions};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer},
+    UI::{
+        Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE},
+        WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer},
+    },
 };
 
 use super::items::{self, Item, Slot};
 use super::layout::{self, Frame, Kind, Pose};
 use super::menus::{self, Anchor, Request};
 use super::render::{self, Drawing, LABEL_SLOT};
+use super::reorder::{self, Strip};
 use super::{geometry, input, magnify, placement, window_rect, wm, Geometry, FILM};
-use crate::anim::{Anim, AnimId, Animator, ClockControl, Magnify};
+use crate::actions::reorder_app;
+use crate::anim::{Anim, AnimId, Animator, ClockControl, Curve, Magnify, PRESS_DURATION, REORDER_DURATION};
 use crate::appbar::Placed;
 use crate::apps::icons::{IconCache, Notify};
 use crate::apps::launch::{self, AppWindow};
@@ -42,6 +47,8 @@ use crate::monitors::MonitorDesc;
 const SCALE: u64 = 0;
 const PRESS: u64 = 1;
 const BOUNCE: u64 = 2;
+/// The sideways offset of a pinned icon from its place while icons are reordered (px).
+const SHIFT: u64 = 3;
 
 fn anim_id(hash: u64, kind: u64) -> AnimId {
     AnimId((hash & !3) | kind)
@@ -72,6 +79,20 @@ impl ClockControl for Clock {
 struct Label {
     slot: usize,
     size: [f32; 2],
+}
+
+/// A pinned icon being dragged to another place (`reorder`).
+struct Drag {
+    /// Its slot.
+    item: usize,
+    /// The place it would drop at now.
+    to: usize,
+    /// How far it is from its place, from the cursor.
+    dx: f32,
+    /// The offsets the other pinned icons slide to for `to` (one per pinned slot).
+    targets: Vec<f32>,
+    /// Keys of the pinned items when the drag began: the drop reorders `dock.pinned` only while it still gives these.
+    keys: Vec<String>,
 }
 
 /// Launches that succeeded and wait for the UI thread to tell the tracker.
@@ -140,6 +161,8 @@ pub struct DockUi {
     /// While the cursor is on the dock: where input is taken (window pixels).
     hover_bounds: Option<(i32, i32, i32, i32)>,
     effects: Vec<input::Effect>,
+    /// A pinned icon is being dragged.
+    drag: Option<Drag>,
 }
 
 impl DockUi {
@@ -184,6 +207,7 @@ impl DockUi {
             label: None,
             hover_bounds: None,
             effects: Vec::new(),
+            drag: None,
         }
     }
 
@@ -191,7 +215,9 @@ impl DockUi {
 
     /// Reserves the strip, sizes and places the window for the current items and settings, and draws. Replaces
     /// `placement::layout`; called on every relayout (settings, monitor, explorer).
-    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Dock, model: Option<&Model>) -> Placed {
+    ///
+    /// Everything is laid out at the monitor's DPI times `ui_scale` (`bar::ui_dpi`).
+    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Dock, ui_scale: f32, model: Option<&Model>) -> Placed {
         self.settings = settings.clone();
         if let Some(m) = model {
             self.apps = m.apps();
@@ -199,12 +225,12 @@ impl DockUi {
         if bar.hwnd() != self.bar {
             self.bind(bar);
         }
-        self.dpi = monitor.dpi;
+        self.dpi = crate::bar::ui_dpi(monitor.dpi, ui_scale);
         self.rebuild_items();
         self.update_geometry(monitor.rect.width());
         self.compute_frame();
         let Some(g) = self.geom else { return Placed::NotRegistered };
-        let (placed, strip) = placement::layout_with(bar, monitor, settings, &g.metrics, self.glass_piece());
+        let (placed, strip) = placement::layout_with(bar, monitor, settings, self.dpi, &g.metrics, self.glass_piece());
         self.strip = strip;
         if strip.is_some() {
             self.after_place(bar);
@@ -222,6 +248,7 @@ impl DockUi {
         self.label = None;
         self.hover_bounds = None;
         self.icon_px = 0;
+        self.end_drag(None, false);
         self.state.reset();
     }
 
@@ -299,13 +326,19 @@ impl DockUi {
         let reordered = keys(&new) != keys(&self.slots);
         let keep: HashSet<u64> = new.iter().filter_map(Slot::item).map(Item::hash).collect();
         for gone in self.slots.iter().filter_map(Slot::item).filter(|i| !keep.contains(&i.hash())) {
-            for kind in [SCALE, PRESS, BOUNCE] {
+            for kind in [SCALE, PRESS, BOUNCE, SHIFT] {
                 self.animator.cancel(anim_id(gone.hash(), kind));
             }
             self.bouncing.remove(&gone.hash());
         }
         self.kinds = new.iter().map(Slot::kind).collect();
         self.slots = new;
+        // A drag goes on while the pinned icons are the ones it began with (a running app may come and go after the
+        // divider); any other change ends it where it stands.
+        if self.drag.as_ref().is_some_and(|d| d.keys != self.pinned_keys()) {
+            self.state.cancel_drag();
+            self.end_drag(None, false);
+        }
         if reordered {
             // Indices point at other icons now.
             self.state.items_changed();
@@ -395,7 +428,7 @@ impl DockUi {
     fn compute_frame(&mut self) {
         let Some(g) = self.geom else { return };
         self.poses.clear();
-        for slot in &self.slots {
+        for (i, slot) in self.slots.iter().enumerate() {
             self.poses.push(match slot {
                 Slot::Divider => Pose::REST,
                 Slot::Item(it) => {
@@ -404,6 +437,11 @@ impl DockUi {
                     let mut pose = magnify::pose(g.effect, value(SCALE, 1.0), g.params.lift);
                     pose.visual *= value(PRESS, 1.0);
                     pose.lift += value(BOUNCE, 0.0) * g.params.bounce();
+                    pose.dx = value(SHIFT, 0.0);
+                    if let Some(d) = self.drag.as_ref().filter(|d| d.item == i) {
+                        pose.dx = d.dx;
+                        pose.lift += reorder::lift(self.dpi);
+                    }
                     pose
                 }
             });
@@ -426,6 +464,7 @@ impl DockUi {
                 has_image: &self.has_image,
                 scheme,
                 previous: self.drawn,
+                raised: self.drag.as_ref().map(|d| d.item),
             },
         );
         self.drawn = self.slots.len();
@@ -449,6 +488,9 @@ impl DockUi {
             for it in self.slots.iter().filter_map(Slot::item) {
                 self.animator.cancel(anim_id(it.hash(), SCALE));
                 self.animator.cancel(anim_id(it.hash(), PRESS));
+                if self.drag.is_none() {
+                    self.animator.cancel(anim_id(it.hash(), SHIFT));
+                }
             }
         }
     }
@@ -478,7 +520,8 @@ impl DockUi {
         let n = self.slots.len();
         self.target_a.clear();
         self.target_a.resize(n, 1.0);
-        if self.state.inside {
+        // Magnification pauses during a drag: every icon settles to its rest size.
+        if self.state.inside && self.drag.is_none() {
             match g.effect {
                 HoverEffect::Magnify => {
                     let mg = Magnify::new(g.scale, g.params.icon + g.params.gap);
@@ -508,10 +551,25 @@ impl DockUi {
 
     /// The input rectangle for the aimed state: the glass and every icon where they are headed.
     fn target_bounds(&self, g: &Geometry) -> (i32, i32, i32, i32) {
-        let poses: Vec<Pose> = self.slots.iter().zip(&self.target_a).map(|(s, a)| match s {
-            Slot::Item(_) => magnify::pose(g.effect, *a, g.params.lift),
-            Slot::Divider => Pose::REST,
-        }).collect();
+        let poses: Vec<Pose> = self
+            .slots
+            .iter()
+            .zip(&self.target_a)
+            .enumerate()
+            .map(|(i, (s, a))| match s {
+                Slot::Item(_) => {
+                    let mut pose = magnify::pose(g.effect, *a, g.params.lift);
+                    // The dragged icon is lifted and slides: the input region has to hold it.
+                    if let Some(d) = self.drag.as_ref().filter(|d| d.item == i) {
+                        pose.dx = d.dx;
+                        pose.lift += reorder::lift(self.dpi);
+                        pose.visual *= reorder::DRAG_SCALE;
+                    }
+                    pose
+                }
+                Slot::Divider => Pose::REST,
+            })
+            .collect();
         let mut f = Frame::default();
         layout::frame_into(&mut f, &g.params, &self.kinds, &poses, g.metrics.window_w as f32 / 2.0, g.metrics.head as f32);
         layout::hover_bounds(&f)
@@ -551,7 +609,10 @@ impl DockUi {
         let under = input::hit(&self.frame, &self.kinds, m.x);
         let mut effects = std::mem::take(&mut self.effects);
         effects.clear();
-        self.state.apply(m, under, &mut effects);
+        // With fewer than two pinned icons there is nothing to reorder: a press stays a click.
+        let pinned = self.pinned_count();
+        let rule = input::DragRule { threshold: reorder::threshold(self.dpi), pinned: if pinned >= 2 { pinned } else { 0 } };
+        self.state.apply_with(m, under, rule, &mut effects);
         for e in effects.drain(..) {
             self.effect(bar, e, m);
         }
@@ -576,6 +637,161 @@ impl DockUi {
             }
             Effect::Click(i) => self.click(i),
             Effect::Context(i) => self.context(bar, i, m),
+            Effect::DragStart(i) => self.drag_start(i),
+            Effect::DragMove => self.drag_move(m.x),
+            Effect::DragEnd { drop, .. } => self.end_drag(Some(bar.glass()), drop),
+        }
+    }
+
+    // --- reordering ----------------------------------------------------------------------------------------------
+
+    /// The slots before the divider that are pinned items.
+    fn pinned_count(&self) -> usize {
+        self.slots.iter().take_while(|s| s.item().is_some_and(|i| i.pinned)).count()
+    }
+
+    fn pinned_keys(&self) -> Vec<String> {
+        self.slots.iter().map_while(|s| s.item().filter(|i| i.pinned)).map(|i| i.key.clone()).collect()
+    }
+
+    /// The pinned icons at rest in window pixels.
+    fn strip(&self) -> Option<Strip> {
+        let g = self.geom?;
+        let rest = layout::rest(&g.params, &self.kinds);
+        let origin = g.metrics.window_w as f32 / 2.0 - rest.total / 2.0;
+        Some(Strip {
+            first_left: origin + rest.left.first().copied().unwrap_or(0.0),
+            pitch: g.params.icon + g.params.gap,
+            icon: g.params.icon,
+            count: self.pinned_count(),
+        })
+    }
+
+    /// The press on pinned icon `item` became a drag: the icon lifts, the others stay put until it moves.
+    fn drag_start(&mut self, item: usize) {
+        let keys = self.pinned_keys();
+        let Some(key) = keys.get(item) else { return };
+        // The pins of the settings must give these very items, or the drop could not write them back.
+        let saved: Vec<String> = items::pin_slots(&self.settings.pinned).into_iter().map(|(_, k)| k).collect();
+        if saved != keys {
+            self.state.cancel_drag();
+            return;
+        }
+        self.animator.start(anim_id(items::key_hash(key), PRESS), Anim::tween_to(reorder::DRAG_SCALE, PRESS_DURATION, Curve::EaseOut));
+        self.drag = Some(Drag { item, to: item, dx: 0.0, targets: vec![0.0; keys.len()], keys });
+        self.arm_escape(true);
+    }
+
+    /// The cursor moved to window x `x` during a drag: the icon follows it, and the others make room for the place it
+    /// would drop at.
+    fn drag_move(&mut self, x: f32) {
+        let Some(strip) = self.strip() else { return };
+        let press_x = self.state.press_x();
+        let Some(d) = self.drag.as_mut() else { return };
+        d.dx = strip.dragged_dx(d.item, press_x, x);
+        let to = strip.drop_index(d.item, d.dx);
+        if to == d.to {
+            return;
+        }
+        d.to = to;
+        let mut targets = Vec::with_capacity(strip.count);
+        strip.offsets(d.item, to, &mut targets);
+        let (item, old) = (d.item, std::mem::replace(&mut d.targets, targets.clone()));
+        let keys = d.keys.clone();
+        for (j, (key, target)) in keys.iter().zip(&targets).enumerate() {
+            if j == item || old.get(j) == Some(target) {
+                continue;
+            }
+            let id = anim_id(items::key_hash(key), SHIFT);
+            let from = self.animator.value(id).unwrap_or(0.0);
+            self.animator.start(id, Anim::Tween { from: Some(from), to: *target, duration: REORDER_DURATION, curve: Curve::EaseOut });
+        }
+    }
+
+    /// Ends the drag. With `drop` and a new place the order is written to `dock.pinned` and the items are rebuilt in it;
+    /// every pinned icon then slides from where it is to its place (the new order's), and the dragged one settles.
+    /// Without (Esc, the cursor left, the pins changed) everything slides back. `glass`: the window, to set the
+    /// icons again after a reorder.
+    fn end_drag(&mut self, glass: Option<&mut GlassWindow>, drop: bool) {
+        let Some(d) = self.drag.take() else { return };
+        self.arm_escape(false);
+        let moved = if drop && d.to != d.item { self.strip() } else { None };
+        let new_pins = moved.and_then(|_| self.save_order(&d));
+        let (offsets, shift) = match (moved, &new_pins) {
+            (Some(s), Some(_)) => {
+                let mut v = Vec::new();
+                s.offsets(d.item, d.to, &mut v);
+                (v, s.settled_shift(d.item, d.to))
+            }
+            _ => (Vec::new(), 0.0),
+        };
+        for (j, key) in d.keys.iter().enumerate() {
+            let id = anim_id(items::key_hash(key), SHIFT);
+            // Where the icon is now, relative to the place the new order gives it.
+            let (now, delta) = if j == d.item {
+                (d.dx, shift)
+            } else {
+                (self.animator.value(id).unwrap_or(0.0), offsets.get(j).copied().unwrap_or(0.0))
+            };
+            self.animator.start(id, Anim::Tween { from: Some(now - delta), to: 0.0, duration: REORDER_DURATION, curve: Curve::EaseOut });
+        }
+        if let Some(key) = d.keys.get(d.item) {
+            self.animator.start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
+        }
+        if let Some(pins) = new_pins {
+            self.settings.pinned = pins;
+            self.rebuild_items();
+            if let Some(glass) = glass {
+                self.ensure_images(glass);
+            }
+        }
+    }
+
+    /// Writes the dropped order to `settings.json`; the pins as saved, or `None` when nothing was written.
+    fn save_order(&self, d: &Drag) -> Option<Vec<dbb_config::Pin>> {
+        let path = dbb_config::settings_path()?;
+        match reorder_app(&path, &d.keys, d.item, d.to) {
+            Ok(Some(pins)) => Some(pins),
+            Ok(None) => {
+                log::info!("dock: the pins changed during the drag; the order stays as it is");
+                None
+            }
+            Err(e) => {
+                log::warn!("dock: cannot save the new order of the pins: {e}");
+                None
+            }
+        }
+    }
+
+    /// Esc (the hot key that exists during a drag) or any other cancel from outside: the icon slides back.
+    pub fn cancel_drag(&mut self, bar: Option<&mut BarWindow>) {
+        if self.state.cancel_drag().is_none() {
+            return;
+        }
+        self.end_drag(None, false);
+        if let Some(bar) = bar {
+            self.retarget();
+            self.update_input(bar);
+            if !self.animator.is_animating() {
+                self.render(bar.glass());
+            }
+        }
+    }
+
+    /// Registers (or frees) Esc as a global hot key: a drag with the mouse never has the keyboard focus (the dock does
+    /// not take it), so this is how Esc reaches us. It exists only while an icon is dragged.
+    fn arm_escape(&self, on: bool) {
+        let hwnd = Some(HWND(self.app_hwnd as *mut _));
+        // SAFETY: plain calls with our own window and a fixed id; a failed registration (another program holds Esc)
+        // only means Esc does not cancel, and freeing a hot key that is not registered is an error value.
+        unsafe {
+            if on {
+                if let Err(e) = RegisterHotKey(hwnd, wm::HOTKEY_ESC, MOD_NOREPEAT, u32::from(VK_ESCAPE.0)) {
+                    log::debug!("dock: Esc hot key: {e}");
+                }
+            } else {
+                let _ = UnregisterHotKey(hwnd, wm::HOTKEY_ESC);
+            }
         }
     }
 

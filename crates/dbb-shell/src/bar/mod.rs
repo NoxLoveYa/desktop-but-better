@@ -24,6 +24,13 @@ pub fn scale(px: i32, dpi: u32) -> i32 {
     ((i64::from(px) * i64::from(dpi) + 48) / 96) as i32
 }
 
+/// The DPI the top bar and the dock are laid out at: the monitor's DPI times `ui.scale` (`dbb_config::range::UI_SCALE`),
+/// so every base size passed through [`scale`] shrinks or grows together. At least 1.
+pub fn ui_dpi(monitor_dpi: u32, ui_scale: f32) -> u32 {
+    let s = if ui_scale.is_finite() { ui_scale } else { 1.0 };
+    ((f64::from(monitor_dpi) * f64::from(s)).round() as u32).max(1)
+}
+
 /// The strip `bar` takes on `monitor`'s edge. `reserve`: through explorer (`QUERYPOS` + `SETPOS` when the strip
 /// changed, registering first when needed). Not `reserve` (`dock.space = overlay`): the bar leaves the registration
 /// (if any) and floats in the strip it would have had.
@@ -84,6 +91,17 @@ mod tests {
         assert_eq!(scale(37, 120), 46); // 46.25
         assert_eq!(scale(79, 192), 158);
         assert_eq!(scale(0, 144), 0);
+    }
+
+    #[test]
+    fn the_ui_scale_multiplies_the_monitor_dpi() {
+        assert_eq!(ui_dpi(96, 0.75), 72);
+        assert_eq!(ui_dpi(144, 0.75), 108);
+        assert_eq!(ui_dpi(96, 1.0), 96);
+        assert_eq!(ui_dpi(96, f32::NAN), 96);
+        // The design numbers at 0.75: bar strip 37 -> 28, island 32 -> 24, dock 79 -> 59, icon 56 -> 42.
+        let d = ui_dpi(96, 0.75);
+        assert_eq!((scale(37, d), scale(32, d), scale(79, d), scale(56, d)), (28, 24, 59, 42));
     }
 
     #[test]

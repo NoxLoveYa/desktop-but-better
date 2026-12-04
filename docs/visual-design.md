@@ -2,7 +2,15 @@
 
 Owner choices from interactive mockups (coordinator session, 2026-12-04). The mockups are CSS approximations; the
 renderer is `dbb-glass` (see `liquid-glass-look.md`). Layout and behaviour background: `shell-design.md` (§6, §12a).
-Sizes are at 100 % scale.
+Sizes below are base sizes (`ui.scale` 1.0, monitor at 100 %). The default `ui.scale` is **0.75** (owner, 2026-12-05):
+every size of the top bar and the dock is multiplied by it at layout time, on top of the monitor's DPI, so at 100 % DPI
+the bar and dock are three quarters of the numbers here. The decision: one key `ui.scale` (0.5..1.5, Settings >
+Appearance > Size), not new defaults for each `*_px` key, so a `settings.json` that already holds the old pixel values
+(the pin import writes them all) shrinks too, and one slider resizes the bar and the dock together.
+
+At `ui.scale` 0.75, 100 % DPI (each part rounded on its own): top-bar strip 28 (island 24, top inset 4, side inset 5,
+radius 12, text 10 px, monogram 11 px, bell 12 px); dock glass 59 tall, icons 42, gap 6, padding 9, 5 px (64 with the
+strip) above the bottom edge; indicator 14 × 2 (foreground 23), 6 px under the icon; divider 1 × 36; label 10 px.
 
 ## Overall (see `shell-design.md` §12a)
 
@@ -21,6 +29,7 @@ Sizes are at 100 % scale.
 | App starting | **Bounce** (two bounces, about 0.8 s each) until the app's first window appears | |
 | Click on the app in front with several windows | **Minimise all its windows** | One window: minimise it (as `shell-design.md` §6.1) |
 | Pinned / running divider | **Line** (1 px, 48 px tall) | |
+| Reorder pinned icons | **Drag**: press on a pinned icon and move 4 px sideways (at scale) to lift it (110 %, a little up); it follows the cursor along the pinned part only; the other pinned icons slide one place aside (150 ms, ease-out) | The drop writes the new order to `dock.pinned` and the icons settle in it (150 ms). Esc, or the cursor leaving the dock, cancels and everything slides back. A drag never launches the app. Running apps after the divider cannot be dragged. Magnification and the name label pause during the drag. Esc is a global hot key that exists only while dragging (the dock never takes the keyboard focus). A single pinned icon is not draggable (a press stays a click) |
 
 ## 2. Top bar widgets
 

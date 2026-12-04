@@ -52,6 +52,21 @@ pub fn hit(frame: &Frame, kinds: &[super::layout::Kind], x: f32) -> Option<usize
     (kinds.get(i) == Some(&super::layout::Kind::Icon)).then_some(i)
 }
 
+/// When a press on an icon turns into a drag (reordering pinned icons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragRule {
+    /// Horizontal travel in px from where the button went down that starts the drag.
+    pub threshold: i32,
+    /// Icons `0..pinned` can be dragged; the others (running apps after the divider) cannot.
+    pub pinned: usize,
+}
+
+impl DragRule {
+    /// Nothing can be dragged.
+    #[cfg(test)]
+    pub const OFF: DragRule = DragRule { threshold: i32::MAX, pinned: 0 };
+}
+
 /// What a mouse message does, in the order to apply it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -67,24 +82,91 @@ pub enum Effect {
     Click(usize),
     /// Right button released: on an icon, or on the empty dock (`None`).
     Context(Option<usize>),
+    /// The press on this icon moved past the threshold: a drag begins (and the press is over; no click follows).
+    DragStart(usize),
+    /// The cursor moved during a drag.
+    DragMove,
+    /// The drag ended: the button was released (`drop`), or the cursor left the dock, or it was cancelled.
+    DragEnd { item: usize, drop: bool },
 }
 
-/// Hover, press and click state.
+/// Hover, press, click and drag state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub inside: bool,
     pub hover: Option<usize>,
     pressed: Option<usize>,
+    /// Window x where the left button went down.
+    press_x: i32,
+    dragging: Option<usize>,
 }
 
 impl State {
-    /// Applies `mouse` where `under` is the icon under it; pushes the effects onto `out`.
+    /// [`State::apply_with`] where nothing can be dragged.
+    #[cfg(test)]
     pub fn apply(&mut self, mouse: Mouse, under: Option<usize>, out: &mut Vec<Effect>) {
+        self.apply_with(mouse, under, DragRule::OFF, out);
+    }
+
+    /// The icon being dragged.
+    #[cfg(test)]
+    pub fn dragging(&self) -> Option<usize> {
+        self.dragging
+    }
+
+    /// Window x where the button went down (the start of the drag).
+    pub fn press_x(&self) -> f32 {
+        self.press_x as f32
+    }
+
+    /// Ends a drag without a drop (Esc, the items changed under it). `Some(icon)` when one was running.
+    pub fn cancel_drag(&mut self) -> Option<usize> {
+        self.dragging.take()
+    }
+
+    /// Applies `mouse` where `under` is the icon under it; pushes the effects onto `out`. `rule` says which presses
+    /// become drags.
+    pub fn apply_with(&mut self, mouse: Mouse, under: Option<usize>, rule: DragRule, out: &mut Vec<Effect>) {
+        // During a drag only the move, the release and the leave count; the rest waits for the drag to end.
+        if let Some(item) = self.dragging {
+            match mouse.kind {
+                Kind::Move => {
+                    self.inside = true;
+                    out.push(Effect::DragMove);
+                    return;
+                }
+                Kind::LeftUp => {
+                    self.dragging = None;
+                    // The hover is found again by the next move, now that the icons have other places.
+                    self.hover = None;
+                    out.push(Effect::DragEnd { item, drop: true });
+                    return;
+                }
+                Kind::Leave => {
+                    self.dragging = None;
+                    out.push(Effect::DragEnd { item, drop: false });
+                }
+                Kind::LeftDown | Kind::RightDown | Kind::RightUp => return,
+            }
+        }
         match mouse.kind {
             Kind::Move => {
                 if !self.inside {
                     self.inside = true;
                     out.push(Effect::Enter);
+                }
+                if let Some(p) = self.pressed {
+                    if p < rule.pinned && (mouse.x.round() as i32 - self.press_x).abs() >= rule.threshold {
+                        self.pressed = None;
+                        self.dragging = Some(p);
+                        if self.hover.take().is_some() {
+                            out.push(Effect::Hover(None));
+                        }
+                        out.push(Effect::Press { item: p, down: false });
+                        out.push(Effect::DragStart(p));
+                        out.push(Effect::DragMove);
+                        return;
+                    }
                 }
                 if self.hover != under {
                     self.hover = under;
@@ -102,6 +184,7 @@ impl State {
                 self.enter(under, out);
                 if let Some(i) = under {
                     self.pressed = Some(i);
+                    self.press_x = mouse.x.round() as i32;
                     out.push(Effect::Press { item: i, down: true });
                 }
             }
@@ -263,6 +346,105 @@ mod tests {
             run(&mut s, Kind::LeftDown, Some(1)),
             vec![Effect::Enter, Effect::Hover(Some(1)), Effect::Press { item: 1, down: true }]
         );
+    }
+
+    const RULE: DragRule = DragRule { threshold: 4, pinned: 3 };
+
+    fn at(s: &mut State, kind: Kind, x: f32, under: Option<usize>) -> Vec<Effect> {
+        let mut out = Vec::new();
+        s.apply_with(Mouse { kind, x, y: 0.0 }, under, RULE, &mut out);
+        out
+    }
+
+    /// A state with the button down on icon `i` at x 100, hovering it.
+    fn pressed_on(i: usize) -> State {
+        let mut s = State::default();
+        at(&mut s, Kind::Move, 100.0, Some(i));
+        at(&mut s, Kind::LeftDown, 100.0, Some(i));
+        s
+    }
+
+    #[test]
+    fn a_press_that_moves_past_the_threshold_on_a_pinned_icon_starts_a_drag() {
+        let mut s = pressed_on(1);
+        assert_eq!(at(&mut s, Kind::Move, 103.0, Some(1)), vec![], "3 px: still a press");
+        assert_eq!(
+            at(&mut s, Kind::Move, 104.0, Some(1)),
+            vec![Effect::Hover(None), Effect::Press { item: 1, down: false }, Effect::DragStart(1), Effect::DragMove],
+            "4 px: a drag; the press and the hover end"
+        );
+        assert_eq!(s.dragging(), Some(1));
+        assert_eq!(s.press_x(), 100.0);
+        assert_eq!(at(&mut s, Kind::Move, 150.0, Some(2)), vec![Effect::DragMove], "no hover changes while dragging");
+    }
+
+    #[test]
+    fn a_drag_goes_either_way_and_ignores_vertical_travel() {
+        let mut s = pressed_on(2);
+        let mut out = Vec::new();
+        s.apply_with(Mouse { kind: Kind::Move, x: 100.0, y: 40.0 }, Some(2), RULE, &mut out);
+        assert!(out.is_empty(), "only horizontal travel counts");
+        assert!(at(&mut s, Kind::Move, 95.0, Some(2)).contains(&Effect::DragStart(2)), "left by 5 px");
+    }
+
+    #[test]
+    fn releasing_a_drag_drops_and_never_clicks() {
+        let mut s = pressed_on(0);
+        at(&mut s, Kind::Move, 130.0, Some(1));
+        assert_eq!(at(&mut s, Kind::LeftUp, 130.0, Some(1)), vec![Effect::DragEnd { item: 0, drop: true }]);
+        assert_eq!(s.dragging(), None);
+        // The hover is found again by the next move.
+        assert_eq!(at(&mut s, Kind::Move, 131.0, Some(1)), vec![Effect::Hover(Some(1))]);
+    }
+
+    #[test]
+    fn leaving_the_dock_or_cancelling_ends_a_drag_without_a_drop() {
+        let mut s = pressed_on(1);
+        at(&mut s, Kind::Move, 140.0, Some(1));
+        assert_eq!(at(&mut s, Kind::Leave, 0.0, None), vec![Effect::DragEnd { item: 1, drop: false }, Effect::Leave]);
+        assert_eq!(s.dragging(), None);
+        assert_eq!(at(&mut s, Kind::LeftUp, 0.0, None), vec![], "and nothing is clicked afterwards");
+
+        let mut s = pressed_on(1);
+        at(&mut s, Kind::Move, 140.0, Some(1));
+        assert_eq!(s.cancel_drag(), Some(1));
+        assert_eq!(s.cancel_drag(), None);
+        assert_eq!(at(&mut s, Kind::LeftUp, 140.0, Some(1)), vec![], "the release after Esc is not a click");
+    }
+
+    #[test]
+    fn running_apps_after_the_divider_cannot_be_dragged() {
+        let mut s = pressed_on(3);
+        // Past the threshold, but icon 3 is not pinned: the old rule applies (leaving the icon cancels the click).
+        assert_eq!(at(&mut s, Kind::Move, 130.0, Some(3)), vec![]);
+        assert_eq!(s.dragging(), None);
+        assert_eq!(at(&mut s, Kind::Move, 200.0, Some(4)), vec![Effect::Hover(Some(4)), Effect::Press { item: 3, down: false }]);
+    }
+
+    #[test]
+    fn buttons_are_ignored_during_a_drag_and_a_small_movement_still_clicks() {
+        let mut s = pressed_on(1);
+        at(&mut s, Kind::Move, 120.0, Some(1));
+        assert_eq!(at(&mut s, Kind::RightDown, 120.0, Some(1)), vec![]);
+        assert_eq!(at(&mut s, Kind::RightUp, 120.0, Some(1)), vec![], "no context menu in the middle of a drag");
+        assert_eq!(s.dragging(), Some(1));
+
+        let mut s = pressed_on(1);
+        at(&mut s, Kind::Move, 102.0, Some(1));
+        assert_eq!(
+            at(&mut s, Kind::LeftUp, 102.0, Some(1)),
+            vec![Effect::Press { item: 1, down: false }, Effect::Click(1)]
+        );
+    }
+
+    #[test]
+    fn without_a_rule_nothing_drags() {
+        let mut s = State::default();
+        run(&mut s, Kind::Move, Some(0));
+        s.apply(Mouse { kind: Kind::LeftDown, x: 0.0, y: 0.0 }, Some(0), &mut Vec::new());
+        let mut out = Vec::new();
+        s.apply(Mouse { kind: Kind::Move, x: 500.0, y: 0.0 }, Some(0), &mut out);
+        assert!(out.is_empty() && s.dragging().is_none());
     }
 
     #[test]

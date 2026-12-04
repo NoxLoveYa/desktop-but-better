@@ -35,9 +35,9 @@ pub fn target(effect: HoverEffect, hovered: bool, magnified: f32) -> f32 {
 /// The pose for the animated value `a`.
 pub fn pose(effect: HoverEffect, a: f32, lift_px: f32) -> Pose {
     match effect {
-        HoverEffect::Magnify => Pose { scale: a, lift: 0.0, visual: 1.0 },
-        HoverEffect::Grow => Pose { scale: 1.0, lift: 0.0, visual: a },
-        HoverEffect::Lift => Pose { scale: 1.0, lift: (a - 1.0) * lift_px, visual: 1.0 },
+        HoverEffect::Magnify => Pose { scale: a, ..Pose::REST },
+        HoverEffect::Grow => Pose { visual: a, ..Pose::REST },
+        HoverEffect::Lift => Pose { lift: (a - 1.0) * lift_px, ..Pose::REST },
         HoverEffect::None => Pose::REST,
     }
 }
@@ -174,9 +174,9 @@ mod tests {
 
     #[test]
     fn the_effects_map_the_animated_value_to_a_pose() {
-        assert_eq!(pose(HoverEffect::Magnify, 1.4, 3.0), Pose { scale: 1.4, lift: 0.0, visual: 1.0 });
-        assert_eq!(pose(HoverEffect::Grow, 1.08, 3.0), Pose { scale: 1.0, lift: 0.0, visual: 1.08 });
-        assert_eq!(pose(HoverEffect::Lift, 2.0, 3.0), Pose { scale: 1.0, lift: 3.0, visual: 1.0 });
+        assert_eq!(pose(HoverEffect::Magnify, 1.4, 3.0), Pose { scale: 1.4, ..Pose::REST });
+        assert_eq!(pose(HoverEffect::Grow, 1.08, 3.0), Pose { visual: 1.08, ..Pose::REST });
+        assert_eq!(pose(HoverEffect::Lift, 2.0, 3.0), Pose { lift: 3.0, ..Pose::REST });
         assert_eq!(pose(HoverEffect::None, 9.0, 3.0), Pose::REST);
         assert_eq!(target(HoverEffect::Grow, true, 1.5), 1.08);
         assert_eq!(target(HoverEffect::Grow, false, 1.5), 1.0);

@@ -3,7 +3,7 @@
 //!
 //! - [`items`] (pure): pinned apps, divider, running apps; [`layout`] (pure): slots, scaled positions, the glass per
 //!   frame; [`magnify`] (pure): hover effects and the widest glass; [`input`] (pure): mouse messages, hit test,
-//!   hover / press / click rules;
+//!   hover / press / click / drag rules; [`reorder`] (pure): the geometry of dragging a pinned icon to a new place;
 //! - [`render`]: the frame into the `GlassWindow` (icons, indicators, divider, label); [`ui`]: the state that ties
 //!   the model, the icon cache, the animator and the window together ([`DockUi`]);
 //! - [`menus`], [`follow`]: stubs for W14 and W13.
@@ -22,6 +22,7 @@ pub mod magnify;
 pub mod menus;
 pub mod placement;
 pub mod render;
+pub mod reorder;
 pub mod ui;
 
 use dbb_config::{Dock, HoverEffect};
@@ -58,6 +59,8 @@ pub mod wm {
     pub const TASKBAR: u32 = WM_APP + 0x46;
     /// The one-shot timer for the end of an app's `starting` state.
     pub const TIMER_STARTING: usize = 0x40;
+    /// Id of the Esc hot key that exists only while a pinned icon is being dragged (`WM_HOTKEY`, routed by `app.rs`).
+    pub const HOTKEY_ESC: i32 = 0x40;
 
     /// A message the dock handles through `DockUi::on_message`. [`INPUT`] is not one of them: `app.rs` resolves it
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`.
