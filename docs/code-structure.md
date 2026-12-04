@@ -1,8 +1,43 @@
 # Code structure: the glass library, its tools, and the plan to get there
 
-Status: plan, 2026-12-04. Nothing in it is built. It runs **after** the audits on `spikes/glass-shader` and
-`spikes/glass-preview` and the current `spikes/live-backdrop` work have finished. Line numbers below come from the tree
-as it was on 2026-12-04 and will drift. **Move code by item name; line numbers are only hints.**
+Status 2026-12-04: WP0-WP7 done (commits cc4b9ba WP1, eefb6f0 WP2c, 150a236 WP5b, a35a209 WP2a, a9244ab WP4,
+35c7294 WP2b, 78e89ee WP5a, a95a1de DX12 default, 7c805a2 WP3a, 9ee3690 WP3b, 535e26d WP6a, f297636 WP6b, e1da77f WP7);
+WP8 verified except the desktop `--snapshot` run (the owner runs it); WP-L pending. See "As built" for the deviations
+from the plan below.
+
+The sections below are the plan as written on 2026-12-04, before the work; the layout and commands of the finished tree
+are in the READMEs, `AGENTS.md` and "As built". Line numbers below come from the tree as it was before the work and are
+stale. **Move code by item name; line numbers are only hints.**
+
+## As built
+
+The packages followed the plan. Where they did not:
+
+- **`WindowSurface`.** The preview's `SurfaceWin` is named `WindowSurface` in `dbb_win::surface`.
+- **`HitTest` after the click-through fix.** `dbb_win::hit_test::HitTest` follows the preview's design after the
+  click-through fix, not the `WM_NCHITTEST` subclass sketched in "`dbb-win`": the visible window is click-through
+  (`WS_EX_TRANSPARENT`), and an invisible input window gets a window region built from the shape (`glass_spans`).
+  `HitTest::new(hwnd)` manages that region and `follow` keeps the input window in step. It holds its own state with no
+  global, so one process can host more than one hit-tested window. The API in "`dbb-win`" (`install`, `set_shape`) is
+  not what was built.
+- **`PassTimer::after_submit`** takes an iterator of pass labels (the plan listed no signature); the query-set label is
+  a `PassTimer::new` argument, as planned.
+- **Hotkey moved to `dbb-win`.** `spawn_hotkey` / `HOTKEY_NAME` are in `dbb-win`, not in the preview's `win.rs`. The
+  preview's `win.rs` keeps the winit adapters, `set_capture_exclusion` and `HIDE_CALLS`.
+- **live-backdrop uses a temporary `glass` alias.** `dbb-glass` has `#[doc(hidden)] pub mod glass` re-exporting
+  `GlassPipeline`, `GlassRenderer` and `OutputMode`, because `spikes/live-backdrop` (edited by another agent) still
+  imports that path. This breaks the "no compatibility aliases" rule on purpose; remove it in WP-L.
+- **No doc example on `scene::plan`.** `ItemId` has no public constructor, so a plan cannot be built from outside the
+  crate in a doc example. The planner stays covered by its 13 unit tests.
+- **Default backend.** glass-lab's default backend is DX12 (commit a95a1de), so `png.sha256` is the DX12 set
+  (52 hashes); `--backend vulkan` is still available and has its own set.
+- **WP8 check results.** `cargo check`, `cargo clippy` (0 warnings) and `cargo test` for the workspace; check P
+  (52 hashes equal `png.sha256`); `render_png` (wgpu errors 0); `cargo doc` with `-D warnings`; the `dbb-glass` doc
+  tests. One test of live-backdrop failed during WP8 (`sys::win::tests::absolute_mouse_coordinates_hit_the_pixel_centre`,
+  work in progress of the other agent). `cargo fmt --all --check` is clean in `crates/` and `tools/glass-lab` but reports
+  differences in `tools/glass-preview` and `spikes/live-backdrop`; WP8 did not reformat them.
+- **Line counts.** The longest source file in `crates/` and `tools/` is
+  `crates/dbb-glass/tests/scene/support.rs` (605 lines, test helpers); every other file is under 560.
 
 Owner's words: "make sure that the code is well organized, not everything in a single file but rather structured like
 an actual lib, exported as such etc., so I can maintain it by hand if needed, and we can use it for the actual taskbar

@@ -1,8 +1,9 @@
 # glass-preview
 
-Live tuning tool for the Liquid Glass shader of [`../glass-lab`](../glass-lab/README.md) (library: `crates/dbb-glass`): a borderless glass
+Live tuning tool for the Liquid Glass shader of the library [`crates/dbb-glass`](../../crates/dbb-glass/README.md) (its
+offline checks are in [`../glass-lab`](../glass-lab/README.md)): a borderless glass
 bubble floats on your real desktop and refracts what is behind it, and a small egui window has a slider for every
-shader parameter. Standalone crate (own `[workspace]`), not part of any root workspace.
+shader parameter. Member of the root Cargo workspace.
 
 ```
 cd E:\project\desktop-but-better
@@ -61,7 +62,7 @@ exactly that. Consequences:
 - **Buttons**: Reset all to defaults, Save settings (`tools/glass-preview/settings.json`, pretty-printed, stable key
   order, every value), Load settings, Save frame PNG (`tools/glass-preview/out/frame-<UTC timestamp>.png`: the
   bubble composited over its backdrop, window-sized).
-- `settings.json` is loaded at startup when it exists; otherwise the glass-shader defaults apply. The live backdrop is
+- `settings.json` is loaded at startup when it exists; otherwise the `dbb-glass` defaults apply. The live backdrop is
   a runtime mode and is never written to it. The file is `"version": 2`.
 - **Settings migration**: a version 1 file (the old rim and specular look) still loads. Its removed keys are ignored;
   so are the three keys that exist in both versions but mean something else now (`rim_width_px`: old rim gradient width
@@ -205,8 +206,8 @@ reaching the desktop icon, browser or game below. It is replaced by two windows:
   seen by the capture). It takes no mouse or keyboard input at all.
 - **The input window** (`src/input_window.rs`) is an invisible window of the same rect as the bubble, always on top,
   skipped by the taskbar, with no redirection bitmap and no swap chain, so DWM composes nothing for it. Its **window
-  region** (`SetWindowRgn`) is the glass shape: `src/hit_test.rs` turns `Shape::contains_pixel` (the one definition of
-  "on the glass", the rounded box of `src/shape.rs` with half a pixel of slack for the anti-aliased rim) into a few
+  region** (`SetWindowRgn`) is the glass shape: `dbb_win::hit_test` turns `Shape::contains_pixel` (the one definition of
+  "on the glass", the rounded box of `dbb_glass::shape` with half a pixel of slack for the anti-aliased rim) into a few
   rectangles (about one per corner row, merged) and builds the region with `ExtCreateRegion`. The unit test compares
   the rectangles with `contains_pixel` for every pixel of several window sizes and shapes. Only a click, wheel notch or
   key press on the glass reaches the app: **drag, wheel resize, Esc and the keyboard focus** are handled by the input
@@ -225,7 +226,7 @@ The `--snapshot` self-test proves it with real input, see "Verification (click c
 ### Scheme: light or dark veil
 
 `scheme_mode` = auto | light | dark (default auto; `settings.json` key `scheme_mode`). Light and dark pin `scheme` to 1
-and 0. Auto (`src/scheme.rs`):
+and 0. Auto (`dbb_glass::scheme`):
 
 - The mean Rec. 709 luma (0..1, display values) of the captured backdrop under the glass shape is measured on the CPU,
   only when the backdrop changes (snapshot, refresh, drag move, live publish), when the test card or the glass shape
@@ -271,7 +272,7 @@ decimation or margin, so the scene rebuilds (as a blur sigma change did before);
 
 ## Layers demo
 
-The bubble drawn through the `glass-shader` layer scene (`docs/glass-layers.md`): a dock-like panel with four icons and a
+The bubble drawn through the `dbb-glass` layer scene (`docs/glass-layers.md`): a dock-like panel with four icons and a
 text label on it, and a glass button above them. Off by default; with it off the preview draws and behaves exactly as
 before (the scene is not even built).
 
@@ -300,17 +301,17 @@ the default only):
   on the light one, blended during the same 0.25 s cross-fade as the veil. The colour is the quad's fill, so no text is
   redrawn for it.
 
-**How it is built** (`src/demo.rs`, `src/demo/icons.rs`, `src/demo/text.rs`):
+**How it is built** (`src/demo.rs`, `src/demo/icons.rs`; the label text is `dbb_win::text`):
 
 - `Gfx::layers` holds the scene's pipelines (built once). `gfx::Scene` owns `demo: Option<LayersDemo>`, built when the
   setting is on and dropped when it is off. A resize rebuilds the whole `gfx::Scene`, demo included.
 - The panel is the bubble's own glass (`settings.effective_glass()`, z 0), so the window size, the capture, `fits()`
-  and the hit test (`hit_test.rs` follows the panel shape) are unchanged. Every demo item lies inside the panel
+  and the hit test (`dbb_win::hit_test` follows the panel shape) are unchanged. Every demo item lies inside the panel
   silhouette (unit-tested for panels from 40x24 to 1200x800 and on the rounded default shape), so clicks on the empty
   stage still pass through.
 - The scene draws through `Scene::encode_layer` into the same DirectComposition swap chain and clears it itself
   (transparent, or the test card). `render_bubble` calls `prepare` first; the plan decides the pass list that
-  `GpuTimer` times (up to 16 passes). `Scene::upload` tells the demo that the backdrop pixels changed
+  `PassTimer` times (up to 16 passes). `Scene::upload` tells the demo that the backdrop pixels changed
   (`backdrop_changed`). While the demo draws, the plain glass and reference renderers are idle (their sync is skipped;
   it catches up when the demo is switched off). The magenta self-test probe always takes the plain path.
 - Icons: four procedural 64x64 gradient squares with a white circle, triangle, bars or ring, made in code and uploaded
@@ -500,7 +501,7 @@ Results of the last run are in `out/` (not tracked): `snapshot.png` (default), `
 
 ## Versions
 
-wgpu 30.0.2 (same as glass-shader), egui / egui-wgpu / egui-winit 0.38.0 (their wgpu dependency is `30.0`), winit
+wgpu 30.0.2 (same as `dbb-glass`), egui / egui-wgpu / egui-winit 0.38.0 (their wgpu dependency is `30.0`), winit
 0.30.13, `windows` 0.62.
 
 ## Files
