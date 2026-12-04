@@ -585,7 +585,18 @@ menu); minimise target spike (answer `HSHELL_GETMINRECT` with the dock icon rect
 animation follows it [U: which shell hook window's answer wins when explorer also answers]); drag-reorder; UI
 Automation for bars and menus, keyboard mode; a notification badge if a source exists [U].
 
-### Open questions for the owner (M1 planning)
+### Owner answers (2026-12-04)
+
+1. **Magnification: no fallback.** M1 is not done until magnification works; `grow` stays only a setting.
+2. Dock follow: M1.5 as recommended (pulled into M1 wave 4 if S1b and S1c pass cleanly).
+3. Settings window: separate `dbb-settings.exe` as recommended.
+4. **Settings window: in M1**, not M1.5. W15a (and W15b, the appearance page with the preview strip) move into M1;
+   the "open settings.json" stopgap is dropped. Wave placement: W15a in wave 3 or 4 (it only needs `dbb-config` from
+   W4a and the glass look), W15b after it.
+5. to 8.: as recommended (menus take focus while open; own glyph code; Win+N fallback on click; pins in folder
+   order).
+
+### Former open questions (answered above)
 
 1. **Magnification fallback.** If S1a finds the glass body and the overlay cannot resize in the same frame, may M1
    ship `grow` as the default hover effect until the fix lands? Recommended: yes; magnification stays a setting.
