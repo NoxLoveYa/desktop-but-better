@@ -1,6 +1,31 @@
 //! GPU pass timing from timestamp queries: [`PassTimer`] gives each timed pass's GPU time,
 //! one frame late and without stalling. The caller owns the pass names (it passes them to
-//! [`PassTimer::after_submit`]); the timer only knows how many passes a frame has.
+//! [`PassTimer::after_submit`]); the timer only knows how many passes a frame has. It measures
+//! nothing, and costs nothing, on a device without timestamp queries ([`Gpu::timestamps`]).
+//!
+//! A frame uses it in four steps: [`begin`](PassTimer::begin) gives the query set to pass to
+//! the encode call, [`resolve`](PassTimer::resolve) records the copy, and after the submit
+//! [`after_submit`](PassTimer::after_submit) starts the readback. [`latest`](PassTimer::latest)
+//! returns the finished frame, which is one frame late. The callback runs when the device is
+//! polled.
+//!
+//! ```no_run
+//! use dbb_glass::{wgpu, Gpu, PassTimer, Scene};
+//!
+//! fn timed_frame(gpu: &Gpu, scene: &Scene, timer: &PassTimer, view: &wgpu::TextureView) {
+//!     let passes = scene.passes();
+//!     let timestamps = timer.begin(passes.len()); // None while a readback is still pending
+//!     let mut encoder = gpu.device.create_command_encoder(&Default::default());
+//!     scene.encode_layer(&mut encoder, view, timestamps);
+//!     if timestamps.is_some() {
+//!         timer.resolve(&mut encoder, passes.len());
+//!     }
+//!     gpu.queue.submit([encoder.finish()]);
+//!     if timestamps.is_some() {
+//!         timer.after_submit(passes.iter().map(String::as_str));
+//!     }
+//! }
+//! ```
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -66,7 +91,9 @@ impl PassTimer {
     /// Timestamp writes for a frame of `passes` timed passes, unless the previous readback is
     /// still pending, the frame has no pass, or it has more passes than there are slots.
     pub fn begin(&self, passes: usize) -> Option<(&wgpu::QuerySet, u32)> {
-        if passes == 0 || passes * 2 > MAX_QUERIES as usize || self.in_flight.load(Ordering::Acquire)
+        if passes == 0
+            || passes * 2 > MAX_QUERIES as usize
+            || self.in_flight.load(Ordering::Acquire)
         {
             return None;
         }

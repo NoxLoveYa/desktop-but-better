@@ -1,6 +1,5 @@
 use dbb_glass::{
-    content::quad_bounds,
-    Alpha, Fill, ImageError, ItemKind, Quad, Rect, RectF, SceneError,
+    content::quad_bounds, Alpha, Fill, ImageError, ItemKind, Quad, Rect, RectF, SceneError,
 };
 
 use super::support::*;

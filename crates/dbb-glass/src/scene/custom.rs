@@ -7,6 +7,7 @@ use crate::{geom::Rect, gpu::Gpu};
 pub struct PaintView {
     /// Canvas pixel of the destination texture's top-left texel.
     pub origin: [i32; 2],
+    /// Size of the destination texture in px.
     pub size: [u32; 2],
     /// Canvas pixels the item may touch in this destination: its bounds clipped to the
     /// destination (and to the work region in `W`). Empty (`w == 0`) when nothing is left;
@@ -18,11 +19,11 @@ pub struct PaintView {
 /// calls `prepare` when it draws, and `paint` inside the pass of each destination.
 pub trait CustomPaint: Send {
     /// Canvas-pixel bounds, conservative: used for the dependency check and the scissor.
-    /// When they change, call [`Scene::invalidate`]; the scene paints with the bounds it
+    /// When they change, call [`Scene::invalidate`](crate::Scene::invalidate); the scene paints with the bounds it
     /// planned with.
     fn bounds(&self) -> Rect;
 
-    /// Called by [`Scene::prepare`] whenever it returns `true` while the item is in the
+    /// Called by [`Scene::prepare`](crate::Scene::prepare) whenever it returns `true` while the item is in the
     /// draw order, after the plan is up to date. `views[0]` is the output target, `views[1]`
     /// (only when the item is also drawn into the work texture `W`, Layer mode below a
     /// dependent glass) is `W`. Upload buffers here; return `true` when anything was

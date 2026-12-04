@@ -1,24 +1,75 @@
-//! The z-ordered scene of the glass layer renderer (see `docs/glass-layers.md`).
+//! The z-ordered scene: glass, content quads and custom-painted items drawn in one frame (the
+//! design is in `docs/glass-layers.md`).
 //!
-//! A [`Scene`] holds items with an integer `z`; drawing goes in ascending `(z, seq)`. Items
-//! are glass, content quads and custom-painted items. A glass item refracts and blurs
-//! everything below it (the backdrop and every item with a lower `z`); items above it are
-//! drawn sharp. The pure planner in `plan` decides which glass reads the backdrop `B`
-//! (nothing below it in its footprint: today's path) and which reads the composite so far,
-//! `K`: the Composite target `T`, or in Layer mode a shared work texture `W`. This module
-//! owns the GPU side: pipelines, blur chains, snapshots, `W`, per-destination uniforms,
-//! images, `prepare` (event-driven, allocates only what changed) and `encode_composite` /
-//! `encode_layer` (record the planned passes, allocate nothing).
+//! A [`Scene`] holds items with an integer `z`; drawing goes in ascending `(z, seq)`, where
+//! `seq` is the insertion order, so equal `z` draws in the order the items were inserted.
+//!
+//! * **Glass refracts everything below it, content above it stays sharp.** A glass item
+//!   (see [`GlassItem`]) blurs and bends the backdrop and every item with a lower `z` under
+//!   its footprint; items with a higher `z` are drawn on top of it, unblurred. A button glass
+//!   over a dock panel therefore refracts the panel and the icons below it.
+//! * [`Quad`]: a rounded rect with a solid or gradient fill and an optional image. Its
+//!   uniform holds canvas coordinates only, so one binding serves every destination.
+//! * Images are shared by [`ImageId`]: many quads, one texture. [`Scene::add_image`] uploads
+//!   an image; [`Scene::replace_image`] swaps the pixels (a size or DPI change re-rasterises,
+//!   never per frame); [`Scene::remove_image`] frees it. Pixels are premultiplied on upload
+//!   when given as [`Alpha::Straight`].
+//! * [`CustomPaint`]: the hook for text or egui, painted into a pass the scene prepared.
+//!
+//! # Outputs
+//!
+//! [`SceneOutput::Composite`] draws onto a canvas-sized texture that already holds the
+//! backdrop. [`SceneOutput::Layer`] draws a transparent, premultiplied layer, the content of a
+//! DirectComposition swap chain, whose top-left pixel sits at a canvas position. Both give the
+//! same pixels: a layer composited over the backdrop on the CPU equals the Composite result.
+//!
+//! # A frame
+//!
+//! The scene is **event-driven**: nothing is recorded unless something changed. Setters only
+//! mark state dirty. [`Scene::prepare`] brings the GPU state up to date (allocating only what
+//! changed) and returns `false` when there is nothing to draw, so an idle application skips
+//! the frame; on `true`, [`Scene::encode_composite`] or [`Scene::encode_layer`] records the
+//! planned passes and allocates nothing.
+//!
+//! ```no_run
+//! use dbb_glass::{wgpu, Gpu, GlassItem, ItemKind, Scene, SceneError};
+//!
+//! /// Call on every event that may change pixels (input, a new backdrop frame, a timer tick),
+//! /// after the setters. `view` is a view of the layer's swap chain texture.
+//! fn frame(
+//!     gpu: &Gpu,
+//!     scene: &mut Scene,
+//!     view: &wgpu::TextureView,
+//! ) -> Result<bool, SceneError> {
+//!     if !scene.prepare(gpu)? {
+//!         return Ok(false); // nothing changed: no frame, no GPU work
+//!     }
+//!     let mut encoder = gpu.device.create_command_encoder(&Default::default());
+//!     scene.encode_layer(&mut encoder, view, None);
+//!     gpu.queue.submit([encoder.finish()]);
+//!     Ok(true)
+//! }
+//! ```
+//!
+//! # Planning
+//!
+//! The pure planner in [`plan`] decides which glass reads the backdrop `B` (nothing below it
+//! in its footprint: the cheap path) and which reads the composite so far: the Composite
+//! target `T`, or in Layer mode a shared work texture `W`. A glass with something drawn below
+//! it is *dependent* ([`PrepareStats::dependent_glass`] counts them): its blur reads the
+//! composite so far, which costs extra passes and a hand-over between them. This module owns the GPU side: pipelines, blur chains, snapshots,
+//! `W`, per-destination uniforms and the images.
 //!
 //! A scene with one glass item runs exactly the passes, uniforms and pixels of
 //! [`GlassRenderer`](crate::renderer::GlassRenderer) in both modes.
 //!
-//! * [`Quad`]: a rounded rect with a solid or gradient fill and an optional image. Its
-//!   uniform holds canvas coordinates only, so one binding serves every destination.
-//! * Images are shared by [`ImageId`]: many quads, one texture. [`Scene::add_image`] uploads a
-//!   premultiplied `ContentImage`; [`Scene::replace_image`] swaps the pixels (a size or DPI
-//!   change re-rasterises, never per frame); [`Scene::remove_image`] frees it.
-//! * [`CustomPaint`]: the hook for text or egui, painted into a pass the scene prepared.
+//! # Files
+//!
+//! * `types`: the public types (pipelines, output, items, errors, statistics).
+//! * `custom`: [`CustomPaint`] and [`PaintView`].
+//! * `item`: private per-item GPU state and the pure helpers that compare items.
+//! * `prepare`: `Scene::prepare` and everything it allocates or writes.
+//! * `encode`: `encode_composite`, `encode_layer` and the draw helpers.
 
 mod custom;
 mod encode;
@@ -35,25 +86,30 @@ use crate::{
 };
 
 use self::{
-    plan::Plan,
     encode::{composite_view_of, output_view},
     item::{
         in_order, quad_draws, quad_pixel_bounds, same_glass, same_quad, Dirty, GlassSetup,
         ImageEntry, Item, ItemGpu, Work,
     },
+    plan::Plan,
 };
 
 pub use self::custom::{CustomPaint, PaintView};
+pub use self::plan::ItemId;
 pub use self::types::{
     GlassItem, ImageId, ItemKind, LayerPipelines, PassLabel, PrepareStats, Quad, SceneError,
     SceneOutput,
 };
-pub use self::plan::ItemId;
 
 /// Hands out a distinct tag to every scene, so an [`ImageId`] is only valid in the scene that
 /// made it.
 static NEXT_SCENE: AtomicU32 = AtomicU32::new(0);
 
+/// The items of one canvas and the GPU state to draw them. See the [module](self) docs for the
+/// model and the frame loop.
+///
+/// The scene does not own the backdrop: it samples the texture it was given and expects the
+/// caller to keep that texture's pixels current ([`backdrop_changed`](Self::backdrop_changed)).
 pub struct Scene {
     pipelines: LayerPipelines,
     backdrop: wgpu::Texture,
@@ -171,6 +227,8 @@ impl Scene {
 
     // ---- items ----
 
+    /// Adds an item at stacking value `z` (higher draws later, on top) and returns its id.
+    /// Items with equal `z` draw in insertion order. The id is never reused in this scene.
     pub fn insert(&mut self, z: i32, kind: ItemKind) -> ItemId {
         let id = ItemId(self.next_id);
         self.next_id += 1;
@@ -403,6 +461,7 @@ impl Scene {
         &self.passes
     }
 
+    /// What the last [`prepare`](Self::prepare) did and facts about the current plan.
     pub fn stats(&self) -> PrepareStats {
         self.stats
     }

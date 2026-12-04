@@ -8,6 +8,15 @@
 //!
 //! Pure drawing blocks: no scene, no planning. The scene owns the bind groups and calls
 //! [`ContentPipeline::draw`] and [`BlitPipeline::draw`] inside a render pass it began.
+//!
+//! This is the low-level layer: an application draws content with [`Scene`](crate::Scene)
+//! and [`Quad`](crate::Quad), which wrap these types. Reach for them directly only to draw
+//! quads without a scene (`tests/content` does).
+//!
+//! * `quad`: [`Fill`], [`QuadParams`] (the 80-byte uniform), [`View`], [`quad_bounds`].
+//! * `image`: [`Alpha`], [`ImageError`], [`ContentImage`], premultiplying.
+//! * `binding`: [`ViewBinding`] (group 0) and [`QuadBinding`] (group 1).
+//! * `pipeline`: [`ContentPipeline`], [`BlitPipeline`] and [`BlitBinding`].
 
 mod binding;
 mod image;

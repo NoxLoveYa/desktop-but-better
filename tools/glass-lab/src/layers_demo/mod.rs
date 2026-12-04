@@ -22,8 +22,8 @@ use crate::{
     backdrop::Backdrop,
     imageio::{self, Image},
 };
-use dbb_glass::{GlassParams, Gpu, LayerPipelines, PrepareStats};
 use checks::Report;
+use dbb_glass::{GlassParams, Gpu, LayerPipelines, PrepareStats};
 pub use layout::{composite_scene, layer_scene, Dock, Layout};
 use render::Ctx;
 use verify::check_scene;

@@ -11,7 +11,10 @@
 //!   difference beyond 8-bit rounding means the shader no longer computes the documented
 //!   formulas (`docs/liquid-glass-look.md`, "Overview of the glass fragment").
 
-use dbb_glass::{params::{GLASS_H, GLASS_W}, GlassParams, RefParams};
+use dbb_glass::{
+    params::{GLASS_H, GLASS_W},
+    GlassParams, RefParams,
+};
 
 type V3 = [f32; 3];
 

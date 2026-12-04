@@ -10,7 +10,6 @@
 //! given (the CLI's `--set` overrides, default otherwise) and sets the appearance per row, so
 //! a retune can be tried with `--set` before it is made.
 
-
 mod adaptivity;
 mod bands;
 mod sweep;

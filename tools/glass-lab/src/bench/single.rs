@@ -7,7 +7,7 @@ use dbb_glass::{
     gpu::copy_full,
     reference::ReferenceRenderer,
     renderer::SLOT_GLASS,
-    GlassParams, GlassRenderer, Gpu, OutputMode, RefParams, Rect,
+    GlassParams, GlassRenderer, Gpu, OutputMode, Rect, RefParams,
 };
 pub(super) struct Row {
     label: String,

@@ -1,10 +1,22 @@
-//! Headless wgpu setup: no window, no surface. Errors are counted, never ignored.
+//! The wgpu device wrapper and the pass building blocks the other modules share.
+//!
+//! [`Gpu`] bundles a device and queue and counts every uncaptured wgpu error, so a tool can
+//! fail on a validation error instead of ignoring it. [`Gpu::new`] makes a headless device (no
+//! window, no surface); a windowed program wraps its own device with [`Gpu::from_parts`].
+//!
+//! Every intermediate and output texture of the library is [`FORMAT`]: 8-bit unorm, no sRGB
+//! view, so blur and blending run on gamma-space values. The free functions at the end
+//! ([`timestamp_writes`], [`pass_bind_group_layout`], [`clamp_linear_sampler`],
+//! [`fullscreen_pipeline`], [`copy_full`]) are the pieces of a pass; use them to add a custom
+//! pass next to the library's.
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
 
+/// Format of every texture the library creates and expects as a render target: `Rgba8Unorm`.
+/// Colour values are gamma-space, and alpha is premultiplied wherever a layer is written.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Why `Gpu::new` found no usable device.
@@ -28,15 +40,34 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// A wgpu device and queue plus an error counter.
+///
+/// The fields are public because a consumer builds its own surfaces, encoders and uploads with
+/// them; the helpers below cover the common texture work.
 pub struct Gpu {
+    /// The wgpu device every pipeline and texture of the library is created on.
     pub device: wgpu::Device,
+    /// The queue that submits the encoders.
     pub queue: wgpu::Queue,
+    /// Adapter name, backend and driver, for logs.
     pub info: wgpu::AdapterInfo,
+    /// Whether the device was created with `TIMESTAMP_QUERY`. [`PassTimer`](crate::PassTimer)
+    /// measures nothing without it.
     pub timestamps: bool,
     errors: Arc<AtomicUsize>,
 }
 
 impl Gpu {
+    /// Opens the high-performance adapter of `backends` and a device on it, with
+    /// `TIMESTAMP_QUERY` when the adapter has it. No window or surface is involved.
+    ///
+    /// ```no_run
+    /// use dbb_glass::{wgpu, Gpu};
+    ///
+    /// let gpu = Gpu::new(wgpu::Backends::PRIMARY)?;
+    /// println!("{} ({:?})", gpu.info.name, gpu.info.backend);
+    /// # Ok::<(), dbb_glass::GpuError>(())
+    /// ```
     pub fn new(backends: wgpu::Backends) -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -91,10 +122,13 @@ impl Gpu {
         }
     }
 
+    /// Number of uncaptured wgpu errors (validation or device) since the device was created.
+    /// Each one was also printed to stderr. A run that must be clean checks this is 0.
     pub fn error_count(&self) -> usize {
         self.errors.load(Ordering::SeqCst)
     }
 
+    /// Blocks until the GPU has finished all submitted work.
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
@@ -147,6 +181,8 @@ impl Gpu {
         })
     }
 
+    /// A [`target`](Self::target) texture filled with `rgba`, tightly packed rows of `w * 4`
+    /// bytes. The colour is taken as it is (no conversion); alpha is whatever the caller wrote.
     pub fn upload_rgba8(&self, label: &str, rgba: &[u8], w: u32, h: u32) -> wgpu::Texture {
         let tex = self.target(label, w, h);
         self.queue.write_texture(
@@ -215,6 +251,7 @@ impl Gpu {
     }
 }
 
+/// Records a copy of the whole of `src` into `dst`. Both must have the same size and format.
 pub fn copy_full(encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, dst: &wgpu::Texture) {
     encoder.copy_texture_to_texture(
         src.as_image_copy(),
@@ -274,6 +311,7 @@ pub fn pass_bind_group_layout(device: &wgpu::Device, label: &str) -> wgpu::BindG
     })
 }
 
+/// Bilinear sampler that clamps to the edge texel, the one every pass of the library samples with.
 pub fn clamp_linear_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("clamp linear"),
@@ -286,7 +324,9 @@ pub fn clamp_linear_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-/// A pipeline with a fullscreen-triangle vertex stage and one colour target.
+/// A pipeline with a fullscreen-triangle vertex stage and one colour target of [`FORMAT`].
+/// The shader module must have the entry points `vert_main` and `frag_main`; `blend` is the
+/// blend state of the target (`None` overwrites).
 pub fn fullscreen_pipeline(
     device: &wgpu::Device,
     label: &str,

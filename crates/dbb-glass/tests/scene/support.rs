@@ -2,10 +2,8 @@
 //! helpers.
 
 use dbb_glass::{
-    content::quad_bounds,
-    gpu::copy_full,
-    Alpha, Fill, GlassItem, GlassParams, GlassRenderer, Gpu, ImageId, ItemId, ItemKind,
-    LayerPipelines, OutputMode, Quad, Rect, RectF, Scene, SceneOutput,
+    content::quad_bounds, gpu::copy_full, Alpha, Fill, GlassItem, GlassParams, GlassRenderer, Gpu,
+    ImageId, ItemId, ItemKind, LayerPipelines, OutputMode, Quad, Rect, RectF, Scene, SceneOutput,
 };
 
 pub const W: u32 = 640;

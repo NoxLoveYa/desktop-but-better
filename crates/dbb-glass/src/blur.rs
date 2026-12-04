@@ -78,11 +78,19 @@ pub fn source_reads(region: Rect, sigma_px: f32, decimation: u32) -> Rect {
     }
 }
 
-/// Pass slots inside one frame's timestamp range.
+/// Pass slot of the horizontal pass (and of the downsample pass before it) inside one frame's
+/// timestamp range.
 pub const SLOT_HORIZONTAL: u32 = 0;
+/// Pass slot of the vertical pass inside one frame's timestamp range.
 pub const SLOT_VERTICAL: u32 = 1;
 
+/// One-sided Gaussian kernel in the shape the blur shader reads: a centre weight and one
+/// bilinear fetch per pair of neighbouring taps (the linear-sampling trick).
+///
+/// The same kernel is used on both sides of the centre, so the total weight is
+/// `centre + 2 * sum(taps[..][1])`, which is 1 up to rounding.
 pub struct Kernel {
+    /// Weight of the centre texel.
     pub centre: f32,
     /// (offset in px, combined weight) per side.
     pub taps: Vec<[f32; 2]>,
@@ -108,12 +116,13 @@ impl Kernel {
         }
     }
 
+    /// How many pixels the kernel reaches on each side of the centre: two per paired tap.
     pub fn radius(&self) -> u32 {
         2 * self.taps.len() as u32
     }
 }
 
-/// Normalised one-sided weights w[0..=radius] (w[0] is the centre, the rest count twice).
+/// Normalised one-sided weights `w[0..=radius]` (`w[0]` is the centre, the rest count twice).
 pub fn discrete_weights(sigma: f32, radius: usize) -> Vec<f32> {
     let raw: Vec<f32> = (0..=radius)
         .map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp())
@@ -141,6 +150,7 @@ pub struct BlurPipeline {
 }
 
 impl BlurPipeline {
+    /// Compiles `blur.wgsl` and builds the pipeline. Do this once per device.
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blur"),
@@ -156,6 +166,12 @@ impl BlurPipeline {
     }
 }
 
+/// The blur of one glass: an optional downsample pass, then horizontal and vertical passes over
+/// a region of the backdrop, with their textures and bind groups built once.
+///
+/// The chain is built for one region, sigma and decimation; a change to any of them means a
+/// new chain (see [`GlassRenderer::needs_rebuild`](crate::GlassRenderer::needs_rebuild)).
+/// [`output`](Self::output) is the blurred region; the glass pass samples it.
 pub struct BlurChain {
     pipeline: wgpu::RenderPipeline,
     /// Decimated chains only: backdrop -> block averages of the region plus `pad` on every
@@ -258,6 +274,8 @@ impl BlurChain {
         Self::with_pipeline(gpu, &shared, backdrop, region, sigma, decimation)
     }
 
+    /// Same as [`new`](Self::new), reusing a pipeline built once per device. Only the cheap
+    /// per-size parts (textures, bind groups, the kernel uniform) are created here.
     pub fn with_pipeline(
         gpu: &Gpu,
         shared: &BlurPipeline,
@@ -396,6 +414,7 @@ impl BlurChain {
         }
     }
 
+    /// The blurred region, `self.region` in size (divided by the decimation when decimated).
     pub fn output(&self) -> &wgpu::Texture {
         &self.vertical.target
     }
@@ -406,7 +425,7 @@ impl BlurChain {
         2 + u32::from(self.downsample.is_some())
     }
 
-    /// Records the passes: [downsample,] horizontal, vertical. `ts` is a query set and the
+    /// Records the passes: (downsample,) horizontal, vertical. `ts` is a query set and the
     /// first slot: slot `SLOT_HORIZONTAL` times the horizontal pass and the downsample pass
     /// before it, `SLOT_VERTICAL` the vertical pass.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, ts: Option<(&wgpu::QuerySet, u32)>) {

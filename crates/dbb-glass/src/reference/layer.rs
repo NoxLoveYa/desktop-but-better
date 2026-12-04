@@ -14,6 +14,7 @@ pub struct ReferenceLayerPipeline {
 }
 
 impl ReferenceLayerPipeline {
+    /// Compiles `reference_layer.wgsl` and builds the pipeline. Do this once per device.
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reference layer"),
@@ -100,6 +101,8 @@ pub struct ReferenceLayer {
 }
 
 impl ReferenceLayer {
+    /// A layer that draws `renderer`'s canvas over `backdrop`. `debug_outline` outlines the
+    /// canvas rect in magenta.
     pub fn new(
         gpu: &Gpu,
         shared: &ReferenceLayerPipeline,
@@ -146,6 +149,7 @@ impl ReferenceLayer {
         layer
     }
 
+    /// Live update of the look parameters and the debug outline: one uniform write.
     pub fn set_params(&self, queue: &wgpu::Queue, params: &RefParams, debug_outline: bool) {
         let r = self.rect;
         let data: [f32; 12] = [

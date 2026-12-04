@@ -68,7 +68,7 @@ fn set_scissor(pass: &mut wgpu::RenderPass<'_>, scissor: [u32; 4]) {
     pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
 }
 
-/// Draws [`QuadParams`] items: premultiplied src-over onto a `FORMAT` target.
+/// Draws [`QuadParams`](super::QuadParams) items: premultiplied src-over onto a `FORMAT` target.
 #[derive(Clone)]
 pub struct ContentPipeline {
     pub(super) view_layout: wgpu::BindGroupLayout,
@@ -178,7 +178,7 @@ impl ContentPipeline {
     }
 
     /// Records one quad draw into `pass`, whose target is the destination described by
-    /// `view`. `bounds` is in canvas pixels (see [`quad_bounds`]; intersect it with any
+    /// `view`. `bounds` is in canvas pixels (see [`quad_bounds`](super::quad_bounds); intersect it with any
     /// work region first). The scissor is `bounds` clipped to the destination, so a quad
     /// that sticks out of the target is clipped, never a wgpu error. Returns false, and
     /// records nothing, when no pixel is left. Sets the pipeline, both bind groups and the
@@ -248,6 +248,7 @@ impl BlitPipeline {
         }
     }
 
+    /// Binds `source` as the texture a blit reads.
     pub fn bind(&self, device: &wgpu::Device, source: &wgpu::TextureView) -> BlitBinding {
         BlitBinding {
             bind_group: device.create_bind_group(&wgpu::BindGroupDescriptor {

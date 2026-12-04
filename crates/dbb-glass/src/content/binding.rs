@@ -13,6 +13,7 @@ pub struct ViewBinding {
 }
 
 impl ViewBinding {
+    /// Creates the uniform and the bind group for a destination described by `view`.
     pub fn new(content: &ContentPipeline, device: &wgpu::Device, view: View) -> Self {
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("content view"),
@@ -34,6 +35,7 @@ impl ViewBinding {
         }
     }
 
+    /// The destination this binding describes.
     pub fn view(&self) -> View {
         self.view
     }
@@ -57,6 +59,7 @@ pub struct QuadBinding {
 }
 
 impl QuadBinding {
+    /// True when the binding samples an image rather than the white texture.
     pub fn has_image(&self) -> bool {
         self.textured
     }

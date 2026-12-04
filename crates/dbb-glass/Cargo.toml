@@ -15,3 +15,7 @@ reference = []
 bytemuck = { workspace = true }
 pollster = { workspace = true }
 wgpu = { workspace = true }
+
+[dev-dependencies]
+# Only the render_png example writes PNGs.
+image = { workspace = true }

@@ -9,17 +9,26 @@ use crate::gpu::FORMAT;
 /// Alpha convention of an uploaded RGBA8 buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alpha {
+    /// Colour is independent of alpha (what image decoders and CPU rasterisers produce). The
+    /// library premultiplies it on upload.
     Straight,
+    /// Colour is already multiplied by alpha; uploaded as it is.
     Premultiplied,
 }
 
+/// Why an image upload was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ImageError {
     /// Width or height is 0.
     Empty,
     /// The buffer is not `w * h * 4` bytes.
-    WrongLength { expected: usize, got: usize },
+    WrongLength {
+        /// `w * h * 4`.
+        expected: usize,
+        /// The length of the buffer that was given.
+        got: usize,
+    },
 }
 
 impl fmt::Display for ImageError {
@@ -55,6 +64,8 @@ pub struct ContentImage {
 }
 
 impl ContentImage {
+    /// Uploads `rgba` (`w * h * 4` bytes, tightly packed rows) as a premultiplied texture,
+    /// premultiplying it first when `alpha` is [`Alpha::Straight`].
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -107,10 +118,12 @@ impl ContentImage {
         Ok(Self { texture, view })
     }
 
+    /// The texture holding the premultiplied pixels.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }
 
+    /// Width and height in px.
     pub fn size(&self) -> [u32; 2] {
         [self.texture.width(), self.texture.height()]
     }

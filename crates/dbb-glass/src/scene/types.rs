@@ -11,7 +11,7 @@ use crate::{
 use super::{plan::ItemId, CustomPaint};
 use crate::content::Fill;
 
-/// Label of one timed render pass, in encode order (see [`Scene::passes`]).
+/// Label of one timed render pass, in encode order (see [`Scene::passes`](crate::Scene::passes)).
 pub type PassLabel = String;
 
 // ---------------------------------------------------------------------------------------
@@ -52,13 +52,19 @@ pub enum SceneOutput {
     /// Draw onto a canvas-sized `FORMAT` texture that holds the backdrop on entry. The
     /// texture needs `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC` (`Gpu::target` has all
     /// three).
-    Composite { target: wgpu::Texture },
+    Composite {
+        /// The canvas-sized texture drawn onto.
+        target: wgpu::Texture,
+    },
     /// Draw a layer whose top-left pixel sits at canvas pixel `origin`, cleared to `clear`
     /// first. Transparent black allows the no-blend glass write. The target view is given
-    /// to [`Scene::encode_layer`].
+    /// to [`Scene::encode_layer`](crate::Scene::encode_layer).
     Layer {
+        /// Canvas pixel of the layer's top-left texel.
         origin: [i32; 2],
+        /// Size of the layer texture in px.
         size: [u32; 2],
+        /// Clear colour of the layer; `wgpu::Color::TRANSPARENT` for a premultiplied overlay.
         clear: wgpu::Color,
     },
 }
@@ -69,16 +75,19 @@ pub enum SceneOutput {
 /// "below".
 #[derive(Clone, Debug)]
 pub struct GlassItem {
+    /// Centre of the glass on the canvas, px.
     pub centre: [i32; 2],
+    /// The look and the size of the glass.
     pub params: GlassParams,
 }
 
-/// Identifies an image added with [`Scene::add_image`]. Never reused within a scene, and only
+/// Identifies an image added with [`Scene::add_image`](crate::Scene::add_image). Never reused within a scene, and only
 /// valid in that scene: another scene does not know it (`SceneError::UnknownImage`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageId {
     /// The scene that made it (`Scene::scene_tag`).
     pub(super) scene: u32,
+    /// Position among the images of that scene.
     pub(super) index: u32,
 }
 
@@ -90,20 +99,24 @@ pub struct ImageId {
 /// with opacity 0, or a rect without area, draws nothing and causes no dependency.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Quad {
+    /// Placement on the canvas, px.
     pub rect: RectF,
     /// Also clips the image (rounded icons); the shader clamps it to half the shorter side.
     pub corner_radius_px: f32,
     /// `Fill::Solid([1.0; 4])` for an untinted image.
     pub fill: Fill,
+    /// The image drawn in the rect; `None` draws the fill alone.
     pub image: Option<ImageId>,
+    /// Multiplies the whole quad, 0..1. 0 draws nothing and causes no dependency.
     pub opacity: f32,
 }
-
 
 /// What an item is. Extensible: new kinds are added as variants.
 #[non_exhaustive]
 pub enum ItemKind {
+    /// A glass panel, see [`GlassItem`].
     Glass(GlassItem),
+    /// Filled and optionally textured content, see [`Quad`].
     Quad(Quad),
     /// Extension hook (text, egui).
     Custom(Box<dyn CustomPaint>),
@@ -119,21 +132,35 @@ impl std::fmt::Debug for ItemKind {
     }
 }
 
+/// Why a scene call or [`Scene::prepare`](crate::Scene::prepare) refused. The scene stays as it was, so fix the cause
+/// and call again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum SceneError {
     /// A visible glass item's draw rect is not fully inside the canvas.
-    GlassOutsideCanvas { id: ItemId },
+    GlassOutsideCanvas {
+        /// The offending item.
+        id: ItemId,
+    },
     /// A visible glass item has an empty draw rect (size and margin round to 0).
-    GlassEmpty { id: ItemId },
+    GlassEmpty {
+        /// The offending item.
+        id: ItemId,
+    },
     /// The Composite target is not a canvas-sized `FORMAT` texture with the needed usages.
     BadCompositeTarget(&'static str),
     /// No image of this scene has this id (removed, or made by another scene). `prepare`
     /// returns it for a drawn quad that references one, whether the quad is new or only
     /// changed its look.
-    UnknownImage { id: ImageId },
+    UnknownImage {
+        /// The unknown image.
+        id: ImageId,
+    },
     /// `remove_image`: a quad still references the image.
-    ImageInUse { id: ImageId },
+    ImageInUse {
+        /// The image that is still used.
+        id: ImageId,
+    },
     /// An image upload was refused (no pixels, or a buffer of the wrong length).
     BadImage(ImageError),
 }
@@ -187,6 +214,8 @@ pub struct PrepareStats {
 // to the fields touches only those.
 
 impl GlassItem {
+    /// The rect the glass rasterises: its size plus the resolved margin, centred on `centre`
+    /// (see [`GlassParams::draw_rect`]). It must lie inside the canvas.
     pub fn draw_rect(&self) -> Rect {
         self.params.draw_rect(self.centre)
     }

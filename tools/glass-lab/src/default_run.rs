@@ -1,7 +1,7 @@
 //! The default run of one backdrop: the reference / final / transparent / compare PNGs, the
 //! layer sanity rows, and checks A (edge profile) and D (blur self-tests).
 
-use dbb_glass::{GlassParams, Gpu, RefParams, Rect};
+use dbb_glass::{GlassParams, Gpu, Rect, RefParams};
 
 use crate::{
     backdrop,

@@ -26,15 +26,25 @@ pub struct Resolved {
     pub sigma_px: f32,
     /// Blur resolution divisor: 1, 2, 4 or 8.
     pub decimation: u32,
+    /// How much of the veil colour replaces the blurred backdrop, 0..1 (0.22 at appearance 0,
+    /// 0.27 at 1).
     pub veil_amount: f32,
     /// Red/blue travel split (0 from appearance 0.5 up).
     pub chroma: f32,
+    /// Veil colour `base` of `V(luma) = base + slope * luma`, mixed between the dark and the
+    /// light scheme by `GlassParams::scheme`.
     pub veil_base_rgb: [f32; 3],
+    /// Veil `slope` of `V(luma) = base + slope * luma`; the veil is lighter over dark content.
     pub veil_slope: f32,
+    /// Width of the lens band in px (`lens_depth_rel` times the shorter side).
     pub lens_depth_px: f32,
+    /// How far the backdrop lookup moves inward at the edge, px.
     pub lens_disp_px: f32,
+    /// Width of the inner glow in px.
     pub glow_width_px: f32,
+    /// Length over which the shadow fades out, px.
     pub shadow_radius_px: f32,
+    /// Shadow offset in px, positive = down.
     pub shadow_offset_px: f32,
     /// Draw margin in px: `margin_px`, or more where the dark line, shadow or spill reach.
     pub margin: u32,
@@ -127,6 +137,23 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 impl GlassParams {
     /// Resolves Appearance and the size-relative fields into pixel values, and the draw
     /// margin. Cheap; call it where a decision needs the numbers.
+    ///
+    /// On the default 400x160 glass the blur sigma is 1.5, 3 and 40 px at appearance 0, 0.5
+    /// and 1, and the blur picks its own decimation:
+    ///
+    /// ```
+    /// use dbb_glass::GlassParams;
+    ///
+    /// let at = |appearance| GlassParams { appearance, ..Default::default() }.resolve();
+    /// for (appearance, sigma, decimation) in [(0.0, 1.5, 1), (0.5, 3.0, 1), (1.0, 40.0, 8)] {
+    ///     let r = at(appearance);
+    ///     assert!((r.sigma_px - sigma).abs() < 1e-3, "{appearance}: {}", r.sigma_px);
+    ///     assert_eq!(r.decimation, decimation);
+    /// }
+    /// // The draw rect is the glass plus the margin on every side (18 px at the defaults).
+    /// assert_eq!(at(0.5).margin, 18);
+    /// assert_eq!(at(0.5).draw_size, [436, 196]);
+    /// ```
     pub fn resolve(&self) -> Resolved {
         let min_side = self.min_side();
         let a = if self.appearance.is_nan() {

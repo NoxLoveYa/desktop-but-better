@@ -5,7 +5,17 @@
 //! drawn below them, where each one reads its source from, and the list of steps (blur
 //! passes, snapshots, work and target passes) that a frame records. Nothing here touches the
 //! GPU, so every rule is covered by plain unit tests.
-
+//!
+//! The one rule: a glass item is *dependent* when an item drawn before it (lower `z`, or equal
+//! `z` and inserted earlier) has bounds that overlap the glass's footprint with a non-zero
+//! area. A dependent glass cannot read the plain backdrop, because something was drawn under
+//! it; it reads the composite so far instead (`Source::Composite`, or `Source::Snapshot` when
+//! it does not blur). An independent glass reads the backdrop and its blur runs first, before
+//! any pass of the frame.
+//!
+//! Ids are opaque: [`ItemId`] is handed out by [`Scene::insert`](crate::Scene::insert), so the
+//! planner is exercised by this module's unit tests and, through the scene, by `tests/scene`.
+//! `PrepareStats::dependent_glass` and `Scene::passes` show what it planned for a live scene.
 
 use crate::{
     geom::{clamp, grow, intersects, union, Rect},
@@ -50,7 +60,10 @@ pub enum PlanMode {
     /// Onto a transparent layer. `clear_transparent` is true when the layer is cleared to
     /// transparent black, which allows the no-blend glass write. (Where the layer sits on the
     /// canvas does not change the plan: the scene clips each draw to it.)
-    Layer { clear_transparent: bool },
+    Layer {
+        /// The layer is cleared to transparent black.
+        clear_transparent: bool,
+    },
 }
 
 /// What the planner needs to know about a glass item.
@@ -66,10 +79,15 @@ pub struct GlassGeom {
 /// Items that are not visible, and content items with opacity 0, are left out by the caller.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PlanItem {
+    /// The scene item this describes.
     pub id: ItemId,
+    /// Stacking value; higher draws later.
     pub z: i32,
+    /// Insertion order, the tie-break for equal `z`.
     pub seq: u64,
+    /// Draw rect for glass, pixel bounds for content.
     pub bounds: Rect,
+    /// `Some` for a glass item, `None` for content.
     pub glass: Option<GlassGeom>,
 }
 
@@ -93,7 +111,9 @@ pub enum Source {
 /// Plan of one glass item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GlassPlan {
+    /// The glass item this plans.
     pub id: ItemId,
+    /// Where the glass (or its blur) reads its pixels.
     pub source: Source,
     /// Layer mode: the glass is also drawn into the work texture `W`.
     pub to_work: bool,
@@ -106,15 +126,32 @@ pub struct GlassPlan {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Step {
     /// The two blur passes of a glass item.
-    Blur { glass: ItemId },
+    Blur {
+        /// The glass whose blur chain is recorded.
+        glass: ItemId,
+    },
     /// Copy of the composite over the footprint of an unblurred dependent glass.
-    Snapshot { glass: ItemId },
+    Snapshot {
+        /// The glass that reads the copy.
+        glass: ItemId,
+    },
     /// Layer mode: a pass on `W`. `blit` first copies the backdrop `B` over the work region.
-    WorkPass { blit: bool, draws: Vec<ItemId> },
+    WorkPass {
+        /// Copy the backdrop over the work region before drawing.
+        blit: bool,
+        /// Items drawn in this pass, in order.
+        draws: Vec<ItemId>,
+    },
     /// A pass on the output target: `T` (Composite, loaded) or `L` (Layer, cleared).
-    TargetPass { clear: bool, draws: Vec<ItemId> },
+    TargetPass {
+        /// Clear the target first (Layer) instead of loading it (Composite).
+        clear: bool,
+        /// Items drawn in this pass, in order.
+        draws: Vec<ItemId>,
+    },
 }
 
+/// The plan of one frame: what each glass reads, the work region, and the steps to record.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Plan {
     /// One entry per glass item, in drawing order.
@@ -122,10 +159,12 @@ pub struct Plan {
     /// Layer mode: `D`, the bounding rect of the footprints of the dependent glass items,
     /// clamped to the canvas. `None` when there is no dependent glass.
     pub work_region: Option<Rect>,
+    /// What a frame records, in order.
     pub steps: Vec<Step>,
 }
 
 impl Plan {
+    /// The plan of the glass item `id`, `None` when it is not a planned glass.
     pub fn glass_plan(&self, id: ItemId) -> Option<&GlassPlan> {
         self.glass.iter().find(|g| g.id == id)
     }

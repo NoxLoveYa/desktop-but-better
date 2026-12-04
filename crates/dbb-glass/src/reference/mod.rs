@@ -3,11 +3,16 @@
 
 //! Faithful port of the reference renderer: the shader runs on a canvas that is exactly
 //! the glass box (as in the web demo), into its own texture, which is then copied onto
-//! the backdrop image.
+//! the backdrop image. Behind the `reference` feature, off by default: the bars never draw
+//! the original look; the tools use it to compare looks.
 //!
-//! `ReferenceLayer` (in `layer`) is an adapter for a transparent window: it turns that
+//! [`ReferenceLayer`] (in `layer`) is an adapter for a transparent window: it turns that
 //! canvas into a premultiplied layer (`reference_layer.wgsl`), so the original look can be
 //! shown in the same live path as the reworked one.
+//!
+//! * `mod.rs`: [`ReferencePipeline`] and [`ReferenceRenderer`] (MIT-derived).
+//! * `layer`: [`ReferenceLayerPipeline`] and [`ReferenceLayer`].
+//! * `params`: [`RefParams`] and its uniform packing (MIT-derived).
 
 use wgpu::util::DeviceExt;
 
@@ -16,7 +21,9 @@ mod params;
 
 use crate::{
     geom::Rect,
-    gpu::{clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, timestamp_writes, Gpu},
+    gpu::{
+        clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, timestamp_writes, Gpu,
+    },
     params::{GLASS_H, GLASS_W},
 };
 
@@ -32,6 +39,7 @@ pub struct ReferencePipeline {
 }
 
 impl ReferencePipeline {
+    /// Compiles `reference.wgsl` and builds the pipeline. Do this once per device.
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reference glass"),
@@ -47,16 +55,20 @@ impl ReferencePipeline {
     }
 }
 
+/// The reference glass: draws into its own canvas texture (the glass box, no margin), which
+/// [`copy_onto`](Self::copy_onto) places on an image or [`ReferenceLayer`] reads.
 pub struct ReferenceRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     pub(super) canvas: wgpu::Texture,
     canvas_view: wgpu::TextureView,
+    /// Where the canvas sits on the backdrop.
     pub rect: Rect,
     uniforms: wgpu::Buffer,
 }
 
 impl ReferenceRenderer {
+    /// A 400x160 canvas ([`GLASS_W`] by [`GLASS_H`]) centred on `centre`, over `backdrop`.
     pub fn new(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], params: &RefParams) -> Self {
         let shared = ReferencePipeline::new(&gpu.device);
         Self::with_pipeline(gpu, &shared, backdrop, centre, [GLASS_W, GLASS_H], params)
@@ -122,6 +134,8 @@ impl ReferenceRenderer {
         );
     }
 
+    /// Records the canvas pass. `ts` is a query set and the first slot, as for
+    /// [`GlassRenderer::encode`](crate::GlassRenderer::encode).
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, ts: Option<(&wgpu::QuerySet, u32)>) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reference glass"),

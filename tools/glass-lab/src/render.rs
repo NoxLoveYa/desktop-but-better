@@ -4,7 +4,7 @@ use dbb_glass::{
     blur::{discrete_weights, max_sigma_px, pad_px},
     gpu::copy_full,
     reference::ReferenceRenderer,
-    GlassParams, GlassRenderer, Gpu, OutputMode, RefParams, Rect,
+    GlassParams, GlassRenderer, Gpu, OutputMode, Rect, RefParams,
 };
 
 fn view(tex: &wgpu::Texture) -> wgpu::TextureView {

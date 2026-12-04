@@ -7,7 +7,14 @@ use super::{
 use crate::geom::Rect;
 
 impl GlassParams {
-    /// 13 vec4 = 208 bytes, the layout of `struct Glass` in glass.wgsl.
+    /// The glass uniform: 13 vec4 = 208 bytes, the layout of `struct Glass` in glass.wgsl.
+    /// Order of the vec4s: `target_rect`, `backdrop`, `blur_region`, `shape`, `lens`, `rim`,
+    /// `glow`, `edge`, `veil`, `tone`, `shadow`, `misc`, `light`.
+    ///
+    /// `rect` is the draw rect on the backdrop, `target_origin` where it sits in the render
+    /// target (its own corner for Composite, `[0, 0]` for Layer), `backdrop_size` the size of
+    /// the backdrop texture, and `blur_region` the backdrop region
+    /// the blurred texture covers. Out-of-range values are clamped here, see [`GlassParams`].
     pub fn pack(
         &self,
         rect: Rect,

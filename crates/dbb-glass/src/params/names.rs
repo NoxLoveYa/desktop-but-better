@@ -9,10 +9,17 @@ use super::GlassParams;
 #[non_exhaustive]
 pub enum ParamError {
     /// The value is not a number; `reason` is the parser's message.
-    BadNumber { name: String, reason: String },
+    BadNumber {
+        /// The parameter that was being set.
+        name: String,
+        /// The number parser's message.
+        reason: String,
+    },
     /// The value is not one of the accepted forms; `expected` says which.
     BadValue {
+        /// The parameter that was being set.
         name: &'static str,
+        /// The accepted forms, for the message.
         expected: &'static str,
     },
     /// No parameter has this name.
@@ -32,7 +39,21 @@ impl fmt::Display for ParamError {
 impl std::error::Error for ParamError {}
 
 impl GlassParams {
-    /// Apply a `name=value` override from the command line.
+    /// Sets one field from a `name=value` override of a command line. `name` is the field name
+    /// (every field except `size_px`); numbers parse as `f32` (`margin_px` as an integer),
+    /// `blur_decimation` takes 0, 1, 2, 4 or 8, `debug_rect` takes `true` or `1`, and
+    /// `light_dir` takes `x,y,z`. The value is stored as given: clamping happens where it is
+    /// read, see [`GlassParams`].
+    ///
+    /// ```
+    /// use dbb_glass::{GlassParams, ParamError};
+    ///
+    /// let mut params = GlassParams::default();
+    /// params.set("appearance", "0.25")?;
+    /// assert_eq!(params.appearance, 0.25);
+    /// assert!(matches!(params.set("sigma", "3"), Err(ParamError::Unknown(_))));
+    /// # Ok::<(), ParamError>(())
+    /// ```
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), ParamError> {
         let num = |v: &str| {
             v.parse::<f32>().map_err(|e| ParamError::BadNumber {

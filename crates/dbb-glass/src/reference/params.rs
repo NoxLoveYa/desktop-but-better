@@ -6,18 +6,32 @@
 use crate::geom::Rect;
 
 /// Reference parameters, exactly `GLASS_SHAPE` / `GLASS_LOOK` of liquid-glass-webgpu.
+///
+/// The shape fields are in the reference's normalised units: the canvas is the glass box, so
+/// `width` 1.0 fills it. [`for_glass`](Self::for_glass) maps a pixel-space glass onto them.
 #[derive(Clone, Copy, Debug)]
 pub struct RefParams {
+    /// Glass width as a fraction of the canvas width (1.0 fills it).
     pub width: f32,
+    /// Glass height as a fraction of the canvas width.
     pub height: f32,
+    /// Corner radius in the reference's normalised units.
     pub radius: f32,
+    /// Depth of the lens band as a fraction of the glass height.
     pub lens_refraction: f32,
+    /// Edge softness of the silhouette: the coverage ramps over this distance.
     pub sharp: f32,
+    /// Schlick base reflectance of the Fresnel term.
     pub f0: f32,
+    /// Red/blue spread of the backdrop lookup.
     pub dispersion: f32,
+    /// Exponent of the Blinn specular highlight.
     pub spec_power: f32,
+    /// How much the Fresnel term brightens the edge ring.
     pub edge_highlight: f32,
+    /// Strength of the rim light.
     pub rim_strength: f32,
+    /// Strength of the Fresnel brightening of the body.
     pub fresnel: f32,
 }
 

@@ -2,7 +2,21 @@
 // (src/glassUniforms.ts), Copyright (c) 2026 arya3d, MIT License.
 // See THIRD_PARTY_NOTICES.md at the repo root.
 
-//! Parameters of the reworked look, and their GPU packing.
+//! [`GlassParams`]: every setting of the glass look, the values worked out from them, and
+//! their packing into the shader's uniform buffer.
+//!
+//! * `mod.rs` (this file): the settings struct, its defaults, `draw_rect` and `with_blur`.
+//! * `resolve`: [`GlassParams::resolve`] turns Appearance and the size-relative (`_rel`)
+//!   fields into pixel values ([`Resolved`]): blur sigma and decimation, veil amount, margin,
+//!   draw size. Everything that builds a blur chain or plans a frame reads the resolved values.
+//! * `pack`: [`GlassParams::pack`] writes the 13-vec4 (208-byte) uniform of `glass.wgsl`.
+//! * `names`: [`GlassParams::set`] sets one field from a `name=value` string, for command
+//!   lines ([`ParamError`] says why it refused).
+//!
+//! Appearance is the one slider a user sees: 0 is ultra-clear, 0.5 the default, 1 fully
+//! tinted. It drives the blur sigma, the veil amount and the chromatic fringe; the other fields
+//! are for tuning the look. The meaning of each field is on the field; the design and the
+//! measurements behind the defaults are in `docs/liquid-glass-look.md`.
 
 use crate::geom::Rect;
 
@@ -16,8 +30,9 @@ pub use names::ParamError;
 use resolve::sigma_rel;
 pub use resolve::Resolved;
 
-/// Glass size used everywhere: the 400x160 px pill of the brief (aspect 2.5 = 1.0 : 0.4).
+/// Width of the default glass: the 400x160 px pill of the brief (aspect 2.5 = 1.0 : 0.4).
 pub const GLASS_W: u32 = 400;
+/// Height of the default glass (see [`GLASS_W`]).
 pub const GLASS_H: u32 = 160;
 
 /// Floats in the glass uniform: 13 vec4 = 208 bytes, the layout of `struct Glass` in
@@ -39,9 +54,27 @@ pub const GLASS_UNIFORM_BYTES: u64 = GLASS_UNIFORM_FLOATS as u64 * 4;
 /// 0..0.05, `rim_power` to at least 0.001, the corner radius to half the shorter side. A NaN
 /// `size_px` is invalid and counts as 0 (an empty glass), a NaN `appearance` as the default
 /// 0.5; NaN in the fields clamped to 0..1 counts as 0.
+///
+/// `GlassParams::default()` is the 400x160 px look the defaults were tuned on. Struct update
+/// syntax is the usual way to change a few fields:
+///
+/// ```
+/// use dbb_glass::GlassParams;
+///
+/// let params = GlassParams {
+///     size_px: [1280.0, 37.0],
+///     corner_radius_px: 18.5,
+///     appearance: 0.0, // ultra-clear
+///     ..GlassParams::default()
+/// };
+/// // Appearance 0 on a 37 px high glass blurs with sigma 0.009375 * 37 px.
+/// assert!((params.resolve().sigma_px - 0.346875).abs() < 1e-4);
+/// ```
 #[derive(Clone, Debug)]
 pub struct GlassParams {
     // Shape.
+    /// Glass size in px, width then height. Does not include the margin: see
+    /// [`draw_rect`](Self::draw_rect).
     pub size_px: [f32; 2],
     /// Corner radius (0.34 of the height matches the macOS dock). Keep it at or above the
     /// resolved lens band (`lens_depth_rel * min(w, h)`): below that the lens displacement
@@ -74,7 +107,9 @@ pub struct GlassParams {
     pub lens_disp_rel: f32,
     /// Apparent lens thickness; only drives the normal (Fresnel and colour spread).
     pub lens_height_px: f32,
+    /// Schlick base reflectance of the Fresnel term.
     pub f0: f32,
+    /// Strength of the Fresnel brightening, `body * (1 + fresnel * F)`; 0 by default.
     pub fresnel: f32,
     /// Extra red/blue spread from the lens normal; 0 by default.
     pub dispersion: f32,
@@ -91,28 +126,35 @@ pub struct GlassParams {
     pub rim_power: f32,
     /// Inner glow width, fraction of the shorter side.
     pub glow_rel: f32,
+    /// Gain of the inner glow where the edge faces the light.
     pub glow_top: f32,
+    /// Gain of the inner glow where the edge faces away from the light.
     pub glow_bottom: f32,
     /// Optional colour spill from the backdrop just outside the edge (off by default).
     pub spill: f32,
+    /// How far outside the edge the spill reads the backdrop, px.
     pub spill_dist_px: f32,
     /// Direction towards the light: x right, y down. Only xy is used (default: straight up).
     pub light_dir: [f32; 3],
     // Dark edge.
+    /// Strength of the dark line along the silhouette, 0..1; 0 turns it off.
     pub edge_dark: f32,
+    /// Gaussian width of the dark line, px.
     pub dark_width_px: f32,
     /// Centre of the dark line, px inside the silhouette.
     pub dark_offset_px: f32,
     // Shadow.
+    /// Strength of the drop shadow; 0 turns it off.
     pub shadow_opacity: f32,
+    /// Length over which the shadow fades out, fraction of the shorter side.
     pub shadow_radius_rel: f32,
-    /// Positive = down.
+    /// Shadow offset, fraction of the shorter side. Positive = down.
     pub shadow_offset_rel: f32,
     /// Less shadow over bright backdrops.
     pub shadow_light_cut: f32,
     // Debug.
-    /// Outline the draw rect (glass + margin) in magenta, for tools. Off in every render
-    /// of the spike CLI.
+    /// Outline the draw rect (glass + margin) in magenta, for tools. Never set by a product
+    /// build.
     pub debug_rect: bool,
 }
 

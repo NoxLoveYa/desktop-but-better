@@ -7,8 +7,8 @@ use crate::{
 };
 
 use super::{
-    plan::{ItemId, Plan, Step},
     item::{quad_pixel_bounds, Dest, GlassGpu, ItemGpu},
+    plan::{ItemId, Plan, Step},
     GlassItem, ItemKind, PaintView, PassLabel, Scene, SceneOutput,
 };
 
@@ -230,10 +230,7 @@ impl Scene {
                 let (view, bounds) = match dest {
                     Dest::Target => (&self.target, Some(quad_pixel_bounds(quad))),
                     Dest::Work(region) => match &self.work {
-                        Some(work) => (
-                            &work.binding,
-                            intersect(quad_pixel_bounds(quad), region),
-                        ),
+                        Some(work) => (&work.binding, intersect(quad_pixel_bounds(quad), region)),
                         None => return,
                     },
                 };

@@ -2,16 +2,22 @@
 //!
 //! [`Rect`] is an integer pixel rectangle; [`RectF`] is the float placement of a content item.
 //! The free functions are pure: the planner, the scene and the blur chain share them, so there
-//! is one rule for overlap, bounding box, growth and clamping.
+//! is one rule for overlap, bounding box, growth and clamping. Coordinates are canvas pixels,
+//! x right and y down; a rect covers `x..x + w` and `y..y + h`, so rects that only touch
+//! do not overlap.
 
 use crate::content::quad_bounds;
 
-/// Integer pixel rectangle.
+/// Integer pixel rectangle: top-left corner and size. A rect with `w == 0` or `h == 0` is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
+    /// Left edge, canvas pixels (may be negative).
     pub x: i32,
+    /// Top edge, canvas pixels (may be negative).
     pub y: i32,
+    /// Width in pixels.
     pub w: u32,
+    /// Height in pixels.
     pub h: u32,
 }
 
@@ -19,9 +25,13 @@ pub struct Rect {
 /// shader.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RectF {
+    /// Left edge, canvas pixels.
     pub x: f32,
+    /// Top edge, canvas pixels.
     pub y: f32,
+    /// Width in pixels.
     pub w: f32,
+    /// Height in pixels.
     pub h: f32,
 }
 
@@ -48,6 +58,16 @@ pub fn is_empty(r: Rect) -> bool {
 }
 
 /// Overlap of two rects, `None` when it has no area (touching edges do not count).
+///
+/// ```
+/// use dbb_glass::geom::{intersect, Rect};
+///
+/// let a = Rect { x: 0, y: 0, w: 10, h: 10 };
+/// let b = Rect { x: 5, y: 5, w: 10, h: 10 };
+/// assert_eq!(intersect(a, b), Some(Rect { x: 5, y: 5, w: 5, h: 5 }));
+/// // Touching edges are not an overlap.
+/// assert_eq!(intersect(a, Rect { x: 10, y: 0, w: 5, h: 5 }), None);
+/// ```
 pub fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     let x0 = i64::from(a.x).max(i64::from(b.x));
     let y0 = i64::from(a.y).max(i64::from(b.y));

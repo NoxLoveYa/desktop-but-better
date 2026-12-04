@@ -9,12 +9,12 @@ use crate::{
 };
 
 use super::{
-    plan::{self, GlassPlan, PlanItem, PlanMode, Source, Step},
     encode::{output_view, paint_view, pass_labels, texture_view},
     item::{
-        in_order, plan_item, quad_params, DestBinding, GlassGpu, GlassKey, GlassSetup, Item,
-        ItemGpu, QuadGpu, Work, CustomGpu,
+        in_order, plan_item, quad_params, CustomGpu, DestBinding, GlassGpu, GlassKey, GlassSetup,
+        Item, ItemGpu, QuadGpu, Work,
     },
+    plan::{self, GlassPlan, PlanItem, PlanMode, Source, Step},
     GlassItem, ItemKind, PrepareStats, Quad, Scene, SceneError, SceneOutput,
 };
 

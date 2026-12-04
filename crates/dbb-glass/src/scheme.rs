@@ -5,6 +5,39 @@
 //! scheme, and the flip is a short cross-fade of the `scheme` float. `Light` and `Dark` pin
 //! it. The state machine here has no clock of its own: callers pass `Instant`s, and a
 //! fade is only "running" until its last frame has been drawn, so nothing keeps ticking.
+//!
+//! The pieces: [`mean_luma`] measures the backdrop under a [`Shape`], [`SchemeState`] turns
+//! measurements and the user's [`SchemeMode`] into the `scheme` value to put in
+//! `GlassParams::scheme`, and [`glyph_level`] gives the matching colour for text drawn on the
+//! glass.
+//!
+//! ```
+//! use std::time::{Duration, Instant};
+//! use dbb_glass::{scheme::FADE, SchemeMode, SchemeState};
+//!
+//! let t0 = Instant::now();
+//! let mut scheme = SchemeState::new(1.0);
+//!
+//! // Auto has nothing to follow until a luma is measured.
+//! assert!(!scheme.retarget(SchemeMode::Auto, t0));
+//! scheme.measure(0.2); // a dark backdrop
+//! assert!(scheme.retarget(SchemeMode::Auto, t0)); // the first choice is taken at once
+//! assert_eq!(scheme.value(), 0.0);
+//!
+//! // Hysteresis: 0.5 lies between 0.45 and 0.55, so the scheme does not flip.
+//! scheme.measure(0.5);
+//! assert!(!scheme.retarget(SchemeMode::Auto, t0));
+//!
+//! // A clearly light backdrop starts a cross-fade, halfway after half of FADE.
+//! scheme.measure(0.8);
+//! assert!(scheme.retarget(SchemeMode::Auto, t0));
+//! assert!(scheme.animating());
+//! scheme.advance(t0 + Duration::from_millis(125));
+//! assert!((scheme.value() - 0.5).abs() < 1e-6);
+//! scheme.advance(t0 + FADE);
+//! assert_eq!(scheme.value(), 1.0);
+//! assert!(!scheme.animating());
+//! ```
 
 use std::time::{Duration, Instant};
 

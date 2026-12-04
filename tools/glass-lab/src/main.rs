@@ -119,7 +119,8 @@ fn run() -> Result<(), String> {
         for (i, (bd, texture)) in backdrops.iter().zip(&textures).enumerate() {
             let centre = [(bd.w / 2) as i32, (bd.h / 2) as i32];
             if !args.no_render {
-                failed_checks += default_run::render_set(&gpu, bd, texture, centre, &params, &args, i < full)?;
+                failed_checks +=
+                    default_run::render_set(&gpu, bd, texture, centre, &params, &args, i < full)?;
             }
             if args.bench && bd.name == "pattern" {
                 bench::run(&gpu, texture, centre, &params);

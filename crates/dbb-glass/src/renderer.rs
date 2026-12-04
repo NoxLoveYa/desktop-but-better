@@ -1,13 +1,24 @@
 // Derived from https://github.com/arya3d/liquid-glass-webgpu (src/GlassRenderer.ts),
 // Copyright (c) 2026 arya3d, MIT License. See THIRD_PARTY_NOTICES.md at the repo root.
 
-//! The glass pass: one draw over the glass rect, sampling the pre-blurred backdrop.
+//! The glass pass for one glass, without a scene: [`GlassRenderer`] owns the blur chain, the
+//! uniform buffer and the draw, and [`GlassPipeline`] is the part built once per device.
 //!
-//! Two output modes, same shader, same premultiplied output:
+//! This is the fast path for a program that draws exactly one glass. For several glasses, or
+//! content above and below them, use [`Scene`](crate::Scene), which plans and encodes the
+//! same passes per item.
+//!
+//! Two output modes, same shader (`glass.wgsl`), same premultiplied output:
 //! * `Composite`: blended (src-over, premultiplied) onto a full-size image that already
 //!   holds the backdrop; viewport and scissor are the draw rect.
 //! * `Layer`: written as-is into a transparent rect-sized texture, the content of a
-//!   future DirectComposition premultiplied-alpha swap chain.
+//!   DirectComposition premultiplied-alpha swap chain.
+//!
+//! The draw is one fullscreen triangle clipped to the draw rect ([`GlassParams::draw_rect`]:
+//! the glass plus its resolved margin, which holds the shadow and the dark-line film).
+//! Appearance, blur scale, size and the margin-driving settings change the blur kernel or the
+//! rect, so they need a new renderer ([`GlassRenderer::needs_rebuild`]); every other parameter
+//! is one uniform write ([`GlassRenderer::set_params`]).
 
 use wgpu::util::DeviceExt;
 
@@ -23,9 +34,15 @@ use crate::{
 /// Glass pass slot inside one frame's timestamp range (after the two blur passes).
 pub const SLOT_GLASS: u32 = 2;
 
+/// Where the glass pass writes. Both modes produce the same premultiplied pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputMode {
+    /// Src-over onto a full-size image that already holds the backdrop (the target is loaded,
+    /// not cleared). The canvas is the target.
     Composite,
+    /// Written as-is into a transparent texture the size of the draw rect, which is what a
+    /// premultiplied-alpha swap chain presents. Outside the glass the pixels are the shadow
+    /// and dark-line film, `(0, 0, 0, a)`.
     Layer,
 }
 
@@ -40,6 +57,8 @@ pub struct GlassPipeline {
 }
 
 impl GlassPipeline {
+    /// Compiles `glass.wgsl` and builds the pipeline for `mode`. Do this once per device and
+    /// output mode.
     pub fn new(device: &wgpu::Device, mode: OutputMode) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass"),
@@ -71,11 +90,16 @@ impl GlassPipeline {
     }
 }
 
+/// One glass: its blur chain, uniform buffer and bind group, built for one backdrop, position
+/// and parameter set.
 pub struct GlassRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
+    /// The blur chain, `None` when the resolved blur is off (`blur_scale` 0), in which case the
+    /// glass samples the sharp backdrop.
     pub blur: Option<BlurChain>,
+    /// The draw rect on the canvas: the glass plus its margin.
     pub rect: Rect,
     mode: OutputMode,
     params: GlassParams,
@@ -84,7 +108,9 @@ pub struct GlassRenderer {
 }
 
 impl GlassRenderer {
-    /// `blur_region`: region of the backdrop to blur. `None` blurs the draw rect only.
+    /// Builds the pipelines and the renderer for a glass centred at `centre` (canvas pixels) over
+    /// `backdrop`. `blur_region`: region of the backdrop to blur. `None` blurs the draw rect
+    /// only.
     pub fn new(
         gpu: &Gpu,
         backdrop: &wgpu::Texture,

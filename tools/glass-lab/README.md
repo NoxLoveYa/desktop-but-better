@@ -12,16 +12,16 @@ the build plan are in [`docs/liquid-glass-look.md`](../../docs/liquid-glass-look
 code does now and the numbers of a fresh run.
 
 ```
-cd E:\project\desktop-but-better\tools\glass-lab       # or run `cargo run -p glass-lab -- ...` from the repo root; `out/` follows the working directory
+cd E:\project\desktop-but-better\tools\glass-lab       # or run `cargo run -p glass-lab -- ...` from the repo root; `out/` is always this folder's
 cargo run                                   # PNGs for 7 backdrops -> out/<backdrop>/, then checks A, B and D
 cargo run -- --appearance-sweep             # check C: pattern, wallpaper and night at appearance 0 / 0.5 / 1
 cargo run -- --bench --no-render            # GPU timing table (timestamp queries), no PNGs
 cargo run -- --layers                       # z-ordered layer demo scenes -> out/layers/, with checks
 cargo run -- --bench --no-render --layers   # the timing table, then the layer rows L1-L5
-cargo run -- --set appearance=0 --set scheme=0     # override any look parameter (names: the table below)
+cargo run -- --set appearance=0 --set scheme=0     # override any look parameter (names: the parameter table in the library README)
 cargo run -- --image C:\path\to.jpg
 cargo run -- --backend vulkan               # Vulkan instead of the default DX12
-cargo test                                  # unit tests
+cargo test                                  # unit tests of the tool (the library's tests: cargo test -p dbb-glass)
 ```
 
 The default backend is DX12 (the libraries are DX12-only); `--backend vulkan` is still available. Both give the same
@@ -29,9 +29,9 @@ PNGs except for differences of at most 1 level on a few pixels of 38 of the 52 f
 hash set belongs to one backend.
 
 The build output goes to the repo's shared `E:\project\desktop-but-better\target\` (set in `.cargo/config.toml`; the
-exe is `target\debug\glass-lab.exe`), not to a `target\` next to this README. `out/` is relative to the working directory,
-so run it from this folder. Every mode exits 1 on any FAIL row and on any wgpu validation error. `--quiet-diagnose`
-skips the two CPU shading tables of a plain run (`src/diagnose.rs`).
+exe is `target\debug\glass-lab.exe`), not to a `target\` next to this README. `out/` defaults to the folder next to this
+README, whatever the working directory (`--out DIR` overrides it). Every mode exits 1 on any FAIL row and on any wgpu
+validation error. `--quiet-diagnose` skips the two CPU shading tables of a plain run (`src/checks/diagnose.rs`).
 
 Per backdrop a plain run writes `reference.png` (faithful port, reference defaults), `final.png` (the reworked look,
 composited), `final-transparent.png` (premultiplied layer, saved un-premultiplied because PNG is straight alpha) and
@@ -44,144 +44,12 @@ grey: refraction and blur cannot change anything, so what remains is the edge mo
 check B that get PNGs and the layer checks but not the blur self-test: `flat-dark`, `flat-light`, `night` (dark
 wallpaper with stars and streaks) and `daylight` (sky, sand, horizon). `night` is also in the appearance sweep.
 
-## Pipeline
+## The library
 
-0. Downsample (decimation 2, 4 or 8 only): every `d x d` block of the backdrop over the rect plus `pad` on every side
-   is averaged exactly (`(d / 2)^2` bilinear fetches on pixel corners per output pixel, each the mean of its 2x2
-   pixels) into a 1/d texture. A bilinear tap per decimated pixel would cover 2 of every `d` source pixels and skip rows
-   and columns (at 4, rows 4j and 4j + 3: a 1-px line kept energy 0 or 1.98 instead of 1, `tests/blur.rs`).
-1. Blur H: backdrop (decimation 1) or the downsampled texture -> rect + `pad` rows (linear-sampling Gaussian, a kernel
-   of up to 16 fetches per side, in decimated pixels).
-2. Blur V: -> rect-sized blurred texture (decimated, then sampled up by the glass pass).
-3. Glass: one draw (fullscreen triangle, viewport and scissor = draw rect = glass + resolved margin, 436x196 at the
-   defaults), samples the blurred texture, outputs premultiplied `(rgb * coverage, alpha)`.
-   - `Composite`: src-over blend onto the backdrop image.
-   - `Layer`: written as-is into a transparent rect-sized texture (what a DirectComposition swap chain needs). Outside
-     the glass the pixels are the shadow and dark-line film, `(0, 0, 0, a)`.
-
-The downsample pass is timed with blur H (one timestamp slot spans both), so a frame has the same timed passes at every
-decimation. Only the rect is blurred, not the screen. Skipped (`blur_scale = 0`): the blur passes, and the glass samples
-the sharp backdrop. Pipelines, bind groups, textures and kernel tables are built once; per frame there is one 208-byte
-`write_buffer` and the command encoding. Appearance changes the blur kernel (resolved sigma, decimation) and the draw
-margin, so those rebuild the renderer (`GlassRenderer::needs_rebuild`, compared on the resolved values); every other
-parameter is a uniform write.
-
-## The look
-
-What `shaders/glass.wgsl` computes per pixel (the design with the derivations is in `docs/liquid-glass-look.md`):
-
-- **Silhouette and lens.** Rounded-box distance `s` (negative inside), coverage `saturate(0.5 - s)`. The backdrop
-  lookup moves inward along the edge normal by `lens_disp_px * (1 - sin(t^0.25 * pi/2))`, `t = depth / lens_depth_px`:
-  the same travel all around the perimeter, 0 from 0.24 of the short side inward. With `chroma` and `dispersion` both 0
-  the body takes one texture fetch, else three (red and blue travel `1 -+ split`).
-- **Veil and scheme.** Saturation, then `body = mix(B, V, veil_amount)` with `V = saturate(base + slope * luma(B))`; base
-  and slope are mixed between a dark and a light scheme by `scheme`. `B` is the blurred backdrop, so the veil adapts
-  locally: lighter over dark content, nearly neutral over light content.
-- **Edge light from above.** `up = max(n . light, 0)^rim_power` (and `down` for the opposite side): a Gaussian hairline
-  of `rim_width_px` plus an exponential inner glow of `glow_rel * min(w, h)`. None where the edge faces sideways.
-  Added to the body, so it carries the backdrop's hue.
-- **Dark edge.** A Gaussian line `dark_offset_px` inside the silhouette multiplies the body by `1 - dark`; on the top
-  and bottom the hairline hides it, on the sides it shows.
-- **Film and shadow.** Outside the shape: black with alpha `1 - (1 - dark) * (1 - shadow)`. The shadow is the glass's
-  own SDF shifted down by `shadow_offset_rel`, fading over `shadow_radius_rel * min(w, h)`, weaker over bright backdrops
-  (`shadow_light_cut`, one fetch of the backdrop at the pixel).
-- **Appearance.** One 0..1 value: sigma, veil amount and chroma follow it (table below).
-- **Opacity.** `opacity` (`shape.w`) multiplies the whole premultiplied output, film included.
-- **Spill** (default off): `spill * glow * backdrop(p + n * spill_dist_px)`, one fetch in the glow band.
-
-The reference's Fresnel factor and colour spread stay as options (`fresnel`, `dispersion`, both 0 by default). They
-use a normal derived from the lens height field `h(t) = lens_height_px * t^0.25`; the reference's own normal is
-tilted 0.115 degrees everywhere, so its Fresnel, Blinn specular and `(1 - facing)^3` rim are constants (the tables of
-`src/diagnose.rs` print it).
-
-## Parameters (`GlassParams`, `src/params.rs`)
-
-Lengths are px, except `_rel` fields (fraction of the shorter side). Defaults are from `params.rs`. `params.rs` clamps
-what the shader cannot take (`opacity`, `appearance`, `scheme`, the veil amount and `edge_dark` to 0..1, `lens_disp_rel`
-to 0..1 so the lookup stays inside the blurred region, `dispersion` to 0..0.05, `rim_power` to at least 0.001, the
-corner radius to half the shorter side); a NaN `size_px` is an empty glass, a NaN `appearance` the default. The ranges
-below are those of the preview's sliders (`glass-preview/src/settings.rs`), which match the doc's table except where
-noted.
-
-| field | default | range | controls |
-|---|---|---|---|
-| `size_px` | 400 x 160 | | glass size (the preview: 40..1200 x 24..800) |
-| `corner_radius_px` | 60 | 0..400 | 0.34 of the height matches the macOS dock; keep it at or above the lens band |
-| `margin_px` | 4 | 0..16 in the preview (the doc says 0..64) | minimum extra pixels rasterised; the resolved margin is larger (18) |
-| `opacity` | 1 | 0..1 | multiplies the whole output (`shape.w`; not in the doc's table, it came from `glass-layers.md`) |
-| `appearance` | 0.5 | 0..1 | 0 ultra-clear, 0.5 default, 1 fully tinted: drives sigma, veil amount, chroma |
-| `scheme` | 1 | 0..1 | veil colour: 0 dark, 1 light |
-| `blur_scale` | 1 | 0..3 | multiplies the resolved sigma; 0 skips the blur passes |
-| `blur_decimation` | 0 | 0, 1, 2, 4, 8 | blur resolution divisor; 0 = automatic from the sigma |
-| `veil_scale` | 1 | 0..3 | multiplies the veil amount |
-| `saturation` | 1 | 0..2 | 1 = unchanged |
-| `lens_depth_rel` | 0.24 | 0.05..0.5 | width of the bending band (38.4 px at h = 160) |
-| `lens_disp_rel` | 0.35 | 0..0.8 | how far the lookup moves inward at the edge (56 px) |
-| `lens_height_px` | 48 | 1..200 | apparent thickness; only drives the normal (Fresnel, colour spread) |
-| `f0` | 0.04 | 0..0.2 | Schlick base reflectance |
-| `fresnel` | 0 | 0..1.5 | `body * (1 + fresnel * F)` |
-| `dispersion` | 0 | 0..0.05 | red/blue spread from the lens normal |
-| `chroma_max` | 0.015 | 0..0.05 | red/blue travel split at ultra-clear; fades to 0 at appearance 0.5 |
-| `rim_width_px` | 1.6 | 0.5..6 | Gaussian width of the hairline |
-| `rim_peak` | 0.59 | 0..1.5 | hairline brightness where the edge faces the light |
-| `rim_back` | 0.95 | 0..1.5 | edge facing away from the light, relative to the top |
-| `rim_power` | 2 | 0.5..8 | exponent of the angle falloff; 2 reproduces the HIG disc measurement |
-| `glow_rel` | 0.035 | 0..0.2 | inner glow width (5.6 px) |
-| `glow_top` | 0.04 | 0..0.3 | glow gain facing the light |
-| `glow_bottom` | 0.07 | 0..0.3 | glow gain facing away |
-| `spill` | 0 | 0..0.5 | colour spill from just outside the edge |
-| `spill_dist_px` | 6 | 0..16 | spill distance |
-| `light_dir` | (0, -1, 0.2) | | direction to the light, x right, y down; only xy is used (straight up) |
-| `edge_dark` | 0.5 | 0..1 | strength of the dark line |
-| `dark_width_px` | 1 | 0.3..4 | width of the dark line |
-| `dark_offset_px` | 0.5 | -1..2 | centre of the dark line, px inside the silhouette |
-| `shadow_opacity` | 0.05 | 0..0.4 | drop shadow strength |
-| `shadow_radius_rel` | 0.09 | 0..0.3 | shadow fade length (14.4 px); grows the margin |
-| `shadow_offset_rel` | 0.02 | -0.1..0.1 | shadow offset, positive = down (3.2 px) |
-| `shadow_light_cut` | 0.7 | 0..1 | less shadow over bright backdrops |
-| `debug_rect` | false | | outline the draw rect in magenta (for tools; the CLI never sets it) |
-
-Removed with the retune (`--set` answers "unknown parameter"): `rim_falloff`, `rim_intensity`, `edge_highlight`,
-`rim_strength`, `spec_strength`, `spec_power`, `spec_back`, `blur_sigma_px`, `lens_depth_px`, `blur_half_res`.
-
-`GlassParams::resolve()` turns Appearance and the `_rel` fields into pixels once per change (`Resolved`). At 400x160:
-
-| appearance | 0 (ultra-clear) | 0.25 | 0.5 (default) | 0.75 | 1 (fully tinted) |
-|---|---|---|---|---|---|
-| sigma | 1.5 px | 2.1 | 3.0 | 11.0 | 40 |
-| decimation | 1 | 1 | 1 | 2 | 8 |
-| veil amount | 0.22 | 0.235 | 0.25 | 0.26 | 0.27 |
-| chroma | 0.015 | 0.0075 | 0 | 0 | 0 |
-| blur reach beyond the draw rect | 7 px | 9 | 11 | 37 | 133 |
-
-Sigma is `sigma_rel(a) * min(w, h) * blur_scale` with geometric steps through 1.5 / 3 / 40 px (the sigma was 6 px at
-the default until the 2026-12-04 check C retune, see the doc, section 4). Decimation is automatic: 1 below sigma 4, 2
-below 12, 4 below 36, else 8 (per-pass sigma 3 to 10 above 1). One chain blurs at most 80 px (10 per pass at
-decimation 8, `Resolved::chain_sigma_px`): a glass with a shorter side above 320 px at appearance 1, or any size with
-`blur_scale` above 1, resolves to more and gets 80. The reach is the pad (kernel radius times decimation: 128 at sigma
-40), the rows and columns the chain's region is rounded up by to a multiple of the decimation (436x196 is 4 modulo 8,
-so 4), and 1 px of safety (`Resolved::blur_reach_px`); the layer planner's footprint is the draw rect grown by it plus
-1. The default margin is
-`max(margin_px, 2, ceil(shadow radius + |offset|), ceil(spill distance) + 1, ceil(2.5 * dark_width_px - dark_offset_px)`
-when the dark line is on) = 18 px, so the draw rect is 436x196.
-
-Uniform buffer, 13 vec4 = 208 bytes (`GLASS_UNIFORM_BYTES`, `struct Glass` in the shader, `GlassParams::pack`):
-
-| vec4 | x | y | z | w |
-|---|---|---|---|---|
-| 0 `target_rect` | render-target origin x | y | draw rect w | h |
-| 1 `backdrop` | draw rect x on the backdrop | y | backdrop w | h |
-| 2 `blur_region` | blurred region x | y | w | h |
-| 3 `shape` | half w | half h | corner radius | opacity |
-| 4 `lens` | lens band px | lens height px | lens travel px | dispersion |
-| 5 `rim` | hairline width px | hairline peak | bottom relative to top | power |
-| 6 `glow` | glow width px | gain facing light | gain facing away | chroma |
-| 7 `edge` | dark strength | dark width px | dark inset px | spill |
-| 8 `veil` | veil base r | g | b | veil amount |
-| 9 `tone` | veil slope | saturation | f0 | fresnel |
-| 10 `shadow` | opacity | radius px | offset px | light cut |
-| 11 `misc` | spill distance px | debug rect | unused | unused |
-| 12 `light` | key x | key y | unused | unused |
+The renderer this tool drives is [`crates/dbb-glass`](../../crates/dbb-glass/README.md). Its README holds what used to be
+here: the pipeline (downsample, blur H, blur V, glass), what the shader computes (the look), every `GlassParams` field
+with its default and range, the resolved values per Appearance, the 208-byte uniform layout, and the layer scene's rules.
+The names used below (`--set` parameters, `Resolved`, `GlassRenderer`, check bands) are defined there.
 
 ## Checks and self-tests
 
@@ -191,10 +59,10 @@ backdrops, 400x160 glass at the look defaults); the bands come from the macOS 27
 
 | check | run | what it guards |
 |---|---|---|
-| A. edge profile | `cargo run` (`src/edge_check.rs`) | hairlines, glow, dark line and shadow on `lighting-flat` against bands measured on the macOS 27 dock, plus a CPU replica of the fragment (`src/diagnose.rs`) against the GPU values |
-| B. adaptivity | `cargo run` (`src/look_check.rs`) | glass luma, lift and saturation over dark and light backdrops, light and dark scheme |
+| A. edge profile | `cargo run` (`src/checks/edge.rs`) | hairlines, glow, dark line and shadow on `lighting-flat` against bands measured on the macOS 27 dock, plus a CPU replica of the fragment (`src/checks/diagnose.rs`) against the GPU values |
+| B. adaptivity | `cargo run` (`src/checks/look/adaptivity.rs`) | glass luma, lift and saturation over dark and light backdrops, light and dark scheme |
 | C. appearance sweep | `cargo run -- --appearance-sweep` | blur at appearance 0 / 0.5 / 1 as band-contrast ratios of glass to backdrop |
-| D. layer and blur self-tests | `cargo run` (`src/render.rs`, `src/main.rs`) | layer over backdrop equals Composite, nothing changes outside the draw rect, premultiplied validity, blur against an exact CPU Gaussian |
+| D. layer and blur self-tests | `cargo run` (`src/render.rs`, `src/checks/blur.rs`) | layer over backdrop equals Composite, nothing changes outside the draw rect, premultiplied validity, blur against an exact CPU Gaussian |
 | layers | `cargo run -- --layers` | planner, idle, content above and below glass (see Layers below) |
 | bench | `cargo run -- --bench --no-render` | GPU time per pass; printed only, no pass or fail (the doc's 4.4 µs glass-pass budget is read by eye) |
 | unit tests | `cargo test` | parameter resolution and packing, the replica's edge profile, band maths of check C |
@@ -303,7 +171,7 @@ by design (a downsample pass averages `d x d` blocks into an 8-bit texture first
 exact Gaussian lacks, and one more rounding); the bands are the worst case on `pattern` plus about 20 %. Before the
 2026-12-04 audit fix (the first pass dropped 2 of every 4 source rows and columns at 4x) the rows read mean 1.8 / 1.1 /
 2.9 / 1.2 on `pattern` (sigma 4 and 6 at 2x, 12 and 40 at 4x), max up to 26.8, PSNR down to 35.3 dB, and the bands were
-3.5 / 35 / 33. `tests/blur.rs` is the stricter test of the same defect: a 1-px line moved across 8 rows and columns keeps
+3.5 / 35 / 33. `crates/dbb-glass/tests/blur.rs` is the stricter test of the same defect: a 1-px line moved across 8 rows and columns keeps
 the same energy (spread 0.000 %, band 1 %) at every decimation, where it kept 0 to 1.98 times its energy at 4x.
 `wgpu validation errors: 0` in every run.
 
@@ -356,7 +224,7 @@ this size sit near per-pass fixed costs.
 ## Layers
 
 `cargo run -- --layers` renders the demo scenes of the z-ordered glass renderer
-([`docs/glass-layers.md`](../../docs/glass-layers.md), `src/layers.rs`) instead of the default run. The scenes use
+([`docs/glass-layers.md`](../../docs/glass-layers.md); the scene is `crates/dbb-glass/src/scene/`) instead of the default run. The scenes use
 procedural pixels only (no image files): five 56 px icon images (gradient rounded square, white disc / triangle / bars /
 ring / diamond), a 160x20 label drawn on the CPU with a 5x7 bitmap font (stand-in for DirectWrite), and a striped poster.
 The glass is the look defaults, 400x160 at the backdrop centre; `--set` changes it.
@@ -388,7 +256,7 @@ Checks (PASS / FAIL lines; any FAIL, or any wgpu error, exits 1):
 | content below glass is refracted | `quad-below` equals `GlassRenderer` over a backdrop with the quad baked in (0 differing bytes), and differs from the glass over the plain backdrop (mean > 1 level) |
 
 Current run: all rows PASS on both backdrops; layer over backdrop equals Composite exactly (mean 0.000, max 0) in the three
-scenes. The scene builders (`src/layers_demo.rs`, `Layout`, `Dock`) are shared with the bench rows below.
+scenes. The scene builders (`src/layers_demo/layout.rs`: `Layout`, `Dock`) are shared with the bench rows below.
 
 ### Layer bench rows
 
@@ -440,24 +308,6 @@ What the numbers say:
   About 2.5 µs go to each hand-over between dependent passes (from the minimums; 2.7 to 4 on the means). So the cost of a plan is better read as the span:
   roughly 14 µs for the dock, 28 µs with a dependent button. Both are still far below a 60 Hz frame, and nothing is
   drawn while idle.
-
-## Library target
-
-The crate is also a library (`src/lib.rs`: `blur`, `content`, `glass`, `gpu`, `layers`, `params`, `plan`, `reference`), so
-[`../glass-preview`](../glass-preview/README.md) uses the same shaders and parameter packing instead of a copy.
-Additions for a live tool, none of which changes the CLI output (the PNGs of `cargo run` are byte-identical to before):
-
-- `BlurPipeline`, `GlassPipeline`, `ReferencePipeline`, `ReferenceLayerPipeline`: shader modules and pipelines built
-  once per device; `BlurChain::with_pipeline`, `GlassRenderer::with_pipelines`, `ReferenceRenderer::with_pipeline`
-  build the cheap per-size parts (textures, bind groups) on top. The old `::new` constructors still exist.
-- `GlassRenderer::needs_rebuild` / `set_params`: a slider that only changes uniforms costs one 208-byte write; size,
-  and the resolved margin, blur sigma and decimation (so Appearance, `blur_scale`, the shadow and spill settings) need
-  a rebuild.
-- `Gpu::from_parts` (wrap a device that can present to a window), `Gpu::backdrop_texture`.
-- `debug_rect` (`GlassParams`, `misc.y` in the uniform): magenta outline of the draw rect. Off in the CLI.
-- `shaders/reference_layer.wgsl`: adapter that turns the reference canvas into a premultiplied layer
-  (`layer over backdrop == reference output`), so the original look can go through a transparent window too.
-- `RefParams::for_glass`: maps a pixel shape onto the reference's normalised units.
 
 ## Files
 

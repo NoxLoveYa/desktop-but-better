@@ -12,7 +12,9 @@ pub const QUAD_UNIFORM_SIZE: u64 = 80;
 /// position, and the work texture is canvas-sized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
+    /// Canvas pixel of the destination's top-left texel.
     pub origin: [i32; 2],
+    /// Size of the destination texture in px.
     pub size: [u32; 2],
 }
 
@@ -91,18 +93,23 @@ pub fn quad_bounds(rect: [f32; 4]) -> Rect {
 /// Colours are straight alpha, gamma space, 0..1; packed premultiplied.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fill {
+    /// One straight-alpha RGBA colour.
     Solid([f32; 4]),
     /// Linear gradient; `start` and `end` are in item-local pixels (relative to the rect's
     /// top-left). A zero-length axis gives `from`.
     Linear {
+        /// Straight-alpha RGBA colour at `start`.
         from: [f32; 4],
+        /// Straight-alpha RGBA colour at `end`.
         to: [f32; 4],
+        /// Gradient start, item-local px.
         start: [f32; 2],
+        /// Gradient end, item-local px.
         end: [f32; 2],
     },
 }
 
-/// Everything the shader needs for one quad except the image (see [`QuadBinding`]).
+/// Everything the shader needs for one quad except the image (see [`QuadBinding`](super::QuadBinding)).
 /// Pixel = image texel (white without an image) * fill * coverage * opacity.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct QuadParams {
@@ -112,6 +119,7 @@ pub struct QuadParams {
     pub corner_radius_px: f32,
     /// `Solid(white)` for an untinted image.
     pub fill: Fill,
+    /// Multiplies the whole quad, 0..1.
     pub opacity: f32,
 }
 
@@ -166,6 +174,7 @@ impl QuadParams {
         data
     }
 
+    /// The canvas pixels the quad can touch, see [`quad_bounds`].
     pub fn bounds(&self) -> Rect {
         quad_bounds(self.rect)
     }
