@@ -33,13 +33,16 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-            GetMessageW, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-            SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG,
-            PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_APP,
-            WINDOWPOS, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT,
-            WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_POPUP,
+            AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+            DestroyWindow, DispatchMessageW, EndMenu, GetClientRect, GetMessageW, KillTimer,
+            LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
+            SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+            HWND_TOPMOST, IDC_ARROW, MF_STRING, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN,
+            TPM_NOANIMATION, TPM_TOPALIGN, WM_APP, WINDOWPOS, WM_DESTROY, WM_ERASEBKGND,
+            WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WM_WINDOWPOSCHANGING,
+            WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+            WS_POPUP,
         },
     },
 };
@@ -55,6 +58,30 @@ use crate::{
 
 /// Left-button presses the stage window received (the click-through check of LB1 gate 3).
 static CLICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Lets the stage windows change their z-order. Off by default: a click on a topmost window
+/// would raise it above the glass, and the click tests must not change the stacking they
+/// measure. The order test turns it on around its own `SetWindowPos` calls.
+static ALLOW_Z: AtomicBool = AtomicBool::new(false);
+
+/// What kind of top-level window a stage is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageStyle {
+    /// `WS_POPUP`, no frame, no shadow (the default stage).
+    Popup,
+    /// A normal overlapped window (title bar, frame, rounded corners, DWM shadow).
+    Framed,
+}
+
+/// A window the stage thread opens for a short while, on top of everything (what a menu or a
+/// tooltip of another program is to DWM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popup {
+    /// A real Win32 menu (`#32768`, `TrackPopupMenuEx`), dismissed by the stage after `hold`.
+    Menu,
+    /// A plain topmost tool window, the styles of a tooltip, solid colour.
+    Tooltip,
+}
 
 /// How many left clicks have reached a stage window so far.
 pub fn clicks() -> u32 {
@@ -101,8 +128,31 @@ pub struct RunSpan {
     pub end: i64,
 }
 
+/// Where a popup opens and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct PopupSpec {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub hold: Duration,
+    /// For a tooltip: stack it right below this window (so below the glass and its mirror)
+    /// instead of on top of every topmost window.
+    pub below: Option<isize>,
+}
+
+/// When a popup was opened and closed, in `win::qpc_100ns` units: `opened` is taken right
+/// before the window is asked to show (a menu blocks until it closes), `closed` after it is
+/// gone.
+#[derive(Clone, Copy, Debug)]
+pub struct PopupSpan {
+    pub opened: i64,
+    pub closed: i64,
+}
+
 enum Command {
     Run(Script, Sender<Vec<RunSpan>>),
+    Popup(Popup, PopupSpec, Sender<PopupSpan>),
     Close,
 }
 
@@ -141,13 +191,23 @@ impl Stage {
     /// Creates the stage at `rect` (topmost, shown without activating), painted before it
     /// returns. The window is registered for the A1 check.
     pub fn start(registry: &Registry, rect: Region, content: Content) -> Result<Self, String> {
+        Self::start_styled(registry, rect, content, StageStyle::Popup)
+    }
+
+    /// Like `start`, with a choice of window style.
+    pub fn start_styled(
+        registry: &Registry,
+        rect: Region,
+        content: Content,
+        style: StageStyle,
+    ) -> Result<Self, String> {
         let (commands, rx) = mpsc::channel::<Command>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(isize, ThreadCpu), String>>();
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = cancel.clone();
         let thread = thread::Builder::new()
             .name("stage".into())
-            .spawn(move || stage_thread(rect, content, rx, ready_tx, &thread_cancel))
+            .spawn(move || stage_thread(rect, content, style, rx, ready_tx, &thread_cancel))
             .map_err(|e| format!("spawn stage thread: {e}"))?;
         let (hwnd, cpu) = ready_rx
             .recv()
@@ -197,6 +257,32 @@ impl Stage {
         self.post(Command::Run(script, tx));
         rx
     }
+
+    /// Opens a popup on the stage thread and returns at once; the span arrives on the
+    /// receiver when the popup has closed.
+    pub fn popup_async(&self, kind: Popup, spec: PopupSpec) -> Receiver<PopupSpan> {
+        let (tx, rx) = mpsc::channel();
+        self.post(Command::Popup(kind, spec, tx));
+        rx
+    }
+
+    /// Stacks this window directly below `upper` (a z-order change the stage normally
+    /// refuses). Both windows keep their position.
+    pub fn place_below(&self, upper: isize) {
+        ALLOW_Z.store(true, Ordering::SeqCst);
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd_from_value(self.hwnd),
+                Some(hwnd_from_value(upper)),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+        ALLOW_Z.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Drop for Stage {
@@ -230,11 +316,12 @@ fn wide(s: &str) -> Vec<u16> {
 fn stage_thread(
     rect: Region,
     content: Content,
+    style: StageStyle,
     commands: Receiver<Command>,
     ready: Sender<Result<(isize, ThreadCpu), String>>,
     cancel: &AtomicBool,
 ) {
-    let created = create_window(rect, content);
+    let created = create_window(rect, content, style);
     let hwnd = match created {
         Ok(h) => h,
         Err(e) => {
@@ -261,6 +348,9 @@ fn stage_thread(
                         let spans = run_script(hwnd, rect, &mut state, script, cancel);
                         let _ = reply.send(spans);
                     }
+                    Command::Popup(kind, spec, reply) => {
+                        let _ = reply.send(open_popup(hwnd, kind, spec));
+                    }
                     Command::Close => {
                         let _ = unsafe { DestroyWindow(hwnd) };
                     }
@@ -286,7 +376,7 @@ struct Progress {
     counter: u32,
 }
 
-fn create_window(rect: Region, content: Content) -> Result<HWND, String> {
+fn create_window(rect: Region, content: Content, style: StageStyle) -> Result<HWND, String> {
     let instance = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class_name = wide("live-backdrop-stage");
     let class = WNDCLASSEXW {
@@ -313,12 +403,16 @@ fn create_window(rect: Region, content: Content) -> Result<HWND, String> {
             .collect();
     });
     let title = wide("live-backdrop stage");
+    let (ex, window_style) = match style {
+        StageStyle::Popup => (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP),
+        StageStyle::Framed => (WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW),
+    };
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            ex,
             PCWSTR(class_name.as_ptr()),
             PCWSTR(title.as_ptr()),
-            WS_POPUP,
+            window_style,
             rect.x,
             rect.y,
             rect.w as i32,
@@ -349,9 +443,16 @@ unsafe extern "system" fn window_proc(
         // the glass: the click tests must not change the stacking they measure.
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         WM_WINDOWPOSCHANGING => {
-            let pos = lparam.0 as *mut WINDOWPOS;
-            // Safety: for this message `lparam` points to a `WINDOWPOS` the system owns.
-            unsafe { (*pos).flags |= SWP_NOZORDER };
+            if !ALLOW_Z.load(Ordering::SeqCst) {
+                let pos = lparam.0 as *mut WINDOWPOS;
+                // Safety: for this message `lparam` points to a `WINDOWPOS` the system owns.
+                unsafe { (*pos).flags |= SWP_NOZORDER };
+            }
+            LRESULT(0)
+        }
+        // The menu popups of the stage: dismissed by the timer of `open_popup`.
+        WM_TIMER => {
+            let _ = unsafe { EndMenu() };
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -393,6 +494,127 @@ unsafe extern "system" fn window_proc(
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Palette entry of the tooltip-like popup.
+pub const POPUP_PALETTE: usize = 9;
+
+/// Opens a popup, holds it for `spec.hold`, closes it.
+fn open_popup(stage: HWND, kind: Popup, spec: PopupSpec) -> PopupSpan {
+    match kind {
+        Popup::Menu => open_menu(stage, spec),
+        Popup::Tooltip => open_tooltip(spec),
+    }
+}
+
+/// A real menu: the system's `#32768` window, shown by `TrackPopupMenuEx` without a fade
+/// (`TPM_NOANIMATION`), ended by a timer message after `hold`. Runs the menu's own message
+/// loop, so the stage does nothing else meanwhile.
+fn open_menu(stage: HWND, spec: PopupSpec) -> PopupSpan {
+    let opened = qpc_100ns();
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+        return PopupSpan {
+            opened,
+            closed: qpc_100ns(),
+        };
+    };
+    for i in 1..=5usize {
+        let text = wide(&format!("Menu item {i}"));
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, i, PCWSTR(text.as_ptr())) };
+    }
+    unsafe { SetTimer(Some(stage), 1, spec.hold.as_millis() as u32, None) };
+    let _ = unsafe {
+        TrackPopupMenuEx(
+            menu,
+            (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NOANIMATION).0,
+            spec.x,
+            spec.y,
+            stage,
+            None,
+        )
+    };
+    let _ = unsafe { KillTimer(Some(stage), 1) };
+    let _ = unsafe { DestroyMenu(menu) };
+    PopupSpan {
+        opened,
+        closed: qpc_100ns(),
+    }
+}
+
+/// A tooltip-like window: topmost tool window, never activated, one solid colour.
+fn open_tooltip(spec: PopupSpec) -> PopupSpan {
+    let opened = qpc_100ns();
+    let failed = || PopupSpan {
+        opened,
+        closed: qpc_100ns(),
+    };
+    let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else {
+        return failed();
+    };
+    let class_name = wide("live-backdrop-popup");
+    let [r, g, b] = palette(POPUP_PALETTE);
+    let class = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(popup_proc),
+        hInstance: instance.into(),
+        hbrBackground: unsafe {
+            CreateSolidBrush(windows::Win32::Foundation::COLORREF(
+                u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16,
+            ))
+        },
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    unsafe { RegisterClassExW(&class) };
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            spec.x,
+            spec.y,
+            spec.w,
+            spec.h,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }) else {
+        return failed();
+    };
+    let insert_after = spec.below.map_or(HWND_TOPMOST, hwnd_from_value);
+    let opened = qpc_100ns();
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            spec.x,
+            spec.y,
+            spec.w,
+            spec.h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    sleep_pumping(spec.hold);
+    let _ = unsafe { DestroyWindow(hwnd) };
+    PopupSpan {
+        opened,
+        closed: qpc_100ns(),
+    }
+}
+
+unsafe extern "system" fn popup_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }

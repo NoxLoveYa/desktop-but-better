@@ -15,10 +15,10 @@
 use super::{
     analysis::{crop, diff_area, frame_stats, psnr},
     dump::write_bmp,
-    fidelity::clean_grab,
+    fidelity::{clean_grab, matching_frame, prepare},
     Report, TestEnv,
 };
-use crate::{glass::GlassMode, layout::stage_rect, shared::lock};
+use crate::{glass::GlassMode, layout::stage_rect, source::BackdropFrame};
 
 const MIN_STD: f64 = 2.0;
 const MAX_DIFF: u8 = 8;
@@ -26,19 +26,23 @@ const MAX_DIFF: u8 = 8;
 pub fn run(env: &TestEnv) -> Report {
     let mut rep = Report::new("LB1 gate 1: content");
     env.set_mode(GlassMode::PassThrough);
-    env.sleep(800);
+    prepare(env);
     env.registry.check("running");
-    let Some(frame) = lock(&env.shared.last_frame).clone() else {
-        return rep.abort("the source delivered no frame");
-    };
-    if frame.region != env.layout.region {
-        return rep.abort("the source frame has the wrong region");
-    }
-    let clean = match clean_grab(env) {
+    let (clean, grab_time) = match clean_grab(env) {
         Ok(c) => c,
         Err(e) => return rep.abort(e),
     };
-    let region = frame.region;
+    let Some((source, region, dt)) = matching_frame(env, grab_time, &clean) else {
+        return rep.abort("the source delivered no frame");
+    };
+    if region != env.layout.region {
+        return rep.abort("the source frame has the wrong region");
+    }
+    rep.line(format!(
+        "source frame captured {:.2} ms from the clean grab's compositor frame",
+        dt as f64 / 10_000.0
+    ));
+    let frame = BackdropFrame::new(region, source, grab_time + dt, 0);
     let (w, h) = (region.w, region.h);
 
     // The part of the region the stage covers, in region-local pixels.

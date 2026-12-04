@@ -18,8 +18,11 @@ use std::time::Duration;
 use super::{Report, TestEnv};
 use crate::{
     stage,
-    sys::win::{click_left, cursor_pos, set_cursor_pos, window_at},
+    sys::win::{click_at, cursor_pos, set_cursor_pos, window_at},
 };
+
+/// Clicks sent at each point.
+const CLICKS_PER_POINT: u32 = 5;
 
 pub fn run(env: &TestEnv) -> Report {
     let mut rep = Report::new("LB1 gate 3: click-through to the stage");
@@ -42,17 +45,18 @@ pub fn run(env: &TestEnv) -> Report {
         env.layout.region.y
     };
     // Outermost first: a click that something swallows must not disturb the next one.
+    // Rows 2 px inside each zone, so a click that lands one pixel off still counts for it.
     let points = [
         ("outside every window of ours (control)", env.probes.a.1, true, true),
         (
             "mirror reach ring, outside the glass window",
-            edge(w_edge, if below { 1 } else { 2 }),
+            edge(w_edge, if below { 2 } else { 3 }),
             true,
             true,
         ),
         (
             "glass window margin, outside the shape",
-            edge(g_edge, if below { 1 } else { 2 }),
+            edge(g_edge, if below { 2 } else { 3 }),
             true,
             true,
         ),
@@ -64,19 +68,41 @@ pub fn run(env: &TestEnv) -> Report {
 
     let saved = cursor_pos();
     for (label, y, must_reach, judged) in points {
-        set_cursor_pos(x, y);
-        thread::sleep(Duration::from_millis(60));
+        // One `SendInput` call moves the cursor and clicks: a hand on the real mouse (the owner
+        // may be using it while the spike is tested) cannot take it off the point in between.
         let hit = window_at(x, y);
         let before = stage::clicks();
-        let sent = click_left();
-        thread::sleep(Duration::from_millis(120));
-        let reached = stage::clicks() > before;
+        // Five clicks: a hand on the real mouse, or a program that holds the mouse capture,
+        // can swallow some of them; the point passes when any reaches the stage.
+        let mut sent = true;
+        for _ in 0..CLICKS_PER_POINT {
+            sent &= click_at(x, y);
+            thread::sleep(Duration::from_millis(60));
+        }
+        let reached_n = stage::clicks() - before;
+        let reached = reached_n > 0;
+        let placed = true;
+        let now = cursor_pos();
+        let who = if hit == stage_win {
+            " (the stage)"
+        } else if Some(hit) == env.registry.find("input") {
+            " (the glass input window)"
+        } else if Some(hit) == env.registry.find("glass") {
+            " (the glass window itself)"
+        } else if Some(hit) == env.registry.find("mirror") {
+            " (the mirror)"
+        } else {
+            ""
+        };
         let line = format!(
-            "{label} (y {y}): WindowFromPoint 0x{hit:X}{}, click sent {sent}, reached the stage {reached}",
-            if hit == stage_win { " (the stage)" } else { "" }
+            "{label} (y {y}): WindowFromPoint 0x{hit:X}{who}, {CLICKS_PER_POINT} clicks sent {sent} (cursor afterwards {now:?}), {reached_n} reached the stage",
         );
         if judged {
-            rep.check(label, sent && reached == must_reach, line);
+            // Both must agree: the system hit test (`WindowFromPoint` skips layered
+            // transparent windows like the real hit test) and the click itself.
+            let hit_ok = (hit == stage_win) == must_reach;
+            let click_ok = placed && sent && reached == must_reach;
+            rep.check(label, hit_ok && click_ok, line);
         } else {
             rep.line(format!("  [info] {line}"));
         }

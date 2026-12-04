@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW
 use crate::{
     cli::{Args, StageKind, TestKind},
     glass::{self, Glass, GlassMode, RenderOutcome},
+    input_window::InputWindow,
     layout::{self, Layout, Probes},
     selftest::{self, analysis::count_magenta, TestEnv},
     shared::{lock, Shared, UserEvent},
@@ -43,6 +44,8 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Running {
     window: Arc<Window>,
+    /// The input-only window shaped like the glass, above the glass.
+    input: InputWindow,
     glass: Glass,
     source: Box<dyn BackdropSource>,
     /// The stage, until a test driver takes it.
@@ -58,6 +61,18 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.source.stop();
+    }
+}
+
+impl Running {
+    /// Glass on top of every topmost window, the input window above it, the source's mirror
+    /// right under the glass.
+    fn raise_glass(&mut self) {
+        if let Some(hwnd) = win::hwnd_of(&self.window) {
+            win::raise_topmost(hwnd);
+        }
+        self.input.show_on_top();
+        self.source.glass_raised();
     }
 }
 
@@ -156,7 +171,17 @@ impl App {
             let content = match (args.test, args.stage) {
                 // A stripe survives a blurred source (LB1's host backdrop): the anim test
                 // reads one colour at rest, the bars of the drag test would not decode.
-                (Some(TestKind::Purity | TestKind::Anim), _) | (None, StageKind::Anim) => {
+                (
+                    Some(
+                        TestKind::Purity
+                        | TestKind::Anim
+                        | TestKind::Cadence
+                        | TestKind::Order
+                        | TestKind::Popups,
+                    ),
+                    _,
+                )
+                | (None, StageKind::Anim) => {
                     Content::Stripe(0)
                 }
                 _ => Content::Bars,
@@ -173,8 +198,12 @@ impl App {
         let window = glass::create_window(el, &lay)?;
         let hwnd = win::hwnd_of(&window).ok_or("no Win32 handle for the glass window")?;
         win::add_ex_style(hwnd, WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0);
-        glass::install_hit_test(&window, &params)?;
+        // Click-through: the glass window itself takes no input; an input-only window shaped
+        // like the glass does (see `hit_test.rs`).
+        glass::make_click_through(&window)?;
+        let input = InputWindow::create(el, &lay, &params)?;
         self.registry.register("glass", hwnd.0 as isize);
+        self.registry.register("input", input.hwnd());
         self.registry.check("start");
         let mut gl = Glass::new(window.clone(), lay, &params)?;
         let mode = match args.test {
@@ -184,7 +213,12 @@ impl App {
                 | TestKind::Fidelity
                 | TestKind::Content
                 | TestKind::Clicks
-                | TestKind::Visibility,
+                | TestKind::Visibility
+                | TestKind::Cadence
+                | TestKind::Order
+                | TestKind::Popups
+                | TestKind::Shadow
+                | TestKind::Desktop,
             ) => GlassMode::PassThrough,
             Some(TestKind::Purity) => GlassMode::Magenta,
             _ if args.passthrough => GlassMode::PassThrough,
@@ -207,7 +241,10 @@ impl App {
         self.shared
             .keep_last
             .store(
-                matches!(args.test, Some(TestKind::Fidelity | TestKind::Content)),
+                matches!(
+                    args.test,
+                    Some(TestKind::Fidelity | TestKind::Content | TestKind::Shadow)
+                ),
                 Ordering::SeqCst,
             );
 
@@ -215,17 +252,24 @@ impl App {
         let mut source = source::create(args.source)?;
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         let wake = {
-            let (proxy, signal) = (self.proxy.clone(), signal.clone());
+            let (proxy, signal, shared) = (self.proxy.clone(), signal.clone(), self.shared.clone());
             Wake::new(move || {
                 let (flag, cond) = &*signal;
                 *lock(flag) = true;
                 cond.notify_all();
-                let _ = proxy.send_event(UserEvent::SourceWake);
+                // Coalesced: one event in the queue at a time, however many frames arrive
+                // while the UI thread is busy presenting (a source at the compositor rate
+                // otherwise piles up events and every later event, a re-raise included,
+                // waits behind them: LB2 measured seconds).
+                if !shared.wake_pending.swap(true, Ordering::SeqCst) {
+                    let _ = proxy.send_event(UserEvent::SourceWake);
+                }
             })
         };
         let ctx = SourceContext {
             monitor: mon,
             glass_hwnd: hwnd.0 as isize,
+            own_windows: vec![hwnd.0 as isize, input.hwnd()],
             hide: args.hide,
             poke: args.poke,
             registry: self.registry.clone(),
@@ -259,6 +303,7 @@ impl App {
         }
         let mut running = Running {
             window,
+            input,
             glass: {
                 // Upload the first frame before the glass is visible, so it is already
                 // drawn over the backdrop on its first visible frame.
@@ -283,8 +328,7 @@ impl App {
             ));
         }
         running.window.set_visible(true);
-        win::raise_topmost(hwnd);
-        running.source.glass_raised();
+        running.raise_glass();
         let focus_after = win::foreground();
         println!(
             "keyboard focus: 0x{focus_before:X} before, 0x{focus_after:X} after the windows appeared{}",
@@ -302,6 +346,8 @@ impl App {
         let Some(run) = self.run.as_mut() else {
             return;
         };
+        // Before `take`: a frame that arrives after this line queues the next wake-up.
+        self.shared.wake_pending.store(false, Ordering::SeqCst);
         if let Some(frame) = run.source.take() {
             take_frame(&self.shared, &mut run.glass, &mut *run.source, frame);
         }
@@ -354,6 +400,17 @@ impl App {
             if let Some(stage) = &run.stage {
                 // Cancelled when the stage is dropped at exit.
                 drop(stage.run_async(Script::AnimFor(Duration::from_secs(24 * 3600))));
+            }
+        }
+        if self.args.stage == StageKind::Drag {
+            if let Some(stage) = &run.stage {
+                // Bursts of 12 moves with a short rest, until the stage is dropped at exit.
+                drop(stage.run_async(Script::Drag {
+                    runs: u32::MAX,
+                    steps: 12,
+                    dx: 8,
+                    gap: Duration::from_millis(40),
+                }));
             }
         }
         if let Some(secs) = self.args.run_secs {
@@ -433,6 +490,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::SourceWake | UserEvent::Redraw => self.draw(),
+            UserEvent::RaiseGlass => {
+                if let Some(run) = self.run.as_mut() {
+                    run.raise_glass();
+                }
+            }
             UserEvent::Quit => {
                 if self.args.test.is_none() {
                     self.registry.check("exit");

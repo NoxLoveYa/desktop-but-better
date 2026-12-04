@@ -113,6 +113,9 @@ pub struct SourceContext {
     pub monitor: MonitorInfo,
     /// The glass window (`HWND` as an integer): a mirror stacks itself under it.
     pub glass_hwnd: isize,
+    /// Windows of ours that are never part of the backdrop (the glass and its input
+    /// window); the mirror adds itself.
+    pub own_windows: Vec<isize>,
     pub hide: HideMode,
     pub poke: PokeMode,
     /// Register every window the source creates, for the A1 check.
@@ -148,6 +151,112 @@ impl BackdropFrame {
     }
 }
 
+/// A pixel of the source's region, in region-local pixels, read from every OS frame.
+pub type ProbePoint = (u32, u32);
+
+/// The colours at the probe points of one OS frame.
+#[derive(Clone, Debug)]
+pub struct ProbeSample {
+    /// `SystemRelativeTime` of the OS frame, 100 ns, the clock of `win::qpc_100ns`.
+    pub time: i64,
+    pub rgb: Vec<[u8; 3]>,
+    /// Smallest alpha at the probe points (what DWM drew into the window: 255 where a
+    /// thumbnail covers, 0 where nothing does).
+    pub alpha_min: u8,
+}
+
+/// A test asks the source to record, for every frame the OS delivers (not only the ones the
+/// harness takes), the colour at a few points. While it is on, the source also reads frames
+/// the dirty-region report calls clean.
+#[derive(Debug, Default)]
+pub struct ProbeLog {
+    on: std::sync::atomic::AtomicBool,
+    points: std::sync::Mutex<Vec<ProbePoint>>,
+    samples: std::sync::Mutex<Vec<ProbeSample>>,
+}
+
+impl ProbeLog {
+    pub fn start(&self, points: Vec<ProbePoint>) {
+        *self.points.lock().unwrap_or_else(|p| p.into_inner()) = points;
+        self.samples.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.on.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops recording and returns the samples.
+    pub fn finish(&self) -> Vec<ProbeSample> {
+        self.on.store(false, Ordering::SeqCst);
+        std::mem::take(&mut *self.samples.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    pub fn points(&self) -> Vec<ProbePoint> {
+        self.points.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn push(&self, sample: ProbeSample) {
+        self.samples.lock().unwrap_or_else(|p| p.into_inner()).push(sample);
+    }
+}
+
+/// The last few frames the OS delivered, in full, with their capture times (tests only):
+/// the fidelity tests compare the clean monitor grab with the mirror frame of the *same*
+/// compositor frame, so live content behind the glass does not count as a difference.
+#[derive(Debug, Default)]
+pub struct FrameRing {
+    on: std::sync::atomic::AtomicBool,
+    frames: std::sync::Mutex<std::collections::VecDeque<(i64, Vec<u8>)>>,
+}
+
+/// How many frames the ring keeps.
+const RING_LEN: usize = 64;
+
+impl FrameRing {
+    pub fn start(&self) {
+        self.frames.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.on.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    pub fn push(&self, time: i64, bgra: &[u8]) {
+        let mut frames = self.frames.lock().unwrap_or_else(|p| p.into_inner());
+        if frames.len() == RING_LEN {
+            frames.pop_front();
+        }
+        frames.push_back((time, bgra.to_vec()));
+    }
+
+    /// The frame whose capture time is closest to `time`, and how far from it (100 ns).
+    pub fn closest(&self, time: i64) -> Option<(Vec<u8>, i64)> {
+        let frames = self.frames.lock().unwrap_or_else(|p| p.into_inner());
+        frames
+            .iter()
+            .min_by_key(|(t, _)| (t - time).abs())
+            .map(|(t, f)| (f.clone(), t - time))
+    }
+
+    /// Every kept frame whose capture time is within `span` (100 ns) of `time`, as `(offset,
+    /// frame)` with the offset from `time`.
+    pub fn around(&self, time: i64, span: i64) -> Vec<(i64, Vec<u8>)> {
+        let frames = self.frames.lock().unwrap_or_else(|p| p.into_inner());
+        frames
+            .iter()
+            .filter(|(t, _)| (t - time).abs() <= span)
+            .map(|(t, f)| (t - time, f.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.frames.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+}
+
 /// Counters a source updates from any thread; the test driver reads them without touching
 /// the source.
 #[derive(Debug, Default)]
@@ -156,6 +265,13 @@ pub struct SourceCounters {
     pub os_frames: AtomicU64,
     /// Frames the source made available through `take` (new content).
     pub published: AtomicU64,
+    /// Frames the OS delivered that were closed unread because the handler was still busy
+    /// with an older one (a source slower than the compositor drops frames here).
+    pub skipped: AtomicU64,
+    /// Per-OS-frame colour probes (tests only).
+    pub probe: ProbeLog,
+    /// The last few full frames (tests only).
+    pub ring: FrameRing,
 }
 
 impl SourceCounters {
@@ -238,7 +354,7 @@ pub fn create(kind: SourceKind) -> Result<Box<dyn BackdropSource>, String> {
         SourceKind::Snapshot => Ok(Box::new(crate::snapshot::SnapshotSource::new())),
         SourceKind::Monitor => Ok(Box::new(crate::leaky::LeakyMonitorSource::new())),
         SourceKind::MirrorBackdrop => Ok(Box::new(crate::mirror::MirrorSource::host_backdrop())),
-        SourceKind::MirrorThumbs => Err("mirror-thumbs is package LB2, not built yet".into()),
+        SourceKind::MirrorThumbs => Ok(Box::new(crate::mirror::MirrorSource::thumbnails())),
         SourceKind::PerWindow => Err("per-window is package LB3, not built yet".into()),
     }
 }
@@ -262,13 +378,51 @@ mod tests {
 
     #[test]
     fn unbuilt_sources_say_which_package_builds_them() {
-        for (kind, package) in [
-            (SourceKind::MirrorThumbs, "LB2"),
-            (SourceKind::PerWindow, "LB3"),
-        ] {
-            let err = create(kind).err().expect("not built yet");
-            assert!(err.contains(package), "{err}");
+        let err = create(SourceKind::PerWindow).err().expect("not built yet");
+        assert!(err.contains("LB3"), "{err}");
+        assert!(create(SourceKind::MirrorThumbs).is_ok());
+    }
+
+    #[test]
+    fn ring_keeps_the_newest_and_finds_the_closest() {
+        let ring = FrameRing::default();
+        assert!(ring.closest(5).is_none());
+        for t in 0..(RING_LEN as i64 + 10) {
+            ring.push(t * 10, &[t as u8]);
         }
+        assert_eq!(ring.len(), RING_LEN);
+        // The oldest ten were dropped; time 123 is closest to frame 12 (time 120).
+        let (f, dt) = ring.closest(123).unwrap();
+        assert_eq!((f[0], dt), (12, -3));
+        // A time before the oldest kept frame gives the oldest.
+        assert_eq!(ring.closest(0).unwrap().0[0], 10);
+        let (f, dt) = ring.closest(1_000_000).unwrap();
+        assert_eq!(f[0] as usize, RING_LEN + 9);
+        assert!(dt < 0);
+        // Frames within a span of a time, with their offsets.
+        let near = ring.around(123, 30);
+        assert_eq!(near.iter().map(|(dt, _)| *dt).collect::<Vec<_>>(), vec![-23, -13, -3, 7, 17, 27]);
+        assert!(!ring.is_on());
+        ring.start();
+        assert!(ring.is_on() && ring.len() == 0);
+    }
+
+    #[test]
+    fn probe_log_records_only_while_on() {
+        let log = ProbeLog::default();
+        assert!(!log.is_on());
+        log.start(vec![(1, 2)]);
+        assert!(log.is_on());
+        assert_eq!(log.points(), vec![(1, 2)]);
+        log.push(ProbeSample {
+            time: 5,
+            rgb: vec![[1, 2, 3]],
+            alpha_min: 255,
+        });
+        let got = log.finish();
+        assert!(!log.is_on());
+        assert_eq!(got.len(), 1);
+        assert!(log.finish().is_empty());
     }
 
     #[test]

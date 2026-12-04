@@ -103,8 +103,18 @@ pub fn run(env: &TestEnv, kind: Kind) -> Report {
             gap: GAP,
         },
     };
+    // The source's own series at B's place (every OS frame, before the glass): splits the
+    // lag into "source" and "glass path" (upload, present, DWM). Region-local pixel of B.
+    let region = env.layout.region;
+    let b = env.probes.b;
+    let local = (
+        (b.0 - region.x).clamp(0, region.w as i32 - 1) as u32,
+        (b.1 - region.y).clamp(0, region.h as i32 - 1) as u32,
+    );
+    env.counters.probe.start(vec![local]);
     let spans = stage.run(script);
     env.sleep(500);
+    let source_samples = env.counters.probe.finish();
     let frames = watcher.finish();
     if frames.len() < 4 {
         return rep.abort(format!("only {} watcher frames", frames.len()));
@@ -134,6 +144,30 @@ pub fn run(env: &TestEnv, kind: Kind) -> Report {
     ));
     let t0 = frames[0].time;
     per_run_lines(&rep, &spans, &samples, &b, t0, period);
+
+    // Source side only: the mirror's own frames (a source that does not feed the probe log,
+    // like the snapshot, has none).
+    if !source_samples.is_empty() {
+        let series: Vec<(i64, [u8; 3])> = source_samples.iter().map(|s| (s.time, s.rgb[0])).collect();
+        let at_source = super::analysis::series_changes(&series);
+        let source_samples_matched = match_samples(&a, &at_source, period);
+        let source_csv = csv(&source_samples_matched, t0, period);
+        let source_path = env.out_path(&format!("latency-{name}-{}-source.csv", env.source_slug()));
+        let _ = fs::write(&source_path, source_csv);
+        let source_lags = summarise(&source_samples_matched, period);
+        rep.line(format!(
+            "source side only (mirror frames before the glass): {} of {} steps seen, lag p50 {:.1} ms ({} frames), p95 {:.1} ms ({} frames), max {:.1} ms ({} frames); {} mirror frames",
+            source_lags.matched,
+            source_lags.total,
+            source_lags.p50_ms,
+            source_lags.p50_frames,
+            source_lags.p95_ms,
+            source_lags.p95_frames,
+            source_lags.max_ms,
+            source_lags.max_frames,
+            source_samples.len()
+        ));
+    }
 
     if stats.matched > 0 {
         rep.line(format!(

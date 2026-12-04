@@ -26,10 +26,10 @@ use std::{
 use crate::{
     layout::Region,
     selftest::{
-        analysis::{crop, fill_off_monitor, frame_stats},
+        analysis::{crop, fill_off_monitor, frame_stats, FrameStats},
         dump::write_bmp,
     },
-    source::{BackdropFrame, SourceCounters, Wake},
+    source::{BackdropFrame, ProbeSample, SourceCounters, Wake},
     sys::{
         capture::{item_for_window, lock, CaptureSession, D3d, FrameView, Reader, SessionOptions},
         win::MonitorInfo,
@@ -82,18 +82,34 @@ struct Handler {
     started: std::time::Instant,
     /// `LB_ALLOW_UNSETTLED=1`: publish frames that are still fading in (diagnostics).
     allow_unsettled: bool,
+    /// LB1: drop frames whose alpha is below `READY_ALPHA` (the host backdrop's fade-in).
+    /// LB2 publishes every frame: a thumbnail mirror has no fade-in, and holes (alpha 0,
+    /// where no thumbnail covers the mirror) are reported by the probe log, not dropped.
+    require_opaque: bool,
+}
+
+/// How a window feed treats the frames of its window.
+#[derive(Clone, Copy, Debug)]
+pub struct FeedOptions {
+    pub require_opaque: bool,
+    /// `MinUpdateInterval` in microseconds; `None` is one refresh period.
+    pub min_update_us: Option<i64>,
 }
 
 impl Handler {
     fn on_frame(&mut self, d3d: &D3d, frame: &FrameView) {
         self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .skipped
+            .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
         let region = *lock(&self.shared.region);
         let first = self.published == 0;
         let clean = frame.dirty_count == Some(0);
+        let probing = self.counters.probe.is_on() || self.counters.ring.is_on();
         {
             let mut s = lock(&self.shared.stats);
             s.os_frames += 1;
-            if clean && !first && !self.verify {
+            if clean && !first && !self.verify && !probing {
                 s.clean += 1;
                 return;
             }
@@ -117,9 +133,21 @@ impl Handler {
 
         // What DWM drew into the window (the part on the monitor), before any fix-up.
         let valid = valid_rect(region, &self.monitor);
-        let raw = match valid {
-            Some(v) => frame_stats(&crop(&bgra, region.w, v)),
-            None => frame_stats(&bgra),
+        // The statistics are a pass over the whole frame (slow in a debug build): only the
+        // first frames (the log) and the host backdrop's settle gate need them.
+        let raw = if self.require_opaque || self.logged < 12 {
+            match valid {
+                Some(v) => frame_stats(&crop(&bgra, region.w, v)),
+                None => frame_stats(&bgra),
+            }
+        } else {
+            FrameStats {
+                alpha_min: 255,
+                alpha_mean: 255.0,
+                luma_mean: 0.0,
+                luma_std: 0.0,
+                first_rgb: [0; 3],
+            }
         };
         // Log the first frames and every frame whose coarse content class changed.
         let class = (raw.alpha_min, (raw.luma_mean * 4.0) as i64, (raw.luma_std * 4.0) as i64);
@@ -143,11 +171,33 @@ impl Handler {
         if first {
             self.dump_first(&bgra, region);
         }
+        if self.counters.probe.is_on() {
+            let points = self.counters.probe.points();
+            let mut alpha_min = 255u8;
+            let rgb = points
+                .iter()
+                .map(|&(x, y)| {
+                    let i = (y as usize * region.w as usize + x as usize) * 4;
+                    match bgra.get(i..i + 4) {
+                        Some(p) => {
+                            alpha_min = alpha_min.min(p[3]);
+                            [p[2], p[1], p[0]]
+                        }
+                        None => [0; 3],
+                    }
+                })
+                .collect();
+            self.counters.probe.push(ProbeSample {
+                time: frame.time,
+                rgb,
+                alpha_min,
+            });
+        }
 
         // DWM fades the host backdrop in after the window is shown (alpha 147 -> 255 over
         // about 60 frames on this machine); a frame that is still partly transparent is
         // darker than the screen. Such frames are not published.
-        if raw.alpha_min < READY_ALPHA && !self.allow_unsettled {
+        if self.require_opaque && raw.alpha_min < READY_ALPHA && !self.allow_unsettled {
             lock(&self.shared.stats).unsettled += 1;
             *lock(&self.shared.spare) = bgra;
             return;
@@ -165,6 +215,9 @@ impl Handler {
         }
         for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
+        }
+        if self.counters.ring.is_on() {
+            self.counters.ring.push(frame.time, &bgra);
         }
 
         if self.verify && !first {
@@ -241,6 +294,7 @@ impl WindowFeed {
         wake: Wake,
         counters: Arc<SourceCounters>,
         out: PathBuf,
+        options: FeedOptions,
     ) -> Result<Self, String> {
         let shared = Arc::new(Shared {
             region: Mutex::new(region),
@@ -264,6 +318,7 @@ impl WindowFeed {
             last_class: (0, 0, 0),
             started: std::time::Instant::now(),
             allow_unsettled: std::env::var_os("LB_ALLOW_UNSETTLED").is_some(),
+            require_opaque: options.require_opaque,
         };
         let item = item_for_window(hwnd)?;
         let size = item.Size().map_err(|e| format!("item size: {e}"))?;
@@ -271,7 +326,15 @@ impl WindowFeed {
             "mirror capture item: {}x{} (window {}x{}), verify dirty {verify}",
             size.Width, size.Height, region.w, region.h
         );
-        let period = 10_000_000 / i64::from(monitor.refresh_hz.max(1));
+        // `MinUpdateInterval`: the source's choice (`FeedOptions`), else one refresh period;
+        // `LB_MIN_UPDATE_US` overrides both. LB2 found that a cap equal to the period drops
+        // about one frame in five (a frame that arrives a little early is skipped), so the
+        // thumbnail mirror asks for 1 ms.
+        let period = std::env::var("LB_MIN_UPDATE_US")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .or(options.min_update_us)
+            .map_or(10_000_000 / i64::from(monitor.refresh_hz.max(1)), |us| us * 10);
         let session = CaptureSession::start(
             D3d::new()?,
             item,

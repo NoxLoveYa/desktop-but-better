@@ -16,6 +16,9 @@ pub enum UserEvent {
     SourceWake,
     /// Draw again (the glass mode changed).
     Redraw,
+    /// Put the glass (and its input window, and the source's mirror) back on top: a test
+    /// stands in for the shell re-raising the bar after a popup of another program opened.
+    RaiseGlass,
     /// End the run (Ctrl+C, end of a test, `--run-secs`).
     Quit,
 }
@@ -41,6 +44,8 @@ pub struct Shared {
     pub glass_frames: AtomicU64,
     /// Frames taken from the source and uploaded.
     pub source_frames: AtomicU64,
+    /// A `SourceWake` event is queued and not yet handled (wake-ups are coalesced).
+    pub wake_pending: AtomicBool,
     mode: AtomicU8,
     /// Count magenta pixels in every source frame (purity test only: it costs a pass over
     /// the frame).

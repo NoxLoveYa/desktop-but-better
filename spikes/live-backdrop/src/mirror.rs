@@ -1,7 +1,14 @@
-//! LB1: the mirror source. A window of ours sits directly under the glass, covers the region
-//! (glass + draw margin + blur reach), is filled by DWM (M1: the host backdrop brush,
-//! `mirror_backdrop.rs`) and is captured alone with `CreateForWindow` (`wgc.rs`). The glass
-//! is above the mirror, so it is never in the mirror's pixels: no feedback, no affinity.
+//! The mirror source (LB1 and LB2). A window of ours sits directly under the glass, covers the
+//! region (glass + draw margin + blur reach), is filled by DWM and is captured alone with
+//! `CreateForWindow` (`wgc.rs`). The glass is above the mirror, so it is never in the mirror's
+//! pixels: no feedback, no affinity.
+//!
+//! What fills the mirror is the only difference between the two sources:
+//!
+//! * `mirror-backdrop` (LB1, M1): a Windows.UI.Composition sprite painted with the host
+//!   backdrop brush (`mirror_backdrop.rs`): a negative result, see the README;
+//! * `mirror-thumbs` (LB2, M2): one DWM thumbnail per window behind the region, kept in z-order
+//!   by WinEvents (`mirror_thumbs.rs`, `windows_set.rs`).
 //!
 //! This file owns the window: its styles, its place in the z-order and the hide variants
 //! (`--hide`):
@@ -10,9 +17,6 @@
 //! * `under`: uncloaked right under the glass, click-through;
 //! * `offscreen`: moved off every monitor;
 //! * `alpha`: a layered window at 1/255 opacity.
-//!
-//! Which of them still gives the capture a host backdrop is the LB1 question: the source
-//! logs what the first frames contain, the content gate (`--test content`) judges it.
 
 use std::sync::Arc;
 
@@ -27,7 +31,7 @@ use windows::{
             LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
             WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            WS_POPUP, WINDOW_EX_STYLE,
         },
     },
 };
@@ -35,12 +39,16 @@ use windows::{
 use crate::{
     layout::Region,
     mirror_backdrop::HostBackdrop,
+    mirror_thumbs::{
+        self, ThumbTracker, TrackerShared, TrackerStats, CMD_REBUILD, CMD_REGION,
+    },
     source::{BackdropFrame, BackdropSource, HideMode, SourceContext, SourceCounters},
     sys::{
         affinity::Registry,
         win::{hwnd_from_value, set_cloak},
     },
-    wgc::WindowFeed,
+    wgc::{FeedOptions, WindowFeed},
+    windows_set::{self, WinEventWatcher},
 };
 
 /// `HTTRANSPARENT`: the hit test passes to the window below.
@@ -71,8 +79,9 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// The mirror window, created on the calling (UI) thread.
-fn create_window(region: Region, hide: HideMode) -> Result<HWND, String> {
+/// The mirror window, created on the calling (UI) thread. `redirect` keeps the window's
+/// redirection bitmap (the thumbnail mirror may need one: `LB_MIRROR_REDIRECT=1`).
+fn create_window(region: Region, hide: HideMode, redirect: bool) -> Result<HWND, String> {
     let instance =
         unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class_name = wide("live-backdrop-mirror");
@@ -89,12 +98,11 @@ fn create_window(region: Region, hide: HideMode) -> Result<HWND, String> {
     // Layered + transparent: the system hit test skips the window altogether, also for
     // windows of other threads (`HTTRANSPARENT` from the window proc only reaches windows of
     // the same thread; the click-through check of LB1 measured that).
-    let ex = WS_EX_TOPMOST
-        | WS_EX_TOOLWINDOW
-        | WS_EX_NOACTIVATE
-        | WS_EX_NOREDIRECTIONBITMAP
-        | WS_EX_LAYERED
-        | WS_EX_TRANSPARENT;
+    let mut ex: WINDOW_EX_STYLE =
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    if !redirect {
+        ex |= WS_EX_NOREDIRECTIONBITMAP;
+    }
     let (x, y) = if hide == HideMode::Offscreen {
         (OFFSCREEN, OFFSCREEN)
     } else {
@@ -120,21 +128,46 @@ fn create_window(region: Region, hide: HideMode) -> Result<HWND, String> {
     .map_err(|e| format!("CreateWindowExW (mirror): {e}"))
 }
 
-/// The LB1 source: mirror window + host backdrop + window capture.
+/// A window the size of `region`, off every monitor, layered and click-through, shown: a
+/// destination for tests that put a thumbnail of something into it and capture it.
+pub fn create_hidden_window(region: Region) -> Result<HWND, String> {
+    let hwnd = create_window(region, HideMode::Offscreen, false)?;
+    unsafe { SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA) }
+        .map_err(|e| format!("SetLayeredWindowAttributes: {e}"))?;
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    Ok(hwnd)
+}
+
+/// What fills the mirror window.
+enum Fill {
+    Host,
+    Thumbs,
+}
+
+/// The thumbnail mirror's tracker thread and what it shares.
+struct Tracking {
+    watcher: WinEventWatcher,
+    shared: Arc<mirror_thumbs::TrackerShared>,
+}
+
+/// The mirror source: mirror window + (host backdrop | thumbnails) + window capture.
 pub struct MirrorSource {
+    fill: Fill,
     hide: HideMode,
     hwnd: Option<HWND>,
     glass: isize,
     region: Region,
     backdrop: Option<HostBackdrop>,
+    tracking: Option<Tracking>,
     feed: Option<WindowFeed>,
     registry: Option<Registry>,
     counters: Arc<SourceCounters>,
 }
 
 impl MirrorSource {
-    pub fn host_backdrop() -> Self {
+    fn new(fill: Fill) -> Self {
         Self {
+            fill,
             hide: HideMode::Cloak,
             hwnd: None,
             glass: 0,
@@ -145,10 +178,21 @@ impl MirrorSource {
                 h: 0,
             },
             backdrop: None,
+            tracking: None,
             feed: None,
             registry: None,
             counters: Arc::new(SourceCounters::default()),
         }
+    }
+
+    /// LB1: the host backdrop mirror.
+    pub fn host_backdrop() -> Self {
+        Self::new(Fill::Host)
+    }
+
+    /// LB2: the thumbnail mirror.
+    pub fn thumbnails() -> Self {
+        Self::new(Fill::Thumbs)
     }
 
     /// Stacks the mirror directly below the glass without moving or activating either.
@@ -185,30 +229,68 @@ impl MirrorSource {
             r.bottom - r.top
         )
     }
+
+    /// Thumbnail mirror: the tracker thread (WinEvent hooks and the thumbnails).
+    fn start_tracking(&mut self, ctx: &SourceContext, hwnd: isize, region: Region) -> Result<(), String> {
+        let shared = Arc::new(TrackerShared {
+            region: std::sync::Mutex::new(region),
+            stats: TrackerStats::default(),
+            last_list: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut own = ctx.own_windows.clone();
+        own.push(ctx.glass_hwnd);
+        own.push(hwnd);
+        let thread_shared = shared.clone();
+        let watcher = WinEventWatcher::start(move || {
+            let mut tracker = ThumbTracker::new(hwnd, own, region, thread_shared);
+            Ok(move |event| tracker.handle(event))
+        })?;
+        let list = shared
+            .last_list
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        println!("thumbnail mirror: {} windows behind the region (bottom to top):", list.len());
+        for line in windows_set::describe(&list) {
+            println!("    {line}");
+        }
+        println!("desktop windows:");
+        for line in mirror_thumbs::desktop_tree() {
+            println!("    {line}");
+        }
+        self.tracking = Some(Tracking { watcher, shared });
+        Ok(())
+    }
 }
 
 impl BackdropSource for MirrorSource {
     fn name(&self) -> &'static str {
-        "mirror-backdrop"
+        match self.fill {
+            Fill::Host => "mirror-backdrop",
+            Fill::Thumbs => "mirror-thumbs",
+        }
     }
 
     fn start(&mut self, ctx: &SourceContext, region: Region) -> Result<(), String> {
         self.hide = ctx.hide;
         self.glass = ctx.glass_hwnd;
         self.region = region;
-        let hwnd = create_window(region, ctx.hide)?;
+        let redirect = std::env::var_os("LB_MIRROR_REDIRECT").is_some();
+        let hwnd = create_window(region, ctx.hide, redirect)?;
         self.hwnd = Some(hwnd);
         self.registry = Some(ctx.registry.clone());
         ctx.registry.register("mirror", hwnd.0 as isize);
         ctx.registry.check("start (mirror)");
 
-        // Show it below the glass (which is still hidden), host backdrop attached.
+        // Show it below the glass (which is still hidden), fill attached.
         self.stack_under_glass();
-        self.backdrop = Some(HostBackdrop::attach(
-            hwnd.0 as isize,
-            (region.w, region.h),
-            ctx.poke,
-        )?);
+        if matches!(self.fill, Fill::Host) {
+            self.backdrop = Some(HostBackdrop::attach(
+                hwnd.0 as isize,
+                (region.w, region.h),
+                ctx.poke,
+            )?);
+        }
         // The layered attribute makes the window drawn at all: full opacity, or 1/255 for
         // the `alpha` hide variant.
         let opacity = if ctx.hide == HideMode::Alpha { 1 } else { 255 };
@@ -219,8 +301,16 @@ impl BackdropSource for MirrorSource {
         if ctx.hide == HideMode::Cloak {
             set_cloak(hwnd, true)?;
         }
-        println!("{} (hide {:?})", self.describe(), ctx.hide);
+        println!(
+            "{} (hide {:?}, redirection bitmap {redirect})",
+            self.describe(),
+            ctx.hide
+        );
         crate::sys::win::dwm_flush();
+        if matches!(self.fill, Fill::Thumbs) {
+            self.start_tracking(ctx, hwnd.0 as isize, region)?;
+            crate::sys::win::dwm_flush();
+        }
 
         self.feed = Some(WindowFeed::start(
             hwnd.0 as isize,
@@ -229,6 +319,10 @@ impl BackdropSource for MirrorSource {
             ctx.wake.clone(),
             self.counters.clone(),
             ctx.out.clone(),
+            FeedOptions {
+                require_opaque: matches!(self.fill, Fill::Host),
+                min_update_us: matches!(self.fill, Fill::Thumbs).then_some(1000),
+            },
         )?);
         Ok(())
     }
@@ -239,13 +333,13 @@ impl BackdropSource for MirrorSource {
 
     fn set_region(&mut self, region: Region) {
         // Not exercised by the harness (the glass does not move): the mirror follows by
-        // moving and resizing, the sprite follows the size, and a new session is made at
-        // the new size.
+        // moving and resizing, the sprite or the thumbnails follow the size, and a new
+        // session is made at the new size.
         if region == self.region {
             return;
         }
         self.region = region;
-        let (Some(hwnd), Some(backdrop)) = (self.hwnd, self.backdrop.as_ref()) else {
+        let Some(hwnd) = self.hwnd else {
             return;
         };
         let (x, y) = if self.hide == HideMode::Offscreen {
@@ -264,7 +358,13 @@ impl BackdropSource for MirrorSource {
                 SWP_NOACTIVATE,
             )
         };
-        backdrop.resize((region.w, region.h));
+        if let Some(backdrop) = self.backdrop.as_ref() {
+            backdrop.resize((region.w, region.h));
+        }
+        if let Some(t) = self.tracking.as_ref() {
+            *t.shared.region.lock().unwrap_or_else(|p| p.into_inner()) = region;
+            t.watcher.post(CMD_REGION);
+        }
     }
 
     fn take(&mut self) -> Option<BackdropFrame> {
@@ -283,6 +383,10 @@ impl BackdropSource for MirrorSource {
 
     fn glass_raised(&mut self) {
         self.stack_under_glass();
+        if let Some(t) = self.tracking.as_ref() {
+            // Which windows are below the mirror may have changed.
+            t.watcher.post(CMD_REBUILD);
+        }
         println!("mirror stacked under the glass: {}", self.describe());
     }
 
@@ -297,6 +401,21 @@ impl BackdropSource for MirrorSource {
         }
         self.feed = None;
         self.backdrop = None;
+        if let Some(mut t) = self.tracking.take() {
+            use std::sync::atomic::Ordering::Relaxed;
+            t.watcher.stop();
+            let s = &t.shared.stats;
+            println!(
+                "thumbnail tracker: {} rebuilds ({} thumbnails registered), {} moves applied, {} moves ignored, {} ms in the handler; WinEvent callbacks {} of which {} for top-level windows",
+                s.rebuilds.load(Relaxed),
+                s.registered.load(Relaxed),
+                s.moves.load(Relaxed),
+                s.ignored_moves.load(Relaxed),
+                s.busy_ns.load(Relaxed) / 1_000_000,
+                t.watcher.stats.callbacks.load(Relaxed),
+                t.watcher.stats.delivered.load(Relaxed),
+            );
+        }
         if let Some(hwnd) = self.hwnd.take() {
             if let Some(registry) = &self.registry {
                 registry.unregister(hwnd.0 as isize);

@@ -1,8 +1,9 @@
 //! The glass window and what draws into it.
 //!
 //! * The window: borderless, topmost, `WS_EX_NOREDIRECTIONBITMAP`, never activated, with the
-//!   size of the glass plus its draw margin (`layout::Layout::window`). Clicks outside the
-//!   glass shape fall through (`hit_test`).
+//!   size of the glass plus its draw margin (`layout::Layout::window`). It takes no input at
+//!   all (`make_click_through`); an input-only window shaped like the glass does
+//!   (`input_window.rs`, `hit_test.rs`), so clicks outside the glass shape fall through.
 //! * The surface: wgpu's DX12 backend with `Dx12SwapchainKind::DxgiFromVisual` makes a
 //!   DirectComposition swap chain with premultiplied alpha, so only the glass is drawn and
 //!   the real desktop shows through everywhere else (as in glass-preview).
@@ -30,12 +31,7 @@ use winit::{
     window::{Window, WindowLevel},
 };
 
-use crate::{
-    hit_test::{self, Shape},
-    layout::Layout,
-    source::BackdropFrame,
-    sys::win,
-};
+use crate::{layout::Layout, source::BackdropFrame};
 
 /// The backdrop texture format: captures are BGRA, the shaders sample it as RGBA.
 const BACKDROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -90,10 +86,13 @@ pub fn create_window(el: &ActiveEventLoop, layout: &Layout) -> Result<Arc<Window
     Ok(Arc::new(window))
 }
 
-/// Installs the click-through hit test for the glass shape.
-pub fn install_hit_test(window: &Window, params: &GlassParams) -> Result<(), String> {
-    let hwnd = win::hwnd_of(window).ok_or("no Win32 window handle")?;
-    hit_test::install(hwnd, Shape::from_params(params))
+/// Makes the visible glass window click-through everywhere (`WS_EX_LAYERED |
+/// WS_EX_TRANSPARENT`, winit's `set_cursor_hittest(false)`); the input window
+/// (`input_window.rs`) takes the clicks on the glass shape.
+pub fn make_click_through(window: &Window) -> Result<(), String> {
+    window
+        .set_cursor_hittest(false)
+        .map_err(|e| format!("set_cursor_hittest(false): {e}"))
 }
 
 /// How the glass reaches the screen, printed at start.

@@ -293,6 +293,10 @@ pub struct FrameView {
     /// Number of dirty rectangles the frame reports (`DirtyRegionMode::ReportOnly`); `None`
     /// when the session did not ask for them or the OS does not offer them.
     pub dirty_count: Option<u32>,
+    /// Frames of the same batch that were closed unread because a newer one was waiting
+    /// (the handler was still busy with the one before): the OS delivered
+    /// `1 + skipped_before` frames for this call.
+    pub skipped_before: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -407,11 +411,13 @@ fn on_frames(
     dirty_report: bool,
 ) {
     let mut frames: Vec<Direct3D11CaptureFrame> = Vec::new();
+    let mut skipped = 0u32;
     while let Ok(frame) = pool.TryGetNextFrame() {
         if !every_frame {
             // Only the newest frame matters; closing the older ones returns them to the pool.
             for older in frames.drain(..) {
                 let _ = older.Close();
+                skipped += 1;
             }
         }
         frames.push(frame);
@@ -436,6 +442,7 @@ fn on_frames(
                 size: (desc.Width, desc.Height),
                 time,
                 dirty_count,
+                skipped_before: std::mem::take(&mut skipped),
             };
             handler(d3d, &view);
         }

@@ -4,10 +4,12 @@ mod app;
 mod cli;
 mod glass;
 mod hit_test;
+mod input_window;
 mod layout;
 mod leaky;
 mod mirror;
 mod mirror_backdrop;
+mod mirror_thumbs;
 mod selftest;
 mod shared;
 mod snapshot;
@@ -16,6 +18,7 @@ mod stage;
 mod sys;
 mod watch;
 mod wgc;
+mod windows_set;
 
 use std::{process::ExitCode, sync::OnceLock};
 

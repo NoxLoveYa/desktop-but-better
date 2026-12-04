@@ -10,13 +10,18 @@
 //! | `fidelity` | LB1 gate | source frame vs a clean monitor grab: PSNR and max difference |
 
 pub mod analysis;
+mod cadence;
 mod content;
+mod desktop;
 pub mod dump;
 mod fidelity;
 mod clicks;
 mod idle;
 mod latency;
+mod order;
+mod popups;
 mod purity;
+mod shadow;
 mod visibility;
 
 use std::{
@@ -167,6 +172,11 @@ pub fn spawn(env: TestEnv, test: TestKind) -> Result<JoinHandle<()>, String> {
                 TestKind::Content => content::run(&env),
                 TestKind::Clicks => clicks::run(&env),
                 TestKind::Visibility => visibility::run(&env),
+                TestKind::Cadence => cadence::run(&env),
+                TestKind::Order => order::run(&env),
+                TestKind::Popups => popups::run(&env),
+                TestKind::Shadow => shadow::run(&env),
+                TestKind::Desktop => desktop::run(&env),
             };
             finish(&env, &report);
             let _ = env.proxy.send_event(UserEvent::Quit);

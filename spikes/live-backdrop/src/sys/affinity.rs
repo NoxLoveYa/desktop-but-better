@@ -42,6 +42,14 @@ impl Registry {
         lock(&self.windows).push((name.to_string(), hwnd));
     }
 
+    /// The window registered under `name` (the first one), if any.
+    pub fn find(&self, name: &str) -> Option<isize> {
+        lock(&self.windows)
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, h)| *h)
+    }
+
     /// Forget a window that was destroyed.
     pub fn unregister(&self, hwnd: isize) {
         lock(&self.windows).retain(|(_, h)| *h != hwnd);

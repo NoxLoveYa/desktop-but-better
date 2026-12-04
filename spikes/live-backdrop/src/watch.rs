@@ -68,6 +68,11 @@ impl Watcher {
         lock(&self.frames).clone()
     }
 
+    /// The newest frame, without copying the others.
+    pub fn last(&self) -> Option<WatchFrame> {
+        lock(&self.frames).last().cloned()
+    }
+
     /// Stops the session and returns the frames.
     pub fn finish(mut self) -> Vec<WatchFrame> {
         self.session = None;

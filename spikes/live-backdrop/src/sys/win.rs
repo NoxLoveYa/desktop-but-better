@@ -18,14 +18,15 @@ use windows::{
         UI::{
             HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Input::KeyboardAndMouse::{
-                SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-                MOUSEINPUT,
+                SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
             },
             WindowsAndMessaging::{
-                DispatchMessageW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-                MsgWaitForMultipleObjects, PeekMessageW, SetCursorPos, SetWindowLongPtrW,
-                SetWindowPos, TranslateMessage, WindowFromPoint, GWL_EXSTYLE, HWND_TOPMOST, MSG,
-                PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                DispatchMessageW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+                GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW, SetCursorPos,
+                SetWindowLongPtrW, SetWindowPos, TranslateMessage, WindowFromPoint, GWL_EXSTYLE,
+                HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             },
         },
     },
@@ -206,18 +207,73 @@ pub fn window_at(x: i32, y: i32) -> isize {
     unsafe { WindowFromPoint(POINT { x, y }) }.0 as isize
 }
 
-/// One left click at the cursor position, injected like a real mouse (`SendInput`).
-pub fn click_left() -> bool {
-    let button = |flags| INPUT {
+/// One left click at the virtual-desktop point `(x, y)`, injected like a real mouse in ONE
+/// `SendInput` call (an absolute move, press and release), so a hand moving the real mouse at
+/// the same time cannot take the cursor off the point between the move and the click.
+pub fn click_at(x: i32, y: i32) -> bool {
+    let (vx, vy) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
+    let (vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let (nx, ny) = absolute_coords(x - vx, y - vy, vw, vh);
+    let input = |dx, dy, flags| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
+                dx,
+                dy,
                 dwFlags: flags,
                 ..Default::default()
             },
         },
     };
-    let inputs = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
+    let inputs = [
+        input(
+            nx,
+            ny,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ),
+        input(0, 0, MOUSEEVENTF_LEFTDOWN),
+        input(0, 0, MOUSEEVENTF_LEFTUP),
+    ];
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     sent == inputs.len() as u32
+}
+
+/// Maps a pixel of a `w` x `h` virtual desktop (origin at the desktop's top-left) to the
+/// 0..=65535 coordinates of an absolute mouse move, rounding to the pixel's centre.
+pub fn absolute_coords(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let map = |v: i32, size: i32| (((i64::from(v) * 2 + 1) * 65536) / (i64::from(size.max(1)) * 2)) as i32;
+    (map(x, w), map(y, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_mouse_coordinates_hit_the_pixel_centre() {
+        // A 2560x1440 desktop: pixel 0 is at 12.8 of 65536, the last column at 65523.2 and
+        // the last row at 65513.4 (rounded down).
+        let (x0, _) = absolute_coords(0, 0, 2560, 1440);
+        let (x_last, y_last) = absolute_coords(2559, 1439, 2560, 1440);
+        assert_eq!(x0, 12);
+        assert_eq!((x_last, y_last), (65523, 65513));
+        // The system maps it back to the same pixel: x * size / 65536 floors to the pixel.
+        for x in [0, 1, 1280, 2559] {
+            let (nx, _) = absolute_coords(x, 0, 2560, 1440);
+            assert_eq!((i64::from(nx) * 2560 / 65536) as i32, x);
+        }
+        // A desktop that starts left of the primary monitor: coordinates are relative to it.
+        let (nx, _) = absolute_coords(2560, 0, 5120, 1440);
+        assert_eq!((i64::from(nx) * 5120 / 65536) as i32, 2560);
+    }
 }

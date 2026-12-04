@@ -24,7 +24,7 @@ usage: live-backdrop [options]
                        mirror-backdrop only: dirty the mirror window on purpose (default none;
                        see the README: without a poke no frame follows the backdrop)
   --passthrough        draw the backdrop 1:1 inside the glass instead of the glass shader
-  --test drag|anim|idle|purity|fidelity|content|clicks|visibility
+  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow
                        run a self-test and exit (drag and anim force --passthrough, purity
                        draws the glass magenta; the others are described in the README)
   --expect pass|fail   with --test: the result the run is expected to have; the exit code is 0
@@ -35,7 +35,7 @@ usage: live-backdrop [options]
   --runs N             runs of drag / anim (default 30)
   --steps N            steps per run of drag / anim (default 12)
   --secs N             idle: seconds per phase (default 10); purity: seconds (default 30)
-  --stage none|bars|anim
+  --stage none|bars|anim|drag
                        a stage window behind the glass without a test (default none)
   --run-secs N         without --test: exit after N seconds (default: until Ctrl+C)
   --out DIR            where CSV and image dumps go (default: out/ next to the crate)
@@ -54,6 +54,16 @@ pub enum TestKind {
     Clicks,
     /// LB1 gate 3: no trail in the mirror's ring during a drag.
     Visibility,
+    /// LB2 gate 0: does the mirror capture deliver frames at the compositor rate, no poke?
+    Cadence,
+    /// LB2 gate: two overlapping windows behind the glass, raised alternately.
+    Order,
+    /// LB2 gate: a popup of the stage window appears in the source within a few frames.
+    Popups,
+    /// LB2 gate: what the desktop (`Progman`/`WorkerW`) thumbnail shows.
+    Desktop,
+    /// LB2 fidelity: a framed window with a DWM shadow behind the glass.
+    Shadow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +71,8 @@ pub enum StageKind {
     None,
     Bars,
     Anim,
+    /// Bars moved 8 px per compositor frame in bursts, without a test (the GPU runs).
+    Drag,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +131,10 @@ impl Args {
                     | TestKind::Content
                     | TestKind::Clicks
                     | TestKind::Visibility
+                    | TestKind::Cadence
+                    | TestKind::Order
+                    | TestKind::Popups
+                    | TestKind::Shadow
             )
         ) || self.stage != StageKind::None
     }
@@ -171,9 +187,14 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                     "content" => TestKind::Content,
                     "clicks" => TestKind::Clicks,
                     "visibility" => TestKind::Visibility,
+                    "cadence" => TestKind::Cadence,
+                    "order" => TestKind::Order,
+                    "popups" => TestKind::Popups,
+                    "desktop" => TestKind::Desktop,
+                    "shadow" => TestKind::Shadow,
                     other => {
                         return Err(format!(
-                            "--test wants drag, anim, idle, purity, fidelity, content, clicks or visibility, not {other}"
+                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop or shadow, not {other}"
                         ))
                     }
                 })
@@ -194,7 +215,10 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                     "none" => StageKind::None,
                     "bars" => StageKind::Bars,
                     "anim" => StageKind::Anim,
-                    other => return Err(format!("--stage wants none, bars or anim, not {other}")),
+                    "drag" => StageKind::Drag,
+                    other => {
+                        return Err(format!("--stage wants none, bars, anim or drag, not {other}"))
+                    }
                 }
             }
             "--run-secs" => out.run_secs = Some(number("--run-secs", &value("--run-secs")?)?),

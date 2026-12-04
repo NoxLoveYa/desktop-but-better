@@ -293,11 +293,81 @@ pub fn diff_area(a: &[u8], b: &[u8], w: u32, limit: u8) -> (u64, Option<(u32, u3
     (count, bbox)
 }
 
+/// True when two colours differ by more than `threshold` summed over the channels.
+pub fn differs(a: [u8; 3], b: [u8; 3], threshold: i32) -> bool {
+    (0..3)
+        .map(|k| (i32::from(a[k]) - i32::from(b[k])).abs())
+        .sum::<i32>()
+        > threshold
+}
+
+/// First time at or after `after` at which the series differs from `baseline`.
+pub fn first_differing(
+    series: &[(i64, [u8; 3])],
+    after: i64,
+    baseline: [u8; 3],
+    threshold: i32,
+) -> Option<i64> {
+    series
+        .iter()
+        .find(|(t, c)| *t >= after && differs(*c, baseline, threshold))
+        .map(|(t, _)| *t)
+}
+
+/// First time at or after `after` at which the series is back at `baseline`.
+pub fn first_back(
+    series: &[(i64, [u8; 3])],
+    after: i64,
+    baseline: [u8; 3],
+    threshold: i32,
+) -> Option<i64> {
+    series
+        .iter()
+        .find(|(t, c)| *t >= after && !differs(*c, baseline, threshold))
+        .map(|(t, _)| *t)
+}
+
+/// The palette changes of a `(time, colour)` series, as `changes` does for watcher frames.
+pub fn series_changes(series: &[(i64, [u8; 3])]) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut current: Option<u8> = None;
+    for &(time, rgb) in series {
+        let Some(idx) = decode(rgb) else {
+            continue;
+        };
+        match current {
+            None => current = Some(idx),
+            Some(c) if c != idx => {
+                current = Some(idx);
+                out.push(Change { time, idx });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PERIOD: i64 = 166_667; // 60 Hz in 100 ns
+
+    #[test]
+    fn series_helpers_find_appearance_and_return() {
+        let base = [10, 10, 10];
+        let pop = [200, 200, 200];
+        let s = [(0, base), (5, base), (10, pop), (15, pop), (20, base)];
+        assert_eq!(first_differing(&s, 0, base, 30), Some(10));
+        assert_eq!(first_differing(&s, 11, base, 30), Some(15));
+        assert_eq!(first_back(&s, 10, base, 30), Some(20));
+        assert_eq!(first_differing(&s, 21, base, 30), None);
+        // A slight change below the threshold is not a difference.
+        assert!(!differs([10, 10, 10], [12, 10, 10], 30));
+        let p = [(0, palette(1)), (1, palette(1)), (2, palette(4)), (3, [0, 0, 0]), (4, palette(1))];
+        let c = series_changes(&p);
+        assert_eq!(c, vec![Change { time: 2, idx: 4 }, Change { time: 4, idx: 1 }]);
+    }
 
     #[test]
     fn probe_mismatches_count_unreadable_and_different_frames() {

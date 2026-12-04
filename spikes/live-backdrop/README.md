@@ -1,16 +1,17 @@
 # live-backdrop
 
 Test harness for the live-backdrop spike of [`docs/live-backdrop.md`](../../docs/live-backdrop.md): where the refraction
-glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. This crate holds package **LB0** (the harness)
-and package **LB1** (the host-backdrop mirror, `--source mirror-backdrop`): **LB1 is a negative result, read
-["LB1 results"](#lb1-results-m1-host-backdrop-mirror) first**. The mirror sources of LB2 (DWM thumbnails) and LB3
-(per-window capture) plug in through one trait and get measured by the tests below. Standalone crate (own `[workspace]`,
-shared root `target/`).
+glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. This crate holds package **LB0** (the harness),
+package **LB1** (the host-backdrop mirror, `--source mirror-backdrop`, a **negative result**: ["LB1
+results"](#lb1-results-m1-host-backdrop-mirror)) and package **LB2** (the thumbnail mirror, `--source mirror-thumbs`, a
+**working live source with two known costs**: **read ["LB2 results"](#lb2-results-m2-thumbnail-mirror) first**). The
+per-window capture of LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
 
 ```
 cd E:\project\desktop-but-better
 cargo build -p live-backdrop
 target\debug\live-backdrop.exe --test drag --expect fail      # the snapshot must fail the latency test
+target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --test cadence   # LB2 gate 0
 ```
 
 Stop a running `live-backdrop.exe` before rebuilding (Windows locks the exe). The tests open windows on the real desktop
@@ -21,18 +22,21 @@ Nothing here sets a display affinity; every window of ours is checked for it (A1
 
 | piece | file | what |
 |---|---|---|
-| glass window | `src/glass.rs`, `src/hit_test.rs`, `shaders/debug.wgsl` | Borderless topmost `WS_EX_NOREDIRECTIONBITMAP` window, never activated, clicks outside the glass shape fall through. wgpu DX12 with `Dx12SwapchainKind::DxgiFromVisual` (DirectComposition, premultiplied alpha, `AutoVsync`, frame latency 1). Three looks: the real glass shader (`GlassRenderer`, Layer output), **pass-through** (backdrop texel 1:1, opaque, inside the shape) and solid **magenta**. GPU pass times from timestamp queries. |
+| glass window | `src/glass.rs`, `shaders/debug.wgsl` | Borderless topmost `WS_EX_NOREDIRECTIONBITMAP` window, never activated, **click-through everywhere** (`WS_EX_LAYERED \| WS_EX_TRANSPARENT` through winit's `set_cursor_hittest(false)`). wgpu DX12 with `Dx12SwapchainKind::DxgiFromVisual` (DirectComposition, premultiplied alpha, `AutoVsync`, frame latency 1). Three looks: the real glass shader (`GlassRenderer`, Layer output), **pass-through** (backdrop texel 1:1, opaque, inside the shape) and solid **magenta**. GPU pass times from timestamp queries. |
+| glass input window | `src/input_window.rs`, `src/hit_test.rs` | LB2 fix of the LB1 click-through finding (the approach of `tools/glass-preview`): an invisible `WS_EX_NOREDIRECTIONBITMAP` window of the glass window's size above the glass, shaped like the glass with `SetWindowRgn` (`glass_spans`, unit-tested against `Shape::contains_pixel`). Only the glass shape takes input; the margin lets every click through to other programs. Registered for A1. |
 | geometry | `src/layout.rs` | `glass` (the bar) ⊂ `window` (glass + draw margin, the swap chain size) ⊂ `region` (window + blur reach, what a source delivers). Bar presets, probes, stage rectangle. Pure, unit-tested. |
 | source trait | `src/source.rs` | `BackdropSource`, `SourceContext`, `BackdropFrame`, `HideMode`, `Wake`, `create()`. |
 | sources | `src/snapshot.rs`, `src/leaky.rs` | `snapshot`: one clean monitor grab at start (not live). `monitor`: a live monitor capture that contains our own glass (leaky control, must fail purity). |
-| LB1 mirror | `src/mirror.rs`, `src/mirror_backdrop.rs`, `src/wgc.rs` | `mirror-backdrop`: the mirror window (styles, z-order under the glass, hide variants), its Windows.UI.Composition host-backdrop sprite, and the `CreateForWindow` capture session that turns it into frames (alpha settle gate, off-monitor edge repeat, dirty-region bookkeeping, diagnostics). |
-| stage | `src/stage.rs` | A plain Win32 window on its own thread (sleeps in `GetMessageW`): vertical bars 8 px wide in a 16-colour palette, or a single colour that steps through the palette. Scripted per compositor frame (`DwmFlush`). Topmost, created before the glass. |
+| mirror (LB1, LB2) | `src/mirror.rs`, `src/wgc.rs` | The mirror window (styles, z-order directly under the glass, hide variants `cloak\|under\|offscreen\|alpha`) and the `CreateForWindow` capture session that turns it into frames (off-monitor edge repeat, dirty-region bookkeeping, diagnostics, per-frame probe log and frame ring for the tests). What fills the window is the only difference between the two mirrors: |
+| LB1 fill | `src/mirror_backdrop.rs` | `mirror-backdrop`: a Windows.UI.Composition host-backdrop sprite. Negative result. |
+| LB2 fill | `src/mirror_thumbs.rs`, `src/windows_set.rs` | `mirror-thumbs`: one `DwmRegisterThumbnail` per window behind the region (`ThumbSet`: diff, draw order, `rcSource`/`rcDestination` clipped to the region), kept in z-order by `SetWinEventHook` out of context on a thread of its own (`WinEventWatcher`; `ThumbTracker` handles the events; `behind()` is the `EnumWindows` filter incl. the occlusion cull). No timers, no polling. |
+| stage | `src/stage.rs` | A plain Win32 window on its own thread (sleeps in `GetMessageW`): vertical bars 8 px wide in a 16-colour palette, or a single colour that steps through the palette. Scripted per compositor frame (`DwmFlush`). Topmost, created before the glass. LB2 added: a framed style (title bar, DWM shadow), `place_below` (a z-order swap that does not cross the glass), and popups opened by script (a real `#32768` menu through `TrackPopupMenuEx`, a tooltip-style window). |
 | frame watcher | `src/watch.rs` | WGC monitor session with `MinUpdateInterval` 1 ms, reads probe pixels of every compositor frame. A test tool: it runs during tests only. |
-| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; pure analysis in `analysis.rs`, BMP dump. |
+| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs`, `desktop.rs`; pure analysis in `analysis.rs`, BMP dump. |
 | plumbing | `src/sys/` | Win32 helpers, the A1 affinity registry, process/thread CPU time, WGC capture sessions and GPU readers. |
 | app | `src/app.rs`, `src/main.rs`, `src/cli.rs`, `src/shared.rs` | winit loop (`ControlFlow::Wait`), start-up order, CLI, state shared with the test driver thread. |
 
-Start-up order (matters for a clean first grab): stage created and painted → glass window created hidden, A1 logged →
+Start-up order (matters for a clean first grab): stage created and painted → glass window and its input window created hidden, A1 logged →
 source `start` with the glass never yet on screen → wait up to 2 s for the first frame, upload it → show the glass → first
 frame drawn → the test driver thread starts. The loop sleeps; a frame is drawn on a source wake-up, a mode change or an
 expose. Nothing polls (the stage script and the cursor sweep of the idle test are test tools). The wait for the first
@@ -42,16 +46,16 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 ## Options
 
 ```
---source snapshot|monitor|mirror-backdrop|mirror-thumbs|per-window   (default snapshot; mirror-backdrop is LB1, the last two LB2/LB3)
+--source snapshot|monitor|mirror-backdrop|mirror-thumbs|per-window   (default snapshot; mirror-backdrop is LB1, mirror-thumbs LB2, per-window LB3 and not built)
 --bar topbar|dock       --scale 1|2      --appearance F (0..1, default 0.5; 1 = widest blur margin)
 --hide cloak|under|offscreen|alpha   (passed to the source; ignored by snapshot and monitor; alpha = layered window at 1/255)
 --poke none|once|every  mirror-backdrop only: dirty the mirror window on purpose (default none, see LB1 results)
 --passthrough           draw the backdrop 1:1 inside the glass instead of the glass shader
---test drag|anim|idle|purity|fidelity|content|clicks|visibility   run a self-test and exit
+--test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow   run a self-test and exit
 --expect pass|fail      with --test: the exit code is 0 when the result matches
 --b-outside             control for drag/anim: probe B on the real screen next to A (lag must be 0)
---runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30)
---stage none|bars|anim  a stage behind the glass without a test       --run-secs N   --out DIR
+--runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30, cadence: 5)
+--stage none|bars|anim|drag  a stage behind the glass without a test       --run-secs N   --out DIR
 ```
 
 Without `--test` it shows the glass until Ctrl+C (or `--run-secs`). Bars: `topbar` is full monitor width and 37 px tall
@@ -63,6 +67,14 @@ Environment switches of the LB1 source (diagnostics, never needed for a normal r
 sprite instead of the host backdrop: control for "the capture sees this window's Composition content"),
 `LB_BRUSH=orange-under-host`, `LB_VERIFY_DIRTY=1` (read and compare frames the OS reports as clean), `LB_ALLOW_UNSETTLED=1`
 (publish frames while the host backdrop is still fading in; used for the idle test of the no-poke design).
+
+Switches of the LB2 source (diagnostics): `LB_MIN_UPDATE_US=N` (the `MinUpdateInterval` of the mirror session; the thumbnail
+mirror asks for 1000 by default, the LB1 default was one refresh period, 3571 at 280 Hz), `LB_THUMB_ONLY=ours,Progman` (only
+windows of this process and of the listed classes are thumbnailed: with `ours` alone nothing but the stage is behind the region,
+which is how the idle test is run on a desktop where a game or a live wallpaper keeps rendering), `LB_THUMB_SKIP=Class,Class`
+(leave classes out), `LB_OCCLUDE=0` (switch the occlusion cull off), `LB_LOG_EVENTS=1` (print every structural WinEvent),
+`LB_MIRROR_REDIRECT=1` (give the mirror window a redirection bitmap; not needed, the default `WS_EX_NOREDIRECTIONBITMAP`
+window gets its thumbnails captured).
 
 CSV and BMP output goes to `out/` (not tracked): `latency-<test>-<source>[-control].csv` (one row per step: time, palette
 index, lag in ms and frames or `never`), `purity-<source>.csv` (magenta pixels per source frame), `fidelity-<source>-{source,clean}.bmp`.
@@ -146,6 +158,57 @@ above the glass.
 **Visibility: `--test visibility`** (LB1 gate 3, trail). Probe R sits in the mirror's reach ring (outside the glass
 window), probe A two rows further out on the real screen; during a drag of the bar stage they must show the same palette
 colour in every compositor frame. Run it with the mirror and with `--source snapshot` as the baseline.
+
+**LB2 tests** (all take `--source mirror-thumbs`; `--hide cloak` unless said).
+
+- **`--test cadence`** (gate 0): the stage changes colour once per compositor frame for `--secs` (5); the mirror session's own
+  frames (every OS frame, not only the ones the glass takes: the probe log in the source reads probe B of each) are counted
+  against the monitor watcher's compositor frames and against the changes at probe A (the real screen), with the frame interval
+  distribution. Pass: mirror frames ≥ 90 % of the compositor frames and the series shows ≥ 90 % of the changes at A.
+- **`--test order`**: two overlapping topmost stage windows below the mirror, swapped 30 times by
+  `SetWindowPos(insertAfter)` (a swap that crosses neither the glass nor the mirror). Lag between the swap showing at A (screen)
+  and at B (the mirror's own frames); A3 bars (p95 ≤ 2, max ≤ 3 frames, every swap reaches B).
+- **`--test popups`**: a real `#32768` menu and a tooltip-style window (both topmost, so they open **above** the glass: correctly
+  not behind it) over the probe column; the driver sends the glass a re-raise as soon as the popup shows at A (a stand-in for the
+  shell keeping the bar above popups); lag from "popup at A" to "popup in the mirror" and back, with where the time went.
+  A third variant opens a tooltip-style window directly below the mirror (behind the glass, no re-raise). Pass: ≤ 3 frames.
+- **`--test shadow`**: a framed window (title bar, rounded corners, DWM shadow) with its left edge in the middle of the region;
+  the mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window, the shadow strip,
+  the invisible resize border (inside the window rectangle, outside the visible frame) and the visible window.
+- **`--test desktop`**: the class tree under `Progman`/`WorkerW`, and a hidden off-screen window the size of `Progman` holding one
+  thumbnail of it, captured to `out/desktop-progman.bmp` with the picture statistics.
+- **Fidelity and content** now pair the clean monitor grab with the mirror frame of the **same compositor frame** (the source
+  keeps its last 64 frames; of the ones within 2.5 frames of the grab's time the one closest in content is taken and its offset
+  is printed): a game or a live wallpaper behind the glass would otherwise show up as a difference between two captures taken
+  a few frames apart. **A3 drag/anim** also print the **source side only** lag: the mirror's own frames (probe B of every OS
+  frame) against A, which separates the source from the glass path (readback, upload, present).
+
+**LB2 tests** (all take `--source mirror-thumbs`; `--hide cloak` unless said).
+
+- **`--test cadence`** (gate 0): the stage changes colour once per compositor frame for `--secs` (5); the mirror session's own
+  frames (every OS frame, not only the ones the glass takes: the probe log in the source reads probe B of each) are counted
+  against the monitor watcher's compositor frames and against the changes at probe A (the real screen), with the frame interval
+  distribution. Pass: mirror frames ≥ 90 % of the compositor frames and the series shows ≥ 90 % of the changes at A.
+- **`--test order`**: two overlapping topmost stage windows below the mirror, swapped 30 times by
+  `SetWindowPos(insertAfter)` (a swap that crosses neither the glass nor the mirror). Lag between the swap showing at A (screen)
+  and at B (the mirror's own frames); A3 bars (p95 ≤ 2, max ≤ 3 frames, every swap reaches B).
+- **`--test popups`**: a real `#32768` menu and a tooltip-style window (both topmost, so they open **above** the glass: correctly
+  not behind it) over the probe column; the driver sends the glass a re-raise as soon as the popup shows at A (a stand-in for the
+  shell keeping the bar above popups); lag from "popup at A" to "popup in the mirror" and back, with where the time went.
+  A third variant opens a tooltip-style window directly below the mirror (behind the glass, no re-raise). Pass: ≤ 3 frames.
+- **`--test shadow`**: a framed window (title bar, rounded corners, DWM shadow) with its left edge in the middle of the region;
+  the mirror frame of the same compositor frame as a clean grab is compared zone by zone: clear of the window, the shadow strip,
+  the invisible resize border (inside the window rectangle, outside the visible frame) and the visible window.
+- **`--test desktop`**: the class tree under `Progman`/`WorkerW`, and a hidden off-screen window the size of `Progman` holding one
+  thumbnail of it, captured to `out/desktop-progman.bmp` with the picture statistics.
+- **Fidelity and content** now pair the clean monitor grab with the mirror frame of the **same compositor frame** (the source
+  keeps its last 64 frames; of the ones within 2.5 frames of the grab's time the one closest in content is taken and its offset
+  is printed): a game or a live wallpaper behind the glass would otherwise show up as a difference between two captures taken
+  a few frames apart. **A3 drag/anim** also print the **source side only** lag: the mirror's own frames (probe B of every OS
+  frame) against A, which separates the source from the glass path (readback, upload, present).
+- **Clicks** (`--test clicks`, LB1 gate 3) now send 5 clicks per point, each as ONE `SendInput` call (absolute move + press +
+  release), and judge both the system hit test (`WindowFromPoint`, which skips layered transparent windows like the real hit
+  test) and the clicks that reach the stage.
 
 **A5 GPU.** The glass logs GPU time per pass (timestamp queries). `scripts/gpu-usage.ps1 -Seconds 30` prints the average
 3D-engine utilisation of `dwm.exe` and of the spike from the `GPU Engine` counters; run it per state with the spike running
@@ -300,34 +363,256 @@ blurred source fails before it matters).
    where DWM kept rendering a window into the capture while the screen showed nothing of it. Cloaked windows draw
    Composition content (the solid control) but no backdrop, so thumbnails in a cloaked mirror must be tested separately.
 4. Fix the glass click-through before any bar ships (see gate 3): `HTTRANSPARENT` does not reach windows of other threads.
+   (Done in LB2, see below.)
+
+## LB2 results (M2, thumbnail mirror)
+
+**Verdict: M2 works.** A window of ours (`WS_EX_NOREDIRECTIONBITMAP`, layered, click-through) that holds one
+`DwmRegisterThumbnail` per window behind the glass plus the desktop (`Progman`), captured with `CreateForWindow`, gives a **live,
+sharp, feedback-free backdrop with no display affinity and no poke**: it delivers frames at the rate its content changes, even
+when the mirror is **cloaked** or **off-screen**, the picture is **pixel-identical** to a clean monitor grab of the same
+compositor frame, a z-order swap reaches it in 0 to 2 compositor frames, and the glass never gets into it. It has two
+costs the doc predicted and one it did not: no window shadows and no DWM animations (the shadow of a window at the top of the
+screen was 9 levels at most), **its frame rate follows every window under the region** (below), and the end-to-end latency of
+this harness is 3 to 5 frames at 280 Hz because of the glass path, not the source (below).
+
+Machine as LB0/LB1 (RTX 5080, driver 621.40, 2560×1440 at 280 Hz, Windows 11 26H2 build 26300.9974, debug build). The owner used
+the desktop while the gates ran: a fullscreen game window (`UnrealWindow`) sat under the region, a Wallpaper Engine live
+wallpaper (`WPEDesktopDX11Window` in `Progman`), a second monitor left of the primary one, Discord and Chrome windows: numbers
+are marked "busy" when they depend on that. Top bar at scale 1 (region 2580×57) for the gates; scale 2 and the dock where
+noted. Evidence in `out/` (gitignored): CSVs `order-`, `popups-`, `latency-*-mirror-thumbs[-source].csv`, `purity-`,
+`desktop-progman.bmp`, `shadow-` and `fidelity-` BMPs, `lb2-*.png`.
+
+### Gate 0: frame cadence without a poke (`--test cadence`, stage animating one colour per compositor frame, 4 s)
+
+| `--hide` | compositor frames/s | mirror frames/s (`MinUpdateInterval` 1 ms) | changes at A / in the mirror series |
+|---|---|---|---|
+| `cloak` | 269.4 | **266.4** (99 %) | 1048 / 1029 (98 %) |
+| `offscreen` | 279.7 | **278.5** (99.6 %) | 1109 / 1100 |
+| `under` | 279.9 | **278.9** | 1100 / 1086 |
+| `alpha` | 279.9 | **278.9** | 1100 / 1090 |
+
+Median frame interval 3.57 ms (one 280 Hz frame), p95 3.57 ms. Four hide variants, same result: **a thumbnail that changes does
+mark the mirror dirty**, so no poke is needed (the opposite of LB1's host backdrop). With `MinUpdateInterval` = one refresh
+period (the LB1 setting) the session delivered only 218.9 frames/s (79 %): a cap equal to the period drops the frames that
+arrive a little early, so the thumbnail source asks for 1 ms (`FeedOptions`, `LB_MIN_UPDATE_US` overrides). This also means LB1's
+"215 frames/s with a poke" was probably that same cap, not a DWM limit (it does not change LB1's verdict).
+
+**Busy compositor:** later runs, with the game and other windows making the compositor run at 330 to 364 frames/s (more than the
+stage's 265 to 275 steps/s), gave 250 to 308 mirror frames/s: about one mirror frame per stage step (1061 frames for 1057 steps
+at scale 1), but only 78 to 85 % of the steps are individually visible in the series (the others coalesce into the next frame).
+The 90 % bars of the test then fail (`out/` shows both); every frame that arrives is current.
+
+**What keeps the mirror busy.** `LB_THUMB_ONLY` and `LB_THUMB_SKIP` isolate it (8 s each, static stage, the rest of the set as
+named): only our windows: **1 frame** in 8 s (event driven, silent when nothing changes); + `Progman` (the 60 fps live
+wallpaper): 484 frames (60/s); + the Discord/Chrome windows that merely overlap the region by an 18 px sliver at the left edge
+(their rectangle with the invisible resize border ends at x = 8): 1286 (160/s); + the game window: 1704 (213/s); + the NVIDIA
+overlay window: 1. **DWM updates a thumbnail whenever its source window updates, whether or not the part inside the region
+changed, and whether or not the window is hidden behind another one.** The region's own pixels are not what is counted. The
+dirty rectangles of the capture frames (`DirtyRegionMode::ReportOnly`) were 1 or 2 on every frame, never 0.
+
+### Gate: content (`--test content`) and fidelity (`--test fidelity`, PSNR ≥ 40 dB, max difference ≤ 8)
+
+Both pass for `cloak`, `offscreen`, `under` and `alpha`: the source frame over the stage is the stage (luma std 41.84, same as the
+screen), probe B matches the screen, and the whole region differs from the clean grab by **PSNR inf dB, largest difference 0**
+(`--test fidelity` run per hide variant; the dock at scale 2, region 1638×216, also inf/0). The mirror frame is opaque from the
+**first** frame (alpha 255, 69 to 107 ms after the session start): there is no fade-in. The frame is paired with the grab by
+compositor frame (see "LB2 tests": offset 0.00 ms or −3.57 ms, one frame). Without that pairing a game behind the region made the
+two captures differ by 31 dB (they are taken tens of milliseconds apart; fixed in the test, not a source property).
+
+**Shadows and frames (`--test shadow`)**: a framed window (title bar, rounded corners, shadow) with its left edge in the middle of
+the region, same compositor frame, rows on the monitor: visible window **83.7 dB, max difference 1**; the 7 px invisible resize
+border (inside the window rectangle, `GetWindowRect` is 7 px wider than `DWMWA_EXTENDED_FRAME_BOUNDS` on the left, right and
+bottom) inf/0, so the rectangle mapping (`GetWindowRect`, 1:1) is right; the region clear of the window 79.3 dB, max 1; **the
+24 px shadow strip left of the window rectangle 41.4 dB, max difference 9, 13 of 1128 pixels over 8** (at the top of the screen
+the Windows 11 shadow is faint); whole region 60.5 dB, max 9, 18 pixels over 8 (the window's rounded corners and the shadow rim).
+So the "missing shadows" cost is real but small; the title bar and frame come through. The Win11 shadow below and beside a window
+in the middle of the screen is larger (not in a top-bar region).
+
+### Gate: order (`--test order`, 30 swaps of two overlapping windows)
+
+**PASS:** lag p50 **0 frames**, p95 **1 frame (3.6 ms)**, max **2 frames (7.1 ms)**, 30 of 30 swaps reach the mirror. The draw
+order of the thumbnails is the **registration order, first registered is the bottom one**, as the design assumed: the tracker
+registers bottom to top, keeps the longest common bottom part of the list and registers the rest again (a swap costs two
+registrations). **A finding for the product: a change of the z-order of top-level windows is not announced as an event of the
+window that moved.** `SetWinEventHook` delivers it as `EVENT_OBJECT_REORDER` (0x8004) with `hwnd` = the desktop window (class
+`#32769`) and `idObject` = `OBJID_CLIENT` (−4); the first version of the hook ignored it (it filtered `OBJID_WINDOW` on top-level
+windows) and none of the 30 swaps reached the mirror (`LB_LOG_EVENTS=1` shows the events).
+
+### Gate: popups (`--test popups`, 5 repetitions per variant, A = real screen, B = the mirror's own frames)
+
+| variant | appear lag to the source | vanish lag |
+|---|---|---|
+| tooltip-style window opened directly **below the glass and its mirror** (no re-raise) | **0.0 ms, 0 frames** in 5 of 5 | p50 3.6 ms (1 frame), max 3.6 ms |
+| real `#32768` menu, opened above the glass, glass re-raised on the show | p50 **10.7 ms (3 frames)**, max 14.3 ms (**4 frames**) | 0 to 3.6 ms |
+| tooltip-style window, opened above the glass, glass re-raised | p50 10.7 ms (3 frames), max 14.3 ms (**4 frames**) | 0 to 3.6 ms |
+
+Both popup kinds are top-level windows and get their own thumbnail; a real menu works (a `TrackPopupMenuEx` menu of a
+non-activated window opens and is captured). Menus and tooltips are topmost windows, so they open **above** a topmost glass and
+are, correctly, not behind it and not in the mirror; the product keeps the bar above them by raising it again (the driver stands
+in for that), and the re-raise path costs the 7 to 15 ms in the table (the show at A, a hop to the UI thread, three
+`SetWindowPos`, the tracker's rebuild, one compositor frame), **one frame over the "within 3 frames" bar at 280 Hz** (at 60 Hz
+that is 17 to 50 ms of margin). A product would do the re-raise on the WinEvent thread without the hop. **Harness bug found and
+fixed on the way:** the source's wake-up posted one event per frame, and a source at the compositor rate piled events up in the
+winit queue: a re-raise then waited **seconds** behind hundreds of draws (first run 85 ms to 2.9 s). Wake-ups are now coalesced
+(`Shared::wake_pending`), which is also what the doc said the harness did.
+
+### Gate: desktop (`--test desktop`)
+
+On this build `Progman` is **visible** (rectangle (−2560, 0)–(2560, 1440): both monitors) and holds `SHELLDLL_DefView` →
+`SysListView32` (+ `SysHeader32`), a `WorkerW` child, `WPEDesktopDX11Window` (Wallpaper Engine, 0,0–2560,1440) and
+`WPECloneView` (−2560,0–0,1440); the 16 top-level `WorkerW` windows are all invisible 136×39 helpers. **A thumbnail of `Progman`
+shows the wallpaper and the icons** (`out/lb2-desktop-progman.png`: the live wallpaper on both monitors and the Recycle Bin icon),
+captured through a hidden off-screen 5120×1440 window: luma mean 47.0, std 47.6, 345 523 distinct colours, alpha 255. `Progman`
+is also in the `EnumWindows` list in its z-order position, so it needs no special case. Children cannot be thumbnailed
+(`DwmRegisterThumbnail` wants top-level sources), which is fine: the top-level `Progman` already contains them. Not checked: a
+build or a shell where the wallpaper lives in a separate top-level `WorkerW` (the tree is printed by every run: that case would
+show as a visible `WorkerW` in the list).
+
+### Gate: hide variants
+
+`cloak` and `offscreen` are the two that put nothing on the screen and give a full-rate, opaque, exact mirror: **use `cloak`**
+(the thumbnails of a cloaked window are still composed and captured, unlike the host backdrop of LB1). `alpha` (layered, 1/255)
+also works and is invisible (`--test visibility`: 0 of 1096 watcher frames differ at the ring probe, baseline 0 of 561).
+`under` (uncloaked under the glass) **leaves a trail**: 37 of 707 frames differ between the ring probe and the real screen
+during a drag, because the thumbnails lag the real windows by a frame. `under` is rejected.
+
+### A1, A3, A4, A5, A6
+
+- **A1:** `WDA_NONE` for the stage, the glass, **the input window** and the mirror at start, running and exit in every run.
+- **A3 latency** (pass-through glass, 30 runs of 12 steps, 280 Hz; frame = 3.57 ms; the harness is a debug build with a CPU
+  readback and a CPU upload):
+
+  | | steps seen at B | p50 | p95 | max |
+  |---|---|---|---|---|
+  | `drag`, end to end A → B (`cloak`) | 331 of 360 | 10.7 ms (3 frames) | 14.3 ms (4) | 14.3 ms (4) |
+  | `drag`, **source side only** (the mirror's own frames) | 332 of 360 | **0 (0)** | 3.6 ms (1) | 3.6 ms (1) |
+  | `anim`, end to end (`cloak`) | 257 of 359 | 10.7 ms (3) | 14.3 ms (4) | 17.9 ms (5) |
+  | `anim`, **source side only** | 269 of 359 | **0 (0)** | 3.6 ms (1) | 3.6 ms (1) |
+
+  `offscreen` and `alpha` give the same: end to end p50 3, p95 4, max 6 or 7; source side p50 0, p95 1, max 1 to 4 frames.
+  **End to end FAILS the bar (p95 ≤ 2, max ≤ 3 frames) at 280 Hz; the source itself is at 0 to 1 frame.** The 3 frames in
+  between are the harness's glass path: the capture handler's CPU readback (debug build), the wake-up and winit hop, the texture
+  upload, `AutoVsync` present with frame latency 1, and the compositor frame that shows it. The steps that never reach B are not
+  stale pictures: the stage moved twice within one compositor frame, or the first change after 150 ms of rest was delivered one
+  frame late and the intermediate colour never existed in a frame (the next frame is current). LB4 (GPU path, no readback and
+  upload) is what this number needs; it cannot be judged in a debug build.
+  A cost seen on the way (`wgc.rs`): the per-frame statistics pass over the whole frame is skipped after the first 12 frames
+  (a debug build spent about 3 ms on it); this took p95 from 5 to 4 frames.
+- **A4 idle** (10 s phases, glass shader, top bar ×1; `LB_THUMB_ONLY=ours`, so only our own windows are behind the region, which
+  is what "nothing moves behind the glass" means on a desktop with a game and a live wallpaper): still: **app threads 3.75 ms**
+  (all of it the WinEvent thread), **0 event-loop wake-ups, 0 glass frames, 0 mirror frames**, whole process 16.55 ms of which
+  the graphics driver's threads 12.8 ms (the budget as written, whole process ≤ 5 ms, is again not met by the driver, as in
+  LB0/LB1): **PASS** at 10 s. Mouse moving elsewhere (125 moves/s, 1290 moves): the WinEvent thread **23.7 ms** (18 µs per mouse move:
+  `EVENT_OBJECT_LOCATIONCHANGE` is also sent for the cursor and the caret and cannot be filtered at the hook), 0 glass frames.
+  Mouse moving over the glass window: **205 ms** on the UI thread (1252 wake-ups: the input window takes the hit tests, the LB0
+  finding, unchanged by the click-through fix) and 41 ms on the WinEvent thread. Animation elsewhere (video stand-in): 3.65 ms.
+  Another run of the same test with the owner at the mouse showed 32 ms with 225 wake-ups in the still phase (the cursor was over
+  the bar); the 3.75 ms run is the one with nothing moving. A second thread cost worth knowing: WinEvent callbacks arrive at about
+  60 per second on an ordinary desktop (Chrome's child windows send show/hide/reorder events constantly) and 13 of 2782 were for
+  top-level windows.
+  **With the real desktop** (the game window under the region, the live wallpaper and Chrome culled by the occlusion rule below):
+  441 mirror frames and 441 glass frames in 10 s, app threads 692 ms per 10 s (a debug build; most of it the glass draw and the
+  readback); with the wallpaper alone the mirror would run at 60 frames/s. **The idle gate is only met when nothing under the
+  region updates**, and a live wallpaper or a game under the bar always does.
+  The thumbnail tracker itself: 41 rebuilds cost 45 ms (1.1 ms each: `EnumWindows`, filters, a diff, a few DWM calls), a moved
+  window 56 µs (360 moves, 20 ms), in a debug build.
+- **A5 GPU** (`scripts/gpu-usage.ps1`, 25 s, top bar ×2 = 2560×74 glass, region 2592×106, 3D engine; baseline `dwm.exe` with the spike
+  closed 1.25 to 1.38 %). Spike running with `--source snapshot` (no mirror: the cost of the stage and the glass alone) against
+  `--source mirror-thumbs` with only our windows behind the region (`LB_THUMB_ONLY=ours`):
+
+  | state | `dwm.exe` snapshot | `dwm.exe` mirror | spike snapshot | spike mirror |
+  |---|---|---|---|---|
+  | idle | 1.39 % | **1.51 %** | 0.00 % | **0.00 %** |
+  | stage animating behind the bar (1 colour per frame) | 7.37 % | 12.52 % | 0.00 % | 5.85 % |
+  | stage dragged behind the bar | 4.40 % | 7.59 % | 0.00 % | 2.84 % |
+
+  The mirror adds **+5.2** (animation) and **+3.2** (drag) points to `dwm.exe` and costs the spike 5.85 % and 2.84 % (the glass
+  drawn at the source rate, the capture session, the upload). With the real desktop (occlusion on): `dwm.exe` 11.6 % idle, 13.3 %
+  animating, 12.6 % dragging; spike 5.4 %, 6.2 %, 6.1 %: a game window under the region keeps the mirror and the glass running
+  at its frame rate even when it is the only thing changing. 1080p60 video was not available to script; the animating stage
+  stands in for it. Glass pass times: blur H 7 to 9 µs, blur V 2.6 µs, glass 2.8 µs.
+- **A6 purity** (`cloak`, magenta glass, stage animating, 30 s): **PASS**, 0 of 8553 source frames over the baseline (0 magenta
+  pixels), the magenta glass seen at probe B in 12 215 of 12 222 watcher frames. By construction: the glass and its input window are
+  above the mirror and are excluded from the list.
+
+### Click-through (the LB1 finding, fixed)
+
+The glass window is now `WS_EX_LAYERED | WS_EX_TRANSPARENT` and an invisible input window above it, shaped like the glass with
+`SetWindowRgn`, takes the clicks on the glass (approach and code of `tools/glass-preview`, copied: `hit_test.rs`, `input_window.rs`).
+`WindowFromPoint` at the glass window's margin and at the mirror's reach ring returns the **stage**, inside the shape the **glass
+input window** (every run, snapshot and mirror sources alike). Real injected clicks (`--test clicks`, 5 per point, one
+`SendInput` per click) reached the stage in the runs where nobody touched the mouse (snapshot: 4, 5 and 5 of 5 at the control,
+the ring and the margin; mirror with `--hide offscreen`: 2 and 5 of 5 at the ring and the margin) and 0 in runs where the owner's cursor was elsewhere
+(the cursor was found at y ≈ 156 afterwards, also in a run with `--source snapshot`); they are **not conclusive on a desktop
+someone is using**. Run `--test clicks` hands off the mouse to get the clean result.
+
+### Not run, or not conclusive
+
+- **A2 NVIDIA** (by hand, steps below). Not claimed.
+- **Real clicks**, see above. **Transparency effects off / battery saver:** not run; M2 does not use the host backdrop or the
+  transparency setting, so nothing is expected to change, but it was not toggled.
+- **1080p60 video behind the bar** (no video to script) and a real window **drag** by the mouse (the stage's `SetWindowPos` stands
+  in; the WinEvent cost of a real drag is 56 µs per location event).
+- Fidelity with an **MPO video overlay** window behind the glass: not testable here.
+- Second monitor, HDR, other DPI, windows on other virtual desktops (cloaked: skipped by the filter, not tried), a region that
+  moves (`set_region` is wired through the tracker and untested).
+
+### Recommendation
+
+1. **M2 is viable as the live source** and M1 is dead: no poke, no affinity, exact pixels, frames at the content's rate, z-order
+   in 0 to 2 frames, popups behind the glass in 0 frames. Use **`--hide cloak`** (or `offscreen`).
+2. **Next step: LB4 (the GPU path), not LB3.** Both A3 and the popup re-raise miss their bars by about one frame at 280 Hz in a
+   debug build whose glass path is a CPU readback and a CPU upload; the source side alone meets them. Per-window capture (LB3)
+   is not needed: M2 passed gates 0, content, fidelity, order, desktop, purity.
+3. **Decisions for the owner before LB4:** (a) the mirror runs at the frame rate of the busiest window under the region (a 60 fps
+   live wallpaper, a game, a Chrome window that overlaps by a sliver): idle CPU and GPU are not near zero on such a desktop.
+   Options: accept it; cap `MinUpdateInterval` to 16 ms when the busy window is not the one the user is working in; extend the
+   occlusion cull (already built: an opaque window that covers the region on the monitor culls everything below it, 12 → 2
+   windows here) to windows that overlap by less than the blur needs; fall back to option B while the busy window is a known
+   wallpaper engine. (b) The loss of window shadows and DWM animations (small, see above). (c) How the bar keeps itself above
+   popups (the re-raise on `EVENT_OBJECT_SHOW` costs 2 to 4 frames; doing it on the WinEvent thread without the UI hop should
+   bring it to 1 to 2).
+4. For the product, from the code: `windows_set.rs` and `mirror_thumbs.rs` are the pieces to lift (the list filter, the
+   REORDER-on-the-desktop rule, the diff that registers only the top part of the list, the occlusion cull). The `windows` crate's
+   `Win32_UI_Accessibility` feature is **not** in the workspace root (this spike declares `SetWinEventHook` itself through
+   `user32`); the product adds the feature to the root `Cargo.toml`.
 
 ## A2 NVIDIA check: steps for the owner
 
-Not run, not claimed. LB1 failed its gates, so this is only worth doing if you want to know whether a window capture of a
-non-affinity mirror disturbs Instant Replay. Positive control first, otherwise the test proves nothing.
+Not run, not claimed. M2 passed its gates, so this is the check that decides whether it can ship: does a window capture of a
+non-affinity mirror window that holds DWM thumbnails disturb NVIDIA Instant Replay. Positive control first, otherwise the test
+proves nothing.
 
 1. NVIDIA app: Instant Replay **on**, Desktop capture **on**, notifications **on**. Note the driver version (the
    development machine runs 621.40).
-2. Build and stop any running spike:
-   `cd E:\project\desktop-but-better` then `cargo build -p live-backdrop` and
-   `cargo build -p glass-preview`.
+2. Stop anything running and build both binaries:
+   `cd E:\project\desktop-but-better`, `Stop-Process -Name live-backdrop,glass-preview -ErrorAction SilentlyContinue`,
+   `cargo build -p live-backdrop` and `cargo build -p glass-preview`.
 3. **Positive control:** run `target\debug\glass-preview.exe --live`. The "A protected app is preventing desktop capture"
    toast must appear and Instant Replay must turn off. Close it, turn Instant Replay on again (Alt+Z).
-4. **The mirror, 2.5 minutes, with a window being dragged behind the bar and a non-DRM video playing behind it:**
-   `target\debug\live-backdrop.exe --source mirror-backdrop --hide alpha --poke every --stage anim --bar topbar --scale 2 --run-secs 150`
-   (`--hide under` is the visible variant; `--hide cloak` shows black). The bar appears at the top edge of the main
-   monitor with the animated stage under it; it closes itself after 150 s.
+4. **The thumbnail mirror, 2.5 minutes, with a window being dragged behind the bar and a non-DRM video playing behind it:**
+   `target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --stage anim --bar topbar --scale 2 --run-secs 150`
+   (the alternatives are `--hide offscreen` and `--hide alpha`, which also work; do not use `--hide under`, it leaves a trail).
+   The bar appears at the top edge of the main monitor with an animated stage window (a 480 px colour block) under it; it closes
+   itself after 150 s. Drag a real window (a browser playing a non-DRM video is best) behind the bar for part of the time.
 5. **Pass:** no toast during the run, Instant Replay still on afterwards (Alt+Z shows it active), and a replay saved with
    Alt+Shift+F10 shows the bar and the desktop. Report the result and the driver version. The program prints
    `A1 ok: every window of ours is WDA_NONE` at exit; if it prints anything else, stop and report that instead.
+6. Optional, the closest thing to the product: the same line with `--stage drag` (the stage moves under the bar by itself) or with
+   no `--stage` at all (the bar over whatever is on the desktop; a live wallpaper or a game keeps it running).
 
 ## Known limits
 
 - Frames are CPU readbacks and uploads (LB4 is the GPU path). The glass presents `AutoVsync` with frame latency 1 like
   glass-preview; that is part of every measured lag.
 - Only the primary monitor, one glass, no moving or resizing (so `set_region` and the monitor-change paths are not
-  exercised; the mirror's `set_region` only resizes the window and the sprite and is untested).
-- `--hide` and `--poke` are parsed and passed to the source; snapshot and monitor ignore them.
+  exercised; the mirror's `set_region` moves and resizes the window, the sprite or the thumbnails (a command to the tracker
+  thread) and is untested; the capture session is not re-made at the new size).
+- `--hide` and `--poke` are parsed and passed to the source; snapshot and monitor ignore them; `--poke` is for the LB1
+  host backdrop only (the thumbnail mirror needs none).
+- The occlusion cull of the thumbnail set is a guess from window styles (not layered, not click-through, has a redirection
+  bitmap, covers the region on its monitor): a window with a transparent part but none of these styles counts as opaque.
 - The stage covers part of the user's desktop for the length of a test (topmost, 480 px wide, up to the probes).
 - `DwmFlush` paces the stage scripts: if DWM stopped composing, a script would wait for the next composition.
 - Debug-build numbers only. The LB1 gates ran at scale 1 on the top bar; the GPU runs at scale 2; the dock, a second
@@ -344,4 +629,7 @@ read-only: `GlassPipeline` / `BlurPipeline` / `GlassRenderer::with_pipelines` (L
 `GlassParams`. No change to glass-shader or glass-preview was needed. LB1 adds `windows-numerics` 0.3 (the `Vector2` of
 the Composition API; the version `windows` itself uses) and the `windows` features `UI_Composition`,
 `UI_Composition_Desktop`, `System`, `Foundation_Numerics`, `Win32_System_WinRT_Composition`, `Win32_System_Power`,
-`Win32_System_Registry` and `Win32_UI_Input_KeyboardAndMouse`.
+`Win32_System_Registry` and `Win32_UI_Input_KeyboardAndMouse`. LB2 needed no new crate and no new `windows` feature
+(`DwmRegisterThumbnail` and friends are in `Win32_Graphics_Dwm`, `EnumWindows` and the menu functions in
+`Win32_UI_WindowsAndMessaging`, `SetWinEventHook` is declared by hand through `user32` because the root manifest, which this
+spike does not edit, lacks `Win32_UI_Accessibility`; `SetWindowRgn` and `ExtCreateRegion` are in `Win32_Graphics_Gdi`).
