@@ -1,0 +1,20 @@
+[package]
+name = "shell-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Spike S1a (docs/shell-design.md 9): one bar window with DWM host-backdrop glass (Windows.UI.Composition) and wgpu content on top (DirectComposition), measured"
+
+[dependencies]
+dbb-glass = { workspace = true }
+dbb-win = { workspace = true }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+# Screenshots of the bar region for the README.
+image = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+windows-core = { workspace = true }
+windows-numerics = { workspace = true }
