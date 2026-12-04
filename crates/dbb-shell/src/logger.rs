@@ -33,7 +33,9 @@ fn open() -> Option<File> {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= log::max_level()
+        // wgpu and naga log tens of thousands of debug lines per shader; only their warnings and errors matter.
+        let noisy = metadata.target().starts_with("wgpu") || metadata.target().starts_with("naga");
+        metadata.level() <= log::max_level() && (!noisy || metadata.level() <= log::Level::Warn)
     }
 
     fn log(&self, record: &Record) {

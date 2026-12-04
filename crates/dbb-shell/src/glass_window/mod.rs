@@ -339,6 +339,7 @@ impl GlassWindow {
             match render.present() {
                 Ok(Outcome::Drawn) => {
                     self.presents += 1;
+                    log::debug!("glass window {:#x}: present #{}", self.hwnd(), self.presents);
                     return true;
                 }
                 Ok(Outcome::Idle) => return false,

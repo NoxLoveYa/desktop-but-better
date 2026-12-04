@@ -54,10 +54,12 @@ impl AppId {
         (!a.is_empty()).then(|| AppId::Aumid(a.to_lowercase()))
     }
 
-    /// From an image path; `None` when it is empty. `/` counts as `\`, case is ignored.
+    /// From an image path; `None` when it is empty. `/` counts as `\`, case is ignored. A Squirrel versioned folder
+    /// (`...\Discord\app-1.0.9271\Discord.exe`) counts as the stub in its parent (`...\Discord\Discord.exe`), which
+    /// is what a pin and the Start menu point at: the window and the pin are one app.
     pub fn from_path(path: &str) -> Option<AppId> {
         let p = path.trim();
-        (!p.is_empty()).then(|| AppId::Path(p.replace('/', "\\").to_lowercase()))
+        (!p.is_empty()).then(|| AppId::Path(without_squirrel_version(&p.replace('/', "\\").to_lowercase())))
     }
 
     /// A stable text form (`aumid:...`, `path:...`, `pid:...`).
@@ -79,6 +81,19 @@ impl AppId {
             key.strip_prefix("pid:")?.parse().ok().map(AppId::Process)
         }
     }
+}
+
+/// Drops the `app-<version>` folder that directly holds the image (lower-case `\` path in, same out).
+fn without_squirrel_version(path: &str) -> String {
+    let mut parts: Vec<&str> = path.split('\\').collect();
+    if parts.len() >= 3 {
+        let dir = parts[parts.len() - 2];
+        let version = dir.strip_prefix("app-").unwrap_or("");
+        if !version.is_empty() && version.starts_with(|c: char| c.is_ascii_digit()) && version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            parts.remove(parts.len() - 2);
+        }
+    }
+    parts.join("\\")
 }
 
 /// One window of an app.
@@ -156,6 +171,17 @@ mod tests {
         assert_eq!(AppId::from_aumid("  "), None);
         assert_eq!(AppId::from_path("C:/Program Files/App.EXE"), Some(AppId::Path("c:\\program files\\app.exe".into())));
         assert_eq!(AppId::from_path(""), None);
+    }
+
+    #[test]
+    fn a_squirrel_version_folder_is_the_same_app_as_its_stub() {
+        let window = AppId::from_path(r"C:\Users\Me\AppData\Local\Discord\app-1.0.9271\Discord.exe");
+        let pin = AppId::from_path(r"C:\Users\Me\AppData\Local\Discord\Discord.exe");
+        assert_eq!(window, pin);
+        // Only a version folder directly above the image counts.
+        for p in [r"c:\a\app-x\b.exe", r"c:\a\app-\b.exe", r"c:\a\app-1.0\sub\b.exe", r"app-1.0\b.exe", r"c:\a\myapp-1.0\b.exe"] {
+            assert_eq!(AppId::from_path(p), Some(AppId::Path(p.to_string())), "{p}");
+        }
     }
 
     #[test]

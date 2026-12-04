@@ -25,7 +25,7 @@ mod top_bar;
 
 use std::process::ExitCode;
 
-use app::Mode;
+use app::{DevOpts, Mode};
 use windows::{
     core::w,
     Win32::{
@@ -38,27 +38,38 @@ use windows::{
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     /// Run the UI.
-    Run(Mode),
+    Run(Mode, DevOpts),
     /// No arguments: start `dbb.exe` (which starts us as its child) and leave (3.5).
     Launch,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut args = args.into_iter();
-    let command = match args.next().as_deref() {
+    let mode = match args.next().as_deref() {
         None => return Ok(Command::Launch),
-        Some("--standalone") => Command::Run(Mode::Standalone),
+        Some("--standalone") => Mode::Standalone,
         Some("--guard") => {
             let value = args.next().ok_or("--guard needs the guard's window handle")?;
             let hwnd = value.parse::<isize>().map_err(|_| format!("--guard: {value:?} is not a window handle"))?;
-            Command::Run(Mode::Guard(hwnd))
+            Mode::Guard(hwnd)
         }
         Some(other) => return Err(format!("unknown argument {other:?} (use --guard <hwnd> or --standalone)")),
     };
-    match args.next() {
-        None => Ok(command),
-        Some(extra) => Err(format!("unexpected argument {extra:?}")),
+    // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`.
+    let mut dev = DevOpts::default();
+    while let Some(arg) = args.next() {
+        if mode != Mode::Standalone || !matches!(arg.as_str(), "--only-monitor" | "--run-secs") {
+            return Err(format!("unexpected argument {arg:?}"));
+        }
+        let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
+        if arg == "--only-monitor" {
+            dev.only_monitor = Some(monitors::Only::parse(&value));
+        } else {
+            let secs = value.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(|| format!("--run-secs: {value:?} is not a number of seconds"))?;
+            dev.run_secs = Some(secs);
+        }
     }
+    Ok(Command::Run(mode, dev))
 }
 
 /// `dbb.exe` next to this exe.
@@ -93,7 +104,7 @@ fn main() -> ExitCode {
         log::error!("panic: {info}");
         logger::flush();
     }));
-    let mode = match command {
+    let (mode, dev) = match command {
         Command::Launch => {
             let result = launch_guard();
             if let Err(e) = &result {
@@ -102,7 +113,7 @@ fn main() -> ExitCode {
             logger::flush();
             return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }
-        Command::Run(mode) => mode,
+        Command::Run(mode, dev) => (mode, dev),
     };
 
     dbb_win::dpi::make_dpi_aware();
@@ -112,8 +123,8 @@ fn main() -> ExitCode {
         // A guard that starts a second UI must see a failure, a user who double-clicked must not.
         return if matches!(mode, Mode::Guard(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS };
     };
-    log::info!("dbb-shell starts ({mode:?})");
-    let code = match app::run(mode) {
+    log::info!("dbb-shell starts ({mode:?}, {dev:?})");
+    let code = match app::run(mode, dev) {
         Ok(code) => code,
         Err(e) => {
             log::error!("{e}");
@@ -140,8 +151,20 @@ mod tests {
 
     #[test]
     fn the_two_modes() {
-        assert_eq!(args(&["--standalone"]), Ok(Command::Run(Mode::Standalone)));
-        assert_eq!(args(&["--guard", "263720"]), Ok(Command::Run(Mode::Guard(263720))));
+        assert_eq!(args(&["--standalone"]), Ok(Command::Run(Mode::Standalone, DevOpts::default())));
+        assert_eq!(args(&["--guard", "263720"]), Ok(Command::Run(Mode::Guard(263720), DevOpts::default())));
+    }
+
+    #[test]
+    fn standalone_takes_the_development_options() {
+        let dev = DevOpts { only_monitor: Some(monitors::Only::Secondary), run_secs: Some(20) };
+        assert_eq!(args(&["--standalone", "--only-monitor", "secondary", "--run-secs", "20"]), Ok(Command::Run(Mode::Standalone, dev)));
+        let dev = DevOpts { only_monitor: Some(monitors::Only::Device("DISPLAY2".into())), run_secs: None };
+        assert_eq!(args(&["--standalone", "--only-monitor", "DISPLAY2"]), Ok(Command::Run(Mode::Standalone, dev)));
+        assert!(args(&["--standalone", "--only-monitor"]).is_err());
+        assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
+        assert!(args(&["--standalone", "--run-secs", "x"]).is_err());
+        assert!(args(&["--guard", "1", "--only-monitor", "primary"]).is_err());
     }
 
     #[test]

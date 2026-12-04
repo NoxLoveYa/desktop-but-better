@@ -36,6 +36,7 @@ impl Names {
             return n.clone();
         }
         let name = resolve(id, hwnd);
+        log::debug!("app name of {id:?}: {name:?}");
         if self.cache.len() >= MAX_CACHED {
             self.cache.clear();
         }
@@ -66,8 +67,13 @@ fn clean(raw: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// The name Windows shows for an AUMID in its apps folder (Start, "All apps"), when the app is in it.
+/// The name Windows shows for an AUMID in its apps folder (Start, "All apps"), when the app is in it. An empty AUMID
+/// (some windows have the property set to "") is `shell:AppsFolder\` itself, the folder named "Applications".
 fn apps_folder_name(aumid: &str) -> Option<String> {
+    let aumid = aumid.trim();
+    if aumid.is_empty() {
+        return None;
+    }
     let path = wide(&format!("shell:AppsFolder\\{aumid}"));
     // SAFETY: `path` lives through the call; the string the call returns is freed once, after it is copied.
     unsafe {
@@ -170,6 +176,12 @@ mod tests {
     #[test]
     fn an_unknown_process_is_just_app() {
         assert_eq!(fallback(&AppId::Process(9), None), "App");
+    }
+
+    #[test]
+    fn an_empty_aumid_has_no_name() {
+        assert_eq!(apps_folder_name(""), None);
+        assert_eq!(apps_folder_name("  "), None);
     }
 
     #[test]

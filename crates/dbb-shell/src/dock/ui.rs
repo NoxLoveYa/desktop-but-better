@@ -285,6 +285,17 @@ impl DockUi {
             return false;
         }
         let keys = |s: &[Slot]| s.iter().map(|s| s.item().map(|i| i.key.clone())).collect::<Vec<_>>();
+        if log::log_enabled!(log::Level::Debug) {
+            let line = new
+                .iter()
+                .map(|s| match s.item() {
+                    Some(i) => format!("{}{}{}", i.key, if i.pinned { " [pin]" } else { "" }, if i.running() { " [run]" } else { "" }),
+                    None => "|".to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            log::debug!("dock items: {line}");
+        }
         let reordered = keys(&new) != keys(&self.slots);
         let keep: HashSet<u64> = new.iter().filter_map(Slot::item).map(Item::hash).collect();
         for gone in self.slots.iter().filter_map(Slot::item).filter(|i| !keep.contains(&i.hash())) {

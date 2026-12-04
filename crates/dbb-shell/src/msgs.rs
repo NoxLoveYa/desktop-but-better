@@ -32,6 +32,8 @@ pub const TIMER_RELAYOUT: usize = 1;
 pub const RELAYOUT_QUIET_MS: u32 = 100;
 /// Hysteresis before bars return to topmost after a fullscreen app left.
 pub const TIMER_FULLSCREEN_RESTORE: usize = 2;
+/// `--run-secs`: the one-shot that ends a development run.
+pub const TIMER_RUN_END: usize = 3;
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);

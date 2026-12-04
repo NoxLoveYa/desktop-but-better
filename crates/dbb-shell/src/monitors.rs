@@ -135,6 +135,40 @@ pub fn wanted(monitors: &[MonitorDesc], policy: &Policy, dock_now: Option<&str>)
     Wanted { top_bars, dock }
 }
 
+/// `--only-monitor` (standalone, for development): the one monitor that gets bars; the others are ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Only {
+    Primary,
+    /// Any monitor that is not the primary one (the first of them).
+    Secondary,
+    /// A device name such as `\\.\DISPLAY2`, or just `DISPLAY2`; case-insensitive.
+    Device(String),
+}
+
+impl Only {
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "primary" => Only::Primary,
+            "secondary" => Only::Secondary,
+            _ => Only::Device(s.to_string()),
+        }
+    }
+}
+
+/// The monitors that remain under `--only-monitor`: none when nothing matches (no bars, nothing reserved).
+pub fn restrict(monitors: Vec<MonitorDesc>, only: Option<&Only>) -> Vec<MonitorDesc> {
+    let Some(only) = only else { return monitors };
+    let pick = |m: &MonitorDesc| match only {
+        Only::Primary => m.primary,
+        Only::Secondary => !m.primary,
+        Only::Device(d) => {
+            let (d, dev) = (d.to_ascii_lowercase(), m.device.to_ascii_lowercase());
+            dev == d || dev.trim_start_matches("\\\\.\\") == d.trim_start_matches("\\\\.\\")
+        }
+    };
+    monitors.into_iter().filter(|m| pick(m)).take(1).collect()
+}
+
 /// Every attached monitor, in the system's order.
 pub fn enumerate() -> Vec<MonitorDesc> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
@@ -266,6 +300,29 @@ mod tests {
         // ...and when its monitor is unplugged it falls back to the primary one.
         let one = vec![m("D1", 0, 2560, 96, true)];
         assert_eq!(wanted(&one, &follow, Some("D2")).dock.as_deref(), Some("D1"));
+    }
+
+    #[test]
+    fn only_monitor_keeps_one_monitor_and_the_dock_goes_there() {
+        let devices = |o: Option<&Only>| restrict(two(), o).into_iter().map(|m| m.device).collect::<Vec<_>>();
+        assert_eq!(devices(None), ["D1", "D2"]);
+        assert_eq!(devices(Some(&Only::Primary)), ["D1"]);
+        assert_eq!(devices(Some(&Only::Secondary)), ["D2"]);
+        assert_eq!(devices(Some(&Only::parse("d2"))), ["D2"]);
+        assert_eq!(devices(Some(&Only::parse("nope"))), Vec::<String>::new());
+        // On the secondary monitor alone the "primary" fallback puts the dock and the one top bar there.
+        let w = wanted(&restrict(two(), Some(&Only::Secondary)), &ALL, None);
+        assert_eq!(w.top_bars, ["D2"]);
+        assert_eq!(w.dock.as_deref(), Some("D2"));
+    }
+
+    #[test]
+    fn only_monitor_matches_a_full_device_name() {
+        let monitors = vec![m("\\\\.\\DISPLAY1", 0, 2560, 96, true), m("\\\\.\\DISPLAY2", -2560, 0, 96, false)];
+        let got = restrict(monitors.clone(), Some(&Only::parse("DISPLAY2")));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].device, "\\\\.\\DISPLAY2");
+        assert_eq!(restrict(monitors, Some(&Only::parse("\\\\.\\display1")))[0].device, "\\\\.\\DISPLAY1");
     }
 
     #[test]

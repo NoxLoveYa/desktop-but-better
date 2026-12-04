@@ -74,6 +74,15 @@ pub enum Mode {
     Standalone,
 }
 
+/// Development options of `--standalone` runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DevOpts {
+    /// `--only-monitor`: bars and dock only on this monitor.
+    pub only_monitor: Option<monitors::Only>,
+    /// `--run-secs`: quit after this many seconds.
+    pub run_secs: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quit {
     /// The user's "Quit": tell the guard to restore and exit.
@@ -105,6 +114,7 @@ struct App {
     fullscreen: HashMap<String, FullscreenState>,
     watchers: Watchers,
     exit_code: u32,
+    only_monitor: Option<monitors::Only>,
 }
 
 unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -145,6 +155,12 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_RESTART => with_app(|a| a.quit(Quit::Restart)),
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(|a| a.on_relayout_timer()),
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(|a| a.on_restore_timer()),
+        WM_TIMER if wp.0 == TIMER_RUN_END => with_app(|a| {
+            log::info!("--run-secs elapsed: quitting");
+            // SAFETY: our own window and timer id.
+            let _ = unsafe { KillTimer(Some(a.hwnd), TIMER_RUN_END) };
+            a.quit(Quit::All);
+        }),
         // The top bar's clock timer, time and locale changes, Start check (W7b).
         m if top_bar::owns_message(m, wp.0) => with_app(|a| a.top.on_message(m, wp.0, &mut a.top_bars, &a.settings)),
         // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').
@@ -300,7 +316,7 @@ impl App {
             }
         };
         self.sync_animations();
-        self.monitors = monitors::enumerate();
+        self.monitors = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         log::info!(
             "monitors: {}",
             self.monitors
@@ -468,7 +484,7 @@ impl App {
 
     fn on_monitors(&mut self) {
         msgs::take_monitors();
-        let new = monitors::enumerate();
+        let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         let changes = monitors::diff(&self.monitors, &new);
         self.monitors = new;
         if changes.is_empty() {
@@ -740,7 +756,7 @@ fn message_loop() {
 }
 
 /// Runs the UI until it quits. Returns the process exit code: 0, or 3 for "restart".
-pub fn run(mode: Mode) -> Result<u32, String> {
+pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     let hwnd = create_app_window()?;
     // SAFETY: a plain call with a literal.
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
@@ -793,9 +809,14 @@ pub fn run(mode: Mode) -> Result<u32, String> {
         fullscreen: HashMap::new(),
         watchers: Watchers::default(),
         exit_code: 0,
+        only_monitor: dev.only_monitor,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|a| a.start_bars());
+    if let Some(secs) = dev.run_secs {
+        // SAFETY: our own window; a one-shot timer, killed when it fires.
+        unsafe { SetTimer(Some(hwnd), TIMER_RUN_END, secs.saturating_mul(1000), None) };
+    }
 
     message_loop();
 
