@@ -8,6 +8,7 @@
 //!
 //! The module name shadows the crate, so the crate is written `::windows` here.
 
+pub mod run;
 mod wnd;
 
 use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVersion};
@@ -46,22 +47,31 @@ const MUTEX_NAME: PCWSTR = w!("Local\\desktop-but-better.dbb");
 #[derive(Debug, Default)]
 pub struct WinShell {
     cache: Vec<Taskbar>,
+    /// Process of the shell window at the last rebuild (5.1 step 1).
+    shell_pid: Option<u32>,
     stale: bool,
 }
 
 impl WinShell {
     pub fn new() -> Self {
-        Self { cache: Vec::new(), stale: true }
+        Self { cache: Vec::new(), shell_pid: None, stale: true }
     }
 
     fn rebuild(&mut self) {
-        self.cache = wnd::discover()
+        let d = wnd::discover();
+        self.shell_pid = d.shell_pid;
+        self.cache = d
             .candidates
             .into_iter()
             .filter(|c| c.rejected.is_none())
             .map(|c| Taskbar { hwnd: c.hwnd, is_primary: c.class == wnd::PRIMARY_CLASS })
             .collect();
         self.stale = false;
+    }
+
+    /// The shell process as of the last rebuild; `None` when there is no (valid) taskbar.
+    pub fn shell_pid(&self) -> Option<u32> {
+        if self.cache.is_empty() { None } else { self.shell_pid }
     }
 }
 

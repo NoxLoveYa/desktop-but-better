@@ -705,6 +705,8 @@ desktop-but-better/
                                restore rule (6.1, 6.7), build floor check (14)
       src/sweep.rs             glue: runs a hide sweep, an auto-hide check or a restore through the
                                Shell trait
+      src/events.rs            PURE: message decoding, deferred-event set, timer deadlines, hook mode
+      src/reactor.rs           glue: maps events to Guard calls, owns the timer deadlines (event loop brain)
       src/os/mod.rs            the Shell trait (the thin OS boundary)
       src/os/windows/          #[cfg(windows)]: taskbar discovery, app-bar, show/hide, focus,
                                hook, hidden window, message loop, process handles, build number

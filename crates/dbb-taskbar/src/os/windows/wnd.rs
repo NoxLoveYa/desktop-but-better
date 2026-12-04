@@ -9,8 +9,8 @@ use ::windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsHungAppWindow, IsWindow, IsWindowVisible,
+    FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, GA_PARENT,
 };
 use std::ffi::c_void;
 
@@ -116,6 +116,34 @@ fn is_explorer_process(pid: u32) -> bool {
         let path = String::from_utf16_lossy(&buf[..len as usize]);
         path.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("explorer.exe"))
     }
+}
+
+fn eq_ascii(units: &[u16], s: &str) -> bool {
+    units.len() == s.len() && units.iter().zip(s.bytes()).all(|(u, b)| *u == u16::from(b))
+}
+
+/// The WinEvent callback's test for a window it does not know (5.4 A steps 3 and 4): a taskbar class, a top-level
+/// window with an empty title and, when `check_process`, owned by `explorer.exe`. No allocation, no blocking call:
+/// the class goes into a stack buffer and the title read is the stored caption.
+pub fn is_taskbar_candidate(h: isize, check_process: bool) -> bool {
+    let mut class = [0u16; 32];
+    // SAFETY: the buffer outlives the call; the length comes from the slice.
+    let n = unsafe { GetClassNameW(hwnd(h), &mut class) };
+    let class = &class[..n.max(0) as usize];
+    if !(eq_ascii(class, PRIMARY_CLASS) || eq_ascii(class, SECONDARY_CLASS)) {
+        return false;
+    }
+    // SAFETY: both calls accept any handle value.
+    let top_level = unsafe { raw(GetAncestor(hwnd(h), GA_PARENT)) == raw(GetDesktopWindow()) };
+    if !top_level {
+        return false;
+    }
+    let mut title = [0u16; 2];
+    // SAFETY: the buffer outlives the call; the length comes from the slice.
+    if unsafe { GetWindowTextW(hwnd(h), &mut title) } != 0 {
+        return false;
+    }
+    !check_process || is_explorer_process(pid_tid(h).0)
 }
 
 /// Result of one discovery pass.

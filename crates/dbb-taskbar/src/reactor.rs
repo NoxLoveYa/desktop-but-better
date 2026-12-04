@@ -1,0 +1,538 @@
+//! The event loop's brain: maps [`Event`]s to calls on the [`Guard`], owns the timer deadlines and says what the OS
+//! layer must post (docs/taskbar-hide-restore.md 5.4 B, 5.5, 5.6, 6.7). Build step 6. Generic over `Shell`, so it
+//! compiles and tests on any OS with a fake shell; it owns no window, hook, handle or OS timer.
+//!
+//! The OS layer calls [`Reactor::handle`] with the current `now` (`GetTickCount64`) and then:
+//! - posts `WM_APP_HIDE_SWEEP` / `WM_APP_AUTOHIDE_CHECK` as [`Effects`] asks,
+//! - re-reads the shell pid and the taskbar list when `resync` is set,
+//! - arms one OS timer for [`Reactor::next_deadline`].
+
+use crate::events::{Event, TimerKind, Timers};
+use crate::os::Shell;
+use crate::policy::ReassertTimer;
+use crate::sweep::{Guard, RestoreReport, StateStore, SweepOutcome, SweepReport};
+use crate::Result;
+
+/// What the OS layer must do after an event.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Effects {
+    /// Post `WM_APP_HIDE_SWEEP` (the policy's `pending` flag was clear: one post per burst).
+    pub post_sweep: bool,
+    /// Post `WM_APP_AUTOHIDE_CHECK`.
+    pub post_check: bool,
+    /// The taskbar list or the shell process may have changed: refresh the hook's taskbar list, the hook mode and the
+    /// process handle.
+    pub resync: bool,
+}
+
+pub struct Reactor<S: Shell, T: StateStore> {
+    guard: Box<Guard<S, T>>,
+    timers: Timers,
+    /// An auto-hide check is owed (posted or about to run): the same pending-flag pattern as the sweep (6.7 step 1).
+    check_pending: bool,
+}
+
+impl<S: Shell, T: StateStore> Reactor<S, T> {
+    pub fn new(guard: Box<Guard<S, T>>) -> Self {
+        Self { guard, timers: Timers::default(), check_pending: false }
+    }
+
+    pub fn guard_mut(&mut self) -> &mut Guard<S, T> {
+        &mut self.guard
+    }
+
+    /// Earliest timer deadline; `None` when idle (no OS timer, no wakeup).
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.timers.next_deadline()
+    }
+
+    /// The first sweep after the guard started (the hook is already in place).
+    pub fn start(&mut self) -> Effects {
+        let mut fx = Effects { resync: true, ..Effects::default() };
+        self.request_sweep(&mut fx);
+        fx
+    }
+
+    pub fn handle(&mut self, ev: Event, now: u64) -> Effects {
+        let mut fx = Effects::default();
+        match ev {
+            Event::TaskbarCreated => {
+                // Explorer restarted: new cache, new shell pid, auto-hide cache unknown (5.4 B).
+                self.guard.explorer_restarted();
+                self.timers.cancel(TimerKind::Reassert);
+                fx.resync = true;
+                self.request_sweep(&mut fx);
+            }
+            Event::ShellExited => {
+                self.guard.explorer_restarted();
+                self.timers.cancel(TimerKind::Reassert);
+                fx.resync = true;
+            }
+            Event::DisplayChange | Event::Rediscover => {
+                self.guard.invalidate_taskbars();
+                fx.resync = true;
+                self.request_sweep(&mut fx);
+            }
+            Event::SettingChange => {
+                self.request_check(&mut fx);
+                self.request_sweep(&mut fx);
+            }
+            Event::Resume | Event::Show => self.request_sweep(&mut fx),
+            Event::Sweep => self.run_sweep(now, &mut fx, false),
+            Event::Check => {
+                if self.check_pending {
+                    self.run_check(now, "posted");
+                }
+            }
+            Event::Timer => self.on_timer(now, &mut fx),
+            Event::Close => {} // the OS layer calls `shutdown` after it unhooked
+        }
+        fx
+    }
+
+    /// 5.8: the timers are dropped first, then the guard restores. The OS layer has unhooked already.
+    pub fn shutdown(&mut self) -> Result<RestoreReport> {
+        self.timers.clear();
+        self.guard.restore()
+    }
+
+    fn request_sweep(&mut self, fx: &mut Effects) {
+        if self.guard.policy_mut().request_sweep() {
+            fx.post_sweep = true;
+        }
+    }
+
+    fn request_check(&mut self, fx: &mut Effects) {
+        if !self.check_pending {
+            self.check_pending = true;
+            fx.post_check = true;
+        }
+    }
+
+    fn run_check(&mut self, now: u64, cause: &str) {
+        self.check_pending = false;
+        match self.guard.check_autohide(now) {
+            Ok(Some(obs)) => {
+                log::debug!("auto-hide check ({cause}): {obs:?}");
+                self.apply_reassert(obs.timer, now);
+            }
+            Ok(None) => log::debug!("auto-hide check ({cause}): skipped"),
+            Err(e) => log::error!("auto-hide check ({cause}): state file write failed: {e}"),
+        }
+    }
+
+    fn apply_reassert(&mut self, t: ReassertTimer, now: u64) {
+        match t {
+            ReassertTimer::Arm(ms) => self.timers.arm(TimerKind::Reassert, now, ms),
+            ReassertTimer::Cancel => self.timers.cancel(TimerKind::Reassert),
+            ReassertTimer::Unchanged => {}
+        }
+    }
+
+    /// `from_settle`: the sweep is the one a settle timer asked for, so a hide in it is a "re-show without event"
+    /// (5.5, build step 8 decides from these lines whether the settle check stays).
+    fn run_sweep(&mut self, now: u64, fx: &mut Effects, from_settle: bool) {
+        let report: SweepReport = self.guard.hide_sweep(now);
+        if from_settle && report.hid > 0 {
+            log::info!("re-show without event: settle check hid {} taskbar window(s)", report.hid);
+        }
+        if let Some(ms) = report.settle_ms {
+            self.timers.arm(TimerKind::Settle, now, ms);
+        }
+        if let Some(ms) = report.write_retry_ms {
+            self.timers.arm(TimerKind::WriteRetry, now, ms);
+        }
+        if let SweepOutcome::BackOff { arm_timer_ms: Some(ms) } = report.outcome {
+            self.timers.arm(TimerKind::Backoff, now, ms);
+        }
+        if let Some(t) = report.reassert {
+            self.apply_reassert(t, now);
+        }
+        if report.rerun {
+            self.request_sweep(fx);
+        }
+        fx.resync = true; // the sweep may have rebuilt the taskbar list
+    }
+
+    /// WM_TIMER (5.5): every kind that is due does its work. Timer-driven sweeps run inline: `WM_TIMER` is delivered
+    /// only when the queue holds nothing else, so a posted sweep could not be ahead of this one.
+    fn on_timer(&mut self, now: u64, fx: &mut Effects) {
+        let due = self.timers.take_due(now);
+        let mut sweep = false;
+        let mut from_settle = false;
+        if due.has(TimerKind::Settle) {
+            if let Some(next) = self.guard.policy_mut().on_settle_timer() {
+                self.timers.arm(TimerKind::Settle, now, next);
+            }
+            if self.guard.confirm_pending() {
+                self.run_check(now, "confirm");
+            }
+            sweep = true;
+            from_settle = true;
+        }
+        if due.has(TimerKind::Reassert) {
+            self.run_check(now, "re-assert delay");
+            sweep = true;
+        }
+        if due.has(TimerKind::Backoff) || due.has(TimerKind::WriteRetry) {
+            sweep = true;
+        }
+        if sweep {
+            self.run_sweep(now, fx, from_settle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::Taskbar;
+    use crate::policy::Timings;
+    use crate::state::{self, StateFile};
+    use crate::sweep::{Identity, Started};
+    use crate::Error;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct World {
+        visible: Vec<bool>,
+        autohide: bool,
+        ignore_set: bool,
+        invalidations: u32,
+        get_states: u32,
+        sets: u32,
+        file: Option<String>,
+    }
+
+    type W = Rc<RefCell<World>>;
+
+    struct FakeShell {
+        w: W,
+        cache: Vec<Taskbar>,
+    }
+
+    impl Shell for FakeShell {
+        fn taskbars(&mut self) -> &[Taskbar] {
+            let n = self.w.borrow().visible.len();
+            self.cache = (0..n).map(|i| Taskbar { hwnd: 0x100 + i as isize, is_primary: i == 0 }).collect();
+            &self.cache
+        }
+        fn invalidate(&mut self) {
+            self.w.borrow_mut().invalidations += 1;
+        }
+        fn is_visible(&self, t: &Taskbar) -> bool {
+            self.w.borrow().visible[(t.hwnd - 0x100) as usize]
+        }
+        fn is_hung(&self, _t: &Taskbar) -> bool {
+            false
+        }
+        fn autohide(&self) -> Option<bool> {
+            let mut w = self.w.borrow_mut();
+            w.get_states += 1;
+            Some(w.autohide)
+        }
+        fn set_autohide(&self, on: bool) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.sets += 1;
+            if !w.ignore_set {
+                w.autohide = on;
+            }
+            Ok(())
+        }
+        fn hide_async(&self, t: &Taskbar) -> Result<()> {
+            self.w.borrow_mut().visible[(t.hwnd - 0x100) as usize] = false;
+            Ok(())
+        }
+        fn show_async(&self, t: &Taskbar) -> Result<()> {
+            self.w.borrow_mut().visible[(t.hwnd - 0x100) as usize] = true;
+            Ok(())
+        }
+        fn taskbar_is_foreground(&self) -> bool {
+            false
+        }
+        fn move_focus_to_desktop(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeStore(W);
+
+    impl StateStore for FakeStore {
+        fn read(&self) -> Result<Option<String>> {
+            Ok(self.0.borrow().file.clone())
+        }
+        fn write(&self, s: &StateFile) -> Result<()> {
+            self.0.borrow_mut().file = Some(state::serialize(s));
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            self.0.borrow_mut().file = None;
+            Ok(())
+        }
+    }
+
+    fn world(autohide: bool, taskbars: usize) -> W {
+        Rc::new(RefCell::new(World {
+            visible: vec![true; taskbars],
+            autohide,
+            ignore_set: false,
+            invalidations: 0,
+            get_states: 0,
+            sets: 0,
+            file: None,
+        }))
+    }
+
+    fn reactor(w: &W) -> Reactor<FakeShell, FakeStore> {
+        let shell = FakeShell { w: w.clone(), cache: vec![] };
+        let started = Guard::start(shell, FakeStore(w.clone()), Timings::default(), Identity { pid: 1, created: 2 }, |_| None);
+        match started {
+            Ok(Started::Guard(g)) => Reactor::new(g),
+            _ => panic!("expected a guard"),
+        }
+    }
+
+    fn all_hidden(w: &W) -> bool {
+        w.borrow().visible.iter().all(|v| !v)
+    }
+
+    #[test]
+    fn start_requests_one_sweep_and_a_resync() {
+        let w = world(true, 2);
+        let mut r = reactor(&w);
+        assert_eq!(r.start(), Effects { post_sweep: true, post_check: false, resync: true });
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_burst_of_triggers_is_one_post_each() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        let first = r.handle(Event::SettingChange, 0);
+        assert!(first.post_sweep && first.post_check);
+        for ev in [Event::SettingChange, Event::Show, Event::Resume, Event::SettingChange] {
+            let fx = r.handle(ev, 1);
+            assert!(!fx.post_sweep && !fx.post_check, "{ev:?}");
+        }
+        // The posted sweep runs; the next trigger posts again.
+        r.handle(Event::Sweep, 2);
+        assert!(r.handle(Event::Show, 3).post_sweep);
+    }
+
+    #[test]
+    fn the_posted_check_runs_once_and_reads_the_state_once() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        let reads = w.borrow().get_states;
+        r.handle(Event::SettingChange, 0);
+        r.handle(Event::Check, 1);
+        r.handle(Event::Check, 2); // nothing owed any more
+        assert_eq!(w.borrow().get_states, reads + 1);
+        assert!(r.handle(Event::SettingChange, 3).post_check);
+    }
+
+    #[test]
+    fn sweep_hides_and_the_settle_schedule_is_300_then_2000_then_idle() {
+        let w = world(true, 2);
+        let mut r = reactor(&w);
+        r.start();
+        let fx = r.handle(Event::Sweep, 1000);
+        assert!(all_hidden(&w) && fx.resync);
+        assert_eq!(r.next_deadline(), Some(1300));
+        // First settle: nothing visible, nothing to hide; the next one is armed.
+        r.handle(Event::Timer, 1300);
+        assert_eq!(r.next_deadline(), Some(3300));
+        r.handle(Event::Timer, 3300);
+        assert_eq!(r.next_deadline(), None); // idle: no OS timer
+        assert!(all_hidden(&w));
+    }
+
+    #[test]
+    fn settle_check_catches_a_reshow_without_event() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        w.borrow_mut().visible[0] = true; // explorer re-showed it and no event reached us
+        r.handle(Event::Timer, 1300);
+        assert!(all_hidden(&w));
+        assert_eq!(r.next_deadline(), Some(1300 + 300)); // the hide restarted the schedule
+    }
+
+    #[test]
+    fn first_settle_runs_the_confirm_check_after_our_write() {
+        let w = world(false, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        assert_eq!(w.borrow().sets, 1);
+        assert!(r.guard_mut().confirm_pending());
+        let reads = w.borrow().get_states;
+        r.handle(Event::Timer, 1300);
+        assert_eq!(w.borrow().get_states, reads + 1); // the confirm check
+        assert!(!r.guard_mut().confirm_pending());
+        r.handle(Event::Timer, 3300);
+        assert_eq!(w.borrow().get_states, reads + 1); // only the first settle checks
+    }
+
+    #[test]
+    fn rate_limited_write_arms_the_retry_timer() {
+        let w = world(false, 1);
+        w.borrow_mut().ignore_set = true; // a policy blocks our write
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000); // write 1
+        r.handle(Event::Timer, 1300); // confirm reads off; the sweep is rate limited
+        assert!(r.timers.is_armed(TimerKind::WriteRetry));
+        let sets = w.borrow().sets;
+        r.handle(Event::Timer, 1300 + 1700 + 20); // retry deadline passed: write 2 goes out
+        assert_eq!(w.borrow().sets, sets + 1);
+    }
+
+    #[test]
+    fn fight_breaker_arms_one_backoff_timer_and_the_expiry_sweeps() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        let mut t = 1000;
+        for _ in 0..9 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Sweep, t);
+            t += 10;
+        }
+        // In back-off: a show event posts a sweep; the sweep does not hide and arms the back-off timer.
+        w.borrow_mut().visible[0] = true;
+        r.handle(Event::Show, t);
+        r.handle(Event::Sweep, t);
+        assert!(w.borrow().visible[0], "not hidden during back-off");
+        assert!(r.timers.is_armed(TimerKind::Backoff));
+        // Expiry: the sweep runs and hides.
+        r.handle(Event::Timer, t + 300);
+        assert!(all_hidden(&w));
+    }
+
+    #[test]
+    fn adopted_change_to_off_arms_reassert_then_the_check_and_write_follow() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        w.borrow_mut().autohide = false; // the user turns it off in Settings
+        let fx = r.handle(Event::SettingChange, 5000);
+        assert!(fx.post_check);
+        r.handle(Event::Check, 5001);
+        assert!(!r.guard_mut().restore_autohide());
+        assert!(!state::parse(w.borrow().file.as_deref().unwrap()).unwrap().restore_autohide);
+        assert!(r.timers.is_armed(TimerKind::Reassert));
+        let sets = w.borrow().sets;
+        r.handle(Event::Sweep, 5002); // inside the delay: no write
+        assert_eq!(w.borrow().sets, sets);
+        // 3 s later: check, sweep, write.
+        w.borrow_mut().visible[0] = true;
+        r.handle(Event::Timer, 8100);
+        assert_eq!(w.borrow().sets, sets + 1);
+        assert!(w.borrow().autohide);
+    }
+
+    #[test]
+    fn adopted_change_to_on_cancels_reassert() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        w.borrow_mut().autohide = false;
+        r.handle(Event::SettingChange, 5000);
+        r.handle(Event::Check, 5000);
+        assert!(r.timers.is_armed(TimerKind::Reassert));
+        w.borrow_mut().autohide = true; // within 3 s: on again
+        r.handle(Event::SettingChange, 6000);
+        r.handle(Event::Check, 6000);
+        assert!(!r.timers.is_armed(TimerKind::Reassert));
+        assert!(r.guard_mut().restore_autohide());
+    }
+
+    #[test]
+    fn taskbar_created_resets_the_cache_cancels_reassert_and_sweeps() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        w.borrow_mut().autohide = false;
+        r.handle(Event::SettingChange, 5000);
+        r.handle(Event::Check, 5000);
+        assert!(r.timers.is_armed(TimerKind::Reassert));
+        r.handle(Event::Sweep, 5001); // the sweep the setting change posted
+        let inv = w.borrow().invalidations;
+        let fx = r.handle(Event::TaskbarCreated, 6000);
+        assert!(fx.resync && fx.post_sweep);
+        assert!(w.borrow().invalidations > inv);
+        assert!(!r.timers.is_armed(TimerKind::Reassert));
+        assert_eq!(r.guard_mut().tracker().cached(), None);
+        // The next sweep runs the check inline first (cache unknown), then hides.
+        let reads = w.borrow().get_states;
+        r.handle(Event::Sweep, 6001);
+        assert_eq!(w.borrow().get_states, reads + 1, "inline check");
+        assert!(all_hidden(&w));
+    }
+
+    #[test]
+    fn display_change_and_new_window_rebuild_the_taskbar_list() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        for ev in [Event::DisplayChange, Event::Rediscover] {
+            let inv = w.borrow().invalidations;
+            let fx = r.handle(ev, 0);
+            assert!(fx.resync, "{ev:?}");
+            assert_eq!(w.borrow().invalidations, inv + 1, "{ev:?}");
+            r.handle(Event::Sweep, 1); // consume the pending sweep
+        }
+        // A plain show event does not rebuild.
+        let inv = w.borrow().invalidations;
+        assert!(!r.handle(Event::Show, 2).resync);
+        assert_eq!(w.borrow().invalidations, inv);
+    }
+
+    #[test]
+    fn shell_exit_forgets_the_auto_hide_cache_and_asks_for_a_resync() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        let fx = r.handle(Event::ShellExited, 0);
+        assert!(fx.resync && !fx.post_sweep);
+        assert_eq!(r.guard_mut().tracker().cached(), None);
+    }
+
+    #[test]
+    fn shutdown_clears_the_timers_and_restores() {
+        let w = world(false, 2);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        assert!(r.next_deadline().is_some() && w.borrow().autohide && all_hidden(&w));
+        let report = r.shutdown().unwrap();
+        assert!(report.complete());
+        assert_eq!(r.next_deadline(), None);
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().visible.iter().all(|v| *v));
+        assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn incomplete_restore_is_an_error_and_keeps_the_file() {
+        let w = world(false, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        w.borrow_mut().visible.clear(); // explorer is gone
+        assert!(matches!(r.shutdown(), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some());
+    }
+
+    #[test]
+    fn idle_reactor_has_no_deadline_after_a_quiet_start() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 0);
+        r.handle(Event::Timer, 300);
+        r.handle(Event::Timer, 2300);
+        assert_eq!(r.next_deadline(), None);
+    }
+}

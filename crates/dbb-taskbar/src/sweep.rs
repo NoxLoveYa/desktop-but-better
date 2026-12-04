@@ -314,6 +314,16 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         &self.tracker
     }
 
+    /// The shell, for the OS layer's own needs (shell pid, the hook's taskbar list).
+    pub fn shell_mut(&mut self) -> &mut S {
+        &mut self.shell
+    }
+
+    /// Rebuild the taskbar list on the next use (`WM_DISPLAYCHANGE`, a new taskbar window, 5.1).
+    pub fn invalidate_taskbars(&mut self) {
+        self.shell.invalidate();
+    }
+
     /// New explorer instance (`TaskbarCreated`, 5.4).
     pub fn explorer_restarted(&mut self) {
         self.shell.invalidate();

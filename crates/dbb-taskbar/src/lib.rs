@@ -3,8 +3,10 @@
 //! Spec: `docs/taskbar-hide-restore.md`. `policy`, `state` and `sweep` hold the logic and compile on any OS; only
 //! `os::windows` uses `unsafe` and the `windows` crate (9.1).
 
+pub mod events;
 pub mod os;
 pub mod policy;
+pub mod reactor;
 pub mod state;
 pub mod sweep;
 
@@ -20,6 +22,8 @@ pub enum Error {
     /// A restore could not finish (no taskbar yet, explorer hung, app-bar write failed). The state file is kept, so
     /// running `dbb --restore` again is safe.
     Incomplete(&'static str),
+    /// `dbb --quit` found no running instance (no hidden window of the guard's class).
+    NotRunning,
     /// Stub marker for build steps that are not done yet (docs/taskbar-hide-restore.md section 11). Remove when the
     /// last stub is gone.
     NotImplemented(&'static str),
@@ -34,6 +38,7 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "I/O error: {e}"),
             Error::StateFile(s) => write!(f, "state file: {s}"),
             Error::Incomplete(s) => write!(f, "restore incomplete: {s}"),
+            Error::NotRunning => write!(f, "no running dbb instance"),
             Error::NotImplemented(what) => write!(f, "not implemented: {what}"),
         }
     }
@@ -54,9 +59,11 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// Timings (5.5, 5.6) and paths. Filled in by later steps.
+/// Timings (5.5, 5.6). The state file and log paths come from `%LOCALAPPDATA%`.
 #[derive(Debug, Clone, Default)]
-pub struct Config {}
+pub struct Config {
+    pub timings: policy::Timings,
+}
 
 /// What `restore_from_state_file` did (6.1, 6.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +90,35 @@ impl GuardHandle {
     }
 }
 
-/// Phase 1 `dbb` main: hide and keep hidden until asked to quit.
-pub fn run_on_current_thread(_cfg: Config) -> Result<()> {
-    Err(Error::NotImplemented("run (build steps 5 to 7)"))
+/// Phase 1 `dbb` main: hide and keep hidden until `WM_CLOSE` (`dbb --quit`), then restore and return. Runs the message
+/// loop of 5.4 on the calling thread, which must not run another loop. Returns `Err` when the guard could not start
+/// (nothing was changed) or the restore on the way out was incomplete (the state file stays; `dbb --restore` fixes it).
+///
+/// Not yet (build step 7): single-instance mutex, build floor refusal, watchdog, console handler, panic hook and
+/// logoff handling.
+pub fn run_on_current_thread(cfg: Config) -> Result<()> {
+    #[cfg(windows)]
+    {
+        os::windows::run::run(cfg)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cfg;
+        Err(Error::NotImplemented("run (Windows only)"))
+    }
+}
+
+/// `dbb --quit`: post `WM_CLOSE` to the running instance's hidden window (7). `Err(Error::NotRunning)` when there is
+/// none. Does not wait for the restore.
+pub fn request_quit() -> Result<()> {
+    #[cfg(windows)]
+    {
+        os::windows::run::request_quit()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::NotImplemented("--quit (Windows only)"))
+    }
 }
 
 /// Runs the guard on its own thread with its own message loop (phase 2 seam, 9.5).
@@ -109,44 +142,5 @@ pub fn restore_from_state_file() -> Result<RestoreOutcome> {
     #[cfg(not(windows))]
     {
         Err(Error::NotImplemented("restore (Windows only)"))
-    }
-}
-
-/// TEMPORARY dev flag for build step 5 (debug builds, `dbb --dev-sweep-once`): write the state file, run one hide
-/// sweep, wait for the first settle delay, confirm the auto-hide write and sweep once more, then exit **leaving the
-/// taskbar hidden**. `dbb --restore` puts it back. Remove with step 6. Returns the lines to print.
-#[cfg(debug_assertions)]
-pub fn dev_sweep_once() -> Result<Vec<String>> {
-    #[cfg(windows)]
-    {
-        use sweep::{Guard, Identity, Started};
-        let pid = std::process::id();
-        let created = os::process_created(pid).ok_or(Error::Os { code: 0, op: "GetProcessTimes (own process)" })?;
-        let store = sweep::FileStore::default_location().ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
-        let timings = policy::Timings::default();
-        let mut guard = match Guard::start(os::windows::WinShell::new(), store, timings, Identity { pid, created }, os::process_created)? {
-            Started::Guard(g) => g,
-            Started::AnotherInstance => return Err(Error::Incomplete("another instance runs (state file names a live process)")),
-            Started::NoTaskbar => return Err(Error::Incomplete("no taskbar found")),
-        };
-        let mut out = vec![format!("state file written; restore_autohide = {}", guard.restore_autohide())];
-        let first = guard.hide_sweep(os::now_ms());
-        out.push(format!("sweep 1: {first:?}"));
-        if let Some(ms) = first.settle_ms {
-            // Dev only. The real guard arms a timer (step 6); here we wait so explorer's re-show (a reaction to the
-            // auto-hide change) lands before the second sweep.
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            if guard.confirm_pending() {
-                let obs = guard.check_autohide(os::now_ms())?;
-                out.push(format!("confirm check: {obs:?}"));
-            }
-            let second = guard.hide_sweep(os::now_ms());
-            out.push(format!("sweep 2: {second:?}"));
-        }
-        Ok(out)
-    }
-    #[cfg(not(windows))]
-    {
-        Err(Error::NotImplemented("--dev-sweep-once (Windows only)"))
     }
 }
