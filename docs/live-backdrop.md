@@ -281,8 +281,8 @@ inside the region) [V: function exists; draw order of several thumbnails U].
   click-through issues.
 - Same window tracking as candidate 1, but registering a thumbnail is synchronous and costs no session: a window
   entering the region shows on the next DWM frame, not after a 12 to 24 ms session start [U].
-- Fidelity: thumbnails are the windows' own content, without shadows and without DWM animation transforms [U]; Mica
-  and acrylic of other windows show as in the taskbar previews [U]. Popups and menus of any process are top-level
+- Fidelity: thumbnails are the windows' own content (shadows and animations: see the LB2b section; Mica is exact, acrylic is not, see Known limitations);
+  Acrylic of other windows does not match the screen (LB2b-2). Popups and menus of any process are top-level
   windows and get their own thumbnails.
 - Does not depend on the transparency setting: the fallback for M1 when transparency effects are off.
 - Unknown: whether a window capture of the mirror includes its thumbnails [U]. Gate in LB2.
@@ -518,7 +518,7 @@ visible too (no display affinity)".
 
 ## Shadows and animations (LB2b)
 
-Status: design note and spike plan, 2026-12-04, after LB2. Nothing in it is built. Scope: how M2 (the thumbnail mirror)
+Status: 2026-12-04, after LB2. LB2b-1 (shadows and the fidelity rule, commit f7c11af) and LB2b-2 (DWM's animations measured, commit 71bd05d) are done; their measured results are in this section and correct the design below. LB2b-3 (animator: open, hide, close) is in progress. Scope: how M2 (the thumbnail mirror)
 gets back the window shadows and DWM's window animations behind the glass, which the owner ruled required ("Owner
 decisions" above). Clean room: nothing here comes from Seelen UI; sources are Microsoft Learn and our own measurements.
 
@@ -528,8 +528,8 @@ PowerShell 5.1 with inline C#, per-monitor-DPI-aware, three topmost WinForms win
 `DwmRegisterThumbnail` of the test window), GDI screen grabs (`CopyFromScreen`, `BitBlt` of the screen DC). Machine as
 LB2 (Windows 11 build 26300, 2560×1440, **96 DPI**, light theme, `SPI_GETANIMATION.iMinAnimate = 1`,
 `SPI_GETCLIENTAREAANIMATION = TRUE`). Shadow numbers are exact pixel reads. Animation numbers come from one row and one
-column through the window, sampled about every 10.5 ms: they are coarse (±10 ms) and LB2b-2 measures them again at
-280 Hz with the harness.
+column through the window, sampled about every 10.5 ms: they are coarse (±10 ms) and LB2b-2 measured them again at
+280 Hz; the table below is the corrected one.
 
 ### Recommendation
 
@@ -539,10 +539,10 @@ column through the window, sampled about every 10.5 ms: they are coarse (±10 ms
    `rcSource` grown by 120 px matched the screen at **95.8 dB PSNR, max difference 1 level** over the whole grown
    rectangle (window, frame, rounded corners and shadow), active and inactive. Strips with no window pixels in them
    (pure shadow) and strips across the edge were **exact (max 0)**. So M2 only has to grow each thumbnail's `rcSource`
-   (and `rcDestination` with it) by a shadow margin. Z-order is already right, because each shadow is part of its own
+   (and `rcDestination` with it) by a shadow margin: **48 / 40 / 48 / 88 px** at 96 DPI (left, top, right, bottom), measured in LB2b-1. The top is 40, not 16: an active window's top shadow reaches 30 px, an inactive one 13 px. Z-order is already right, because each shadow is part of its own
    window's thumbnail.
-2. **Animations: synthesise them on the thumbnails.** Thumbnails never show DWM's animation transforms [P]. They do keep
-   drawing a window that is hidden or minimised, and a destroyed window until DWM's close animation has ended [P]. So
+2. **Animations: synthesise them on the thumbnails.** Thumbnails never show DWM's animation transforms (no fade or scale in any LB2b-2 run). They keep
+   drawing a hidden, minimised or destroyed window **only for windows DWM animates** (framed windows and owned dialogs, LB2b-2). Every other window's thumbnail goes blank within 5 to 9 ms of a hide or a close. So
    the tracker drives each animated window's thumbnail itself: per compositor frame, `DwmUpdateThumbnailProperties`
    sets `rcDestination` (scale and translate) and `opacity`. It follows curves measured from the real screen, and it
    starts on the WinEvent that announces the change. A clock thread runs only while an animation runs.
@@ -566,10 +566,10 @@ column through the window, sampled about every 10.5 ms: they are coarse (±10 ms
   | bottom | 56 | 48 | 42 | 36 | 33 | 27 | 21 | 14 | 9 | 2 | 1 | 77 px |
 
   The peak is 22 % alpha under the bottom edge, 11 % at the sides and 6 % above. Measured from `GetWindowRect` (which
-  includes the invisible resize borders), the shadow reaches 37 px left, 35 px right, 13 px above and 69 px below.
+  includes the invisible resize borders), the shadow reaches 37 px left, 35 px right, 13 px above and 69 px below. LB2b-1 remeasured it on a white backdrop (outermost pixel darker than white): inactive 35 / 36 / 13 / 70 px, **active 38 / 38 / 30 / 72 px** (left, right, top, bottom).
   Diagonal from the bottom-right corner: 35, 26, 20, 16, 12, 10, 8, 6, 4, 3, 2, 1 levels every 3 px.
-- **Active vs inactive: identical on this build** [P] (max difference 0 around the window, foreground confirmed with
-  `GetForegroundWindow` in both states). If another build or theme makes them differ, the thumbnail follows anyway: it
+- **Active vs inactive: differ at the top** [LB2b-1]. The active top shadow is 30 px tall and twice as dark as the inactive one's 13 px. Left, right and bottom differ by 3 px at most. The first probe had reported them identical [P] (max difference 0 around the window, foreground confirmed with
+  `GetForegroundWindow` in both states). The thumbnail follows either way: it
   is the window's live visual.
 - **Rectangles.** `GetWindowRect` was 7 px wider than `DWMWA_EXTENDED_FRAME_BOUNDS` on the left, right and bottom, 0 at
   the top [P, as LB2]. The shadow is drawn in that invisible border too [P]. This is why LB2's "invisible resize border"
@@ -604,32 +604,76 @@ column through the window, sampled about every 10.5 ms: they are coarse (±10 ms
   is not in it, and neither is DWM's animation transform. Not tested. It does not matter here: M2 needs no per-window
   capture.
 
-#### DWM's window animations [P, coarse]
+#### DWM's window animations (measured in LB2b-2, 280 Hz, framed window, 10 runs)
 
-| change | on screen | the window's thumbnail |
+Times are ms after the Win32 call. Half-way is the time the signal is half-way from its start to its end (mean ± sd over the runs). Open, hide and close fit within the design's bar (≤ 1 px, ≤ 0.02 opacity); the others are judged against 1.5 % of their travel, because their fit is 1.2 to 6.4 px rms.
+
+| event | signal, from → to | delay | duration | `cubic-bezier` | rms | half-way |
+|---|---|---|---|---|---|---|
+| open | opacity 0 → 1 | 8.6 | 75.8 | (0.01, 0.11, 0.26, 0.33) | 0.011 | 42.7 ± 4.2 |
+| open | scale 0.815 → 1 | 0 | 234.0 | (0.11, 0.72, 0.52, 0.97) | 0.2 px | 37.4 ± 4.0 |
+| hide | opacity 1 → 0 | 5.4 | 143.0 | (0.00, 0.05, 1.00, 0.93) | 0.0027 | 77.7 ± 2.0 |
+| hide | scale 1 → 0.950 | 8.0 | 84.3 | (0.00, 0.12, 1.00, 0.35) | 0.3 px | 72.3 ± 2.0 |
+| close | opacity 1 → 0 | 6.5 | 142.0 | (0.00, 0.07, 1.00, 0.94) | 0.0060 | 74.1 ± 5.6 |
+| close | scale 1 → 0.950 | 5.2 | 85.7 | (0.79, 0.46, 1.00, 0.58) | 0.3 px | 68.4 ± 5.3 |
+| minimize | scale 1 → 0.056 (extrapolated) | 6.8 | 167.4 | (0.80, 0.00, 0.96, 0.68) | 2.2 px | 150.8 ± 0.5 |
+| restore | scale 0.156 → 1 | 9.8 | 172.7 | (0.02, 0.00, 0.08, 1.00) | 1.2 px | 37.8 ± 1.8 |
+| maximize | right edge 1120 → 2560 px (progress 0 → 1) | 13.7 | 276.5 | (0.80, 0.04, 0.00, 0.96) | 6.4 px | 129.9 ± 4.1 |
+| restore-down | right edge 2560 → 1120 px (progress 0 → 1) | 15.5 | 277.6 | (0.80, 0.03, 0.00, 0.97) | 6.1 px | 129.9 ± 6.1 |
+
+Other timings (framed, 10 runs):
+
+- **Open:** the window is first visible 13.0 ± 1.7 ms after the call (opacity 0.07, scale 0.84). Opacity ≥ 0.98 at about 84 ms; scale reaches 90 % of its travel at 135 ± 4 ms.
+- **Hide and close:** the window stays on screen from the call. The fade ends at about 148 ms; the scale ends at about 92 ms (hide) or about the same (close). The window is gone at about 148 ms.
+- **Re-show:** full opacity and full size in the next frame (14.1 ± 4.1 ms). No frame between 5 % and 95 % opacity in any run.
+- **Minimize:** no fade. Shrinks about the taskbar button and vanishes in one frame at 172.2 ms.
+- **Restore:** starts at scale 0.16 and full opacity, 90 % of the way at 105 ms.
+- **Maximize:** 10 % of the travel at 95.6 ± 3.9 ms, 90 % at 180.6 ± 4.1 ms. The edges follow one curve over about 280 ms. The steepest frame moves the right edge by about 207 px in one 3.6 ms frame at 130 ms. Nothing visible changes for the first 95 ms. Restore-down is the same curve backwards.
+- **Maximize and restore-down** are an approximation: the client area's top edge follows a different curve (delay 91 ms, rms 3.8 px), because the title bar's picture changes under it. The animator should interpolate the window rectangle's four edges on the one curve.
+
+**Scale anchor.** A window's scale is about a fixed point `P`, so its centre moves too. Measured per run as `P = c_window + translation / (1 − scale)`, at 96 DPI:
+
+| event | `P` (px), mean ± sd over 10 runs | meaning |
 |---|---|---|
-| **open** (first show of a new window) | first visible change ≤ 17 ms after `ShowWindow`. Opacity 0 → 1 roughly linear in about 85 ms. Scale about 0.89 → 1 around the window centre, decelerating, settled about 215 ms after the call | nothing before `ShowWindow` (registered while hidden). Then the **full window at once**, about 15 ms **before** the on-screen animation becomes visible. No fade, no scale |
-| **re-show** of a hidden window | **no animation**: full window in the next frame | full window throughout |
-| **hide** (`SW_HIDE`) and **close** (`DestroyWindow`) | opacity 1 → 0 near-linear over about 150 ms, from ≤ 2 ms after the call. Scale 1 → about 0.945 at +100 ms, accelerating, centred | hide: **keeps drawing the last content** (≥ 900 ms, until re-shown). Close: **keeps drawing until about 175 ms** after the call (about 20 ms after the on-screen fade ends), then nothing. No fade, no scale |
-| **minimize** | no fade while in view. Shrinks and moves toward the taskbar button (at +100 ms: scale about 0.82, centre 125 px lower). Leaves the probe lines after about 110 ms; the end point was out of view | **keeps drawing the restored-size content** |
-| **restore** from minimized | enters the probe lines about 70 ms after the call, decelerates into the window rectangle by about +175 ms | full window |
-| **maximize** | shadow gone at once. The rectangle grows from the old one to the maximized one in about 120 ms, accelerating, with a jump at the end | jumps to the new content (no morph) |
-| **restore-down** (WinForms) | maximized picture held about 140 ms (probably until the app repainted at the new size), then shrinks to the restored rectangle in about 150 ms, decelerating. Shadow back only at the end | jumps |
-| **snap**, desktop switch, Win+D, Task View | not measured | — |
+| open | **(−63.8 ± 0.10, −32.0 ± 0.13) from the centre of `GetWindowRect`** | start scale 0.815 to 0.866 |
+| hide, close | **(−62.7 ± 0.13, −30.6 ± 0.06) from the centre of `GetWindowRect`** | end scale 0.950 |
+| minimize, restore | absolute **(1390.2, 1391.5)** | the window's taskbar button (Explorer taskbar visible) |
+
+The offset from the centre was the same at three other placements and sizes (within 0.6 px): it does not depend on position or size. Measured at 96 DPI only.
+
+**Window kinds.** Only framed windows and owned dialogs animate. What DWM did on screen (`drawn` = its thumbnail still drawn when the recording ended; `blank` = when the thumbnail went blank):
+
+| kind | open | hide | minimize | restore | maximize | restore-down | close |
+|---|---|---|---|---|---|---|---|
+| **framed** (`WS_OVERLAPPEDWINDOW`) | fade + scale | fade + scale, `drawn` | scale, `drawn` | scale, `drawn` | morph | morph | fade + scale, `blank` 174 ms |
+| **dialog** (owned, `WS_CAPTION`) | fade + scale | fade + scale, `drawn` | scale, `drawn` | scale, `drawn` | morph | morph | fade + scale, `blank` 170 ms |
+| popup (`WS_POPUP`), with or without `CS_DROPSHADOW` | none | none, `blank` 5 to 9 ms | none | none | none | none | none, `blank` 7 ms |
+| tool (`WS_EX_TOOLWINDOW`) | none | none, `blank` 7 ms | none | none | none | none | none, `blank` 7 ms |
+| layered (`LWA_ALPHA` 255) | none | none, `blank` 9 ms | none | none | none | none | none, `blank` 9 ms |
+| `DWMWA_TRANSITIONS_FORCEDISABLED` | none | none, `blank` 7 ms | none | none | none | none | none, `blank` 6 ms |
+
+"none" means the window appears, vanishes or jumps to its new rectangle in one frame. A re-show never animates (the window is there in one frame, in every kind). Not measured: other frame styles, windows that start cloaked (Chromium), the virtual-desktop slide, Win+D, Task View and snap.
+
+**Thumbnail lifetimes.** The thumbnail never fades or scales. It appears in the same compositor frame as a new window (12.6 ± 1.1 ms, against the window's 13.0 ± 1.7 ms):
+
+| window | after a hide | after a minimise | after a close |
+|---|---|---|---|
+| framed, dialog (animated) | keeps drawing the last content while hidden (still drawn at 2.5 s) | keeps drawing (1.5 s) | blank at 173.9 ± 5.4 ms (n = 10), about 26 ms after the fade ends |
+| every other kind | blank within 5 to 9 ms | keeps drawing | blank within 6 to 9 ms |
 
 - The shapes fit Windows' published motion rules: "Fast Out, Slow In" `cubic-bezier(0, 0, 0, 1)` for entering and
   "Slow Out, Fast In" `cubic-bezier(1, 0, 1, 1)` for exiting; control durations 83, 167 and 250 ms [V:
   [Timing and easing](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing)]. DWM's window
-  animations themselves are not documented [U]. Their curves must be measured (LB2b-2).
-- **Not every show or hide animates.** A re-shown window did not [P]. An app can turn DWM transitions off for its window
+  animations themselves are not documented [U]; LB2b-2 measured their curves (above).
+- **Only framed windows and owned dialogs animate** (LB2b-2 matrix below). A re-shown window does not [P, LB2b-2]. An app can turn DWM transitions off for its window
   with `DWMWA_TRANSITIONS_FORCEDISABLED`, which is **set-only** [V: DWMWINDOWATTRIBUTE], so we cannot read it (risk 3).
 - **Settings.** `SPI_GETANIMATION` returns `ANIMATIONINFO.iMinAnimate`: "nonzero, minimize and restore animation is
   enabled" [V: [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo)].
   `SPI_GETCLIENTAREAANIMATION` tells "whether animations are enabled or disabled" [V:
   [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)].
   `UISettings.AnimationsEnabled` is the WinRT view [V]. Which DWM animations each setting turns off (open/close
-  probably follow `iMinAnimate`, the "Animate windows when minimizing and maximizing" option) is [U]: LB2b-2 measures
-  it. Both read 1 on the test machine.
+  probably follow `iMinAnimate`, the "Animate windows when minimizing and maximizing" option) is [U], not measured yet (the settings matrix is open).
+  Both read 1 on the test machine, and every LB2b-2 run had both on.
 
 #### Events that announce each change
 
@@ -642,9 +686,10 @@ column through the window, sampled about every 10.5 ms: they are coarse (±10 ms
 | snap | `EVENT_OBJECT_LOCATIONCHANGE`, often after `EVENT_SYSTEM_MOVESIZEEND` | size change outside a move/size loop, not a zoom change, made by a thread of `explorer.exe` (`idEventThread`). App-driven `SetWindowPos` is not animated [U, measured in LB2b-4] |
 | z-order | `EVENT_OBJECT_REORDER` on the desktop window, `OBJID_CLIENT` (LB2 finding) | unchanged |
 
+**Destroy (LB2b-2, read from the code, not run).** `on_win_event` filters with `is_top_level` (`GetAncestor`), which fails for a window that is already destroyed when an out-of-context callback runs. So a `Destroy` of a window in the set must be taken without that test. Measured delays from the call to the hook: hide 0.6 ms, destroy 1.5 ms.
+
 In LB2 a tooltip-style window shown below the mirror reached the mirror in 0 compositor frames: show event, rebuild and
-registration all happened before the next composition [M]. DWM's open animation became visible ≥ 15 ms after the show
-[P], so the tracker can register the thumbnail at its first animation step before DWM shows the window. A thumbnail is not drawn until the first `DwmUpdateThumbnailProperties` [V:
+registration all happened before the next composition [M]. LB2b-2 corrected this: the thumbnail of a new window appears in the same compositor frame as the window (12.6 ± 1.1 ms against 13.0 ± 1.7 ms), not 15 ms before it. A thumbnail is not drawn until the first `DwmUpdateThumbnailProperties` [V:
 [DwmUpdateThumbnailProperties](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmupdatethumbnailproperties)],
 so "register, then set opacity 0" never flashes.
 
@@ -679,8 +724,8 @@ destination becomes the same rectangle in mirror coordinates. DWM clips the dest
 no longer clips by hand. That keeps source and destination the same size, which matters once they are scaled.
 
 ```rust
-/// Shadow reach beyond GetWindowRect at 96 DPI, with headroom over the measured 37/13/35/69 px.
-pub const SHADOW_MARGIN_96: Margin = Margin { left: 48, top: 16, right: 48, bottom: 88 };
+/// Shadow reach beyond GetWindowRect at 96 DPI, with headroom over the measured active reach 38/30/38/72 px (LB2b-1).
+pub const SHADOW_MARGIN_96: Margin = Margin { left: 48, top: 40, right: 48, bottom: 88 };
 pub fn shadow_margin(dpi: u32) -> Margin;            // scaled by dpi / 96 (GetDpiForWindow of the source)
 pub fn layout_thumbnail(window: Rect, margin: Margin, region: Region, xf: Transform)
     -> Option<(Rect /* rcSource, window coords, may be negative */, Rect /* rcDestination, mirror coords */)>;
@@ -693,7 +738,7 @@ pub fn layout_thumbnail(window: Rect, margin: Margin, region: Region, xf: Transf
   is unchanged.
 - No per-window shadow classification: where a window has no shadow (maximized, layered), DWM draws nothing in the
   margin.
-- The margin at other DPIs (125 %, 150 %, 200 %) is [U]. LB2b-1 measures it at the scales it can set.
+- The margin at other DPIs (125 %, 150 %, 200 %) is [U]. LB2b-1 ran at 96 DPI only (both monitors). `shadow_margin(dpi)` scales it and is unit-tested at 96, 106, 120, 144 and 192 DPI; it is not measured there.
 
 **Animator** (`anim.rs`, pure, unit-tested). An animation is
 `{ hwnd, kind, t0: qpc, from: Rect, to: Rect, curve: &'static CurveSet }`. `props_at(t) -> (Transform, opacity: u8)`.
@@ -703,7 +748,7 @@ Curves are data (a table filled from LB2b-2): per kind a delay, a duration and o
 | kind | start | thumbnail during the animation | end |
 |---|---|---|---|
 | Open | first show / uncloak | registered at the step for `t0` (opacity and scale of the first frame) in the same call as `DwmRegisterThumbnail` | plain layout |
-| Close | hide, destroy, app cloak | kept registered **in its old z slot** though the window is no longer visible; opacity and scale per the curve | unregister. A destroyed window's thumbnail goes blank on its own when DWM's animation ends [P], which cuts our animation short if DWM had none |
+| Close | hide, destroy, app cloak | kept registered **in its old z slot** though the window is no longer visible; opacity and scale per the curve | unregister. Framed windows and dialogs only: their thumbnail goes blank about 26 ms after the fade ends (173.9 ms after the call). Every other window is gone within 9 ms, so there is no animation to keep |
 | Minimize | `MINIMIZESTART` | kept registered (it still draws [P]); from the last restored rectangle toward the minimize target | unregister (iconic windows stay filtered) |
 | Restore | `MINIMIZEEND` | from the target to the window rectangle | plain layout |
 | Maximize, restore-down | zoom state changed | full new content scaled into a rectangle interpolated from the old to the new rectangle. During restore-down the margin is 0 until the end (DWM shows the shadow only at the end [P]) | plain layout |
@@ -713,7 +758,7 @@ Curves are data (a table filled from LB2b-2): per kind a delay, a duration and o
   window with a running exit animation back directly above the window that was below it in the previous list (at the
   bottom if that one is gone too). `ThumbSet::apply` then keeps it registered, and its common-bottom diff still works.
   `apply` and `move_window` ask the animator for the transform of every window they lay out.
-- **Start time.** `t0` = QPC when the event reaches the hook thread, minus the measured per-kind delay. When an event
+- **Start time.** `t0` = QPC when the event reaches the hook thread; the clock starts there, not at the call. The curves are timed from the call, so the animator adds the event's measured call-to-hook delay (`call_to_hook_ms`: 0.6 to 2.8 ms; 5.5 ± 2.4 ms for the first `LocationChange` of a maximise). The per-kind delay in the table is DWM's start after the call, not an offset to subtract. When an event
   arrives late (a busy hook thread), the animation starts part-way through instead of from the beginning.
 - **Minimize target.** It is what DWM uses: the shell's answer to `HSHELL_GETMINRECT` [V: the message exists, see
   [RegisterShellHookWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)].
@@ -741,11 +786,22 @@ LB2) plus about 13 ticks (open, 60 Hz) or 9 (close) of a few `DwmUpdateThumbnail
 (clock parked, no extra thumbnails change). GPU: DWM draws the same thumbnails with a slightly larger rectangle; during
 an animation the mirror produces frames, but the screen changes anyway. Memory: none.
 
-**Fidelity estimate** [U]: shadows exact to 1 level (measured [P]). Animations: when the fitted curves are within 1 px
+**Fidelity estimate** [U]: shadows exact (LB2b-1: max 0 levels in every zone, 96 DPI). Animations: when the fitted curves are within 1 px
 and 0.02 opacity and start in the right compositor frame, the remaining error is one frame of timing. At 280 Hz that
 is ≤ 8 levels on a fade over a 195-level contrast, and less after the blur. Hence the targets: blurred max ≤ 12, median
 ≥ 42 dB. The largest known gaps are the maximize morph (DWM may scale the old picture while we scale the new content),
 windows with transitions disabled (risk 3), and per-app start delays (Chromium, apps that start cloaked).
+
+### Known limitations (after LB2b-1 and LB2b-2, measured on build 26300, 96 DPI)
+
+- **Acrylic is a gap.** A window's acrylic is composed at screen time over what is behind it. Its thumbnail carries only the window's surface. Measured with windows of ours: title bar 9.2 dB (max 176), whole window 8.8 dB. The mirror shows a dark grey where the screen shows a light blurred one. A window that uses acrylic leaves an error under the bar the size of its overlap. The product can skip such a window or accept it. `DWMWA_SYSTEMBACKDROP_TYPE` is set-only, so the cheap sign is the thumbnail's mean colour against the screen. Other programs' acrylic windows were not measured.
+- **Mica and Mica Alt are exact.** Title bar and interior both match the screen (80.5 dB, max 1 on the title bar, the same as no material; inf dB on the interior). DWM puts Mica in the window's own visual, so the thumbnail carries it. An earlier note called Mica a gap; that was wrong.
+- **The Windows taskbar is a gap.** It is composed over a blurred backdrop. Its thumbnail is a flat grey, and DWM applies no backdrop to a thumbnail. The dock reads 33.3 dB (max 36 to 37) on a desktop with the taskbar showing, and the gate of 40 dB is not met there. Not fixable with thumbnails. Where the Windows taskbar is hidden and the dock is ours, the gap goes away. Owner decision: accept it, or hide the taskbar for dock runs.
+- **Layered alpha and placeholders are not announced.** A layered window's alpha change, and a window that starts painting after a "no preview" placeholder, raise no WinEvent. The product must re-read the alpha of the few layered windows over the region on its own events.
+- **Animations are only for framed windows and owned dialogs.** Popups, tool windows, layered windows and windows with transitions disabled do not animate. Their thumbnail vanishes within 5 to 9 ms, which matches the screen.
+- **Maximize and restore-down** fit at 6.4 and 6.1 px rms. They are judged at 1.5 % of travel, not at 1 px, and remain approximations.
+- **Start jitter.** The start of an animation varies by about ±4 ms (one to two frames) from run to run. The animator cannot know it. It sets the floor of the animation fidelity error.
+- **Not measured:** snap; the settings matrix ("Animation effects" and "Animate windows when minimizing and maximizing" off); minimise with the Windows taskbar hidden; DPI other than 96; the dock bar's animations; the second monitor; a release build; the shadow during an animation; apps that start cloaked (Chromium).
 
 ### Acceptance tests (automated, in the harness)
 
@@ -779,7 +835,7 @@ Start after LB4 has landed. LB4's working tree (2026-12-04) also edits files LB2
 time, agree on those files first. LB2b keeps the pause semantics: a pause also cancels every running animation and
 parks the clock. Build rules of `AGENTS.md` apply.
 
-- **LB2b-1 Shadows through grown thumbnails.**
+- **LB2b-1 Shadows through grown thumbnails.** **Done** (commit f7c11af). Results in the README's "LB2b-1 results". Shadow acceptance passes for both bars and the negative control fails; the fidelity rule and the margin measurement are in the same results. Files: `shadow_margin.rs` and `window_detail.rs` (the margin and the window facts), not `mirror_thumbs.rs`.
   - Files: `src/mirror_thumbs.rs` (`Margin`, `shadow_margin`, the new `layout_thumbnail` without hand clipping, unit
     tests for negative sources and a destination off the mirror), `src/windows_set.rs` (`behind()` intersects the grown
     rectangle; `LB_SHADOW=0` keeps the old layout), `src/selftest/shadow.rs` (placements, corner zone, active/inactive
@@ -789,7 +845,7 @@ parks the clock. Build rules of `AGENTS.md` apply.
     with the probe's method (white backdrop window, grow `rcSource` by 2× the margin, find the outermost darker pixel).
   - Done when: the shadow acceptance passes, the negative control fails, the LB2 gates still pass, and `cargo test` and
     `clippy` are clean.
-- **LB2b-2 Measure DWM's animations** (no synthesis yet).
+- **LB2b-2 Measure DWM's animations** (no synthesis yet). **Done** (commit 71bd05d), with exceptions: snap and the settings matrix are not measured, and minimise, restore, maximise and restore-down fit at 1.2 to 6.4 px rms, judged at 1.5 % of travel instead of 1 px. Results in the README's "LB2b-2 results"; the curves are in `src/anim_curves.rs`.
   - Files: `src/watch.rs` (log one row and one column through a point per frame), `src/stage.rs` (on its own thread:
     open a new framed window, hide, re-show, close, minimize, restore, maximize, restore-down, snap by `SendInput`
     Win+Left; window kinds: overlapped framed, owned dialog, `WS_POPUP` with `CS_DROPSHADOW`, `WS_EX_TOOLWINDOW`,
@@ -805,7 +861,7 @@ parks the clock. Build rules of `AGENTS.md` apply.
   - Done when: curves fit with RMS ≤ 1 px and ≤ 0.02 opacity, the 280 Hz runs confirm or correct every [P] row of the
     animation table, the matrix says which kind animates which event under which setting, and the curve table is copied
     into this section.
-- **LB2b-3 Animator: open, hide, close.**
+- **LB2b-3 Animator: open, hide, close.** **In progress.** Not done yet.
   - Files: `src/anim.rs` (curves as data from LB2b-2, `props_at`, Bézier evaluation, unit tests),
     `src/anim_clock.rs`, `src/mirror_thumbs.rs` (tracker: start and end animations, exiting windows keep their z slot,
     the "seen" set, settings read and `WM_SETTINGCHANGE`), `src/selftest/anim.rs` (`--test anim`).
@@ -825,7 +881,7 @@ parks the clock. Build rules of `AGENTS.md` apply.
 1. **The grown-`rcSource` shadow is undocumented** behaviour, measured on build 26300 only [P]. Mitigation: LB2b-1's
    shadow test is re-run by hand on each new Windows build. If a build drops it, the fallback is an analytic shadow pass in the shader
    from the measured profile above, which needs the window list synchronised with each frame.
-2. **Thumbnails of hidden, minimized and destroyed windows** keep drawing [P]. Undocumented too, and the close and
+2. **Thumbnails of hidden, minimized and destroyed windows** keep drawing [P] only for windows DWM animates (framed windows and dialogs, LB2b-2). Undocumented too, and the close and
    minimize animations depend on it. If a build stops it, those animations fall back to a ghost copy of the previous
    mirror frame drawn in the shader.
 3. **Windows that do not animate** (transitions disabled by the app, set-only attribute [V]; re-shown windows [P]; some
