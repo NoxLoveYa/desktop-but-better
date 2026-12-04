@@ -1,0 +1,68 @@
+# Credits
+
+## Thanks
+
+### Seelen UI
+
+[Seelen UI](https://github.com/eythaann/Seelen-UI) (AGPL-3.0) hides and restores the Windows taskbar in production.
+Its source was studied during the design of phase 1. **No code was copied.** This project is a clean-room
+implementation: the spec in `docs/` describes behaviour, Windows APIs and reasons in its own words, and the
+developers who write code here do not read Seelen UI's source.
+
+Techniques and fixes learned from it, with the file each was learned from:
+
+- Hide with two steps: the auto-hide app-bar state frees the work area, then hiding the taskbar windows removes them.
+  [`src/service/modules/taskbar/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/windows.rs)
+- Change the auto-hide state only when it differs: `ABM_SETSTATE` re-runs explorer's auto-hide logic and re-shows the
+  taskbar, and in a loop it crashed explorer on Windows 10 21H2.
+  [`src/service/modules/taskbar/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/windows.rs),
+  [`changelog.md`](https://github.com/eythaann/Seelen-UI/blob/master/changelog.md)
+- The auto-hide state is shared by all taskbars and belongs to the primary one.
+  [`src/service/modules/taskbar/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/windows.rs)
+- A focused taskbar stays shown, so move the focus to the desktop first, and only once per pass.
+  [`src/service/modules/taskbar/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/windows.rs)
+- Taskbars appear and vanish on explorer restart and monitor changes, so look them up again instead of trusting old
+  handles; recognize them by class plus an empty title.
+  [`src/service/modules/taskbar/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/windows.rs)
+- Explorer re-shows the taskbar shortly after it is hidden: coalesce hide requests so none is lost, and check again a
+  little later.
+  [`src/service/modules/taskbar/application/mod.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/taskbar/application/mod.rs)
+- Re-hide on `EVENT_OBJECT_SHOW` of `Shell_TrayWnd` and `Shell_SecondaryTrayWnd`; wait for show rather than create,
+  because changing the app-bar state during creation can crash explorer; ignore the taskbar's child windows.
+  [`src/background/widgets/weg/windows/raw_events.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/widgets/weg/windows/raw_events.rs)
+- Filter WinEvents to `idObject == OBJID_WINDOW` before any other work.
+  [`src/background/platform/hook/windows/mod.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/platform/hook/windows/mod.rs)
+- Keep the hidden state in a long-lived process separate from the UI, and restore on its shutdown path.
+  [`src/service/main.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/main.rs),
+  [`src/service/cli/processing.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/cli/processing.rs)
+- Receive `WM_QUERYENDSESSION` and `WM_ENDSESSION` through a hidden window so logoff and shutdown restore promptly.
+  [`src/service/modules/lifecycle/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/lifecycle/application/windows.rs)
+- Restore the user's initial auto-hide state instead of a fixed one (an earlier fix recorded in its changelog).
+  [`changelog.md`](https://github.com/eythaann/Seelen-UI/blob/master/changelog.md)
+- Do not trust `SetForegroundWindow`'s return value; `AttachThreadInput` is the non-invasive way to get foreground
+  rights; synthetic key taps have side effects.
+  [`libs/utils/src/windows/foreground.rs`](https://github.com/eythaann/Seelen-UI/blob/master/libs/utils/src/windows/foreground.rs)
+- `APPBARDATA` / `SHAppBarMessage` usage facts for the state messages.
+  [`libs/utils/src/windows/app_bar.rs`](https://github.com/eythaann/Seelen-UI/blob/master/libs/utils/src/windows/app_bar.rs)
+
+### ManagedShell (Cairo Shell)
+
+[ManagedShell](https://github.com/cairoshell/ManagedShell) (Apache-2.0), the library behind Cairo Shell, was studied
+for the same problem. **No code was copied.**
+
+- Save the taskbar state at startup and restore that saved state, not a default.
+  [`src/ManagedShell.AppBar/ExplorerHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/ExplorerHelper.cs)
+- Hide every secondary taskbar by walking all `Shell_SecondaryTrayWnd` windows, since there is one per extra monitor.
+  [`src/ManagedShell.AppBar/ExplorerHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/ExplorerHelper.cs)
+- Other programs (shell replacements) can own a `Shell_TrayWnd` too; skip windows that are not explorer's.
+  [`src/ManagedShell.Common/Helpers/WindowHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.Common/Helpers/WindowHelper.cs)
+- The undocumented accent-policy blur (`SetWindowCompositionAttribute`) as a Windows 10 glass fallback, considered in
+  the glass note.
+  [`src/ManagedShell.Common/Helpers/WindowHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.Common/Helpers/WindowHelper.cs)
+- A contrast that shaped our design: it re-checks the taskbar on a 100 ms timer; this project reacts to events
+  instead, to keep idle CPU at zero.
+  [`src/ManagedShell.AppBar/ExplorerHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/ExplorerHelper.cs)
+
+### Documentation
+
+Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`.
