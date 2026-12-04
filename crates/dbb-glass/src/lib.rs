@@ -5,6 +5,7 @@
 
 pub mod blur;
 pub mod content;
+pub mod geom;
 pub mod glass;
 pub mod gpu;
 pub mod layers;
