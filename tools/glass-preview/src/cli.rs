@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::win::HideMethod;
+use dbb_win::window::HideMethod;
 
 const USAGE: &str = "glass-preview [--snapshot PATH] [--drop-test] [--drop-runs N] [--drop-style around|clean|legacy] [--settings PATH] [--centre X,Y] [--live] [--no-exclude] [--hide-method cloak|hide] [--flushes N] [--refresh-runs N]";
 

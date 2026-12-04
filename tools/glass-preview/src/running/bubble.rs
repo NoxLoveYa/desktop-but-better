@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dbb_win::input::cursor_pos;
 use winit::{
     dpi::PhysicalSize,
     event::{ElementState, InnerSizeWriter, MouseButton, MouseScrollDelta, WindowEvent},
@@ -99,7 +100,7 @@ impl Running {
             } => match state {
                 ElementState::Pressed => {
                     if let (Some((cx, cy)), Ok(origin)) =
-                        (win::cursor_pos(), self.bubble.window.outer_position())
+                        (cursor_pos(), self.bubble.window.outer_position())
                     {
                         self.bubble.drag = Some(Drag {
                             grab: (cx - origin.x, cy - origin.y),
@@ -121,7 +122,7 @@ impl Running {
             },
             WindowEvent::CursorMoved { .. } => {
                 let mut move_to = None;
-                if let (Some(drag), Some((cx, cy))) = (&mut self.bubble.drag, win::cursor_pos()) {
+                if let (Some(drag), Some((cx, cy))) = (&mut self.bubble.drag, cursor_pos()) {
                     let target = (cx - drag.grab.0, cy - drag.grab.1);
                     let now = self.bubble.window.outer_position().ok().map(|p| (p.x, p.y));
                     if now != Some(target) {

@@ -1,7 +1,9 @@
 //! Pure analysis of the drop test: the visible gap of the frame watcher and the magenta counts of
 //! the snapshot cache.
 
-use crate::{capture::WatchFrame, win};
+use dbb_win::window::Edges;
+
+use crate::capture::WatchFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Gap {
@@ -50,8 +52,8 @@ pub(super) fn count_magenta(bgra: &[u8]) -> usize {
 }
 
 /// Bounding box `(left, top, right, bottom)` of the magenta pixels of a `width`-wide BGRA image.
-pub(super) fn magenta_bbox(bgra: &[u8], width: u32) -> Option<win::Edges> {
-    let mut bbox: Option<win::Edges> = None;
+pub(super) fn magenta_bbox(bgra: &[u8], width: u32) -> Option<Edges> {
+    let mut bbox: Option<Edges> = None;
     for (i, p) in bgra.as_chunks::<4>().0.iter().enumerate() {
         if p[2] > 240 && p[1] < 16 && p[0] > 240 {
             let (x, y) = ((i as u32 % width) as i32, (i as u32 / width) as i32);

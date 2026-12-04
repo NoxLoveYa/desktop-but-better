@@ -6,12 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dbb_win::{
+    clock::dwm_flush,
+    dpi::per_monitor_v2,
+    monitor::MonitorInfo,
+    window::{Edges, HideMethod},
+};
+
 use crate::{
     capture::Region,
     cli::DropStyle,
     report::ms,
     running::{Backdrop, Running},
-    win::{self, HideMethod},
+    win,
 };
 
 /// Safety margin around the bubble's rect that a drop refresh never takes from the new frame.
@@ -36,11 +43,11 @@ enum RefreshOrder {
 /// Where the bubble's window has been recently, to know what a captured frame may have shown.
 #[derive(Default)]
 pub(super) struct RectHistory {
-    entries: VecDeque<(Instant, win::Edges)>,
+    entries: VecDeque<(Instant, Edges)>,
 }
 
 impl RectHistory {
-    fn record(&mut self, rect: win::Edges) {
+    fn record(&mut self, rect: Edges) {
         let now = Instant::now();
         if self.entries.back().map(|e| e.1) != Some(rect) {
             self.entries.push_back((now, rect));
@@ -58,9 +65,9 @@ impl RectHistory {
 
     /// Boxes that cover every rect from the last `EXCLUDE_HISTORY` (and the newest rect
     /// whatever its age), one box per `EXCLUDE_BUCKET`.
-    fn recent(&self) -> Vec<win::Edges> {
+    fn recent(&self) -> Vec<Edges> {
         let now = Instant::now();
-        let mut out: Vec<(Instant, win::Edges)> = Vec::new();
+        let mut out: Vec<(Instant, Edges)> = Vec::new();
         for (i, (t, r)) in self.entries.iter().enumerate() {
             let newest = i + 1 == self.entries.len();
             if !newest && now.duration_since(*t) > EXCLUDE_HISTORY {
@@ -137,7 +144,7 @@ impl Running {
     /// Safety margin of the drop refresh. Rects are device pixels (per-monitor DPI v2); if the
     /// process were not aware, the window rect could be off by a scale step, so widen it.
     pub(super) fn exclude_margin(&self) -> i32 {
-        if win::per_monitor_v2() {
+        if per_monitor_v2() {
             EXCLUDE_MARGIN_PX
         } else {
             EXCLUDE_MARGIN_PX + self.bubble.window.scale_factor().ceil() as i32
@@ -153,7 +160,7 @@ impl Running {
 
     /// Monitor-local regions the drop refresh must not take from the new frame: the bubble's
     /// window rect now and over the last moments, plus the margin.
-    fn exclusion_regions(&mut self, monitor: &win::MonitorInfo) -> Vec<Region> {
+    fn exclusion_regions(&mut self, monitor: &MonitorInfo) -> Vec<Region> {
         self.record_rect();
         let m = self.exclude_margin();
         self.rects
@@ -210,7 +217,7 @@ impl Running {
         // cannot be trusted: DWM can still compose one frame with the bubble after the hide
         // call returned, and that frame would put bubble pixels into the cache.)
         for _ in 0..self.flushes {
-            win::dwm_flush();
+            dwm_flush();
         }
         let grab = self.snap.grab(monitor);
         let grab = match order {
@@ -283,7 +290,7 @@ impl Running {
         }
         // The bubble has stopped: let DWM compose its final position before grabbing, so the
         // frame cannot show it somewhere else (the history covers the rest).
-        win::dwm_flush();
+        dwm_flush();
         let keep = self.exclusion_regions(&monitor);
         let started = Instant::now();
         match self.snap.grab_around(monitor, &keep) {

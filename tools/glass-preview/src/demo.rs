@@ -6,16 +6,16 @@
 //! seen.
 //!
 //! Every item lies inside the panel's silhouette, so the window size, the capture, the hit
-//! test (`hit_test.rs` follows the panel shape) and `Scene::fits` keep working unchanged.
-//! The scene draws into the same DirectComposition swap chain through `encode_layer`.
+//! test (`dbb_win::hit_test` follows the panel shape) and `Scene::fits` keep working
+//! unchanged. The scene draws into the same DirectComposition swap chain through `encode_layer`.
 
 mod icons;
-mod text;
 
 use dbb_glass::{
     scene::PassLabel, scheme::glyph_level, Alpha, Fill, GlassItem, Gpu, ImageId, ItemId, ItemKind, Quad, RectF, Scene,
     SceneError, SceneOutput,
 };
+use dbb_win::text::{self, Face, TextError};
 
 use crate::{gfx::Gfx, settings::Settings};
 
@@ -213,10 +213,19 @@ impl LayersDemo {
             return;
         }
         self.label_px = px;
-        let Some(text) = text::rasterize(LABEL_TEXT, px) else {
-            self.label_size = [0, 0];
-            return;
+        let text = match text::rasterize(LABEL_TEXT, px) {
+            Ok(text) => text,
+            Err(e) => {
+                if e == TextError::NoFont {
+                    errln!("demo label: no font could be created, the demo has no label");
+                }
+                self.label_size = [0, 0];
+                return;
+            }
         };
+        if text.face == Face::SystemDefault {
+            outln!("demo label: Segoe UI is not available, drawing it in the system's default face");
+        }
         let [w, h] = text.size;
         let result = match self.label_image {
             Some(id) => self

@@ -57,7 +57,7 @@ use windows::{
     },
 };
 
-use crate::win;
+use dbb_win::monitor::MonitorInfo;
 
 const POOL_BUFFERS: i32 = 3;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -116,7 +116,7 @@ impl D3d {
     }
 }
 
-fn capture_item(monitor: win::MonitorInfo) -> Result<GraphicsCaptureItem, String> {
+fn capture_item(monitor: MonitorInfo) -> Result<GraphicsCaptureItem, String> {
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err("Windows.Graphics.Capture is not supported here".into());
     }

@@ -328,8 +328,20 @@ name = "dbb-glass"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "dbb-win"
+version = "0.1.0"
+dependencies = [
+ "dbb-glass",
+ "pollster",
+ "raw-window-handle",
+ "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -648,6 +660,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "dbb-glass",
+ "dbb-win",
  "egui",
  "egui-wgpu",
  "egui-winit",

@@ -1,11 +1,12 @@
 //! The proofs of `--snapshot` that look at the app's own state: hit points, scheme, stage size
 //! and the layers demo plans.
 
+use dbb_win::window::{hwnd_value, window_from_point};
+
 use crate::{
     gfx::{stage_px, window_size},
     report::yes_no,
     running::Running,
-    win,
 };
 
 impl Running {
@@ -28,14 +29,14 @@ impl Running {
                 return false;
             }
         };
-        let input = win::hwnd_value(self.input.window());
-        let bubble = win::hwnd_value(&self.bubble.window);
-        let glass_ok = win::window_from_point(plan.glass_point.0, plan.glass_point.1) == input;
+        let input = hwnd_value(self.input.window());
+        let bubble = hwnd_value(&*self.bubble.window);
+        let glass_ok = window_from_point(plan.glass_point.0, plan.glass_point.1) == input;
         let frame_hits = plan
             .stage_points
             .iter()
             .filter(|(x, y)| {
-                let hit = win::window_from_point(*x, *y);
+                let hit = window_from_point(*x, *y);
                 hit == input || hit == bubble
             })
             .count();

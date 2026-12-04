@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dbb_win::clock::qpc_100ns;
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 use crate::{
@@ -256,7 +257,7 @@ impl Running {
                 Ok(Some(t.due))
             }
             DropPhase::Holding => {
-                t.t_drop = Some((now, win::qpc_100ns()));
+                t.t_drop = Some((now, qpc_100ns()));
                 t.hides_before = win::HIDE_CALLS.load(std::sync::atomic::Ordering::SeqCst);
                 t.gen_before = self.backdrop_gen;
                 t.log_from = self.frame_log.as_ref().map_or(0, Vec::len);

@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use dbb_glass::Shape;
+use dbb_win::clock::dwm_flush;
 use winit::event_loop::ActiveEventLoop;
 
 use crate::{
@@ -158,8 +159,8 @@ impl Running {
                 }
                 self.settings.glass.appearance = 1.0;
                 self.apply_settings(&proxy)?;
-                win::dwm_flush();
-                win::dwm_flush();
+                dwm_flush();
+                dwm_flush();
                 if let Err(e) = self.begin_click_check("appearance 1") {
                     errln!("snapshot failed: {e}");
                     fail_snapshot();
@@ -172,8 +173,8 @@ impl Running {
                     snap.phase = SnapPhase::Done;
                 }
                 self.apply_settings(&proxy)?;
-                win::dwm_flush();
-                win::dwm_flush();
+                dwm_flush();
+                dwm_flush();
                 if let Err(e) = self.finish_snapshot_frozen() {
                     errln!("snapshot failed: {e}");
                     fail_snapshot();

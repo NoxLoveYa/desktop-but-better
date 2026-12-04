@@ -20,12 +20,12 @@ use windows::{
 };
 
 use super::{capture_item, frame_texture, lock, reader::Reader, D3d, Region, FIRST_FRAME_TIMEOUT};
-use crate::win;
+use dbb_win::monitor::MonitorInfo;
 
 struct Frozen {
     texture: ID3D11Texture2D,
     size: (u32, u32),
-    monitor: win::MonitorInfo,
+    monitor: MonitorInfo,
     taken: Instant,
 }
 
@@ -50,7 +50,7 @@ struct Session {
 }
 
 struct SessionShared {
-    /// Newest frame and its `SystemRelativeTime` (100 ns, the QPC clock of `win::qpc_100ns`).
+    /// Newest frame and its `SystemRelativeTime` (100 ns, the QPC clock of `dbb_win::clock::qpc_100ns`).
     slot: Mutex<Option<(Direct3D11CaptureFrame, i64)>>,
     arrived: Condvar,
 }
@@ -79,7 +79,7 @@ impl SessionShared {
 }
 
 impl Session {
-    fn start(d3d: &D3d, monitor: win::MonitorInfo) -> Result<Self, String> {
+    fn start(d3d: &D3d, monitor: MonitorInfo) -> Result<Self, String> {
         let started = Instant::now();
         let err = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
         let item = capture_item(monitor)?;
@@ -173,7 +173,7 @@ impl Drop for Session {
 /// part of the time the bubble is gone.
 pub struct PendingGrab {
     session: Session,
-    monitor: win::MonitorInfo,
+    monitor: MonitorInfo,
 }
 
 pub struct Snapshotter {
@@ -191,7 +191,7 @@ impl Snapshotter {
         })
     }
 
-    pub fn monitor(&self) -> Option<win::MonitorInfo> {
+    pub fn monitor(&self) -> Option<MonitorInfo> {
         self.frozen.as_ref().map(|f| f.monitor)
     }
 
@@ -200,14 +200,14 @@ impl Snapshotter {
     }
 
     /// Starts a session on `monitor`; frames start arriving at once.
-    pub fn begin(&self, monitor: win::MonitorInfo) -> Result<PendingGrab, String> {
+    pub fn begin(&self, monitor: MonitorInfo) -> Result<PendingGrab, String> {
         Ok(PendingGrab {
             session: Session::start(&self.d3d, monitor)?,
             monitor,
         })
     }
 
-    /// Takes the first frame composed at or after `after` (a `win::qpc_100ns` time; the
+    /// Takes the first frame composed at or after `after` (a `dbb_win::clock::qpc_100ns` time; the
     /// bubble must be off the screen from then on), copies it into a texture of ours and
     /// stops the session. Replaces the previous snapshot on success only.
     ///
@@ -289,7 +289,7 @@ impl Snapshotter {
     /// One frame of `monitor`, whenever it comes: start a session, wait for its first frame,
     /// copy it into a texture of ours, stop the session. The caller is responsible for the
     /// bubble being off the screen at this point.
-    pub fn grab(&mut self, monitor: win::MonitorInfo) -> Result<GrabInfo, String> {
+    pub fn grab(&mut self, monitor: MonitorInfo) -> Result<GrabInfo, String> {
         let pending = self.begin(monitor)?;
         self.finish(pending, i64::MIN, &[])
     }
@@ -300,7 +300,7 @@ impl Snapshotter {
     /// snapshot of the same monitor.
     pub fn grab_around(
         &mut self,
-        monitor: win::MonitorInfo,
+        monitor: MonitorInfo,
         keep: &[Region],
     ) -> Result<GrabInfo, String> {
         if self.frozen.as_ref().map(|f| f.monitor.handle) != Some(monitor.handle) {

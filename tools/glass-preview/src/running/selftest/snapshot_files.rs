@@ -6,6 +6,7 @@ use std::{
     time::Instant,
 };
 
+use dbb_win::window::HideMethod;
 use winit::window::Window;
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
     pixels::{diff_stats, layer_coverage, magenta_fraction, save_png, unpremultiply},
     report::{abs, ms},
     running::{selftest::snapshot::fail_snapshot, Backdrop, Running},
-    win::{self, HideMethod},
+    win,
 };
 
 impl Running {

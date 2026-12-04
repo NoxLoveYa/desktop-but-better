@@ -1,0 +1,37 @@
+//! Windows plumbing for the desktop-but-better GUI: the Win32 and wgpu glue that the glass
+//! preview and the future top bar and dock share. Windows only (the whole crate is empty on
+//! other systems).
+//!
+//! `dbb-glass` draws the glass and knows no operating system. This crate is everything around
+//! it that does:
+//!
+//! * [`dpi`]: per-monitor DPI awareness v2, so every rectangle is in physical pixels.
+//! * [`window`]: window rectangles, cloak and hide, visibility, display affinity (read only),
+//!   the window under a point. Functions take an `HWND`, not a winit window; [`window::hwnd_of`]
+//!   gets one from anything with a raw window handle, winit included.
+//! * [`monitor`], [`clock`], [`input`], [`hotkey`]: monitors, the QPC and DWM clocks, the cursor,
+//!   a global hotkey.
+//! * [`hit_test`]: which pixels of a glass window take input. One [`hit_test::HitTest`] per
+//!   input window, no global state, so a bar and a dock can live in one process.
+//! * [`text`]: one line of CPU text, rasterised with GDI.
+//! * [`surface`]: the wgpu device and the DirectComposition (premultiplied alpha) surface of a
+//!   glass window, and the surface of an ordinary opaque window.
+//!
+//! Capture and the backdrop sources are not here yet; they move in once the live backdrop has
+//! settled on a source. `unsafe` is allowed in this crate, in small blocks with a `SAFETY`
+//! comment.
+
+#![cfg(windows)]
+
+pub mod clock;
+pub mod dpi;
+pub mod hit_test;
+pub mod hotkey;
+pub mod input;
+pub mod monitor;
+pub mod surface;
+pub mod text;
+pub mod window;
+
+/// The `windows` crate this one is built on, so callers name the same version.
+pub use windows;

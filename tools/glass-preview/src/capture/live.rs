@@ -24,7 +24,7 @@ use windows::{
 };
 
 use super::{capture_item, frame_texture, lock, reader::Reader, D3d, Region, POOL_BUFFERS};
-use crate::win;
+use dbb_win::{clock::qpc_100ns, monitor::MonitorInfo};
 
 /// One captured rectangle, BGRA8, tightly packed.
 pub struct Captured {
@@ -52,7 +52,7 @@ pub struct CaptureStats {
 
 #[derive(Clone, Debug)]
 pub struct CaptureInfo {
-    pub monitor: win::MonitorInfo,
+    pub monitor: MonitorInfo,
     /// Whether `IsBorderRequired = false` was accepted.
     pub border_hidden: bool,
     pub cursor_hidden: bool,
@@ -108,7 +108,7 @@ impl Capture {
     /// Starts capturing `monitor`. `on_ready` is called (from a pool thread) whenever a new
     /// rect is waiting in `take`; it must be cheap and not block.
     pub fn start(
-        monitor: win::MonitorInfo,
+        monitor: MonitorInfo,
         region: Region,
         paused: bool,
         on_ready: impl Fn() + Send + Sync + 'static,
@@ -348,7 +348,7 @@ impl Inner {
         lock(&shared.stats).published += 1;
 
         let copy_time = started.elapsed();
-        let age_100ns = (win::qpc_100ns() - held.time).max(0) as u64;
+        let age_100ns = (qpc_100ns() - held.time).max(0) as u64;
         let age = Duration::from_nanos(age_100ns * 100);
         {
             let mut stats = lock(&shared.stats);

@@ -45,7 +45,7 @@ use windows::{
 
 use dbb_glass::Shape;
 
-use crate::win;
+use dbb_win::window::Edges;
 
 /// Left-button presses, releases and wheel notches the input window has seen (counted by the
 /// app's window event handler, read here).
@@ -65,7 +65,7 @@ const DRAG_STEPS: i32 = 6;
 #[derive(Clone, Debug)]
 pub struct Plan {
     /// The bubble window's rect; the other thread's window covers it (and a bit more).
-    pub window: win::Edges,
+    pub window: Edges,
     /// Points on the transparent frame, including cut-off corners of the glass's bounding box.
     pub stage_points: Vec<(i32, i32)>,
     /// A point well inside the glass.
@@ -78,7 +78,7 @@ impl Plan {
     /// The probe points of a bubble window at `window` with a stage frame of `stage` pixels
     /// around a glass of `shape`. Every stage point is off the glass by `Shape::contains_pixel`
     /// (the one definition of the glass), whatever the radius.
-    pub fn new(window: win::Edges, stage: i32, shape: &Shape) -> Self {
+    pub fn new(window: Edges, stage: i32, shape: &Shape) -> Self {
         let (l, t, r, b) = window;
         let (w, h) = ((r - l) as u32, (b - t) as u32);
         let (cx, cy) = ((l + r) / 2, (t + b) / 2);
@@ -278,7 +278,7 @@ struct Target {
 }
 
 impl Target {
-    fn create(under: win::Edges) -> Result<Self, String> {
+    fn create(under: Edges) -> Result<Self, String> {
         // A few pixels more than the bubble window on every side.
         let pad = 40;
         let (l, t, r, b) = (under.0 - pad, under.1 - pad, under.2 + pad, under.3 + pad);
@@ -419,7 +419,7 @@ mod tests {
         radius: 60.0,
     };
 
-    fn plan_for(stage: i32, shape: &Shape) -> (Plan, win::Edges) {
+    fn plan_for(stage: i32, shape: &Shape) -> (Plan, Edges) {
         let (gw, gh) = ((shape.half_w * 2.0) as i32, (shape.half_h * 2.0) as i32);
         let window = (100, 50, 100 + gw + 2 * stage, 50 + gh + 2 * stage);
         (Plan::new(window, stage, shape), window)

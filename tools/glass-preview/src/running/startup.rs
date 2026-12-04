@@ -3,6 +3,7 @@
 use std::{sync::Arc, time::Instant};
 
 use dbb_glass::{SchemeState, Shape};
+use dbb_win::{dpi::per_monitor_v2, surface::WindowSurface};
 use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::{ActiveEventLoop, EventLoopProxy},
@@ -14,7 +15,7 @@ use crate::{
     app::UserEvent,
     capture::Snapshotter,
     cli::Args,
-    gfx::{window_size, Gfx, PresentInfo, Scene, SurfaceWin},
+    gfx::{window_size, Gfx, PresentInfo, Scene},
     input_window::InputWindow,
     panel::{PanelStats, RefreshStats},
     report::ms,
@@ -129,7 +130,7 @@ impl Running {
         outln!("{}", run.affinity_line("startup"));
         outln!(
             "dpi: per-monitor v2 {} (rects are device pixels); drop-refresh margin {} px, history {} ms",
-            if win::per_monitor_v2() { "yes" } else { "NO" },
+            if per_monitor_v2() { "yes" } else { "NO" },
             run.exclude_margin(),
             EXCLUDE_HISTORY.as_millis()
         );
@@ -219,7 +220,7 @@ struct BubbleParts {
     window: Arc<Window>,
     input: InputWindow,
     gfx: Gfx,
-    surf: SurfaceWin,
+    surf: WindowSurface,
     present: PresentInfo,
     scene: Scene,
     /// Size of the bubble window (glass plus stage).
@@ -277,7 +278,7 @@ fn create_bubble(
     );
     // The bubble itself takes no input at all (WS_EX_TRANSPARENT | WS_EX_LAYERED): every
     // click reaches the window below, whatever program owns it. The glass takes input
-    // through the invisible input window shaped like it (`hit_test.rs`).
+    // through the invisible input window shaped like it (`dbb_win::hit_test`).
     bubble_window
         .set_cursor_hittest(false)
         .map_err(|e| format!("make the bubble click-through: {e}"))?;

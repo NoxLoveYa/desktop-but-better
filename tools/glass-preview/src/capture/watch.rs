@@ -13,12 +13,12 @@ use windows::{
 };
 
 use super::{capture_item, frame_texture, lock, reader::Reader, D3d, Region};
-use crate::win;
+use dbb_win::monitor::MonitorInfo;
 
 /// One frame the compositor produced while the watcher ran.
 #[derive(Clone, Copy, Debug)]
 pub struct WatchFrame {
-    /// `SystemRelativeTime`, 100 ns, the clock of `win::qpc_100ns`.
+    /// `SystemRelativeTime`, 100 ns, the clock of `dbb_win::clock::qpc_100ns`.
     pub time: i64,
     /// Any probe pixel was probe-coloured (magenta): the bubble was on the screen in this frame.
     pub seen: bool,
@@ -50,7 +50,7 @@ pub struct FrameWatcher {
 impl FrameWatcher {
     /// `probes` are monitor-local pixels; the caller updates them when the bubble moves.
     pub fn start(
-        monitor: win::MonitorInfo,
+        monitor: MonitorInfo,
         probes: Arc<Mutex<Vec<(i32, i32)>>>,
     ) -> Result<Self, String> {
         let err = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");

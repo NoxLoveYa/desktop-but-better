@@ -1,0 +1,16 @@
+[package]
+name = "dbb-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows plumbing for the desktop-but-better GUI: DPI, windows, monitors, clocks, hotkeys, the DirectComposition surface, the per-window hit test and CPU text. Windows only."
+
+[dependencies]
+dbb-glass = { workspace = true }
+pollster = { workspace = true }
+raw-window-handle = { workspace = true }
+wgpu = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

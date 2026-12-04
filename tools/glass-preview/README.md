@@ -506,7 +506,9 @@ wgpu 30.0.2 (same as glass-shader), egui / egui-wgpu / egui-winit 0.38.0 (their 
 ## Files
 
 The shaders, parameters and render passes are in [`crates/dbb-glass`](../../crates/dbb-glass/README.md) (this tool turns
-on its `reference` feature). Under `src/`:
+on its `reference` feature), and the Win32 plumbing is in [`crates/dbb-win`](../../crates/dbb-win) (DPI, window and
+monitor helpers, clocks, the DirectComposition surface, the input window's region, GDI text, a hotkey thread). Under
+`src/`:
 
 - `main.rs` module doc, options list, `main`
 - `cli.rs` `Args`, `DropStyle`, `parse_args`
@@ -531,21 +533,21 @@ on its `reference` feature). Under `src/`:
 - `capture/snapshot.rs` the default backdrop: one full monitor frame grabbed while the bubble is hidden
 - `capture/live.rs` live backdrop (opt-in): a running session that republishes the rect
 - `capture/watch.rs` frame watcher (self-test only)
-- `gfx/mod.rs` device, surfaces, per-size sizing helpers, present info
+- `gfx/mod.rs` the preview's pipelines on the `dbb_win::surface` device, per-size sizing helpers, present info
 - `gfx/bubble_scene.rs` the bubble's per-size scene: backdrop texture, glass and reference renderers, layers demo
 - `gfx/offscreen.rs` offscreen render and the CPU compositing of the PNG exports
-- `gfx/timer.rs` GPU pass timing from timestamp queries
-- `demo.rs` the layers demo: layout, scene items, sync; `demo/icons.rs` procedural icons; `demo/text.rs` GDI text
-  rasteriser for the label
+- `demo.rs` the layers demo: layout, scene items, sync; `demo/icons.rs` procedural icons (its label text comes from
+  `dbb_win::text`, the GDI rasteriser)
 - `panel.rs` egui panel
-- `settings/mod.rs` everything tunable, `Settings`, scheme mode; `settings/fields.rs` the slider table;
+- `settings/mod.rs` everything tunable, `Settings`; `settings/fields.rs` the slider table;
   `settings/json.rs` `settings.json` (versioned, clamped); `settings/tests.rs` its tests
-- `scheme.rs` light/dark scheme: backdrop luma, hysteresis, cross-fade
-- `shape.rs` the glass silhouette as a rounded box (hit test and luma mask)
-- `hit_test.rs` the glass shape as rectangles and as a window region (pure geometry, unit-tested)
-- `input_window.rs` the invisible glass-shaped input window (drag, wheel, keys)
+- `input_window.rs` the invisible input window (drag, wheel, keys): the winit window; its glass-shaped region is a
+  `dbb_win::hit_test::HitTest`
 - `click_check.rs` self-test probes: a window of another thread, `SendInput` clicks, wheel, drag, Escape
 - `pixels.rs` CPU pixel helpers of the self-tests and the frame export
 - `report.rs` yes/no, milliseconds, absolute paths, UTC stamp for log lines and file names
 - `log.rs` `outln!` / `errln!` that cannot panic, the panic hook, the exit reasons
-- `win.rs` Win32 helpers: DPI, display affinity, cloak/hide, window placement, hotkey
+- `win.rs` what the preview adds to `dbb-win`: winit `Window` adapters over `dbb_win::window`, the live-mode capture
+  exclusion, the hide counter of the drop test, the Ctrl+Alt+R hotkey
+- the light/dark scheme (`scheme`), the glass silhouette (`Shape`) and the GPU pass timer (`PassTimer`) are in
+  `dbb-glass`

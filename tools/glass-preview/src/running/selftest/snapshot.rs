@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dbb_win::clock::dwm_flush;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 use crate::{
     app::{quit, UserEvent},
     running::{selftest::click::ClickStage, Backdrop, Running},
     settings::Card,
-    win,
 };
 
 /// Default mode: the baseline is the first backdrop, grabbed before the bubble was ever on
@@ -193,7 +193,7 @@ impl Running {
         self.bubble.scene.sync(&self.gfx, &self.settings);
         self.render_bubble();
         // Let DWM compose the new frame before anyone grabs the screen.
-        win::dwm_flush();
-        win::dwm_flush();
+        dwm_flush();
+        dwm_flush();
     }
 }

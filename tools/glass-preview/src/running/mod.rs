@@ -19,6 +19,11 @@ pub(crate) use selftest::snapshot::SNAPSHOT_FAILED;
 use std::{sync::Arc, time::Instant};
 
 use dbb_glass::{SchemeState, Shape};
+use dbb_win::{
+    monitor::{monitor_at, MonitorInfo},
+    surface::WindowSurface,
+    window::HideMethod,
+};
 use winit::{
     event_loop::{ActiveEventLoop, EventLoopProxy},
     window::Window,
@@ -28,7 +33,7 @@ use crate::{
     app::{quit, UserEvent},
     capture::{Capture, Region, Snapshotter},
     cli::DropStyle,
-    gfx::{self, stage_px, window_size, Gfx, PresentInfo, Scene, SurfaceWin},
+    gfx::{self, stage_px, window_size, Gfx, PresentInfo, Scene},
     input_window::InputWindow,
     panel::{PanelStats, RefreshStats},
     running::{
@@ -40,7 +45,7 @@ use crate::{
         },
     },
     settings::{Card, Settings},
-    win::{self, HideMethod},
+    win,
 };
 
 struct Drag {
@@ -52,14 +57,14 @@ struct Drag {
 
 pub(crate) struct Bubble {
     pub(crate) window: Arc<Window>,
-    surf: SurfaceWin,
+    surf: WindowSurface,
     scene: Scene,
     drag: Option<Drag>,
 }
 
 pub(crate) struct PanelWin {
     pub(crate) window: Arc<Window>,
-    surf: SurfaceWin,
+    surf: WindowSurface,
     ctx: egui::Context,
     state: egui_winit::State,
     renderer: egui_wgpu::Renderer,
@@ -112,7 +117,7 @@ pub(crate) struct Running {
     gfx: Gfx,
     pub(crate) bubble: Bubble,
     /// Invisible, glass-shaped: takes the drag, wheel and keys; the bubble itself is
-    /// click-through (see `hit_test.rs`).
+    /// click-through (see `dbb_win::hit_test`).
     pub(crate) input: InputWindow,
     pub(crate) panel: PanelWin,
     settings: Settings,
@@ -191,12 +196,12 @@ impl Running {
         (x + (w / 2) as i32, y + (h / 2) as i32)
     }
 
-    pub(super) fn monitor_now(&self) -> Option<win::MonitorInfo> {
+    pub(super) fn monitor_now(&self) -> Option<MonitorInfo> {
         let (cx, cy) = self.glass_centre();
-        win::monitor_at(cx, cy)
+        monitor_at(cx, cy)
     }
 
-    pub(super) fn region_on(&self, monitor: &win::MonitorInfo) -> Region {
+    pub(super) fn region_on(&self, monitor: &MonitorInfo) -> Region {
         let (x, y) = self.window_pos();
         let [w, h] = self.window_size();
         Region {

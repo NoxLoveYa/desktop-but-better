@@ -4,10 +4,10 @@
 resolver = "2"                     # members stay on edition 2021; a virtual manifest must name the resolver
 members = [
     "crates/dbb-glass",
+    "crates/dbb-win",
     "tools/glass-lab",
     "tools/glass-preview",
     "spikes/live-backdrop",
-    # "crates/dbb-win",            added by WP6b
     # "crates/dbb-taskbar", "crates/dbb"   phase 1, when they are built
 ]
 
@@ -19,6 +19,7 @@ publish = false
 
 [workspace.dependencies]
 dbb-glass = { path = "crates/dbb-glass" }
+dbb-win = { path = "crates/dbb-win" }
 # The libraries build wgpu with DX12 only (that is all DirectComposition presentation needs). Only glass-lab adds
 # `vulkan` locally (owner decision, 2026-12-04); it accepts a second wgpu build in target/ for `-p` builds.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"] }
@@ -28,6 +29,7 @@ egui-winit = { version = "0.38", default-features = false }
 egui-wgpu = { version = "0.38", default-features = false }
 bytemuck = "1"
 pollster = "1"
+raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Union of every member's needs; a new `windows` feature is added HERE, never in a member.

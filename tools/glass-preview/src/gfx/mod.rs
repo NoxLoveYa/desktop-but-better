@@ -1,6 +1,7 @@
-//! wgpu side: one instance/device for both windows, the bubble's premultiplied-alpha
-//! DirectComposition surface, the per-size scene (backdrop texture + glass / reference
-//! renderers), GPU pass timing, and the offscreen render used by the PNG exports.
+//! wgpu side: one instance/device for both windows (made by `dbb_win::surface`, with the
+//! bubble's premultiplied-alpha DirectComposition surface), the preview's pipelines, the
+//! per-size scene (backdrop texture + glass / reference renderers), GPU pass timing, and the
+//! offscreen render used by the PNG exports.
 
 mod bubble_scene;
 mod offscreen;
@@ -12,8 +13,9 @@ use std::sync::Arc;
 
 use dbb_glass::{
     reference::{ReferenceLayerPipeline, ReferencePipeline},
-    BlurPipeline, GlassPipeline, Gpu, LayerPipelines, OutputMode, PassTimer, FORMAT,
+    BlurPipeline, GlassPipeline, Gpu, LayerPipelines, OutputMode, PassTimer,
 };
+use dbb_win::surface::{opaque_surface, LayerDevice, WindowSurface};
 use winit::window::Window;
 
 use crate::settings::Settings;
@@ -56,11 +58,6 @@ pub struct Gfx {
     pub timer: PassTimer,
 }
 
-pub struct SurfaceWin {
-    pub surface: wgpu::Surface<'static>,
-    pub config: wgpu::SurfaceConfiguration,
-}
-
 /// How the bubble reaches the screen, reported in the panel.
 #[derive(Clone, Debug)]
 pub struct PresentInfo {
@@ -73,78 +70,20 @@ pub struct PresentInfo {
 }
 
 impl Gfx {
-    /// Creates the instance with DirectComposition presentation (`DxgiFromVisual`), the
-    /// bubble's surface, then an adapter and device that can present to it.
-    pub fn new(bubble: Arc<Window>) -> Result<(Self, SurfaceWin, PresentInfo), String> {
-        let mut options = wgpu::BackendOptions::from_env_or_default();
-        // Swap chains made from a DirectComposition visual: the only way wgpu's DX12
-        // backend offers premultiplied alpha.
-        options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            backend_options: options,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let surface = instance
-            .create_surface(bubble.clone())
-            .map_err(|e| format!("create bubble surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no adapter: {e}"))?;
-        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("glass-preview"),
-            required_features: if timestamps {
-                wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no device: {e}"))?;
-        let info = adapter.get_info();
-        let gpu = Gpu::from_parts(device, queue, info.clone(), timestamps);
-
-        let caps = surface.get_capabilities(&adapter);
-        if !caps.formats.contains(&FORMAT) {
-            return Err(format!(
-                "surface does not offer {FORMAT:?}: {:?}",
-                caps.formats
-            ));
-        }
-        if !caps
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            return Err(format!(
-                "surface does not offer premultiplied alpha: {:?}",
-                caps.alpha_modes
-            ));
-        }
+    /// Creates the device (DirectComposition presentation, see `dbb_win::surface`) with the
+    /// bubble's surface, then the pipelines of the preview.
+    pub fn new(bubble: Arc<Window>) -> Result<(Self, WindowSurface, PresentInfo), String> {
         let size = bubble.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: FORMAT,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 1,
-            alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Srgb,
-        };
-        surface.configure(&gpu.device, &config);
-
+        let (LayerDevice { instance, adapter, gpu }, surface) =
+            LayerDevice::new(bubble, [size.width, size.height], "glass-preview")?;
+        let info = &gpu.info;
         let present = PresentInfo {
             adapter: info.name.clone(),
             backend: format!("{:?}", info.backend),
-            alpha_mode: format!("{:?}", config.alpha_mode),
-            format: format!("{:?}", config.format),
-            present_mode: format!("{:?}", config.present_mode),
-            timestamps,
+            alpha_mode: format!("{:?}", surface.config.alpha_mode),
+            format: format!("{:?}", surface.config.format),
+            present_mode: format!("{:?}", surface.config.present_mode),
+            timestamps: gpu.timestamps,
         };
         let gfx = Self {
             glass: GlassPipeline::new(&gpu.device, OutputMode::Composite),
@@ -157,61 +96,22 @@ impl Gfx {
             adapter,
             gpu,
         };
-        Ok((gfx, SurfaceWin { surface, config }, present))
+        Ok((gfx, surface, present))
     }
 
     /// A surface for an ordinary opaque window (the control panel).
     pub fn panel_surface(
         &self,
         window: Arc<Window>,
-    ) -> Result<(SurfaceWin, wgpu::TextureFormat), String> {
-        let surface = self
-            .instance
-            .create_surface(window.clone())
-            .map_err(|e| format!("create panel surface: {e}"))?;
-        let caps = surface.get_capabilities(&self.adapter);
-        // egui wants a gamma-space format.
-        let format = [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ]
-        .into_iter()
-        .find(|f| caps.formats.contains(f))
-        .ok_or("panel surface has no 8-bit unorm format")?;
-        let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
-            wgpu::CompositeAlphaMode::Opaque
-        } else {
-            caps.alpha_modes[0]
-        };
+    ) -> Result<(WindowSurface, wgpu::TextureFormat), String> {
         let size = window.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 1,
-            alpha_mode,
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Srgb,
-        };
-        surface.configure(&self.gpu.device, &config);
-        Ok((SurfaceWin { surface, config }, format))
-    }
-}
-
-impl SurfaceWin {
-    pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
-        let (w, h) = (w.max(1), h.max(1));
-        if (self.config.width, self.config.height) != (w, h) {
-            self.config.width = w;
-            self.config.height = h;
-            self.surface.configure(device, &self.config);
-        }
-    }
-
-    pub fn reconfigure(&self, device: &wgpu::Device) {
-        self.surface.configure(device, &self.config);
+        opaque_surface(
+            &self.instance,
+            &self.adapter,
+            &self.gpu.device,
+            window,
+            [size.width, size.height],
+        )
     }
 }
 

@@ -35,7 +35,6 @@ mod cli;
 mod click_check;
 mod demo;
 mod gfx;
-mod hit_test;
 mod input_window;
 mod panel;
 mod pixels;
@@ -54,7 +53,7 @@ use winit::event_loop::EventLoop;
 
 fn main() -> ExitCode {
     log::install_panic_hook();
-    win::make_dpi_aware();
+    dbb_win::dpi::make_dpi_aware();
     let args = match cli::parse_args() {
         Ok(a) => a,
         Err(e) => {
