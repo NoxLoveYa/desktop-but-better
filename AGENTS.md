@@ -36,9 +36,14 @@ Every member shares the root `target/` through `.cargo/config.toml`
 (also: dev debug info reduced to line tables, dependencies at `opt-level = 1`, `rust-lld` as linker). Never set a
 per-crate `target-dir` or `CARGO_TARGET_DIR`; that would compile wgpu, egui and `windows` again for each crate.
 
-- Iterate with `cargo check` (`cargo check --workspace` or `-p <crate>`). Run `cargo test --workspace` and
-  `cargo clippy --workspace --all-targets` once, at the end of the work. Run a tool with `cargo run -p glass-lab`,
+- Iterate with `cargo check` (`cargo check --workspace` or `-p <crate>`). Run a tool with `cargo run -p glass-lab`,
   `-p glass-preview` or `-p live-backdrop`.
+- Test only what you changed (owner, 2026-12-04): per task, `cargo test -p <crate>` and `cargo clippy -p <crate>` for
+  the crates you touched, once at the end. The full suite (`cargo test --workspace`, `cargo clippy --workspace
+  --all-targets`, the glass-lab PNG hash check, desktop self-tests and gate re-runs) runs only at milestones, when the
+  coordinator asks for it. Do not re-run gates or PNG checks that your change cannot affect.
+- Desktop tests (anything that opens windows, moves the mouse or captures the screen) only when the brief asks for
+  them, never while the owner is using the PC.
 - Dependency versions and features live in `[workspace.dependencies]` of the root `Cargo.toml`; members use
   `workspace = true`. A new `windows` feature is added there, never in a member. The libraries build wgpu with DX12 only;
   only `glass-lab` adds `vulkan`. Never run `cargo update` without asking: a changed `png` or `image` version can
