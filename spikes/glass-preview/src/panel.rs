@@ -6,8 +6,9 @@ use egui::{CollapsingHeader, Grid, RichText, ScrollArea, Slider};
 
 use crate::{
     capture::{CaptureInfo, CaptureStats},
+    demo::DemoFacts,
     gfx::PresentInfo,
-    settings::{Card, Field, Group, Settings, FIELDS},
+    settings::{Card, Field, Group, SchemeMode, Settings, FIELDS},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +36,37 @@ pub struct RefreshStats {
     pub last_around: Duration,
 }
 
+/// The blur Appearance resolved to, and the stage frame that holds it.
+#[derive(Default, Clone, Copy)]
+pub struct BlurStats {
+    pub sigma_px: f32,
+    pub decimation: u32,
+    /// Pixels the blur reads beyond the draw rect (0 when the blur is off).
+    pub reach_px: u32,
+    pub margin: u32,
+    /// Transparent frame around the glass: margin + reach, at least the minimum.
+    pub stage_px: u32,
+}
+
+/// What the scheme logic measured and decided.
+#[derive(Default, Clone, Copy)]
+pub struct SchemeStats {
+    /// Mean luma of the backdrop under the glass, 0..1.
+    pub luma: Option<f32>,
+    /// What auto decides from it (`true` = light).
+    pub auto_light: Option<bool>,
+    /// The scheme being drawn, 0 dark .. 1 light.
+    pub value: f32,
+    pub fading: bool,
+}
+
+/// Sliders that only show a value the app sets itself.
+const READ_ONLY_KEYS: &[&str] = &["scheme"];
+
 #[derive(Default, Clone)]
 pub struct PanelStats {
+    pub blur: BlurStats,
+    pub scheme: SchemeStats,
     /// Renders per second while the bubble is active; 0 when idle.
     pub fps: f32,
     /// Time between the last two renders.
@@ -45,7 +75,9 @@ pub struct PanelStats {
     pub cpu_ms: f32,
     pub renders: u64,
     /// GPU microseconds per pass.
-    pub gpu: Vec<(&'static str, f64)>,
+    pub gpu: Vec<crate::gfx::PassTime>,
+    /// The layers demo's plan, while it is drawing.
+    pub demo: Option<DemoFacts>,
     /// Live backdrop mode: the capture session numbers.
     pub capture: Option<CaptureStats>,
     pub capture_info: Option<CaptureInfo>,
@@ -91,7 +123,9 @@ pub fn show(
             ui.separator();
             backdrop_block(ui, settings, stats, live, &mut out);
             ui.separator();
-            switches(ui, settings, *live, &mut out);
+            switches(ui, settings, stats, *live, &mut out);
+            ui.separator();
+            demo_block(ui, settings, stats, &mut out);
             ui.separator();
             buttons(ui, &mut out);
             if !status.is_empty() {
@@ -268,25 +302,23 @@ fn backdrop_block(
             out.changed = true;
         }
     });
-    let response = ui
-        .checkbox(
-            live,
-            "Live backdrop (pauses NVIDIA Instant Replay / some recorders)",
-        )
-        .on_hover_text(
-            "Sets WDA_EXCLUDEFROMCAPTURE on the bubble so it can be captured live. NVIDIA's overlay \
-             treats such a window as protected content and stops Instant Replay. Off by default, never saved.",
-        );
+    ui.checkbox(
+        live,
+        "Live backdrop (pauses NVIDIA Instant Replay / some recorders)",
+    )
+    .on_hover_text(
+        "Sets WDA_EXCLUDEFROMCAPTURE on the bubble so it can be captured live. NVIDIA's overlay \
+         treats such a window as protected content and stops Instant Replay. Off by default, never saved.",
+    );
     if *live {
         ui.label(
             RichText::new("Live: the bubble has a display affinity and is invisible to recorders.")
                 .color(ui.visuals().warn_fg_color),
         );
     }
-    let _ = response;
 }
 
-fn switches(ui: &mut egui::Ui, s: &mut Settings, live: bool, out: &mut PanelOut) {
+fn switches(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, live: bool, out: &mut PanelOut) {
     let mut check =
         |ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str, hint: &str| {
             if ui
@@ -305,21 +337,12 @@ fn switches(ui: &mut egui::Ui, s: &mut Settings, live: bool, out: &mut PanelOut)
             "blur",
             "Gaussian pre-blur of the backdrop",
         );
-        let mut half = s.glass.blur_half_res;
         check(
             ui,
-            true,
-            &mut half,
-            "blur half-res",
-            "Run the blur at half resolution",
-        );
-        s.glass.blur_half_res = half;
-        check(
-            ui,
-            true,
+            !s.layers_demo,
             &mut s.use_reference,
             "reference shader",
-            "The original shader from the video, for A/B",
+            "The original shader from the video, for A/B. Off-limits while the layers demo is on.",
         );
     });
     ui.horizontal_wrapped(|ui| {
@@ -349,6 +372,109 @@ fn switches(ui: &mut egui::Ui, s: &mut Settings, live: bool, out: &mut PanelOut)
             }
         }
     });
+    ui.horizontal(|ui| {
+        ui.label("scheme mode");
+        for mode in SchemeMode::ALL {
+            if ui
+                .selectable_label(s.scheme_mode == mode, mode.name())
+                .on_hover_text(match mode {
+                    SchemeMode::Auto => "Follows the backdrop under the glass (hysteresis 0.45 / 0.55, 0.25 s cross-fade)",
+                    SchemeMode::Light => "Pinned to the light scheme",
+                    SchemeMode::Dark => "Pinned to the dark scheme",
+                })
+                .clicked()
+                && s.scheme_mode != mode
+            {
+                s.scheme_mode = mode;
+                out.changed = true;
+            }
+        }
+    });
+    let sc = &stats.scheme;
+    let measured = sc.luma.map_or("not measured yet".to_string(), |l| {
+        format!(
+            "backdrop luma {l:.3} -> auto says {}",
+            if sc.auto_light.unwrap_or(true) { "light" } else { "dark" }
+        )
+    });
+    ui.label(format!(
+        "scheme {:.2}{} ({}); {measured}",
+        sc.value,
+        if sc.fading { ", fading" } else { "" },
+        s.scheme_mode.name()
+    ));
+    let b = &stats.blur;
+    ui.label(if b.sigma_px > 0.0 {
+        format!(
+            "blur: sigma {:.1} px at 1/{} resolution, reads {} px beyond the draw rect; stage frame {} px (margin {} + reach {})",
+            b.sigma_px, b.decimation, b.reach_px, b.stage_px, b.margin, b.reach_px
+        )
+    } else {
+        format!("blur: off; stage frame {} px (margin {})", b.stage_px, b.margin)
+    });
+}
+
+/// The layers demo: the bubble as a z-ordered scene (panel, icons, label, glass button).
+fn demo_block(ui: &mut egui::Ui, s: &mut Settings, stats: &PanelStats, out: &mut PanelOut) {
+    let mut check = |ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str, hint: &str| {
+        if ui
+            .add_enabled(enabled, egui::Checkbox::new(value, label))
+            .on_hover_text(hint)
+            .changed()
+        {
+            out.changed = true;
+        }
+    };
+    ui.label(RichText::new("Layers demo").strong());
+    let was_on = s.layers_demo;
+    check(
+        ui,
+        true,
+        &mut s.layers_demo,
+        "layers demo",
+        "Draws the bubble as a scene: the glass panel with four icons and a label on top (sharp, \
+         not refracted) and a glass button above them that refracts what is below it. Saved in \
+         settings.json.",
+    );
+    if s.layers_demo && !was_on {
+        // The reference shader has no scene path.
+        s.use_reference = false;
+    }
+    let on = s.layers_demo;
+    ui.horizontal_wrapped(|ui| {
+        check(
+            ui,
+            on,
+            &mut s.demo_glass_button,
+            "glass button",
+            "The glass button over the right end of the panel (z 20).",
+        );
+        check(
+            ui,
+            on && s.demo_glass_button,
+            &mut s.demo_button_under_icons,
+            "button under icons",
+            "The button goes to z 5: the icons are drawn over it, sharp.",
+        );
+        check(
+            ui,
+            on,
+            &mut s.demo_icons_under_panel,
+            "icons under panel",
+            "The icons go to z -10: the panel refracts and blurs them, and the button sees them too.",
+        );
+    });
+    ui.label(match (&stats.demo, on) {
+        (Some(f), _) => format!(
+            "passes {} \u{b7} dependent glass {} \u{b7} work region {}",
+            f.passes,
+            f.dependent_glass,
+            f.work_region
+                .map_or("none".to_string(), |[w, h]| format!("{w}x{h}"))
+        ),
+        (None, true) => "demo on, waiting for a backdrop".to_string(),
+        (None, false) => "demo off: the bubble is the single glass".to_string(),
+    });
 }
 
 fn buttons(ui: &mut egui::Ui, out: &mut PanelOut) {
@@ -377,7 +503,8 @@ fn slider(ui: &mut egui::Ui, f: &Field, s: &mut Settings, defaults: &Settings, o
         if f.log {
             slider = slider.logarithmic(true);
         }
-        let mut response = ui.add(slider);
+        let read_only = READ_ONLY_KEYS.contains(&f.key);
+        let mut response = ui.add_enabled(!read_only, slider);
         if !f.hint.is_empty() {
             response = response.on_hover_text(f.hint);
         }
@@ -387,7 +514,7 @@ fn slider(ui: &mut egui::Ui, f: &Field, s: &mut Settings, defaults: &Settings, o
             (f.set)(s, v);
             out.changed = true;
         }
-        let modified = !f.is_default(s, defaults);
+        let modified = !read_only && !f.is_default(s, defaults);
         if ui
             .add_enabled(modified, egui::Button::new("reset").small())
             .on_hover_text("Back to the default")

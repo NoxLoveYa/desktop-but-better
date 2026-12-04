@@ -32,7 +32,8 @@ use windows::{
             Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT},
             WindowsAndMessaging::{
                 GetCursorPos, GetMessageW, GetWindowDisplayAffinity, GetWindowRect, IsWindowVisible,
-                SetWindowDisplayAffinity, ShowWindow, MSG, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WindowFromPoint, MSG, SW_HIDE,
+                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
                 WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_HOTKEY,
             },
         },
@@ -153,6 +154,34 @@ pub fn window_rect(window: &Window) -> Option<Edges> {
     Some(out)
 }
 
+/// `GetWindowRect` alone: where the window is, without the DWM frame bounds union of
+/// `window_rect`. For a borderless window this is its client rect on the virtual desktop.
+pub fn raw_window_rect(window: &Window) -> Option<Edges> {
+    let hwnd = hwnd_of(window)?;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some((r.left, r.top, r.right, r.bottom))
+}
+
+/// Moves the window to `(x, y)` and, when `size` is given, resizes it to that outer size, in
+/// one synchronous `SetWindowPos` (no activation, z-order untouched). winit's own
+/// `set_outer_position` is asynchronous, which left the window at its old size for a while
+/// after a resize.
+pub fn set_window_rect(
+    window: &Window,
+    x: i32,
+    y: i32,
+    size: Option<(u32, u32)>,
+) -> Result<(), String> {
+    let hwnd = hwnd_of(window).ok_or("no Win32 window handle")?;
+    let (w, h, flags) = match size {
+        Some((w, h)) => (w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE),
+        None => (0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE),
+    };
+    unsafe { SetWindowPos(hwnd, None, x, y, w, h, flags) }
+        .map_err(|e| format!("SetWindowPos: {e}"))
+}
+
 /// `DWMWA_CLOAKED` as DWM reports it right now (any reason).
 pub fn is_cloaked(window: &Window) -> bool {
     let Some(hwnd) = hwnd_of(window) else {
@@ -252,6 +281,19 @@ pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {
         w: (r.right - r.left) as u32,
         h: (r.bottom - r.top) as u32,
     })
+}
+
+/// The window handle as an integer, for comparing with `window_from_point`.
+pub fn hwnd_value(window: &Window) -> Option<isize> {
+    hwnd_of(window).map(|h| h.0 as isize)
+}
+
+/// The top-level window the system hit-tests at a virtual-desktop point (physical pixels):
+/// what a click there would reach. A window that answers `WM_NCHITTEST` with `HTTRANSPARENT`
+/// is skipped.
+pub fn window_from_point(x: i32, y: i32) -> Option<isize> {
+    let h = unsafe { WindowFromPoint(POINT { x, y }) };
+    (!h.0.is_null()).then_some(h.0 as isize)
 }
 
 /// Cursor position in virtual-desktop physical pixels.

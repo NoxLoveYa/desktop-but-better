@@ -26,33 +26,49 @@
 //!   --flushes N         clean refresh: DWM frames to wait after hiding (default 1)
 //!   --refresh-runs N    refreshes per hide method in the self-test (default 5)
 
+// `log` first: its macros (`outln!`, `errln!`) are used by every module below.
+#[macro_use]
+mod log;
 mod capture;
+mod click_check;
+mod demo;
 mod gfx;
+mod hit_test;
+mod input_window;
 mod panel;
+mod scheme;
 mod settings;
+mod shape;
 mod win;
 
 use std::{
     collections::VecDeque,
+    fmt::Display,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
 use capture::{Capture, FrameWatcher, Region, Snapshotter, WatchFrame};
-use gfx::{Gfx, PresentInfo, Scene, SurfaceWin, STAGE_PX};
-use panel::{Action, PanelStats, RefreshStats};
+use gfx::{stage_px, window_size, Gfx, PresentInfo, Scene, SurfaceWin};
+use input_window::InputWindow;
+use panel::{Action, BlurStats, PanelStats, RefreshStats, SchemeStats};
+use scheme::SchemeState;
 use settings::{Card, Settings};
+use shape::Shape;
 use win::HideMethod;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, InnerSizeWriter, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey},
     platform::windows::WindowAttributesExtWindows,
-    window::{CursorIcon, Window, WindowId, WindowLevel},
+    window::{Window, WindowId, WindowLevel},
 };
 
 const USAGE: &str = "glass-preview [--snapshot PATH] [--drop-test] [--drop-runs N] [--drop-style around|clean|legacy] [--settings PATH] [--centre X,Y] [--live] [--no-exclude] [--hide-method cloak|hide] [--flushes N] [--refresh-runs N]";
@@ -76,6 +92,8 @@ enum UserEvent {
     CaptureReady,
     /// The global refresh hotkey was pressed.
     RefreshHotkey,
+    /// Self-test: the probe thread of `click_check` finished.
+    ClickCheckDone(click_check::Report),
 }
 
 /// What a drop (end of a drag that moved the bubble) runs. `Around` is the app's behaviour;
@@ -176,7 +194,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|e| format!("--refresh-runs: {e}"))?
             }
             "--help" | "-h" => {
-                println!("{USAGE}");
+                outln!("{USAGE}");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown option {other}")),
@@ -185,26 +203,37 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// Ends the event loop and records why, so that a silent exit still leaves a trace
+/// (`log::exit_reason`: stderr and `out/exit.log`). Every way out of the loop goes through here.
+fn quit(el: &ActiveEventLoop, reason: impl Display) {
+    log::exit_reason(&reason.to_string());
+    el.exit();
+}
+
 fn main() -> ExitCode {
+    log::install_panic_hook();
     win::make_dpi_aware();
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
+            log::exit_reason(&format!("bad command line: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("error: event loop: {e}");
+            errln!("error: event loop: {e}");
+            log::exit_reason(&format!("the event loop could not start: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let proxy = event_loop.create_proxy();
     let mut app = App::new(args, proxy);
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("error: {e}");
+        errln!("error: {e}");
+        log::exit_reason(&format!("the event loop failed: {e}"));
         return ExitCode::FAILURE;
     }
     // `app` drops here, which stops any capture session.
@@ -212,10 +241,13 @@ fn main() -> ExitCode {
     drop(app);
     match failure {
         Some(msg) => {
-            eprintln!("error: {msg}");
+            errln!("error: {msg}");
             ExitCode::FAILURE
         }
-        None if SNAPSHOT_FAILED.load(std::sync::atomic::Ordering::SeqCst) => ExitCode::FAILURE,
+        None if SNAPSHOT_FAILED.load(Ordering::SeqCst) => {
+            log::exit_reason("a self-test check failed (exit code 1)");
+            ExitCode::FAILURE
+        }
         None => ExitCode::SUCCESS,
     }
 }
@@ -265,7 +297,11 @@ struct Timing {
 
 /// What `apply_settings` last saw, to find out what changed.
 struct Applied {
-    glass_size: [u32; 2],
+    /// Size of the bubble window (glass plus stage): changes with the glass size and with
+    /// the blur reach.
+    window_size: [u32; 2],
+    /// The silhouette the scheme luma was measured under.
+    shape: Shape,
     card: Card,
     paused: bool,
 }
@@ -332,6 +368,9 @@ struct Running {
     proxy: EventLoopProxy<UserEvent>,
     gfx: Gfx,
     bubble: Bubble,
+    /// Invisible, glass-shaped: takes the drag, wheel and keys; the bubble itself is
+    /// click-through (see `hit_test.rs`).
+    input: InputWindow,
     panel: PanelWin,
     settings: Settings,
     defaults: Settings,
@@ -361,6 +400,9 @@ struct Running {
     idle_due: Option<Instant>,
     /// The bubble's swap chain was not ready (occluded, timeout): try once more then.
     bubble_retry: Option<Instant>,
+    /// A scheme cross-fade is running but the last frame was not drawn (resize in flight, no
+    /// backdrop, swap chain not ready): try again then, so the fade still ends.
+    fade_due: Option<Instant>,
     /// Snapshot mode: when to take the first backdrop. A short wait after the windows
     /// appear, so the desktop has settled (a full-screen app minimises when the panel
     /// takes focus) and the bubble is still hidden.
@@ -373,11 +415,32 @@ struct Running {
     backdrop_gen: u64,
     /// When the newest backdrop was installed (self-test: which frames came after it).
     last_install: Instant,
+    /// Light/dark scheme of the veil: the measured backdrop luma, the auto decision and the
+    /// cross-fade. Its value is mirrored into `settings.glass.scheme`.
+    scheme: SchemeState,
     /// Rects of the bubble's window over the last moments, for the drop refresh.
     rects: RectHistory,
     /// Per-frame log of the bubble; only kept while a self-test (or trace) wants it.
     frame_log: Option<Vec<FrameRec>>,
     no_exclude: bool,
+    /// Self-test: what the real drag and wheel did to the bubble during the click check.
+    click_audit: Option<ClickAudit>,
+}
+
+/// What the app did with the synthetic drag and wheel of the click check, noted by the input
+/// handlers and judged when the probe thread is done. Positions are glass centres (the wheel
+/// resizes around the centre, so the centre is what a drag moves).
+#[derive(Default)]
+struct ClickAudit {
+    label: String,
+    drag_delta: (i32, i32),
+    centre_before: (i32, i32),
+    glass_before: [f32; 2],
+    radius_before: f32,
+    /// Glass size right after the wheel notch was handled.
+    glass_after_wheel: Option<[f32; 2]>,
+    /// Glass centre when the left button was released after the drag.
+    centre_at_release: Option<(i32, i32)>,
 }
 
 /// `GLASS_PREVIEW_TRACE=1`: once a second, how many events of each kind were handled.
@@ -399,7 +462,7 @@ impl Trace {
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect();
-            eprintln!("trace/s: {}", line.join(" "));
+            errln!("trace/s: {}", line.join(" "));
             self.counts.clear();
             self.since = Instant::now();
         }
@@ -429,8 +492,8 @@ impl App {
     }
 
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
+        quit(el, format_args!("error: {msg}"));
         self.failure = Some(msg);
-        el.exit();
     }
 }
 
@@ -459,6 +522,7 @@ impl ApplicationHandler<UserEvent> for App {
                 run.refresh_backdrop("hotkey");
                 Ok(())
             }
+            UserEvent::ClickCheckDone(report) => run.on_click_check_done(el, report),
         };
         if let Err(e) = result {
             self.fail(el, e);
@@ -472,6 +536,8 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = &mut self.trace {
             let who = if id == run.bubble.window.id() {
                 "bubble"
+            } else if id == run.input.id() {
+                "input"
             } else {
                 "panel"
             };
@@ -481,6 +547,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let result = if id == run.bubble.window.id() {
             run.bubble_event(el, &self.proxy, event)
+        } else if id == run.input.id() {
+            run.input_event(el, &self.proxy, event)
         } else if id == run.panel.window.id() {
             run.panel_event(el, &self.proxy, event)
         } else {
@@ -523,7 +591,7 @@ impl Running {
             match settings::load_file(&settings_file, &defaults) {
                 Ok(s) => {
                     status = format!("loaded {}", settings_file.display());
-                    println!("settings: {status}");
+                    outln!("settings: {status}");
                     s
                 }
                 Err(e) if args.settings.is_some() => return Err(e),
@@ -542,8 +610,8 @@ impl Running {
         // DirectComposition swap chain with premultiplied alpha), always on top. Created
         // hidden: the first backdrop is grabbed before it is ever on screen. No display
         // affinity is set here or anywhere else, unless live mode is switched on.
-        let glass = settings.glass_size();
-        let size = PhysicalSize::new(glass[0] + 2 * STAGE_PX, glass[1] + 2 * STAGE_PX);
+        let window = window_size(&settings);
+        let size = PhysicalSize::new(window[0], window[1]);
         let monitor = el.primary_monitor();
         let (mx, my, mw, mh) = monitor
             .as_ref()
@@ -579,7 +647,18 @@ impl Running {
             )
             .map_err(|e| format!("create bubble window: {e}"))?,
         );
-        bubble_window.set_cursor(CursorIcon::Move);
+        // The bubble itself takes no input at all (WS_EX_TRANSPARENT | WS_EX_LAYERED): every
+        // click reaches the window below, whatever program owns it. The glass takes input
+        // through the invisible input window shaped like it (`hit_test.rs`).
+        bubble_window
+            .set_cursor_hittest(false)
+            .map_err(|e| format!("make the bubble click-through: {e}"))?;
+        let mut input = InputWindow::create(el, pos, size)?;
+        let input_size = input.window().inner_size();
+        input.shape_to(
+            Shape::from_params(&settings.glass),
+            [input_size.width, input_size.height],
+        )?;
 
         let (gfx, surf, present) = Gfx::new(bubble_window.clone())?;
         let scene = Scene::new(&gfx, [size.width, size.height], &settings);
@@ -610,7 +689,7 @@ impl Running {
             egui_wgpu::RendererOptions::default(),
         );
 
-        println!(
+        outln!(
             "adapter: {} ({:?}) | present: DirectComposition, alpha {}, {}, {} | timestamps: {}",
             present.adapter,
             gfx.gpu.info.backend,
@@ -626,7 +705,7 @@ impl Running {
         }) {
             Ok(()) => win::HOTKEY_NAME.to_string(),
             Err(e) => {
-                println!("hotkey {} unavailable: {e}", win::HOTKEY_NAME);
+                outln!("hotkey {} unavailable: {e}", win::HOTKEY_NAME);
                 format!("{} unavailable", win::HOTKEY_NAME)
             }
         };
@@ -634,10 +713,12 @@ impl Running {
         let mut run = Self {
             proxy: proxy.clone(),
             applied: Applied {
-                glass_size: glass,
+                window_size: window,
+                shape: Shape::from_params(&settings.glass),
                 card: settings.card,
                 paused: settings.pause_capture,
             },
+            scheme: SchemeState::new(settings.glass.scheme),
             gfx,
             bubble: Bubble {
                 window: bubble_window,
@@ -645,6 +726,7 @@ impl Running {
                 scene,
                 drag: None,
             },
+            input,
             panel: PanelWin {
                 window: panel_window,
                 surf: panel_surf,
@@ -676,6 +758,7 @@ impl Running {
             panel_due: None,
             idle_due: None,
             bubble_retry: None,
+            fade_due: None,
             initial_due: None,
             last_panel_paint: Instant::now(),
             snapshot: args.snapshot.clone().map(|p| Snapshot::new(p, args.live)),
@@ -689,14 +772,18 @@ impl Running {
             frame_log: (args.drop_test || std::env::var_os("GLASS_PREVIEW_TRACE").is_some())
                 .then(Vec::new),
             no_exclude: args.no_exclude,
+            click_audit: None,
         };
-        println!("{}", run.affinity_line("startup"));
-        println!(
+        outln!("{}", run.affinity_line("startup"));
+        outln!(
             "dpi: per-monitor v2 {} (rects are device pixels); drop-refresh margin {} px, history {} ms",
             if win::per_monitor_v2() { "yes" } else { "NO" },
             run.exclude_margin(),
             EXCLUDE_HISTORY.as_millis()
         );
+        outln!("{}", run.stage_line());
+        // Pinned scheme modes need no measurement: take the value now.
+        run.scheme_retarget();
         run.record_rect();
 
         if args.live {
@@ -748,14 +835,75 @@ impl Running {
         }
     }
 
-    /// Keeps the surface and the scene at the window's real size.
-    fn sync_bubble_size(&mut self) {
+    /// One log line about the transparent frame around the glass.
+    fn stage_line(&self) -> String {
+        let r = self.settings.effective_glass().resolve();
+        let [w, h] = window_size(&self.settings);
+        format!(
+            "stage: {} px frame (draw margin {} + blur reach {}, minimum {}), window {w}x{h}",
+            stage_px(&self.settings),
+            r.margin,
+            r.blur_reach_px(),
+            gfx::MIN_STAGE_PX
+        )
+    }
+
+    /// Keeps the surface and the scene at the window's real size. True when the scene was
+    /// rebuilt (its backdrop texture was filled again by `restore_backdrop`).
+    fn sync_bubble_size(&mut self) -> bool {
         let [w, h] = self.window_size();
         self.bubble.surf.resize(&self.gfx.gpu.device, w, h);
         if self.bubble.scene.size != [w, h] && w > 0 && h > 0 {
             self.bubble.scene = Scene::new(&self.gfx, [w, h], &self.settings);
             self.last_read = None;
             self.restore_backdrop();
+            return true;
+        }
+        false
+    }
+
+    /// Moves the bubble window, and the input window with it, to `pos`; with `size` it also
+    /// resizes them, position and size in one `SetWindowPos` each (so the window never has
+    /// the new position with the old size). The input window is reshaped to the glass.
+    fn place_bubble(&mut self, pos: (i32, i32), size: Option<[u32; 2]>) {
+        let outer = size.map(|s| (s[0], s[1]));
+        if let Err(e) = win::set_window_rect(&self.bubble.window, pos.0, pos.1, outer) {
+            errln!("place bubble: {e}");
+        }
+        self.follow_input_window();
+        if let Some(want) = size {
+            let got = self.window_size();
+            if got != want {
+                errln!(
+                    "bubble resize mismatch: asked for {}x{}, the window is {}x{}",
+                    want[0],
+                    want[1],
+                    got[0],
+                    got[1]
+                );
+            }
+        }
+    }
+
+    /// Puts the input window over the bubble window (same rect) and shapes it like the glass.
+    /// Cheap when nothing changed, so it is also called after the system moved or resized the
+    /// bubble (a DPI change).
+    fn follow_input_window(&mut self) {
+        let Some(rect) = win::raw_window_rect(&self.bubble.window) else {
+            return;
+        };
+        if let Err(e) = self.input.follow(rect) {
+            errln!("move input window: {e}");
+        }
+        let size = [
+            (rect.2 - rect.0).max(0) as u32,
+            (rect.3 - rect.1).max(0) as u32,
+        ];
+        if let Err(e) = self
+            .input
+            .shape_to(Shape::from_params(&self.settings.glass), size)
+        {
+            errln!("shape input window: {e}");
         }
     }
 
@@ -772,9 +920,8 @@ impl Running {
     }
 
     fn failure_exit(&mut self, el: &ActiveEventLoop, msg: String) {
-        let _ = msg;
         fail_snapshot();
-        el.exit();
+        quit(el, format_args!("self-test failure: {msg}"));
     }
 
     /// Startup, default mode: grab the monitor while the bubble has never been on screen,
@@ -782,7 +929,7 @@ impl Running {
     fn initial_snapshot(&mut self) -> Result<(), String> {
         let monitor = self.monitor_now().ok_or("no monitor under the bubble")?;
         let grab = self.snap.grab(monitor)?;
-        println!(
+        outln!(
             "snapshot backdrop: monitor {}x{} at ({}, {}), first frame {:.1} ms, grab {:.1} ms",
             monitor.w,
             monitor.h,
@@ -800,6 +947,8 @@ impl Running {
         if !self.shown {
             // winit's own show, so its window state matches; later hides go through `win::hide`.
             self.bubble.window.set_visible(true);
+            self.follow_input_window();
+            self.input.show();
             self.shown = true;
             if let (Some(snap), Some(b)) = (self.snapshot.as_mut(), self.backdrop.as_ref()) {
                 // Taken before the bubble was ever on screen: clean by construction.
@@ -837,15 +986,17 @@ impl Running {
         }
         self.backdrop_gen += 1;
         self.last_install = Instant::now();
-        self.sync_bubble_size();
+        // A rebuilt scene was filled by `restore_backdrop` already: upload only once.
+        let rebuilt = self.sync_bubble_size();
         // A flat test card (dark, light) is its own backdrop; everything else (the real look,
         // the probe) refracts the captured one.
-        if self.bubble.scene.size == size && self.settings.card.level().is_none() {
+        if !rebuilt && self.bubble.scene.size == size && self.settings.card.level().is_none() {
             if let Some(b) = &self.backdrop {
                 self.bubble.scene.upload(&self.gfx, &b.bgra);
                 self.bubble.scene.gen = self.backdrop_gen;
             }
         }
+        self.scheme_measure();
         self.bubble.window.request_redraw();
     }
 
@@ -863,6 +1014,75 @@ impl Running {
                 self.bubble.scene.upload(&self.gfx, &b.bgra);
                 self.bubble.scene.gen = self.backdrop_gen;
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------------
+    // Scheme (light / dark veil)
+    // -------------------------------------------------------------------------------
+
+    /// Measures the backdrop under the glass and lets the scheme follow. Called when the
+    /// backdrop, the test card or the glass shape changed, never per frame. A flat test card
+    /// is its own backdrop; the probe is not a backdrop at all.
+    fn scheme_measure(&mut self) {
+        let card = self.settings.card;
+        if card == Card::Probe {
+            return;
+        }
+        let luma = match card.level() {
+            Some(level) => Some(level),
+            None => self.backdrop.as_ref().and_then(|b| {
+                scheme::mean_luma(&b.bgra, b.size, Shape::from_params(&self.settings.glass))
+            }),
+        };
+        if let Some(luma) = luma {
+            self.scheme.measure(luma);
+        }
+        self.scheme_retarget();
+    }
+
+    /// Points the scheme at what the mode asks for (a flip starts a cross-fade) and mirrors
+    /// the value into the glass parameters. No GPU write: returns `(fade started, value
+    /// changed)` and the caller writes the uniforms once.
+    fn scheme_follow_mode(&mut self) -> (bool, bool) {
+        let started = self
+            .scheme
+            .retarget(self.settings.scheme_mode, Instant::now());
+        (started, self.mirror_scheme_value())
+    }
+
+    /// Copies the scheme being drawn into the glass parameters; true when it differed.
+    fn mirror_scheme_value(&mut self) -> bool {
+        let value = self.scheme.value();
+        if (self.settings.glass.scheme - value).abs() > 1e-6 {
+            self.settings.glass.scheme = value;
+            return true;
+        }
+        false
+    }
+
+    /// `scheme_follow_mode` plus the uniform write and the redraw it calls for.
+    fn scheme_retarget(&mut self) {
+        let (started, changed) = self.scheme_follow_mode();
+        if changed {
+            self.bubble.scene.sync(&self.gfx, &self.settings);
+            self.panel_stats_changed();
+        }
+        if started {
+            self.bubble.window.request_redraw();
+        }
+    }
+
+    /// Advances a running cross-fade to now and writes the new value (one uniform write).
+    /// Called at the start of every bubble frame attempt, drawn or not.
+    fn advance_scheme_fade(&mut self) {
+        if !self.scheme.animating() {
+            return;
+        }
+        self.scheme.advance(Instant::now());
+        if self.mirror_scheme_value() {
+            self.bubble.scene.sync(&self.gfx, &self.settings);
+            self.panel_stats_changed();
         }
     }
 
@@ -980,7 +1200,7 @@ impl Running {
                     method.name()
                 );
                 if why != "self-test" {
-                    println!(
+                    outln!(
                         "backdrop refresh ({why}): bubble hidden {:.1} ms with {}, grab {:.1} ms (frame wanted after {:.1} ms)",
                         ms(hidden),
                         method.name(),
@@ -1027,7 +1247,7 @@ impl Running {
                     "backdrop refreshed around the bubble in {:.1} ms (bubble never hidden)",
                     ms(started.elapsed())
                 );
-                println!(
+                outln!(
                     "backdrop refresh ({why}): around the bubble, {} excluded rect(s), grab {:.1} ms, bubble never hidden",
                     keep.len(),
                     ms(info.total)
@@ -1074,7 +1294,7 @@ impl Running {
                 win::set_capture_exclusion(&self.bubble.window, true)
                     .map_err(|e| format!("SetWindowDisplayAffinity: {e}"))?;
             }
-            println!("{}", self.affinity_line("live backdrop on"));
+            outln!("{}", self.affinity_line("live backdrop on"));
             self.start_live(proxy)?;
             self.status = "live backdrop on: the bubble has WDA_EXCLUDEFROMCAPTURE".into();
         } else {
@@ -1082,7 +1302,7 @@ impl Running {
             if let Err(e) = win::set_capture_exclusion(&self.bubble.window, false) {
                 self.status = format!("could not remove the display affinity: {e}");
             }
-            println!("{}", self.affinity_line("live backdrop off"));
+            outln!("{}", self.affinity_line("live backdrop off"));
             if self.snap.monitor().is_none() {
                 let monitor = self.monitor_now().ok_or("no monitor under the bubble")?;
                 self.snap.grab(monitor)?;
@@ -1102,7 +1322,7 @@ impl Running {
         let capture = Capture::start(monitor, region, self.settings.pause_capture, move || {
             let _ = proxy.send_event(UserEvent::CaptureReady);
         })?;
-        println!(
+        outln!(
             "live capture: monitor {}x{} at ({}, {}) | border hidden: {} | cursor hidden: {} | dirty regions: {}",
             monitor.w,
             monitor.h,
@@ -1170,16 +1390,40 @@ impl Running {
 
     /// Applies `self.settings` after any change (panel, wheel, load, reset).
     fn apply_settings(&mut self, proxy: &EventLoopProxy<UserEvent>) -> Result<(), String> {
-        let size = self.settings.glass_size();
-        if size != self.applied.glass_size {
+        // The window is the glass plus the stage; the stage follows the resolved blur, so
+        // the window changes size with Appearance as well as with the glass size.
+        let size = window_size(&self.settings);
+        let resized = size != self.applied.window_size;
+        if resized {
             self.resize_bubble(size);
-            self.applied.glass_size = size;
+            self.applied.window_size = size;
+            outln!("{}", self.stage_line());
         }
+        let shape = Shape::from_params(&self.settings.glass);
+        // The input window takes the new glass shape (also without a resize).
+        self.follow_input_window();
         self.sync_bubble_size();
+        // The scheme the glass is drawn with: a mode change takes effect here (a cross-fade
+        // starts), then the uniforms are written once.
+        self.scheme_follow_mode();
         self.bubble.scene.sync(&self.gfx, &self.settings);
-        if self.settings.card != self.applied.card {
+        let card_changed = self.settings.card != self.applied.card;
+        if card_changed {
             self.applied.card = self.settings.card;
             self.restore_backdrop();
+        }
+        if card_changed || shape != self.applied.shape {
+            self.applied.shape = shape;
+            // The luma is taken under the glass shape from the card or the capture. A capture
+            // of the old window size is not measured: the new one is read below
+            // (`follow_bubble`) and measured when it is installed.
+            let backdrop_fits = self
+                .backdrop
+                .as_ref()
+                .is_some_and(|b| b.size == self.window_size());
+            if self.settings.card.level().is_some() || backdrop_fits {
+                self.scheme_measure();
+            }
         }
         if self.settings.pause_capture != self.applied.paused {
             self.applied.paused = self.settings.pause_capture;
@@ -1188,20 +1432,21 @@ impl Running {
             }
         }
         self.follow_bubble(proxy)?;
-        self.bubble.window.request_redraw();
+        if resized {
+            // Draw the new size now, so the resized window never shows an old or empty frame.
+            self.render_bubble();
+        } else {
+            self.bubble.window.request_redraw();
+        }
         self.panel.window.request_redraw();
         Ok(())
     }
 
-    /// Resizes the window around its centre to hold a glass of `glass` pixels.
-    fn resize_bubble(&mut self, glass: [u32; 2]) {
-        let (cx, cy) = self.glass_centre();
-        let size = PhysicalSize::new(glass[0] + 2 * STAGE_PX, glass[1] + 2 * STAGE_PX);
-        self.bubble.window.set_outer_position(PhysicalPosition::new(
-            cx - (size.width / 2) as i32,
-            cy - (size.height / 2) as i32,
-        ));
-        let _ = self.bubble.window.request_inner_size(size);
+    /// Resizes the window around its centre (which is the glass centre) to `window` pixels:
+    /// new position and new size in one call.
+    fn resize_bubble(&mut self, window: [u32; 2]) {
+        let origin = resized_origin(self.window_pos(), self.window_size(), window);
+        self.place_bubble(origin, Some(window));
     }
 
     fn run_action(
@@ -1248,14 +1493,14 @@ impl Running {
     }
 
     /// The bubble composited over its backdrop, to `out/frame-<timestamp>.png`.
-    fn save_frame(&self) -> Result<PathBuf, String> {
+    fn save_frame(&mut self) -> Result<PathBuf, String> {
         let backdrop = self
             .backdrop
             .as_ref()
             .filter(|b| b.size == self.bubble.scene.size)
             .ok_or("no backdrop captured yet")?;
         let [w, h] = self.bubble.scene.size;
-        let layer = gfx::render_offscreen(&self.gfx, &self.bubble.scene, &self.settings);
+        let layer = gfx::render_offscreen(&self.gfx, &mut self.bubble.scene, &self.settings)?;
         let rgba = gfx::composite_over(&layer, &backdrop.bgra);
         let dir = settings::out_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1274,23 +1519,69 @@ impl Running {
         proxy: &EventLoopProxy<UserEvent>,
         event: WindowEvent,
     ) -> Result<(), String> {
+        // The bubble takes no mouse or keyboard input (it is click-through); the glass's input
+        // arrives at the input window, see `input_event`.
         match event {
-            WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && event.logical_key == Key::Named(NamedKey::Escape) =>
-            {
-                el.exit()
-            }
+            WindowEvent::CloseRequested => quit(el, "the bubble window was closed"),
             WindowEvent::Resized(_) => {
                 self.sync_bubble_size();
+                self.follow_input_window();
                 self.follow_bubble(proxy)?;
                 self.bubble.window.request_redraw();
             }
             WindowEvent::Moved(_) => {
+                self.follow_input_window();
                 self.follow_bubble(proxy)?;
                 self.panel_stats_changed();
             }
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => self.keep_window_size(&mut inner_size_writer),
+            WindowEvent::RedrawRequested => {
+                self.render_bubble();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The window's size is in device pixels whatever the monitor's scale: when the system
+    /// wants to rescale it for another monitor (`WM_DPICHANGED`), the answer is the size the
+    /// settings ask for.
+    fn keep_window_size(&self, writer: &mut InnerSizeWriter) {
+        let want = window_size(&self.settings);
+        if let Err(e) = writer.request_inner_size(PhysicalSize::new(want[0], want[1])) {
+            errln!("scale factor change: cannot keep the window size: {e}");
+        }
+    }
+
+    /// Input window: the drag, the wheel and the keys. Only the glass shape can be hit, so
+    /// everything here happens on the glass.
+    fn input_event(
+        &mut self,
+        el: &ActiveEventLoop,
+        proxy: &EventLoopProxy<UserEvent>,
+        event: WindowEvent,
+    ) -> Result<(), String> {
+        match event {
+            WindowEvent::CloseRequested => quit(el, "the input window was closed"),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && event.logical_key == Key::Named(NamedKey::Escape) =>
+            {
+                if let Some(snap) = &mut self.snapshot {
+                    if matches!(snap.phase, SnapPhase::Escape { .. }) {
+                        snap.phase = SnapPhase::Done;
+                        outln!("escape check: PASS (Escape pressed over the glass reached the input window and quit the app)");
+                    }
+                }
+                quit(el, "Esc key")
+            }
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => self.keep_window_size(&mut inner_size_writer),
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -1305,20 +1596,31 @@ impl Running {
                             moved: false,
                         });
                     }
+                    click_check::GLASS_PRESSES.fetch_add(1, Ordering::SeqCst);
                 }
                 ElementState::Released => {
                     if let Some(drag) = self.bubble.drag.take() {
+                        let at = self.glass_centre();
+                        if let Some(audit) = self.click_audit.as_mut() {
+                            audit.centre_at_release = Some(at);
+                        }
                         self.end_drag(drag.moved);
                     }
+                    click_check::GLASS_RELEASES.fetch_add(1, Ordering::SeqCst);
                 }
             },
             WindowEvent::CursorMoved { .. } => {
+                let mut move_to = None;
                 if let (Some(drag), Some((cx, cy))) = (&mut self.bubble.drag, win::cursor_pos()) {
-                    let target = PhysicalPosition::new(cx - drag.grab.0, cy - drag.grab.1);
-                    if self.bubble.window.outer_position().ok() != Some(target) {
+                    let target = (cx - drag.grab.0, cy - drag.grab.1);
+                    let now = self.bubble.window.outer_position().ok().map(|p| (p.x, p.y));
+                    if now != Some(target) {
                         drag.moved = true;
-                        self.bubble.window.set_outer_position(target);
+                        move_to = Some(target);
                     }
+                }
+                if let Some(target) = move_to {
+                    self.place_bubble(target, None);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1327,9 +1629,11 @@ impl Running {
                     MouseScrollDelta::PixelDelta(p) => (p.y / 120.0) as f32,
                 };
                 self.wheel_resize(notches, proxy)?;
-            }
-            WindowEvent::RedrawRequested => {
-                self.render_bubble();
+                let size = self.settings.glass.size_px;
+                if let Some(audit) = self.click_audit.as_mut() {
+                    audit.glass_after_wheel.get_or_insert(size);
+                }
+                click_check::GLASS_WHEELS.fetch_add(1, Ordering::SeqCst);
             }
             _ => {}
         }
@@ -1363,8 +1667,27 @@ impl Running {
 
     /// Draws and presents one bubble frame. `false` when nothing was presented (not shown yet,
     /// resize in flight, no backdrop, swap chain not ready).
+    ///
+    /// A running scheme cross-fade advances here whether or not the frame could be drawn, and
+    /// whatever the outcome it is owed a follow-up (`fade_follow_up`), so it always ends.
     fn render_bubble(&mut self) -> bool {
         self.sync_bubble_size();
+        self.advance_scheme_fade();
+        let drawn = self.draw_bubble();
+        match fade_follow_up(self.scheme.animating(), drawn) {
+            FadeFollowUp::Nothing => self.fade_due = None,
+            FadeFollowUp::RedrawNow => {
+                self.fade_due = None;
+                self.bubble.window.request_redraw();
+            }
+            FadeFollowUp::RedrawSoon => {
+                self.fade_due = Some(Instant::now() + FADE_RETRY);
+            }
+        }
+        drawn
+    }
+
+    fn draw_bubble(&mut self) -> bool {
         let scene = &self.bubble.scene;
         if !self.shown
             || !scene.fits(&self.settings)
@@ -1372,7 +1695,7 @@ impl Running {
         {
             // Not shown yet, resize in flight, or nothing captured yet: the next event redraws.
             if self.frame_log.is_some() {
-                eprintln!(
+                errln!(
                     "bubble render skipped: shown={} fits={} backdrop={} scene={:?} window={:?}",
                     self.shown,
                     scene.fits(&self.settings),
@@ -1383,6 +1706,13 @@ impl Running {
             }
             return false;
         }
+        // The layers demo brings its GPU state up to date here (a no-op for the plain look).
+        // The plan decides which passes the frame has, so this comes before the pass names.
+        if let Err(e) = self.bubble.scene.prepare(&self.gfx, &self.settings) {
+            errln!("bubble render skipped: {e}");
+            return false;
+        }
+        let scene = &self.bubble.scene;
         let surf = &self.bubble.surf;
         let frame = match surf.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -1396,7 +1726,7 @@ impl Running {
                 // Occluded, timeout or a validation error: not presentable right now (for
                 // instance just after the window was shown). One-shot retry, not a spin.
                 if self.frame_log.is_some() {
-                    eprintln!("bubble frame skipped: {}", surface_state(&other));
+                    errln!("bubble frame skipped: {}", surface_state(&other));
                 }
                 self.bubble_retry = Some(Instant::now() + Duration::from_millis(100));
                 return false;
@@ -1408,9 +1738,12 @@ impl Running {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let timer = &self.gfx.timer;
-        let ts = timer.begin();
         let names = scene.pass_names(&self.settings);
-        let (frame_gen, blur) = (scene.gen, names.contains(&"blur H"));
+        let ts = timer.begin(names.len());
+        let (frame_gen, blur) = (
+            scene.gen,
+            names.iter().any(|n| n.starts_with("blur H")),
+        );
         let mut encoder = self
             .gfx
             .gpu
@@ -1423,7 +1756,7 @@ impl Running {
         self.gfx.gpu.queue.submit([encoder.finish()]);
         self.gfx.gpu.queue.present(frame);
         if ts.is_some() {
-            timer.after_submit(names);
+            timer.after_submit(&names);
         }
         let _ = self.gfx.gpu.device.poll(wgpu::PollType::Poll);
 
@@ -1500,7 +1833,7 @@ impl Running {
             self.panel.window.request_redraw();
         }
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => quit(el, "the control panel was closed"),
             WindowEvent::Resized(size) => {
                 self.panel
                     .surf
@@ -1516,12 +1849,27 @@ impl Running {
         let t = &self.timing;
         let active = t.last_render.is_some_and(|l| l.elapsed() < IDLE_AFTER);
         let (wx, wy) = self.window_pos();
+        let resolved = self.settings.effective_glass().resolve();
         self.stats = PanelStats {
+            blur: BlurStats {
+                sigma_px: resolved.sigma_px,
+                decimation: resolved.decimation,
+                reach_px: resolved.blur_reach_px(),
+                margin: resolved.margin,
+                stage_px: stage_px(&self.settings),
+            },
+            scheme: SchemeStats {
+                luma: self.scheme.luma(),
+                auto_light: self.scheme.auto_light(),
+                value: self.scheme.value(),
+                fading: self.scheme.animating(),
+            },
             fps: if active { t.ema_fps } else { 0.0 },
             interval_ms: t.interval,
             cpu_ms: t.cpu_ms,
             renders: t.renders,
             gpu: self.gfx.timer.latest(),
+            demo: self.bubble.scene.demo_facts(&self.settings),
             capture: self.live.as_ref().map(|c| c.stats()),
             capture_info: self.live.as_ref().map(|c| c.info.clone()),
             live: self.live.is_some(),
@@ -1540,6 +1888,12 @@ impl Running {
     fn render_panel(&mut self, proxy: &EventLoopProxy<UserEvent>) -> Result<(), String> {
         self.last_panel_paint = Instant::now();
         self.panel_due = None;
+        // The last bubble frame's timestamp readback finishes only when the device is polled;
+        // an idle bubble never polls again, so the panel does it (non-blocking) before it
+        // reads the numbers. The panel redraws once more 350 ms after the last bubble frame.
+        if self.gfx.timer.is_pending() {
+            let _ = self.gfx.gpu.device.poll(wgpu::PollType::Poll);
+        }
         self.refresh_stats();
 
         let raw = self.panel.state.take_egui_input(&self.panel.window);
@@ -1683,19 +2037,21 @@ impl Running {
             if t <= now {
                 self.initial_due = None;
                 if let Err(e) = self.initial_snapshot() {
-                    eprintln!("error: {e}");
+                    errln!("error: {e}");
                     self.failure_exit(el, e);
                 }
             } else {
                 soonest(t);
             }
         }
-        if let Some(t) = self.bubble_retry {
-            if t <= now {
-                self.bubble_retry = None;
-                self.bubble.window.request_redraw();
-            } else {
-                soonest(t);
+        for slot in [&mut self.bubble_retry, &mut self.fade_due] {
+            if let Some(t) = *slot {
+                if t <= now {
+                    *slot = None;
+                    self.bubble.window.request_redraw();
+                } else {
+                    soonest(t);
+                }
             }
         }
         if let Some(t) = self.snapshot_wake(el, proxy) {
@@ -1727,6 +2083,10 @@ struct Snapshot {
     baseline: Option<Backdrop>,
     renders_after_show: u32,
     started: Instant,
+    /// Which look the click check is running at (default flow).
+    click_stage: ClickStage,
+    /// The Appearance value to put back after the tinted click check.
+    old_appearance: f32,
 }
 
 #[derive(PartialEq, Eq)]
@@ -1737,10 +2097,26 @@ enum SnapPhase {
     },
     /// Live flow: capture restarted, waiting for its first frame.
     Final,
+    /// Default flow: the click check (probe thread with real input) is running.
+    Clicks,
+    /// Default flow, last step: Escape is pressed over the glass; the app must quit by it.
+    Escape {
+        deadline: Instant,
+    },
     Done,
 }
 
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(40);
+/// The two looks the click check runs at: the default stage frame and the widest one (the
+/// frame that was the problem: up to 139 px of transparent window).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClickStage {
+    Default,
+    Tinted,
+}
+
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long Escape may take to end the app in the self-test.
+const ESCAPE_TIMEOUT: Duration = Duration::from_secs(3);
 static SNAPSHOT_FAILED: AtomicBool = AtomicBool::new(false);
 
 impl Snapshot {
@@ -1752,12 +2128,14 @@ impl Snapshot {
             baseline: None,
             renders_after_show: 0,
             started: Instant::now(),
+            click_stage: ClickStage::Default,
+            old_appearance: 0.5,
         }
     }
 }
 
 fn fail_snapshot() {
-    SNAPSHOT_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+    SNAPSHOT_FAILED.store(true, Ordering::SeqCst);
 }
 
 impl Running {
@@ -1772,7 +2150,7 @@ impl Running {
                 snap.phase = SnapPhase::Done;
             }
             result?;
-            el.exit();
+            quit(el, "self-test finished (live flow)");
         }
         Ok(())
     }
@@ -1802,9 +2180,9 @@ impl Running {
         let now = Instant::now();
         let deadline = snap.started + SNAPSHOT_TIMEOUT;
         if snap.phase != SnapPhase::Done && now > deadline {
-            eprintln!("snapshot failed: timed out (no backdrop or no rendered frames)");
+            errln!("snapshot failed: timed out (no backdrop or no rendered frames)");
             fail_snapshot();
-            el.exit();
+            quit(el, "self-test timed out");
             return None;
         }
         match snap.phase {
@@ -1815,23 +2193,36 @@ impl Running {
                     // A fresh live session delivers a new first frame, with the bubble visible.
                     snap.phase = SnapPhase::Final;
                     if let Err(e) = self.start_live(proxy) {
-                        eprintln!("snapshot failed: {e}");
+                        errln!("snapshot failed: {e}");
                         fail_snapshot();
-                        el.exit();
+                        quit(el, format_args!("self-test failed: {e}"));
                     }
                 } else {
-                    snap.phase = SnapPhase::Done;
-                    if let Err(e) = self.finish_snapshot_frozen() {
-                        eprintln!("snapshot failed: {e}");
+                    // Default flow: first the click check at the default look (the app
+                    // continues in `on_click_check_done`), then the proofs, then Escape.
+                    snap.phase = SnapPhase::Clicks;
+                    if let Err(e) = self.begin_click_check("default look") {
+                        errln!("snapshot failed: {e}");
                         fail_snapshot();
+                        quit(el, format_args!("self-test failed: {e}"));
                     }
-                    el.exit();
                 }
                 Some(deadline)
             }
             SnapPhase::Rendering {
                 settle_until: Some(t),
             } => Some(t.min(deadline)),
+            SnapPhase::Escape { deadline: esc } => {
+                if now >= esc {
+                    outln!("escape check: FAIL (Escape pressed over the glass did not quit the app within {} s)", ESCAPE_TIMEOUT.as_secs());
+                    fail_snapshot();
+                    snap.phase = SnapPhase::Done;
+                    quit(el, "self-test: Escape did not quit the app");
+                    None
+                } else {
+                    Some(esc.min(deadline))
+                }
+            }
             SnapPhase::Done => None,
             _ => Some(deadline),
         }
@@ -1840,7 +2231,354 @@ impl Running {
     /// The window rect inside the backdrop that holds the glass itself.
     fn glass_rect(&self) -> (u32, u32, u32, u32) {
         let g = self.settings.glass_size();
-        (STAGE_PX, STAGE_PX, g[0], g[1])
+        let stage = stage_px(&self.settings);
+        (stage, stage, g[0], g[1])
+    }
+
+    /// The probe points for the bubble as it is now.
+    fn click_plan(&self) -> Result<click_check::Plan, String> {
+        let rect = win::raw_window_rect(&self.bubble.window).ok_or("no bubble window rect")?;
+        let stage = stage_px(&self.settings) as i32;
+        Ok(click_check::Plan::new(
+            rect,
+            stage,
+            &Shape::from_params(&self.settings.glass),
+        ))
+    }
+
+    /// Self-test: the system's own hit test (`WindowFromPoint`, no input is sent) must give the
+    /// input window on the glass and must give neither it nor the bubble on the transparent
+    /// frame, including the cut-off corners of the glass's bounding box. Prints one line;
+    /// `true` when it holds. The click check proves the same with real clicks.
+    fn check_hit_points(&self, label: &str) -> bool {
+        let plan = match self.click_plan() {
+            Ok(p) => p,
+            Err(e) => {
+                outln!("hit points ({label}): FAIL ({e})");
+                return false;
+            }
+        };
+        let input = win::hwnd_value(self.input.window());
+        let bubble = win::hwnd_value(&self.bubble.window);
+        let glass_ok = win::window_from_point(plan.glass_point.0, plan.glass_point.1) == input;
+        let frame_hits = plan
+            .stage_points
+            .iter()
+            .filter(|(x, y)| {
+                let hit = win::window_from_point(*x, *y);
+                hit == input || hit == bubble
+            })
+            .count();
+        let ok = glass_ok && frame_hits == 0;
+        outln!(
+            "hit points ({label}): the glass point gives the input window: {}; {frame_hits}/{} frame points give the input window or the bubble -> {}",
+            yes_no(glass_ok),
+            plan.stage_points.len(),
+            if ok {
+                "PASS (only the glass shape can be hit)"
+            } else {
+                "FAIL"
+            }
+        );
+        ok
+    }
+
+    /// Self-test: starts the probe thread of `click_check` at the current look: real clicks at
+    /// the transparent frame must reach a window of another thread under the bubble, real
+    /// input on the glass must reach the input window. The mouse moves for about a second.
+    fn begin_click_check(&mut self, label: &str) -> Result<(), String> {
+        let plan = self.click_plan()?;
+        if !self.check_hit_points(label) {
+            fail_snapshot();
+        }
+        self.click_audit = Some(ClickAudit {
+            label: label.to_string(),
+            drag_delta: plan.drag_delta,
+            centre_before: self.glass_centre(),
+            glass_before: self.settings.glass.size_px,
+            radius_before: self.settings.glass.corner_radius_px,
+            ..Default::default()
+        });
+        outln!(
+            "click check ({label}): stage {} px, window {:?}; {} frame points and the glass centre get real clicks (the mouse moves for a moment)",
+            stage_px(&self.settings),
+            plan.window,
+            plan.stage_points.len()
+        );
+        let proxy = self.proxy.clone();
+        click_check::spawn(plan, move |report| {
+            let _ = proxy.send_event(UserEvent::ClickCheckDone(report));
+        });
+        Ok(())
+    }
+
+    /// Self-test: the probe thread is done. Judge what the app did with the drag and the wheel,
+    /// put the bubble back, and go on: the tinted look next, then the proofs and Escape.
+    fn on_click_check_done(
+        &mut self,
+        el: &ActiveEventLoop,
+        report: click_check::Report,
+    ) -> Result<(), String> {
+        let (Some(audit), Some(stage)) = (
+            self.click_audit.take(),
+            self.snapshot.as_ref().map(|s| s.click_stage),
+        ) else {
+            return Ok(());
+        };
+        for p in &report.probes {
+            outln!("  {} -> {}", p.what, if p.ok { "PASS" } else { "FAIL" });
+        }
+        let want = (
+            audit.centre_before.0 + audit.drag_delta.0,
+            audit.centre_before.1 + audit.drag_delta.1,
+        );
+        let drag_ok = audit.centre_at_release == Some(want);
+        outln!(
+            "  the drag moved the glass: centre {:?} -> {:?}, wanted {:?} -> {}",
+            audit.centre_before,
+            audit.centre_at_release,
+            want,
+            if drag_ok { "PASS" } else { "FAIL" }
+        );
+        let wheel_ok = audit
+            .glass_after_wheel
+            .is_some_and(|s| s[0] > audit.glass_before[0] && s[1] > audit.glass_before[1]);
+        outln!(
+            "  the wheel notch grew the glass: {:?} -> {:?} -> {}",
+            audit.glass_before,
+            audit.glass_after_wheel,
+            if wheel_ok { "PASS" } else { "FAIL" }
+        );
+        let ok = report.ok() && drag_ok && wheel_ok;
+        outln!(
+            "click check ({}): {}",
+            audit.label,
+            if ok {
+                "PASS (the frame lets clicks through to another program's window; the glass takes the click, the wheel and the drag)"
+            } else {
+                "FAIL"
+            }
+        );
+        if !ok {
+            fail_snapshot();
+        }
+
+        // Put the glass back: size and radius first (the window resizes around its centre),
+        // then the centre.
+        let proxy = self.proxy.clone();
+        self.settings.glass.size_px = audit.glass_before;
+        self.settings.glass.corner_radius_px = audit.radius_before;
+        self.apply_settings(&proxy)?;
+        let [w, h] = self.window_size();
+        self.place_bubble(
+            (
+                audit.centre_before.0 - (w / 2) as i32,
+                audit.centre_before.1 - (h / 2) as i32,
+            ),
+            None,
+        );
+
+        match stage {
+            ClickStage::Default => {
+                // The widest stage frame: appearance 1 (139 px of transparent window).
+                if let Some(snap) = self.snapshot.as_mut() {
+                    snap.click_stage = ClickStage::Tinted;
+                    snap.old_appearance = self.settings.glass.appearance;
+                }
+                self.settings.glass.appearance = 1.0;
+                self.apply_settings(&proxy)?;
+                win::dwm_flush();
+                win::dwm_flush();
+                if let Err(e) = self.begin_click_check("appearance 1") {
+                    errln!("snapshot failed: {e}");
+                    fail_snapshot();
+                    quit(el, format_args!("self-test failed: {e}"));
+                }
+            }
+            ClickStage::Tinted => {
+                if let Some(snap) = self.snapshot.as_mut() {
+                    self.settings.glass.appearance = snap.old_appearance;
+                    snap.phase = SnapPhase::Done;
+                }
+                self.apply_settings(&proxy)?;
+                win::dwm_flush();
+                win::dwm_flush();
+                if let Err(e) = self.finish_snapshot_frozen() {
+                    errln!("snapshot failed: {e}");
+                    fail_snapshot();
+                }
+                self.begin_escape_probe();
+            }
+        }
+        Ok(())
+    }
+
+    /// Self-test, last step: click the glass for the focus and press Escape; the app must end by
+    /// it (`input_event` reports and quits), or `snapshot_wake` fails the test at the deadline.
+    fn begin_escape_probe(&mut self) {
+        let Some(rect) = win::raw_window_rect(&self.bubble.window) else {
+            fail_snapshot();
+            return;
+        };
+        if let Some(snap) = self.snapshot.as_mut() {
+            snap.phase = SnapPhase::Escape {
+                deadline: Instant::now() + ESCAPE_TIMEOUT,
+            };
+        }
+        click_check::spawn_escape(((rect.0 + rect.2) / 2, (rect.1 + rect.3) / 2));
+    }
+
+    /// Self-test: after the settle, the scheme is what the backdrop (auto) or the mode asks
+    /// for, and no fade is left running.
+    fn check_scheme(&self) -> bool {
+        let value = self.scheme.value();
+        let want = self.scheme.wanted(self.settings.scheme_mode);
+        let ok = want == Some(value) && !self.scheme.animating();
+        outln!(
+            "scheme check: mode {}, backdrop luma {}, scheme {value:.2}, fade running {} -> {}",
+            self.settings.scheme_mode.name(),
+            self.scheme
+                .luma()
+                .map_or("none".to_string(), |l| format!("{l:.3}")),
+            yes_no(self.scheme.animating()),
+            if ok { "PASS" } else { "FAIL" }
+        );
+        ok
+    }
+
+    /// Self-test: at appearance 1 the window must grow to glass + margin + blur reach on
+    /// every side, the scene and the capture must follow, a frame must render, and the hit
+    /// test must still follow the glass. Then back to the old appearance.
+    fn check_stage_follows_appearance(&mut self) -> bool {
+        let proxy = self.proxy.clone();
+        let old = self.settings.glass.appearance;
+        let mut ok = true;
+        for appearance in [1.0, old] {
+            self.settings.glass.appearance = appearance;
+            if let Err(e) = self.apply_settings(&proxy) {
+                outln!("stage check: FAIL (apply_settings: {e})");
+                return false;
+            }
+            let want = window_size(&self.settings);
+            let r = self.settings.effective_glass().resolve();
+            let stage = stage_px(&self.settings);
+            let covers = stage >= r.margin + r.blur_reach_px();
+            let window = self.window_size();
+            let scene = self.bubble.scene.size;
+            let capture = self.backdrop.as_ref().map(|b| b.size);
+            let rendered = self.render_bubble();
+            let good = window == want && scene == want && capture == Some(want) && covers && rendered;
+            outln!(
+                "stage check (appearance {appearance}): sigma {:.1} px, margin {} + reach {} -> stage {stage} px; window {}x{} (want {}x{}), scene {:?}, capture {:?}, frame rendered {} -> {}",
+                r.sigma_px,
+                r.margin,
+                r.blur_reach_px(),
+                window[0],
+                window[1],
+                want[0],
+                want[1],
+                scene,
+                capture,
+                yes_no(rendered),
+                if good { "PASS" } else { "FAIL" }
+            );
+            ok &= good;
+            ok &= self.check_hit_points(&format!("appearance {appearance}"));
+        }
+        ok
+    }
+
+    /// Self-test of the layers demo (only when `layers_demo` is on): each toggle gives the
+    /// plan `docs/glass-layers.md` predicts (passes: button above icons 6, button under icons
+    /// 6, icons under the panel 7, no button 3), a drawn frame leaves nothing to do for the
+    /// next `prepare` (event-driven), and the settings are put back. The pass counts assume the
+    /// blur is on and the panel blurs.
+    fn check_demo(&mut self) -> bool {
+        if !self.settings.layers_demo {
+            outln!("demo check: skipped (layers_demo is off)");
+            return true;
+        }
+        if !self.settings.effective_glass().resolve().blurs() {
+            outln!("demo check: skipped (the blur is off, the pass counts differ)");
+            return true;
+        }
+        let proxy = self.proxy.clone();
+        let saved = (
+            self.settings.demo_glass_button,
+            self.settings.demo_button_under_icons,
+            self.settings.demo_icons_under_panel,
+        );
+        // (button, under icons, icons under panel) -> passes, dependent glass.
+        let cases = [
+            ((true, false, false), (6, 1)),
+            ((true, true, false), (6, 1)),
+            ((true, false, true), (7, 2)),
+            ((false, false, false), (3, 0)),
+        ];
+        let mut ok = true;
+        for ((button, under, icons_under), (passes, dependent)) in cases {
+            self.settings.demo_glass_button = button;
+            self.settings.demo_button_under_icons = under;
+            self.settings.demo_icons_under_panel = icons_under;
+            if let Err(e) = self.apply_settings(&proxy) {
+                outln!("demo check: FAIL (apply_settings: {e})");
+                return false;
+            }
+            // The first frame builds the plan; the second is timed (a frame is only timed when
+            // no readback is in flight, hence the waits).
+            let mut rendered = self.render_bubble();
+            self.gfx.gpu.wait();
+            rendered &= self.render_bubble();
+            self.gfx.gpu.wait();
+            let times = self.gfx.timer.latest();
+            let gpu_us: f64 = times.iter().map(|(_, t)| t).sum();
+            let parts: Vec<String> = times
+                .iter()
+                .map(|(n, t)| format!("{n} {t:.1}"))
+                .collect();
+            outln!(
+                "demo timing: {} = {gpu_us:.1} us GPU, CPU {:.2} ms per frame",
+                parts.join(" + "),
+                self.timing.cpu_ms
+            );
+            let facts = self.bubble.scene.demo_facts(&self.settings);
+            // A second prepare right after the frame: nothing changed, so nothing to draw.
+            let idle = matches!(
+                self.bubble.scene.prepare(&self.gfx, &self.settings),
+                Ok(false)
+            );
+            let good = rendered
+                && idle
+                && facts.is_some_and(|f| f.passes == passes && f.dependent_glass == dependent);
+            outln!(
+                "demo check (button {}, under icons {}, icons under panel {}): plan {}, want {passes} passes / {dependent} dependent glass; frame rendered {}, next prepare idle {} -> {}",
+                yes_no(button),
+                yes_no(under),
+                yes_no(icons_under),
+                facts.map_or("none".to_string(), |f| format!(
+                    "{} passes / {} dependent glass, work region {}",
+                    f.passes,
+                    f.dependent_glass,
+                    f.work_region
+                        .map_or("none".to_string(), |[w, h]| format!("{w}x{h}"))
+                )),
+                yes_no(rendered),
+                yes_no(idle),
+                if good { "PASS" } else { "FAIL" }
+            );
+            ok &= good;
+        }
+        (
+            self.settings.demo_glass_button,
+            self.settings.demo_button_under_icons,
+            self.settings.demo_icons_under_panel,
+        ) = saved;
+        if let Err(e) = self.apply_settings(&proxy) {
+            outln!("demo check: FAIL (apply_settings: {e})");
+            return false;
+        }
+        self.render_bubble();
+        ok
     }
 
     fn snapshot_baseline(&self) -> Result<Backdrop, String> {
@@ -1878,10 +2616,10 @@ impl Running {
         let pct = |f: f64| f * 100.0;
 
         // 1. No display affinity anywhere.
-        println!("{}", self.affinity_line("snapshot test, bubble visible"));
+        outln!("{}", self.affinity_line("snapshot test, bubble visible"));
         let none = |w: &Window| win::display_affinity(w).starts_with("WDA_NONE");
         let affinity_ok = none(&self.bubble.window) && none(&self.panel.window);
-        println!(
+        outln!(
             "affinity check: {}",
             if affinity_ok {
                 "PASS (WDA_NONE on both windows)"
@@ -1893,8 +2631,18 @@ impl Running {
             fail_snapshot();
         }
 
+        // 1b. Only the glass shape can be hit (the click check before this proved it with real
+        //     clicks; this is the system's hit test at the same points, after the refreshes).
+        if !self.check_hit_points("default look") {
+            fail_snapshot();
+        }
+        // 1c. The scheme settled on what the backdrop (or the mode) asks for.
+        if !self.check_scheme() {
+            fail_snapshot();
+        }
+
         // 2. The startup grab was taken before the bubble was ever shown.
-        println!(
+        outln!(
             "startup grab (bubble never shown): {:.4} % magenta (expected 0)",
             pct(magenta_fraction(&first.bgra, w, whole))
         );
@@ -1912,7 +2660,7 @@ impl Running {
         let seen = magenta_fraction(&control, region.w, (0, 0, region.w, region.h));
         // The glass replaces the probe inside its shape; the rest of the window (about half) is magenta.
         let control_ok = seen > 0.4;
-        println!(
+        outln!(
             "control grab (probe on screen, bubble not hidden), window {}x{}: {:.2} % of the window is magenta (the part outside the glass shape) -> {}",
             region.w,
             region.h,
@@ -1949,7 +2697,7 @@ impl Running {
             let min = hidden.iter().copied().fold(f64::MAX, f64::min);
             let max = hidden.iter().copied().fold(0.0, f64::max);
             let avg = hidden.iter().sum::<f64>() / hidden.len() as f64;
-            println!(
+            outln!(
                 "refresh with {} ({} DwmFlush), {} runs: bubble hidden min {min:.1} / avg {avg:.1} / max {max:.1} ms; worst magenta in the grabbed backdrop {:.4} % -> {}",
                 method.name(),
                 self.flushes,
@@ -1964,12 +2712,12 @@ impl Running {
         }
         self.hide_method = default_method;
         if default_clean {
-            println!(
+            outln!(
                 "refresh check: PASS (default method '{}' gives a bubble-free backdrop)",
                 default_method.name()
             );
         } else {
-            println!(
+            outln!(
                 "refresh check: FAIL (default method '{}' left the bubble in the backdrop)",
                 default_method.name()
             );
@@ -1988,17 +2736,45 @@ impl Running {
                 .read(region, spare)
                 .ok_or("snapshot read failed")?;
         }
-        println!(
+        outln!(
             "snapshot region read (the cost of one drag move, window {}x{}): {:.3} ms average over {reads} reads",
             region.w,
             region.h,
             ms(started.elapsed()) / f64::from(reads)
         );
 
+        // 5b. The stage follows the blur: at the tinted end the window grows to hold the blur
+        //     reach, the capture grows with it, and the hit test still follows the glass.
+        if !self.check_stage_follows_appearance() {
+            fail_snapshot();
+        }
+
         // 6. Back to the real look: probe off, one more refresh, render the bubble over it.
         self.show_probe(false);
         self.refresh_backdrop("self-test, final");
-        println!("{}", self.affinity_line("snapshot test, after refreshes"));
+        // 6a. The input window lies over the glass during every grab and must draw nothing: the
+        //     final grab (bubble cloaked, input window on screen) equals the startup grab (no
+        //     window of ours on screen) where the glass is.
+        if let Some(fin) = self.backdrop.as_ref().filter(|b| b.size == first.size) {
+            let d = diff_stats(&first.bgra, &fin.bgra, w, self.glass_rect());
+            let ok = d.changed_fraction < 0.005;
+            outln!(
+                "input window check: {} of {} px under the glass differ from the startup grab by > 8 levels ({:.4} %) -> {}",
+                d.changed,
+                d.total,
+                d.changed_fraction * 100.0,
+                if ok { "PASS (the input window draws nothing)" } else { "FAIL (or the desktop changed under the glass)" }
+            );
+            if !ok {
+                fail_snapshot();
+            }
+        }
+        // 6b. The layers demo (when on; the probe above always takes the plain path): each
+        //     toggle gives its predicted plan, and a drawn frame leaves nothing to do.
+        if !self.check_demo() {
+            fail_snapshot();
+        }
+        outln!("{}", self.affinity_line("snapshot test, after refreshes"));
         let fin = self.backdrop.as_ref().ok_or("no final backdrop")?;
         let fin = Backdrop {
             bgra: fin.bgra.clone(),
@@ -2020,7 +2796,7 @@ impl Running {
         if baseline.size != fin.size {
             return Err("baseline and final capture differ in size".into());
         }
-        println!("{}", self.affinity_line("snapshot test, live"));
+        outln!("{}", self.affinity_line("snapshot test, live"));
         let inside = diff_stats(&baseline.bgra, &fin.bgra, w, self.glass_rect());
         let whole = diff_stats(&baseline.bgra, &fin.bgra, w, (0, 0, w, h));
         let exclusion_on = !self.no_exclude;
@@ -2031,17 +2807,17 @@ impl Running {
             (false, false) => "bubble present in the capture, as expected with --no-exclude",
             (false, true) => "UNEXPECTED: --no-exclude but the bubble is absent",
         };
-        println!(
+        outln!(
             "exclusion check: baseline (bubble hidden) vs live capture (bubble shown): inside glass rect {} of {} px differ by > 8 levels ({:.4} %), max diff {}; whole window {:.4} %",
             inside.changed, inside.total, inside.changed_fraction * 100.0, inside.max, whole.changed_fraction * 100.0
         );
-        println!("exclusion check: {verdict}");
+        outln!("exclusion check: {verdict}");
         if exclusion_on && !absent {
             fail_snapshot();
         }
         if let Some(c) = &self.live {
             let s = c.stats();
-            println!(
+            outln!(
                 "live capture cost: last {:.3} ms, avg {:.3} ms, max {:.3} ms; frame age at publish {:.2} ms; frames {} seen / {} copied / {} published / {} re-reads",
                 ms(s.last_copy),
                 ms(s.avg_copy),
@@ -2057,10 +2833,10 @@ impl Running {
         // snapshot backdrop; checking sets it again.
         let proxy = self.proxy.clone();
         self.set_live(false, &proxy)?;
-        println!("{}", self.affinity_line("live backdrop unchecked"));
+        outln!("{}", self.affinity_line("live backdrop unchecked"));
         let off_ok = win::display_affinity(&self.bubble.window).starts_with("WDA_NONE")
             && self.live.is_none();
-        println!(
+        outln!(
             "live toggle off: {}",
             if off_ok {
                 "PASS (WDA_NONE right away, live session stopped, snapshot backdrop in use)"
@@ -2069,11 +2845,11 @@ impl Running {
             }
         );
         self.set_live(true, &proxy)?;
-        println!("{}", self.affinity_line("live backdrop checked again"));
+        outln!("{}", self.affinity_line("live backdrop checked again"));
         let on_ok = win::display_affinity(&self.bubble.window)
             .starts_with("WDA_EXCLUDEFROMCAPTURE")
             && self.live.is_some();
-        println!(
+        outln!(
             "live toggle on: {}",
             if on_ok || self.no_exclude {
                 "PASS (affinity set, live session running)"
@@ -2082,7 +2858,7 @@ impl Running {
             }
         );
         self.set_live(false, &proxy)?;
-        println!(
+        outln!(
             "{}",
             self.affinity_line("live backdrop unchecked at the end")
         );
@@ -2104,16 +2880,16 @@ impl Running {
         self.sync_bubble_size();
         self.bubble.scene.upload(&self.gfx, &fin.bgra);
         self.bubble.scene.sync(&self.gfx, &self.settings);
-        let layer = gfx::render_offscreen(&self.gfx, &self.bubble.scene, &self.settings);
+        let layer = gfx::render_offscreen(&self.gfx, &mut self.bubble.scene, &self.settings)?;
         let composite = gfx::composite_over(&layer, &fin.bgra);
         let (t, p, o) = layer_coverage(&layer);
-        println!(
+        outln!(
             "snapshot: window {w}x{h}, glass {}x{}, corner radius {}",
             self.settings.glass_size()[0],
             self.settings.glass_size()[1],
             self.settings.glass.corner_radius_px
         );
-        println!(
+        outln!(
             "snapshot: glass layer: {t} transparent, {p} partial, {o} opaque pixels (window {})",
             w * h
         );
@@ -2148,7 +2924,7 @@ impl Running {
             side("baseline"),
             side("layer"),
         ] {
-            println!("snapshot: wrote {}", abs(&p).display());
+            outln!("snapshot: wrote {}", abs(&p).display());
         }
         let times = self.gfx.timer.latest();
         if !times.is_empty() {
@@ -2156,14 +2932,14 @@ impl Running {
                 .iter()
                 .map(|(n, t)| format!("{n} {t:.1} us"))
                 .collect();
-            println!("gpu: {}", parts.join(", "));
+            outln!("gpu: {}", parts.join(", "));
         }
-        println!(
+        outln!(
             "render: last frame CPU {:.2} ms (encode, submit, present), {} frames drawn",
             self.timing.cpu_ms, self.timing.renders
         );
         let errors = self.gfx.gpu.error_count();
-        println!("wgpu validation errors: {errors}");
+        outln!("wgpu validation errors: {errors}");
         if errors > 0 {
             fail_snapshot();
         }
@@ -2356,9 +3132,9 @@ impl Running {
         }
         let now = Instant::now();
         if now.duration_since(started) > DROP_TEST_TIMEOUT {
-            eprintln!("drop test failed: timed out");
+            errln!("drop test failed: timed out");
             fail_snapshot();
-            el.exit();
+            quit(el, "drop test timed out");
             return None;
         }
         if now < due {
@@ -2368,10 +3144,10 @@ impl Running {
         let next = match self.drop_test_step(&mut t, el) {
             Ok(next) => next,
             Err(e) => {
-                eprintln!("drop test failed: {e}");
+                errln!("drop test failed: {e}");
                 fail_snapshot();
                 t.phase = DropPhase::Done;
-                el.exit();
+                quit(el, format_args!("drop test failed: {e}"));
                 None
             }
         };
@@ -2423,12 +3199,12 @@ impl Running {
                     t.due = now + Duration::from_millis(50);
                     return Ok(Some(t.due));
                 }
-                println!("{}", self.affinity_line("drop test, start"));
+                outln!("{}", self.affinity_line("drop test, start"));
                 // The startup grab was taken before the bubble was ever on screen.
                 let (clean, _) = self.snap.read_all().ok_or("no snapshot to read")?;
                 t.baseline_magenta = count_magenta(&clean);
                 t.cache_px = clean.len() / 4;
-                println!(
+                outln!(
                     "drop test: style {:?}, {} drops; cache magenta before the test: {} px ({:.4} %)",
                     t.style,
                     t.runs,
@@ -2440,7 +3216,7 @@ impl Running {
                 self.drop_test_probes(t);
                 match FrameWatcher::start(monitor, t.probes.clone()) {
                     Ok(w) => t.watcher = Some(w),
-                    Err(e) => println!("drop test: frame watcher unavailable ({e}); no gap numbers"),
+                    Err(e) => outln!("drop test: frame watcher unavailable ({e}); no gap numbers"),
                 }
                 self.start_drop_run(t)?;
                 Ok(Some(t.due))
@@ -2452,12 +3228,7 @@ impl Running {
                     grab: (0, 0),
                     moved: true,
                 });
-                self.bubble
-                    .window
-                    .set_outer_position(PhysicalPosition::new(
-                        lerp(t.from.0, t.to.0),
-                        lerp(t.from.1, t.to.1),
-                    ));
+                self.place_bubble((lerp(t.from.0, t.to.0), lerp(t.from.1, t.to.1)), None);
                 t.phase = DropPhase::Moving(step + 1);
                 t.due = now + DROP_MOVE_EVERY;
                 Ok(Some(t.due))
@@ -2494,7 +3265,7 @@ impl Running {
                 } else {
                     t.phase = DropPhase::Done;
                     self.finish_drop_test(t);
-                    el.exit();
+                    quit(el, "drop test finished");
                     Ok(None)
                 }
             }
@@ -2525,7 +3296,7 @@ impl Running {
             let rect = win::window_rect(&self.bubble.window).map(|r| {
                 (r.0 - m.x, r.1 - m.y, r.2 - m.x, r.3 - m.y)
             });
-            println!(
+            outln!(
                 "    magenta in the cache: {} px (desktop's own before: {}), bounding box {:?}, bubble window rect {:?}",
                 magenta,
                 t.baseline_magenta,
@@ -2550,7 +3321,7 @@ impl Running {
             gap,
         };
         let pct = 100.0 * magenta as f64 / (all.len() / 4).max(1) as f64;
-        println!(
+        outln!(
             "run {:02} {}: hide/cloak calls {}, frames {} gens {:?} (installed {}), blur in all {}, never cloaked/hidden {}, stale after install {}, install->frame {}, cache magenta {:.4} %{}",
             t.run + 1,
             if run.held { "hold   " } else { "release" },
@@ -2587,7 +3358,7 @@ impl Running {
                 } else {
                     -ms(t0.duration_since(f.at))
                 };
-                println!(
+                outln!(
                     "    {:+7.1} ms after the drop: frame #{} backdrop_gen={} blur={} cloaked={} visible={} hide_calls_so_far={}",
                     rel,
                     f.n,
@@ -2606,8 +3377,8 @@ impl Running {
     fn finish_drop_test(&mut self, t: &DropTest) {
         let r = &t.results;
         let n = r.len();
-        println!("---- drop test summary: style {:?}, {n} drops ----", t.style);
-        println!("{}", self.affinity_line("drop test, end"));
+        outln!("---- drop test summary: style {:?}, {n} drops ----", t.style);
+        outln!("{}", self.affinity_line("drop test, end"));
         let wda = |w: &Window| win::display_affinity(w).starts_with("WDA_NONE");
         let affinity_ok = wda(&self.bubble.window) && wda(&self.panel.window);
         let hides: u64 = r.iter().map(|x| x.hides).sum();
@@ -2620,17 +3391,17 @@ impl Running {
         let cache_ok = worst_magenta <= t.baseline_magenta;
         let first: Vec<f64> = r.iter().filter_map(|x| x.first_frame_ms).collect();
         let gaps: Vec<Gap> = r.iter().filter_map(|x| x.gap).collect();
-        println!("hide/cloak calls during the drops: {hides} (a flicker-free drop needs 0)");
-        println!(
+        outln!("hide/cloak calls during the drops: {hides} (a flicker-free drop needs 0)");
+        outln!(
             "bubble frames presented around the drops: {frames}; blur passes in every one: {}; never cloaked or hidden: {}",
             yes_no(blur_ok),
             yes_no(shown_ok)
         );
-        println!(
+        outln!(
             "frames drawn after the new backdrop was installed that still held an older one: {stale}; drops with no frame drawn after the install: {no_frame}"
         );
         if !first.is_empty() {
-            println!(
+            outln!(
                 "install -> first presented frame: min {:.1} / avg {:.1} / max {:.1} ms",
                 first.iter().copied().fold(f64::MAX, f64::min),
                 first.iter().sum::<f64>() / first.len() as f64,
@@ -2638,7 +3409,7 @@ impl Running {
             );
         }
         let pct = |n: usize| 100.0 * n as f64 / t.cache_px.max(1) as f64;
-        println!(
+        outln!(
             "cache magenta after each drop: worst {:.4} % of the monitor, desktop's own before the test {:.4} % -> {}",
             pct(worst_magenta),
             pct(t.baseline_magenta),
@@ -2646,7 +3417,7 @@ impl Running {
         );
         let mut gap_ok = true;
         if gaps.is_empty() {
-            println!("visible gap: no frame watcher data");
+            outln!("visible gap: no frame watcher data");
         } else {
             let with_gap: Vec<&Gap> = gaps.iter().filter(|g| g.missing > 0).collect();
             let worst = gaps.iter().map(|g| g.ms).fold(0.0, f64::max);
@@ -2656,7 +3427,7 @@ impl Running {
             } else {
                 with_gap.iter().map(|g| g.ms).sum::<f64>() / with_gap.len() as f64
             };
-            println!(
+            outln!(
                 "visible gap (frame watcher, {} hold runs): {} run(s) with the bubble missing from the screen, {missing} frame(s) in total; gap avg {:.1} / max {:.1} ms",
                 gaps.len(),
                 with_gap.len(),
@@ -2675,16 +3446,16 @@ impl Running {
             // The other styles cloak on purpose (that is what is being measured).
             ok &= hides == 0 && shown_ok;
         }
-        println!(
+        outln!(
             "affinity: {}",
             if affinity_ok { "PASS (WDA_NONE on both windows)" } else { "FAIL" }
         );
-        println!("drop test: {}", if ok { "PASS" } else { "FAIL" });
+        outln!("drop test: {}", if ok { "PASS" } else { "FAIL" });
         if !ok {
             fail_snapshot();
         }
         let errors = self.gfx.gpu.error_count();
-        println!("wgpu validation errors: {errors}");
+        outln!("wgpu validation errors: {errors}");
         if errors > 0 {
             fail_snapshot();
         }
@@ -2697,6 +3468,43 @@ fn yes_no(b: bool) -> &'static str {
     } else {
         "NO"
     }
+}
+
+/// How soon a frame that could not be drawn is tried again while a scheme fade is running.
+const FADE_RETRY: Duration = Duration::from_millis(16);
+
+/// What a bubble frame attempt owes the scheme cross-fade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FadeFollowUp {
+    /// No fade is running: the bubble is idle again (no timer, no request).
+    Nothing,
+    /// A frame was drawn and the fade goes on: ask for the next one (the display paces it).
+    RedrawNow,
+    /// The fade goes on but nothing was drawn (resize in flight, no backdrop, swap chain not
+    /// ready): a one-shot deadline, not a spin, so the fade still reaches its end.
+    RedrawSoon,
+}
+
+fn fade_follow_up(fading: bool, drawn: bool) -> FadeFollowUp {
+    match (fading, drawn) {
+        (false, _) => FadeFollowUp::Nothing,
+        (true, true) => FadeFollowUp::RedrawNow,
+        (true, false) => FadeFollowUp::RedrawSoon,
+    }
+}
+
+/// Top-left of a window that is resized from `old_size` to `new_size` around its centre, the
+/// centre being `pos + size / 2` (integer division, as `Running::glass_centre`). The centre
+/// stays exactly where it was, so the glass does not move.
+fn resized_origin(pos: (i32, i32), old_size: [u32; 2], new_size: [u32; 2]) -> (i32, i32) {
+    let centre = (
+        pos.0 + (old_size[0] / 2) as i32,
+        pos.1 + (old_size[1] / 2) as i32,
+    );
+    (
+        centre.0 - (new_size[0] / 2) as i32,
+        centre.1 - (new_size[1] / 2) as i32,
+    )
 }
 
 struct DiffStats {
@@ -2897,6 +3705,67 @@ mod tests {
         h.entries.push_back((old, (1, 1, 2, 2)));
         h.entries.push_back((old, (3, 3, 4, 4)));
         assert_eq!(h.recent(), vec![(3, 3, 4, 4)]);
+    }
+
+    #[test]
+    fn resizing_keeps_the_centre_where_it_was() {
+        let centre = |pos: (i32, i32), size: [u32; 2]| {
+            (pos.0 + (size[0] / 2) as i32, pos.1 + (size[1] / 2) as i32)
+        };
+        // 496x256 -> 678x438 (appearance 1): 91 px more on every side.
+        assert_eq!(resized_origin((100, 50), [496, 256], [678, 438]), (9, -41));
+        // Any chain of sizes, odd ones included, leaves the centre exactly where it started.
+        let mut pos = (-300, 700); // a monitor to the left of the primary one
+        let mut size = [496u32, 256];
+        let start = centre(pos, size);
+        for next in [[678, 438], [497, 257], [411, 301], [1202, 802], [496, 256], [51, 25]] {
+            pos = resized_origin(pos, size, next);
+            size = next;
+            assert_eq!(centre(pos, size), start, "{next:?}");
+        }
+        // The same size changes nothing.
+        assert_eq!(resized_origin((7, 9), [100, 80], [100, 80]), (7, 9));
+        // Back and forth with even sizes returns to the exact start.
+        let there = resized_origin((100, 50), [496, 256], [678, 438]);
+        assert_eq!(resized_origin(there, [678, 438], [496, 256]), (100, 50));
+    }
+
+    #[test]
+    fn a_running_fade_always_owes_a_follow_up() {
+        // Idle: nothing, whatever happened.
+        assert_eq!(fade_follow_up(false, true), FadeFollowUp::Nothing);
+        assert_eq!(fade_follow_up(false, false), FadeFollowUp::Nothing);
+        // Fading and a frame was drawn: the next frame is requested.
+        assert_eq!(fade_follow_up(true, true), FadeFollowUp::RedrawNow);
+        // Fading and the frame was skipped (no backdrop, resize in flight): a deadline, so the
+        // fade is not stuck, and not an immediate redraw, so it does not spin.
+        assert_eq!(fade_follow_up(true, false), FadeFollowUp::RedrawSoon);
+    }
+
+    #[test]
+    fn a_fade_that_is_never_drawn_still_ends_through_the_follow_up_loop() {
+        // The loop of `render_bubble` with every frame skipped: advance, then ask what is owed.
+        let t0 = Instant::now();
+        let mut s = SchemeState::new(1.0);
+        s.measure(0.9);
+        s.retarget(settings::SchemeMode::Auto, t0);
+        s.measure(0.1);
+        s.retarget(settings::SchemeMode::Auto, t0);
+        let mut now = t0;
+        let mut attempts = 0;
+        loop {
+            s.advance(now);
+            match fade_follow_up(s.animating(), false) {
+                FadeFollowUp::Nothing => break,
+                FadeFollowUp::RedrawSoon => now += FADE_RETRY,
+                FadeFollowUp::RedrawNow => unreachable!("nothing was drawn"),
+            }
+            attempts += 1;
+            assert!(attempts < 100, "the fade never ended");
+        }
+        assert_eq!(s.value(), 0.0);
+        // 250 ms at 16 ms per retry: about 16 attempts, bounded, not a spin.
+        assert!((14..=18).contains(&attempts), "{attempts}");
     }
 
     #[test]
