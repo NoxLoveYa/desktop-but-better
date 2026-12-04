@@ -4,7 +4,10 @@
 //! of the parameter packing.
 
 pub mod blur;
+pub mod content;
 pub mod glass;
 pub mod gpu;
+pub mod layers;
 pub mod params;
+pub mod plan;
 pub mod reference;

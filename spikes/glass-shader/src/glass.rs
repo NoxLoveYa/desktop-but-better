@@ -14,7 +14,7 @@ use crate::{
         clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout, timestamp_writes, Gpu,
         Rect,
     },
-    params::GlassParams,
+    params::{GlassParams, GLASS_UNIFORM_BYTES},
 };
 
 /// Glass pass slot inside one frame's timestamp range (after the two blur passes).
@@ -30,9 +30,9 @@ pub enum OutputMode {
 /// Built once per device; a live tool that rebuilds renderers while a slider moves reuses it.
 #[derive(Clone)]
 pub struct GlassPipeline {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
+    pub(crate) layout: wgpu::BindGroupLayout,
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) sampler: wgpu::Sampler,
     mode: OutputMode,
 }
 
@@ -91,7 +91,10 @@ impl GlassRenderer {
         blur_region: Option<Rect>,
     ) -> Self {
         let glass = GlassPipeline::new(&gpu.device, mode);
-        let blur = (params.blur_sigma_px > 0.0).then(|| BlurPipeline::new(&gpu.device));
+        let blur = params
+            .resolve()
+            .blurs()
+            .then(|| BlurPipeline::new(&gpu.device));
         Self::with_pipelines(
             gpu,
             &glass,
@@ -104,7 +107,7 @@ impl GlassRenderer {
     }
 
     /// Same as `new`, reusing already built pipelines. `blur` is only used when
-    /// `params.blur_sigma_px > 0`.
+    /// the resolved blur sigma is above 0.
     pub fn with_pipelines(
         gpu: &Gpu,
         glass: &GlassPipeline,
@@ -118,14 +121,15 @@ impl GlassRenderer {
         let rect = params.draw_rect(centre);
         let backdrop_size = [backdrop.width(), backdrop.height()];
 
-        let blur = match (params.blur_sigma_px > 0.0, blur) {
+        let resolved = params.resolve();
+        let blur = match (resolved.blurs(), blur) {
             (true, Some(shared)) => Some(BlurChain::with_pipeline(
                 gpu,
                 shared,
                 backdrop,
                 blur_region.unwrap_or(rect),
-                params.blur_sigma_px,
-                params.blur_half_res,
+                resolved.chain_sigma_px(),
+                resolved.chain_decimation(),
             )),
             _ => None,
         };
@@ -142,7 +146,7 @@ impl GlassRenderer {
 
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("glass uniforms"),
-            contents: &[0u8; 144],
+            contents: &[0u8; GLASS_UNIFORM_BYTES as usize],
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
@@ -187,14 +191,16 @@ impl GlassRenderer {
     }
 
     /// True when `new_params` changes something baked into textures, the blur kernel or
-    /// the draw rect, so the renderer has to be rebuilt instead of `set_params`.
+    /// the draw rect, so the renderer has to be rebuilt instead of `set_params`. Compared on
+    /// the resolved values: Appearance and blur scale rebuild through the sigma, the shadow
+    /// and spill settings through the margin; everything else is a uniform write.
     pub fn needs_rebuild(&self, new_params: &GlassParams) -> bool {
-        let old = &self.params;
-        old.size_px != new_params.size_px
-            || old.margin_px != new_params.margin_px
-            || old.blur_sigma_px != new_params.blur_sigma_px
-            || old.blur_half_res != new_params.blur_half_res
-            || (old.blur_sigma_px > 0.0) != (new_params.blur_sigma_px > 0.0)
+        let (old, new) = (self.params.resolve(), new_params.resolve());
+        self.params.size_px != new_params.size_px
+            || old.margin != new.margin
+            || old.sigma_px != new.sigma_px
+            || old.decimation != new.decimation
+            || old.blurs() != new.blurs()
     }
 
     /// Live update of every parameter that only lives in the uniform buffer. Call

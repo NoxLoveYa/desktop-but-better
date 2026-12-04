@@ -1,7 +1,7 @@
 //! One-shot renders to CPU memory, and the checks that go with them.
 
 use crate::{
-    blur::{discrete_weights, Kernel, MAX_SIGMA},
+    blur::{discrete_weights, max_sigma_px, pad_px},
     glass::{GlassRenderer, OutputMode},
     gpu::{copy_full, Gpu, Rect},
     params::{GlassParams, RefParams},
@@ -159,10 +159,18 @@ pub fn layer_stats(layer: &[u8]) -> LayerStats {
     s
 }
 
-/// Exact separable Gaussian on the CPU (clamp-to-edge), same truncated kernel as the GPU.
-fn cpu_blur(backdrop: &[u8], bw: u32, bh: u32, region: Rect, sigma: f32) -> Vec<f32> {
-    let sigma = sigma.clamp(0.1, MAX_SIGMA);
-    let radius = Kernel::gaussian(sigma).radius() as i32;
+/// Exact separable Gaussian on the CPU (clamp-to-edge) of `sigma` full-resolution px,
+/// truncated where the GPU chain's kernel ends (`pad_px`: its radius times the decimation).
+fn cpu_blur(
+    backdrop: &[u8],
+    bw: u32,
+    bh: u32,
+    region: Rect,
+    sigma: f32,
+    decimation: u32,
+) -> Vec<f32> {
+    let sigma = sigma.clamp(0.1, max_sigma_px(decimation));
+    let radius = pad_px(sigma, decimation) as i32;
     let w = discrete_weights(sigma, radius as usize);
     let (rw, rh) = (region.w as usize, region.h as usize);
     let at = |x: i32, y: i32, c: usize| -> f32 {
@@ -200,15 +208,42 @@ fn cpu_blur(backdrop: &[u8], bw: u32, bh: u32, region: Rect, sigma: f32) -> Vec<
     out
 }
 
-/// GPU linear-tap blur vs exact CPU Gaussian over the blurred region, in 8-bit levels.
-/// Returns (mean abs error, max abs error).
+/// Error of the GPU blur against the exact CPU Gaussian, in 8-bit levels.
+#[derive(Clone, Copy, Debug)]
+pub struct BlurError {
+    pub mean: f64,
+    pub max: f64,
+    pub psnr: f64,
+}
+
+/// Bilinear read of an RGBA8 image at the centre of full-resolution pixel (`x`, `y`) of a
+/// region whose image was rendered at 1 / `decimation` of its size, clamp-to-edge. This is
+/// how the glass shader reads the decimated blur output.
+fn upsampled(image: &[u8], size: [u32; 2], decimation: u32, x: u32, y: u32, c: usize) -> f32 {
+    let d = decimation as f32;
+    let coord = |p: u32, n: u32| {
+        let f = ((p as f32 + 0.5) / d - 0.5).clamp(0.0, (n - 1) as f32);
+        let i0 = f.floor() as u32;
+        (i0, (i0 + 1).min(n - 1), f - i0 as f32)
+    };
+    let (x0, x1, fx) = coord(x, size[0]);
+    let (y0, y1, fy) = coord(y, size[1]);
+    let at = |xx: u32, yy: u32| f32::from(image[((yy * size[0] + xx) * 4) as usize + c]);
+    let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+    let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+    top + (bottom - top) * fy
+}
+
+/// GPU linear-tap blur vs exact CPU Gaussian over the blurred region, in 8-bit levels. At
+/// decimation above 1 the decimated GPU output is read back the way the glass shader samples
+/// it (bilinear, per full-resolution pixel).
 pub fn blur_selftest(
     gpu: &Gpu,
     backdrop_tex: &wgpu::Texture,
     backdrop_rgba: &[u8],
     centre: [i32; 2],
     params: &GlassParams,
-) -> (f64, f64) {
+) -> BlurError {
     let renderer = GlassRenderer::new(
         gpu,
         backdrop_tex,
@@ -217,28 +252,47 @@ pub fn blur_selftest(
         OutputMode::Composite,
         None,
     );
-    let chain = renderer.blur.as_ref().expect("blur_sigma_px > 0");
+    let chain = renderer.blur.as_ref().expect("resolved blur sigma > 0");
     let out = gpu.target("selftest", backdrop_tex.width(), backdrop_tex.height());
     let mut enc = encoder(gpu);
     renderer.encode(&mut enc, &view(&out), None);
     gpu.queue.submit([enc.finish()]);
     let gpu_pixels = gpu.read_rgba8(chain.output());
+    let size = [chain.output().width(), chain.output().height()];
 
+    let resolved = params.resolve();
+    let decimation = resolved.decimation;
+    let region = chain.region;
     let expected = cpu_blur(
         backdrop_rgba,
         backdrop_tex.width(),
         backdrop_tex.height(),
-        chain.region,
-        params.blur_sigma_px,
+        region,
+        resolved.chain_sigma_px(),
+        decimation,
     );
-    let (mut sum, mut max, mut n) = (0f64, 0f64, 0f64);
-    for (i, e) in expected.as_chunks::<3>().0.iter().enumerate() {
-        for c in 0..3 {
-            let d = (f64::from(gpu_pixels[i * 4 + c]) - f64::from(e[c])).abs();
-            sum += d;
-            max = max.max(d);
-            n += 1.0;
+    let (mut sum, mut sq, mut max, mut n) = (0f64, 0f64, 0f64, 0f64);
+    for y in 0..region.h {
+        for x in 0..region.w {
+            let e = &expected[((y * region.w + x) * 3) as usize..][..3];
+            for (c, &want) in e.iter().enumerate() {
+                let got = upsampled(&gpu_pixels, size, decimation, x, y, c);
+                let d = f64::from((got - want).abs());
+                sum += d;
+                sq += d * d;
+                max = max.max(d);
+                n += 1.0;
+            }
         }
     }
-    (sum / n, max)
+    let mse = sq / n;
+    BlurError {
+        mean: sum / n,
+        max,
+        psnr: if mse == 0.0 {
+            f64::INFINITY
+        } else {
+            10.0 * (255.0f64 * 255.0 / mse).log10()
+        },
+    }
 }

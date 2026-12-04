@@ -1,8 +1,15 @@
-//! CPU replica of the reference and reworked shading maths, to put numbers on
-//! "the reference normal is ~(0,0,1) everywhere" and to retune the defaults.
+//! CPU replicas of the shading maths, in f32, with the same formulas as the shaders:
 //!
-//! Same formulas as `shaders/reference.wgsl` and `shaders/glass.wgsl`, in f32, evaluated
-//! on the 400x160 glass (canvas == glass box, as in the reference demo).
+//! - `run` prints the reference normal (`shaders/reference.wgsl`) and the reworked lens normal
+//!   next to it, evaluated on the 400x160 glass (canvas == glass box, as in the reference
+//!   demo): the numbers behind "the reference normal is ~(0,0,1) everywhere". The reference
+//!   shader still ships (`reference.png`), so its table stays.
+//! - `flat_composite` replicates the whole reworked fragment of `shaders/glass.wgsl` on a flat
+//!   grey backdrop, where refraction and blur change nothing and what remains is the edge
+//!   model: edge light, dark line, film, veil. `edge_check.rs` prints it next to the values
+//!   measured on the GPU (check A, "CPU replica vs GPU"). The two share no code, so a
+//!   difference beyond 8-bit rounding means the shader no longer computes the documented
+//!   formulas (`docs/liquid-glass-look.md`, "Overview of the glass fragment").
 
 use crate::params::{GlassParams, RefParams, GLASS_H, GLASS_W};
 
@@ -94,8 +101,11 @@ impl Reference {
 
 // ---- reworked -----------------------------------------------------------------------
 
+/// Lens normal and Fresnel of the reworked glass (used for the Fresnel factor and the colour
+/// spread only).
 struct Reworked<'a> {
     p: &'a GlassParams,
+    lens_depth_px: f32,
 }
 
 impl Reworked<'_> {
@@ -103,10 +113,10 @@ impl Reworked<'_> {
         [self.p.size_px[0] / 2.0, self.p.size_px[1] / 2.0]
     }
     fn normal(&self, depth: f32, grad: [f32; 2]) -> V3 {
-        let t = depth / self.p.lens_depth_px;
+        let t = depth / self.lens_depth_px;
         let slope = if t < 1.0 {
-            let ts = t.max(0.5 / self.p.lens_depth_px);
-            0.25 * self.p.lens_height_px / self.p.lens_depth_px * ts.powf(-0.75)
+            let ts = t.max(0.5 / self.lens_depth_px);
+            0.25 * self.p.lens_height_px / self.lens_depth_px * ts.powf(-0.75)
         } else {
             0.0
         };
@@ -115,28 +125,114 @@ impl Reworked<'_> {
     fn fresnel(&self, facing: f32) -> f32 {
         self.p.f0 + (1.0 - self.p.f0) * (1.0 - facing).powi(5)
     }
-    fn band(&self, depth: f32) -> f32 {
-        (1.0 - saturate(depth / self.p.rim_width_px)).powf(self.p.rim_falloff)
-    }
-    fn lobes(&self, n: V3) -> (f32, f32) {
-        let key = norm(self.p.light_dir);
-        let back = norm([-key[0], -key[1], key[2]]);
-        (
-            dot(n, key).max(0.0).powf(self.p.spec_power),
-            dot(n, back).max(0.0).powf(self.p.spec_power),
-        )
-    }
 }
 
 fn deg(facing: f32) -> f32 {
     facing.clamp(-1.0, 1.0).acos().to_degrees()
 }
 
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = saturate((x - edge0) / (edge1 - edge0));
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Film alpha below this is dropped, as in the shader (under half an 8-bit level).
+const FILM_CUT: f32 = 1.0 / 512.0;
+
+/// The reworked glass fragment (`frag_main` of `shaders/glass.wgsl`) on a flat grey backdrop of
+/// `level` (0..1), composited onto that backdrop: the value of the green channel, 0..1, at the
+/// pixel whose centre is `pos` px from the glass centre (x right, y down).
+///
+/// On a flat grey the refracted and blurred backdrop is `level` everywhere (the luma of a
+/// grey is the grey itself), so the body is the veil mix of `level` and the rest is the edge
+/// model. Green is the channel measured by `edge_check.rs`, so the veil base is its green
+/// component.
+pub fn flat_composite(params: &GlassParams, level: f32, pos: [f32; 2]) -> f32 {
+    let r = params.resolve();
+    let half = [params.size_px[0] / 2.0, params.size_px[1] / 2.0];
+    let radius = params.corner_radius_px;
+    let s = rounded_box(pos, half, radius);
+    let coverage = saturate(0.5 - s);
+    let opacity = params.opacity.clamp(0.0, 1.0);
+    // Premultiplied source over the flat backdrop.
+    let over = |colour: f32, alpha: f32| colour + level * (1.0 - alpha);
+
+    // Dark line: a Gaussian `dark_offset_px` inside the silhouette.
+    let dark_arg = (s + params.dark_offset_px) / params.dark_width_px.max(0.001);
+    let dark = params.edge_dark * (-dark_arg * dark_arg).exp();
+
+    // Film: dark line and drop shadow, as black with this alpha. Outside and edge pixels only.
+    let mut film = 0.0;
+    if coverage < 1.0 {
+        let mut shadow = 0.0;
+        if params.shadow_opacity > 0.0 {
+            let shifted = rounded_box([pos[0], pos[1] - r.shadow_offset_px], half, radius);
+            shadow = params.shadow_opacity
+                * (1.0 - smoothstep(0.0, r.shadow_radius_px.max(0.001), shifted));
+            if shadow > 0.0 && params.shadow_light_cut > 0.0 {
+                shadow *= 1.0 - params.shadow_light_cut * smoothstep(0.70, 0.95, level);
+            }
+        }
+        film = 1.0 - (1.0 - dark) * (1.0 - shadow);
+        if coverage <= 0.0 {
+            return if film > FILM_CUT {
+                over(0.0, film * opacity)
+            } else {
+                level
+            };
+        }
+    }
+
+    let depth = (-s).max(0.0);
+    let grad = rounded_box_gradient(pos, half, radius);
+
+    // Body: saturation (no-op on a grey), then the veil from the body's own luma.
+    // The luma of a grey is the grey itself (the weights sum to 1).
+    let veil = saturate(r.veil_base_rgb[1] + r.veil_slope * level);
+    let mut body = level + (veil - level) * r.veil_amount;
+    if params.fresnel != 0.0 {
+        let g = Reworked {
+            p: params,
+            lens_depth_px: r.lens_depth_px,
+        };
+        let facing = g.normal(depth, grad)[2].max(0.0);
+        body *= 1.0 + params.fresnel * g.fresnel(facing);
+    }
+
+    // Edge light: strong where the edge faces the light or away from it, none on the sides.
+    let key = {
+        let [x, y, _] = params.light_dir;
+        let len = x.hypot(y);
+        if len > 1e-6 {
+            [x / len, y / len]
+        } else {
+            [0.0, -1.0]
+        }
+    };
+    let facing_light = grad[0] * key[0] + grad[1] * key[1];
+    let up = facing_light.max(0.0).powf(params.rim_power);
+    let down = (-facing_light).max(0.0).powf(params.rim_power);
+    let core_arg = depth / params.rim_width_px.max(0.001);
+    let core = (-core_arg * core_arg).exp();
+    let glow = (-depth / r.glow_width_px.max(0.001)).exp();
+    let mut light = core * params.rim_peak * (up + params.rim_back * down)
+        + glow * (params.glow_top * up + params.glow_bottom * down);
+    // Spill reads the backdrop just outside the edge: the same grey.
+    light += params.spill * glow * level;
+
+    let colour = saturate(body * (1.0 - dark) + light);
+    let alpha = coverage + film * (1.0 - coverage);
+    over(colour * coverage * opacity, alpha * opacity)
+}
+
 /// Prints the tables used in the README.
 pub fn run(params: &GlassParams) {
     let r = Reference::new();
-    let g = Reworked { p: params };
-    let (hw, hh) = (GLASS_W as f32 / 2.0, GLASS_H as f32 / 2.0);
+    let g = Reworked {
+        p: params,
+        lens_depth_px: params.resolve().lens_depth_px,
+    };
+    let hh = GLASS_H as f32 / 2.0;
 
     println!("## Reference normal on the top edge, x = centre (canvas 400x160)\n");
     println!("| depth px | ref normal tilt | ref facing | ref Fresnel | ref Blinn spec | ref ring | new tilt | new facing | new Fresnel |");
@@ -162,105 +258,77 @@ pub fn run(params: &GlassParams) {
         );
     }
 
-    println!(
-        "\n## Specular around the shape at 1.5 px depth (reference Blinn vs new key+back lobes)\n"
-    );
-    println!("| position | ref Blinn spec | ref ring | new key lobe | new back lobe | new shine = band * strength * (key + back_gain * back) |");
-    println!("|---|---|---|---|---|---|");
-    let depth = 1.5f32;
-    let corner_r = params.corner_radius_px;
-    let c = std::f32::consts::FRAC_1_SQRT_2;
-    let spots: [(&str, [f32; 2]); 6] = [
-        ("top middle", [0.0, -(hh - depth)]),
-        ("bottom middle", [0.0, hh - depth]),
-        ("left middle", [-(hw - depth), 0.0]),
-        ("right middle", [hw - depth, 0.0]),
-        (
-            "top-left corner",
-            [
-                -(hw - corner_r) - (corner_r - depth) * c,
-                -(hh - corner_r) - (corner_r - depth) * c,
-            ],
-        ),
-        (
-            "bottom-right corner",
-            [
-                (hw - corner_r) + (corner_r - depth) * c,
-                (hh - corner_r) + (corner_r - depth) * c,
-            ],
-        ),
-    ];
-    for (name, pos) in spots {
-        let rpos = [pos[0] / r.h, pos[1] / r.h];
-        let rn = r.normal(rpos);
-        let grad = rounded_box_gradient(pos, g.half(), corner_r);
-        let d = rounded_box(pos, g.half(), corner_r);
-        let n = g.normal(-d, grad);
-        let (key, back) = g.lobes(n);
-        let shine = g.band(-d) * params.spec_strength * (key + params.spec_back * back);
-        println!(
-            "| {name} | {:.4} | {:.3} | {:.3} | {:.3} | {:.3} |",
-            r.specular(rn),
-            r.ring(r.dist(rpos)),
-            key,
-            back,
-            shine
-        );
-    }
-
     println!("\n## Reference ring is resolution dependent (plateau = 32 / canvas height px)\n");
     println!("| canvas height px | plateau height | plateau width px |");
     println!("|---|---|---|");
     for h in [160.0f32, 400.0, 1080.0] {
         println!("| {h} | {:.3} | {:.1} |", 32.0 / h, h / 32.0);
     }
-
-    println!("\n## Red/blue lookup separation in px at top-middle (dispersion retune)\n");
-    let candidates = [0.008f32, 0.005, 0.004, 0.003, 0.002];
-    print!("| depth px | reference |");
-    for c in candidates {
-        print!(" new {c} |");
-    }
-    println!();
-    println!("|---|---|{}", "---|".repeat(candidates.len()));
-    let mut ref_sum = 0.0;
-    let mut sums = vec![0.0f32; candidates.len()];
-    let depths = [0.5f32, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 30.0, 45.0];
-    for depth in depths {
-        let pos = [0.0, -(hh - depth)];
-        let rn = r.normal([pos[0] / r.h, pos[1] / r.h]);
-        let ref_sep = separation(pos, depth, r.p.lens_refraction * r.h, r.p.dispersion, rn[2]);
-        ref_sum += ref_sep;
-        print!("| {depth} | {ref_sep:.3} |");
-        let nn = g.normal(depth, [0.0, -1.0]);
-        for (i, c) in candidates.iter().enumerate() {
-            let s = separation(pos, depth, params.lens_depth_px, *c, nn[2]);
-            sums[i] += s;
-            print!(" {s:.3} |");
-        }
-        println!();
-    }
-    let n = depths.len() as f32;
-    print!("| mean | {:.3} |", ref_sum / n);
-    for s in &sums {
-        print!(" {:.3} |", s / n);
-    }
-    println!();
 }
 
-/// |red - blue| of the two refraction lookups, in px.
-fn separation(pos: [f32; 2], depth: f32, lens_depth: f32, dispersion: f32, facing: f32) -> f32 {
-    let t = saturate(depth / lens_depth);
-    let bend = t.powf(0.25) * 1.57;
-    let spread = dispersion * (1.0 - facing * 0.909);
-    let sb = bend.sin();
-    let mut sep = 0.0f32;
-    for p in pos {
-        let bent = p * sb;
-        let off = bent * spread;
-        let red = (p - off) * (bend * 0.98).sin();
-        let blue = (p + off) * (bend * 1.02).sin();
-        sep = sep.max((red - blue).abs());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Backdrop of the check A flat grey, 122 / 255.
+    const GREY: f32 = 122.0 / 255.0;
+
+    fn glass() -> GlassParams {
+        GlassParams::default()
     }
-    sep
+
+    // Green level (0..255) of the pixel `k` px inside the middle of the top, bottom and left
+    // edge (negative k: outside), as `edge_check.rs` walks them.
+    fn top(k: i32) -> f32 {
+        255.0 * flat_composite(&glass(), GREY, [0.5, -80.0 + k as f32 + 0.5])
+    }
+    fn bottom(k: i32) -> f32 {
+        255.0 * flat_composite(&glass(), GREY, [0.5, 80.0 - k as f32 - 0.5])
+    }
+    fn left(k: i32) -> f32 {
+        255.0 * flat_composite(&glass(), GREY, [-200.0 + k as f32 + 0.5, 0.5])
+    }
+
+    #[test]
+    fn edge_profile_matches_the_hand_worked_numbers() {
+        // docs/liquid-glass-look.md, check A: body 145 on G 122; top +74 / +44 / +18 / +7,
+        // bottom +73 / +47 / +23 / +11, sides x0.50 / x0.82 / x0.99 (to about a level: the
+        // doc's numbers are rounded by hand).
+        let body = 255.0 * flat_composite(&glass(), GREY, [0.5, 0.5]);
+        assert!((body - 145.0).abs() < 0.6, "{body}");
+        for (k, want) in [(0, 74.0), (1, 44.0), (2, 18.0), (4, 5.0)] {
+            let got = top(k) - body;
+            assert!((got - want).abs() < 2.0, "top k={k}: {got} vs {want}");
+        }
+        for (k, want) in [(0, 73.0), (1, 47.0), (2, 23.0), (3, 11.0)] {
+            let got = bottom(k) - body;
+            assert!((got - want).abs() < 2.0, "bottom k={k}: {got} vs {want}");
+        }
+        for (k, want) in [(0, 0.50), (1, 0.82), (2, 0.99)] {
+            let got = left(k) / body;
+            assert!((got - want).abs() < 0.02, "left k={k}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn film_darkens_outside_and_fades_out() {
+        // Just below the glass the dark line and the shadow darken the backdrop; far below
+        // (past the shadow's reach) it is untouched, as everywhere above the draw rect.
+        assert!(bottom(-1) < 0.8 * 122.0, "{}", bottom(-1));
+        assert!(bottom(-8) < 122.0 && bottom(-8) > 0.9 * 122.0);
+        assert!((bottom(-30) - 122.0).abs() < 1e-3);
+        assert!((top(-30) - 122.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn opacity_fades_the_whole_output_to_the_backdrop() {
+        let faded = GlassParams {
+            opacity: 0.0,
+            ..glass()
+        };
+        for pos in [[0.5, 0.5], [0.5, -79.5], [0.5, 83.5]] {
+            let got = flat_composite(&faded, GREY, pos);
+            assert!((got - GREY).abs() < 1e-6, "{pos:?}: {got}");
+        }
+    }
 }

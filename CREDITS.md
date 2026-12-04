@@ -66,3 +66,10 @@ for the same problem. **No code was copied.**
 ### Documentation
 
 Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`.
+
+### Look measurements (macOS Liquid Glass)
+
+The values of the glass look (edge light, darkened edge, veil, blur per appearance, lens band, shadow) were measured
+from public screenshots of macOS: 9to5Mac, MacStories, MacRumors, and the Apple Human Interface Guidelines and Apple
+Newsroom images. Sources, method and results are in `docs/liquid-glass-look.md`. No Apple image, icon or font is
+shipped, and the screenshots are not in this repository.

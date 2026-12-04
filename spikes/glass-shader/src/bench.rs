@@ -6,6 +6,8 @@ use crate::{
     blur::{SLOT_HORIZONTAL, SLOT_VERTICAL},
     glass::{GlassRenderer, OutputMode, SLOT_GLASS},
     gpu::{copy_full, Gpu, Rect},
+    layers::LayerPipelines,
+    layers_demo::{self, Dock, Layout, BUTTON_Z},
     params::{GlassParams, RefParams},
     reference::ReferenceRenderer,
     render,
@@ -13,6 +15,9 @@ use crate::{
 
 pub const FRAMES: u32 = 200;
 pub const WARMUP: u32 = 100;
+/// L1 (one glass as a scene) must match the single-glass row within this many µs, the noise
+/// floor of the README.
+const L1_TOLERANCE_US: f64 = 0.2;
 
 pub struct Stats {
     pub mean: f64,
@@ -31,9 +36,24 @@ fn stats(values: &[f64]) -> Stats {
     }
 }
 
+/// Timestamp results of the measured frames, in µs.
+struct Timings {
+    /// Per pass, then per frame.
+    passes: Vec<Vec<f64>>,
+    /// Per frame: first pass begin to last pass end (copies between passes included).
+    span: Vec<f64>,
+}
+
 /// Runs `encode` for warm-up + measured frames; returns per-pass µs for each measured
 /// frame. `passes` is how many timed passes one frame records (2 query slots each).
-fn measure<F>(gpu: &Gpu, passes: u32, mut encode: F) -> Vec<Vec<f64>>
+fn measure<F>(gpu: &Gpu, passes: u32, encode: F) -> Vec<Vec<f64>>
+where
+    F: FnMut(&mut wgpu::CommandEncoder, Option<(&wgpu::QuerySet, u32)>),
+{
+    measure_timed(gpu, passes, encode).passes
+}
+
+fn measure_timed<F>(gpu: &Gpu, passes: u32, mut encode: F) -> Timings
 where
     F: FnMut(&mut wgpu::CommandEncoder, Option<(&wgpu::QuerySet, u32)>),
 {
@@ -104,16 +124,26 @@ where
     readback.unmap();
 
     let ns_per_tick = f64::from(gpu.queue.get_timestamp_period());
-    (0..passes)
-        .map(|pass| {
-            (0..FRAMES)
-                .map(|frame| {
-                    let i = (frame * stride + pass * 2) as usize;
-                    (ticks[i + 1].wrapping_sub(ticks[i])) as f64 * ns_per_tick / 1000.0
-                })
-                .collect()
-        })
-        .collect()
+    let micros =
+        |from: usize, to: usize| ticks[to].wrapping_sub(ticks[from]) as f64 * ns_per_tick / 1000.0;
+    Timings {
+        passes: (0..passes)
+            .map(|pass| {
+                (0..FRAMES)
+                    .map(|frame| {
+                        let i = (frame * stride + pass * 2) as usize;
+                        micros(i, i + 1)
+                    })
+                    .collect()
+            })
+            .collect(),
+        span: (0..FRAMES)
+            .map(|frame| {
+                let first = (frame * stride) as usize;
+                micros(first, first + stride as usize - 1)
+            })
+            .collect(),
+    }
 }
 
 struct Row {
@@ -204,7 +234,10 @@ fn bench_floor(gpu: &Gpu, rect: Rect) -> Row {
         });
     });
     Row {
-        label: "floor: empty pass, clear 408x168 only (no draw)".into(),
+        label: format!(
+            "floor: empty pass, clear {}x{} only (no draw)",
+            rect.w, rect.h
+        ),
         blur_h: None,
         blur_v: None,
         glass: stats(&times[0]),
@@ -230,11 +263,8 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
         w: bw,
         h: bh,
     };
-    let with = |sigma: f32, half: bool| GlassParams {
-        blur_sigma_px: sigma,
-        blur_half_res: half,
-        ..base.clone()
-    };
+    // Blur pinned to a sigma and a full / half resolution, whatever Appearance says.
+    let with = |sigma: f32, half: bool| base.clone().with_blur(sigma, if half { 2 } else { 1 });
 
     let mut rows = vec![
         bench_floor(gpu, base.draw_rect(centre)),
@@ -249,6 +279,29 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
             "glass, sigma 0 (no blur), composite",
         ),
     ];
+    // The look at the three Appearance positions, blur as resolved (the product's setting).
+    for appearance in [0.0f32, 0.5, 1.0] {
+        let params = GlassParams {
+            appearance,
+            ..base.clone()
+        };
+        let r = params.resolve();
+        rows.push(bench_final(
+            gpu,
+            backdrop,
+            centre,
+            &params,
+            OutputMode::Composite,
+            None,
+            &format!(
+                "appearance {appearance}: sigma {:.1}, decimation {} (chain: sigma {:.1}, 1/{}), rect only, composite",
+                r.sigma_px,
+                r.decimation,
+                r.chain_sigma_px(),
+                r.decimation
+            ),
+        ));
+    }
     for (sigma, half) in [(2.0, false), (2.0, true), (6.0, false), (6.0, true)] {
         rows.push(bench_final(
             gpu,
@@ -336,4 +389,211 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
         "\nFor scale: sigma 2 full-res vs no blur differs by mean {:.2}, max {} levels, PSNR {:.1} dB.",
         d.mean_abs, d.max_abs, d.psnr
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Layer scenes (`--bench --layers`, rows L1 to L5 of docs/glass-layers.md)
+// ---------------------------------------------------------------------------------------
+
+/// One row of the layer table: the timed passes of a scene, in encode order.
+struct SceneRow {
+    id: &'static str,
+    scene: &'static str,
+    mode: &'static str,
+    labels: Vec<String>,
+    means: Vec<f64>,
+    span: Stats,
+}
+
+impl SceneRow {
+    /// Sum of the pass means.
+    fn sum(&self) -> f64 {
+        self.means.iter().sum()
+    }
+}
+
+/// Times one scene: `prepare` once, then the same warm-up and measured frames as every other
+/// row. Composite frames start with the backdrop copy, which is not timed.
+#[allow(clippy::too_many_arguments)]
+fn bench_scene(
+    gpu: &Gpu,
+    pipelines: &LayerPipelines,
+    backdrop: &wgpu::Texture,
+    params: &GlassParams,
+    id: &'static str,
+    scene_name: &'static str,
+    layout: Layout,
+    composite: bool,
+) -> Result<SceneRow, String> {
+    let fail = |e: crate::layers::SceneError| format!("{id}: {e}");
+    let (labels, timings) = if composite {
+        let (mut scene, _, target) =
+            layers_demo::composite_scene(gpu, pipelines, backdrop, layout, params).map_err(fail)?;
+        scene.prepare(gpu).map_err(fail)?;
+        let labels = scene.passes().to_vec();
+        let timings = measure_timed(gpu, labels.len() as u32, |enc, ts| {
+            copy_full(enc, backdrop, &target);
+            scene.encode_composite(enc, ts);
+        });
+        (labels, timings)
+    } else {
+        let (mut scene, placed) =
+            layers_demo::layer_scene(gpu, pipelines, backdrop, layout, params).map_err(fail)?;
+        scene.prepare(gpu).map_err(fail)?;
+        let labels = scene.passes().to_vec();
+        let target = gpu.target("bench layer", placed.window.w, placed.window.h);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let timings = measure_timed(gpu, labels.len() as u32, |enc, ts| {
+            scene.encode_layer(enc, &view, ts);
+        });
+        (labels, timings)
+    };
+    Ok(SceneRow {
+        id,
+        scene: scene_name,
+        mode: if composite { "composite" } else { "layer" },
+        means: timings.passes.iter().map(|p| stats(p).mean).collect(),
+        span: stats(&timings.span),
+        labels,
+    })
+}
+
+/// Rows L1 to L5 of the design doc, at the look the caller passed (the product look by
+/// default). Prints the table and the L1 check; returns the number of failed checks.
+pub fn run_layers(
+    gpu: &Gpu,
+    backdrop: &wgpu::Texture,
+    base: &GlassParams,
+) -> Result<usize, String> {
+    if !gpu.timestamps {
+        println!("TIMESTAMP_QUERY not supported by this adapter: no layer timings.");
+        return Ok(0);
+    }
+    let pipelines = LayerPipelines::new(&gpu.device, &gpu.queue);
+    let centre = layers_demo::centre_of([backdrop.width(), backdrop.height()]);
+    let dock = |f: fn(Dock) -> Dock| Layout::Dock(f(Dock::DEMO));
+    let scenes: [(&str, &str, Layout, &[bool]); 5] = [
+        (
+            "L1",
+            "one glass",
+            Layout::Dock(Dock::GLASS_ONLY),
+            &[true, false],
+        ),
+        (
+            "L2",
+            "panel + 5 icons + label above",
+            dock(|d| Dock {
+                label_z: Some(10),
+                ..d
+            }),
+            &[false],
+        ),
+        (
+            "L3",
+            "L2 + glass button above the icons",
+            dock(|d| Dock {
+                label_z: Some(10),
+                button_z: Some(BUTTON_Z),
+                ..d
+            }),
+            &[false, true],
+        ),
+        (
+            "L4",
+            "icons under the panel + button",
+            dock(|d| Dock {
+                icons_z: -10,
+                label_z: Some(10),
+                button_z: Some(BUTTON_Z),
+                ..d
+            }),
+            &[false],
+        ),
+        (
+            "L5",
+            "panel + 32 quads above",
+            dock(|d| Dock {
+                icons: 0,
+                label_z: None,
+                extra_quads: 32,
+                ..d
+            }),
+            &[false],
+        ),
+    ];
+    let mut rows = Vec::new();
+    for (id, name, layout, modes) in scenes {
+        for &composite in modes {
+            rows.push(bench_scene(
+                gpu, &pipelines, backdrop, base, id, name, layout, composite,
+            )?);
+        }
+    }
+    // The same look through GlassRenderer, for the L1 comparison.
+    let single = |mode| bench_final(gpu, backdrop, centre, base, mode, None, "single glass");
+    let reference = [
+        (OutputMode::Composite, single(OutputMode::Composite)),
+        (OutputMode::Layer, single(OutputMode::Layer)),
+    ];
+
+    let rect = base.draw_rect(centre);
+    println!(
+        "\n## Layer scenes, GPU µs, mean over {FRAMES} frames after {WARMUP} warm-up (backdrop {}x{}, panel 400x160, draw rect {}x{}, button 112x56)\n",
+        backdrop.width(),
+        backdrop.height(),
+        rect.w,
+        rect.h
+    );
+    println!("| row | scene | mode | passes | sum of passes | frame span | per pass |");
+    println!("|---|---|---|---|---|---|---|");
+    for r in &rows {
+        let per_pass = r
+            .labels
+            .iter()
+            .zip(&r.means)
+            .map(|(label, mean)| format!("{label} {mean:.1}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "| {} | {} | {} | {} | {:.1} | {:.1} (min {:.1}, sd {:.1}) | {per_pass} |",
+            r.id,
+            r.scene,
+            r.mode,
+            r.labels.len(),
+            r.sum(),
+            r.span.mean,
+            r.span.min,
+            r.span.std
+        );
+    }
+
+    println!("\nL1 against GlassRenderer at the same look (sum of passes, µs):\n");
+    let mut failed = 0;
+    for (mode, row) in &reference {
+        let composite = matches!(mode, OutputMode::Composite);
+        let blur = row
+            .blur_h
+            .as_ref()
+            .zip(row.blur_v.as_ref())
+            .map(|(h, v)| h.mean + v.mean);
+        let single = blur.unwrap_or(0.0) + row.glass.mean;
+        let Some(l1) = rows
+            .iter()
+            .find(|r| r.id == "L1" && (r.mode == "composite") == composite)
+        else {
+            continue;
+        };
+        let delta = l1.sum() - single;
+        let ok = delta.abs() <= L1_TOLERANCE_US;
+        failed += usize::from(!ok);
+        println!(
+            "- {}: scene {:.1}, GlassRenderer {:.1}, delta {:+.2} (limit {L1_TOLERANCE_US}) {}",
+            l1.mode,
+            l1.sum(),
+            single,
+            delta,
+            if ok { "PASS" } else { "FAIL" }
+        );
+    }
+    Ok(failed)
 }

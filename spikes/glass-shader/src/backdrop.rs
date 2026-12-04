@@ -160,6 +160,161 @@ pub fn flat() -> Backdrop {
     }
 }
 
+/// Uniform colour card, the preview's dark / light test cards.
+fn flat_card(name: &'static str, rgb: [u8; 3]) -> Backdrop {
+    Backdrop {
+        name,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat((PATTERN_W * PATTERN_H) as usize),
+        w: PATTERN_W,
+        h: PATTERN_H,
+    }
+}
+
+/// Dark test card, (28, 30, 36): luma about 30 (check B).
+pub fn flat_dark() -> Backdrop {
+    flat_card("flat-dark", [28, 30, 36])
+}
+
+/// Light test card, (228, 230, 232): luma about 230 (check B).
+pub fn flat_light() -> Backdrop {
+    flat_card("flat-light", [228, 230, 232])
+}
+
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn to_u8(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| v.round().clamp(0.0, 255.0) as u8)
+}
+
+/// Distance from the point (`x`, `y`) to the segment `a`-`b`.
+fn segment_distance(x: f32, y: f32, a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (x - (a[0] + t * dx)).hypot(y - (a[1] + t * dy))
+}
+
+/// The two thin light streaks of `night`: centre, direction in degrees (y down), half length.
+const NIGHT_STREAKS: [([f32; 2], f32, f32); 2] = [
+    ([960.0, 540.0], 35.0, 350.0),
+    ([1010.0, 520.0], -40.0, 350.0),
+];
+
+/// Dark wallpaper (check B), 1920x1080: a vertical gradient (10, 12, 24) to (40, 30, 60), a soft
+/// violet blob offset from the glass, 600 seeded stars of 1 to 2 px (value 180 to 255) and two
+/// thin diagonal light streaks that cross the glass position, to see the refraction.
+pub fn night() -> Backdrop {
+    const BLOB_CENTRE: [f32; 2] = [1240.0, 360.0];
+    const BLOB_RADIUS: f32 = 300.0;
+    const BLOB_COLOUR: [f32; 3] = [90.0, 60.0, 140.0];
+    const STREAK_COLOUR: [f32; 3] = [140.0, 130.0, 200.0];
+    let (w, h) = (PATTERN_W as usize, PATTERN_H as usize);
+    let mut px = vec![255u8; w * h * 4];
+    let streaks = NIGHT_STREAKS.map(|(c, deg, half)| {
+        let (s, k) = deg.to_radians().sin_cos();
+        (
+            [c[0] - k * half, c[1] - s * half],
+            [c[0] + k * half, c[1] + s * half],
+        )
+    });
+    for y in 0..h {
+        let top = lerp3(
+            [10.0, 12.0, 24.0],
+            [40.0, 30.0, 60.0],
+            y as f32 / (h - 1) as f32,
+        );
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            let d = (fx - BLOB_CENTRE[0]).hypot(fy - BLOB_CENTRE[1]) / BLOB_RADIUS;
+            let mut c = lerp3(top, BLOB_COLOUR, 0.5 * (-d * d).exp());
+            for (a, b) in &streaks {
+                let k = (1.5 - segment_distance(fx, fy, *a, *b)).clamp(0.0, 1.0);
+                if k > 0.0 {
+                    c = [0, 1, 2].map(|i| c[i] + STREAK_COLOUR[i] * k);
+                }
+            }
+            let i = (y * w + x) * 4;
+            px[i..i + 3].copy_from_slice(&to_u8(c));
+        }
+    }
+    let mut rng = Rng(0x57a2);
+    for _ in 0..600 {
+        let (x, y) = (rng.next(w as u32) as usize, rng.next(h as u32) as usize);
+        let size = 1 + rng.next(2) as usize;
+        let v = (180 + rng.next(76)) as u8;
+        for yy in y..(y + size).min(h) {
+            for xx in x..(x + size).min(w) {
+                let i = (yy * w + xx) * 4;
+                px[i..i + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+    }
+    Backdrop {
+        name: "night",
+        rgba: px,
+        w: PATTERN_W,
+        h: PATTERN_H,
+    }
+}
+
+/// Dark diagonal 6 px lines under the glass of `daylight`: end points of the three driftwood
+/// pieces.
+const DRIFTWOOD: [([f32; 2], [f32; 2]); 3] = [
+    ([820.0, 560.0], [1000.0, 640.0]),
+    ([940.0, 550.0], [1120.0, 610.0]),
+    ([860.0, 600.0], [1060.0, 575.0]),
+];
+
+/// Light wallpaper (check B), 1920x1080: the top half a sky gradient (110, 165, 225) to (230,
+/// 238, 245), the bottom half sand (226, 212, 182) with noise of +-8 levels, a hazy horizon line
+/// at y = h / 2 (crossing the glass) and three dark diagonal 6 px lines (driftwood) under it.
+pub fn daylight() -> Backdrop {
+    const SAND: [f32; 3] = [226.0, 212.0, 182.0];
+    const WOOD: [u8; 3] = [92, 70, 52];
+    const HORIZON: [u8; 3] = [188, 197, 208];
+    let (w, h) = (PATTERN_W as usize, PATTERN_H as usize);
+    let horizon = h / 2;
+    let mut px = vec![255u8; w * h * 4];
+    let mut rng = Rng(0xda71);
+    for y in 0..h {
+        let sky = lerp3(
+            [110.0, 165.0, 225.0],
+            [230.0, 238.0, 245.0],
+            y as f32 / (horizon - 1) as f32,
+        );
+        for x in 0..w {
+            let col = if y < horizon - 1 {
+                to_u8(sky)
+            } else if y < horizon + 1 {
+                HORIZON
+            } else {
+                let noise = rng.next(17) as f32 - 8.0;
+                to_u8(SAND.map(|v| v + noise))
+            };
+            let i = (y * w + x) * 4;
+            px[i..i + 3].copy_from_slice(&col);
+        }
+    }
+    for y in horizon + 1..700 {
+        for x in 780..1160 {
+            let near = DRIFTWOOD
+                .iter()
+                .any(|(a, b)| segment_distance(x as f32, y as f32, *a, *b) <= 3.0);
+            if near {
+                let i = (y * w + x) * 4;
+                px[i..i + 3].copy_from_slice(&WOOD);
+            }
+        }
+    }
+    Backdrop {
+        name: "daylight",
+        rgba: px,
+        w: PATTERN_W,
+        h: PATTERN_H,
+    }
+}
+
 /// Loads an image; crops the centre to 1920x1080 if it is bigger, keeps it as is otherwise.
 pub fn from_file(path: &str) -> Result<Backdrop, String> {
     let img = image::open(path)
@@ -182,4 +337,81 @@ pub fn from_file(path: &str) -> Result<Backdrop, String> {
         w,
         h,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(b: &Backdrop, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * b.w + x) * 4) as usize;
+        [b.rgba[i], b.rgba[i + 1], b.rgba[i + 2]]
+    }
+
+    fn luma(c: [u8; 3]) -> f32 {
+        0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])
+    }
+
+    #[test]
+    fn flat_cards_have_the_documented_luma() {
+        let (dark, light) = (flat_dark(), flat_light());
+        assert_eq!(px(&dark, 5, 5), [28, 30, 36]);
+        assert!((luma(px(&dark, 5, 5)) - 31.0).abs() < 1.5);
+        assert_eq!(px(&light, 900, 900), [228, 230, 232]);
+        assert!((luma(px(&light, 5, 5)) - 230.0).abs() < 1.5);
+        assert_eq!(
+            (dark.w, dark.h, dark.rgba.len()),
+            (1920, 1080, 1920 * 1080 * 4)
+        );
+    }
+
+    #[test]
+    fn night_is_a_dark_gradient_with_stars_and_streaks() {
+        let b = night();
+        assert_eq!((b.w, b.h, b.rgba.len()), (1920, 1080, 1920 * 1080 * 4));
+        // Corner far from the blob, the streaks and (almost surely) every star: the gradient ends.
+        assert_eq!(px(&b, 0, 0), [10, 12, 24]);
+        let bottom = px(&b, 0, 1079);
+        assert!(bottom[0] >= 40 && bottom[0] < 48, "{bottom:?}");
+        // The blob adds violet: brighter than the plain gradient at its centre.
+        let at_blob = px(&b, 1240, 360);
+        assert!(at_blob[0] > 40 && at_blob[2] > 70, "{at_blob:?}");
+        // The streaks cross the glass position (960, 540): lit centre, dark 6 px away.
+        assert!(luma(px(&b, 960, 540)) > luma(px(&b, 960, 548)) + 40.0);
+        // Stars: pixels of value 180 or more are rare but present.
+        let stars = b
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] >= 180 && p[0] == p[1] && p[1] == p[2])
+            .count();
+        assert!((400..=2400).contains(&stars), "{stars}");
+    }
+
+    #[test]
+    fn backdrops_are_deterministic() {
+        assert!(night().rgba == night().rgba);
+        assert!(daylight().rgba == daylight().rgba);
+    }
+
+    #[test]
+    fn daylight_has_sky_horizon_sand_and_driftwood() {
+        let b = daylight();
+        assert_eq!(px(&b, 100, 0), [110, 165, 225]);
+        let sky = px(&b, 100, 530);
+        assert!(sky[0] > 220 && sky[2] > 240, "{sky:?}");
+        // Horizon line at y = h / 2.
+        assert_eq!(px(&b, 100, 540), [188, 197, 208]);
+        // Sand: within +-8 of the base colour, away from the driftwood.
+        for x in (0..700).step_by(7) {
+            let c = px(&b, x, 900);
+            for (v, base) in c.into_iter().zip([226i32, 212, 182]) {
+                assert!((i32::from(v) - base).abs() <= 8, "{x}: {c:?}");
+            }
+        }
+        // Driftwood lies under the glass: a dark pixel on its first piece.
+        let (x, y) = (910, 600);
+        assert_eq!(px(&b, x, y), [92, 70, 52]);
+    }
 }
