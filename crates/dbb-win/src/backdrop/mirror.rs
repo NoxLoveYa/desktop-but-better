@@ -85,6 +85,11 @@ fn position(region: Region, hide: HideMode) -> (i32, i32) {
     }
 }
 
+/// A change of size needs a new capture session; a pure move does not.
+fn is_resize(old: Region, new: Region) -> bool {
+    (old.w, old.h) != (new.w, new.h)
+}
+
 /// The mirror window, created on the calling (UI) thread: no redirection bitmap (the thumbnails
 /// are its only content), layered and click-through (the system hit test skips the window
 /// altogether, also for windows of other threads: `HTTRANSPARENT` from the window procedure only
@@ -313,18 +318,30 @@ impl BackdropSource for ThumbnailMirror {
         self.region
     }
 
-    /// Moves and resizes the mirror window, tells the tracker (it lays the thumbnails out for the
-    /// new region) and starts a new capture session at the new size (the GPU ring's textures have
-    /// the size of the region). The next frame has the new region.
+    /// Moves (and resizes) the mirror window and tells the tracker, which lays the thumbnails out
+    /// for the new region.
+    ///
+    /// * **Same size (a move)**: the capture session and the ring stay (the capture is of the
+    ///   mirror window, so its content follows the window); no `DwmFlush`. Frames carry the region
+    ///   they were captured for: frames captured before the thumbnails were laid out keep the old
+    ///   region (the owner drops them as stale), later ones get the new one.
+    /// * **New size**: a new capture session (the GPU ring's textures have the size of the
+    ///   region), started after one `DwmFlush`. The next frame has the new region.
     fn set_region(&mut self, region: Region) -> Result<()> {
         if region == self.region {
             return Ok(());
         }
+        let resized = is_resize(self.region, region);
         self.region = region;
         let Some(hwnd) = self.hwnd else {
             return Ok(());
         };
         let (x, y) = position(region, self.hide);
+        let flags = if resized {
+            SWP_NOACTIVATE
+        } else {
+            SWP_NOACTIVATE | SWP_NOSIZE
+        };
         // SAFETY: plain call with window handles by value.
         let _ = unsafe {
             SetWindowPos(
@@ -334,19 +351,25 @@ impl BackdropSource for ThumbnailMirror {
                 y,
                 region.w as i32,
                 region.h as i32,
-                SWP_NOACTIVATE,
+                flags,
             )
         };
         if let Some(t) = self.tracking.as_ref() {
             *t.shared.region.lock().unwrap_or_else(|p| p.into_inner()) = region;
         }
         self.command_and_wait(Command::Region);
-        if self.feed.is_some() {
+        if self.feed.is_none() {
+            // Suspended: `resume` starts a session for `self.region`.
+            return Ok(());
+        }
+        if resized {
             self.stop_feed();
             // The thumbnails reach the mirror at the next DWM frame: a session that starts before
             // that would deliver an empty first frame.
             dwm_flush();
             self.start_feed()?;
+        } else if let Some(feed) = self.feed.as_ref() {
+            feed.set_region(region);
         }
         Ok(())
     }
@@ -421,6 +444,14 @@ mod tests {
         assert_eq!(position(region, HideMode::Cloak), (40, -10));
         assert_eq!(position(region, HideMode::Under), (40, -10));
         assert_eq!(position(region, HideMode::Offscreen), (OFFSCREEN, OFFSCREEN));
+    }
+
+    #[test]
+    fn only_a_change_of_size_needs_a_new_session() {
+        let a = Region { x: 0, y: 0, w: 300, h: 60 };
+        assert!(!is_resize(a, Region { x: 50, y: -8, ..a }));
+        assert!(is_resize(a, Region { w: 301, ..a }));
+        assert!(is_resize(a, Region { h: 59, ..a }));
     }
 
     #[test]

@@ -227,6 +227,10 @@ impl Running {
         }
         if !self.shown {
             self.show_first_time();
+            // Showing the bubble put it on top of its band: the mirror goes right under it again.
+            if let Some(live) = self.live.as_mut() {
+                live.mirror.glass_raised();
+            }
         }
         self.snapshot_on_live_capture(el)
     }

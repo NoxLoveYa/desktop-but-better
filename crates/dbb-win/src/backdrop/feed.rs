@@ -93,7 +93,7 @@ impl Handler {
             self.plan = Some((region, ops));
         }
         let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        if ring.write(&frame.texture, ops, frame.time).is_some() {
+        if ring.write(&frame.texture, ops, frame.time, region).is_some() {
             self.published += 1;
             self.counters.published.fetch_add(1, Ordering::Relaxed);
             self.wake.call();
@@ -201,10 +201,16 @@ impl WindowFeed {
     pub fn take(&mut self) -> Option<BackdropFrame> {
         if let Some(ring) = &self.ring {
             let frame = ring.take()?;
-            let (time, region) = (frame.time, *lock(&self.shared.region));
+            let (time, region) = (frame.time, frame.region);
             return Some(BackdropFrame::gpu(region, frame, time));
         }
         lock(&self.shared.slot).take()
+    }
+
+    /// Tags the frames captured from now on with `region`, a move of the same size: the session
+    /// and the ring stay. A frame already captured keeps the region it was captured for.
+    pub fn set_region(&self, region: Region) {
+        *lock(&self.shared.region) = region;
     }
 
     /// Gives a CPU buffer back for the next frame.

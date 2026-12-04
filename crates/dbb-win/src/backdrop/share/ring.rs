@@ -33,6 +33,7 @@ use super::{
 use crate::backdrop::{
     capture::{lock, D3d},
     error::{win32, BackdropError, Result},
+    geometry::Region,
 };
 
 /// The BGRA format of captures; the glass's backdrop texture has the same one.
@@ -138,6 +139,8 @@ pub struct SharedRing {
     next_a: AtomicU64,
     next_b: AtomicU64,
     seq: AtomicU64,
+    /// The region each slot's frame was captured for, set by the writer before it publishes.
+    tags: Vec<Mutex<Region>>,
     counters: RingCounters,
 }
 
@@ -280,6 +283,9 @@ impl SharedRing {
             next_a: AtomicU64::new(0),
             next_b: AtomicU64::new(0),
             seq: AtomicU64::new(0),
+            tags: (0..SLOTS)
+                .map(|_| Mutex::new(Region { x: 0, y: 0, w: size.0, h: size.1 }))
+                .collect(),
             counters: RingCounters::default(),
         }))
     }
@@ -297,8 +303,15 @@ impl SharedRing {
 
     /// Writer (pool thread): copies `src`, the captured frame, into a slot by `ops` and publishes
     /// it as the newest frame. Returns the frame's sequence number and its slot, or `None` when
-    /// the frame was dropped (no free slot, or a D3D11 call failed).
-    pub fn write(&self, src: &ID3D11Texture2D, ops: &[CopyOp], time: i64) -> Option<(u64, usize)> {
+    /// the frame was dropped (no free slot, or a D3D11 call failed). `region` is what the frame
+    /// was captured for; the glass reads it back from [`GpuFrame::region`].
+    pub fn write(
+        &self,
+        src: &ID3D11Texture2D,
+        ops: &[CopyOp],
+        time: i64,
+        region: Region,
+    ) -> Option<(u64, usize)> {
         let Grant {
             slot,
             wait,
@@ -354,6 +367,7 @@ impl SharedRing {
             return None;
         }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&self.tags[slot]) = region;
         if table.publish(slot, ready, time, seq) {
             self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         }
@@ -364,9 +378,11 @@ impl SharedRing {
     /// Glass (UI thread): the newest frame not yet taken.
     pub fn take(self: &Arc<Self>) -> Option<GpuFrame> {
         let p = lock(&self.state).take()?;
+        let region = *lock(&self.tags[p.slot]);
         Some(GpuFrame {
             ring: self.clone(),
             slot: p.slot,
+            region,
             ready: p.ready,
             time: p.time,
             seq: p.seq,
@@ -388,6 +404,8 @@ pub struct GpuFrame {
     ring: Arc<SharedRing>,
     slot: usize,
     ready: u64,
+    /// The region the frame was captured for.
+    pub region: Region,
     /// When the OS composed the frame, in `clock::qpc_100ns` units.
     pub time: i64,
     /// Counts the frames of the ring, from 1.
