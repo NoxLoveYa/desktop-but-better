@@ -1,6 +1,7 @@
 # Phase 2 design: the shell (top bar and dock)
 
-Status: design, 2026-12-04. Nothing in it is built. Audience: the coordinator and the coding agents of phase 2.
+Status: design, 2026-12-04. M0 (phase 1) is built; M1 wave 0 is in progress. Section 9 plans the owner's visual
+decisions of `visual-design.md`. Audience: the coordinator and the coding agents of phase 2.
 Inputs: `taskbar-hide-restore.md` (phase 1), `glass-rendering-options.md`, `live-backdrop.md`, `liquid-glass-look.md`,
 `glass-layers.md`, `code-structure.md`, and their "Owner decisions" sections, which this design does not reopen.
 
@@ -17,11 +18,11 @@ behaviour only, and `CREDITS.md` gets a line when the technique is built.
 | # | Topic | Decision |
 |---|---|---|
 | 1 | Process model | **Two binaries.** `dbb.exe` (phase 1, small) is the long-lived **guard**: it hides the taskbar, owns the watchdog, and **supervises** the UI. `dbb-shell.exe` is the **UI**: all bars on all monitors, one process, one UI thread. A UI crash never shows the taskbar; the guard respawns the UI. |
-| 2 | Windows | Per monitor: one **top bar** (app bar, reserves the top strip) and one **dock** (app bar, reserves the bottom strip in M1; overlay and autohide later). Each bar is a visible click-through `WS_EX_NOREDIRECTIONBITMAP` tool window plus an invisible shaped input window (`dbb_win::hit_test`, as built). Topmost, never activated. |
+| 2 | Windows | Per monitor: one **top bar** (app bar, reserves the top strip). **One dock** for all monitors (app bar, reserves the bottom strip of the monitor it sits on; it follows the cursor from M1.5, `visual-design.md` §6; overlay and autohide later). Each bar is a visible click-through `WS_EX_NOREDIRECTIONBITMAP` tool window plus an invisible shaped input window (`dbb_win::hit_test`, as built). Topmost, never activated. Glass menus and popovers are separate popup windows that take the foreground while open (9, W11). |
 | 3 | Rendering | Per bar window, **two composition layers on one HWND**: a Windows.UI.Composition tree (non-topmost target) holds the DWM glass of option B; a DirectComposition visual (topmost target) holds one wgpu swap chain drawn by `dbb_glass::Scene`. Option B: the swap chain draws the static overlay (film, dark edge, hairlines) and the content. Refraction: the same swap chain draws the full glass over the mirror backdrop, and the DWM glass sprite is hidden. Switching is a scene change plus one sprite visibility flag. Spike S1a proves the two-target setup; fallback: our own composition swap chain inside the Windows.UI.Composition tree. |
-| 4 | Content | Dock: pinned apps + running apps grouped by AppUserModelID, icons from the shell per DPI, running and attention dots, click to launch / activate / minimise, native context menu. Top bar: Start button, foreground app name, clock. Text through `dbb_win::text`. No tray in M1/M2; M3 adds a "show the Windows taskbar" button first, and a tray host only if its spike passes. |
-| 5 | Settings | One JSON file, `%LOCALAPPDATA%\desktop-but-better\settings.json`, hand-mapped with `serde_json` (same pattern as glass-preview), watched with a change-notification handle. M1 exposes the common toggles in the dock's native context menu; a settings window comes later. |
-| 6 | Milestones | **M0** = phase 1 as specified (not built yet). **M1** = daily driver: guard supervises UI, top bar with clock, dock with pinned/running apps, option B glass. **M2** = refraction mode (opt-in). **M3** = tray, glass menus, autohide, minimise target, accessibility. |
+| 4 | Content | As decided in `visual-design.md`. Dock: pinned apps + running apps grouped by AppUserModelID, icons from the shell per DPI, bar indicators, magnification, bounce, press, plain-text labels, click to launch / activate / minimise, glass context menus. Top bar: three islands ("dbb" monogram + app name + window title; clock + notification icon; status items from M3), glass app menu and dbb menu. Text through `dbb_win::text`. No tray in M1/M2; M1.5 adds "show the Windows taskbar"; a tray host only if its spike passes (M3). |
+| 5 | Settings | One JSON file, `%LOCALAPPDATA%\desktop-but-better\settings.json`, hand-mapped with `serde_json` (same pattern as glass-preview) in a small pure crate `dbb-config`, watched with a change-notification handle. M1 exposes the common toggles in the glass menus; the glass settings window (separate `dbb-settings.exe`) comes in M1.5. |
+| 6 | Milestones | **M0** = phase 1 (built, QA pending). **M1** = daily driver: guard supervises UI, option B glass, top bar islands, one dock with its animations, glass menus, app actions, pin import. **M1.5** = visual completion: dock follows the cursor, calendar and About popovers, settings window, "show the Windows taskbar". **M2** = refraction mode (opt-in). **M3** = tray and status items, autohide, minimise target, UI Automation. Details: 9. |
 
 ---
 
@@ -115,7 +116,8 @@ any undocumented API (section 6.4, option T4).
 |---|---|---|---|---|
 | Top bar | `DesktopButBetter.TopBar` | `WS_POPUP`; ex `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST \| WS_EX_NOREDIRECTIONBITMAP \| WS_EX_LAYERED \| WS_EX_TRANSPARENT` | Composition only (5.2) | Click-through everywhere |
 | Top bar input | `DesktopButBetter.Input` | `WS_POPUP`; ex `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST \| WS_EX_NOREDIRECTIONBITMAP` | none | Window region = glass shape (`HitTest::shape_to`) |
-| Dock, dock input | `DesktopButBetter.Dock`, `...Input` | same | same | same |
+| Dock, dock input (one pair in total) | `DesktopButBetter.Dock`, `...Input` | same | same | same; the input region grows over the magnification headroom while the cursor is on the dock (W7a) |
+| Menu, popover | `DesktopButBetter.Popup` | `WS_POPUP`; ex `WS_EX_TOOLWINDOW \| WS_EX_TOPMOST \| WS_EX_NOREDIRECTIONBITMAP` (activatable) | Composition only | Whole glass; takes the foreground while open (keyboard), gives it back on close (W11) |
 
 - `WS_EX_TOOLWINDOW`: no taskbar button, not in our own dock [V: The Taskbar, "Managing Taskbar Buttons"]; not in
   Alt+Tab [U].
@@ -145,7 +147,7 @@ Only one autohide app bar per edge.
 | Bar | Edge | Reserved strip (`ABM_SETPOS` rect) | Window rect inside it |
 |---|---|---|---|
 | Top bar | `ABE_TOP` | full monitor width × 37 px (scaled) | the strip + film margin below (overlaps windows, click-through) |
-| Dock, M1 mode `reserve` | `ABE_BOTTOM` | full width × (79 + bottom gap 6) px (scaled) [U: gap is a starting value] | centred, as wide as its content, + margin |
+| Dock, M1 mode `reserve` | `ABE_BOTTOM` of the dock's current monitor only | full width × (79 + bottom gap 6) px (scaled) [U: gap is a starting value] | centred, as wide as its content at full magnification, + margin; as tall as the strip + magnification headroom + label (the part above the strip overlaps windows, click-through at rest) |
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
 | Dock, mode `autohide` (M3) | `ABM_SETAUTOHIDEBAREX` on the bottom edge [U: free while explorer's taskbar is autohide on the same edge; S1b checks] | — | hidden; revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden on `WM_MOUSELEAVE` + 400 ms |
 
@@ -163,8 +165,24 @@ Only one autohide app bar per edge.
   `WM_DISPLAYCHANGE`, `WM_DPICHANGED` of any bar, `WM_SETTINGCHANGE(SPI_SETWORKAREA)` and `TaskbarCreated`, post one
   coalesced `WM_APP_MONITORS`; the handler enumerates (`EnumDisplayMonitors`), diffs (pure function, unit-tested:
   added, removed, moved, rescaled), creates or destroys bars, re-runs the app-bar placement.
-- Default: top bar and dock on every monitor; every dock shows the same pinned and running apps. A per-monitor
-  filter ("windows on this monitor only", via `HSHELL_MONITORCHANGED`) is a later setting.
+- Default (`visual-design.md` §6): a top bar on every monitor, each showing the front app of its own monitor; **one
+  dock** with all apps (pinned + running on any monitor). M1: the dock sits on the primary monitor (`dock.monitor =
+  "primary"`). M1.5 (W13): `"follow"` moves it to the cursor's monitor after a 350 ms dwell, with a slide out and in
+  (about 200 ms each); its app-bar strip moves with it (one `ABM_SETPOS` on the new monitor, S1b), so maximised windows
+  on both monitors resize once. If the dock's monitor disappears, the dock goes to the primary monitor.
+- Cursor-monitor source for `follow` (W13, spike S1c): an out-of-context WinEvent hook on `EVENT_OBJECT_LOCATIONCHANGE`
+  filtered to `OBJID_CURSOR`. The cursor object is `STATE_SYSTEM_FLOATING`, and floating objects raise
+  `EVENT_OBJECT_LOCATIONCHANGE` whenever they move [V: [Event Constants](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants),
+  [Cursor](https://learn.microsoft.com/en-us/windows/win32/winauto/cursor); delivery rate U, S1c]. Out-of-context
+  events are queued to our thread, so a slow UI thread never delays the user's mouse. The callback compares
+  `GetCursorPos` with the cached monitor rects and only arms or cancels the dwell timer. Installed only with 2+
+  monitors and `follow` on; paused while a fullscreen app is in front. Rejected: `WM_MOUSEMOVE` (reaches only our
+  windows); `WH_MOUSE_LL` (every mouse event of the system waits for our UI thread, and Windows drops a hook that
+  times out [V: LowLevelMouseProc remarks]); raw input with `RIDEV_INPUTSINK` (fallback if S1c fails: it reports
+  device motion, not cursor moves, so a game with a captured mouse wakes us up to 1000 times a second while the cursor
+  does not move, and it misses `SetCursorPos`, pen and touch); thin trigger windows on shared edges (eat clicks at the
+  edge; a fast move skips them); polling (banned).
+- A per-monitor filter for the dock ("windows on this monitor only", via `HSHELL_MONITORCHANGED`) is a later setting.
 
 ### 4.4 Fullscreen apps
 
@@ -283,18 +301,27 @@ unit-tested. Pinned apps first, a separator, then running apps that are not pinn
 
 | Input | Action |
 |---|---|
-| Hover (`WM_MOUSEMOVE` on the input window, `TrackMouseEvent(TME_LEAVE)` [U]) | Highlight quad; name label as a text quad above the icon (M1) |
-| Left click, not running | Launch: `ShellExecuteExW` on the pinned target (a `.lnk`, an exe, or `shell:AppsFolder\<AUMID>` [U]) |
+| Hover (`WM_MOUSEMOVE` on the input window, `TrackMouseEvent(TME_LEAVE)` [U]) | `dock.hover_effect`: magnification (default), lift, grow, none (`visual-design.md` §1); name as plain text with a shadow above the icon |
+| Button down / up | Press: the icon shrinks to about 92 % while the button is down |
+| Left click, not running | Launch: `ShellExecuteExW` on the pinned target (a `.lnk`, an exe, or `shell:AppsFolder\<AUMID>` [U]); the icon bounces (2 × about 0.8 s, repeating) until the app's first window appears, at most 10 s [U: tune] |
 | Left click, running, not foreground | Restore if minimised (`ShowWindowAsync(SW_RESTORE)`), then `SetForegroundWindow` on its most recent window |
-| Left click, running, foreground | Minimise it (`ShowWindowAsync(SW_MINIMIZE)`); with several windows, cycle to the next |
-| Right click | Native menu (`TrackPopupMenuEx`): window list, Pin/Unpin, Close (`PostMessageW(WM_CLOSE)` per window), then the settings toggles of 7.2 and Quit |
+| Left click, running, foreground | Minimise all its windows (`ShowWindowAsync(SW_MINIMIZE)` each) |
+| Right click on an icon | Glass menu: window list (check on the active one), New window, Pin/Unpin, Show in Explorer, Close all windows, Quit (`visual-design.md` §3) |
+| Right click on the empty dock | Glass menu: Magnification, Appearance (submenu), Light/dark, Hide automatically (M3), Dock settings… |
 | Drag to reorder pinned | M3 |
 
 All calls into other processes are asynchronous (`ShowWindowAsync`, `PostMessageW`); nothing waits on another app.
 
-Indicators: a dot under each running app; brighter for the foreground app; tinted for attention (`HSHELL_FLASH`),
-cleared on activation. No dock animations in M1 (magnification, bounce later; then `BlurChain::set_region` from the
-`glass-layers.md` risk list is needed).
+Indicators: a bar under each running app (12a); wider and opaque for the foreground app; orange for attention
+(`HSHELL_FLASH`), cleared on activation. Pinned and running apps are split by a 1 px line.
+
+Animations (M1, W10 and W7a): an animation runs on frames from a compositor-clock thread that exists only while an
+animation runs (the recipe of `dbb_win::backdrop::anim::clock`, generalised as `dbb_win::frame_clock`); when the last
+animation ends the clock parks and the UI draws nothing. `UISettings.AnimationsEnabled` off: animations jump to their
+end. Magnification changes the glass width every frame (height constant, icons grow upward). In option B that is a
+size and clip change of the composition sprite plus a uniform change of the overlay item, no blur chain; whether the
+two trees change in the same compositor frame is S1a's question (risk K10). Refraction mode needs
+`BlurChain::set_region` from the `glass-layers.md` risk list (M2, R0).
 
 ### 6.2 Window tracking (which windows count as running apps)
 
@@ -327,11 +354,12 @@ windows and states out; unit-tested with event scripts.
 
 | Item | M | How |
 |---|---|---|
-| Start button | M1 | Own glyph (no Windows logo asset). Click: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` opens Start [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner question 5). No separate search button: Start searches when typed into [U]. |
-| Foreground app name | M1 | From the dock model (`HSHELL_WINDOWACTIVATED`): the app's display name (AUMID display name, else the exe's `FileDescription`) [U]. Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
-| Clock | M1 | `GetTimeFormatEx` / `GetDateFormatEx` with the user locale [U]; one text image per minute; date on hover. Click: notification centre via `ms-actioncenter:` [U] (M3). |
+| "dbb" monogram | M1 | Our lettering, drawn as text (12a). Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). |
+| App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the centre island. Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
+| Clock | M1 | Centre island, `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
+| Notification icon | M1 | Right of the clock in the centre island. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
 | Tray | M3 | 6.5 |
-| Volume, network, battery | M3 | Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
+| Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
 
 ### 6.5 Tray (notification area)
 
@@ -347,11 +375,11 @@ Icons"]; how it reaches the taskbar is not documented. `TaskbarCreated` tells ap
 
 ### 6.6 Accessibility basics
 
-- M1: native menus and tooltips (keyboard-accessible by the system); high-contrast mode (`SPI_GETHIGHCONTRAST`, on
-  `WM_SETTINGCHANGE`) switches the bars to opaque system colours; text size follows the scale.
-- M3: UI Automation provider on the input windows (`WM_GETOBJECT`, one fragment per dock item and top bar item),
-  keyboard focus mode (a hotkey activates the dock, arrows move, Enter launches); `UISettings.AnimationsEnabled` gates
-  our own animations.
+- M1: glass menus with full keyboard navigation (arrows, Enter, Esc, access keys; W11); high-contrast mode
+  (`SPI_GETHIGHCONTRAST`, on `WM_SETTINGCHANGE`) switches bars, menus and popovers to opaque system colours; text size
+  follows the scale; `UISettings.AnimationsEnabled` gates our animations (W10).
+- M3: UI Automation provider on the input windows and the menus (`WM_GETOBJECT`, one fragment per dock item, top bar
+  item and menu row), keyboard focus mode (a hotkey activates the dock, arrows move, Enter launches).
 
 ---
 
@@ -360,8 +388,10 @@ Icons"]; how it reaches the taskbar is not documented. `TaskbarCreated` tells ap
 ### 7.1 Storage
 
 `%LOCALAPPDATA%\desktop-but-better\settings.json` (the phase 1 data folder, D7). UTF-8 JSON, hand-mapped with
-`serde_json::Value` (the glass-preview `settings/json.rs` pattern): unknown keys ignored, missing keys default, a bad
-value falls back to its default with a `warn` log. Written atomically (temp + rename), only by the UI. Watched with
+`serde_json::Value` (the glass-preview `settings/json.rs` pattern) in the pure crate `crates/dbb-config` (shared by
+`dbb-shell` and `dbb-settings`): unknown keys ignored, missing keys default, a bad value falls back to its default
+with a `warn` log. Written atomically (temp + rename) by the UI and by the settings window (M1.5); each re-reads
+before it writes one key. Watched with
 `FindFirstChangeNotificationW` on the folder; the handle sits in the UI's wait set; a change re-reads the file and
 applies the difference. No polling.
 
@@ -376,12 +406,20 @@ applies the difference. No polling.
 | `top_bar.enabled`, `top_bar.height_px` | true, 37 | 24..64 | no |
 | `dock.enabled`, `dock.height_px`, `dock.icon_px` | true, 79, 56 | 40..128, 24..112 | no |
 | `dock.space` | `"reserve"` | reserve \| overlay \| autohide (M3) | no |
+| `dock.monitor` | `"primary"` (M1), `"follow"` (from M1.5) | primary \| follow | no |
+| `dock.hover_effect` | `"magnify"` | magnify \| lift \| grow \| none | Magnification on/off (magnify ↔ none) |
+| `dock.magnification` | 1.6 [U: tune] | 1.1..2.0 (max scale) | no |
+| `dock.label`, `dock.show_running` | true, true | bool | no |
 | `dock.pinned` | `[]` | `[{ "aumid"?, "path"?, "args"?, "name"? }]` | Pin/Unpin in the item menu |
-| `clock.format` | `"system"` | system \| a `GetTimeFormatEx` picture | no |
+| `dock.pins_imported` | false | bool (set once by the taskbar pin import) | no |
+| `top_bar.window_title`, `top_bar.notification_icon` | true, true | bool | no |
+| `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
 
-A settings window (glass or egui on demand) comes after M3.
+The glass settings window (`visual-design.md` §5) comes in M1.5 (W15a, W15b); until then "Settings…" opens
+`settings.json` in the default editor. The full key table lives in `dbb-config` from W4a on, so later packages add no
+keys.
 
 ---
 
@@ -392,8 +430,10 @@ A settings window (glass or egui on demand) comes after M3.
 | `crates/dbb-taskbar` (phase 1) | + `supervise.rs` (pure respawn policy), guard-side handling of `DBB_*` messages, `ABM_REMOVE` of stale bars | |
 | `crates/dbb` (phase 1 binary) | + spawn and supervise `dbb-shell.exe` (`--no-shell` to skip), `--autostart on\|off` | still no `dbb-glass`, no wgpu |
 | `crates/dbb-glass` | + overlay-only glass variant (flag on `GlassItem` or `GlassParams`, decided by its package) | |
-| `crates/dbb-win` | + `comp/` (dispatcher queue, compositor, desktop window target, effect descriptions, host-backdrop glass sprite, tint fallback, settings events), `surface` constructor from a DComp visual, later `backdrop/` (WP-L) | |
-| `crates/dbb-shell` (new binary `dbb-shell.exe`) | `main.rs` (args, guard link, mutex), `app.rs` (message loop, wait set), `monitors.rs` (pure diff), `appbar.rs` (pure rect maths + calls), `bar/` (window pair, renderer: comp glass + scene), `top_bar/`, `dock/` (layout pure, input), `apps/` (model pure, shell hook, WinEvents, identity, icons worker, launch), `clock.rs`, `settings/` (pure parse, watch), `menu.rs`, `fullscreen.rs` (from the spike) | |
+| `crates/dbb-win` | + `comp/` (dispatcher queue, compositor, desktop window target, effect descriptions, host-backdrop glass sprite, tint fallback, settings events), `surface` constructor from a DComp visual, `text` styles (weight, ellipsis, shadow), `glyph/` (our own vector glyph set, CPU coverage), `frame_clock` (compositor-clock frames while animating); `backdrop/` exists (WP-L) | |
+| `crates/dbb-config` (new, pure) | settings schema, defaults, parse, atomic write | used by `dbb-shell` and `dbb-settings`; no `windows` beyond the path lookup |
+| `crates/dbb-shell` (new binary `dbb-shell.exe`) | `main.rs` (args, guard link, mutex), `app.rs` (message loop, wait set), `monitors.rs` (pure diff), `appbar.rs` (pure rect maths + calls), `glass_window/` (window pair + comp glass + scene, shared by bars, menus, popovers), `bar/`, `top_bar/`, `dock/` (layout and magnification pure, input, placement, follow), `apps/` (model pure, shell hook, WinEvents, identity, icons worker, launch, actions, pin import), `anim/` (pure curves, animator), `menu/`, `popup/`, `popover/`, `cursor_monitor.rs`, `clock.rs`, `settings_watch.rs`, `fullscreen.rs` | |
+| `crates/dbb-settings` (new binary `dbb-settings.exe`, M1.5) | winit + egui + egui-wgpu window on a comp glass base; pages of `visual-design.md` §5 | separate process: a crash or its egui/winit weight never touches the bars |
 
 Root `Cargo.toml`: add member `crates/dbb-shell`; `windows` features to add (adjust to what the compiler asks):
 `UI_Composition`, `UI_Composition_Desktop`, `Graphics_Effects`, `System`, `System_Power`, `UI_ViewManagement`,
@@ -402,9 +442,10 @@ Root `Cargo.toml`: add member `crates/dbb-shell`; `windows` features to add (adj
 Only one package per wave edits the root `Cargo.toml` (the first that needs it in that wave); the others ask the
 coordinator.
 
-Threads of `dbb-shell`: the UI thread (all windows, composition, shell hook, WinEvent hook, timers, settings watch);
-the icon worker (on demand); in refraction mode the spike's tracker thread, WGC pool thread and animation clock (each
-asleep while idle).
+Threads of `dbb-shell`: the UI thread (all windows, composition, shell hook, WinEvent hooks incl. the cursor source,
+timers, settings watch); the icon worker (on demand); the frame clock (parked unless an animation runs); in
+refraction mode the tracker thread, WGC pool thread and animation clock of `dbb_win::backdrop` (each asleep while
+idle).
 
 ---
 
@@ -414,49 +455,152 @@ Verification follows the ladder in `AGENTS.md`. "Desktop (owner)" means a run th
 taskbar: only when the brief asks, once. While the owner uses the PC, such a run may only use the secondary monitor,
 never activate a window, never send input, and capture only that monitor (`AGENTS.md`). Under that rule S1a, S1b
 (secondary monitor parts) and the W4b screenshot can run; anything that hides the taskbar, presses Start, launches
-or activates apps, or needs the primary monitor waits for the owner. Builds and GPU tests then run at idle priority
-with 2 jobs.
+or activates apps, opens a menu (menus take the foreground), moves the mouse (S1c, W13) or needs the primary monitor
+waits for the owner. Builds and GPU tests then run at idle priority with 2 jobs.
+
+### Status, sizes and what moved
+
+Status 2026-12-04: M0 is built (phase 1 steps 1 to 7, commits 697635a to 5190683); its owner QA is pending
+(`docs/qa/m0-checklist.md`). WP-L is done: `dbb_win::backdrop` holds the capture, mirror, tracker, animator and
+fullscreen watcher. M1 wave 0 is in progress (S1a, S1b and W2 in the working tree, uncommitted); their **Added**
+items below arrive as follow-up briefs if a spike has already finished. M1 to M3 build the owner's visual decisions
+(`visual-design.md`) on top of the decisions of 12.
+
+Sizes: **S** = part of a session, **M** = one session, **L** = one full session; every L names a split point in case
+it runs over. Every package ends with `cargo test -p` and `cargo clippy -p` for the crates it touched (ladder rung
+"logic in one crate"). "(owner)" marks a desktop run the owner starts; "(milestone)" marks one that waits for the
+milestone package.
+
+| Item | Was | Now |
+|---|---|---|
+| Glass menus for every menu (dbb, app, dock icon, empty dock) | M1 native, glass in M3 | **M1** (W11, W14) |
+| Dock magnification, bounce, press, lift/grow alternatives | after M3 | **M1** (W10, W7a) |
+| Top bar islands, window title, notification icon | M1 had Start, name, clock; notification centre in M3 | **M1** (W7b) |
+| App menu and dock icon menu actions (New window, Hide others, Quit app, Show in Explorer) | new | **M1** (W6b, W14) |
+| Taskbar pin import | new | **M1** (W6b) |
+| `UISettings.AnimationsEnabled` gate | M3 | **M1** (W10) |
+| Dock count | one per monitor | **one dock**, on the primary monitor in M1 (W4a) |
+| Dock follows the cursor | new | **M1.5** (S1c in wave 0, W13); pulled into M1 wave 4 if S1b and S1c pass cleanly |
+| Calendar popover, About popover | new | **M1.5** (W12) |
+| Glass settings window | after M3 | **M1.5** (W15a, W15b) |
+| "Show the Windows taskbar" (T4) | M3 | **M1.5** (T4) |
+| Status items + per-item popovers, tray chevron (S3), overlay/autohide, minimise target, drag-reorder, UI Automation, keyboard mode | M3 | stays **M3** |
+
+Simpler first versions (each replaced later without rework):
+
+- Clock click: M1 opens the Windows notification centre (it shows a calendar); M1.5 our calendar popover.
+- Settings: in M1 the menus carry the common toggles and "Settings…" opens `settings.json` in the default editor;
+  M1.5 the glass window.
+- About: in M1 a submenu of the dbb menu with version and licence rows; M1.5 a glass popover.
+- Dock follow: in M1 the dock stays on the primary monitor; M1.5 follows.
+- Notification icon: a plain icon, no badge.
+- Menus: keyboard navigation in M1; UI Automation in M3.
+- Magnification ships in full in M1. Only if S1a shows that the glass body (composition tree) and the overlay (swap
+  chain) cannot change size in the same frame does M1 default to `grow` while the fix is found (open question 1).
+
+### Contracts fixed before wave 1
+
+Parallel packages build against these. A package that needs a change asks the coordinator.
+
+- **`GlassWindow`** (W4b, `glass_window/`): a visible click-through window + an input window (`HitTest`) + one comp
+  glass sprite per glass shape + one `Scene` (overlay glass items + content quads). `new(kind, rect)`,
+  `set_glass(i, rect, radius)` (sprite and overlay in the same UI-thread turn, in S1a's order), `set_quad`,
+  `set_text`, `set_input(shape or rects)`, `draw()` (no-op if nothing changed), `move_to(rect)`. Bars, menus and
+  popovers all use it.
+- **Animation** (W10, `anim/`): `Animator::start(id, Anim)` / `cancel(id)`; `Anim` = tween (curve, duration), spring
+  (target, stiffness) or bounce; `on_frame(now) -> bool` (still running). The animator switches
+  `dbb_win::frame_clock` on with the first animation and off with the last.
+- **Menus** (W11, `menu/`, `popup/`): `MenuModel { rows: Vec<Row> }`, `Row::{Item { id, label, access_key, glyph,
+  shortcut, check, enabled, submenu }, Separator, Header}`; `menu::open(model, Anchor, owner_hwnd)`; the picked id
+  comes back as `WM_APP_MENU`. `popup::Host` (activation, dismissal, placement) is reused by W12 and the M3 popovers.
+- **Stubs**: W4a creates `dock/placement.rs` with `move_to(monitor, Transition::{Instant, Slide})` (Slide acts as
+  Instant until W13). W7a creates `dock/menus.rs` and `dock/follow.rs`, W7b creates `top_bar/menus.rs`, each with the
+  signatures that W14 and W13 then fill in.
+- Spike members in the root `Cargo.toml`: `spikes/shell-host` and `spikes/appbar-probe` are in (working tree); the
+  coordinator adds `spikes/cursor-probe` before S1c starts, so S1c does not edit it.
 
 ### M0: phase 1 (prerequisite)
 
-`taskbar-hide-restore.md` section 11, steps 1 to 7 as written (step 8 performance and step 9 QA at the M1 milestone).
-Owns `crates/dbb-taskbar`, `crates/dbb`.
+Built. Owner QA per `docs/qa/m0-checklist.md` (desktop, owner); its result gates W1 only. Step 8 (performance) and the
+phase 1 QA rerun with `--no-shell` belong to the M1 milestone. Owns `crates/dbb-taskbar`, `crates/dbb`.
 
 ### M1: daily driver (option B)
 
-| WP | Wave | Owns | Content | Done when |
-|---|---|---|---|---|
-| **S1a** Composition host spike | 0 | `spikes/shell-host/**` (new, workspace member) | One `WS_EX_NOREDIRECTIONBITMAP` tool window: WinComp target (non-topmost) with a host-backdrop sprite through one effect (blur + tint, rounded clip), plus a DComp topmost target whose visual hosts a wgpu surface (`CompositionVisual`) drawing one `Scene` quad. Measure on screen: blur floor (fit σ against a clean grab, as LB1), refresh behaviour while a window drags behind, `dwm.exe` GPU idle and during a drag; transparency effects off; window layered + transparent still shows both trees. | `cargo check -p shell-host`; one desktop run (owner) with a written report: R1 works or not (then R2), σ floor, GPU numbers |
-| **S1b** App-bar spike | 0 | `spikes/appbar-probe/**` (new) | Top and bottom app bars on each monitor at 100 % and 150 %: `ABM_QUERYPOS/SETPOS` rects, work area after, `ABN_POSCHANGED` on explorer restart, `ABN_FULLSCREENAPP`; kill the process: does the reservation stay, and does `ABM_REMOVE` of the dead HWND from a second process clear it; `ABM_SETAUTOHIDEBAREX` on the bottom edge with explorer's taskbar in autohide. | Report with each [U] of 4.2 answered; desktop run (owner) |
-| **W2** Overlay glass | 0 | `crates/dbb-glass/**`, `tools/glass-lab/**` (overlay mode only) | Overlay-only variant per the look doc; `Scene` skips backdrop reads and blur chains for it; glass-lab renders it and checks the look doc's overlay acceptance (0 levels on sides and outside, ≤ 2 on hairlines over flat `b0`). | `cargo test -p dbb-glass`, `cargo clippy -p dbb-glass`; one glass-lab run of the overlay mode; PNG hashes of the existing outputs unchanged |
-| **W1** Guard supervises UI | 1 (after M0) | `crates/dbb/**`, `crates/dbb-taskbar/**` | 3.2 to 3.5: spawn, wait, respawn policy, `DBB_*` messages, stale `ABM_REMOVE`, hang check on intent events, hotkey, `--no-shell`, `--autostart`. A stub `dbb-shell` is not needed: tests use the pure policy. | `cargo test -p dbb-taskbar -p dbb`, clippy; desktop (milestone): kill UI -> respawn with taskbar hidden; 4 kills -> taskbar restored |
-| **W3** `dbb_win::comp` | 1 (after S1a) | `crates/dbb-win/src/comp/**`, `surface.rs`, root `Cargo.toml` (features) | What S1a proved, as a library: compositor + dispatcher queue, glass sprite builder from `GlassParams` (effect parameters as a pure mapping, unit-tested), tint fallback, `AdvancedEffectsEnabledChanged` / `ColorValuesChanged` events; surface from a DComp visual (or R2 if S1a failed). | `cargo test -p dbb-win`, clippy |
-| **W4a** Shell skeleton | 1 (after S1b) | `crates/dbb-shell/**` (new; `main.rs`, `app.rs`, `monitors.rs`, `appbar.rs`, `bar/window.rs`, `settings/**`, `fullscreen.rs`), root `Cargo.toml` (member) | Message loop with the wait set; bar window pairs per monitor with `HitTest`; app-bar placement; DPI and hot-plug; fullscreen rule; settings parse + watch (full key table of 7.2, so later packages add no keys); `--guard`, `--standalone`; guard link messages. Bars draw nothing yet (a solid debug sprite). | `cargo test -p dbb-shell` (monitor diff, app-bar rects, settings parse, fullscreen rule), clippy |
-| **W4b** Bar rendering, option B | 2 | `crates/dbb-shell/src/bar/render.rs`, `bar/mod.rs` | Per bar: comp glass sprite + `Scene` with the overlay glass item; redraw only on change; scheme from the Windows theme in B; transparency-off tint; device-lost rebuild. | `cargo test -p dbb-shell`, clippy; desktop (milestone): bars visible in a screenshot, 0 presents while idle |
-| **W5** App model and tracking | 2 | `crates/dbb-shell/src/apps/{model,hook,identity}.rs` | 6.2: shell hook window, WinEvents, filter, identity, grouping, foreground and flash state. | Model unit tests with event scripts; clippy |
-| **W6** Icons and actions | 2 | `crates/dbb-shell/src/apps/{icons,launch}.rs` | 6.3 worker + cache; launch, activate, minimise, close; pin/unpin writes `dock.pinned`. | Unit tests for cache keys and action selection (pure); clippy |
-| **W7** Dock and top bar content | 3 | `crates/dbb-shell/src/{dock,top_bar}/**`, `clock.rs`, `menu.rs` | 6.1 layout and input, indicators, hover label, native menu with the 7.2 toggles and Quit; top bar Start button, app name, clock with minute timer. | Layout unit tests; clippy |
-| **W8** M1 milestone | 4 | `docs/shell-design.md` (status), `docs/qa/m1-results.md` | Full suite (workspace test and clippy). Desktop (owner): phase 1 QA (Q1 to Q32, Q3 with `--no-shell`); bars on 2 monitors, hot-plug, DPI change, explorer restart, fullscreen game, Start button, launch/activate/minimise/close, pin; idle 10 min (Process Explorer: CPU time, context switches, private bytes) once; startup time once. Record numbers; set the memory and startup targets from them. | All rows pass or have a filed issue |
+| WP | Wave | Size | Owns | Content | Done when |
+|---|---|---|---|---|---|
+| **S1a** Composition host spike | 0 | M | `spikes/shell-host/**` | One `WS_EX_NOREDIRECTIONBITMAP` tool window: WinComp target (non-topmost) with a host-backdrop sprite through one effect (blur + tint, rounded clip), plus a DComp topmost target whose visual hosts a wgpu surface (`CompositionVisual`) drawing one `Scene` quad. Measure on screen: blur floor (fit σ against a clean grab, as LB1), refresh while a window drags behind, `dwm.exe` GPU idle and during a drag; transparency effects off; a layered + transparent window still shows both trees. **Added:** animate the glass width 100 → 160 % and back over 300 ms on compositor frames, changing sprite size + clip and the overlay quad in one UI-thread turn (commit then present, and present then commit); count frames where body and overlay edges differ by more than 1 px. Move the window per frame with `SetWindowPos` while a window region clips it to its monitor: does the region clip both trees [U] (W13 slide). | `cargo check -p shell-host`; one desktop run (owner; secondary monitor allowed) with a report: R1 or R2, σ floor, GPU numbers, mismatched frames per order, region clip yes/no |
+| **S1b** App-bar spike | 0 | M | `spikes/appbar-probe/**` | Top and bottom app bars on each monitor at 100 % and 150 %: `ABM_QUERYPOS/SETPOS` rects, work area after, `ABN_POSCHANGED` on explorer restart, `ABN_FULLSCREENAPP`; kill the process: does the reservation stay, and does `ABM_REMOVE` of the dead HWND from a second process clear it; `ABM_SETAUTOHIDEBAREX` on the bottom edge with explorer's taskbar in autohide. **Added:** move one bottom app bar from monitor A to B with one `ABM_QUERYPOS/SETPOS` (no `ABM_REMOVE`): is A's strip freed; time until a maximised window on each monitor has resized. | Report with each [U] of 4.2 answered; desktop run (owner) |
+| **S1c** Cursor-monitor probe | 0 | S | `spikes/cursor-probe/**` | The 4.3 source: out-of-context WinEvent hook, `EVENT_OBJECT_LOCATIONCHANGE` + `OBJID_CURSOR`, on a message-loop thread; for comparison raw input with `RIDEV_INPUTSINK`. Log events per second while a 1000 Hz mouse moves, the thread's CPU time per 10 s of movement, delay from crossing a monitor edge to the event, behaviour with `SetCursorPos`, pen or touch if present, a game with a captured mouse, lock and UAC. | `cargo check -p cursor-probe`; desktop run (owner: needs the mouse) with a report: WinEvent source confirmed, or raw input chosen, with the numbers |
+| **W2** Overlay glass | 0 | M | `crates/dbb-glass/**`, `tools/glass-lab/**` (overlay mode only) | Overlay-only variant per the look doc; `Scene` skips backdrop reads and blur chains for it; glass-lab renders it and checks the look doc's overlay acceptance (0 levels on sides and outside, ≤ 2 on hairlines over flat `b0`). **Added:** `set_glass` with a new size on an overlay-only item rewrites uniforms and vertex rects only (no texture, buffer or bind group), for per-frame magnification. | `cargo test -p dbb-glass` (incl. 100 size changes allocate nothing, from `PrepareStats`), `cargo clippy -p dbb-glass`; one glass-lab run of the overlay mode; PNG hashes of the existing outputs unchanged |
+| **W9** Text and glyphs | 0 | M | `crates/dbb-win/src/{text.rs, glyph/**, lib.rs}` | `text::rasterize` takes a `TextStyle { px, weight: Regular or Semibold, max_width (ellipsis through GetTextExtentExPointW), shadow }`; the shadow is a second, blurred coverage image (dock labels); `text::measure` for layout. Glyph set: our own vector primitives (rounded rects, circles, arcs, strokes) rasterised to coverage at any size, no font or image assets; first set: check, chevron, window, minimise, close, quit, plus, pin, unpin, folder, gear, sun, moon, restart, info, bell, arrows. | `cargo test -p dbb-win` (ellipsis fits the width, glyph coverage stays in bounds, the shadow pads the image), clippy; a test writes one glyph-sheet PNG to `target/` that the owner looks at once |
+| **W1** Guard supervises UI | 1 (after M0 QA) | M | `crates/dbb/**`, `crates/dbb-taskbar/**` | 3.2 to 3.5: spawn, wait, respawn policy, `DBB_*` messages, stale `ABM_REMOVE`, hang check on intent events, hotkey, `--no-shell`, `--autostart`. **Added:** UI exit code 3 = restart request ("Restart dbb"): respawn at once, not counted as a crash. | `cargo test -p dbb-taskbar -p dbb`, clippy; desktop (milestone): kill UI -> respawn with taskbar hidden; 4 kills -> taskbar restored; Restart dbb |
+| **W3** `dbb_win::comp` | 1 (after S1a) | M | `crates/dbb-win/src/{comp/**, surface.rs, lib.rs}`, root `Cargo.toml` (features) | What S1a proved, as a library: compositor + dispatcher queue, glass sprite builder from `GlassParams` (effect parameters as a pure mapping, unit-tested), tint fallback, `AdvancedEffectsEnabledChanged`, `ColorValuesChanged` and `AnimationsEnabled` events; surface from a DComp visual (or R2 if S1a failed). **Added:** `GlassSprite::set_rect(rect, radius)` changes size, offset and clip without rebuilding the brush; several sprites per target (top bar islands). | `cargo test -p dbb-win`, clippy |
+| **W4a** Shell skeleton | 1 (after S1b) | L | `crates/dbb-shell/**` (new: `main.rs`, `app.rs`, `monitors.rs`, `appbar.rs`, `bar/window.rs`, `dock/{mod,placement}.rs`, `top_bar/mod.rs`, `settings_watch.rs`, `fullscreen.rs`), `crates/dbb-config/**` (new), root `Cargo.toml` (members) | Message loop with the wait set; a top bar per monitor and **one dock** (window pairs with `HitTest`); app-bar placement; `placement::move_to(monitor)` moves the dock's reservation as S1b found (instant; `dock.monitor = "primary"`); DPI and hot-plug (dock's monitor gone -> primary); fullscreen rule per monitor (the dock hides while its monitor runs a fullscreen app; rule from `dbb_win::backdrop::fullscreen`); `dbb-config` with the full key table of 7.2, defaults, parse, atomic write; settings watch; `--guard`, `--standalone`; guard link messages. Bars draw a solid debug sprite. Split point: W4a-1 `dbb-config` + settings watch; W4a-2 the rest. | `cargo test -p dbb-shell -p dbb-config` (monitor diff, app-bar rects incl. the dock move, settings round trip, fullscreen rule), clippy |
+| **W4b** Glass window host + bar rendering | 2 | M | `crates/dbb-shell/src/{glass_window/**, bar/render.rs, bar/mod.rs}` | The `GlassWindow` contract: comp sprites + `Scene` with overlay glass items; per-frame `set_glass` in S1a's order; redraw only on change; scheme from the Windows theme in B; transparency-off tint; high contrast opaque; device-lost rebuild. Bars use it (top bar: up to three islands in one window). | `cargo test -p dbb-shell`, clippy; desktop (milestone): bars visible in a screenshot, 0 presents while idle |
+| **W5** App model and tracking | 2 | M | `crates/dbb-shell/src/apps/{model,hook,identity}.rs` | 6.2: shell hook window, WinEvents, filter, identity, grouping, foreground and flash state. **Added:** window titles (`EVENT_OBJECT_NAMECHANGE`); front app per monitor (the most recently active window whose monitor is this one; updated on activation, `HSHELL_MONITORCHANGED`, move end); `starting` state (set by a launch, cleared by the first window of that identity or after 10 s). | Model unit tests with event scripts (incl. front app per monitor and starting), clippy |
+| **W6a** Icons and launch | 2 | M | `crates/dbb-shell/src/apps/{icons,launch}.rs` | 6.3 worker + cache; launch, activate, the click rules of 6.1 (foreground app: minimise all its windows). | Unit tests for cache keys and click-rule selection (pure), clippy |
+| **W6b** App actions and pin import | 2 | M | `crates/dbb-shell/src/apps/{actions,pins}.rs` | Pin/Unpin (writes `dock.pinned`); New window (launch the app's target again: pinned target, `shell:AppsFolder\<AUMID>`, else the image path without arguments [U: single-instance apps only activate]); Minimise; Hide others (minimise every window of every other app); Close window (`WM_CLOSE` to the front window); Close all windows and Quit app (`WM_CLOSE` to each window, never a kill); Show in Explorer (`SHOpenFolderAndSelectItems`); window list for the dock menu. Pin import once, while `dock.pins_imported` is false: the `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`, AUMID from the link's property store, else its target; order as listed [U: explorer keeps its order elsewhere]; then `dock.pins_imported = true`. | Unit tests (action selection, import mapping from a list of parsed links), clippy; a read-only listing of the owner's TaskBar folder in the report |
+| **W10** Animation core | 2 | M | `crates/dbb-win/src/{frame_clock.rs, lib.rs}`, `crates/dbb-shell/src/anim/**` | `frame_clock`: the backdrop clock's recipe as a general clock (compositor-clock wait, half-frame post delay, timeout tick, parked when off) that posts one message per frame to an HWND; the backdrop keeps its own clock until M2 touches it (no gate rerun now). `anim`: pure curves (ease-out, spring for magnification, bounce 2 × 0.8 s, press 92 %, slide 200 ms ease-out [U: tune]); the `Animator` contract; `AnimationsEnabled` off -> jump to the end. | Unit tests with a fake clock (curves; the clock runs exactly while the set is non-empty), clippy |
+| **W7a** Dock content | 3 | L | `crates/dbb-shell/src/dock/{layout,magnify,items,input,render}.rs`, stubs `dock/{menus,follow}.rs` | Layout (pure): pinned, 1 × 48 px divider, running; metrics of 12a. Magnification (pure): cursor x -> per-icon scale with distance falloff up to `dock.magnification`; the glass width follows, the height stays, icons grow upward; lift, grow, none. Label: plain text + shadow above the hovered icon. Press, bounce while `starting`, bar indicators. Window sized for the widest magnified state; input region = glass at rest, glass + headroom while hovered. Clicks through W6a; right clicks call the menu stubs. Frames only through W10. Split point: W7a-1 layout, drawing, indicators, clicks; W7a-2 magnification, label, press, bounce. | Unit tests (layout widths, symmetric falloff, no overlap, clamped to the monitor), clippy; desktop (milestone) |
+| **W7b** Top bar content | 3 | M | `crates/dbb-shell/src/{top_bar/**, clock.rs}`, stub `top_bar/menus.rs` | Islands (pure layout): left = monogram + app name + title of this monitor's front app, with an ellipsis so it never reaches the centre; centre = clock (no seconds) + notification icon; the right island is not drawn while empty. Hover brightens an item. Monogram: left click Start (6.4), right click the dbb menu stub; app name click: the app menu stub; clock click: notification centre (M1 version); notification icon: `ms-actioncenter:`. Minute timer. | Unit tests (island layout and truncation, clock text for a fixed locale and time), clippy |
+| **W11** Glass menus | 3 | L | `crates/dbb-shell/src/{menu/**, popup/**}` | `popup::Host` on `GlassWindow`: an activatable popup that takes the foreground on open (allowed: the user just clicked us) and gives it back to the previous foreground window on close; dismissed by Esc, a click outside (deactivation; clicks on our own non-activating bars arrive through the bar), focus loss, display change; placed inside the monitor work area, flipped at edges. `menu`: the model contract; layout (14 px radius, 9 px row radius, hover plate, row glyphs, right-aligned dimmed shortcut hints, check marks, headers, separators, disabled rows); keyboard state machine (Up/Down wrap, Right/Left into and out of submenus, Enter/Space, Esc one level, Home/End, access keys); hover with a submenu delay [U: about 200 ms]; high-contrast colours. Split point: W11-1 host + flat menus; W11-2 submenus + access keys. | Unit tests (layout, keyboard state machine, placement and flip), clippy; desktop (owner: needs foreground and input) |
+| **W14** Menu wiring | 4 | M | `crates/dbb-shell/src/{dock/menus.rs, top_bar/menus.rs}` | The four menus of `visual-design.md` §3 as models with their actions (W6b, settings writes): dock icon menu; empty-dock menu (Magnification, Appearance submenu with presets 0 / 0.25 / 0.5 / 0.75 / 1, Light/dark Auto / Light / Dark, Dock settings… -> `settings.json` in M1); dbb menu (About submenu with version and licence rows, Appearance submenu, Settings…, Restart dbb -> exit code 3, Quit dbb -> `DBB_QUIT_ALL`); app menu (header, New window Ctrl+N, Minimise Win+↓, Hide others, Close window Alt+F4, Quit app). Rows of later milestones (Hide automatically, Show Windows taskbar) are left out, not greyed. | Unit tests (model per app state: pinned or not, one or several windows), clippy |
+| **W8** M1 milestone | 5 | M | `docs/shell-design.md` (status), `docs/qa/m1-results.md` | Full suite (workspace test and clippy). Desktop (owner): phase 1 QA (Q1 to Q32, Q3 with `--no-shell`); bars on 2 monitors, each top bar with its own front app and title; hot-plug, DPI change, explorer restart, fullscreen game; Start; launch with bounce, activate, minimise all, close; magnification smooth at the monitor rate and 0 presents 1 s after the cursor leaves; press; every menu by mouse and by keyboard, focus back after close; app menu actions; pin import on a fresh `settings.json`; idle 10 min (Process Explorer: CPU time, context switches, private bytes) once; startup time once. Record numbers; set the memory and startup targets from them. | All rows pass or have a filed issue |
 
-Waves: 0 = M0 ∥ S1a ∥ S1b ∥ W2; 1 = W1 ∥ W3 ∥ W4a; 2 = W4b ∥ W5 ∥ W6; 3 = W7; 4 = W8. Files are disjoint within a
-wave; `crates/dbb-shell/src/settings/**` belongs to W4a only.
+Waves: 0 = M0 QA ∥ S1a ∥ S1b ∥ S1c ∥ W2 ∥ W9; 1 = W1 ∥ W3 ∥ W4a; 2 = W4b ∥ W5 ∥ W6a ∥ W6b ∥ W10; 3 = W7a ∥ W7b ∥
+W11; 4 = W14 (∥ W13 if pulled in); 5 = W8. Files are disjoint within a wave. `dbb-win/src/lib.rs` changes in waves
+0, 1 and 2 with one owner each (W9, W3, W10). `crates/dbb-config/**` belongs to W4a only; later packages read and
+write keys through its API.
+
+### M1.5: visual completion
+
+| WP | Size | Owns | Content | Done when |
+|---|---|---|---|---|
+| **W13** Dock follows the cursor | M | `crates/dbb-shell/src/{dock/follow.rs, cursor_monitor.rs}` | The 4.3 source (S1c's choice); dwell 350 ms (a one-shot timer armed on a monitor change, cancelled when the cursor returns); no move while a mouse button is down or a window move/size runs (`EVENT_SYSTEM_MOVESIZESTART/END`); slide out 200 ms -> `placement::move_to(new)` (one `ABM_SETPOS`) -> slide in 200 ms, by moving the window while a window region clips it to its monitor (a fade instead if S1a found the region does not clip); no move onto a monitor that runs a fullscreen app; the source is installed only with 2+ monitors and `dock.monitor = "follow"`, and paused while a fullscreen app is in front; the default of `dock.monitor` becomes `"follow"`. | Unit tests (dwell state machine with a fake clock, hold rules), clippy; desktop (owner: mouse) |
+| **W12** Calendar and About popovers | M | `crates/dbb-shell/src/popover/{calendar,about}.rs`, the clock click in `top_bar/mod.rs`, the About row in `top_bar/menus.rs` | Calendar: month grid, first weekday from the locale (`LOCALE_IFIRSTDAYOFWEEK`), today highlighted, previous/next month, Esc. About: name, version, licence, a link to `CREDITS.md`. Both on `popup::Host`. | Unit tests (grid for fixed months and locales), clippy; desktop (owner) |
+| **W15a** Settings window | L | `crates/dbb-settings/**` (new), root `Cargo.toml` (member) | Separate `dbb-settings.exe` (winit + egui + egui-wgpu, as glass-preview); glass base = a `dbb_win::comp` host-backdrop sprite under the egui surface (R1 recipe), fallback the DWM system backdrop; sidebar + content, cards of rows; pages General, Top bar, Dock, Pinned apps (remove, reorder, add from a file picker), Advanced, About; changes apply at once through `dbb-config`; single instance (`--page <name>` activates the running one); opened by "Settings…" and "Dock settings…". Split point: W15a-1 window, glass, General, Top bar, Dock; W15a-2 Pinned apps, Advanced, About. | `cargo test -p dbb-settings` (page rows -> keys), clippy; desktop (owner) |
+| **W15b** Appearance page + preview strip | M | `crates/dbb-settings/src/appearance/**` | Glass mode (from M2), clarity, light/dark, opacity, darkened edge; preview strip: a mini dock drawn by `dbb_glass::Scene` (composite over the wallpaper image) shown as an egui texture on the same device. | Unit tests (control -> key), clippy; one look at the strip (owner) |
+| **T4** Show the Windows taskbar | S | `crates/dbb-taskbar/**`, `crates/dbb/**` (guard side of 3.6), the row in `top_bar/menus.rs` | `DBB_REVEAL_TASKBAR`: reveal until the foreground leaves the taskbar, then hide again; the dbb menu row. | `cargo test -p dbb-taskbar -p dbb`, clippy; desktop (owner) |
+| **W16** M1.5 milestone | S | `docs/qa/m15-results.md` | Follow across 2 monitors (dwell, slide, the strip moves, no move while a window is dragged); popovers; settings window applies each key live; reveal taskbar; idle 10 min again. | All rows pass or have a filed issue |
+
+Order: W13 ∥ W12 ∥ W15a; then T4 ∥ W15b (T4 after W12: both edit `top_bar/menus.rs`); then W16.
 
 ### M2: refraction mode
 
+WP-L already lifted capture, mirror, tracker and animator into `dbb_win::backdrop` (the former L1 and L2).
+
 | WP | Owns | Content | Done when |
 |---|---|---|---|
-| L1 Lift capture | `crates/dbb-win/src/backdrop/{capture,share,pacing}.rs` | WP-L part 1: WGC window session, LB4 shared ring and fences, pacing; ring rebuilt on region resize (LB4 gap) | `cargo test -p dbb-win`, clippy |
-| L2 Lift mirror and tracker | `crates/dbb-win/src/backdrop/{mirror,thumbs,tracker,anim*,shadow_margin}.rs` | WP-L part 2, after LB2b-3 to LB2b-5 land: mirror window, thumbnail set with shadow margins, animator, pause/resume; the acrylic and placeholder-window rules | `cargo test -p dbb-win`, clippy; the spike's gates re-run once against the library (owner) |
-| R1 Refraction in the shell | `crates/dbb-shell/src/bar/{refraction,mode}.rs` | 5.3 and 5.4: mode switch, first-frame hand-over, `Mailbox`, 60 fps cap, luma scheme auto, failure and fullscreen fallback, menu toggle | Unit tests for the mode state machine; clippy |
-| R2 M2 milestone | `docs/qa/m2-results.md` | A1 affinity, A3 latency, A4 idle, A5 GPU, A6 purity on the product; A2 NVIDIA by the owner; switch 20× between modes with no leak | Report |
+| L Gates on the library | none (runs `spikes/live-backdrop`) | The spike's gates re-run against the library (list in the spike README, "Re-running the gates after WP-L3") | Report (owner) |
+| R0 Moving glass without reallocation | `crates/dbb-glass/src/{blur.rs, scene/**}` | `BlurChain::set_region` (`glass-layers.md` risks): a move with the same size rewrites uniforms only; a resize within a reserved maximum reuses the textures. Needed for magnification and the slide in refraction mode | `cargo test -p dbb-glass`, clippy; glass-lab PNG hashes unchanged |
+| R1 Refraction in the shell | `crates/dbb-shell/src/glass_window/{refraction,mode}.rs` | 5.3 and 5.4: mode switch, first-frame hand-over, `Mailbox`, 60 fps cap, luma scheme auto, failure and fullscreen fallback, menu toggle; animated glass uses R0; menus and popovers stay option B | Unit tests for the mode state machine; clippy |
+| R2 M2 milestone | `docs/qa/m2-results.md` | A1 affinity, A3 latency, A4 idle, A5 GPU, A6 purity on the product; A2 NVIDIA by the owner; switch 20× between modes with no leak; magnification in refraction mode allocates nothing per frame | Report |
 
-### M3: tray, menus, polish (one package each, order by owner priority)
+### M3: tray, status items, polish (one package each, order by owner priority)
 
-T4 reveal-taskbar button (guard + top bar); S3 tray-host spike (T1) and, if it passes, the tray host; system items
-(volume, network, battery); glass popup menus replacing native menus; dock `overlay` and `autohide` modes; minimise
-target spike (answer `HSHELL_GETMINRECT` with the dock icon rect and check whether DWM's real animation follows it
-[U: which shell hook window's answer wins when explorer also answers]); drag-reorder; UI Automation and keyboard mode;
-notification-centre click on the clock.
+Status items in the right island (volume with the mouse wheel, network, battery with percentage; `visual-design.md`
+§4), one glass popover each on `popup::Host`; S3 tray-host spike (T1) and, if it passes, the tray behind a chevron
+popover (else the chevron runs T4); dock `overlay` and `autohide` modes (then "Hide automatically" joins the dock
+menu); minimise target spike (answer `HSHELL_GETMINRECT` with the dock icon rect and check whether DWM's real
+animation follows it [U: which shell hook window's answer wins when explorer also answers]); drag-reorder; UI
+Automation for bars and menus, keyboard mode; a notification badge if a source exists [U].
+
+### Open questions for the owner (M1 planning)
+
+1. **Magnification fallback.** If S1a finds the glass body and the overlay cannot resize in the same frame, may M1
+   ship `grow` as the default hover effect until the fix lands? Recommended: yes; magnification stays a setting.
+2. **Dock follow in M1 or M1.5.** Recommended: M1.5, pulled into M1 wave 4 if S1b and S1c pass without surprises.
+3. **Settings window as a separate process** (`dbb-settings.exe`, winit + egui) instead of egui inside the shell's
+   message loop. Recommended: separate; the bars stay small and a settings crash never touches them.
+4. **Settings window timing.** Recommended: M1.5; M1 has the menu toggles and opens `settings.json` for the rest.
+5. **Menus take the foreground while open** (needed for keyboard navigation; given back on close). This is the only
+   place our UI activates. Recommended: accept.
+6. **Glyphs drawn by our own code** (vector primitives, no dependency) rather than adding a crate such as tiny-skia.
+   Recommended: own code; the set is small.
+7. **Notification icon fallback.** If `ms-actioncenter:` does not open the notification centre, may the click send
+   Win+N (same rule as decision 5)? Recommended: yes, only on the user's click.
+8. **Pin import order.** The `.lnk` folder has no order [U]. Recommended: import in folder order once; the user
+   reorders later (drag-reorder M3, settings window M1.5).
 
 ---
 
@@ -467,6 +611,8 @@ notification-centre click on the clock.
 | UI idle CPU, option B | 0 wake-ups except 1 per minute (clock); CPU time under 10 ms in 10 min | W8 |
 | Guard idle | phase 1 targets (8.1) unchanged | M0 step 8 |
 | Frames while idle | 0 presents in both modes | W8, R2 |
+| Animations | frames only while an animation runs; the frame clock parks within one frame of the last one ending; magnification and bounce at the monitor rate without dropped frames | W10 (unit), W8 |
+| Cursor source (`follow`) | 0 wake-ups while the mouse is still; UI CPU while the mouse moves continuously: under 1 % of one core [U: target from S1c] | S1c, W16 |
 | UI private memory | set from the W8 measurement (the DX12 device dominates) [U] | W8 |
 | Start to first bar (warm) | set from W8 [U] | W8 |
 | Refraction | LB4 numbers hold in the product (`drag` p95 ≤ 2 frames; app ≤ 3 % GPU with content behind at 200 %) | R2 |
@@ -485,7 +631,11 @@ notification-centre click on the clock.
 | K6 | Implementing `IGraphicsEffect` COM objects in Rust is more work than expected | [U] | S1a builds the smallest graph; the tint brush is the floor |
 | K7 | Explorer's mouse-at-edge reveal flickers under the dock (phase 1 K4) | [U] | Phase 1 Q14; if it happens, the dock in `reserve` mode already sits on that edge as an app bar |
 | K8 | Start button route (`SC_TASKLIST` post) does nothing on some builds | [U] | Owner question 5 |
-| K9 | Phase 1 is not built; M1 waits on it | fact | Run M0 in wave 0, in parallel with the spikes |
+| K9 | Phase 1 QA has not run; W1 waits on it | fact | M0 QA in wave 0, in parallel with the spikes |
+| K10 | The glass body (WinComp sprite) and the overlay (DComp swap chain) change size in different compositor frames during magnification: edges shimmer | [U] | S1a counts mismatched frames for both orders; fallbacks: `grow` as the default hover effect until fixed, or draw film and hairlines in the WinComp tree too |
+| K11 | The cursor WinEvent arrives at the mouse's report rate and costs CPU while the mouse moves | [U] | S1c measures; installed only with 2+ monitors and `follow`; paused during fullscreen; raw input as fallback |
+| K12 | Activatable menus: focus does not return to the user's window, or a click on another app's non-activating window does not dismiss the menu | [U] | W11 restores the previous foreground window; dismissal also on `EVENT_SYSTEM_FOREGROUND` and on our bars' clicks; owner desktop check |
+| K13 | The slide shows the dock on a neighbouring monitor below its edge | [U] | Window region clips to the monitor (S1a checks); else a fade on such monitors |
 
 ---
 
@@ -493,7 +643,7 @@ notification-centre click on the clock.
 
 - **Top bar: three floating islands.** Rounded glass pills inset from the screen edge (5 px top, 6 px sides at
   100 %), 32 px tall inside the 37 px strip, radius = height / 2, padding 14 px, item gap 10 px.
-  - Left: Start glyph + foreground app name (semibold).
+  - Left: Start glyph + foreground app name (semibold) + window title (regular, `visual-design.md` §2).
   - Centre: clock, "Fri 4 Dec 21:42" style (`GetDateFormatEx` short day + day + short month, then the system time
     format), regular weight; date on hover is not needed (it is shown).
   - Right: status items (volume, network, battery; M3) and later the "show the Windows taskbar" button. **The right
@@ -501,7 +651,7 @@ notification-centre click on the clock.
   - The reserved app-bar strip stays 37 px + the island inset.
 - **Start glyph: "dbb" monogram**, our own lettering (no Windows logo), drawn as text in the island's text colour.
 - **Dock: floating**, centred, 6 px above the bottom edge, as wide as its content, radius from the look defaults
-  (about 0.34 × height); hover label as a small glass pill above the icon.
+  (about 0.34 × height); hover label as plain text with a shadow above the icon (changed by `visual-design.md` §1).
 - **Running indicator: bar** under the icon (18 × 3 px, radius 2, 8 px below the icon); the foreground app's bar is
   wider (30 px) and fully opaque; attention (`HSHELL_FLASH`) tints it orange; text and bar colours follow the scheme
   (near-black on light, near-white on dark).
