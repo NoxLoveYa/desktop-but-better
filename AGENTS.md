@@ -20,6 +20,13 @@ desktop-but-better is a native Rust shell for Windows (top bar and dock) with a 
 
 ## Safety
 
+- **Never kill or restart `explorer.exe` without the owner's explicit OK for that run.** Never start `explorer.exe`
+  from an agent shell (`Start-Process explorer`, `explorer.exe`): agent shells run in a job that kills its children when
+  the command ends, so explorer dies again or comes up broken (black taskbar, no wallpaper, no Alt+Tab). To restart
+  it, start it outside the job through Task Scheduler:
+  `schtasks /create /tn dbb-restart-explorer /tr C:\Windows\explorer.exe /sc once /st 23:59 /it /f`,
+  `schtasks /run /tn dbb-restart-explorer`, then `schtasks /delete /tn dbb-restart-explorer /f`. Check with
+  `dbb --diag` that the shell pid's parent is not our shell.
 - The Windows taskbar must always be restorable.
 - Restore it on normal exit, on panic, on crash, and on logoff/shutdown.
 
