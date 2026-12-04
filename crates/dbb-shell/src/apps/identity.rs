@@ -45,7 +45,7 @@ fn hwnd(h: Hwnd) -> HWND {
     HWND(h as *mut _)
 }
 
-fn process_id(h: HWND) -> u32 {
+pub(crate) fn process_id(h: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` is a live local the call writes through.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -75,7 +75,7 @@ fn is_cloaked(h: HWND) -> bool {
 }
 
 /// The AppUserModelID of the window's property store, when it has one [U: availability per app].
-fn aumid(h: HWND) -> Option<String> {
+pub(crate) fn aumid(h: HWND) -> Option<String> {
     // SAFETY: plain calls; the interface and the string are released here. COM must be initialised on the thread
     // (the composition host does it); if it is not, the call fails and the image path is used.
     unsafe {
@@ -89,7 +89,7 @@ fn aumid(h: HWND) -> Option<String> {
 }
 
 /// The full image path of process `pid`, when it can be opened with limited rights.
-fn image_path(pid: u32) -> Option<String> {
+pub(crate) fn image_path(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed before returning; `buf` outlives the call and `len` is its capacity in units.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

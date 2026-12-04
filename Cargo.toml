@@ -15,6 +15,7 @@ members = [
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",
+    "crates/dbb-settings",
 ]
 
 [workspace.package]
@@ -62,6 +63,8 @@ windows = { version = "0.62", features = [
     # dbb-shell W5 (AUMID of a window: its property store).
     "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # dbb-shell W7b (top bar clock: GetDateFormatEx, GetTimeFormatEx).
+    "Win32_Globalization",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

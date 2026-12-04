@@ -42,6 +42,10 @@ pub fn plan(keys: &[String]) -> Apply {
             "top_bar.enabled" | "dock.enabled" | "dock.monitor" | "monitors" => a.bars = true,
             "top_bar.height_px" | "dock.height_px" | "dock.icon_px" | "dock.gap_px" | "dock.padding_px"
             | "dock.bottom_gap_px" | "dock.space" => a.layout = true,
+            // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
+            "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" => {
+                a.layout = true
+            }
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }
@@ -172,8 +176,15 @@ mod tests {
 
     #[test]
     fn keys_nobody_reads_yet_and_an_empty_list_apply_nothing() {
-        assert!(!plan(&keys(&["clock.format", "dock.pinned", "dock.hover_effect", "start_at_signin"])).any());
+        assert!(!plan(&keys(&["clock.format", "start_at_signin"])).any());
         assert!(!plan(&[]).any());
+    }
+
+    #[test]
+    fn the_dock_content_keys_relayout_the_dock() {
+        for k in ["dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running"] {
+            assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
+        }
     }
 
     /// The round trip W4a-1 promised: a file edit becomes changed keys, and the keys become an `Apply`.

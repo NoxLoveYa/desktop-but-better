@@ -9,13 +9,16 @@ mod app;
 mod appbar;
 mod apps;
 mod bar;
+mod clock;
 mod dock;
 mod fullscreen;
 mod glass_window;
 mod guard;
 mod logger;
+mod menu;
 mod monitors;
 mod msgs;
+mod popup;
 mod settings_watch;
 mod top_bar;
 

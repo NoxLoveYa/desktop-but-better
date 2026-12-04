@@ -3,6 +3,9 @@
 //! same rectangle whose window region is the glass shape (`dbb_win::hit_test`). Both are topmost tool windows that never
 //! activate.
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
 use dbb_win::{comp::REQUIRED_EX_STYLE, window::raw_window_rect};
 use windows::{
     core::{w, PCWSTR},
@@ -11,10 +14,12 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW, SetLayeredWindowAttributes,
-                SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW, RegisterClassExW,
+                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
@@ -22,6 +27,99 @@ use windows::{
 };
 
 use dbb_win::backdrop::Rect;
+
+// --- mouse input of the input windows ------------------------------------------------------------------------------
+//
+// The input window is the only one that gets the mouse (the visible window is click-through). Its procedure never
+// touches the app state (see `msgs`): it posts the message the app registered with [`set_input_message`] to the app
+// window. `wParam` = input window handle (32 significant bits) << 32 | the mouse message; `lParam` = the message's own
+// (client position). Moves are coalesced: at most one is in flight and it carries the latest position
+// ([`take_move`]), so a 1000 Hz mouse does not flood the queue.
+
+/// `WM_MOUSELEAVE` (in `Win32::UI::Controls`, which the crate does not enable).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// The app's message for forwarded mouse input; 0 = not set, nothing is forwarded.
+static INPUT_MSG: AtomicU32 = AtomicU32::new(0);
+/// The latest `WM_MOUSEMOVE` as `window << 32 | lParam` (both 32 bits).
+static LAST_MOVE: AtomicU64 = AtomicU64::new(0);
+static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Input windows with `TrackMouseEvent(TME_LEAVE)` armed (it fires once and must be asked again).
+    static TRACKED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Forwards the mouse messages of every input window to the app window as `msg`.
+pub fn set_input_message(msg: u32) {
+    INPUT_MSG.store(msg, Ordering::Release);
+}
+
+/// The packed `wParam` of a forwarded message: (input window, mouse message).
+pub fn unpack_input(wparam: usize) -> (u32, u32) {
+    ((wparam >> 32) as u32, wparam as u32)
+}
+
+/// The latest coalesced move: (input window, `lParam`). Clears the pending flag first, so a move that arrives while
+/// the caller works posts the next message.
+pub fn take_move() -> Option<(u32, isize)> {
+    MOVE_PENDING.store(false, Ordering::Release);
+    let packed = LAST_MOVE.load(Ordering::Acquire);
+    (packed != 0).then_some(((packed >> 32) as u32, packed as u32 as i32 as isize))
+}
+
+fn post_input(wparam: usize, lparam: isize) {
+    let msg = INPUT_MSG.load(Ordering::Acquire);
+    let app = crate::msgs::app_hwnd();
+    if msg != 0 && app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), msg, WPARAM(wparam), LPARAM(lparam)) };
+    }
+}
+
+fn arm_leave(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    let fresh = TRACKED.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.contains(&key) {
+            false
+        } else {
+            t.push(key);
+            true
+        }
+    });
+    if fresh {
+        let mut e = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+        // SAFETY: `e` is a live local of the size passed in `cbSize`.
+        let _ = unsafe { TrackMouseEvent(&mut e) };
+    }
+}
+
+/// The procedure of the input windows: [`default_proc`] plus the forwarding of mouse moves, buttons and leave.
+pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let window = u64::from(hwnd.0 as usize as u32);
+    match msg {
+        WM_MOUSEMOVE => {
+            arm_leave(hwnd);
+            LAST_MOVE.store((window << 32) | u64::from(lp.0 as u32), Ordering::Release);
+            if !MOVE_PENDING.swap(true, Ordering::AcqRel) {
+                post_input(WM_MOUSEMOVE as usize, 0);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+            post_input(((window << 32) | u64::from(msg)) as usize, lp.0);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            TRACKED.with(|t| t.borrow_mut().retain(|h| *h != hwnd.0 as isize));
+            post_input(((window << 32) | u64::from(msg)) as usize, 0);
+            LRESULT(0)
+        }
+        // SAFETY: forwarding the message this procedure was called with.
+        _ => unsafe { default_proc(hwnd, msg, wp, lp) },
+    }
+}
 
 /// A window procedure.
 pub type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -47,7 +145,7 @@ pub unsafe extern "system" fn default_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
 }
 
 /// Registers `class` (once per process; asking again is not an error).
-fn register(class: PCWSTR, proc: WndProc) {
+pub(super) fn register(class: PCWSTR, proc: WndProc) {
     // SAFETY: plain calls; the class name is a literal and the procedure is `extern "system"`.
     unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -66,7 +164,7 @@ fn register(class: PCWSTR, proc: WndProc) {
     }
 }
 
-fn create(class: PCWSTR, ex: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE, rect: Rect) -> Result<HWND, String> {
+pub(super) fn create(class: PCWSTR, ex: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE, rect: Rect) -> Result<HWND, String> {
     // SAFETY: plain calls with literals and values; the window is destroyed by `Pair::destroy`.
     unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -97,7 +195,7 @@ pub struct Pair {
 impl Pair {
     pub fn create(spec: &Spec, rect: Rect) -> Result<Self, String> {
         register(spec.class, spec.proc);
-        register(CLASS_INPUT, default_proc);
+        register(CLASS_INPUT, input_proc);
         let ex = REQUIRED_EX_STYLE | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let visible = create(spec.class, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT, rect)?;
         // SAFETY: our window; the layered window needs its alpha set before it is shown.

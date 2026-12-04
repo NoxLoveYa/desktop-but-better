@@ -1,0 +1,34 @@
+[package]
+name = "dbb-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "dbb-settings.exe: the glass settings window of desktop-but-better (docs/visual-design.md 5): winit + egui on wgpu (DX12), changes written to settings.json at once. Pure parts (pages, row table, edits, model) compile on any OS; the window is Windows only."
+
+[lib]
+name = "dbb_settings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dbb-settings"
+path = "src/main.rs"
+
+[dependencies]
+# Not in [workspace.dependencies] (the root Cargo.toml is limited to the members line for this package).
+dbb-config = { path = "../dbb-config" }
+log = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+dbb-glass = { workspace = true }
+dbb-win = { workspace = true }
+egui = { workspace = true }
+egui-winit = { workspace = true }
+egui-wgpu = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
+windows = { workspace = true }

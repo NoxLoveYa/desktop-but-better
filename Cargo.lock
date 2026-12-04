@@ -364,6 +364,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbb-settings"
+version = "0.1.0"
+dependencies = [
+ "dbb-config",
+ "dbb-glass",
+ "dbb-win",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "log",
+ "pollster",
+ "serde_json",
+ "wgpu",
+ "windows",
+ "winit",
+]
+
+[[package]]
 name = "dbb-shell"
 version = "0.1.0"
 dependencies = [

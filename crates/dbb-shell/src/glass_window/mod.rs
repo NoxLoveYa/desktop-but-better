@@ -39,6 +39,7 @@ mod content;
 mod gpu;
 pub mod look;
 mod native;
+mod popup;
 
 use dbb_glass::RectF;
 use dbb_win::{
@@ -51,7 +52,8 @@ use dbb_win::{
 pub use content::{QuadSpec, TextSpec};
 pub use gpu::{device_lost, release};
 pub use look::{Look, Paint};
-pub use native::{default_proc, Spec};
+pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
+pub use popup::PopupSpec;
 
 use content::Content;
 use gpu::{Outcome, Render};
@@ -87,6 +89,11 @@ impl GlassWindow {
     /// side is made by the first `draw`.
     pub fn new(host: &CompHost, spec: &Spec, rect: Rect) -> Result<Self, String> {
         let pair = native::Pair::create(spec, rect)?;
+        Self::from_pair(host, pair, rect)
+    }
+
+    /// The window of an already made pair (`new`, and the popup mode in `popup.rs`). A failure destroys the pair.
+    fn from_pair(host: &CompHost, pair: native::Pair, rect: Rect) -> Result<Self, String> {
         let hit = HitTest::new(pair.input);
         let dpi = pair.dpi();
         // A failure below drops `window`, which destroys the pair.

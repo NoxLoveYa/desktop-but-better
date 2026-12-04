@@ -27,17 +27,19 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx,
             PeekMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, MSG, MWMO_INPUTAVAILABLE,
-            PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT,
-            WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOUSEMOVE, WM_QUERYENDSESSION, WM_QUIT,
+            WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
 };
 
 use crate::appbar::{self, Placed, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::bar::render;
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
 use crate::dock::placement::{self, Transition};
+use crate::dock::{wm as dock_wm, DockUi};
 use crate::fullscreen::{self, FullscreenState, Step, Watchers, RESTORE_DELAY_MS};
 use crate::guard::{GuardLink, EXIT_RESTART};
 use crate::monitors::{self, MonitorDesc, Policy};
@@ -93,7 +95,13 @@ struct App {
     glass_env: render::Env,
     monitors: Vec<MonitorDesc>,
     top_bars: Vec<BarWindow>,
+    /// What the top bars show and do (W7b): front app, clock, hover, clicks.
+    top: top_bar::TopBars,
     dock: Option<BarWindow>,
+    /// The window tracker (shell hook + WinEvents): the model of running apps for the dock and, later, the top bar.
+    apps: Option<Tracker>,
+    /// The dock's content: items, icons, animations, input.
+    dock_ui: DockUi,
     fullscreen: HashMap<String, FullscreenState>,
     watchers: Watchers,
     exit_code: u32,
@@ -110,7 +118,15 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 arm_relayout(hwnd, RELAYOUT_QUIET_MS);
             } else if wp.0 == SPI_SETHIGHCONTRAST {
                 msgs::post_system();
+            } else if is_intl_change(lp) {
+                // The user's date and time formats changed: the clock text is made again.
+                post_clock();
             }
+            LRESULT(0)
+        }
+        // The system time or time zone changed (sent, so only a post is safe here).
+        WM_TIMECHANGE => {
+            post_clock();
             LRESULT(0)
         }
         WM_APP_APPBAR => {
@@ -129,6 +145,17 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_RESTART => with_app(|a| a.quit(Quit::Restart)),
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(|a| a.on_relayout_timer()),
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(|a| a.on_restore_timer()),
+        // The top bar's clock timer, time and locale changes, Start check (W7b).
+        m if top_bar::owns_message(m, wp.0) => with_app(|a| a.top.on_message(m, wp.0, &mut a.top_bars, &a.settings)),
+        // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').
+        m if m == crate::dock::wm::INPUT => with_app(|a| a.on_input(wp.0, lp.0)),
+        // The dock (W7a): frames, window tracker, icons, launches, the end of a `starting` state, `TaskbarCreated`.
+        WM_TIMER if wp.0 == dock_wm::TIMER_STARTING => with_app(|a| {
+            a.dock_message(dock_wm::TIMER, wp, lp);
+        }),
+        m if dock_wm::owns(m) => with_app(|a| {
+            a.dock_message(m, wp, lp);
+        }),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -163,6 +190,34 @@ fn with_app(f: impl FnOnce(&mut App)) -> LRESULT {
 fn arm_relayout(hwnd: HWND, ms: u32) {
     // SAFETY: our own window; setting the same timer id again restarts it, which is the coalescing.
     unsafe { SetTimer(Some(hwnd), TIMER_RELAYOUT, ms, None) };
+}
+
+/// `WM_SETTINGCHANGE` with `lParam` = "intl": the user changed a regional setting (date and time formats).
+fn is_intl_change(lp: LPARAM) -> bool {
+    let p = lp.0 as *const u16;
+    if p.is_null() {
+        return false;
+    }
+    let mut units: Vec<u16> = Vec::with_capacity(5);
+    for i in 0..5 {
+        // SAFETY: for `WM_SETTINGCHANGE` a non-null `lParam` is a NUL-terminated string; reading stops at the NUL, so a
+        // shorter string is never read past its end.
+        let c = unsafe { p.add(i).read() };
+        if c == 0 {
+            break;
+        }
+        units.push(c);
+    }
+    units == "intl".encode_utf16().collect::<Vec<u16>>()
+}
+
+/// The clock needs its text and timer made again (posted: the sender may be explorer in the middle of our call).
+fn post_clock() {
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(app as *mut _)), top_bar::WM_APP_CLOCK, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
@@ -209,7 +264,39 @@ fn create_app_window() -> Result<HWND, String> {
 }
 
 impl App {
+    /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
+    /// the top bar follows `front` from here (W7b).
+    fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
+        let delta = self.dock_ui.on_message(self.dock.as_mut(), &mut self.apps, msg, wp.0, lp.0);
+        if delta.front {
+            self.sync_fronts();
+        }
+        delta
+    }
+
+    /// The top bars show the front app of their monitor, from the tracker's model.
+    fn sync_fronts(&mut self) {
+        if let Some(tracker) = self.apps.take() {
+            self.sync_top_fronts(tracker.model());
+            self.apps = Some(tracker);
+        }
+    }
+
+    /// `UISettings.AnimationsEnabled` for the dock's animations.
+    fn sync_animations(&mut self) {
+        let on = self._system.as_ref().is_none_or(|s| s.snapshot().animations);
+        self.dock_ui.set_animations(self.dock.as_mut(), on);
+    }
+
     fn start_bars(&mut self) {
+        self.apps = match Tracker::start(self.hwnd.0 as isize, dock_wm::APPS) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                log::error!("window tracking: {e}; the dock shows pinned apps only");
+                None
+            }
+        };
+        self.sync_animations();
         self.monitors = monitors::enumerate();
         log::info!(
             "monitors: {}",
@@ -220,6 +307,7 @@ impl App {
                 .join("; ")
         );
         self.reconcile();
+        self.sync_fronts();
         self.restart_watchers();
         self.on_fullscreen();
     }
@@ -295,6 +383,9 @@ impl App {
                 g.bar_removed(bar.hwnd());
             }
         }
+        if bar.kind() == Kind::TopBar {
+            self.top.forget(&bar.device);
+        }
         drop(bar); // ABM_REMOVE, then the glass tree, then the windows
         self.publish_registered();
     }
@@ -304,12 +395,13 @@ impl App {
         let mut hung = false;
         for bar in &mut self.top_bars {
             if let Some(m) = self.monitors.iter().find(|m| m.device == bar.device) {
-                hung |= top_bar::layout(bar, m, &self.settings.top_bar) == Placed::ExplorerHung;
+                hung |= self.top.layout(bar, m, &self.settings) == Placed::ExplorerHung;
             }
         }
         if let Some(dock) = &mut self.dock {
             if let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) {
-                hung |= crate::dock::placement::layout(dock, m, &self.settings.dock) == Placed::ExplorerHung;
+                let model = self.apps.as_ref().map(Tracker::model);
+                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, model) == Placed::ExplorerHung;
             }
         }
         if hung {
@@ -399,6 +491,7 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
             bar.appbar.forget();
         }
+        self.dock_message(dock_wm::TASKBAR, WPARAM(0), LPARAM(0));
         self.layout_all();
     }
 
@@ -451,6 +544,38 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
             bar.apply_system(look);
         }
+        // The text and plate colours follow the scheme.
+        self.top.refresh(&mut self.top_bars, &self.settings);
+        self.dock_ui.on_look(self.dock.as_mut());
+        self.sync_animations();
+    }
+
+    // --- top bars (W7b) -----------------------------------------------------------------------------------------
+
+    /// A forwarded mouse message of an input window: the top bars take the ones of their windows. A move arrives
+    /// coalesced (`take_move`), every other message carries its own window.
+    fn on_input(&mut self, wp: usize, lp: isize) {
+        let (window, msg) = crate::glass_window::unpack_input(wp);
+        let (window, lp) = if msg == WM_MOUSEMOVE {
+            match crate::glass_window::take_move() {
+                Some(m) => m,
+                None => return,
+            }
+        } else {
+            (window, lp)
+        };
+        if self.top.on_mouse(window, msg, lp, &mut self.top_bars, &self.settings) {
+            return;
+        }
+        // Not a top bar's window: the dock's.
+        self.dock_ui.on_forwarded(self.dock.as_mut(), window, msg, lp);
+    }
+
+    /// The window model changed its front apps or titles (`Delta::front`) or bars were laid out: every top bar shows the
+    /// front app of its monitor. Called by the owner of the window tracker (W7a) with its model.
+    #[allow(dead_code)] // first caller: the dock's tracker handler (W7a)
+    pub(crate) fn sync_top_fronts(&mut self, model: &crate::apps::Model) {
+        self.top.sync_fronts(&mut self.top_bars, &self.settings, model, &self.monitors);
     }
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).
@@ -474,6 +599,12 @@ impl App {
             for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
                 bar.set_look(look);
             }
+            self.top.refresh(&mut self.top_bars, &self.settings);
+            self.dock_ui.on_look(self.dock.as_mut());
+        }
+        // What the top bar shows: the title, the notification icon, the clock format.
+        if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
+            self.top.on_settings(&mut self.top_bars, &self.settings);
         }
     }
 
@@ -494,6 +625,7 @@ impl App {
     /// Everything that must end before the process does: watchers, bars (each takes its reservation back), windows.
     fn shutdown(&mut self) {
         self.watchers.stop();
+        self.apps = None;
         for bar in std::mem::take(&mut self.top_bars) {
             self.retire(bar);
         }
@@ -587,6 +719,8 @@ pub fn run(mode: Mode) -> Result<u32, String> {
     // SAFETY: a plain call with a literal.
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
     msgs::set_app_hwnd(hwnd.0 as isize);
+    // The input windows of the bars forward their mouse messages as this one (W7b top bars, W7a dock).
+    crate::glass_window::set_input_message(crate::dock::wm::INPUT);
 
     let host = match CompHost::new() {
         Ok(h) => h,
@@ -614,6 +748,8 @@ pub fn run(mode: Mode) -> Result<u32, String> {
             None
         }
     };
+    // First start: the Windows taskbar pins become `dock.pinned` (once; `dock.pins_imported`), before the settings load.
+    let _ = crate::actions::import_pins_once();
     let app = App {
         hwnd,
         host,
@@ -624,7 +760,10 @@ pub fn run(mode: Mode) -> Result<u32, String> {
         _system: system,
         monitors: Vec::new(),
         top_bars: Vec::new(),
+        top: top_bar::TopBars::new(),
         dock: None,
+        apps: None,
+        dock_ui: DockUi::new(hwnd.0 as isize),
         fullscreen: HashMap::new(),
         watchers: Watchers::default(),
         exit_code: 0,
