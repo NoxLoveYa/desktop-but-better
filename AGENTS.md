@@ -43,7 +43,13 @@ per-crate `target-dir` or `CARGO_TARGET_DIR`; that would compile wgpu, egui and 
   --all-targets`, the glass-lab PNG hash check, desktop self-tests and gate re-runs) runs only at milestones, when the
   coordinator asks for it. Do not re-run gates or PNG checks that your change cannot affect.
 - Desktop tests (anything that opens windows, moves the mouse or captures the screen) only when the brief asks for
-  them, never while the owner is using the PC.
+  them.
+- While the owner uses the PC (for example a game on the main monitor), desktop tests may run only on the **secondary
+  monitor**: every window we create goes there and never activates or takes the foreground (`WS_EX_NOACTIVATE`,
+  `SW_SHOWNOACTIVATE` / `SWP_NOACTIVATE`, no `SetForegroundWindow`), screen capture targets only that monitor, and
+  nothing moves the mouse or sends input (`SendInput`, `SetCursorPos`). Tests that need input, activation or the
+  primary monitor wait. Builds and GPU tests run at idle priority with 2 jobs
+  (`cmd /c "start /low /b /wait cargo ... -j 2"`).
 - Dependency versions and features live in `[workspace.dependencies]` of the root `Cargo.toml`; members use
   `workspace = true`. A new `windows` feature is added there, never in a member. The libraries build wgpu with DX12 only;
   only `glass-lab` adds `vulkan`. Never run `cargo update` without asking: a changed `png` or `image` version can
