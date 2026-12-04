@@ -59,6 +59,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
     # spikes/shell-host (S1a): effect graph objects, DirectComposition target, UISettings.
     "Graphics_Effects", "UI_ViewManagement", "Win32_Graphics_DirectComposition", "Win32_System_WinRT_Graphics_Direct2D",
+    # dbb-shell W5 (AUMID of a window: its property store).
+    "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

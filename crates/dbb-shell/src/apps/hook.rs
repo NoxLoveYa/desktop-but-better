@@ -1,0 +1,513 @@
+//! The OS side of window tracking, all on the UI thread (docs/shell-design.md 6.2 and 8): the shell hook window
+//! (`RegisterShellHookWindow`, message `SHELLHOOK`) and out-of-context WinEvent hooks. Both only queue a small
+//! [`Raw`] record and post one notification message to the window the caller named; the caller's loop turn then
+//! calls [`Tracker::process`], which reads the facts it needs and feeds the [`Model`]. Nothing here polls.
+//!
+//! Like `app_proc`, the procedures never touch the model: explorer may send us messages while one of our own calls
+//! waits, so a handler must not run inside a procedure.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::time::Instant;
+
+use windows::{
+    core::{w, BOOL, PCWSTR},
+    Win32::{
+        Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
+        UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, EnumWindows, GetAncestor,
+                GetDesktopWindow, GetForegroundWindow, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
+                RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_POPUP,
+            },
+        },
+    },
+};
+
+use super::identity;
+use super::model::{Event, Facts, Model};
+use super::{AppId, Delta, Hwnd, Ms};
+
+const CLASS_NAME: PCWSTR = w!("DesktopButBetter.ShellHook");
+
+// Shell hook codes (`wParam` of SHELLHOOK; `lParam` is the window).
+const HSHELL_WINDOWCREATED: u32 = 1;
+const HSHELL_WINDOWDESTROYED: u32 = 2;
+const HSHELL_WINDOWACTIVATED: u32 = 4;
+const HSHELL_REDRAW: u32 = 6;
+const HSHELL_WINDOWREPLACED: u32 = 13;
+const HSHELL_WINDOWREPLACING: u32 = 14;
+const HSHELL_MONITORCHANGED: u32 = 16;
+const HSHELL_RUDEAPPACTIVATED: u32 = 0x8004;
+const HSHELL_FLASH: u32 = 0x8006;
+
+// WinEvents.
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_HIDE: u32 = 0x8003;
+const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
+const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+const OBJID_WINDOW: i32 = 0;
+const WINEVENT_OUTOFCONTEXT: u32 = 0;
+
+/// Raw records beyond this are dropped and the next [`Tracker::process`] scans every window instead.
+const QUEUE_CAP: usize = 4096;
+
+/// One thing the system reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Raw {
+    /// A shell hook message.
+    Shell { code: u32, hwnd: Hwnd },
+    /// A WinEvent on a window object.
+    Win { event: u32, hwnd: Hwnd },
+}
+
+/// What a [`Raw`] asks of the tracker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Read the window again (new, shown, hidden, cloaked, replaced, redrawn).
+    Refresh(Hwnd),
+    Destroyed(Hwnd),
+    Activated(Hwnd),
+    Flash(Hwnd),
+    /// Read the title of a window we track.
+    Title(Hwnd),
+    /// Read the monitor of a window we track.
+    Monitor(Hwnd),
+    Minimized(Hwnd, bool),
+    Ignore,
+}
+
+/// The pure mapping from what the system reported to what the tracker does.
+pub fn classify(raw: Raw) -> Action {
+    match raw {
+        Raw::Shell { code, hwnd } => match code {
+            HSHELL_WINDOWCREATED | HSHELL_REDRAW | HSHELL_WINDOWREPLACED | HSHELL_WINDOWREPLACING => Action::Refresh(hwnd),
+            HSHELL_WINDOWDESTROYED => Action::Destroyed(hwnd),
+            HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => Action::Activated(hwnd),
+            HSHELL_FLASH => Action::Flash(hwnd),
+            HSHELL_MONITORCHANGED => Action::Monitor(hwnd),
+            _ => Action::Ignore,
+        },
+        Raw::Win { event, hwnd } => match event {
+            EVENT_SYSTEM_FOREGROUND => Action::Activated(hwnd),
+            EVENT_SYSTEM_MOVESIZEEND => Action::Monitor(hwnd),
+            EVENT_SYSTEM_MINIMIZESTART => Action::Minimized(hwnd, true),
+            EVENT_SYSTEM_MINIMIZEEND => Action::Minimized(hwnd, false),
+            EVENT_OBJECT_DESTROY => Action::Destroyed(hwnd),
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => Action::Refresh(hwnd),
+            EVENT_OBJECT_NAMECHANGE => Action::Title(hwnd),
+            _ => Action::Ignore,
+        },
+    }
+}
+
+/// Where the procedures put what they hear. Procedures and the loop run on the same thread.
+#[derive(Default)]
+struct Shared {
+    queue: Vec<Raw>,
+    overflow: bool,
+    /// A notification is on its way; no second one until the queue is taken.
+    posted: bool,
+    notify: Option<(isize, u32)>,
+    shellhook_msg: u32,
+}
+
+thread_local! {
+    static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
+}
+
+fn push(raw: Raw) {
+    SHARED.with(|s| {
+        // A procedure re-entered from inside `push` cannot happen (nothing here pumps messages); if it ever did,
+        // the record is dropped and the overflow flag asks for a scan.
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        if s.queue.len() >= QUEUE_CAP {
+            s.overflow = true;
+        } else {
+            s.queue.push(raw);
+        }
+        if !s.posted {
+            if let Some((hwnd, msg)) = s.notify {
+                s.posted = true;
+                // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    });
+}
+
+fn take_queue() -> (Vec<Raw>, bool) {
+    SHARED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.posted = false;
+        (std::mem::take(&mut s.queue), std::mem::take(&mut s.overflow))
+    })
+}
+
+unsafe extern "system" fn hook_window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let shell = SHARED.with(|s| s.try_borrow().map_or(0, |s| s.shellhook_msg));
+    if msg != 0 && msg == shell {
+        push(Raw::Shell { code: wp.0 as u32, hwnd: lp.0 });
+        return LRESULT(0);
+    }
+    // SAFETY: forwarding the message this procedure was called with.
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    h: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW || id_child != 0 || h.0.is_null() {
+        return;
+    }
+    push(Raw::Win { event, hwnd: h.0 as isize });
+}
+
+fn is_top_level(h: Hwnd) -> bool {
+    // SAFETY: plain calls with a handle by value; `GetAncestor` returns the desktop for a top-level window.
+    unsafe { GetAncestor(HWND(h as *mut _), GA_PARENT) == GetDesktopWindow() }
+}
+
+fn root_owner(h: Hwnd) -> Hwnd {
+    // SAFETY: a plain call with a handle by value.
+    unsafe { GetAncestor(HWND(h as *mut _), GA_ROOTOWNER) }.0 as isize
+}
+
+unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+    // SAFETY: `lp` is the `&mut Vec<isize>` passed by `top_level_windows`, alive for the whole `EnumWindows` call.
+    let list = unsafe { &mut *(lp.0 as *mut Vec<isize>) };
+    list.push(h.0 as isize);
+    BOOL(1)
+}
+
+/// Every top-level window, topmost first.
+fn top_level_windows() -> Vec<Hwnd> {
+    let mut list: Vec<isize> = Vec::with_capacity(128);
+    // SAFETY: the callback only pushes into `list`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize)) };
+    list
+}
+
+/// Owns the hooks and the model. Create it on the UI thread; drop it there.
+pub struct Tracker {
+    model: Model,
+    window: HWND,
+    hooks: Vec<HWINEVENTHOOK>,
+    started: Instant,
+    our_pid: u32,
+}
+
+impl Tracker {
+    /// Installs the shell hook window and the WinEvent hooks, scans the open windows, and from now on posts `msg`
+    /// to `notify_hwnd` whenever [`Tracker::process`] has something to do (at most one message in flight).
+    pub fn start(notify_hwnd: isize, msg: u32) -> Result<Tracker, String> {
+        let window = create_hook_window()?;
+        // SAFETY: a plain call with a literal.
+        let shellhook_msg = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            *s = Shared { notify: Some((notify_hwnd, msg)), shellhook_msg, ..Shared::default() };
+        });
+        // SAFETY: our own window.
+        if !unsafe { RegisterShellHookWindow(window) }.as_bool() {
+            log::warn!("RegisterShellHookWindow failed: the WinEvent hooks are the only source");
+        }
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        let hooks: Vec<HWINEVENTHOOK> = ranges
+            .iter()
+            // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this thread's `SHARED`; an
+            // out-of-context hook runs it from this thread's message loop.
+            .map(|&(lo, hi)| unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT) })
+            .collect();
+        if hooks.iter().any(|h| h.0.is_null()) {
+            let mut t = Tracker { model: Model::new(), window, hooks, started: Instant::now(), our_pid: 0 };
+            t.stop();
+            return Err("SetWinEventHook failed".into());
+        }
+        let mut t = Tracker {
+            model: Model::new(),
+            window,
+            hooks,
+            started: Instant::now(),
+            // SAFETY: no preconditions.
+            our_pid: unsafe { GetCurrentProcessId() },
+        };
+        t.rescan();
+        Ok(t)
+    }
+
+    /// The model: apps, foreground, front app per monitor.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    fn now(&self) -> Ms {
+        self.started.elapsed().as_millis() as Ms
+    }
+
+    /// Takes what the hooks queued and updates the model. Call it on the notification message.
+    pub fn process(&mut self) -> Delta {
+        let (raws, overflow) = take_queue();
+        let mut delta = Delta::default();
+        if overflow {
+            log::warn!("window events overflowed: scanning every window");
+            delta.merge(self.rescan());
+        }
+        let now = self.now();
+        let mut titles: HashSet<Hwnd> = HashSet::new();
+        for raw in raws {
+            let action = classify(raw);
+            if let Action::Title(h) = action {
+                // A burst of name changes: the title is read once, as it is now.
+                if !titles.insert(h) {
+                    continue;
+                }
+            }
+            delta.merge(self.run(action, now));
+        }
+        delta
+    }
+
+    fn run(&mut self, action: Action, now: Ms) -> Delta {
+        match action {
+            Action::Ignore => Delta::default(),
+            Action::Refresh(h) => self.refresh(h, now),
+            Action::Destroyed(h) => self.model.apply(Event::Destroyed(h), now),
+            Action::Activated(h) => {
+                let mut delta = Delta::default();
+                let mut target = h;
+                if h != 0 && !self.model.contains(h) {
+                    // It may be a window whose show we have not handled yet, or a dialog of a tracked window.
+                    delta.merge(self.refresh(h, now));
+                    if !self.model.contains(h) {
+                        let owner = root_owner(h);
+                        if owner != 0 && self.model.contains(owner) {
+                            target = owner;
+                        }
+                    }
+                }
+                delta.merge(self.model.apply(Event::Activated(target), now));
+                delta
+            }
+            Action::Flash(h) => {
+                let mut delta = Delta::default();
+                if !self.model.contains(h) {
+                    delta.merge(self.refresh(h, now));
+                }
+                delta.merge(self.model.apply(Event::Flash(h), now));
+                delta
+            }
+            Action::Title(h) if self.model.contains(h) => {
+                self.model.apply(Event::Title { hwnd: h, title: identity::title(h) }, now)
+            }
+            Action::Monitor(h) if self.model.contains(h) => match identity::monitor_device(h) {
+                Some(monitor) => self.model.apply(Event::Monitor { hwnd: h, monitor }, now),
+                None => Delta::default(),
+            },
+            Action::Minimized(h, minimized) if self.model.contains(h) => {
+                self.model.apply(Event::Minimized { hwnd: h, minimized }, now)
+            }
+            Action::Title(_) | Action::Monitor(_) | Action::Minimized(..) => Delta::default(),
+        }
+    }
+
+    fn refresh(&mut self, h: Hwnd, now: Ms) -> Delta {
+        if h == 0 {
+            return Delta::default();
+        }
+        let tracked = self.model.contains(h);
+        if !tracked && !is_top_level(h) {
+            return Delta::default();
+        }
+        let known: Option<AppId> = self.model.app_of(h).cloned();
+        let facts: Option<Facts> = identity::read(h, self.our_pid, known.as_ref());
+        self.model.apply(Event::Seen { hwnd: h, facts }, now)
+    }
+
+    /// Looks at every window again (start-up, overflow, explorer restart) and takes the foreground window.
+    pub fn rescan(&mut self) -> Delta {
+        let now = self.now();
+        let list: Vec<(Hwnd, Facts)> = top_level_windows()
+            .into_iter()
+            .filter_map(|h| identity::read(h, self.our_pid, self.model.app_of(h)).map(|f| (h, f)))
+            .collect();
+        let mut delta = self.model.apply(Event::Scan(list), now);
+        // SAFETY: no preconditions.
+        let fg = unsafe { GetForegroundWindow() }.0 as isize;
+        delta.merge(self.run(Action::Activated(fg), now));
+        delta
+    }
+
+    /// `TaskbarCreated`: explorer restarted and forgot the shell hook window.
+    pub fn on_taskbar_created(&mut self) -> Delta {
+        // SAFETY: our own window.
+        if !unsafe { RegisterShellHookWindow(self.window) }.as_bool() {
+            log::warn!("RegisterShellHookWindow failed after TaskbarCreated");
+        }
+        self.rescan()
+    }
+
+    /// A launch was started: the dock icon of `id` bounces until its first window (or 10 s).
+    pub fn launched(&mut self, id: AppId) -> Delta {
+        let now = self.now();
+        self.model.apply(Event::Launch(id), now)
+    }
+
+    /// Milliseconds until the next `starting` state ends, for a one-shot timer (at least 1); `None` when no app
+    /// is starting.
+    pub fn next_timeout_ms(&self) -> Option<u32> {
+        let now = self.now();
+        self.model.next_deadline().map(|d| d.saturating_sub(now).clamp(1, u32::MAX as u64) as u32)
+    }
+
+    /// The one-shot timer of [`Tracker::next_timeout_ms`] fired.
+    pub fn on_deadline(&mut self) -> Delta {
+        let now = self.now();
+        self.model.expire(now)
+    }
+
+    fn stop(&mut self) {
+        for hook in self.hooks.drain(..).filter(|h| !h.0.is_null()) {
+            // SAFETY: the handle came from `SetWinEventHook` on this thread.
+            let _ = unsafe { UnhookWinEvent(hook) };
+        }
+        if !self.window.0.is_null() {
+            // SAFETY: our own window, destroyed once.
+            unsafe {
+                let _ = DeregisterShellHookWindow(self.window);
+                let _ = DestroyWindow(self.window);
+            }
+            self.window = HWND::default();
+        }
+        SHARED.with(|s| *s.borrow_mut() = Shared::default());
+    }
+}
+
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn create_hook_window() -> Result<HWND, String> {
+    // SAFETY: plain calls with literals; the procedure is `extern "system"`.
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(hook_window_proc),
+            hInstance: instance.into(),
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return Err("RegisterClassExW(shell hook window) failed".into());
+        }
+        // A hidden top-level window (a message-only window does not get the shell hook messages).
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            CLASS_NAME,
+            w!("desktop-but-better shell hook"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(shell hook window): {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(code: u32) -> Action {
+        classify(Raw::Shell { code, hwnd: 5 })
+    }
+
+    fn win(event: u32) -> Action {
+        classify(Raw::Win { event, hwnd: 5 })
+    }
+
+    #[test]
+    fn shell_hook_codes_map_to_actions() {
+        assert_eq!(shell(HSHELL_WINDOWCREATED), Action::Refresh(5));
+        assert_eq!(shell(HSHELL_REDRAW), Action::Refresh(5));
+        assert_eq!(shell(HSHELL_WINDOWREPLACED), Action::Refresh(5));
+        assert_eq!(shell(HSHELL_WINDOWREPLACING), Action::Refresh(5));
+        assert_eq!(shell(HSHELL_WINDOWDESTROYED), Action::Destroyed(5));
+        assert_eq!(shell(HSHELL_WINDOWACTIVATED), Action::Activated(5));
+        assert_eq!(shell(HSHELL_RUDEAPPACTIVATED), Action::Activated(5));
+        assert_eq!(shell(HSHELL_FLASH), Action::Flash(5));
+        assert_eq!(shell(HSHELL_MONITORCHANGED), Action::Monitor(5));
+        // GETMINRECT, TASKMAN, LANGUAGE, SYSMENU, APPCOMMAND ...
+        for code in [5, 7, 8, 9, 12, 0x8010] {
+            assert_eq!(shell(code), Action::Ignore, "{code}");
+        }
+    }
+
+    #[test]
+    fn win_events_map_to_actions() {
+        assert_eq!(win(EVENT_SYSTEM_FOREGROUND), Action::Activated(5));
+        assert_eq!(win(EVENT_SYSTEM_MOVESIZEEND), Action::Monitor(5));
+        assert_eq!(win(EVENT_SYSTEM_MINIMIZESTART), Action::Minimized(5, true));
+        assert_eq!(win(EVENT_SYSTEM_MINIMIZEEND), Action::Minimized(5, false));
+        assert_eq!(win(EVENT_OBJECT_DESTROY), Action::Destroyed(5));
+        for e in [EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED] {
+            assert_eq!(win(e), Action::Refresh(5), "{e:#x}");
+        }
+        assert_eq!(win(EVENT_OBJECT_NAMECHANGE), Action::Title(5));
+        assert_eq!(win(0x800B), Action::Ignore);
+    }
+
+    #[test]
+    fn a_hook_range_never_includes_the_noisy_location_change() {
+        // EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE is the only object range with more than one event.
+        assert!((EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE).all(|e| e != 0x800B && e != 0x8004));
+    }
+
+    #[test]
+    fn the_queue_posts_one_notification_and_overflow_asks_for_a_scan() {
+        SHARED.with(|s| *s.borrow_mut() = Shared::default());
+        // No notify target: records are queued, nothing is posted.
+        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 1 });
+        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 2 });
+        let (q, overflow) = take_queue();
+        assert_eq!(q.len(), 2);
+        assert!(!overflow);
+        for i in 0..(QUEUE_CAP + 10) {
+            push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: i as isize + 1 });
+        }
+        let (q, overflow) = take_queue();
+        assert_eq!(q.len(), QUEUE_CAP);
+        assert!(overflow);
+        assert!(!take_queue().1);
+    }
+}
