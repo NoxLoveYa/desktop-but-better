@@ -2,8 +2,9 @@
 //! message loop, process handles, build number (docs/taskbar-hide-restore.md 9.1). The only module that may use
 //! `unsafe` and the `windows` crate. Build steps 4 to 7.
 //!
-//! Step 4 is read-only: discovery, `ABM_GETSTATE`, monitors, build number, the single-instance probe. Everything that
-//! changes the desktop (`set_autohide`, `hide_async`, `show_async`, focus) stays a stub until step 5.
+//! Discovery, `ABM_GETSTATE`, monitors, build number and the single-instance probe are read-only (step 4). Step 5 adds
+//! what changes the desktop: `set_autohide` (`ABM_SETSTATE`), `hide_async` / `show_async` (`ShowWindowAsync`) and the
+//! focus move. Only those, and only when the caller (`sweep`) asks.
 //!
 //! The module name shadows the crate, so the crate is written `::windows` here.
 
@@ -13,7 +14,9 @@ use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVers
 use crate::{Error, Result};
 use ::windows::core::{w, PCWSTR};
 use ::windows::Wdk::System::SystemServices::RtlGetVersion;
-use ::windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, RECT};
+use ::windows::Win32::Foundation::{
+    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, RECT, STILL_ACTIVE,
+};
 use ::windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
@@ -21,11 +24,18 @@ use ::windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, 
 use ::windows::Win32::System::Console::{
     AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE,
 };
-use ::windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-use ::windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use ::windows::Win32::System::SystemInformation::{GetTickCount64, OSVERSIONINFOW};
+use ::windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, GetProcessTimes, OpenMutexW, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+};
 use ::windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use ::windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
-use ::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsHungAppWindow};
+use ::windows::Win32::UI::Shell::{
+    SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
+};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SetForegroundWindow, ShowWindowAsync, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
+};
 use ::windows::core::BOOL;
 use std::mem::size_of;
 
@@ -73,8 +83,7 @@ impl Shell for WinShell {
     }
 
     fn is_hung(&self, t: &Taskbar) -> bool {
-        // SAFETY: IsHungAppWindow accepts any handle value and does not wait on the window.
-        unsafe { IsHungAppWindow(wnd::hwnd(t.hwnd)) }.as_bool()
+        wnd::is_hung(t.hwnd)
     }
 
     fn autohide(&self) -> Option<bool> {
@@ -84,16 +93,35 @@ impl Shell for WinShell {
         Some(abm_state() & ABS_AUTOHIDE as usize != 0)
     }
 
-    fn set_autohide(&self, _on: bool) -> Result<()> {
-        Err(Error::NotImplemented("set_autohide (build step 5)"))
+    /// `ABM_SETSTATE` on the primary taskbar (3.2). Synchronous call into explorer: the caller checks `is_hung` first.
+    /// `ABS_ALWAYSONTOP` is always set (always on since Windows 7); only `ABS_AUTOHIDE` follows `on`. The call always
+    /// returns TRUE, so its result says nothing; the confirm check reads the state later.
+    fn set_autohide(&self, on: bool) -> Result<()> {
+        let primary = self
+            .cache
+            .iter()
+            .find(|t| t.is_primary)
+            .ok_or(Error::Os { code: 0, op: "ABM_SETSTATE (no primary taskbar)" })?;
+        let flags = ABS_ALWAYSONTOP | if on { ABS_AUTOHIDE } else { 0 };
+        let mut data = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: wnd::hwnd(primary.hwnd),
+            lParam: LPARAM(flags as isize),
+            ..Default::default()
+        };
+        // SAFETY: `data` outlives the call; `cbSize` and `hWnd` are set as ABM_SETSTATE requires.
+        unsafe { SHAppBarMessage(ABM_SETSTATE, &mut data) };
+        Ok(())
     }
 
-    fn hide_async(&self, _t: &Taskbar) -> Result<()> {
-        Err(Error::NotImplemented("hide_async (build step 5)"))
+    /// `ShowWindowAsync(SW_HIDE)`: posts the request to the window's thread, never blocks on explorer (5.7 rule 4).
+    fn hide_async(&self, t: &Taskbar) -> Result<()> {
+        show_async_cmd(t, SW_HIDE, "ShowWindowAsync(SW_HIDE)")
     }
 
-    fn show_async(&self, _t: &Taskbar) -> Result<()> {
-        Err(Error::NotImplemented("show_async (build step 5)"))
+    /// `ShowWindowAsync(SW_SHOWNA)`: shows without activating (5.8 step 4).
+    fn show_async(&self, t: &Taskbar) -> Result<()> {
+        show_async_cmd(t, SW_SHOWNA, "ShowWindowAsync(SW_SHOWNA)")
     }
 
     fn taskbar_is_foreground(&self) -> bool {
@@ -102,8 +130,79 @@ impl Shell for WinShell {
         fg != 0 && self.cache.iter().any(|t| t.hwnd == fg)
     }
 
+    /// 5.3: `SetForegroundWindow(desktop)`, then check `GetForegroundWindow` once. If that failed and the taskbar is not
+    /// hung, retry with our thread attached to the taskbar's thread, detached right after. No input is synthesized,
+    /// nothing sleeps.
     fn move_focus_to_desktop(&self) -> Result<()> {
-        Err(Error::NotImplemented("move_focus_to_desktop (build step 5)"))
+        let target = wnd::shell_window();
+        if target == 0 {
+            return Err(Error::Os { code: 0, op: "SetForegroundWindow (no desktop window)" });
+        }
+        if try_set_foreground(target) {
+            return Ok(());
+        }
+        // The window that has the focus now is the taskbar (the caller checked `taskbar_is_foreground`).
+        // SAFETY: no arguments.
+        let fg = wnd::raw(unsafe { GetForegroundWindow() });
+        if fg != 0 && !wnd::is_hung(fg) {
+            let (_, taskbar_tid) = wnd::pid_tid(fg);
+            // SAFETY: no arguments.
+            let our_tid = unsafe { GetCurrentThreadId() };
+            if taskbar_tid != 0 && taskbar_tid != our_tid {
+                // SAFETY: both ids are thread ids; the attached section is these two calls only (5.3 step 3).
+                unsafe {
+                    let attached = AttachThreadInput(our_tid, taskbar_tid, true).as_bool();
+                    let ok = try_set_foreground(target);
+                    if attached {
+                        let _ = AttachThreadInput(our_tid, taskbar_tid, false);
+                    }
+                    if ok {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err(Error::Os { code: 0, op: "SetForegroundWindow (the focus did not move)" })
+    }
+}
+
+/// `SetForegroundWindow(target)`, then trust only `GetForegroundWindow() == target` (the return value can mislead).
+fn try_set_foreground(target: isize) -> bool {
+    // SAFETY: plain calls; any handle value is accepted.
+    unsafe {
+        let _ = SetForegroundWindow(wnd::hwnd(target));
+        wnd::raw(GetForegroundWindow()) == target
+    }
+}
+
+fn show_async_cmd(t: &Taskbar, cmd: SHOW_WINDOW_CMD, op: &'static str) -> Result<()> {
+    // SAFETY: ShowWindowAsync accepts any handle value; it posts a request and does not wait for the window.
+    if unsafe { ShowWindowAsync(wnd::hwnd(t.hwnd), cmd) }.as_bool() {
+        Ok(())
+    } else {
+        Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op })
+    }
+}
+
+/// `GetTickCount64`: monotonic milliseconds (5.6).
+pub fn now_ms() -> u64 {
+    // SAFETY: no arguments.
+    unsafe { GetTickCount64() }
+}
+
+/// Creation time of the live process `pid` as a `FILETIME` u64 (6.1). `None` if it cannot be opened, or has exited
+/// (a handle held by someone else keeps an exited process openable, so the exit code is checked).
+pub fn process_created(pid: u32) -> Option<u64> {
+    // SAFETY: the handle is closed below; every out-pointer outlives its call.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(process, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let mut created = FILETIME::default();
+        let (mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let times = GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(process);
+        (alive && times).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 }
 
@@ -157,7 +256,7 @@ fn monitors() -> Vec<MonitorInfo> {
 }
 
 /// The mutex exists (probe only: `OpenMutexW`, never create). Access denied also means it exists.
-fn instance_running() -> bool {
+pub fn instance_running() -> bool {
     // SAFETY: the name is a NUL-terminated literal; the handle is closed at once.
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, MUTEX_NAME) } {
         Ok(h) => {

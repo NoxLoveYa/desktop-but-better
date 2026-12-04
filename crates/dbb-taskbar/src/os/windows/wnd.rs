@@ -10,7 +10,7 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetShellWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible,
+    IsHungAppWindow, IsWindow, IsWindowVisible,
 };
 use std::ffi::c_void;
 
@@ -36,6 +36,11 @@ pub fn is_window(h: isize) -> bool {
 pub fn is_visible(h: isize) -> bool {
     // SAFETY: IsWindowVisible accepts any handle value.
     unsafe { IsWindowVisible(hwnd(h)) }.as_bool()
+}
+
+pub fn is_hung(h: isize) -> bool {
+    // SAFETY: IsHungAppWindow accepts any handle value and does not wait on the window.
+    unsafe { IsHungAppWindow(hwnd(h)) }.as_bool()
 }
 
 pub fn class_name(h: isize) -> String {

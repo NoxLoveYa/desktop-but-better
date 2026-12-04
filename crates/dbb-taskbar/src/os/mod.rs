@@ -105,6 +105,42 @@ pub fn snapshot() -> Result<Snapshot> {
     Err(crate::Error::NotImplemented("snapshot (Windows only)"))
 }
 
+/// Monotonic milliseconds for `policy` (`GetTickCount64`).
+#[cfg(windows)]
+pub fn now_ms() -> u64 {
+    windows::now_ms()
+}
+
+#[cfg(not(windows))]
+pub fn now_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Creation time (`FILETIME` as u64) of the live process `pid`; `None` if it is gone or cannot be queried (6.1).
+#[cfg(windows)]
+pub fn process_created(pid: u32) -> Option<u64> {
+    windows::process_created(pid)
+}
+
+#[cfg(not(windows))]
+pub fn process_created(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// The single-instance mutex exists (probe only, never creates it).
+#[cfg(windows)]
+pub fn instance_running() -> bool {
+    windows::instance_running()
+}
+
+#[cfg(not(windows))]
+pub fn instance_running() -> bool {
+    false
+}
+
 /// Make `println!` reach the console that started a GUI-subsystem build (release `dbb.exe`). No-op elsewhere.
 #[cfg(windows)]
 pub fn attach_parent_console() {

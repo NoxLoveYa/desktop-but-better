@@ -1,2 +1,1135 @@
 //! Glue: runs a hide sweep (5.2), an auto-hide check (6.7) or a restore (5.8) through the [`crate::os::Shell`] trait
 //! and `policy` (docs/taskbar-hide-restore.md). Build step 5. Compiles and tests on any OS with a `FakeShell`.
+//!
+//! The caller (step 6: the message loop) owns the clock and the timers. Methods take `now` (milliseconds) and return
+//! the delays to arm.
+
+use crate::os::{Shell, Taskbar};
+use crate::policy::{AutohideTracker, BackoffEntry, Observation, Policy, ReassertTimer, SweepGate, Timings, WriteGate, WriteOutcome};
+use crate::state::{self, StateFile, Startup};
+use crate::{Error, RestoreOutcome, Result};
+use std::path::PathBuf;
+
+/// Where the state file lives (6.1). A trait so tests can watch the order of writes against the shell calls.
+pub trait StateStore {
+    /// `None` when the file does not exist.
+    fn read(&self) -> Result<Option<String>>;
+    /// Atomic: the old content or the new one is always there.
+    fn write(&self, s: &StateFile) -> Result<()>;
+    /// Not an error when the file is already gone.
+    fn delete(&self) -> Result<()>;
+}
+
+/// The state file on disk: `%LOCALAPPDATA%\desktop-but-better\taskbar-state.txt` (6.1).
+#[derive(Debug, Clone)]
+pub struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// The default location, `None` when `LOCALAPPDATA` is not set.
+    pub fn default_location() -> Option<Self> {
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        Some(Self::new(PathBuf::from(base).join("desktop-but-better").join("taskbar-state.txt")))
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl StateStore for FileStore {
+    fn read(&self) -> Result<Option<String>> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write(&self, s: &StateFile) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut tmp = self.path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, state::serialize(s))?;
+        // MoveFileExW with MOVEFILE_REPLACE_EXISTING on Windows (6.1).
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// Who writes the state file: this process (6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub pid: u32,
+    /// Process creation time (`FILETIME` as u64).
+    pub created: u64,
+}
+
+/// Result of [`Guard::start`].
+pub enum Started<S: Shell, T: StateStore> {
+    /// The state file is written; the guard may now change the desktop.
+    Guard(Box<Guard<S, T>>),
+    /// The state file names a live process: change nothing and exit (6.1).
+    AnotherInstance,
+    /// No taskbar yet (explorer starting or gone): nothing read, nothing written. Retry when one appears.
+    NoTaskbar,
+}
+
+/// How a call to [`Guard::hide_sweep`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SweepOutcome {
+    /// Steps 2 to 8 ran (some may have had nothing to do).
+    #[default]
+    Ran,
+    /// A sweep was already running; it will ask for a rerun.
+    Reentered,
+    /// Fight breaker back-off (5.6); `arm_timer_ms` is `Some` only for the first sweep of a back-off.
+    BackOff { arm_timer_ms: Option<u64> },
+    /// No taskbar (explorer not up).
+    NoTaskbars,
+}
+
+/// What a hide sweep did and what the caller must arm.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SweepReport {
+    pub outcome: SweepOutcome,
+    /// Windows we asked to hide.
+    pub hid: usize,
+    pub autohide_written: bool,
+    pub focus_moved: bool,
+    /// Arm the settle timer for this long (restarts the schedule). The first settle also runs the confirm check.
+    pub settle_ms: Option<u64>,
+    /// The write was held back (rate limit or re-assert delay): sweep again after this long.
+    pub write_retry_ms: Option<u64>,
+    pub backoff: Option<BackoffEntry>,
+    /// Arm or cancel the re-assert timer after an inline auto-hide check.
+    pub reassert: Option<ReassertTimer>,
+    /// A request came in while the sweep ran: the caller requests another sweep.
+    pub rerun: bool,
+}
+
+/// What a restore did (5.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreReport {
+    /// Taskbars found fresh.
+    pub taskbars: usize,
+    /// `ABM_SETSTATE` was sent with this value; `None` when the state already matched, when the auto-hide setting is to
+    /// be left alone, or when the send was skipped.
+    pub autohide_set: Option<bool>,
+    /// The auto-hide value the restore put or left in place (`None` when it was left alone: no state file).
+    pub target: Option<bool>,
+    /// Hidden windows we asked to show.
+    pub shown: usize,
+    /// The primary taskbar is hung: the synchronous app-bar write was skipped (5.7 rule 6).
+    pub skipped_hung: bool,
+    /// The app-bar write failed.
+    pub autohide_failed: bool,
+}
+
+impl RestoreReport {
+    /// Everything that had to happen did: safe to delete the state file.
+    pub fn complete(&self) -> bool {
+        self.taskbars > 0 && !self.skipped_hung && !self.autohide_failed
+    }
+}
+
+/// Restore procedure of 5.8 steps 2 to 4 (the caller kills hooks and timers first, and deletes the file after).
+///
+/// `restore_autohide`: the value from the state file, or `None` to leave the auto-hide setting alone and only show
+/// hidden windows (no state file, 6.6 step 3). With `Some`, the value put back is the restore rule `restore && current`.
+/// Idempotent: nothing is sent when the state already matches or every taskbar is visible.
+pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Option<bool>) -> RestoreReport {
+    shell.invalidate(); // find the taskbars fresh, never trust the cache
+    let taskbars: Vec<Taskbar> = shell.taskbars().to_vec();
+    let mut report = RestoreReport {
+        taskbars: taskbars.len(),
+        autohide_set: None,
+        target: None,
+        shown: 0,
+        skipped_hung: false,
+        autohide_failed: false,
+    };
+    if taskbars.is_empty() {
+        return report;
+    }
+
+    if let Some(restore) = restore_autohide {
+        let hung = taskbars.iter().find(|t| t.is_primary).is_some_and(|t| shell.is_hung(t));
+        if hung {
+            report.skipped_hung = true;
+            log::warn!("restore: primary taskbar is hung, ABM_SETSTATE skipped");
+        } else if let Some(current) = shell.autohide() {
+            let target = state::restore_value(restore, current);
+            report.target = Some(target);
+            if current != target {
+                match shell.set_autohide(target) {
+                    Ok(()) => {
+                        report.autohide_set = Some(target);
+                        log::info!("restore: ABM_SETSTATE auto-hide {}", on_off(target));
+                    }
+                    Err(e) => {
+                        report.autohide_failed = true;
+                        log::error!("restore: ABM_SETSTATE failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    for t in &taskbars {
+        if !shell.is_visible(t) {
+            match shell.show_async(t) {
+                Ok(()) => report.shown += 1,
+                Err(e) => log::debug!("restore: show failed (window gone?): {e}"),
+            }
+        }
+    }
+    log::info!("restore: {report:?}");
+    report
+}
+
+/// `dbb --restore` without the single-instance check (6.6 steps 2 and 3): read the file, apply the restore rule, show
+/// the hidden windows, delete the file. Safe to run twice.
+///
+/// `Err(Error::Incomplete)` when there is no taskbar, or explorer is hung, or the app-bar write failed: the file is
+/// kept so the next try still knows the original.
+pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(shell: &mut S, store: &T) -> Result<RestoreOutcome> {
+    let (restore, had_file) = match store.read()? {
+        None => (None, false),
+        Some(text) => match state::parse(&text) {
+            Ok(s) => (Some(s.restore_autohide), true),
+            Err(e) => {
+                // Cannot know the original: do not guess (6.6 step 3). Show only; the file is junk, drop it.
+                log::error!("restore: unparsable state file ({e}); leaving the auto-hide setting alone");
+                (None, true)
+            }
+        },
+    };
+    let report = restore_taskbars(shell, restore);
+    if report.taskbars == 0 {
+        return Err(Error::Incomplete("no taskbar found; explorer is not up. State file kept"));
+    }
+    if report.skipped_hung {
+        return Err(Error::Incomplete("the taskbar is hung; app-bar write skipped. State file kept"));
+    }
+    if report.autohide_failed {
+        return Err(Error::Incomplete("ABM_SETSTATE failed. State file kept"));
+    }
+    if had_file {
+        store.delete()?;
+    }
+    Ok(match (restore, report.shown) {
+        (Some(_), shown) => RestoreOutcome::Restored { autohide: report.target.unwrap_or(false), shown },
+        (None, 0) if !had_file => RestoreOutcome::NothingToRestore,
+        (None, shown) => RestoreOutcome::ShownOnly { shown },
+    })
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
+}
+
+/// One guard: the shell, the state store, the policy and the auto-hide tracker, owned by the main thread (9.3).
+pub struct Guard<S: Shell, T: StateStore> {
+    shell: S,
+    store: T,
+    me: Identity,
+    policy: Policy,
+    tracker: AutohideTracker,
+    /// The tracker's `restore_autohide` changed and the state file write failed: retry before any `ABM_SETSTATE`.
+    state_dirty: bool,
+}
+
+impl<S: Shell, T: StateStore> Guard<S, T> {
+    /// Start-up (6.1): startup selection, then the state file is written **before** any change. Reads
+    /// `ABM_GETSTATE` once. A failed state file write is an error and nothing has changed.
+    ///
+    /// `process_created(pid)`: creation time of the live process `pid`, `None` if it is gone.
+    pub fn start(
+        mut shell: S,
+        store: T,
+        timings: Timings,
+        me: Identity,
+        process_created: impl FnOnce(u32) -> Option<u64>,
+    ) -> Result<Started<S, T>> {
+        shell.taskbars();
+        let Some(current) = shell.autohide() else { return Ok(Started::NoTaskbar) };
+        let text = store.read()?;
+        let startup = state::select_startup(text.as_deref(), current, process_created);
+        match startup {
+            Startup::AnotherInstance => {
+                log::warn!("another instance is running (state file names a live process); changing nothing");
+                return Ok(Started::AnotherInstance);
+            }
+            Startup::Fresh { .. } => log::info!("start: fresh, original auto-hide {}", on_off(current)),
+            Startup::Recovered { restore_autohide } => {
+                log::warn!("recovered from unclean exit; original auto-hide {}", on_off(restore_autohide));
+            }
+            Startup::Corrupt { restore_autohide } => {
+                log::error!("state file unparsable; taking the current auto-hide {}", on_off(restore_autohide));
+            }
+        }
+        let Some(restore) = startup.restore_autohide() else { return Ok(Started::AnotherInstance) };
+        // 6.1: saved before the first ABM_SETSTATE or SW_HIDE. If this fails we have changed nothing.
+        store.write(&StateFile { pid: me.pid, pid_created: me.created, restore_autohide: restore })?;
+
+        // Every `restore` above is `<= current`, so the 6.7 step 4 precondition (cache off => restore off) holds.
+        let mut tracker = AutohideTracker::new(restore, timings);
+        // Seed the cache with the value just read (first read adopts nothing): a sweep never reads ABM_GETSTATE itself.
+        tracker.observe(current, 0);
+        Ok(Started::Guard(Box::new(Self { shell, store, me, policy: Policy::new(timings), tracker, state_dirty: false })))
+    }
+
+    /// The value every restore path puts back (6.7).
+    pub fn restore_autohide(&self) -> bool {
+        self.tracker.restore_autohide()
+    }
+
+    /// The next check is the confirm check: run [`Guard::check_autohide`] with the first settle timer (5.5).
+    pub fn confirm_pending(&self) -> bool {
+        self.tracker.confirm_pending()
+    }
+
+    pub fn policy_mut(&mut self) -> &mut Policy {
+        &mut self.policy
+    }
+
+    pub fn tracker(&self) -> &AutohideTracker {
+        &self.tracker
+    }
+
+    /// New explorer instance (`TaskbarCreated`, 5.4).
+    pub fn explorer_restarted(&mut self) {
+        self.shell.invalidate();
+        self.tracker.explorer_restarted();
+    }
+
+    fn primary(&mut self) -> Option<Taskbar> {
+        self.shell.taskbars().iter().find(|t| t.is_primary).cloned()
+    }
+
+    fn persist(&mut self) -> Result<()> {
+        self.store.write(&StateFile {
+            pid: self.me.pid,
+            pid_created: self.me.created,
+            restore_autohide: self.tracker.restore_autohide(),
+        })
+    }
+
+    /// Auto-hide check (6.7 step 2): the only place that reads `ABM_GETSTATE`. Returns `None` when it was skipped (no
+    /// primary taskbar, or hung): the cache stays and the next trigger tries again. An adopted change is written to the
+    /// state file here, before the caller can send any `ABM_SETSTATE`.
+    pub fn check_autohide(&mut self, now: u64) -> Result<Option<Observation>> {
+        let Some(primary) = self.primary() else { return Ok(None) };
+        if self.shell.is_hung(&primary) {
+            log::debug!("auto-hide check skipped: primary taskbar is hung");
+            return Ok(None);
+        }
+        let Some(current) = self.shell.autohide() else { return Ok(None) };
+        let obs = self.tracker.observe(current, now);
+        if let Some(v) = obs.adopted {
+            log::info!("adopted auto-hide change: {}", on_off(v));
+            self.state_dirty = true;
+        }
+        match obs.write {
+            Some(WriteOutcome::Confirmed) => log::debug!("auto-hide write confirmed"),
+            Some(WriteOutcome::Unconfirmed { attempts, capped }) => {
+                log::warn!("auto-hide write not confirmed (attempt {attempts})");
+                if capped {
+                    log::error!("auto-hide write capped: something blocks it; no more writes for this explorer");
+                }
+            }
+            None => {}
+        }
+        if self.state_dirty {
+            self.persist()?; // stays dirty on failure; retried by the next sweep before any write
+            self.state_dirty = false;
+        }
+        Ok(Some(obs))
+    }
+
+    /// Hide sweep of 5.2. Runs on the main thread from the sweep message; never from the WinEvent callback.
+    pub fn hide_sweep(&mut self, now: u64) -> SweepReport {
+        let mut report = SweepReport::default();
+        match self.policy.begin_sweep(now) {
+            SweepGate::Reentered => {
+                report.outcome = SweepOutcome::Reentered;
+                return report;
+            }
+            SweepGate::BackOff { arm_timer_ms } => {
+                report.outcome = SweepOutcome::BackOff { arm_timer_ms };
+                return report;
+            }
+            SweepGate::Run => {}
+        }
+        self.sweep_inner(now, &mut report);
+        report.rerun = self.policy.end_sweep();
+        report
+    }
+
+    fn sweep_inner(&mut self, now: u64, report: &mut SweepReport) {
+        // 2. Taskbars (cache refreshed when stale).
+        let taskbars: Vec<Taskbar> = self.shell.taskbars().to_vec();
+        if taskbars.is_empty() {
+            report.outcome = SweepOutcome::NoTaskbars;
+            return;
+        }
+        let primary = taskbars.iter().find(|t| t.is_primary).cloned();
+        let hung = primary.as_ref().is_some_and(|p| self.shell.is_hung(p));
+
+        // Cached auto-hide unknown (first sweep after an explorer restart): run the check inline first.
+        if self.tracker.cached().is_none() {
+            match self.check_autohide(now) {
+                Ok(Some(obs)) => report.reassert = Some(obs.timer),
+                Ok(None) => {}
+                Err(e) => log::error!("auto-hide check: state file write failed: {e}"),
+            }
+        }
+
+        // 3. Visible windows; stop if there is nothing to hide and nothing to write.
+        let visible: Vec<Taskbar> = taskbars.iter().filter(|t| self.shell.is_visible(t)).cloned().collect();
+        let gate = if primary.is_some() && !hung { self.tracker.write_gate(now) } else { WriteGate::Unknown };
+        let write_now = matches!(gate, WriteGate::Allowed);
+        match gate {
+            WriteGate::RateLimited { retry_in_ms } | WriteGate::Reassert { retry_in_ms } => {
+                report.write_retry_ms = Some(retry_in_ms);
+            }
+            WriteGate::CapReached => log::debug!("auto-hide write skipped: attempt cap reached"),
+            _ => {}
+        }
+        if visible.is_empty() && !write_now {
+            return;
+        }
+
+        // 5. Auto-hide first: its state change re-shows the taskbar, and we want that before our hide. Only after the
+        //    state file holds the current restore value (an adoption whose write failed is retried here).
+        if write_now && self.state_dirty {
+            match self.persist() {
+                Ok(()) => self.state_dirty = false,
+                Err(e) => log::error!("state file write failed; auto-hide not set this sweep: {e}"),
+            }
+        }
+        if write_now && !self.state_dirty {
+            if let Some(p) = &primary {
+                // An attempt counts even if the call fails: a failing call ends at the attempt cap.
+                if let Err(e) = self.shell.set_autohide(true) {
+                    log::warn!("ABM_SETSTATE failed: {e}");
+                }
+                self.tracker.note_write(now);
+                report.autohide_written = true;
+                log::info!("ABM_SETSTATE auto-hide on (primary {:#x})", p.hwnd);
+            }
+        }
+
+        // Steps 6 and 7 are for windows that are shown; "step 5 only" otherwise.
+        if !visible.is_empty() {
+            // 6. Focus: explorer keeps a focused taskbar shown (5.3).
+            if !hung && self.shell.taskbar_is_foreground() && self.policy.try_focus_move(now) {
+                match self.shell.move_focus_to_desktop() {
+                    Ok(()) => {
+                        report.focus_moved = true;
+                        log::info!("focus moved to the desktop");
+                    }
+                    Err(e) => log::warn!("focus move failed: {e}"),
+                }
+            }
+            // 7. Hide.
+            for t in &visible {
+                match self.shell.hide_async(t) {
+                    Ok(()) => report.hid += 1,
+                    Err(e) => log::debug!("hide failed (window gone?): {e}"),
+                }
+            }
+        }
+
+        // 8. Fight breaker bookkeeping and the settle check.
+        if report.hid > 0 {
+            let h = self.policy.note_hide(now);
+            report.settle_ms = Some(h.settle_delay_ms);
+            if let Some(b) = h.backoff {
+                log::warn!("fight breaker: {} hiding sweeps in the window, back-off {} ms", b.hides, b.delay_ms);
+            }
+            report.backoff = h.backoff;
+        } else if report.autohide_written {
+            report.settle_ms = Some(self.policy.arm_settle());
+        }
+    }
+
+    /// Restore (5.8 steps 2 to 5). The caller has already unhooked and killed its timers (step 1). Deletes the state
+    /// file only when everything went through; otherwise `Err(Error::Incomplete)` and the file stays.
+    pub fn restore(&mut self) -> Result<RestoreReport> {
+        let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
+        if !report.complete() {
+            return Err(Error::Incomplete("restore did not complete; state file kept"));
+        }
+        self.store.delete()?;
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Ev {
+        GetState,
+        SetAutohide(bool),
+        Hide(isize),
+        Show(isize),
+        Focus,
+        StateWrite { restore: bool },
+        StateDelete,
+    }
+
+    struct Win {
+        tb: Taskbar,
+        visible: bool,
+    }
+
+    struct World {
+        events: Vec<Ev>,
+        autohide: bool,
+        windows: Vec<Win>,
+        hung: bool,
+        foreground_taskbar: bool,
+        /// A policy that ignores our write.
+        ignore_set: bool,
+        /// `ShowWindowAsync` fails (window gone).
+        fail_hide: bool,
+        file: Option<String>,
+        fail_state_write: bool,
+    }
+
+    type W = Rc<RefCell<World>>;
+
+    fn world(autohide: bool, taskbars: usize) -> W {
+        let windows = (0..taskbars)
+            .map(|i| Win { tb: Taskbar { hwnd: 0x100 + i as isize, is_primary: i == 0 }, visible: true })
+            .collect();
+        Rc::new(RefCell::new(World {
+            events: vec![],
+            autohide,
+            windows,
+            hung: false,
+            foreground_taskbar: false,
+            ignore_set: false,
+            fail_hide: false,
+            file: None,
+            fail_state_write: false,
+        }))
+    }
+
+    struct FakeShell {
+        w: W,
+        cache: Vec<Taskbar>,
+    }
+
+    impl FakeShell {
+        fn new(w: &W) -> Self {
+            Self { w: w.clone(), cache: vec![] }
+        }
+    }
+
+    impl Shell for FakeShell {
+        fn taskbars(&mut self) -> &[Taskbar] {
+            self.cache = self.w.borrow().windows.iter().map(|x| x.tb.clone()).collect();
+            &self.cache
+        }
+        fn invalidate(&mut self) {}
+        fn is_visible(&self, t: &Taskbar) -> bool {
+            self.w.borrow().windows.iter().any(|x| x.tb == *t && x.visible)
+        }
+        fn is_hung(&self, _t: &Taskbar) -> bool {
+            self.w.borrow().hung
+        }
+        fn autohide(&self) -> Option<bool> {
+            let mut w = self.w.borrow_mut();
+            if w.windows.is_empty() {
+                return None;
+            }
+            w.events.push(Ev::GetState);
+            Some(w.autohide)
+        }
+        fn set_autohide(&self, on: bool) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.events.push(Ev::SetAutohide(on));
+            if !w.ignore_set {
+                w.autohide = on;
+            }
+            Ok(())
+        }
+        fn hide_async(&self, t: &Taskbar) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.events.push(Ev::Hide(t.hwnd));
+            if w.fail_hide {
+                return Err(Error::Os { code: 1400, op: "ShowWindowAsync" });
+            }
+            for x in w.windows.iter_mut().filter(|x| x.tb == *t) {
+                x.visible = false;
+            }
+            Ok(())
+        }
+        fn show_async(&self, t: &Taskbar) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.events.push(Ev::Show(t.hwnd));
+            for x in w.windows.iter_mut().filter(|x| x.tb == *t) {
+                x.visible = true;
+            }
+            Ok(())
+        }
+        fn taskbar_is_foreground(&self) -> bool {
+            self.w.borrow().foreground_taskbar
+        }
+        fn move_focus_to_desktop(&self) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.events.push(Ev::Focus);
+            w.foreground_taskbar = false;
+            Ok(())
+        }
+    }
+
+    struct FakeStore(W);
+
+    impl StateStore for FakeStore {
+        fn read(&self) -> Result<Option<String>> {
+            Ok(self.0.borrow().file.clone())
+        }
+        fn write(&self, s: &StateFile) -> Result<()> {
+            let mut w = self.0.borrow_mut();
+            if w.fail_state_write {
+                return Err(Error::StateFile("disk full".into()));
+            }
+            w.events.push(Ev::StateWrite { restore: s.restore_autohide });
+            w.file = Some(state::serialize(s));
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            let mut w = self.0.borrow_mut();
+            w.events.push(Ev::StateDelete);
+            w.file = None;
+            Ok(())
+        }
+    }
+
+    const ME: Identity = Identity { pid: 10, created: 99 };
+
+    fn start(w: &W) -> Box<Guard<FakeShell, FakeStore>> {
+        match Guard::start(FakeShell::new(w), FakeStore(w.clone()), Timings::default(), ME, |_| None).unwrap() {
+            Started::Guard(g) => g,
+            _ => panic!("expected a guard"),
+        }
+    }
+
+    fn take(w: &W) -> Vec<Ev> {
+        std::mem::take(&mut w.borrow_mut().events)
+    }
+
+    fn count(evs: &[Ev], f: impl Fn(&Ev) -> bool) -> usize {
+        evs.iter().filter(|e| f(e)).count()
+    }
+
+    fn pos(evs: &[Ev], e: &Ev) -> usize {
+        evs.iter().position(|x| x == e).unwrap_or_else(|| panic!("{e:?} not in {evs:?}"))
+    }
+
+    // --- start ---
+
+    #[test]
+    fn state_file_is_written_before_the_first_change() {
+        for (current, want) in [(false, false), (true, true)] {
+            let w = world(current, 2);
+            let mut g = start(&w);
+            g.hide_sweep(1000);
+            let ev = take(&w);
+            assert_eq!(ev[0], Ev::GetState); // start reads once
+            assert_eq!(ev[1], Ev::StateWrite { restore: want });
+            let first_change = ev.iter().position(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_))).unwrap();
+            assert!(1 < first_change, "{ev:?}");
+            let f = state::parse(w.borrow().file.as_deref().unwrap()).unwrap();
+            assert_eq!((f.pid, f.pid_created, f.restore_autohide), (10, 99, want));
+        }
+    }
+
+    #[test]
+    fn failed_state_write_changes_nothing() {
+        let w = world(false, 2);
+        w.borrow_mut().fail_state_write = true;
+        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
+        assert!(matches!(r, Err(Error::StateFile(_))));
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_) | Ev::Show(_))));
+    }
+
+    #[test]
+    fn another_instance_changes_nothing() {
+        let w = world(true, 2);
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
+        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |pid| {
+            assert_eq!(pid, 5);
+            Some(7)
+        });
+        assert!(matches!(r, Ok(Started::AnotherInstance)));
+        let ev = take(&w);
+        assert!(!ev.iter().any(|e| !matches!(e, Ev::GetState)), "{ev:?}");
+    }
+
+    #[test]
+    fn no_taskbar_reads_and_writes_nothing() {
+        let w = world(false, 0);
+        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
+        assert!(matches!(r, Ok(Started::NoTaskbar)));
+        assert!(take(&w).is_empty());
+        assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn unclean_exit_file_is_adopted_by_the_restore_rule() {
+        // Crash left the forced state: file says the original was off, current is on. Off must stay the original.
+        let w = world(true, 1);
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
+        let g = start(&w);
+        assert!(!g.restore_autohide());
+        assert!(take(&w).contains(&Ev::StateWrite { restore: false }));
+        // And the original-on case.
+        let w = world(true, 1);
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: true }));
+        assert!(start(&w).restore_autohide());
+    }
+
+    // --- hide sweep ---
+
+    #[test]
+    fn autohide_is_set_before_any_hide_and_focus_moves_before_hide() {
+        let w = world(false, 2);
+        w.borrow_mut().foreground_taskbar = true;
+        let mut g = start(&w);
+        take(&w);
+        let r = g.hide_sweep(1000);
+        let ev = take(&w);
+        assert_eq!(r.hid, 2);
+        assert!(r.autohide_written && r.focus_moved);
+        let set = pos(&ev, &Ev::SetAutohide(true));
+        let focus = pos(&ev, &Ev::Focus);
+        let h1 = pos(&ev, &Ev::Hide(0x100));
+        let h2 = pos(&ev, &Ev::Hide(0x101));
+        assert!(set < focus && focus < h1 && focus < h2, "{ev:?}");
+        assert_eq!(r.settle_ms, Some(300));
+        assert!(g.confirm_pending());
+    }
+
+    #[test]
+    fn nothing_visible_and_autohide_on_does_nothing() {
+        let w = world(true, 2);
+        let mut g = start(&w);
+        g.hide_sweep(1000);
+        take(&w);
+        let r = g.hide_sweep(1100);
+        assert!(take(&w).is_empty());
+        assert_eq!(r, SweepReport::default());
+    }
+
+    #[test]
+    fn nothing_visible_but_autohide_off_writes_only() {
+        let w = world(false, 2);
+        let mut g = start(&w);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        take(&w);
+        let r = g.hide_sweep(1000);
+        assert_eq!(take(&w), vec![Ev::SetAutohide(true)]);
+        assert_eq!((r.hid, r.autohide_written), (0, true));
+        assert_eq!(r.settle_ms, Some(300)); // so the confirm check has a timer
+    }
+
+    #[test]
+    fn setstate_skipped_when_state_already_matches() {
+        let w = world(true, 2);
+        let mut g = start(&w);
+        take(&w);
+        let r = g.hide_sweep(1000);
+        let ev = take(&w);
+        assert!(!r.autohide_written);
+        assert_eq!(count(&ev, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert_eq!(r.hid, 2);
+    }
+
+    #[test]
+    fn getstate_is_read_only_by_the_check() {
+        let w = world(false, 2);
+        let mut g = start(&w); // one read at start
+        take(&w);
+        g.hide_sweep(1000);
+        g.hide_sweep(1100);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = true; // explorer re-showed
+        }
+        g.hide_sweep(3000);
+        assert_eq!(count(&take(&w), |e| *e == Ev::GetState), 0);
+        // The check does read it.
+        assert!(g.check_autohide(3500).unwrap().is_some());
+        assert_eq!(take(&w), vec![Ev::GetState]);
+    }
+
+    #[test]
+    fn unknown_cache_runs_the_check_inline_first() {
+        let w = world(false, 1);
+        let mut g = start(&w);
+        g.explorer_restarted();
+        take(&w);
+        g.hide_sweep(5000);
+        let ev = take(&w);
+        assert_eq!(ev[0], Ev::GetState);
+        assert!(pos(&ev, &Ev::GetState) < pos(&ev, &Ev::SetAutohide(true)));
+    }
+
+    #[test]
+    fn adoption_rewrites_the_state_file_before_any_setstate() {
+        // dbb holds auto-hide on; the user turns it off in Settings.
+        let w = world(true, 1);
+        let mut g = start(&w);
+        g.hide_sweep(1000);
+        assert!(g.restore_autohide());
+        w.borrow_mut().autohide = false;
+        take(&w);
+        let obs = g.check_autohide(10_000).unwrap().unwrap();
+        assert_eq!(obs.adopted, Some(false));
+        assert_eq!(obs.timer, ReassertTimer::Arm(3000));
+        // Sweep inside the re-assert delay: no write, and the retry time is reported.
+        w.borrow_mut().windows[0].visible = true;
+        let r = g.hide_sweep(11_000);
+        assert!(!r.autohide_written);
+        assert_eq!(r.write_retry_ms, Some(2000));
+        // After the delay: the write goes out, after the state file.
+        w.borrow_mut().windows[0].visible = true;
+        let r = g.hide_sweep(13_500);
+        assert!(r.autohide_written);
+        let ev = take(&w);
+        assert!(pos(&ev, &Ev::StateWrite { restore: false }) < pos(&ev, &Ev::SetAutohide(true)), "{ev:?}");
+        assert!(!state::parse(w.borrow().file.as_deref().unwrap()).unwrap().restore_autohide);
+        assert!(!g.restore_autohide());
+    }
+
+    #[test]
+    fn failed_adoption_write_blocks_setstate_until_retried() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        w.borrow_mut().autohide = false;
+        w.borrow_mut().fail_state_write = true;
+        assert!(g.check_autohide(1000).is_err());
+        take(&w);
+        w.borrow_mut().windows[0].visible = true;
+        let r = g.hide_sweep(10_000); // delay over, but the file is stale
+        assert!(!r.autohide_written);
+        assert_eq!(count(&take(&w), |e| matches!(e, Ev::SetAutohide(_))), 0);
+        w.borrow_mut().fail_state_write = false;
+        w.borrow_mut().windows[0].visible = true;
+        let r = g.hide_sweep(10_100);
+        assert!(r.autohide_written);
+        let ev = take(&w);
+        assert!(pos(&ev, &Ev::StateWrite { restore: false }) < pos(&ev, &Ev::SetAutohide(true)));
+    }
+
+    #[test]
+    fn setstate_is_rate_limited() {
+        let w = world(false, 1);
+        w.borrow_mut().ignore_set = true; // a policy blocks the write; state stays off
+        let mut g = start(&w);
+        assert!(g.hide_sweep(1000).autohide_written);
+        g.check_autohide(1300).unwrap(); // confirm check reads off
+        w.borrow_mut().windows[0].visible = true;
+        let r = g.hide_sweep(1500);
+        assert!(!r.autohide_written);
+        assert_eq!(r.write_retry_ms, Some(1500));
+    }
+
+    #[test]
+    fn unconfirmed_writes_stop_at_the_cap() {
+        let w = world(false, 1);
+        w.borrow_mut().ignore_set = true;
+        let mut g = start(&w);
+        let mut t = 1000;
+        let mut writes = 0;
+        for _ in 0..10 {
+            w.borrow_mut().windows[0].visible = true;
+            if g.hide_sweep(t).autohide_written {
+                writes += 1;
+            }
+            t += 300;
+            g.check_autohide(t).unwrap(); // confirm check: reads off, unconfirmed
+            t += 2500; // past the rate limit
+        }
+        assert_eq!(writes, 3);
+    }
+
+    #[test]
+    fn hung_taskbar_skips_synchronous_calls_but_still_hides() {
+        let w = world(false, 2);
+        let mut g = start(&w);
+        w.borrow_mut().hung = true;
+        w.borrow_mut().foreground_taskbar = true;
+        take(&w);
+        let r = g.hide_sweep(1000);
+        let ev = take(&w);
+        assert_eq!(r.hid, 2);
+        assert!(!ev.iter().any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::Focus)), "{ev:?}");
+        assert!(g.check_autohide(2000).unwrap().is_none());
+        assert!(take(&w).is_empty());
+    }
+
+    #[test]
+    fn focus_move_is_rate_limited() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        w.borrow_mut().foreground_taskbar = true;
+        assert!(g.hide_sweep(1000).focus_moved);
+        w.borrow_mut().windows[0].visible = true;
+        w.borrow_mut().foreground_taskbar = true;
+        assert!(!g.hide_sweep(1500).focus_moved);
+        w.borrow_mut().windows[0].visible = true;
+        w.borrow_mut().foreground_taskbar = true;
+        assert!(g.hide_sweep(2100).focus_moved);
+    }
+
+    #[test]
+    fn vanished_window_does_not_stop_the_sweep() {
+        let w = world(true, 2);
+        let mut g = start(&w);
+        w.borrow_mut().fail_hide = true;
+        let r = g.hide_sweep(1000);
+        assert_eq!(r.hid, 0);
+        assert_eq!(count(&take(&w), |e| matches!(e, Ev::Hide(_))), 2);
+        assert_eq!(r.settle_ms, None);
+    }
+
+    #[test]
+    fn no_taskbars_ends_the_sweep() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        w.borrow_mut().windows.clear();
+        take(&w);
+        let r = g.hide_sweep(1000);
+        assert_eq!(r.outcome, SweepOutcome::NoTaskbars);
+        assert!(take(&w).is_empty());
+        // The sweep ended: the next one starts normally (end_sweep ran).
+        assert_ne!(g.hide_sweep(1100).outcome, SweepOutcome::Reentered);
+    }
+
+    #[test]
+    fn fight_breaker_backs_off() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        let mut last = SweepReport::default();
+        for i in 0..9 {
+            w.borrow_mut().windows[0].visible = true;
+            last = g.hide_sweep(1000 + i * 10);
+        }
+        assert!(last.backoff.is_some());
+        assert!(matches!(g.hide_sweep(1100).outcome, SweepOutcome::BackOff { arm_timer_ms: Some(_) }));
+    }
+
+    // --- restore ---
+
+    #[test]
+    fn restore_applies_the_restore_rule_for_all_pairs() {
+        // (restore_autohide in memory, current) -> value put back
+        for (restore, current, target) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+            let w = world(current, 2);
+            let mut sh = FakeShell::new(&w);
+            let r = restore_taskbars(&mut sh, Some(restore));
+            assert_eq!(r.target, Some(target), "restore={restore} current={current}");
+            assert_eq!(w.borrow().autohide, target);
+            let sets = count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_)));
+            assert_eq!(sets, usize::from(current != target));
+            assert_eq!(r.autohide_set, (current != target).then_some(target));
+        }
+    }
+
+    #[test]
+    fn restore_shows_only_hidden_windows_and_is_idempotent() {
+        let w = world(true, 3);
+        w.borrow_mut().windows[1].visible = false;
+        let mut sh = FakeShell::new(&w);
+        let r = restore_taskbars(&mut sh, Some(false));
+        assert_eq!((r.shown, r.autohide_set), (1, Some(false)));
+        let ev = take(&w);
+        assert_eq!(ev.iter().filter(|e| matches!(e, Ev::Show(_))).collect::<Vec<_>>(), vec![&Ev::Show(0x101)]);
+        // Second run: nothing to send.
+        let r = restore_taskbars(&mut sh, Some(false));
+        assert_eq!((r.shown, r.autohide_set), (0, None));
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
+    }
+
+    #[test]
+    fn restore_without_a_value_leaves_autohide_alone() {
+        let w = world(true, 2);
+        w.borrow_mut().windows[0].visible = false;
+        let mut sh = FakeShell::new(&w);
+        let r = restore_taskbars(&mut sh, None);
+        assert_eq!((r.shown, r.target, r.autohide_set), (1, None, None));
+        assert!(w.borrow().autohide);
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
+    }
+
+    #[test]
+    fn restore_hung_skips_the_app_bar_write() {
+        let w = world(true, 1);
+        w.borrow_mut().hung = true;
+        w.borrow_mut().windows[0].visible = false;
+        let mut sh = FakeShell::new(&w);
+        let r = restore_taskbars(&mut sh, Some(false));
+        assert!(r.skipped_hung && !r.complete());
+        let ev = take(&w);
+        assert!(!ev.iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
+        assert!(ev.contains(&Ev::Show(0x100))); // async show still goes out
+    }
+
+    #[test]
+    fn guard_restore_puts_back_the_original_and_deletes_the_file() {
+        let w = world(false, 2);
+        let mut g = start(&w);
+        g.hide_sweep(1000);
+        assert!(w.borrow().autohide);
+        take(&w);
+        let r = g.restore().unwrap();
+        assert!(r.complete());
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().windows.iter().all(|x| x.visible));
+        assert!(w.borrow().file.is_none());
+        assert!(take(&w).contains(&Ev::StateDelete));
+    }
+
+    #[test]
+    fn guard_restore_keeps_the_file_when_incomplete() {
+        let w = world(false, 1);
+        let mut g = start(&w);
+        g.hide_sweep(1000);
+        w.borrow_mut().hung = true;
+        assert!(matches!(g.restore(), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some());
+    }
+
+    #[test]
+    fn guard_restore_honours_a_user_change_nobody_reported() {
+        // Original on, user turned it off while we held it on and no trigger fired: off wins (6.7 step 5).
+        let w = world(true, 1);
+        let mut g = start(&w);
+        w.borrow_mut().autohide = false;
+        let r = g.restore().unwrap();
+        assert_eq!(r.target, Some(false));
+        assert!(!w.borrow().autohide);
+    }
+
+    // --- restore from the state file (--restore) ---
+
+    fn put_file(w: &W, restore: bool) {
+        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: restore }));
+    }
+
+    #[test]
+    fn restore_from_file_end_to_end_and_idempotent() {
+        // The dev sweep left: auto-hide forced on, windows hidden, file says original off.
+        let w = world(true, 2);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        put_file(&w, false);
+        let mut sh = FakeShell::new(&w);
+        let store = FakeStore(w.clone());
+        let r = restore_from_store(&mut sh, &store).unwrap();
+        assert_eq!(r, RestoreOutcome::Restored { autohide: false, shown: 2 });
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().windows.iter().all(|x| x.visible));
+        assert!(w.borrow().file.is_none());
+        // Second run: nothing left.
+        take(&w);
+        assert_eq!(restore_from_store(&mut sh, &store).unwrap(), RestoreOutcome::NothingToRestore);
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateWrite { .. })));
+    }
+
+    #[test]
+    fn restore_from_file_original_on_stays_on() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        put_file(&w, true);
+        let mut sh = FakeShell::new(&w);
+        let r = restore_from_store(&mut sh, &FakeStore(w.clone())).unwrap();
+        assert_eq!(r, RestoreOutcome::Restored { autohide: true, shown: 1 });
+        assert!(w.borrow().autohide);
+        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+    }
+
+    #[test]
+    fn restore_without_a_file_shows_hidden_windows_and_leaves_autohide() {
+        let w = world(true, 2);
+        w.borrow_mut().windows[1].visible = false;
+        let mut sh = FakeShell::new(&w);
+        let r = restore_from_store(&mut sh, &FakeStore(w.clone())).unwrap();
+        assert_eq!(r, RestoreOutcome::ShownOnly { shown: 1 });
+        assert!(w.borrow().autohide);
+    }
+
+    #[test]
+    fn restore_with_a_corrupt_file_does_not_guess() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        w.borrow_mut().file = Some("garbage".into());
+        let mut sh = FakeShell::new(&w);
+        let r = restore_from_store(&mut sh, &FakeStore(w.clone())).unwrap();
+        assert_eq!(r, RestoreOutcome::ShownOnly { shown: 1 });
+        assert!(w.borrow().autohide);
+        assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn restore_without_taskbar_or_with_hung_explorer_keeps_the_file() {
+        let w = world(true, 0);
+        put_file(&w, false);
+        let mut sh = FakeShell::new(&w);
+        assert!(matches!(restore_from_store(&mut sh, &FakeStore(w.clone())), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some());
+
+        let w = world(true, 1);
+        w.borrow_mut().hung = true;
+        put_file(&w, false);
+        let mut sh = FakeShell::new(&w);
+        assert!(matches!(restore_from_store(&mut sh, &FakeStore(w.clone())), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some());
+    }
+
+    // --- FileStore ---
+
+    #[test]
+    fn file_store_round_trip_atomic_and_idempotent_delete() {
+        let dir = std::env::temp_dir().join(format!("dbb-taskbar-test-{}", std::process::id()));
+        let store = FileStore::new(dir.join("sub").join("taskbar-state.txt"));
+        assert_eq!(store.read().unwrap(), None);
+        let a = StateFile { pid: 1, pid_created: 2, restore_autohide: true };
+        store.write(&a).unwrap();
+        store.write(&StateFile { restore_autohide: false, ..a }).unwrap(); // replaces
+        assert!(!state::parse(&store.read().unwrap().unwrap()).unwrap().restore_autohide);
+        assert!(!store.path().with_extension("txt.tmp").exists());
+        store.delete().unwrap();
+        store.delete().unwrap();
+        assert_eq!(store.read().unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

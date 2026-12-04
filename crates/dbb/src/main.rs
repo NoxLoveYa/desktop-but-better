@@ -24,6 +24,9 @@ enum Command {
     DebugPanic,
     #[cfg(debug_assertions)]
     DebugCrash,
+    /// TEMPORARY (build step 5, removed with step 6): write the state file, sweep once, exit with the taskbar hidden.
+    #[cfg(debug_assertions)]
+    DevSweepOnce,
     Help,
     Usage(String),
 }
@@ -42,6 +45,8 @@ fn parse(args: &[String]) -> Command {
         ("--debug-panic", []) => Command::DebugPanic,
         #[cfg(debug_assertions)]
         ("--debug-crash", []) => Command::DebugCrash,
+        #[cfg(debug_assertions)]
+        ("--dev-sweep-once", []) => Command::DevSweepOnce,
         ("--help" | "-h", []) => Command::Help,
         (other, _) => Command::Usage(format!("unknown or malformed argument: {other}")),
     }
@@ -51,7 +56,25 @@ fn dispatch(cmd: Command) -> Result<(), Error> {
     match cmd {
         Command::Run => dbb_taskbar::run_on_current_thread(Config::default()),
         Command::Quit => Err(Error::NotImplemented("--quit (build step 7)")),
-        Command::Restore => dbb_taskbar::restore_from_state_file().map(|outcome| log::info!("restore: {outcome:?}")),
+        Command::Restore => {
+            // Release builds have no console of their own: print into the one that started us.
+            dbb_taskbar::os::attach_parent_console();
+            dbb_taskbar::restore_from_state_file().map(|outcome| {
+                log::info!("restore: {outcome:?}");
+                println!("restore: {outcome:?}");
+            })
+        }
+        #[cfg(debug_assertions)]
+        Command::DevSweepOnce => {
+            dbb_taskbar::os::attach_parent_console();
+            dbb_taskbar::dev_sweep_once().map(|lines| {
+                for l in lines {
+                    log::info!("dev-sweep-once: {l}");
+                    println!("{l}");
+                }
+                println!("taskbar left hidden. Put it back with: dbb --restore");
+            })
+        }
         Command::Diag => diag::run(),
         Command::Watchdog(handle) => watchdog::run(&handle),
         #[cfg(debug_assertions)]
@@ -118,6 +141,7 @@ mod tests {
     fn debug_fault_flags() {
         assert_eq!(p(&["--debug-panic"]), Command::DebugPanic);
         assert_eq!(p(&["--debug-crash"]), Command::DebugCrash);
+        assert_eq!(p(&["--dev-sweep-once"]), Command::DevSweepOnce);
     }
 
     #[test]
