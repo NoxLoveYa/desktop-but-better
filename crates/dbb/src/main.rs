@@ -13,11 +13,13 @@ use dbb_taskbar::DebugFault;
 use dbb_taskbar::{Config, Error};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: dbb [--quit | --restore | --diag]";
+const USAGE: &str = "usage: dbb [--no-shell | --quit | --restore | --diag | --autostart on|off]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Run,
+    /// Hide the taskbar and supervise `dbb-shell.exe`; `no_shell`: phase 1 only (docs/shell-design.md 3.5).
+    Run { no_shell: bool },
+    Autostart(bool),
     Quit,
     Restore,
     Diag,
@@ -32,9 +34,15 @@ enum Command {
 
 fn parse(args: &[String]) -> Command {
     let mut it = args.iter().map(String::as_str);
-    let Some(first) = it.next() else { return Command::Run };
+    let Some(first) = it.next() else { return Command::Run { no_shell: false } };
     let rest: Vec<&str> = it.collect();
     match (first, rest.as_slice()) {
+        ("--no-shell", []) => Command::Run { no_shell: true },
+        ("--autostart", [v]) => match dbb_taskbar::autostart::parse_switch(v) {
+            Some(on) => Command::Autostart(on),
+            None => Command::Usage("--autostart takes on or off".to_owned()),
+        },
+        ("--autostart", _) => Command::Usage("--autostart takes on or off".to_owned()),
         ("--quit", []) => Command::Quit,
         ("--restore", []) => Command::Restore,
         ("--diag", []) => Command::Diag,
@@ -51,7 +59,13 @@ fn parse(args: &[String]) -> Command {
 
 fn dispatch(cmd: Command) -> Result<(), Error> {
     match cmd {
-        Command::Run => dbb_taskbar::run_on_current_thread(Config::default()),
+        Command::Run { no_shell } => dbb_taskbar::run_on_current_thread(Config { no_shell, ..Config::default() }),
+        Command::Autostart(on) => dbb_taskbar::set_autostart(on).map(|()| {
+            log::info!("autostart {}", if on { "on" } else { "off" });
+            // Release builds have no console of their own: print into the one that started us.
+            dbb_taskbar::os::attach_parent_console();
+            println!("autostart: {}", if on { "on" } else { "off" });
+        }),
         Command::Quit => dbb_taskbar::request_quit().map(|()| log::info!("quit requested")),
         Command::Restore => {
             // Release builds have no console of their own: print into the one that started us.
@@ -130,7 +144,18 @@ mod tests {
 
     #[test]
     fn no_args_runs() {
-        assert_eq!(p(&[]), Command::Run);
+        assert_eq!(p(&[]), Command::Run { no_shell: false });
+    }
+
+    #[test]
+    fn no_shell_and_autostart() {
+        assert_eq!(p(&["--no-shell"]), Command::Run { no_shell: true });
+        assert_eq!(p(&["--autostart", "on"]), Command::Autostart(true));
+        assert_eq!(p(&["--autostart", "off"]), Command::Autostart(false));
+        assert!(matches!(p(&["--autostart"]), Command::Usage(_)));
+        assert!(matches!(p(&["--autostart", "maybe"]), Command::Usage(_)));
+        assert!(matches!(p(&["--autostart", "on", "off"]), Command::Usage(_)));
+        assert!(matches!(p(&["--no-shell", "--quit"]), Command::Usage(_)));
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_DISPLAYCHANGE: u32 = 0x007E;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_POWERBROADCAST: u32 = 0x0218;
+pub const WM_HOTKEY: u32 = 0x0312;
 pub const WM_APP: u32 = 0x8000;
 /// `PBT_APMRESUMEAUTOMATIC` (`wParam` of `WM_POWERBROADCAST`).
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
@@ -22,6 +23,9 @@ pub const WM_APP_HIDE_SWEEP: u32 = WM_APP + 1;
 pub const WM_APP_AUTOHIDE_CHECK: u32 = WM_APP + 2;
 /// Posted by the WinEvent callback (coalesced); the handler reads what the callback saw.
 pub const WM_APP_SHOW: u32 = WM_APP + 3;
+/// Posted by the UI hang check worker (docs/shell-design.md 3.4): `wParam` = UI pid, `lParam` = 1 when it did not answer.
+/// Decoded by `supervise::decode_ui_message`, not by [`decode`].
+pub const WM_APP_UI_HANG_RESULT: u32 = WM_APP + 4;
 
 /// The one OS timer id of the hidden window.
 pub const TIMER_ID: usize = 1;
@@ -58,12 +62,14 @@ pub enum Event {
     ShellExited = 9,
     /// The watchdog process handle was signaled: the watchdog died (5.4 C).
     WatchdogExited = 10,
+    /// The UI process handle was signaled: `dbb-shell.exe` exited or died (docs/shell-design.md 3.4).
+    UiExited = 11,
     /// `WM_CLOSE`: restore and exit. Last, so a deferred batch runs it after everything else.
-    Close = 11,
+    Close = 12,
 }
 
 impl Event {
-    const ALL: [Event; 12] = [
+    const ALL: [Event; 13] = [
         Event::TaskbarCreated,
         Event::DisplayChange,
         Event::SettingChange,
@@ -75,6 +81,7 @@ impl Event {
         Event::Timer,
         Event::ShellExited,
         Event::WatchdogExited,
+        Event::UiExited,
         Event::Close,
     ];
 
@@ -128,20 +135,22 @@ pub enum Wake {
     Messages,
     ShellExited,
     WatchdogExited,
+    UiExited,
 }
 
-/// The wait set is `[shell?, watchdog?]` in that order, then the message queue. `index` is the result minus
-/// `WAIT_OBJECT_0`; `None` for anything else (an abandoned handle, a bug).
-pub fn classify_wake(has_shell: bool, has_watchdog: bool, index: u32) -> Option<Wake> {
-    let n = u32::from(has_shell) + u32::from(has_watchdog);
-    if index == n {
-        return Some(Wake::Messages);
+/// The wait set is `[shell?, watchdog?, ui?]` in that order (`has` says which are present), then the message queue.
+/// `index` is the result minus `WAIT_OBJECT_0`; `None` for anything else (an abandoned handle, a bug).
+pub fn classify_wake(has: [bool; 3], index: u32) -> Option<Wake> {
+    let mut left = index;
+    for (wake, present) in [Wake::ShellExited, Wake::WatchdogExited, Wake::UiExited].into_iter().zip(has) {
+        if present {
+            if left == 0 {
+                return Some(wake);
+            }
+            left -= 1;
+        }
     }
-    match (has_shell, has_watchdog, index) {
-        (true, _, 0) => Some(Wake::ShellExited),
-        (true, true, 1) | (false, true, 0) => Some(Wake::WatchdogExited),
-        _ => None,
-    }
+    (left == 0).then_some(Wake::Messages)
 }
 
 /// Events waiting for the thread-local context to be free. A sent message (a broadcast from explorer) can arrive while
@@ -508,22 +517,33 @@ mod tests {
 
     #[test]
     fn wake_index_follows_the_wait_set_order() {
+        // [shell, watchdog, ui, messages]
+        assert_eq!(classify_wake([true, true, true], 0), Some(Wake::ShellExited));
+        assert_eq!(classify_wake([true, true, true], 1), Some(Wake::WatchdogExited));
+        assert_eq!(classify_wake([true, true, true], 2), Some(Wake::UiExited));
+        assert_eq!(classify_wake([true, true, true], 3), Some(Wake::Messages));
         // [shell, watchdog, messages]
-        assert_eq!(classify_wake(true, true, 0), Some(Wake::ShellExited));
-        assert_eq!(classify_wake(true, true, 1), Some(Wake::WatchdogExited));
-        assert_eq!(classify_wake(true, true, 2), Some(Wake::Messages));
+        assert_eq!(classify_wake([true, true, false], 0), Some(Wake::ShellExited));
+        assert_eq!(classify_wake([true, true, false], 1), Some(Wake::WatchdogExited));
+        assert_eq!(classify_wake([true, true, false], 2), Some(Wake::Messages));
         // [shell, messages]
-        assert_eq!(classify_wake(true, false, 0), Some(Wake::ShellExited));
-        assert_eq!(classify_wake(true, false, 1), Some(Wake::Messages));
+        assert_eq!(classify_wake([true, false, false], 0), Some(Wake::ShellExited));
+        assert_eq!(classify_wake([true, false, false], 1), Some(Wake::Messages));
         // [watchdog, messages]
-        assert_eq!(classify_wake(false, true, 0), Some(Wake::WatchdogExited));
-        assert_eq!(classify_wake(false, true, 1), Some(Wake::Messages));
+        assert_eq!(classify_wake([false, true, false], 0), Some(Wake::WatchdogExited));
+        assert_eq!(classify_wake([false, true, false], 1), Some(Wake::Messages));
+        // [ui, messages] and [shell, ui, messages]
+        assert_eq!(classify_wake([false, false, true], 0), Some(Wake::UiExited));
+        assert_eq!(classify_wake([false, false, true], 1), Some(Wake::Messages));
+        assert_eq!(classify_wake([true, false, true], 1), Some(Wake::UiExited));
+        assert_eq!(classify_wake([true, false, true], 2), Some(Wake::Messages));
         // [messages]
-        assert_eq!(classify_wake(false, false, 0), Some(Wake::Messages));
+        assert_eq!(classify_wake([false, false, false], 0), Some(Wake::Messages));
         // out of range
-        assert_eq!(classify_wake(false, false, 1), None);
-        assert_eq!(classify_wake(true, true, 3), None);
-        assert_eq!(classify_wake(true, false, 2), None);
+        assert_eq!(classify_wake([false, false, false], 1), None);
+        assert_eq!(classify_wake([true, true, false], 3), None);
+        assert_eq!(classify_wake([true, false, false], 2), None);
+        assert_eq!(classify_wake([true, true, true], 4), None);
     }
 
     #[test]

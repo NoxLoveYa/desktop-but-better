@@ -11,7 +11,7 @@
 //! it records the event in `DEFERRED` and returns; the handler that holds the context runs it when it is done.
 
 use super::proc::{self, Acquire};
-use super::{now_ms, process_created, session, version, wnd, WinShell};
+use super::{now_ms, process_created, session, ui, version, wnd, WinShell};
 use crate::events::{
     classify_wake, decode, session_message, show_is_stale, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd,
     TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
@@ -20,6 +20,10 @@ use crate::events::{
 use crate::events::{FAULT_TIMER_ID, WM_TIMER};
 use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RESPAWNS, SHARED};
 use crate::reactor::{Effects, Reactor};
+use crate::supervise::{
+    accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, UiMessageIds, UiMsg, MAX_CRASHES,
+    MSG_APPBAR_ADD, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR,
+};
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
 use ::windows::core::{w, PCWSTR};
@@ -58,6 +62,11 @@ thread_local! {
     static LAST_HIDE: Cell<Option<u32>> = const { Cell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN_HWND: Cell<isize> = const { Cell::new(0) };
+    /// The registered ids of the `DBB_*` messages (3.3); 0 = registration failed.
+    static UI_IDS: Cell<UiMessageIds> =
+        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, quit_all: 0, reveal_taskbar: 0 }) };
+    /// Messages from the UI, the hang check worker and the hotkey, waiting for the context (like `DEFERRED`).
+    static UI_QUEUE: RefCell<Vec<UiMsg>> = const { RefCell::new(Vec::new()) };
     /// An error to return from `run` (an incomplete restore on the way out).
     static EXIT_ERROR: RefCell<Option<Error>> = const { RefCell::new(None) };
 }
@@ -95,8 +104,32 @@ struct Ctx {
     /// The watchdog's process handle (5.4 C); signaled when the watchdog dies.
     watchdog: Option<HANDLE>,
     supervisor: WatchdogSupervisor,
+    /// The UI child (`dbb-shell.exe`, 3.2) and its process handle for the wait set; `None` without UI.
+    ui: Option<ui::UiChild>,
+    /// Where the UI is started from; `None` for `--no-shell` or when the exe is missing (guard-only).
+    ui_path: Option<std::path::PathBuf>,
+    /// `now_ms` when the current UI process started.
+    ui_started: u64,
+    /// The respawn policy (3.4).
+    ui_policy: Supervisor,
+    /// The UI's app-bar windows (3.3), for the stale `ABM_REMOVE` and the hang check.
+    bars: BarSet,
+    /// A delayed respawn is due at this `now_ms` (the OS timer is armed for it).
+    respawn_at: Option<u64>,
+    hang: HangGate,
+    /// Ctrl+Shift+Win+F5 is registered.
+    hotkey: bool,
+    /// Too many abnormal UI exits: the taskbar is restored and the guard idles without UI until `dbb --quit`.
+    retired: bool,
+    /// The restore ran (or another path did it): never twice.
+    taskbar_restored: bool,
+    /// How long `shutdown` lets the UI leave on its own before it is terminated (`DBB_QUIT_ALL`: it is leaving).
+    ui_grace_ms: u32,
     closed: bool,
 }
+
+/// After `DBB_QUIT_ALL` the UI is on its way out: give it this long before it is terminated.
+const QUIT_GRACE_MS: u32 = 500;
 
 impl Ctx {
     fn new(hwnd: isize, cfg: Config) -> Self {
@@ -110,7 +143,225 @@ impl Ctx {
             dead_pid: None,
             watchdog: None,
             supervisor: WatchdogSupervisor::new(),
+            ui: None,
+            ui_path: None,
+            ui_started: 0,
+            ui_policy: Supervisor::new(),
+            bars: BarSet::default(),
+            respawn_at: None,
+            hang: HangGate::default(),
+            hotkey: false,
+            retired: false,
+            taskbar_restored: false,
+            ui_grace_ms: 0,
             closed: false,
+        }
+    }
+
+    /// 3.2: start `dbb-shell.exe --guard <hwnd>` once the guard owns the taskbar (state file written). Without the exe
+    /// (or with `--no-shell`) the guard runs as in phase 1.
+    fn start_ui(&mut self) {
+        if self.cfg.no_shell {
+            log::info!("--no-shell: running without the UI");
+            return;
+        }
+        let Some(path) = ui::shell_path() else {
+            log::info!("dbb-shell.exe not found next to dbb.exe; running guard-only");
+            return;
+        };
+        self.ui_path = Some(path);
+        self.hotkey = ui::register_hotkey(self.hwnd);
+        if !self.hotkey {
+            log::warn!("Ctrl+Shift+Win+F5 is taken by another program: no hotkey restart of the UI");
+        }
+        let now = now_ms();
+        if !self.spawn_ui(now) {
+            self.after_ui_exit(now, 1, 0); // a failed start counts like a crash: no endless loop
+        }
+    }
+
+    fn spawn_ui(&mut self, now: u64) -> bool {
+        let Some(path) = self.ui_path.clone() else { return false };
+        match ui::UiChild::spawn(&path, self.hwnd) {
+            Ok(child) => {
+                log::info!("UI started: pid {} ({})", child.pid(), path.display());
+                self.ui = Some(child);
+                self.ui_started = now;
+                self.hang.reset();
+                true
+            }
+            Err(e) => {
+                log::error!("cannot start the UI ({}): {e}", path.display());
+                false
+            }
+        }
+    }
+
+    /// The UI handle was signaled (3.4): remove its stale bars, then respawn or give up.
+    fn ui_exited(&mut self, now: u64) {
+        let Some(mut child) = self.ui.take() else { return };
+        let code = child.exit_code().unwrap_or(1);
+        let ran = now.saturating_sub(self.ui_started);
+        log::warn!("UI (pid {}) exited with code {code:#x} after {ran} ms", child.pid());
+        drop(child);
+        self.remove_stale_bars();
+        self.after_ui_exit(now, code, ran);
+    }
+
+    fn after_ui_exit(&mut self, now: u64, code: u32, ran_ms: u64) {
+        match self.ui_policy.on_exit(now, code, ran_ms) {
+            Action::Respawn { delay_ms: 0, counted } => {
+                log::info!("respawning the UI now (counted as a crash: {counted})");
+                if !self.spawn_ui(now) {
+                    self.after_ui_exit(now, 1, 0); // bounded: the second counted exit already waits 1 s
+                }
+            }
+            Action::Respawn { delay_ms, counted } => {
+                log::warn!("respawning the UI in {delay_ms} ms (counted as a crash: {counted})");
+                self.respawn_at = Some(now + delay_ms);
+            }
+            Action::GiveUp => self.give_up(),
+        }
+    }
+
+    /// The respawn timer: runs on every `Event::Timer`, starts the UI when the delay is over.
+    fn respawn_if_due(&mut self, now: u64) {
+        if self.respawn_at.is_some_and(|t| t <= now) {
+            self.respawn_at = None;
+            if self.ui.is_none() && !self.spawn_ui(now) {
+                self.after_ui_exit(now, 1, 0);
+            }
+        }
+    }
+
+    /// 3.4 step 3: more than 3 abnormal exits in 5 minutes. Restore the taskbar and stay alive without UI; `dbb --quit`
+    /// ends the guard. The hook and the timers stop, so the guard idles at zero cost and never hides again.
+    fn give_up(&mut self) {
+        log::error!(
+            "the UI exited abnormally more than {MAX_CRASHES} times in 5 minutes; restoring the taskbar and staying alive without UI (dbb --quit ends the guard)"
+        );
+        self.retired = true;
+        self.respawn_at = None;
+        self.release_hotkey();
+        self.quiesce();
+        self.restore_taskbar();
+    }
+
+    fn release_hotkey(&mut self) {
+        if std::mem::take(&mut self.hotkey) {
+            ui::unregister_hotkey(self.hwnd);
+        }
+    }
+
+    /// `ABM_REMOVE` for every stored bar of the (dead) UI: bounded, on a worker (explorer may be busy).
+    fn remove_stale_bars(&mut self) {
+        let bars = self.bars.take_all();
+        if bars.is_empty() {
+            return;
+        }
+        let n = bars.len();
+        if ui::remove_appbars(bars) {
+            log::info!("removed {n} stale app bar(s) of the UI");
+        } else {
+            log::warn!("removing {n} stale app bar(s) did not finish in time; explorer re-lays out later");
+        }
+    }
+
+    /// 3.4: stop the UI (shutdown): let it leave for `ui_grace_ms`, then terminate it, then clear its bars.
+    fn stop_ui(&mut self) {
+        if let Some(mut child) = self.ui.take() {
+            if !child.wait_exit(self.ui_grace_ms) {
+                log::info!("stopping the UI (pid {})", child.pid());
+                child.kill();
+                child.wait_exit(1000);
+            }
+        }
+        self.remove_stale_bars();
+    }
+
+    /// 3.4, hang row: on a user-intent wake ask the UI for a sign of life from a worker thread. At most one check at a
+    /// time and one per few seconds; needs a registered bar window to message.
+    fn maybe_hang_check(&mut self, now: u64) {
+        let (Some(ui), Some(bar)) = (self.ui.as_ref(), self.bars.first()) else { return };
+        if !self.hang.try_begin(now) {
+            return;
+        }
+        if !ui::start_hang_check(bar, ui.pid(), self.hwnd) {
+            self.hang.finish();
+            log::warn!("cannot start the UI hang check");
+        }
+    }
+
+    fn kill_ui(&mut self, why: &str) {
+        if let Some(child) = self.ui.as_mut() {
+            log::warn!("{why}: terminating the UI (pid {})", child.pid());
+            child.kill(); // the handle signals; `ui_exited` does the rest
+        }
+    }
+
+    /// A message from the UI, the hang check worker or the hotkey (3.3, 3.4).
+    fn handle_ui(&mut self, m: UiMsg) -> Flow {
+        match m {
+            UiMsg::AppBarAdd(h) => {
+                let pid = wnd::pid_tid(h).0;
+                if !accept_bar(h, pid, self.ui.as_ref().map(ui::UiChild::pid)) {
+                    log::warn!("DBB_APPBAR_ADD {h:#x} refused: its process {pid} is not the UI child");
+                } else if !self.bars.add(h) {
+                    log::warn!("DBB_APPBAR_ADD {h:#x} refused: too many bars");
+                }
+            }
+            UiMsg::AppBarDel(h) => self.bars.remove(h),
+            UiMsg::QuitAll => {
+                log::info!("DBB_QUIT_ALL: restoring and exiting");
+                self.ui_grace_ms = QUIT_GRACE_MS;
+                self.shutdown(true);
+                return Flow::Quit;
+            }
+            UiMsg::RevealTaskbar(on) => log::info!("DBB_REVEAL_TASKBAR({on}): not implemented before M3; ignored"),
+            UiMsg::HangResult { pid, hung } => {
+                self.hang.finish();
+                if hung && self.ui.as_ref().is_some_and(|u| u.pid() == pid) {
+                    self.kill_ui("the UI did not answer WM_NULL within 2 s");
+                }
+            }
+            UiMsg::Hotkey => self.kill_ui("restart hotkey"),
+        }
+        Flow::Continue
+    }
+
+    /// Unhook, kill the timer, drop the shell wait: the loop reacts to nothing about the taskbar any more.
+    fn quiesce(&mut self) {
+        if let Some((h, _)) = self.hook.take() {
+            // SAFETY: from `SetWinEventHook` on this thread.
+            let _ = unsafe { UnhookWinEvent(h) };
+        }
+        kill_timer(self.hwnd);
+        self.timer.fired();
+        self.set_wait_pid(None);
+        KNOWN.set([0; MAX_KNOWN]);
+    }
+
+    /// 5.8 steps 2 to 5, once per process: the state file is deleted when everything went through.
+    fn restore_taskbar(&mut self) {
+        if self.taskbar_restored {
+            return;
+        }
+        let Some(r) = self.reactor.as_mut() else { return };
+        // One restore path per process (9.3): the end-session handler may have done it already.
+        if !SHARED.claim_restore() {
+            log::info!("restore: done by another path");
+            self.taskbar_restored = true;
+            return;
+        }
+        match r.shutdown() {
+            Ok(report) => {
+                log::info!("restored ({report:?})");
+                self.taskbar_restored = true;
+            }
+            Err(e) => {
+                log::error!("restore: {e}");
+                set_exit_error(e);
+            }
         }
     }
 
@@ -194,6 +445,7 @@ impl Ctx {
                 self.spawn_watchdog();
                 #[cfg(debug_assertions)]
                 self.arm_debug_fault();
+                self.start_ui();
                 StartResult::Started(fx)
             }
             Started::NoTaskbar => StartResult::NoTaskbar,
@@ -217,7 +469,21 @@ impl Ctx {
                 self.watchdog_exited();
                 return Flow::Continue;
             }
+            Event::UiExited => {
+                self.ui_exited(now);
+                self.apply(Effects::default(), now); // a delayed respawn needs the OS timer
+                return Flow::Continue;
+            }
             _ => {}
+        }
+        if self.retired {
+            return Flow::Continue; // 3.4 step 3: the taskbar is restored; nothing hides it again
+        }
+        if ev == Event::Timer {
+            self.respawn_if_due(now);
+        }
+        if is_intent_event(ev) {
+            self.maybe_hang_check(now);
         }
         match self.reactor.as_mut() {
             Some(r) => {
@@ -262,7 +528,7 @@ impl Ctx {
             log::error!("PostMessageW(check) failed; checking inline");
             defer(Event::Check);
         }
-        let want = self.reactor.as_ref().and_then(Reactor::next_deadline);
+        let want = [self.reactor.as_ref().and_then(Reactor::next_deadline), self.respawn_at].into_iter().flatten().min();
         match self.timer.sync(want, now) {
             TimerCmd::Keep => {}
             TimerCmd::Set(ms) => {
@@ -349,32 +615,18 @@ impl Ctx {
             return;
         }
         self.closed = true;
-        if let Some((h, _)) = self.hook.take() {
-            // SAFETY: from `SetWinEventHook` on this thread.
-            let _ = unsafe { UnhookWinEvent(h) };
-        }
-        kill_timer(self.hwnd);
-        self.timer.fired();
-        self.set_wait_pid(None);
+        self.quiesce();
+        self.respawn_at = None;
+        self.release_hotkey();
+        // 3.4: the UI goes before the restore, and its bars with it.
+        self.stop_ui();
         if let Some(h) = self.watchdog.take() {
             // Not killed: it wakes when we exit, finds no state file (or an incomplete restore to finish) and ends itself.
             // SAFETY: from `CreateProcessW`, not used again.
             let _ = unsafe { CloseHandle(h) };
         }
-        KNOWN.set([0; MAX_KNOWN]);
-        if let (true, Some(r)) = (restore, self.reactor.as_mut()) {
-            // One restore path per process (9.3): the end-session handler may have done it already.
-            if SHARED.claim_restore() {
-                match r.shutdown() {
-                    Ok(report) => log::info!("quit: restored ({report:?})"),
-                    Err(e) => {
-                        log::error!("quit: {e}");
-                        set_exit_error(e);
-                    }
-                }
-            } else {
-                log::info!("quit: the restore was done by another path");
-            }
+        if restore {
+            self.restore_taskbar();
         }
         session::signal_restored(); // lets a waiting console handler return
     }
@@ -414,20 +666,39 @@ fn dispatch(ev: Event) {
     run_deferred();
 }
 
+/// Same for a message from the UI, a worker or the hotkey.
+fn dispatch_ui(m: UiMsg) {
+    UI_QUEUE.with(|q| q.borrow_mut().push(m));
+    run_deferred();
+}
+
+fn pop_ui() -> Option<UiMsg> {
+    UI_QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
+        (!q.is_empty()).then(|| q.remove(0))
+    })
+}
+
 fn run_deferred() {
     let destroy = CTX.with(|c| {
         let Ok(mut slot) = c.try_borrow_mut() else { return None };
         let Some(ctx) = slot.as_mut() else {
             DEFERRED.set(EventSet::empty());
+            UI_QUEUE.with(|q| q.borrow_mut().clear());
             return None;
         };
-        while let Some(ev) = pop_deferred() {
-            if ctx.handle(ev) == Flow::Quit {
+        loop {
+            let flow = if let Some(m) = pop_ui() {
+                ctx.handle_ui(m)
+            } else {
+                ctx.handle(pop_deferred()?)
+            };
+            if flow == Flow::Quit {
                 DEFERRED.set(EventSet::empty());
+                UI_QUEUE.with(|q| q.borrow_mut().clear());
                 return Some(ctx.hwnd);
             }
         }
-        None
     });
     if let Some(hwnd) = destroy {
         // The borrow is released: `DestroyWindow` re-enters the window procedure (`WM_DESTROY`).
@@ -489,6 +760,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     #[cfg(debug_assertions)]
     if msg == WM_TIMER && wparam.0 == FAULT_TIMER_ID {
         fire_debug_fault(hwnd);
+        return LRESULT(0);
+    }
+    if let Some(m) = decode_ui_message(UI_IDS.get(), msg, wparam.0, lparam.0) {
+        dispatch_ui(m);
         return LRESULT(0);
     }
     let ev = if msg == WM_APP_SHOW {
@@ -593,10 +868,12 @@ fn create_window() -> Result<isize> {
 
 /// 3.4: allow the registered `TaskbarCreated` through UIPI, harmless when not elevated. `WM_SETTINGCHANGE` too: it
 /// comes from explorer (medium integrity) and is our auto-hide trigger. `WM_CLOSE` too, so `dbb --quit` from a normal
-/// console reaches an instance someone started elevated (7).
+/// console reaches an instance someone started elevated (7). The `DBB_*` messages too, so an elevated guard still hears
+/// its UI (3.3); `DBB_APPBAR_ADD` is checked against the UI's process id, so this adds no trust.
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
-    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE] {
+    let ids = UI_IDS.get();
+    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.quit_all, ids.reveal_taskbar] {
         if msg == 0 {
             continue;
         }
@@ -607,30 +884,40 @@ fn allow_messages(hwnd: isize) {
     }
 }
 
-/// The wait set, in the order [`classify_wake`] expects: `[shell?, watchdog?]` (5.4 C).
-fn wait_handles() -> ([HANDLE; 2], usize, bool, bool) {
-    let mut set = [HANDLE::default(); 2];
-    let (mut n, mut has_shell, mut has_watchdog) = (0, false, false);
+/// `RegisterWindowMessageW` for one of the `DBB_*` names; 0 when it fails (the message then never matches).
+fn register_message(name: &str) -> u32 {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    let id = unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) };
+    if id == 0 {
+        log::warn!("RegisterWindowMessageW({name}) failed: the UI cannot use this message");
+    }
+    id
+}
+
+/// The wait set, in the order [`classify_wake`] expects: `[shell?, watchdog?, ui?]` (5.4 C, shell-design 3.3).
+fn wait_handles() -> ([HANDLE; 3], usize, [bool; 3]) {
+    let mut set = [HANDLE::default(); 3];
+    let (mut n, mut has) = (0, [false; 3]);
     CTX.with(|c| {
         if let Some(ctx) = c.try_borrow().ok().as_deref().and_then(Option::as_ref) {
-            if let Some((_, h)) = ctx.shell_proc {
-                set[n] = h;
-                n += 1;
-                has_shell = true;
-            }
-            if let Some(h) = ctx.watchdog {
-                set[n] = h;
-                n += 1;
-                has_watchdog = true;
+            let handles = [ctx.shell_proc.map(|(_, h)| h), ctx.watchdog, ctx.ui.as_ref().map(ui::UiChild::handle)];
+            for (i, h) in handles.into_iter().enumerate() {
+                if let Some(h) = h {
+                    set[n] = h;
+                    n += 1;
+                    has[i] = true;
+                }
             }
         }
     });
-    (set, n, has_shell, has_watchdog)
+    (set, n, has)
 }
 
-/// Sleep in the kernel until a message or the shell or watchdog process handle arrives (5.4 C): no timeout, no polling.
+/// Sleep in the kernel until a message or the shell, watchdog or UI process handle arrives (5.4 C): no timeout, no
+/// polling.
 fn wait() -> Result<Wake> {
-    let (set, n, has_shell, has_watchdog) = wait_handles();
+    let (set, n, has) = wait_handles();
     let handles = (n > 0).then(|| &set[..n]);
     // SAFETY: `set` outlives the call and its first `n` entries are valid handles; `MWMO_INPUTAVAILABLE` returns for
     // input that was already in the queue.
@@ -639,7 +926,7 @@ fn wait() -> Result<Wake> {
         return Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op: "MsgWaitForMultipleObjectsEx" });
     }
     r.0.checked_sub(WAIT_OBJECT_0.0)
-        .and_then(|i| classify_wake(has_shell, has_watchdog, i))
+        .and_then(|i| classify_wake(has, i))
         .ok_or(Error::Os { code: r.0 as i32, op: "MsgWaitForMultipleObjectsEx (unexpected result)" })
 }
 
@@ -668,6 +955,14 @@ fn message_loop() -> Result<()> {
             }
             Wake::ShellExited => dispatch(Event::ShellExited),
             Wake::WatchdogExited => dispatch(Event::WatchdogExited),
+            Wake::UiExited => {
+                // The handle wins over the queue in the wait: a `DBB_QUIT_ALL` posted just before the UI left must be
+                // taken first, or a clean quit would look like a crash (3.4).
+                if pump() {
+                    return Ok(());
+                }
+                dispatch(Event::UiExited);
+            }
         }
     }
 }
@@ -691,6 +986,12 @@ pub fn run(cfg: Config) -> Result<()> {
     SHARED.set_hwnd(hwnd);
     // SAFETY: plain call with a literal.
     TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+    UI_IDS.set(UiMessageIds {
+        appbar_add: register_message(MSG_APPBAR_ADD),
+        appbar_del: register_message(MSG_APPBAR_DEL),
+        quit_all: register_message(MSG_QUIT_ALL),
+        reveal_taskbar: register_message(MSG_REVEAL_TASKBAR),
+    });
     allow_messages(hwnd);
     CTX.with(|c| *c.borrow_mut() = Some(Ctx::new(hwnd, cfg)));
 
@@ -748,6 +1049,7 @@ mod tests {
         assert_eq!(events::WM_DISPLAYCHANGE, w32::WM_DISPLAYCHANGE);
         assert_eq!(events::WM_TIMER, w32::WM_TIMER);
         assert_eq!(events::WM_POWERBROADCAST, w32::WM_POWERBROADCAST);
+        assert_eq!(events::WM_HOTKEY, w32::WM_HOTKEY);
         assert_eq!(events::WM_APP, w32::WM_APP);
         assert_eq!(events::PBT_APMRESUMEAUTOMATIC, w32::PBT_APMRESUMEAUTOMATIC as usize);
     }

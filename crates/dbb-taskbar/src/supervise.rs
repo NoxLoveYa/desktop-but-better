@@ -1,0 +1,380 @@
+//! PURE: how the guard supervises the UI process `dbb-shell.exe` (docs/shell-design.md 3.3 to 3.5, W1). No OS calls;
+//! compiles and tests on any OS with a fake clock (plain `now` milliseconds).
+//!
+//! - [`Supervisor`]: when to respawn the UI after it exited, and when to give up.
+//! - [`UiMessageIds`] and [`decode_ui_message`]: the `DBB_*` messages of the guard <-> UI link (3.3).
+//! - [`BarSet`]: the UI's app-bar windows, kept so the guard can `ABM_REMOVE` them when the UI dies or hangs.
+//! - [`HangGate`]: at most one hang check at a time, and not more often than every few seconds (3.4).
+
+use crate::events::{Event, WM_APP_UI_HANG_RESULT, WM_HOTKEY};
+
+/// Registered window message names (`RegisterWindowMessageW`), posted by the UI to the guard's hidden window (3.3).
+pub const MSG_APPBAR_ADD: &str = "DBB_APPBAR_ADD";
+pub const MSG_APPBAR_DEL: &str = "DBB_APPBAR_DEL";
+pub const MSG_QUIT_ALL: &str = "DBB_QUIT_ALL";
+pub const MSG_REVEAL_TASKBAR: &str = "DBB_REVEAL_TASKBAR";
+
+/// File name of the UI, looked up next to `dbb.exe`.
+pub const SHELL_EXE: &str = "dbb-shell.exe";
+
+/// The UI's exit code for "restart dbb": respawn at once, not a crash (W1).
+pub const EXIT_RESTART: u32 = 3;
+/// Delay before the 1st, 2nd and 3rd respawn after abnormal exits inside the window (3.4).
+pub const RESPAWN_DELAYS_MS: [u64; 3] = [0, 1_000, 5_000];
+/// More than this many abnormal exits inside [`CRASH_WINDOW_MS`] make the guard give up (3.4).
+pub const MAX_CRASHES: usize = 3;
+pub const CRASH_WINDOW_MS: u64 = 5 * 60 * 1000;
+/// A restart request from a UI that lived shorter than this is a crash loop in disguise: it counts as a crash.
+pub const MIN_RESTART_UPTIME_MS: u64 = 1_000;
+
+/// What the guard does after the UI process exited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Start the UI again after `delay_ms` (0: now). `counted`: the exit counted as abnormal.
+    Respawn { delay_ms: u64, counted: bool },
+    /// Too many abnormal exits: restore the taskbar, stay alive without UI.
+    GiveUp,
+}
+
+/// The respawn policy (3.4): the n-th abnormal exit in the last 5 minutes respawns after 0 s, 1 s, 5 s; the 4th gives
+/// up. Exit code 3 respawns at once and is not counted. Old exits fall out of the window, so a UI that ran fine for
+/// 5 minutes starts the sequence again from 0 s.
+#[derive(Debug, Default)]
+pub struct Supervisor {
+    crashes: Vec<u64>,
+}
+
+impl Supervisor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The UI process ended at `now` with `exit_code` after running `ran_ms`.
+    pub fn on_exit(&mut self, now: u64, exit_code: u32, ran_ms: u64) -> Action {
+        if exit_code == EXIT_RESTART && ran_ms >= MIN_RESTART_UPTIME_MS {
+            return Action::Respawn { delay_ms: 0, counted: false };
+        }
+        self.crashes.retain(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS);
+        self.crashes.push(now);
+        match self.crashes.len() {
+            n if n > MAX_CRASHES => Action::GiveUp,
+            n => Action::Respawn { delay_ms: RESPAWN_DELAYS_MS[n - 1], counted: true },
+        }
+    }
+
+    /// Abnormal exits currently inside the window.
+    pub fn crashes_in_window(&self) -> usize {
+        self.crashes.len()
+    }
+}
+
+/// The ids returned by `RegisterWindowMessageW` for the four names above. 0 = registration failed: never matches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UiMessageIds {
+    pub appbar_add: u32,
+    pub appbar_del: u32,
+    pub quit_all: u32,
+    pub reveal_taskbar: u32,
+}
+
+/// `wParam` of `WM_HOTKEY` for the guard's one hotkey (Ctrl+Shift+Win+F5, 3.4).
+pub const HOTKEY_ID: usize = 0xDB05;
+
+/// A message for the guard from the UI, a worker thread or the hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiMsg {
+    /// `DBB_APPBAR_ADD`: `wParam` = HWND of a bar registered with `ABM_NEW`.
+    AppBarAdd(isize),
+    /// `DBB_APPBAR_DEL`: `wParam` = HWND.
+    AppBarDel(isize),
+    /// `DBB_QUIT_ALL`: restore, stop the UI, exit.
+    QuitAll,
+    /// `DBB_REVEAL_TASKBAR` (M3): `wParam` 1 = show the Windows taskbar, 0 = hide it again.
+    RevealTaskbar(bool),
+    /// The hang check worker finished: the UI process `pid` did (`hung`) or did not answer `WM_NULL`.
+    HangResult { pid: u32, hung: bool },
+    /// Ctrl+Shift+Win+F5: restart the UI now.
+    Hotkey,
+}
+
+/// Turns a window message into a [`UiMsg`]; `None` means "not ours".
+pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isize) -> Option<UiMsg> {
+    let is = |id: u32| id != 0 && msg == id;
+    if is(ids.appbar_add) {
+        Some(UiMsg::AppBarAdd(wparam as isize))
+    } else if is(ids.appbar_del) {
+        Some(UiMsg::AppBarDel(wparam as isize))
+    } else if is(ids.quit_all) {
+        Some(UiMsg::QuitAll)
+    } else if is(ids.reveal_taskbar) {
+        Some(UiMsg::RevealTaskbar(wparam != 0))
+    } else if msg == WM_APP_UI_HANG_RESULT {
+        Some(UiMsg::HangResult { pid: wparam as u32, hung: lparam != 0 })
+    } else if msg == WM_HOTKEY && wparam == HOTKEY_ID {
+        Some(UiMsg::Hotkey)
+    } else {
+        None
+    }
+}
+
+/// `DBB_APPBAR_ADD` is accepted only for a window of the UI child (3.3): `window_pid` is
+/// `GetWindowThreadProcessId` of the HWND, `ui_pid` the child the guard started (`None`: no UI running).
+pub fn accept_bar(hwnd: isize, window_pid: u32, ui_pid: Option<u32>) -> bool {
+    hwnd != 0 && window_pid != 0 && ui_pid == Some(window_pid)
+}
+
+/// More bars than this are not a real UI (a few per monitor): the list stays bounded.
+const MAX_BARS: usize = 64;
+
+/// The UI's registered app-bar windows (3.3), no duplicates.
+#[derive(Debug, Default)]
+pub struct BarSet {
+    bars: Vec<isize>,
+}
+
+impl BarSet {
+    pub fn add(&mut self, hwnd: isize) -> bool {
+        if hwnd == 0 || self.bars.contains(&hwnd) {
+            return true;
+        }
+        if self.bars.len() >= MAX_BARS {
+            return false;
+        }
+        self.bars.push(hwnd);
+        true
+    }
+
+    pub fn remove(&mut self, hwnd: isize) {
+        self.bars.retain(|h| *h != hwnd);
+    }
+
+    /// Empties the set and returns what it held (the UI died: remove them all).
+    pub fn take_all(&mut self) -> Vec<isize> {
+        std::mem::take(&mut self.bars)
+    }
+
+    /// A window of the UI to ask for a sign of life (the hang check); `None` while no bar is registered.
+    pub fn first(&self) -> Option<isize> {
+        self.bars.first().copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bars.is_empty()
+    }
+}
+
+/// Minimum time between two hang checks. User-intent events come in bursts (a taskbar re-show fires several).
+pub const HANG_CHECK_MIN_INTERVAL_MS: u64 = 5_000;
+/// `SendMessageTimeoutW` timeout of the hang check (3.4).
+pub const HANG_CHECK_TIMEOUT_MS: u32 = 2_000;
+
+/// The events that wake the guard on user intent (3.4): the hang check runs on these and on nothing else.
+pub fn is_intent_event(ev: Event) -> bool {
+    matches!(ev, Event::Show | Event::TaskbarCreated | Event::Resume | Event::DisplayChange)
+}
+
+/// One hang check at a time, at most one per [`HANG_CHECK_MIN_INTERVAL_MS`].
+#[derive(Debug, Default)]
+pub struct HangGate {
+    in_flight: bool,
+    last_start: Option<u64>,
+}
+
+impl HangGate {
+    /// `true`: start a check now (the caller must call [`HangGate::finish`] when it ends).
+    pub fn try_begin(&mut self, now: u64) -> bool {
+        if self.in_flight || self.last_start.is_some_and(|t| now.saturating_sub(t) < HANG_CHECK_MIN_INTERVAL_MS) {
+            return false;
+        }
+        self.in_flight = true;
+        self.last_start = Some(now);
+        true
+    }
+
+    pub fn finish(&mut self) {
+        self.in_flight = false;
+    }
+
+    /// A new UI process: the old one's check no longer matters, and the new one is not suspect yet.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDS: UiMessageIds = UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004 };
+
+    fn respawn(delay_ms: u64) -> Action {
+        Action::Respawn { delay_ms, counted: true }
+    }
+
+    #[test]
+    fn abnormal_exits_respawn_after_0_1_and_5_seconds() {
+        let mut s = Supervisor::new();
+        assert_eq!(s.on_exit(10_000, 1, 60_000), respawn(0));
+        assert_eq!(s.on_exit(20_000, 0xC000_0005, 5_000), respawn(1_000));
+        assert_eq!(s.on_exit(30_000, 1, 5_000), respawn(5_000));
+    }
+
+    #[test]
+    fn the_fourth_abnormal_exit_in_five_minutes_gives_up() {
+        let mut s = Supervisor::new();
+        for t in [0, 10_000, 20_000] {
+            assert!(matches!(s.on_exit(t, 1, 5_000), Action::Respawn { counted: true, .. }));
+        }
+        assert_eq!(s.on_exit(30_000, 1, 5_000), Action::GiveUp);
+        assert_eq!(s.on_exit(31_000, 1, 5_000), Action::GiveUp); // stays given up while the window is full
+    }
+
+    #[test]
+    fn exits_older_than_five_minutes_fall_out_of_the_window() {
+        let mut s = Supervisor::new();
+        s.on_exit(0, 1, 5_000);
+        s.on_exit(1_000, 1, 5_000);
+        s.on_exit(2_000, 1, 5_000);
+        // 5 minutes after the first exit it is out of the window (exactly at the edge too): 3 are in, so a respawn.
+        assert_eq!(s.on_exit(CRASH_WINDOW_MS, 1, 5_000), respawn(5_000));
+        assert_eq!(s.crashes_in_window(), 3);
+        // Much later everything has expired: the sequence starts again at 0 s.
+        assert_eq!(s.on_exit(CRASH_WINDOW_MS * 10, 1, 5_000), respawn(0));
+        assert_eq!(s.crashes_in_window(), 1);
+    }
+
+    #[test]
+    fn a_clock_that_stands_still_counts_every_exit() {
+        let mut s = Supervisor::new();
+        assert_eq!(s.on_exit(500, 1, 0), respawn(0));
+        assert_eq!(s.on_exit(500, 1, 0), respawn(1_000));
+        assert_eq!(s.on_exit(500, 1, 0), respawn(5_000));
+        assert_eq!(s.on_exit(500, 1, 0), Action::GiveUp);
+    }
+
+    #[test]
+    fn a_restart_request_respawns_at_once_and_is_not_counted() {
+        let mut s = Supervisor::new();
+        for i in 0..20 {
+            assert_eq!(s.on_exit(i * 10_000, EXIT_RESTART, 60_000), Action::Respawn { delay_ms: 0, counted: false });
+        }
+        assert_eq!(s.crashes_in_window(), 0);
+        // It does not reset the crashes already counted either.
+        s.on_exit(1, 1, 5_000);
+        s.on_exit(2, EXIT_RESTART, 60_000);
+        assert_eq!(s.on_exit(3, 1, 5_000), respawn(1_000));
+    }
+
+    #[test]
+    fn a_restart_request_from_a_ui_that_just_started_counts_as_a_crash() {
+        let mut s = Supervisor::new();
+        assert_eq!(s.on_exit(0, EXIT_RESTART, 10), respawn(0));
+        assert_eq!(s.on_exit(1, EXIT_RESTART, 10), respawn(1_000));
+        assert_eq!(s.on_exit(2, EXIT_RESTART, 10), respawn(5_000));
+        assert_eq!(s.on_exit(3, EXIT_RESTART, 10), Action::GiveUp);
+        // Exactly at the minimum uptime it is a real restart request.
+        let mut s = Supervisor::new();
+        assert_eq!(s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS), Action::Respawn { delay_ms: 0, counted: false });
+        assert_eq!(s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS - 1), respawn(0));
+    }
+
+    #[test]
+    fn a_clean_exit_without_a_quit_request_is_abnormal() {
+        // `DBB_QUIT_ALL` ends the guard before the exit is looked at, so code 0 here means the UI left on its own.
+        let mut s = Supervisor::new();
+        assert_eq!(s.on_exit(0, 0, 60_000), respawn(0));
+    }
+
+    #[test]
+    fn the_four_registered_messages_decode_with_their_arguments() {
+        assert_eq!(decode_ui_message(IDS, 0xC001, 0x1234, 0), Some(UiMsg::AppBarAdd(0x1234)));
+        assert_eq!(decode_ui_message(IDS, 0xC002, 0x1234, 0), Some(UiMsg::AppBarDel(0x1234)));
+        assert_eq!(decode_ui_message(IDS, 0xC003, 0, 0), Some(UiMsg::QuitAll));
+        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar(true)));
+        assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar(false)));
+        assert_eq!(decode_ui_message(IDS, 0xC005, 1, 0), None);
+        assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
+    }
+
+    #[test]
+    fn a_failed_registration_never_matches() {
+        let none = UiMessageIds::default();
+        assert_eq!(decode_ui_message(none, 0, 5, 0), None); // WM_NULL
+        let partial = UiMessageIds { quit_all: 0xC003, ..UiMessageIds::default() };
+        assert_eq!(decode_ui_message(partial, 0, 5, 0), None);
+        assert_eq!(decode_ui_message(partial, 0xC003, 0, 0), Some(UiMsg::QuitAll));
+    }
+
+    #[test]
+    fn hang_result_and_hotkey_decode() {
+        assert_eq!(
+            decode_ui_message(IDS, WM_APP_UI_HANG_RESULT, 77, 1),
+            Some(UiMsg::HangResult { pid: 77, hung: true })
+        );
+        assert_eq!(
+            decode_ui_message(IDS, WM_APP_UI_HANG_RESULT, 77, 0),
+            Some(UiMsg::HangResult { pid: 77, hung: false })
+        );
+        assert_eq!(decode_ui_message(IDS, WM_HOTKEY, HOTKEY_ID, 0), Some(UiMsg::Hotkey));
+        assert_eq!(decode_ui_message(IDS, WM_HOTKEY, HOTKEY_ID + 1, 0), None); // someone else's hotkey
+    }
+
+    #[test]
+    fn a_bar_is_accepted_only_from_the_ui_child() {
+        assert!(accept_bar(0x10, 500, Some(500)));
+        assert!(!accept_bar(0x10, 501, Some(500))); // another process
+        assert!(!accept_bar(0x10, 500, None)); // no UI running
+        assert!(!accept_bar(0x10, 0, Some(0))); // dead window: no pid
+        assert!(!accept_bar(0, 500, Some(500)));
+    }
+
+    #[test]
+    fn bar_set_has_no_duplicates_and_empties_on_take() {
+        let mut b = BarSet::default();
+        assert!(b.is_empty() && b.first().is_none());
+        assert!(b.add(5));
+        assert!(b.add(5));
+        assert!(b.add(6));
+        assert!(b.add(0)); // ignored
+        assert_eq!(b.first(), Some(5));
+        b.remove(5);
+        assert_eq!(b.first(), Some(6));
+        b.remove(99); // unknown: nothing happens
+        assert_eq!(b.take_all(), vec![6]);
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn bar_set_is_bounded() {
+        let mut b = BarSet::default();
+        for h in 1..=MAX_BARS as isize {
+            assert!(b.add(h));
+        }
+        assert!(!b.add(1000));
+        assert!(b.add(1)); // already known: fine
+        assert_eq!(b.take_all().len(), MAX_BARS);
+    }
+
+    #[test]
+    fn hang_gate_allows_one_check_at_a_time_and_spaces_them() {
+        let mut g = HangGate::default();
+        assert!(g.try_begin(1_000));
+        assert!(!g.try_begin(1_001)); // in flight
+        g.finish();
+        assert!(!g.try_begin(1_000 + HANG_CHECK_MIN_INTERVAL_MS - 1)); // too soon
+        assert!(g.try_begin(1_000 + HANG_CHECK_MIN_INTERVAL_MS));
+        g.finish();
+        g.reset(); // a new UI process
+        assert!(g.try_begin(1_000 + HANG_CHECK_MIN_INTERVAL_MS + 1));
+    }
+
+    #[test]
+    fn only_user_intent_events_start_a_hang_check() {
+        for ev in [Event::Show, Event::TaskbarCreated, Event::Resume, Event::DisplayChange] {
+            assert!(is_intent_event(ev), "{ev:?}");
+        }
+        for ev in [Event::Sweep, Event::Check, Event::Timer, Event::SettingChange, Event::ShellExited, Event::UiExited, Event::Close] {
+            assert!(!is_intent_event(ev), "{ev:?}");
+        }
+    }
+}

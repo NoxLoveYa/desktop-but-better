@@ -3,12 +3,14 @@
 //! Spec: `docs/taskbar-hide-restore.md`. `policy`, `state` and `sweep` hold the logic and compile on any OS; only
 //! `os::windows` uses `unsafe` and the `windows` crate (9.1).
 
+pub mod autostart;
 pub mod events;
 pub mod guarantees;
 pub mod os;
 pub mod policy;
 pub mod reactor;
 pub mod state;
+pub mod supervise;
 pub mod sweep;
 
 use std::fmt;
@@ -84,6 +86,8 @@ impl From<std::io::Error> for Error {
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub timings: policy::Timings,
+    /// `dbb --no-shell`: phase 1 behaviour only, the guard does not start `dbb-shell.exe` (docs/shell-design.md 3.5).
+    pub no_shell: bool,
     /// `dbb --debug-panic` / `--debug-crash` (10): debug builds only.
     #[cfg(debug_assertions)]
     pub debug_fault: Option<DebugFault>,
@@ -153,6 +157,20 @@ pub fn request_quit() -> Result<()> {
     #[cfg(not(windows))]
     {
         Err(Error::NotImplemented("--quit (Windows only)"))
+    }
+}
+
+/// `dbb --autostart on|off`: write or delete the HKCU `Run` value `desktop-but-better` (docs/shell-design.md 3.5).
+/// Only the guard binary writes the registry; the UI calls `dbb.exe --autostart`.
+pub fn set_autostart(on: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        os::windows::autostart::set(on)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+        Err(Error::NotImplemented("--autostart (Windows only)"))
     }
 }
 

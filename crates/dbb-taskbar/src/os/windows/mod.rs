@@ -8,9 +8,11 @@
 //!
 //! The module name shadows the crate, so the crate is written `::windows` here.
 
+pub mod autostart;
 pub mod proc;
 pub mod run;
 pub mod session;
+pub mod ui;
 pub mod wait;
 mod wnd;
 
