@@ -5,6 +5,9 @@
 //!
 //! The crate root re-exports what a consumer needs; every module stays `pub` for the less
 //! common items. There is no prelude.
+//!
+//! The `reference` feature (off by default) adds the `reference` module: the port of the
+//! original web demo's renderer, which glass-lab and glass-preview use to compare looks.
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +21,7 @@ pub mod glass {
 }
 pub mod gpu;
 pub mod params;
+#[cfg(feature = "reference")]
 pub mod reference;
 pub mod renderer;
 pub mod scene;
@@ -27,8 +31,9 @@ pub use wgpu;
 pub use blur::BlurPipeline;
 pub use content::{Alpha, ContentImage, Fill, ImageError};
 pub use geom::{Rect, RectF};
-pub use gpu::{Gpu, FORMAT};
-pub use params::{GlassParams, Resolved};
+pub use gpu::{Gpu, GpuError, FORMAT};
+pub use params::{GlassParams, ParamError, Resolved};
+#[cfg(feature = "reference")]
 pub use reference::RefParams;
 pub use renderer::{GlassPipeline, GlassRenderer, OutputMode};
 pub use scene::{

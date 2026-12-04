@@ -1,3 +1,6 @@
+// Derived from https://github.com/arya3d/liquid-glass-webgpu (src/GlassRenderer.ts),
+// Copyright (c) 2026 arya3d, MIT License. See THIRD_PARTY_NOTICES.md at the repo root.
+
 //! Faithful port of the reference renderer: the shader runs on a canvas that is exactly
 //! the glass box (as in the web demo), into its own texture, which is then copied onto
 //! the backdrop image.

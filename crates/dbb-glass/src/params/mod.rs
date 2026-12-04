@@ -1,4 +1,8 @@
-//! Parameters of the reference look and of the reworked look, and their GPU packing.
+// Default shape values derived from https://github.com/arya3d/liquid-glass-webgpu
+// (src/glassUniforms.ts), Copyright (c) 2026 arya3d, MIT License.
+// See THIRD_PARTY_NOTICES.md at the repo root.
+
+//! Parameters of the reworked look, and their GPU packing.
 
 use crate::geom::Rect;
 
@@ -8,6 +12,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
+pub use names::ParamError;
 use resolve::sigma_rel;
 pub use resolve::Resolved;
 

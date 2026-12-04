@@ -6,6 +6,11 @@ license.workspace = true
 publish.workspace = true
 description = "Liquid Glass-inspired renderer on wgpu: parameters, blur chain, glass pass, layer scene. No Windows API."
 
+[features]
+# The port of the web demo's renderer (`reference` module, reference*.wgsl). Off by default:
+# the bars never draw the original look.
+reference = []
+
 [dependencies]
 bytemuck = { workspace = true }
 pollster = { workspace = true }

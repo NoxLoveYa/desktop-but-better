@@ -1,11 +1,45 @@
-//! `GlassParams::set`: the `name=value` overrides of the command line.
+//! `GlassParams::set` and `ParamError`: the `name=value` overrides of the command line.
+
+use std::fmt;
 
 use super::GlassParams;
 
+/// Why `GlassParams::set` refused an override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParamError {
+    /// The value is not a number; `reason` is the parser's message.
+    BadNumber { name: String, reason: String },
+    /// The value is not one of the accepted forms; `expected` says which.
+    BadValue {
+        name: &'static str,
+        expected: &'static str,
+    },
+    /// No parameter has this name.
+    Unknown(String),
+}
+
+impl fmt::Display for ParamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadNumber { name, reason } => write!(f, "{name}: {reason}"),
+            Self::BadValue { name, expected } => write!(f, "{name} wants {expected}"),
+            Self::Unknown(name) => write!(f, "unknown parameter {name}"),
+        }
+    }
+}
+
+impl std::error::Error for ParamError {}
+
 impl GlassParams {
     /// Apply a `name=value` override from the command line.
-    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
-        let num = |v: &str| v.parse::<f32>().map_err(|e| format!("{name}: {e}"));
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), ParamError> {
+        let num = |v: &str| {
+            v.parse::<f32>().map_err(|e| ParamError::BadNumber {
+                name: name.to_string(),
+                reason: e.to_string(),
+            })
+        };
         match name {
             "corner_radius_px" => self.corner_radius_px = num(value)?,
             "margin_px" => self.margin_px = num(value)? as u32,
@@ -16,7 +50,12 @@ impl GlassParams {
             "blur_decimation" => {
                 self.blur_decimation = match value {
                     "0" | "1" | "2" | "4" | "8" => value.parse().unwrap_or(0),
-                    _ => return Err("blur_decimation wants 0, 1, 2, 4 or 8".into()),
+                    _ => {
+                        return Err(ParamError::BadValue {
+                            name: "blur_decimation",
+                            expected: "0, 1, 2, 4 or 8",
+                        })
+                    }
                 }
             }
             "veil_scale" => self.veil_scale = num(value)?,
@@ -48,11 +87,14 @@ impl GlassParams {
             "light_dir" => {
                 let parts: Vec<f32> = value.split(',').filter_map(|p| p.parse().ok()).collect();
                 if parts.len() != 3 {
-                    return Err("light_dir wants x,y,z".into());
+                    return Err(ParamError::BadValue {
+                        name: "light_dir",
+                        expected: "x,y,z",
+                    });
                 }
                 self.light_dir = [parts[0], parts[1], parts[2]];
             }
-            _ => return Err(format!("unknown parameter {name}")),
+            _ => return Err(ParamError::Unknown(name.to_string())),
         }
         Ok(())
     }

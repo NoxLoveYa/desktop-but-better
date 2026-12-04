@@ -14,6 +14,7 @@ pub enum Alpha {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageError {
     /// Width or height is 0.
     Empty,

@@ -7,6 +7,27 @@ use std::sync::{
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Why `Gpu::new` found no usable device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GpuError {
+    /// No adapter on the requested backends; the string is wgpu's message.
+    NoAdapter(String),
+    /// The adapter refused the device; the string is wgpu's message.
+    NoDevice(String),
+}
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAdapter(why) => write!(f, "no adapter: {why}"),
+            Self::NoDevice(why) => write!(f, "no device: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for GpuError {}
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -16,7 +37,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(backends: wgpu::Backends) -> Result<Self, String> {
+    pub fn new(backends: wgpu::Backends) -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -25,7 +46,7 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
-        .map_err(|e| format!("no adapter: {e}"))?;
+        .map_err(|e| GpuError::NoAdapter(e.to_string()))?;
 
         let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -37,7 +58,7 @@ impl Gpu {
             },
             ..Default::default()
         }))
-        .map_err(|e| format!("no device: {e}"))?;
+        .map_err(|e| GpuError::NoDevice(e.to_string()))?;
 
         Ok(Self::from_parts(
             device,

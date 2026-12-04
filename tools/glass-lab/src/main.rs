@@ -47,10 +47,10 @@ fn run() -> Result<(), String> {
     let args = cli::parse_args()?;
     let mut params = GlassParams::default();
     for (k, v) in &args.sets {
-        params.set(k, v)?;
+        params.set(k, v).map_err(|e| e.to_string())?;
     }
 
-    let gpu = Gpu::new(args.backends)?;
+    let gpu = Gpu::new(args.backends).map_err(|e| e.to_string())?;
     println!(
         "adapter: {} | backend: {:?} | type: {:?} | driver: {} {} | timestamps: {}",
         gpu.info.name,

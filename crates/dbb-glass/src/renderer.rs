@@ -1,3 +1,6 @@
+// Derived from https://github.com/arya3d/liquid-glass-webgpu (src/GlassRenderer.ts),
+// Copyright (c) 2026 arya3d, MIT License. See THIRD_PARTY_NOTICES.md at the repo root.
+
 //! The glass pass: one draw over the glass rect, sampling the pre-blurred backdrop.
 //!
 //! Two output modes, same shader, same premultiplied output:

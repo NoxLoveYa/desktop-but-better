@@ -467,6 +467,6 @@ fn set_accepts_new_names_and_rejects_removed_ones() {
         "blur_half_res",
     ] {
         let err = p.set(removed, "1").unwrap_err();
-        assert_eq!(err, format!("unknown parameter {removed}"));
+        assert_eq!(err.to_string(), format!("unknown parameter {removed}"));
     }
 }

@@ -120,6 +120,7 @@ impl std::fmt::Debug for ItemKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum SceneError {
     /// A visible glass item's draw rect is not fully inside the canvas.
     GlassOutsideCanvas { id: ItemId },

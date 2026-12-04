@@ -461,32 +461,32 @@ Additions for a live tool, none of which changes the CLI output (the PNGs of `ca
 
 ## Files
 
-- `shaders/reference.wgsl` faithful port (MIT header)
-- `shaders/reference_layer.wgsl` reference canvas -> premultiplied layer (original work)
-- `shaders/glass.wgsl` reworked glass pass, macOS 27 look (MIT-derived header)
-- `shaders/blur.wgsl` one-axis linear-tap Gaussian, and the `d x d` block average of the downsample pass
-- `shaders/content.wgsl` rounded-rect quad (solid or gradient fill, optional image) of the layer scene
-- `shaders/blit.wgsl` backdrop copy into the Layer work texture
-- `src/lib.rs` library root
-- `src/gpu.rs` headless device, error counter, readback, shared pipeline helpers
-- `src/params.rs` reference and reworked parameters, `resolve()`, uniform packing
-- `src/blur.rs` kernel (linear trick), decimation and blur chain
-- `src/glass.rs` glass renderer (Composite / Layer)
-- `src/plan.rs` pure-CPU planner of the layer scene: rect helpers, footprints, dependencies, passes
-- `src/content.rs` quad and blit pipelines, quad uniform packing, image upload
-- `src/layers.rs` the z-ordered `Scene` (glass, quad and custom items, images, `prepare`, `encode_*`)
-- `src/reference.rs` reference renderer and its layer adapter
+The library parts (shaders, `gpu`, `params`, `blur`, `renderer`, `content`, `scene`, `reference`) are in
+[`crates/dbb-glass`](../../crates/dbb-glass/README.md). This tool keeps:
+
+- `Cargo.toml` depends on `dbb-glass` with the `reference` feature (the CLI renders the reference port)
+- `src/main.rs` module doc, `main`, `run`: the order of the default run and the other modes
+- `src/cli.rs` options (`Args`) and their parsing
+- `src/default_run.rs` the default run of one backdrop: reference / final / transparent / compare PNGs, layer sanity rows,
+  checks A and D
 - `src/render.rs` one-shot renders, diffs, layer checks, blur self-test
-- `src/diagnose.rs` CPU replicas: the reference and lens normal tables, and `flat_composite`, the reworked fragment on a
-  flat grey (what check A prints next to the GPU values)
-- `src/look_check.rs` look checks C (appearance sweep) and B (adaptivity)
-- `src/edge_check.rs` check A, the edge profile on the flat backdrop, and its CPU replica comparison
 - `src/backdrop.rs` procedural pattern, flat greys, night and daylight, wallpaper loading
 - `src/imageio.rs` PNG output, crops, compare sheet
-- `src/bench.rs` timestamp-query benchmark, and the layer rows L1 to L5
-- `src/layers_demo.rs` `--layers`: the demo scene builders (shared with the bench), rendering in both modes, PNGs
+- `src/checks/mod.rs` the check modules
+- `src/checks/blur.rs` check D, the blur chain against an exact CPU Gaussian
+- `src/checks/edge.rs` check A, the edge profile on the flat backdrop, and its CPU replica comparison
+- `src/checks/diagnose.rs` CPU replicas: the reference and lens normal tables, and `flat_composite`, the reworked fragment
+  on a flat grey (what check A prints next to the GPU values)
+- `src/checks/look/mod.rs` shared helpers of checks B and C (luma, verdicts, glass rect)
+- `src/checks/look/adaptivity.rs` check B, the default look on dark and light backdrops
+- `src/checks/look/bands.rs` band-contrast measurements of check C
+- `src/checks/look/sweep.rs` check C, the appearance sweep
+- `src/bench/mod.rs` timestamp-query benchmark: frames, statistics, measurement helpers
+- `src/bench/single.rs` the single-glass rows of the timing table
+- `src/bench/layers.rs` the layer rows L1 to L5
+- `src/layers_demo/mod.rs` `--layers`: the demo scenes, rendering in both modes, PNGs
+- `src/layers_demo/layout.rs` the demo scene builders (shared with the bench)
+- `src/layers_demo/render.rs` rendering one layout in Composite or Layer mode and reading the pixels back
+- `src/layers_demo/verify.rs` the check rows of a rendered scene
 - `src/layers_demo/art.rs` procedural icons, bitmap-font label and striped poster
 - `src/layers_demo/checks.rs` CPU checks on the rendered scenes
-- `src/main.rs` CLI
-- `tests/blur.rs` GPU tests of the blur chain (equal weight for every row and column at every decimation, reads exactly
-  `blur::source_reads`, reach covers it); `tests/content.rs` and `tests/layers.rs` GPU tests of the quads and the scene

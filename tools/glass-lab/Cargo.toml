@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Headless CLI for the glass renderer: PNG renders, look checks A-D, GPU bench and the layer demo scenes"
 
 [dependencies]
-dbb-glass = { workspace = true }
+dbb-glass = { workspace = true, features = ["reference"] }
 image = { workspace = true }
 # The only member that turns Vulkan on (its default backend stays what it was); the others are DX12-only.
 wgpu = { workspace = true, features = ["vulkan"] }

@@ -505,17 +505,47 @@ wgpu 30.0.2 (same as glass-shader), egui / egui-wgpu / egui-winit 0.38.0 (their 
 
 ## Files
 
-- `src/main.rs` app, event loop, windows, backdrop modes, self-test
-- `src/capture.rs` Windows.Graphics.Capture: snapshot grab, live session, rect reader
-- `src/gfx.rs` device, surfaces, scene, GPU timer, offscreen render
-- `src/demo.rs` the layers demo: layout, scene items, sync; `src/demo/icons.rs` procedural icons; `src/demo/text.rs`
-  GDI text rasteriser for the label
-- `src/panel.rs` egui panel
-- `src/settings.rs` parameter table, `settings.json`, scheme mode
-- `src/scheme.rs` light/dark scheme: backdrop luma, hysteresis, cross-fade
-- `src/shape.rs` the glass silhouette as a rounded box (hit test and luma mask)
-- `src/hit_test.rs` the glass shape as rectangles and as a window region (pure geometry, unit-tested)
-- `src/input_window.rs` the invisible glass-shaped input window (drag, wheel, keys)
-- `src/click_check.rs` self-test probes: a window of another thread, `SendInput` clicks, wheel, drag, Escape
-- `src/log.rs` `outln!` / `errln!` that cannot panic, the panic hook, the exit reasons
-- `src/win.rs` Win32 helpers: DPI, display affinity, cloak/hide, window placement, hotkey
+The shaders, parameters and render passes are in [`crates/dbb-glass`](../../crates/dbb-glass/README.md) (this tool turns
+on its `reference` feature). Under `src/`:
+
+- `main.rs` module doc, options list, `main`
+- `cli.rs` `Args`, `DropStyle`, `parse_args`
+- `app.rs` `UserEvent`, `App` (the winit handler that owns `Running`), trace counters, `quit`
+- `running/mod.rs` `Running` and its small types; each child file adds one area in an `impl Running` block
+- `running/startup.rs` `Running::new` and the first snapshot that shows the bubble
+- `running/refresh.rs` reading the bubble's rect from the snapshot, installing a backdrop, clean refresh and drop refresh
+- `running/live.rs` live backdrop: on/off, the capture session, following the bubble
+- `running/apply.rs` scheme follow, `apply_settings`, resize around the centre, panel actions, frame export
+- `running/bubble.rs` bubble and input window events, wheel resize, drawing and presenting a bubble frame
+- `running/panel_window.rs` the control panel window: events, numbers, drawing with egui
+- `running/schedule.rs` one-shot timers of the panel, the bubble retries and the self-tests
+- `running/selftest/mod.rs` the self-tests: `--snapshot` and `--drop-test`
+- `running/selftest/snapshot.rs` `--snapshot` state machine, timeouts, baseline and probe helpers
+- `running/selftest/snapshot_checks.rs` proofs on the app's own state: hit points, scheme, stage size, demo plans
+- `running/selftest/snapshot_files.rs` backdrop-purity proofs and the PNGs and numbers they write
+- `running/selftest/click.rs` the click check of `--snapshot`: real input at the frame and on the glass, Escape probe
+- `running/selftest/drop_test.rs` `--drop-test`: simulated drops, per-frame bookkeeping, summary
+- `running/selftest/drop_analysis.rs` pure analysis of the drop test: visible gap, magenta counts
+- `capture/mod.rs` Windows.Graphics.Capture: shared D3D11 types, constants, `Region`
+- `capture/reader.rs` `Reader`: copies a rect out of a GPU texture into a CPU buffer
+- `capture/snapshot.rs` the default backdrop: one full monitor frame grabbed while the bubble is hidden
+- `capture/live.rs` live backdrop (opt-in): a running session that republishes the rect
+- `capture/watch.rs` frame watcher (self-test only)
+- `gfx/mod.rs` device, surfaces, per-size sizing helpers, present info
+- `gfx/bubble_scene.rs` the bubble's per-size scene: backdrop texture, glass and reference renderers, layers demo
+- `gfx/offscreen.rs` offscreen render and the CPU compositing of the PNG exports
+- `gfx/timer.rs` GPU pass timing from timestamp queries
+- `demo.rs` the layers demo: layout, scene items, sync; `demo/icons.rs` procedural icons; `demo/text.rs` GDI text
+  rasteriser for the label
+- `panel.rs` egui panel
+- `settings/mod.rs` everything tunable, `Settings`, scheme mode; `settings/fields.rs` the slider table;
+  `settings/json.rs` `settings.json` (versioned, clamped); `settings/tests.rs` its tests
+- `scheme.rs` light/dark scheme: backdrop luma, hysteresis, cross-fade
+- `shape.rs` the glass silhouette as a rounded box (hit test and luma mask)
+- `hit_test.rs` the glass shape as rectangles and as a window region (pure geometry, unit-tested)
+- `input_window.rs` the invisible glass-shaped input window (drag, wheel, keys)
+- `click_check.rs` self-test probes: a window of another thread, `SendInput` clicks, wheel, drag, Escape
+- `pixels.rs` CPU pixel helpers of the self-tests and the frame export
+- `report.rs` yes/no, milliseconds, absolute paths, UTC stamp for log lines and file names
+- `log.rs` `outln!` / `errln!` that cannot panic, the panic hook, the exit reasons
+- `win.rs` Win32 helpers: DPI, display affinity, cloak/hide, window placement, hotkey

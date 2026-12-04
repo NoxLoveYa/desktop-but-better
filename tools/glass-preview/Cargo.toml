@@ -8,7 +8,7 @@ description = "Live preview and tuning tool for the Liquid Glass shader: a glass
 
 [dependencies]
 # The shaders, parameters and render passes live in dbb-glass (one source of truth).
-dbb-glass = { workspace = true }
+dbb-glass = { workspace = true, features = ["reference"] }
 
 wgpu = { workspace = true }
 winit = { workspace = true }
