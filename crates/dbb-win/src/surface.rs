@@ -13,8 +13,15 @@
 //!
 //! A surface target is anything wgpu accepts: a winit `Arc<Window>`, or any owner of a window
 //! and display handle. Nothing here needs winit.
+//!
+//! The shell's windows are different: they also show the DWM glass of [`comp`](crate::comp), and a
+//! window takes only two composition targets, so the shell owns the topmost DirectComposition
+//! target and wgpu gets only its visual ([`LayerDevice::from_visual`]).
 
 use dbb_glass::{Gpu, FORMAT};
+use windows::{core::Interface, Win32::Graphics::DirectComposition::IDCompositionDevice};
+
+use crate::comp::OverlayTarget;
 
 /// The wgpu instance (DX12 with DirectComposition presentation), the adapter that can present
 /// to the first glass surface, and the `dbb_glass::Gpu` made from its device.
@@ -77,6 +84,9 @@ pub struct WindowSurface {
     pub surface: wgpu::Surface<'static>,
     /// What the surface was configured with: size, format, alpha mode.
     pub config: wgpu::SurfaceConfiguration,
+    /// The DirectComposition device of a surface made from a visual (`LayerDevice::from_visual`),
+    /// committed after every configure because wgpu does not.
+    commit: Option<IDCompositionDevice>,
 }
 
 impl LayerDevice {
@@ -107,18 +117,62 @@ impl LayerDevice {
         label: &str,
         request: PresentRequest,
     ) -> Result<(Self, WindowSurface, PresentChoice), String> {
-        let mut options = wgpu::BackendOptions::from_env_or_default();
-        // Swap chains made from a DirectComposition visual: the only way wgpu's DX12
-        // backend offers premultiplied alpha.
-        options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            backend_options: options,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance = new_instance();
         let surface = instance
             .create_surface(target)
             .map_err(|e| format!("create glass surface: {e}"))?;
+        Self::finish(instance, surface, size, label, request, None)
+    }
+
+    /// Like [`with_present`](Self::with_present), but the surface is made from the visual of an
+    /// [`OverlayTarget`] instead of from a window: the shell owns the topmost DirectComposition
+    /// target (a window takes at most two targets, and the other one holds the glass sprites of
+    /// `comp`), and wgpu only gets the visual.
+    ///
+    /// wgpu never commits the DirectComposition device after it configures the surface, and
+    /// without a commit nothing shows. The returned [`WindowSurface`] commits `overlay`'s device
+    /// itself after this first configure and after every `resize` and `reconfigure`.
+    ///
+    /// `overlay` must stay alive as long as the surface.
+    pub fn from_visual(
+        overlay: &OverlayTarget,
+        size: [u32; 2],
+        label: &str,
+        request: PresentRequest,
+    ) -> Result<(Self, WindowSurface, PresentChoice), String> {
+        let instance = new_instance();
+        let surface = visual_surface_of(&instance, overlay)?;
+        Self::finish(instance, surface, size, label, request, Some(overlay.device()))
+    }
+
+    /// A surface for the visual of another window's [`OverlayTarget`], on this device (one device
+    /// serves every bar). Same commit behaviour as [`from_visual`](Self::from_visual). Fails when
+    /// the device's adapter cannot present to it.
+    pub fn visual_surface(
+        &self,
+        overlay: &OverlayTarget,
+        size: [u32; 2],
+        request: PresentRequest,
+    ) -> Result<(WindowSurface, PresentChoice), String> {
+        let surface = visual_surface_of(&self.instance, overlay)?;
+        configure_new(
+            surface,
+            &self.adapter,
+            &self.gpu.device,
+            size,
+            request,
+            Some(overlay.device()),
+        )
+    }
+
+    fn finish(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+        label: &str,
+        request: PresentRequest,
+        commit: Option<IDCompositionDevice>,
+    ) -> Result<(Self, WindowSurface, PresentChoice), String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -137,32 +191,7 @@ impl LayerDevice {
         }))
         .map_err(|e| format!("no device: {e}"))?;
         let gpu = Gpu::from_parts(device, queue, adapter.get_info(), timestamps);
-
-        let caps = surface.get_capabilities(&adapter);
-        if !caps.formats.contains(&FORMAT) {
-            return Err(format!(
-                "surface does not offer {FORMAT:?}: {:?}",
-                caps.formats
-            ));
-        }
-        if !caps
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            return Err(format!(
-                "surface does not offer premultiplied alpha: {:?}",
-                caps.alpha_modes
-            ));
-        }
-        let choice = choose_present_mode(request, &caps.present_modes);
-        let config = surface_config(
-            FORMAT,
-            wgpu::CompositeAlphaMode::PreMultiplied,
-            choice.used,
-            size,
-        );
-        surface.configure(&gpu.device, &config);
-        let surface = WindowSurface { surface, config };
+        let (surface, choice) = configure_new(surface, &adapter, &gpu.device, size, request, commit)?;
         Ok((
             Self {
                 instance,
@@ -173,6 +202,77 @@ impl LayerDevice {
             choice,
         ))
     }
+}
+
+/// The DX12 instance; swap chains made from a DirectComposition visual are the only way wgpu's
+/// DX12 backend offers premultiplied alpha.
+fn new_instance() -> wgpu::Instance {
+    let mut options = wgpu::BackendOptions::from_env_or_default();
+    options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        backend_options: options,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    })
+}
+
+/// A wgpu surface presenting into the visual of `overlay`.
+fn visual_surface_of(
+    instance: &wgpu::Instance,
+    overlay: &OverlayTarget,
+) -> Result<wgpu::Surface<'static>, String> {
+    // SAFETY: the visual is a live `IDCompositionVisual`; wgpu takes its own reference to it, and
+    // the caller keeps `overlay` (the device and target behind the visual) alive as long as the
+    // surface, as the constructors document.
+    unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+            overlay.visual().as_raw(),
+        ))
+    }
+    .map_err(|e| format!("create visual surface: {e}"))
+}
+
+/// Checks that `surface` offers the glass format and premultiplied alpha, configures it, and
+/// commits `commit`'s DirectComposition device when there is one.
+fn configure_new(
+    surface: wgpu::Surface<'static>,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    size: [u32; 2],
+    request: PresentRequest,
+    commit: Option<IDCompositionDevice>,
+) -> Result<(WindowSurface, PresentChoice), String> {
+    let caps = surface.get_capabilities(adapter);
+    if !caps.formats.contains(&FORMAT) {
+        return Err(format!(
+            "surface does not offer {FORMAT:?}: {:?}",
+            caps.formats
+        ));
+    }
+    if !caps
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+    {
+        return Err(format!(
+            "surface does not offer premultiplied alpha: {:?}",
+            caps.alpha_modes
+        ));
+    }
+    let choice = choose_present_mode(request, &caps.present_modes);
+    let config = surface_config(
+        FORMAT,
+        wgpu::CompositeAlphaMode::PreMultiplied,
+        choice.used,
+        size,
+    );
+    let surface = WindowSurface {
+        surface,
+        config,
+        commit,
+    };
+    surface.reconfigure(device);
+    surface.commit_visual()?;
+    Ok((surface, choice))
 }
 
 /// A surface for an ordinary opaque window (a control panel), on the device of a
@@ -203,7 +303,14 @@ pub fn opaque_surface(
     };
     let config = surface_config(format, alpha_mode, wgpu::PresentMode::AutoVsync, size);
     surface.configure(device, &config);
-    Ok((WindowSurface { surface, config }, format))
+    Ok((
+        WindowSurface {
+            surface,
+            config,
+            commit: None,
+        },
+        format,
+    ))
 }
 
 fn surface_config(
@@ -233,14 +340,29 @@ impl WindowSurface {
         if (self.config.width, self.config.height) != (w, h) {
             self.config.width = w;
             self.config.height = h;
-            self.surface.configure(device, &self.config);
+            self.reconfigure(device);
         }
     }
 
     /// Configures the swap chain again with the current configuration, after the surface
-    /// reported `Outdated` or `Lost`.
+    /// reported `Outdated` or `Lost`. A surface made from a visual commits its DirectComposition
+    /// device afterwards; a failed commit is not reported here (it means the DirectComposition
+    /// device is gone, and the next present says `Lost`): use [`commit_visual`](Self::commit_visual)
+    /// to see it.
     pub fn reconfigure(&self, device: &wgpu::Device) {
         self.surface.configure(device, &self.config);
+        let _ = self.commit_visual();
+    }
+
+    /// Commits the DirectComposition device of a surface made from a visual; does nothing for
+    /// any other surface.
+    pub fn commit_visual(&self) -> Result<(), String> {
+        match &self.commit {
+            // SAFETY: plain call on the live device this surface holds.
+            Some(device) => unsafe { device.Commit() }
+                .map_err(|e| format!("commit the DirectComposition device: {e}")),
+            None => Ok(()),
+        }
     }
 }
 

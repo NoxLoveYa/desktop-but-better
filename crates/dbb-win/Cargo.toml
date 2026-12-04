@@ -14,3 +14,6 @@ wgpu = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
+# `#[implement]` (effect graph objects) and `Vector2` need the support crates by name.
+windows-core = { workspace = true }
+windows-numerics = { workspace = true }

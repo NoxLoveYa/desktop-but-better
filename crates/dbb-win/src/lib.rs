@@ -19,6 +19,8 @@
 //!   glass window (vsynced, or `Mailbox` when offered), and the surface of an ordinary opaque
 //!   window.
 //!
+//! * [`comp`]: the shell's composition: DWM host-backdrop glass sprites (Windows.UI.Composition),
+//!   the DirectComposition target for the wgpu surface, and the system settings they follow.
 //! * [`backdrop`]: the live backdrop, the pixels behind a glass window without display affinity:
 //!   the [`backdrop::BackdropSource`] trait, the DWM-thumbnail mirror
 //!   ([`backdrop::ThumbnailMirror`]) with its window tracker, DWM's window animations played on the
@@ -32,6 +34,7 @@
 
 pub mod backdrop;
 pub mod clock;
+pub mod comp;
 pub mod dpi;
 pub mod glyph;
 pub mod hit_test;
