@@ -40,6 +40,15 @@ pub struct Grabbed {
 }
 
 impl Grabbed {
+    /// The strips of `plan` as `anim_trace::RawLines` bytes (the control measurement of LB2b-2).
+    pub fn read_lines(
+        &mut self,
+        probe: &mut crate::sys::capture::LineProbe,
+        plan: &crate::anim_trace::ProbePlan,
+    ) -> Option<Vec<u8>> {
+        probe.read(&self.d3d, &self.texture, plan, Vec::new())
+    }
+
     /// The rectangle (monitor-local pixels) as BGRA; edge pixels repeat outside the monitor.
     pub fn read(&mut self, rect: LocalRect, spare: Vec<u8>) -> Option<Vec<u8>> {
         self.reader

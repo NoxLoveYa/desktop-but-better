@@ -8,7 +8,11 @@
 //! | `idle` | A4 | CPU and frames with nothing moving behind the glass |
 //! | `purity` | A6 | magenta pixels in the source while the glass is magenta |
 //! | `fidelity` | LB1 gate | source frame vs a clean monitor grab: PSNR and max difference |
+//! | `anim-measure` | LB2b-2 | DWM's window animations at the compositor rate (`anim_measure.rs`, `anim_report.rs`) |
+//! | `mica` | LB2b-2 | the Mica / acrylic gap of the thumbnail mirror (`mica.rs`) |
 
+mod anim_measure;
+mod anim_report;
 pub mod analysis;
 mod cadence;
 mod cap;
@@ -20,6 +24,7 @@ mod fullscreen;
 mod clicks;
 mod idle;
 mod latency;
+mod mica;
 mod order;
 mod popups;
 mod purity;
@@ -182,6 +187,8 @@ pub fn spawn(env: TestEnv, test: TestKind) -> Result<JoinHandle<()>, String> {
                 TestKind::Desktop => desktop::run(&env),
                 TestKind::Cap => cap::run(&env),
                 TestKind::Fullscreen => fullscreen::run(&env),
+                TestKind::AnimMeasure => anim_measure::run(&env),
+                TestKind::Mica => mica::run(&env),
             };
             finish(&env, &report);
             let _ = env.proxy.send_event(UserEvent::Quit);

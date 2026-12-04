@@ -243,6 +243,7 @@ impl App {
                 | TestKind::Order
                 | TestKind::Popups
                 | TestKind::Shadow
+                | TestKind::Mica
                 | TestKind::Desktop,
             ) => GlassMode::PassThrough,
             Some(TestKind::Purity) => GlassMode::Magenta,

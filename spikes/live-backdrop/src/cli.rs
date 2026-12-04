@@ -32,9 +32,19 @@ usage: live-backdrop [options]
   --fullscreen-switch on|off
                        a fullscreen app on the bar's monitor stops the capture and shows option B
                        (default on without --test and for --test fullscreen, off for the others)
-  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen
+  --test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen|anim-measure|mica
                        run a self-test and exit (drag and anim force --passthrough, purity
-                       draws the glass magenta; the others are described in the README)
+                       draws the glass magenta; the others are described in the README;
+                       anim-measure opens, hides, minimises, maximises and closes test windows
+                       on the real desktop, mica needs --source mirror-thumbs)
+  --anim-kinds K,K     anim-measure: window kinds (framed,popup,popup-shadow,tool,dialog,layered,
+                       no-transitions; default all)
+  --anim-events E,E    anim-measure: events (open,hide,reshow,minimize,restore,maximize,
+                       restore-down,close; default all)
+  --anim-runs N        anim-measure: runs of the chain for the framed kind (default 10)
+  --anim-other-runs N  anim-measure: runs for each other kind (default 3)
+  --anim-at X,Y        anim-measure: client area of the test window starts at X,Y (default 640,300)
+  --anim-size W,H      anim-measure: client area size (default 480,320)
   --expect pass|fail   with --test: the result the run is expected to have; the exit code is 0
                        when the result matches (the snapshot source must fail drag)
   --b-outside          control for drag / anim: put probe B on the real screen next to A instead
@@ -76,6 +86,46 @@ pub enum TestKind {
     Cap,
     /// LB4: a fullscreen window enters and leaves; option B switches on and off.
     Fullscreen,
+    /// LB2b-2: DWM's window animations, measured at the compositor rate.
+    AnimMeasure,
+    /// LB2b-2: a Mica / acrylic window under the bar, thumbnail vs the screen.
+    Mica,
+}
+
+/// Options of `--test anim-measure`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnimArgs {
+    /// Window kinds (`anim_actor::WindowKind` names), `None` for all.
+    pub kinds: Option<Vec<String>>,
+    /// Events (`anim_curves::Event` names), `None` for all.
+    pub events: Option<Vec<String>>,
+    /// Runs of the chain for the framed kind, and for each other kind.
+    pub runs: u32,
+    pub other_runs: u32,
+    /// Where the client area of the test window starts (monitor pixels) and its size; `None` for the
+    /// defaults (640, 300) and 480 x 320. Moving it shows what the scale animation is anchored to.
+    pub at: Option<(i32, i32)>,
+    pub size: Option<(u32, u32)>,
+}
+
+impl Default for AnimArgs {
+    fn default() -> Self {
+        Self { kinds: None, events: None, runs: 10, other_runs: 3, at: None, size: None }
+    }
+}
+
+fn pair<T: std::str::FromStr>(name: &str, v: &str) -> Result<(T, T), String> {
+    let bad = || format!("{name} wants two numbers like 640,300, not {v}");
+    let (a, b) = v.split_once(',').ok_or_else(bad)?;
+    Ok((a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?))
+}
+
+fn name_list(name: &str, v: &str, valid: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    let list: Vec<String> = v.split(',').map(str::to_string).collect();
+    match list.iter().find(|n| !valid(n)) {
+        Some(bad) => Err(format!("{name}: unknown name {bad}")),
+        None => Ok(list),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +158,7 @@ pub struct Args {
     pub stage: StageKind,
     pub run_secs: Option<u64>,
     pub out: PathBuf,
+    pub anim: AnimArgs,
 }
 
 impl Default for Args {
@@ -132,6 +183,7 @@ impl Default for Args {
             stage: StageKind::None,
             run_secs: None,
             out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out"),
+            anim: AnimArgs::default(),
         }
     }
 }
@@ -155,6 +207,7 @@ impl Args {
                     | TestKind::Shadow
                     | TestKind::Cap
                     | TestKind::Fullscreen
+                    | TestKind::Mica
             )
         ) || self.stage != StageKind::None
     }
@@ -237,13 +290,25 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                     "shadow" => TestKind::Shadow,
                     "cap" => TestKind::Cap,
                     "fullscreen" => TestKind::Fullscreen,
+                    "anim-measure" => TestKind::AnimMeasure,
+                    "mica" => TestKind::Mica,
                     other => {
                         return Err(format!(
-                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop, shadow, cap or fullscreen, not {other}"
+                            "--test wants drag, anim, idle, purity, fidelity, content, clicks, visibility, cadence, order, popups, desktop, shadow, cap, fullscreen, anim-measure or mica, not {other}"
                         ))
                     }
                 })
             }
+            "--anim-kinds" => {
+                out.anim.kinds = Some(name_list("--anim-kinds", &value("--anim-kinds")?, |n| crate::anim_actor::WindowKind::parse(n).is_some())?)
+            }
+            "--anim-events" => {
+                out.anim.events = Some(name_list("--anim-events", &value("--anim-events")?, |n| crate::anim_curves::Event::parse(n).is_some())?)
+            }
+            "--anim-runs" => out.anim.runs = number("--anim-runs", &value("--anim-runs")?)?,
+            "--anim-other-runs" => out.anim.other_runs = number("--anim-other-runs", &value("--anim-other-runs")?)?,
+            "--anim-at" => out.anim.at = Some(pair("--anim-at", &value("--anim-at")?)?),
+            "--anim-size" => out.anim.size = Some(pair("--anim-size", &value("--anim-size")?)?),
             "--expect" => {
                 out.expect_fail = match value("--expect")?.as_str() {
                     "pass" => false,
@@ -341,6 +406,44 @@ mod tests {
         assert_eq!((a.test, a.effective_fps_cap(), a.fullscreen_switch_on()), (Some(TestKind::Cap), 60, false));
         let a = parse_str("--test fullscreen").unwrap().unwrap();
         assert!(a.fullscreen_switch_on() && a.needs_stage());
+    }
+
+    #[test]
+    fn lb2b_2_options_and_their_defaults() {
+        let a = parse_str("--test anim-measure").unwrap().unwrap();
+        assert_eq!(a.test, Some(TestKind::AnimMeasure));
+        assert!(!a.needs_stage(), "anim-measure makes its own stage");
+        assert_eq!(a.anim, AnimArgs { kinds: None, events: None, runs: 10, other_runs: 3, at: None, size: None });
+        let a = parse_str(
+            "--test anim-measure --anim-kinds framed,dialog --anim-events open,restore-down --anim-runs 5 --anim-other-runs 2 --anim-at 300,200 --anim-size 300,150",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.anim.kinds, Some(vec!["framed".to_string(), "dialog".to_string()]));
+        assert_eq!(a.anim.events, Some(vec!["open".to_string(), "restore-down".to_string()]));
+        assert_eq!((a.anim.runs, a.anim.other_runs), (5, 2));
+        assert_eq!((a.anim.at, a.anim.size), (Some((300, 200)), Some((300, 150))));
+        // The Mica test needs the stage the other mirror tests use, and a mirror source.
+        let m = parse_str("--source mirror-thumbs --test mica").unwrap().unwrap();
+        assert_eq!(m.test, Some(TestKind::Mica));
+        assert!(m.needs_stage());
+    }
+
+    #[test]
+    fn lb2b_2_options_reject_bad_input() {
+        for bad in [
+            "--anim-kinds nope",
+            "--anim-kinds framed,nope",
+            "--anim-events snap",
+            "--anim-at 300",
+            "--anim-at a,b",
+            "--anim-size 100;200",
+            "--anim-size -1,2",
+            "--anim-runs x",
+            "--anim-other-runs",
+        ] {
+            assert!(parse_str(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

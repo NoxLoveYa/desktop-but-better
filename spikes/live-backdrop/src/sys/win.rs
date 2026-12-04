@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use windows::{
     core::BOOL,
     Win32::{
-        Foundation::{HWND, POINT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::{
             Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK},
             Gdi::{
@@ -29,10 +29,12 @@ use windows::{
                 BringWindowToTop, DispatchMessageW, GetCursorPos, GetForegroundWindow,
                 GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId,
                 MsgWaitForMultipleObjects, PeekMessageW, SetCursorPos, SetForegroundWindow,
-                SetWindowLongPtrW, SetWindowPos, SwitchToThisWindow, TranslateMessage,
-                WindowFromPoint, GWL_EXSTYLE,
+                SetWindowLongPtrW, SetWindowPos, SwitchToThisWindow, SystemParametersInfoW,
+                TranslateMessage, WindowFromPoint, ANIMATIONINFO, GWL_EXSTYLE,
                 HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETANIMATION, SPI_GETCLIENTAREAANIMATION,
+                SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
             },
         },
     },
@@ -231,6 +233,68 @@ pub fn qpc_100ns() -> i64 {
         return 0;
     }
     (counter as i128 * 10_000_000 / freq as i128) as i64
+}
+
+/// The two animation switches of the user's settings, read (never written): `SPI_GETANIMATION`
+/// (`ANIMATIONINFO.iMinAnimate`: "Animate windows when minimizing and maximizing") and
+/// `SPI_GETCLIENTAREAANIMATION` ("Animation effects"). `None` when the query failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimationSettings {
+    pub min_animate: Option<bool>,
+    pub client_area: Option<bool>,
+}
+
+impl AnimationSettings {
+    pub fn read() -> Self {
+        let mut info = ANIMATIONINFO {
+            cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32,
+            iMinAnimate: 0,
+        };
+        let min_animate = unsafe {
+            SystemParametersInfoW(
+                SPI_GETANIMATION,
+                info.cbSize,
+                Some(&mut info as *mut ANIMATIONINFO as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .ok()
+        .map(|()| info.iMinAnimate != 0);
+        let mut client = BOOL(0);
+        let client_area = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut client as *mut BOOL as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .ok()
+        .map(|()| client.as_bool());
+        Self { min_animate, client_area }
+    }
+
+    /// `iMinAnimate=1 clientArea=1`, or `?` for a value that could not be read.
+    pub fn describe(&self) -> String {
+        let text = |v: Option<bool>| v.map_or("?".to_string(), |b| u8::from(b).to_string());
+        format!("SPI_GETANIMATION.iMinAnimate={} SPI_GETCLIENTAREAANIMATION={}", text(self.min_animate), text(self.client_area))
+    }
+}
+
+/// The work area of the primary monitor (the monitor without the taskbar) as
+/// `(left, top, right, bottom)`.
+pub fn work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut r = RECT::default();
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut r as *mut RECT as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .ok()?;
+    Some((r.left, r.top, r.right, r.bottom))
 }
 
 pub fn cursor_pos() -> Option<(i32, i32)> {

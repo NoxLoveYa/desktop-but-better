@@ -1,5 +1,10 @@
 //! live-backdrop: the LB0 test harness of `docs/live-backdrop.md`. See README.md.
 
+mod anim_actor;
+mod anim_curves;
+mod anim_fit;
+mod anim_hook;
+mod anim_trace;
 mod app;
 mod cli;
 mod fullscreen;

@@ -29,7 +29,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetStockObject,
-            InvalidateRect, UpdateWindow, HBRUSH, PAINTSTRUCT, WHITE_BRUSH,
+            InvalidateRect, UpdateWindow, BLACK_BRUSH, HBRUSH, PAINTSTRUCT, WHITE_BRUSH,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
@@ -103,6 +103,9 @@ pub enum Content {
     /// Plain white: the backdrop for measuring a window's shadow (255 everywhere, so any darker
     /// pixel is shadow).
     White,
+    /// Plain black: with the frame extended into the client area (`DwmExtendFrameIntoClientArea`) black
+    /// GDI pixels are transparent, so a system backdrop (Mica) shows through the client area.
+    Black,
 }
 
 /// A scripted motion, one step per compositor frame.
@@ -507,6 +510,10 @@ unsafe extern "system" fn window_proc(
                     Content::White => {
                         let white = HBRUSH(unsafe { GetStockObject(WHITE_BRUSH) }.0);
                         unsafe { FillRect(hdc, &client, white) };
+                    }
+                    Content::Black => {
+                        let black = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
+                        unsafe { FillRect(hdc, &client, black) };
                     }
                 }
             });

@@ -1,4 +1,4 @@
-# live-backdrop
+﻿# live-backdrop
 
 Test harness for the live-backdrop spike of [`docs/live-backdrop.md`](../../docs/live-backdrop.md): where the refraction
 glass gets the pixels behind it, live, without `SetWindowDisplayAffinity`. This crate holds package **LB0** (the harness),
@@ -8,7 +8,9 @@ results"](#lb1-results-m1-host-backdrop-mirror)) and package **LB2** (the thumbn
 (the GPU-only path for `mirror-thumbs`, the 60 fps cap and the fullscreen switch to option B: **["LB4
 results"](#lb4-results-the-gpu-path-the-60-fps-cap-the-fullscreen-switch) has the latest numbers**) and package **LB2b-1** (window
 shadows through grown thumbnails, and the fidelity rule that brought `mirror-thumbs` back to an exact copy of the screen: ["LB2b-1
-results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule)). The per-window capture of
+results"](#lb2b-1-results-shadows-through-grown-thumbnails-and-the-fidelity-rule)) and package **LB2b-2** (DWM's window animations
+measured at the compositor rate and stored as data, and the Mica / acrylic gap: ["LB2b-2
+results"](#lb2b-2-results-dwms-window-animations-measured-the-mica--acrylic-gap)). The per-window capture of
 LB3 plugs in through the same trait. A member of the root workspace (shared `target/`).
 
 ```
@@ -41,8 +43,9 @@ Nothing here sets a display affinity; every window of ours is checked for it (A1
 | shadow margin (LB2b-1) | `src/shadow_margin.rs` | `Margin`, `SHADOW_MARGIN_96` (48 / 40 / 48 / 88 px at 96 DPI), `shadow_margin(dpi)` (scaled, rounded up), `window_margin(hwnd)` (`GetDpiForWindow`; zero with `LB_SHADOW=0`), `reach`. Pure parts unit-tested. |
 | window facts (LB2b-1) | `src/window_detail.rs` | Class, process, styles, display affinity, cloak value, layered attributes (`layered_opacity`), owner, `DWMWA_EXTENDED_FRAME_BOUNDS`, as one line (`describe_detail`): the evidence behind the fidelity rule and the input of the shadow test. |
 | stage | `src/stage.rs` | A plain Win32 window on its own thread (sleeps in `GetMessageW`): vertical bars 8 px wide in a 16-colour palette, or a single colour that steps through the palette. Scripted per compositor frame (`DwmFlush`). Topmost, created before the glass. LB2 added: a framed style (title bar, DWM shadow), `place_below` (a z-order swap that does not cross the glass), and popups opened by script (a real `#32768` menu through `TrackPopupMenuEx`, a tooltip-style window). |
-| frame watcher | `src/watch.rs` | WGC monitor session with `MinUpdateInterval` 1 ms, reads probe pixels of every compositor frame. A test tool: it runs during tests only. |
-| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs` (LB2b-1: three placements, active and inactive, zones, `shadow_reach.rs`: the margin measurement), `desktop.rs`; pure analysis in `analysis.rs`, BMP dump. |
+| frame watcher | `src/watch.rs` | WGC monitor session with `MinUpdateInterval` 1 ms, reads probe pixels of every compositor frame. A test tool: it runs during tests only. LB2b-2 added `LineWatcher`: the same session keeping the rows and columns of a `ProbePlan` of every frame (`sys/capture.rs`: `LineProbe`). |
+| animation measurement (LB2b-2) | `src/anim_actor.rs`, `anim_trace.rs`, `anim_fit.rs`, `anim_hook.rs`, `anim_curves.rs`, `selftest/anim_measure.rs`, `anim_report.rs` | `anim_actor`: test windows of seven kinds on a thread of their own and the Win32 calls on them (clock taken around each). `anim_trace` (pure): raw screen lines of a frame to a window's edges and opacity. `anim_fit` (pure): Nelder-Mead fit of a start, an end, a delay, a duration and one cubic Bezier. `anim_hook`: a raw WinEvent recorder for the call-to-hook delay. `anim_curves`: **the fitted curves as data for the animator**, with their tests. The test driver and its CSV and text output are in `selftest/`. |
+| tests | `src/selftest/` | `latency.rs` (drag, anim), `idle.rs`, `purity.rs`, `fidelity.rs`, LB1: `content.rs`, `clicks.rs`, `visibility.rs`; LB2: `cadence.rs`, `order.rs`, `popups.rs`, `shadow.rs` (LB2b-1: three placements, active and inactive, zones, `shadow_reach.rs`: the margin measurement), `desktop.rs`; LB2b-2: `anim_measure.rs` + `anim_report.rs` (window animations), `mica.rs` (Mica / acrylic fidelity); pure analysis in `analysis.rs`, BMP dump. |
 | plumbing | `src/sys/` | Win32 helpers, the A1 affinity registry, process/thread CPU time, WGC capture sessions and GPU readers. |
 | app | `src/app.rs`, `src/main.rs`, `src/cli.rs`, `src/shared.rs` | winit loop (`ControlFlow::Wait`), start-up order, CLI, state shared with the test driver thread. |
 
@@ -64,11 +67,12 @@ thread is blocked, so a blocking wait starved the mirror of its first frames.
 --gpu-path on|off       LB4: frames stay on the GPU (default on; only mirror-thumbs has the path; off = the LB2 CPU readback, for A/B)
 --fps-cap N             LB4: at most N presents per second, newest frame always (default 60; 0 = off; the tests drag, anim, order and popups default to 0)
 --fullscreen-switch on|off   LB4: a fullscreen app on the bar's monitor stops the capture (option B) (default on without --test and for --test fullscreen, off for the other tests)
---test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen   run a self-test and exit
+--test drag|anim|idle|purity|fidelity|content|clicks|visibility|cadence|order|popups|desktop|shadow|cap|fullscreen|anim-measure|mica   run a self-test and exit
 --expect pass|fail      with --test: the exit code is 0 when the result matches
 --b-outside             control for drag/anim: probe B on the real screen next to A (lag must be 0)
 --runs N (30)  --steps N (12, below 16)  --secs N (idle: 10 per phase, purity: 30, cadence: 5)
 --stage none|bars|anim|drag  a stage behind the glass without a test       --run-secs N   --out DIR
+--anim-kinds K,K  --anim-events E,E  --anim-runs N (10)  --anim-other-runs N (3)  --anim-at X,Y  --anim-size W,H   LB2b-2, with --test anim-measure (see "LB2b-2 results")
 ```
 
 Without `--test` it shows the glass until Ctrl+C (or `--run-secs`). Bars: `topbar` is full monitor width and 37 px tall
@@ -273,6 +277,18 @@ colour in every compositor frame. Run it with the mirror and with `--source snap
 - **A3** now also prints the lag in ms at 144 Hz and 60 Hz (projection in whole frames) and judges separately the lag over the steps that
   reached B and "the steps the mirror delivered reach B (at most 2 % lost)". **`fidelity`** has a `GPU chain` check (the glass's backdrop
   texture equals a frame of the shared ring). `LB_VERIFY_GPU=1` checks every GPU frame against the CPU reference.
+
+**LB2b-2 tests** (they open, hide, minimise, maximise and close test windows on the real desktop: a topmost white stage over the work
+area and windows of ours, a few seconds per run of the chain; run them when nobody uses the machine; nothing of anybody else's is touched).
+
+- **`--test anim-measure`** (default source `snapshot`; the glass is cloaked): the chain open, hide, re-show, minimise, restore,
+  maximise, restore-down, close on one window per run, per window kind (`--anim-kinds`), with the thumbnail of the window in a host
+  window. Per frame of the monitor capture the window's edges, opacity and the thumbnail's; the numbers, the fits and their spread, the
+  matrix, and a comparison with the curves stored in `src/anim_curves.rs`. Details, method and results: ["LB2b-2
+  results"](#lb2b-2-results-dwms-window-animations-measured-the-mica--acrylic-gap). Snap is not measured.
+- **`--test mica`** (`--source mirror-thumbs`): a framed window of ours with a system backdrop (Mica, Mica Alt, acrylic; on the title bar or
+  on the whole window) at the top edge under the top bar; its title bar and interior in the mirror frame against a clean grab of the same
+  compositor frame. Only the control (no material) must match.
 
 **A5 GPU.** The glass logs GPU time per pass (timestamp queries). `scripts/gpu-usage.ps1 -Seconds 30` prints the average
 3D-engine utilisation of `dwm.exe` and of the spike from the `GPU Engine` counters; run it per state with the spike running
@@ -954,6 +970,266 @@ taskbar showing**; it is met over the rows without a backdrop window. Owner deci
   rule above belongs in the recommendation; the file split is `shadow_margin.rs` (margin, scaling) and `window_detail.rs` (facts) instead
   of everything in `mirror_thumbs.rs`.
 
+## LB2b-2 results (DWM's window animations, measured; the Mica / acrylic gap)
+
+**Verdict.** DWM's window animations are measured at the full 280 Hz compositor rate and fitted: `src/anim_curves.rs` holds them as
+data for the animator (LB2b-3, LB2b-4), with a unit test that every curve is monotone and hits its end values. Three results change
+the design note: (1) **only windows with a system frame animate** (`WS_OVERLAPPEDWINDOW`, an owned dialog); `WS_POPUP` (with or
+without a class drop shadow), `WS_EX_TOOLWINDOW`, layered windows and windows with `DWMWA_TRANSITIONS_FORCEDISABLED` open, close,
+hide, minimise and maximise **in one frame**, and their thumbnail goes blank within 5 to 9 ms of a hide or a close; so the
+animator must not synthesise an animation for them; (2) **the scale of open, hide and close is about a point, not the window's
+centre**: the window rectangle's centre plus a constant offset of about (−63, −31) px; minimise and restore scale about the
+window's taskbar button; (3) **maximise and restore-down are one S-curve of about 300 ms** whose steepest part (about 200 px
+per frame) is at about 130 ms, not a 120 ms acceleration. **Mica and Mica Alt are not a gap** (a Mica window's thumbnail is exact);
+**acrylic is** (8.8 to 9.2 dB), as is the Windows taskbar (33.3 dB). Snap and the settings matrix were not measured (below).
+
+Machine as LB0 to LB4 (RTX 5080, 2560×1440 at 280 Hz = 3.57 ms per frame, **96 DPI**, Windows 11 26300, light theme, debug build, the
+owner's desktop in use, the Windows taskbar visible at the bottom, translucent). Settings read, never changed:
+`SPI_GETANIMATION.iMinAnimate = 1`, `SPI_GETCLIENTAREAANIMATION = 1` (printed by every run and in the header of every CSV).
+
+### What was measured, and how
+
+`--test anim-measure` (`selftest/anim_measure.rs`, `anim_report.rs`; `anim_actor.rs`, `anim_trace.rs`, `anim_fit.rs`, `anim_hook.rs`, `watch::LineWatcher`):
+
+* A white stage window covers the work area (flat backdrop, transitions off for the stage and the thumbnail host). One test window per
+  run, on its own thread, client area one flat red (204, 0, 0), 480×320 at (640, 300); it goes through **open, hide, re-show,
+  minimise, restore, maximise, restore-down, close**, each a Win32 call made on the window's thread with the clock taken before and
+  after (`SW_SHOWNOACTIVATE`, `SW_HIDE`, `SW_SHOWMINNOACTIVE` (not `SW_MINIMIZE`: that activates the next window in the z-order,
+  which is a window of the person using the desktop), `SW_SHOWNOACTIVATE` on the minimised window, `SW_MAXIMIZE`, `SW_RESTORE`,
+  `DestroyWindow`). The glass is cloaked; the source is the snapshot (nothing here needs a mirror).
+* A monitor capture at the compositor rate (`MinUpdateInterval` 1 ms, 8 buffers) keeps **a grid of one-pixel rows and columns** of every
+  frame from the call on (24 px apart around the window, 40 px over the band the window flies through, 56 px over the work area for
+  maximise; 12 px near the taskbar button once a run has found it). The handler only copies (a debug build cannot scan a frame at 280
+  Hz); `anim_trace.rs` then finds, per frame, the window's four edges and its opacity. A pixel's *chroma* ((R−G + R−B)/2) is 0 for the
+  white stage, the grey shadow, the grey title bar and a grey taskbar, and `opacity × 204` for the window, so the shadow is not part
+  of the box; an edge is where the opacity crosses half of the window's own level, interpolated between two pixel centres (sub-pixel
+  for scaled, soft edges). Control, in every kind's first run: the static window is measured at **0.00 px** on all four edges, opacity
+  1.000, and so is its thumbnail (`[pass] control (...)`). Unit tests drive the same code with synthetic frames (sub-pixel edges to
+  0.1 px, partial opacity, clipped edges, a mixed grid).
+* **Frames per run:** 124 to 127 for a 450 ms recording of an open (every compositor frame that changed), 200 to 276 for the longer
+  ones; the pool hands the same frame twice now and then (dropped), and a one-frame gap shows up once in a while (7.1 ms seen).
+  Frames come only when the screen changes, so a still screen gives none.
+* **Thumbnails:** a second white window holds **one DWM thumbnail of the test window** (the whole window rectangle, 1:1, registered
+  before the window is first shown), analysed in the same frames: when it first draws, whether it fades or scales, how long it keeps
+  drawing after a hide, a minimise, a close. Hidden during maximise and restore-down (it would be in the way).
+* **WinEvents:** `anim_hook.rs` records the raw events of the test window (a hook of its own: `windows_set::WinEventWatcher` drops an
+  event of a window that is gone, see "LB2b-3 needs to know").
+* **Fits:** per signal (opacity, scale, the translation of the window rectangle, or the four edges) a start, an end, a delay, a duration
+  and one cubic Bezier (Nelder-Mead, control points in the unit square so the curve is monotone), pooled over the runs after lining
+  the runs up on their own half-way time (the start of the animation varies by one to two frames from run to run; reported as the
+  spread of the crossing times). rms is against the aligned samples (the unaligned one, which includes the start jitter, is in
+  `out/anim-curves-*.txt`).
+
+```
+cargo build -p live-backdrop
+target\debug\live-backdrop.exe --test anim-measure --anim-kinds framed --anim-runs 10        # about 3 min, windows on the desktop
+target\debug\live-backdrop.exe --test anim-measure --anim-kinds popup,popup-shadow,tool,dialog,layered,no-transitions --anim-other-runs 3
+target\debug\live-backdrop.exe --source mirror-thumbs --hide cloak --test mica               # the Mica / acrylic measurement
+```
+
+Options: `--anim-kinds`, `--anim-events`, `--anim-runs` (framed, default 10), `--anim-other-runs` (default 3), `--anim-at X,Y`,
+`--anim-size W,H`. Output in `out/` (not tracked): `anim-<event>-<kind>.csv` (one row per frame of every run: time after the call,
+edges, opacity, and the same for the thumbnail), `anim-curves-<kinds>.txt` (every fit and its spread), `anim_curves.generated.rs`
+(the framed fits as constants). Each run also holds the stored curves against itself (`stored curve ... matches this run`, the delay
+to the WinEvent, the anchor, the thumbnail's life, and `window kind ... animates as stored`): a Windows build or a setting that changes
+the animations fails there.
+
+### The curves (framed window, 10 runs; times in ms after the Win32 call)
+
+Half-way is the time the signal is half-way from its start to its end: mean ± sd [min..max] over the 10 runs, **the spread of
+DWM's start relative to the call**. Open, hide and close fit within the doc's bar (≤ 1 px, ≤ 0.02 opacity); the others are measured
+against 1.5 % of their travel (the checks print both).
+
+| event | signal | from → to | delay | duration | `cubic-bezier` | rms | half-way, mean ± sd [min..max] |
+|---|---|---|---|---|---|---|---|
+| open | opacity | 0 → 1 | 8.6 | 75.8 | (0.01, 0.11, 0.26, 0.33) | 0.011 (unaligned 0.020) | 42.7 ± 4.2 [32.1..48.4] |
+| open | scale | 0.815 → 1 | 0 | 234.0 | (0.11, 0.72, 0.52, 0.97) | 0.0004 = 0.2 px (unaligned 1.2 px) | 37.4 ± 4.0 [27.3..42.8] |
+| hide | opacity | 1 → 0 | 5.4 | 143.0 | (0.00, 0.05, 1.00, 0.93) | 0.0027 | 77.7 ± 2.0 [74.7..81.6] |
+| hide | scale | 1 → 0.950 | 8.0 | 84.3 | (0.00, 0.12, 1.00, 0.35) | 0.0006 = 0.3 px | 72.3 ± 2.0 [69.3..75.7] |
+| close | opacity | 1 → 0 | 6.5 | 142.0 | (0.00, 0.07, 1.00, 0.94) | 0.0060 | 74.1 ± 5.6 [65.4..82.1] |
+| close | scale | 1 → 0.950 | 5.2 | 85.7 | (0.79, 0.46, 1.00, 0.58) | 0.0007 = 0.3 px | 68.4 ± 5.3 [60.1..75.5] |
+| re-show | none | the window is there in one frame, 10 to 14 ms after the call | | | | | |
+| minimize | scale | 1 → 0.056 (extrapolated) | 6.8 | 167.4 | (0.80, 0.00, 0.96, 0.68) | 0.0046 = 2.2 px | 150.8 ± 0.5 [149.6..151.3] |
+| restore | scale | 0.156 → 1 | 9.8 | 172.7 | (0.02, 0.00, 0.08, 1.00) | 0.0026 = 1.2 px | 37.8 ± 1.8 [35.8..40.7] |
+| maximize | `right` edge, 1120 → 2560 px | progress 0 → 1 | 13.7 | 276.5 | (0.80, 0.04, 0.00, 0.96) | 6.4 px of 1440 (unaligned 35 px) | 129.9 ± 4.1 [121.9..135.0] |
+| restore-down | `right` edge, 2560 → 1120 px | progress 0 → 1 | 15.5 | 277.6 | (0.80, 0.03, 0.00, 0.97) | 6.1 px of 1440 (unaligned 53 px) | 129.9 ± 6.1 [119.3..136.5] |
+
+Other numbers behind the table (framed, 10 runs, mean ± sd):
+
+| event | first visible frame | WinEvent after the call | the call took | other |
+|---|---|---|---|---|
+| open | 13.0 ± 1.7 ms (opacity 0.07, scale 0.84), 18.9 frames mid-fade | 1.3 ± 0.1 ms (`Show`) | 2.1 ms | opacity ≥ 0.98 at about 84 ms; scale reaches 90 % of its way at 135 ± 4 ms |
+| hide | the window is on screen from the call; 37.3 frames mid-fade | 0.6 ± 0.1 ms (`Hide`) | 1.1 ms | gone at about 148 ms; the scale animation ends at about 92 ms |
+| re-show | 14.1 ± 4.1 ms, full opacity, full size | 1.4 ± 0.1 ms (`Show`) | 2.2 ms | no frame between 5 % and 95 % opacity in any run |
+| minimize | the window is on screen from the call | 2.1 ± 0.1 ms (`MinimizeStart`) | 1.9 ms | **no fade**; the window vanishes in one frame at 172.2 ms (opacity step half-way at 173.6 ± 1.4 ms) |
+| restore | 12.6 ± 2.0 ms, full opacity, scale 0.16 | 1.7 ± 0.2 ms (`MinimizeEnd`) | 1.5 ms | no fade; 90 % of the way at 105.4 ± 1.8 ms |
+| maximize | the window is on screen from the call | 5.5 ± 2.4 ms (`LocationChange`) | 5.5 ms | 10 % of the travel at 95.6 ± 3.9 ms, 90 % at 180.6 ± 4.1 ms |
+| restore-down | the window is on screen from the call | 2.8 ± 0.9 ms (`LocationChange`) | 2.8 ms | 10 % at 95.6 ± 6.0 ms, 90 % at 180.6 ± 6.1 ms |
+| close | the window is on screen from the call; 36.8 frames mid-fade | 1.5 ± 0.1 ms (`Destroy`) | 3.6 ms | gone at about 148 ms |
+
+**The scale anchor.** A window's scale is about a fixed point `P`, so its centre also moves. Measured per run as
+`P = c_window + translation / (1 − scale)` (translation of the window rectangle's centre, from the client box and the window rectangle):
+
+| event | `P` (px), mean ± sd over the 10 runs | meaning |
+|---|---|---|
+| open | **(−63.8 ± 0.10, −32.0 ± 0.13) from the centre of `GetWindowRect`** | start scale 0.815 to 0.866, translation (−9.5, −4.7) px at the start |
+| hide, close | **(−62.7 ± 0.13 / 0.20, −30.6 ± 0.06 / 0.07) from the centre of `GetWindowRect`** | end scale 0.950, translation (−3.1, −1.5) px at the end |
+| minimize | absolute **(1390.2 ± 0.15, 1391.5 ± 0.29)** | the window's taskbar button (x its centre, y the top of the taskbar = the bottom of the work area) |
+| restore | absolute (1390.2 ± 0.22, 1391.7 ± 0.20) | the same point |
+
+The offset from the window centre was checked at three more placements and sizes (`--anim-at 300,200`, `900,600`, `200,700 --anim-size
+300,200`): (−64.0, −31.6), (−63.9, −31.6) and (−64.0, −31.4): **constant, independent of position and size** (a fourth placement, a
+800×500 window, overlapped the thumbnail host and was discarded). At 96 DPI only: whether it scales with the DPI is not measured.
+Hide and close are the same animation within noise (the dialog too: open opacity 78 ms, close 142 ms).
+
+**Minimise with the taskbar visible.** The window shrinks about the taskbar button with an accelerating curve and is gone at 172 ms
+at a scale of about 0.1 (the scale was followed down to 0.14, a window 67 px wide; the end value 0.056 is the fit's, extrapolated).
+With the Windows taskbar hidden: **not measured** (hiding it would change the shell). Restore mirrors it: the window is on screen
+10 to 14 ms after the call at scale 0.16, full opacity, and decelerates into its place (half-way at 38 ms, 90 % at 105 ms).
+
+**Maximise and restore-down.** The edges of the client area follow one curve, `(0.80, 0.04, 0.00, 0.96)` over about 280 ms: **nothing
+visible changes for the first 95 ms** (the window is 10 % of the way at 96 ms), then 80 % of the travel happens in 85 ms, and the
+steepest frame moves the right edge by **207 ± 53 px (maximise) and 202 ± 35 px (restore-down) in one 3.6 ms frame at 130 ms**.
+The curve is the same going back. Left, right and bottom follow it (rms 2.9, 6.4, 3.4 px of 640, 1440 and 772 px of travel); the top
+edge of the *client area* does not (delay 91 ms, duration 159 ms, rms 3.8 px of 277 px): the title bar's picture changes under it. A
+single Bezier does not follow a start that slow and a middle that steep: the aligned residual is 6 px, the unaligned one 35 to 53 px
+(the start jitter of a frame or two times a slope of 7 % per ms). Whether DWM swaps the window's picture for the new one at the
+steepest frame (the doc's "jump") cannot be told from the client box (its top edge jumped by 46 px in one frame at 107 ms in a run
+looked at by hand); the animator should interpolate the window rectangle's four edges on this curve.
+
+### Window kinds (the matrix; runs: framed 10, the others 3)
+
+What DWM did on screen per event, and the thumbnail (`drawn` = still drawn when the recording ended: 2.5 s after a hide, 1.5 s after a
+minimise, 0.9 s after a restore; `blank N ms` = the time after the call at which it went blank, an upper bound when it was gone in the
+first captured frame):
+
+| kind | open | hide | re-show | minimize | restore | maximize | restore-down | close |
+|---|---|---|---|---|---|---|---|---|
+| **framed** `WS_OVERLAPPEDWINDOW` | fade+scale [drawn] | fade+scale [drawn] | none [drawn] | scale [drawn] | scale [drawn] | morph | morph | fade+scale [**blank 174 ms**] |
+| **dialog** (owned, `WS_CAPTION`, `WS_EX_DLGMODALFRAME`) | fade+scale [drawn] | fade+scale [drawn] | none [drawn] | scale [drawn] | scale [drawn] | morph | morph | fade+scale [blank 170 ms] |
+| popup (`WS_POPUP`) | none [drawn] | none [blank 5 ms] | none [drawn] | none [drawn] | none [drawn] | none | none | none [blank 7 ms] |
+| popup with `CS_DROPSHADOW` | none [drawn] | none [blank 9 ms] | none [drawn] | none [drawn] | none [drawn] | none | none | none [blank 7 ms] |
+| tool (`WS_OVERLAPPEDWINDOW \| WS_EX_TOOLWINDOW`) | none [drawn] | none [blank 7 ms] | none [drawn] | none [drawn] | none [drawn] | none | none | none [blank 7 ms] |
+| layered (`LWA_ALPHA` 255) | none [drawn] | none [blank 9 ms] | none [drawn] | none [drawn] | none [drawn] | none | none | none [blank 9 ms] |
+| `DWMWA_TRANSITIONS_FORCEDISABLED` | none [drawn] | none [blank 7 ms] | none [drawn] | none [drawn] | none [drawn] | none | none | none [blank 6 ms] |
+
+"none" means a window that appears, vanishes or jumps to its new rectangle in one frame (a maximise of those windows is 3 frames).
+The doc's open question 3 (windows whose app disabled DWM transitions) is answered for that window kind: **they do not animate, and
+neither do tool, popup and layered windows**. `anim_curves::kind_is_animated` is that table (`framed`, `dialog`); every run checks it.
+Not measured: other styles of frame (`WS_CAPTION` only, `WS_POPUP | WS_THICKFRAME`), `WS_EX_NOACTIVATE` windows with a frame, apps that
+start cloaked or paint late (Chromium), the virtual-desktop slide, Win+D, Task View, and **snap** (the keyboard shortcut is the only
+way to start it without the mouse, and Win+Left acts on whatever window is in the foreground, which on a desktop in use is not
+necessarily the test window: "not measured"; it can be tried by hand with `--anim-events maximize` standing in for the same
+resize morph; the explorer-thread heuristic of the design note stays untested).
+
+### Thumbnail lifetimes (the point of the "ghost" design)
+
+| window | after a hide | after a minimise | after a close |
+|---|---|---|---|
+| framed, dialog (animated) | **stays drawn, with the last content, for as long as the window is hidden** (still drawn when the recording ended at 2.5 s; re-show: drawn) | **stays drawn** (1.5 s) | **blank at 173.9 ± 5.4 ms** [164.4..180.3] (n = 10), i.e. about 26 ms after the fade ends (148 ms); the dialog 170 ms |
+| popup, popup with drop shadow, tool, layered, transitions disabled | **blank within 5 to 9 ms** (gone in the first or second frame after the call) | stays drawn | blank within 6 to 9 ms |
+
+So the doc's "thumbnails keep drawing hidden and minimised windows" holds **only for windows DWM animates**. For the others the window
+and its thumbnail vanish together, which is also what the screen shows: nothing to synthesise. The thumbnail never fades or scales
+during any animation (no frame between 5 % and 95 % opacity, no size change, in any run) and **appears in the same compositor frame as
+the window's first visible frame** when the window is new (open: 12.6 ± 1.1 ms against the window's 13.0 ± 1.7 ms), not before it (the
+design note's probe: 15 ms before); after a re-show or a restore it was drawn all along. The thumbnail host was an on-screen window here, the mirror is cloaked; DWM's
+lifetime of a thumbnail is a property of the source window, but this is not re-measured through the mirror.
+
+### LB2b-3 needs to know
+
+* **The hook.** `EVENT_OBJECT_DESTROY` reaches a hook thread **1.5 ms** after `DestroyWindow` and `EVENT_OBJECT_HIDE` 0.6 ms after
+  `SW_HIDE` (`anim_hook.rs`, raw events). `windows_set::on_win_event` filters with `is_top_level` (`GetAncestor`), which fails for a
+  window that has been destroyed by the time an out-of-context callback runs: by reading the code, **a `Destroy` of a window never
+  reaches the tracker's handler** (not run). The tracker must remember the windows of its set and take the `Destroy` of one of them
+  without that test (an ordinary child window's destroy is why the test is there).
+* **Clock.** The animator starts from the hook, `call_to_hook_ms` after the call (0.6 to 2.8 ms, 5.5 ms ± 2.4 for the first
+  `LocationChange` of a maximise): `EventCurves::call_to_hook_ms`.
+* **Start jitter.** The start of one animation relative to the call varies by ±4 ms (one to two frames, sd 2 to 6 ms, the table); the
+  animator cannot know it. It is the floor of the fidelity test's timing error (the acceptance bar of the design note, ≥ 36 dB and
+  max ≤ 12 levels blurred, stands on the open and close curves; maximise and restore-down at 7 % of the travel per ms are the risk).
+* **Opacity and scale are different animations.** Open: the fade ends at 84 ms and the scale at 234 ms. Hide and close: the fade ends at
+  148 ms, the scale (to 0.95) at 92 ms. Minimise and restore have no fade at all; the window just disappears at 172 ms.
+* A window that is **not in the animated kinds** gets no synthesised animation (`kind_is_animated`; the tracker can read the style and
+  the extended style, `DWMWA_TRANSITIONS_FORCEDISABLED` is set-only and cannot be read, the doc's risk 3: those windows' thumbnail goes
+  blank within 9 ms, which is the one visible sign).
+
+### Mica and acrylic (`--source mirror-thumbs --test mica`)
+
+A framed window of ours with `DWMWA_SYSTEMBACKDROP_TYPE` set, at the top edge of the monitor under the top bar, the material on the
+title bar only or on the whole window (`DwmExtendFrameIntoClientArea` with margins of −1, black client); the mirror frame of the same
+compositor frame as a clean monitor grab (the 386×31 px title bar and the 386×16 px of the interior that lie in the 2580×57 px region;
+the best of three measurements):
+
+| window | title bar: PSNR, max, mean RGB mirror / screen | interior |
+|---|---|---|
+| no material (control), inactive / active | 81.4 / 80.5 dB, max 1, (244, 246, 245) / (240, 242, 241), both equal | inf dB |
+| **Mica**, title bar only | **80.5 dB**, max 1, (230, 229, 235) / (230, 229, 235) | inf |
+| **Mica Alt**, title bar only | **80.5 dB**, max 1, (208, 204, 222) / (208, 204, 222) | inf |
+| **acrylic**, title bar only | **9.2 dB**, max 176, 11 158 of 11 966 px over 8 levels, **(101, 100, 100) / (166, 165, 161)** | inf |
+| **Mica**, whole window | 80.5 dB, max 1 | **inf dB** (243, 241, 248) / (243, 241, 248) |
+| **Mica Alt**, whole window | 80.5 dB, max 1 | **inf dB** (219, 214, 233) / (219, 214, 233) |
+| **acrylic**, whole window | **9.2 dB**, max 176 | **8.8 dB**, max 176, 6 144 px over 8 levels, (102, 102, 102) / (172, 171, 169) |
+
+Inactive and active windows gave the same numbers for every material. **Mica is not a gap**: DWM puts it in the window's own visual
+(it is the blurred wallpaper, not what is behind the window), so the thumbnail carries it; the mirror matches the screen to 1 level.
+**Acrylic is**: it is composed at screen time over what is behind the window, a thumbnail carries only the window's surface, and the
+mirror shows a dark grey (101, 100, 100) where the screen shows a light blurred one (166, 165, 161). That is the same gap as the
+Windows taskbar (dock **33.3 dB**, LB2b-1) and the same cause. LB2b-1's sentence "any other window composed over a backdrop (Mica,
+acrylic, blur-behind) has the same error under the glass" is **right for acrylic (blur-behind was not measured) and wrong for Mica**.
+A window that uses acrylic leaves a wrong area under the bar the size of its overlap; the product can skip such a window or accept
+it (`DWMWA_SYSTEMBACKDROP_TYPE` is set-only, so the cheap sign is the thumbnail's mean colour against the screen). Only windows
+of ours were measured; another program's Mica or acrylic window was not.
+
+### Checks
+
+* `cargo test -p live-backdrop`: **128 tests pass** (new: `anim_trace` 9, `anim_fit` 9, `anim_curves` 5, `anim_report` 7, `anim_actor` 3,
+  `anim_hook` 2, `anim_measure` 5, `mica` 2, `cli` 2). `cargo clippy -p live-backdrop --all-targets`: clean. Never `--release`.
+* A1: `WDA_NONE` for the glass, its input window, the stages, every test window, the dialog's hidden owner and the mirror, at start, running
+  and exit, in every run.
+* Final runs, after the stored curves were written: framed 4 runs together with dialog, popup and tool 2 runs each, and framed 4 runs
+  of maximise and restore-down: `RESULT ... PASS`, every check passes: the fit bars, `stored curve ... matches this run` (the time the
+  run's fitted curve is half-way against the stored curve's, within 6 ms: open 45.0 / 42.8 ms, hide 79.5 / 78.2, close 77.5 / 77.0,
+  minimise 150.8 / 150.2, restore 36.8 / 38.0, maximise 131.0 / 131.2, restore-down 131.2 / 133.5), the call-to-WinEvent delays, the
+  scale anchors, the vanishing time of a minimised window, the thumbnail's life after a close (173.9 stored, 174.6 measured), and
+  `window kind ... animates as stored` for framed, dialog, popup and tool.
+* The 10-run framed run (the table): open, hide and close meet the doc's bars (1 px, 0.02 opacity); minimise, restore, maximise and
+  restore-down have an rms of 1.2 to 6.4 px (the table) and fail the 1 px bar, so the test judges them against 1.5 % of their travel.
+### Not run, or open
+
+* **Snap** (above), **the settings matrix** (the owner toggles "Animation effects" and "Animate windows when minimizing and
+  maximizing" by hand and runs `--test anim-measure` again; the header of each CSV and the first lines of the run say which values were
+  read; rename `out/` between settings, the files are not named after them), **minimise with the Windows taskbar hidden**, other DPI
+  (the anchor's offset in pixels is at 96 DPI), the dock bar and the second monitor, a window that opens activated (`SW_SHOW`:
+  the shadow and the frame differ; not the scale or the fade as far as this goes), a **release build**.
+* Shadows during the animations: whether the window's shadow scales with the window (the animator draws the thumbnail grown by the
+  shadow margin, about the same anchor) was not measured; a shadow-grown thumbnail scaled by DWM's own transform would have to be
+  compared with the screen (LB2b-3's acceptance test does it).
+* Measured with a **flat red client**: a window whose content is not flat is the same animation (the picture is scaled), except at
+  maximise and restore-down, where the client area is the picture that is swapped.
+
+### For the design note (docs not edited here)
+
+* LB2b-1: the margin is **48 / 40 / 48 / 88** (the active top shadow reaches 30 px, the inactive one 13); the code is in
+  `shadow_margin.rs` and `window_detail.rs`, not in `mirror_thumbs.rs`; Mica is not a gap (above), the taskbar and acrylic are.
+* The animation table of "DWM's window animations [P, coarse]", row by row, as measured at 280 Hz:
+  open: first visible 13.0 ms [P: ≤ 17 ✓], opacity ≈ linear 84 ms [✓], **scale 0.82 to 0.84 at the first frame, settled (90 %) at 135 ms and
+  ending at about 234 ms** [P: 0.89 → 1 in 215 ms], **the thumbnail appears in the same frame as the window, not 15 ms before**;
+  re-show none [✓]; hide / close: fade 148 ms [✓], scale to **0.950 by 92 ms** [P: 0.945 at 100 ms ✓], thumbnail: hide ≥ 2.5 s [✓],
+  close **173.9 ms**, 26 ms after the fade [✓ about 20]; minimise: no fade [✓], **pure scale about the taskbar button (1390, 1392)
+  to about 0.1 over 172 ms, then gone** [P: end out of view]; restore: **on screen at 10 ms at scale 0.16, 90 % at 105 ms** [P: enters at
+  70 ms]; maximise: **about 280 ms, nothing for 95 ms, 207 px in one frame at 130 ms** [P: 120 ms, accelerating, a jump at the end];
+  restore-down: the same curve backwards [P: held 140 ms, shrinks in 150 ms]; snap: not measured.
+* The design's `Transform { scale, centre, offset }`: **scale about `P` = the window rectangle's centre + (−64, −31) px** (open, hide,
+  close; the offset does not depend on the window's size or position, 96 DPI) and about the taskbar button (minimise, restore).
+* **Only framed windows and dialogs animate** (above): the animator's "Start" column applies to them alone; the thumbnail of a window
+  that does not animate must not be kept after its hide or close (it goes blank within 9 ms by itself).
+* "Settings": the animations of a frame are the only ones; with `iMinAnimate = 1` and `SPI_GETCLIENTAREAANIMATION = 1` all of the
+  above; the matrix of the work package is open.
+* Files of the work package: `src/anim_actor.rs`, `anim_trace.rs`, `anim_fit.rs`, `anim_hook.rs`, `anim_curves.rs`,
+  `selftest/anim_measure.rs`, `anim_report.rs`, `mica.rs`; `watch.rs` (`LineWatcher`), `sys/capture.rs` (`LineProbe`), `sys/win.rs`
+  (`AnimationSettings`, `work_area`), `stage.rs` (`Content::Black`), `snapshot.rs` (`Grabbed::read_lines`).
+
 ## A2 NVIDIA check: steps for the owner
 
 Not run, not claimed. M2 passed its gates, so this is the check that decides whether it can ship: does a window capture of a
@@ -1012,3 +1288,4 @@ manifest's `windows` features (wgpu-hal already enables both, so no rebuild) and
 (`DwmRegisterThumbnail` and friends are in `Win32_Graphics_Dwm`, `EnumWindows` and the menu functions in
 `Win32_UI_WindowsAndMessaging`, `SetWinEventHook` is declared by hand through `user32` because the root manifest, which this
 spike does not edit, lacks `Win32_UI_Accessibility`; `SetWindowRgn` and `ExtCreateRegion` are in `Win32_Graphics_Gdi`).
+LB2b-2 needed no new crate and no new `windows` feature (`SystemParametersInfoW`, `ANIMATIONINFO`, `AdjustWindowRectEx`, `DwmSetWindowAttribute` with `DWMWA_TRANSITIONS_FORCEDISABLED` and `DWMWA_SYSTEMBACKDROP_TYPE` are in features the root already has); `SetWinEventHook` is declared by hand again in `anim_hook.rs` (raw events, see above) and `DwmExtendFrameIntoClientArea` with its `MARGINS` in `selftest/mica.rs`, because `MARGINS` is behind `Win32_UI_Controls`, which the root does not enable (the product adds it there, with `Win32_UI_Accessibility`).
