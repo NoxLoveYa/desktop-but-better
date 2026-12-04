@@ -16,7 +16,7 @@ desktop-but-better is a native Rust shell for Windows (top bar and dock) with a 
 
 - Event-driven design. No polling loops.
 - Near-zero idle CPU, small memory footprint.
-- Measure before and after every performance-relevant change.
+- Measure before and after every performance-relevant change (one run each; see "Working fast").
 
 ## Safety
 
@@ -58,5 +58,57 @@ per-crate `target-dir` or `CARGO_TARGET_DIR`; that would compile wgpu, egui and 
 - No `--release` for iteration.
 - Changing anything in `.cargo/config.toml` that reaches rustc (linker, profiles) rebuilds all dependencies once
   (about 1 to 1.5 minutes). Do not toggle it back and forth.
-- Desktop self-tests (`glass-preview --snapshot`, `--drop-test`) open windows on the real desktop. Run them once, at the
-  end, not while iterating. Do not run them while the owner is using the preview.
+- Desktop self-tests (`glass-preview --snapshot`, `--drop-test`, the `live-backdrop` gates) open windows on the real
+  desktop. Run them only when the brief asks, once, at the end. Never while the owner is using the PC.
+
+## Working fast (owner, 2026-12-04)
+
+Time matters as much as rigour. Spend effort where it changes the result.
+
+### Scope
+
+- Make the smallest change that fully solves the task. No unrequested refactors, renames, reformatting of untouched
+  files, or doc rewrites.
+- Touch only the files the task needs. Batch related small fixes into one task and one commit.
+- When a choice changes the outcome, ask. Do not build two alternatives to compare unless asked.
+- Match rigour to the stage. `spikes/`: prove or kill the idea with one clear measurement; no regression gates unless
+  the output itself is the point. `crates/`: tests for new behaviour, clippy clean. `tools/`: it builds and runs.
+
+### Reading
+
+- Grep for the symbol and read the function or the doc section you need. Do not read whole large files or docs when
+  one section answers the question.
+
+### Verifying: the ladder
+
+Stop at the lowest rung that covers the change:
+
+| change | verify with |
+|---|---|
+| docs, comments, READMEs | nothing (no build) |
+| move or rename, no logic | `cargo check -p <crate>`, then `cargo test -p <crate>` once |
+| logic in one crate | `cargo check -p` while editing; `cargo test -p <crate>` (filter by test name when only some tests are relevant) and `cargo clippy -p <crate>` once at the end |
+| shader or look (`dbb-glass` shaders, params) | the above plus one `glass-lab` run of the affected mode; PNG hashes only when the brief says the output must not change |
+| performance-relevant | one before and one after measurement, same command |
+| milestone (coordinator asks) | full suite: workspace test and clippy, PNG check, desktop self-tests |
+
+- Run each expensive check (GPU tests, PNG renders, bench, desktop gates) at most once per task, and only if the change
+  can affect it. Do not re-measure numbers the change cannot move: cite the earlier result and its commit.
+- No `cargo clean` and no rebuilding "to be sure". If a result looks stale, touch the changed file.
+- Desktop and gate runs: the shortest run that answers the question (fewest runs and cycles). When a gate clearly
+  fails, stop and report; do not repeat it hoping for a pass.
+
+### Debugging
+
+- Time-box it: after two failed attempts at a root cause, stop, report what was ruled out and propose options.
+
+### Reporting
+
+- Short: what changed (files), the check lines that matter, open issues and decisions needed. Do not restate the brief.
+- Update only the doc section the change makes wrong. No history paragraphs unless asked.
+
+### Coordinating agents
+
+- Keep briefs short: point to the doc section instead of repeating it.
+- Run independent work in parallel; give each agent disjoint files.
+- Commit per finished task with `git commit -- <paths>` (add new files first), so parallel work never mixes.
