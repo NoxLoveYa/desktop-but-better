@@ -489,9 +489,9 @@ notification-centre click on the clock.
 
 ---
 
-## 12. Open questions for the owner
+## 12. Owner decisions (2026-12-04)
 
-Each has a recommendation; the design above assumes it.
+The owner accepted all seven recommendations below as written; they are decisions now.
 
 1. **Scheme `auto` in option B.** DWM's backdrop cannot be read, so the backdrop-luma rule has no input there.
    Recommended: in option B, `auto` follows the Windows app theme (light/dark); refraction mode keeps the luma rule.
