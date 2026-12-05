@@ -54,7 +54,7 @@ pub mod range {
     /// Gap between two icons (6.1: 8 px).
     pub const DOCK_GAP_PX: Num = Num::new(0.0, 32.0, 8.0);
     /// Padding left and right of the icons inside the glass (6.1: 12 px).
-    pub const DOCK_PADDING_PX: Num = Num::new(0.0, 48.0, 12.0);
+    pub const DOCK_PADDING_PX: Num = Num::new(0.0, 48.0, 18.0);
     /// Distance from the dock glass to the bottom edge of the monitor (6.1: 6 px).
     pub const DOCK_BOTTOM_GAP_PX: Num = Num::new(0.0, 48.0, 6.0);
 }

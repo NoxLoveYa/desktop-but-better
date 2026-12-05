@@ -261,8 +261,10 @@ pub fn hover_bounds(frame: &Frame) -> (i32, i32, i32, i32) {
 mod tests {
     use super::*;
 
+    /// The original design numbers (padding 12); the shipped default padding is 18 since 2026-12-05.
     fn params() -> Params {
-        Params::new(&Dock::default(), 96)
+        let dock = Dock { padding_px: 12, ..Dock::default() };
+        Params::new(&dock, 96)
     }
 
     fn icons(n: usize) -> Vec<Kind> {

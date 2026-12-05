@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(s.top_bar.height_px, 37);
         assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
         assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
-        assert_eq!((s.dock.gap_px, s.dock.padding_px, s.dock.bottom_gap_px), (8, 12, 6));
+        assert_eq!((s.dock.gap_px, s.dock.padding_px, s.dock.bottom_gap_px), (8, 18, 6));
         assert_eq!(s.dock.space, DockSpace::Reserve);
         assert_eq!(s.dock.monitor, DockMonitor::Primary);
         assert_eq!(s.dock.hover_effect, HoverEffect::Magnify);
