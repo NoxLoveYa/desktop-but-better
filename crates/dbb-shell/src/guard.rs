@@ -3,7 +3,7 @@
 //! taskbar, the UI leaves). The names and the restart exit code come from `dbb_taskbar::supervise`, so the two sides
 //! cannot drift.
 
-use dbb_taskbar::supervise::{MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL};
+use dbb_taskbar::supervise::{MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR};
 use std::sync::OnceLock;
 use windows::{
     core::PCWSTR,
@@ -48,6 +48,7 @@ pub struct GuardLink {
     add: u32,
     del: u32,
     quit_all: u32,
+    reveal: u32,
     process: Option<HANDLE>,
 }
 
@@ -72,7 +73,14 @@ impl GuardLink {
             }
         };
         let _ = CHANGED.set((guard_hwnd, register(MSG_APPBAR_CHANGED)));
-        Self { hwnd, add: register(MSG_APPBAR_ADD), del: register(MSG_APPBAR_DEL), quit_all: register(MSG_QUIT_ALL), process }
+        Self {
+            hwnd,
+            add: register(MSG_APPBAR_ADD),
+            del: register(MSG_APPBAR_DEL),
+            quit_all: register(MSG_QUIT_ALL),
+            reveal: register(MSG_REVEAL_TASKBAR),
+            process,
+        }
     }
 
     /// The guard's process handle, signalled when it exits; for the wait set.
@@ -103,6 +111,12 @@ impl GuardLink {
     /// `DBB_QUIT_ALL`: the menu's "Quit". The guard restores the taskbar and waits for the UI to leave.
     pub fn quit_all(&self) {
         self.post(self.quit_all, 0);
+    }
+
+    /// `DBB_REVEAL_TASKBAR`: the dbb menu's "Show Windows taskbar" (docs/shell-design.md 3.6). The guard shows the
+    /// taskbar and hides it again when the foreground leaves it (or on `on == false`).
+    pub fn reveal_taskbar(&self, on: bool) {
+        self.post(self.reveal, usize::from(on));
     }
 }
 

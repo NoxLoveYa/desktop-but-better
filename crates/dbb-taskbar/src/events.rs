@@ -26,6 +26,9 @@ pub const WM_APP_SHOW: u32 = WM_APP + 3;
 /// Posted by the UI hang check worker (docs/shell-design.md 3.4): `wParam` = UI pid, `lParam` = 1 when it did not answer.
 /// Decoded by `supervise::decode_ui_message`, not by [`decode`].
 pub const WM_APP_UI_HANG_RESULT: u32 = WM_APP + 4;
+/// Posted by the foreground hook, installed only while the Windows taskbar is revealed (docs/shell-design.md 3.6):
+/// `wParam` = the new foreground window. Decoded by `supervise::decode_ui_message`.
+pub const WM_APP_FOREGROUND: u32 = WM_APP + 5;
 
 /// The one OS timer id of the hidden window.
 pub const TIMER_ID: usize = 1;

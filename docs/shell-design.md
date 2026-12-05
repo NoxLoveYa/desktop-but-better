@@ -71,7 +71,7 @@ receives registered messages (`RegisterWindowMessageW`), posted with `PostMessag
 | `DBB_APPBAR_ADD` | UI | HWND of a bar registered with `ABM_NEW` | Store it, only if the window's process (`GetWindowThreadProcessId`) is the current UI child |
 | `DBB_APPBAR_DEL` | UI | HWND | Forget it |
 | `DBB_QUIT_ALL` | UI (menu "Quit") | — | Restore (phase 1 5.8), stop the UI, exit |
-| `DBB_REVEAL_TASKBAR` (M3) | UI | 1 / 0 | Pause / resume hiding (3.6) |
+| `DBB_REVEAL_TASKBAR` (M1.5, T4) | UI | 1 / 0 | Pause / resume hiding (3.6) |
 
 The UI keeps the guard's process handle (`OpenProcess(SYNCHRONIZE)` from the HWND's PID) in its wait set: if the guard
 dies, the watchdog restores the taskbar and the UI exits. The guard keeps the UI's process handle in its wait set
@@ -100,11 +100,28 @@ dies, the watchdog restores the taskbar and the UI exits. The guard keeps the UI
 - Updates: out of scope. Later: the guard restarts the UI when `dbb-shell.exe` changes on disk; the guard itself is
   replaced at the next sign-in.
 
-### 3.6 "Show the Windows taskbar" (M3)
+### 3.6 "Show the Windows taskbar" (M1.5, T4)
 
 The guard can pause hiding on request: restore the windows with `ShowWindowAsync(SW_SHOWNA)` but keep auto-hide on and
 the state file as is, then resume on the next foreground change away from the taskbar. This gives tray access without
 any undocumented API (section 6.4, option T4).
+
+As built (`dbb-taskbar::reveal`, `reactor`):
+
+- The dbb menu row "Show Windows taskbar" (only with a guard; hidden in `--standalone`) posts `DBB_REVEAL_TASKBAR(1)`.
+  The guard shows every taskbar window, then gives the primary taskbar the focus on its first show event (explorer
+  keeps a focused auto-hidden taskbar slid in, like Win+T). Hide sweeps do nothing while the reveal runs; nothing else
+  changes (no `ABM_SETSTATE`, state file as is, no app-bar change). The revealed taskbar simply draws on top of the
+  dock, which is an app bar on the same edge.
+- A foreground hook (`EVENT_SYSTEM_FOREGROUND`) exists only while a reveal runs. The reveal ends when the foreground
+  moves to a window that is not the taskbar's, after it had been on the taskbar's: `Shell_TrayWnd`,
+  `Shell_SecondaryTrayWnd`, the tray overflow and thumbnail windows, and the `Windows.UI.Core.CoreWindow` of
+  `StartMenuExperienceHost`, `SearchHost`, `SearchApp`, `ShellExperienceHost` or `ShellHost` (`reveal::is_taskbar_surface`).
+  The window the user came from getting the focus back (a closing menu) does not end it.
+- Safety: if the foreground never reaches the taskbar, it ends after 10 s. It also ends on `DBB_REVEAL_TASKBAR(0)` and
+  when explorer restarts. The hide that follows is an ordinary sweep, and is not fight evidence for the breaker.
+- Crash and exit paths are untouched, because a reveal changes no persistent state: quit, UI crash, guard crash
+  (watchdog), logoff and `give_up` restore as without a reveal. A UI crash does not end a reveal.
 
 ---
 

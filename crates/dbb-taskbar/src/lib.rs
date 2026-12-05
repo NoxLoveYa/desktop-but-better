@@ -9,6 +9,7 @@ pub mod guarantees;
 pub mod os;
 pub mod policy;
 pub mod reactor;
+pub mod reveal;
 pub mod state;
 pub mod supervise;
 pub mod sweep;

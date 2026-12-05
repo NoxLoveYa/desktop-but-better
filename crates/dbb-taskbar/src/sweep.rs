@@ -626,6 +626,33 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         }
     }
 
+    /// 3.6: show every taskbar window with `SW_SHOWNA`. Changes nothing else (not the auto-hide setting, not the state
+    /// file), so every restore path stays valid. Returns `true` when all of them were visible already (no show event
+    /// will follow).
+    pub fn show_taskbars(&mut self) -> bool {
+        let taskbars: Vec<Taskbar> = self.shell.taskbars().to_vec();
+        let mut all_visible = true;
+        for t in &taskbars {
+            if !self.shell.is_visible(t) {
+                all_visible = false;
+            }
+            if let Err(e) = self.shell.show_async(t) {
+                log::debug!("reveal: show failed (window gone?): {e}");
+            }
+        }
+        all_visible
+    }
+
+    /// 3.6: the focus to the primary taskbar. Skipped while it is hung (the call would wait for it).
+    pub fn focus_taskbar(&mut self) {
+        let Some(primary) = self.primary() else { return };
+        if self.shell.is_hung(&primary) {
+            log::warn!("reveal: the taskbar is hung; no focus request");
+        } else if let Err(e) = self.shell.focus_taskbar() {
+            log::warn!("reveal: {e}");
+        }
+    }
+
     /// Restore (5.8 steps 2 to 5). The caller has already unhooked and killed its timers (step 1). Deletes the state
     /// file only when everything went through; otherwise `Err(Error::Incomplete)` and the file stays.
     pub fn restore(&mut self) -> Result<RestoreReport> {
@@ -758,6 +785,9 @@ mod tests {
             let mut w = self.w.borrow_mut();
             w.events.push(Ev::Focus);
             w.foreground_taskbar = false;
+            Ok(())
+        }
+        fn focus_taskbar(&self) -> Result<()> {
             Ok(())
         }
     }
