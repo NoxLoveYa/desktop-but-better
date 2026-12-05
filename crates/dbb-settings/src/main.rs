@@ -28,6 +28,8 @@ mod single;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod wallpaper;
+#[cfg(windows)]
 mod watch;
 
 #[cfg(windows)]

@@ -31,7 +31,7 @@ use winit::{
 use crate::gfx::{self, glass_look, Gfx, Opened, Painted};
 use crate::preview::{self, Picture, Preview};
 use crate::ui::{self, theme, Action, Edge, Env, Status, UiState, View};
-use crate::{os, watch};
+use crate::{os, wallpaper, watch};
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -45,6 +45,8 @@ pub enum UserEvent {
     Picked(Option<PathBuf>),
     /// The wallpaper crop for the preview was read (`None`: it could not be).
     Wallpaper(Option<Picture>),
+    /// The wallpaper or the display configuration changed (from the desktop watch thread).
+    DesktopChanged,
 }
 
 /// A slider that keeps moving is written at most this often.
@@ -144,6 +146,12 @@ struct Running {
     preview: Option<Preview>,
     /// The wallpaper crop, when it has been read (kept for a preview built later).
     picture: Option<Picture>,
+    /// When the next wallpaper snapshot runs (see `wallpaper`).
+    wanted: wallpaper::Wanted,
+    /// The monitor the last snapshot was taken of.
+    snapshot_monitor: Option<dbb_win::backdrop::Rect>,
+    /// Wakes the loop when the wallpaper or the display changes; ends with the window.
+    _desktop_watch: Option<dbb_win::desktop_layer::watch::Watcher>,
     /// The close button was pressed: the window closes after the frame.
     quit: bool,
     /// Opened with `--monitor secondary`: never takes the focus.
@@ -223,9 +231,14 @@ impl Running {
             picking: false,
         };
         watch::spawn(proxy.clone());
-        spawn_wallpaper(&window, proxy);
+        let desktop_proxy = proxy.clone();
+        let desktop_watch = dbb_win::desktop_layer::watch::spawn(move |_| {
+            let _ = desktop_proxy.send_event(UserEvent::DesktopChanged);
+        })
+        .map_err(|e| log::warn!("desktop watch: {e}"))
+        .ok();
         window.request_redraw();
-        Ok(Self {
+        let mut me = Self {
             window,
             gfx,
             ctx,
@@ -242,12 +255,43 @@ impl Running {
             applied: (dark, appearance),
             preview: None,
             picture: None,
+            wanted: wallpaper::Wanted::default(),
+            snapshot_monitor: None,
+            _desktop_watch: desktop_watch,
             quit: false,
             quiet: secondary,
             write_due: None,
             reload_due: None,
             repaint_at: None,
-        })
+        };
+        if page == Page::Appearance {
+            me.wanted.request();
+            me.start_wallpaper();
+        }
+        Ok(me)
+    }
+
+    /// Starts the wallpaper snapshot when one is due and the Appearance page is shown.
+    fn start_wallpaper(&mut self) {
+        if !self.wanted.start(self.ui.page == Page::Appearance, Instant::now()) {
+            return;
+        }
+        match wallpaper::monitor_rect(&self.window) {
+            Some(rect) => {
+                self.snapshot_monitor = Some(rect);
+                wallpaper::spawn(rect, &self.proxy);
+            }
+            None => self.wanted.finished(),
+        }
+    }
+
+    /// The window moved: a snapshot of another monitor is wanted when it is now on one.
+    fn check_monitor(&mut self) {
+        let now = wallpaper::monitor_rect(&self.window);
+        if now.is_some() && now != self.snapshot_monitor {
+            self.wanted.request();
+            self.start_wallpaper();
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
@@ -264,7 +308,12 @@ impl Running {
         }
         match event {
             WindowEvent::CloseRequested => self.close(el),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.gfx.set_scale(scale_factor as f32),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.gfx.set_scale(scale_factor as f32);
+                self.wanted.request();
+                self.start_wallpaper();
+            }
+            WindowEvent::Moved(_) => self.check_monitor(),
             WindowEvent::Resized(size) => {
                 self.gfx.resize(size.width, size.height);
                 self.window.request_redraw();
@@ -314,7 +363,13 @@ impl Running {
                 }
                 self.window.request_redraw();
             }
+            UserEvent::DesktopChanged => {
+                self.wanted.changed(Instant::now());
+                self.start_wallpaper();
+            }
             UserEvent::Wallpaper(picture) => {
+                self.wanted.finished();
+                self.start_wallpaper();
                 if let Some(picture) = picture {
                     if let Some(p) = self.preview.as_mut() {
                         p.set_picture(picture.clone());
@@ -362,7 +417,10 @@ impl Running {
             self.repaint_at = None;
             self.window.request_redraw();
         }
-        [self.write_due, self.reload_due, self.repaint_at].into_iter().flatten().min()
+        if self.wanted.settle_at().is_some_and(|t| t <= now) {
+            self.start_wallpaper();
+        }
+        [self.write_due, self.reload_due, self.repaint_at, self.wanted.settle_at()].into_iter().flatten().min()
     }
 
     fn render(&mut self) {
@@ -414,6 +472,11 @@ impl Running {
             self.ui.page = page;
             self.ui.confirm_reset = false;
             self.status = self.status.take().filter(|s| s.error);
+            if page == Page::Appearance {
+                // Opening the page takes a fresh snapshot (an animated wallpaper has moved on).
+                self.wanted.request();
+                self.start_wallpaper();
+            }
         }
     }
 
@@ -601,29 +664,5 @@ impl Running {
         } else {
             self.set_status("That app is already pinned.", false);
         }
-    }
-}
-
-/// Reads a crop of the wallpaper of the window's monitor on a worker thread (decoding a large picture takes a while) and
-/// sends it for the preview strip. Without a monitor or a readable picture the preview keeps its sample backdrop.
-fn spawn_wallpaper(window: &Window, proxy: &EventLoopProxy<UserEvent>) {
-    let Some(m) = window.current_monitor() else { return };
-    let (p, s) = (m.position(), m.size());
-    let rect = dbb_win::backdrop::Rect { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 };
-    let proxy = proxy.clone();
-    let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
-        // The aspect of the strip at the default window size (about 606 by 70 points).
-        let size = [1280u32, 148];
-        let picture = match dbb_win::wallpaper::crop(rect, size, 0.6) {
-            Ok(rgba) => Some(Picture { rgba, size }),
-            Err(e) => {
-                log::info!("preview wallpaper: {e}");
-                None
-            }
-        };
-        let _ = proxy.send_event(UserEvent::Wallpaper(picture));
-    });
-    if let Err(e) = spawned {
-        log::warn!("wallpaper thread: {e}");
     }
 }
