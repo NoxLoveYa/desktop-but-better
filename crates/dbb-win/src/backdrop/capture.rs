@@ -314,6 +314,8 @@ type Handler = Box<dyn FnMut(&D3d, &FrameView)>;
 struct State {
     d3d: D3d,
     handler: Handler,
+    /// The session was dropped: no frame is handled any more.
+    stopped: bool,
 }
 
 /// The state a frame pool handler works on.
@@ -370,6 +372,7 @@ impl CaptureSession {
         let state = Arc::new(StateCell(Mutex::new(State {
             d3d,
             handler: Box::new(handler),
+            stopped: false,
         })));
         let handler_state = state.clone();
         let (every_frame, dirty_report) = (options.every_frame, info.dirty_report);
@@ -416,7 +419,11 @@ fn on_frames(pool: &Direct3D11CaptureFramePool, state: &StateCell, every_frame: 
         return;
     }
     let mut st = lock(&state.0);
-    let State { d3d, handler } = &mut *st;
+    if st.stopped {
+        // An event that was already on its way when the session was dropped.
+        return;
+    }
+    let State { d3d, handler, .. } = &mut *st;
     for frame in frames {
         let time = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
         if let Ok(texture) = frame_texture(&frame) {
@@ -445,5 +452,8 @@ impl Drop for CaptureSession {
         let _ = self.pool.RemoveFrameArrived(self.token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        // A handler that was running waits for no one: taking the lock waits for it to finish, and the flag keeps one
+        // that was about to start from running. The ring a later session reuses is then written by that session only.
+        lock(&self._state.0).stopped = true;
     }
 }

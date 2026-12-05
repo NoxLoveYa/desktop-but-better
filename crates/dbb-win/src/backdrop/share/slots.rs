@@ -34,6 +34,9 @@ pub(super) struct Pending {
 pub(super) struct SlotTable {
     pub slots: [SlotState; SLOTS],
     pending: Option<Pending>,
+    /// Counts the capture sessions the ring served: [`SlotTable::discard`] starts a new one. A writer holds the epoch it
+    /// was made for and its frames are refused once it is not the current one.
+    epoch: u64,
 }
 
 /// What the writer gets for its next frame.
@@ -53,7 +56,27 @@ impl SlotTable {
                 read_done: 0,
             }; SLOTS],
             pending: None,
+            epoch: 0,
         }
+    }
+
+    /// The epoch a writer made now belongs to.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Starts a new epoch: the unread frame is dropped (its slot owes no fence, the glass never read it) and a writer of
+    /// an older epoch, one that is still running after its session was stopped, can no longer publish.
+    pub fn discard(&mut self) {
+        if let Some(p) = self.take() {
+            self.release(p.slot, 0);
+        }
+        self.epoch += 1;
+    }
+
+    /// The writer of `epoch` may still take slots and publish.
+    pub fn is_current(&self, epoch: u64) -> bool {
+        self.epoch == epoch
     }
 
     /// The slot the writer may fill: a free one, else the one holding an unread frame (the newer
@@ -193,6 +216,28 @@ mod tests {
         assert!(t.acquire().is_none());
         t.release(0, 0);
         assert!(t.acquire().is_some());
+    }
+
+    #[test]
+    fn a_new_epoch_drops_the_unread_frame_and_refuses_the_old_writer() {
+        let mut t = SlotTable::new();
+        let old = t.epoch();
+        assert!(t.is_current(old));
+        write(&mut t, 1).unwrap();
+        t.discard();
+        assert!(t.take().is_none(), "the frame of the old session is not the new session's first frame");
+        assert!(!t.is_current(old), "the old session's handler, still running, may not publish");
+        assert!(t.is_current(t.epoch()));
+        assert_eq!(t.slots.iter().filter(|s| s.phase == Phase::Free).count(), SLOTS, "its slot is free again");
+        // Each session has its own epoch, however often the ring is reused.
+        let second = t.epoch();
+        t.discard();
+        assert!(!t.is_current(second) && !t.is_current(old));
+        // A slot the glass holds stays held across the discard.
+        write(&mut t, 2).unwrap();
+        let held = t.take().unwrap();
+        t.discard();
+        assert_eq!(t.slots[held.slot].phase, Phase::Held);
     }
 
     #[test]
