@@ -135,8 +135,11 @@ struct BlurPass {
     bind_group: wgpu::BindGroup,
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
-    // Kept so the uniform lives as long as the bind group; written once.
-    _uniforms: wgpu::Buffer,
+    /// Rewritten by `BlurChain::set_region`.
+    uniforms: wgpu::Buffer,
+    /// Viewport and scissor of the draw, in target pixels: the pass size, which is smaller
+    /// than the target when the chain reserves more than its region needs.
+    viewport: [u32; 2],
 }
 
 /// Shader module, layout, sampler and pipeline of the blur. Built once per device and
@@ -169,11 +172,22 @@ impl BlurPipeline {
 /// The blur of one glass: an optional downsample pass, then horizontal and vertical passes over
 /// a region of the backdrop, with their textures and bind groups built once.
 ///
-/// The chain is built for one region, sigma and decimation; a change to any of them means a
-/// new chain (see [`GlassRenderer::needs_rebuild`](crate::GlassRenderer::needs_rebuild)).
-/// [`output`](Self::output) is the blurred region; the glass pass samples it.
+/// The chain is built for one sigma and decimation; a change to either means a new chain (see
+/// [`GlassRenderer::needs_rebuild`](crate::GlassRenderer::needs_rebuild)). The region can move
+/// and change size without one: [`set_region`](Self::set_region) rewrites the uniforms of the
+/// passes (and their viewports) and allocates nothing as long as the new region fits the
+/// *reserve*, the largest region size the textures were allocated for
+/// ([`with_reserve`](Self::with_reserve); a chain without one reserves its first region).
+/// A region beyond the reserve reallocates once and grows the reserve, which never shrinks.
+///
+/// [`output`](Self::output) is the blurred region at the top-left of the output texture, which
+/// is the size of the reserve; [`output_region`](Self::output_region) is the canvas region the
+/// whole texture spans, the value the glass shader needs as its `blur_region`.
 pub struct BlurChain {
-    pipeline: wgpu::RenderPipeline,
+    shared: BlurPipeline,
+    backdrop: wgpu::Texture,
+    sigma: f32,
+    shape: Shape,
     /// Decimated chains only: backdrop -> block averages of the region plus `pad` on every
     /// side, at 1/d size.
     downsample: Option<BlurPass>,
@@ -181,6 +195,24 @@ pub struct BlurChain {
     vertical: BlurPass,
     /// Backdrop region the output covers (size rounded up to a multiple of the decimation).
     pub region: Rect,
+    /// Largest region size the textures were allocated for (a multiple of the decimation).
+    reserve: [u32; 2],
+    /// Buffers, textures and bind groups created over the chain's life.
+    allocations: u32,
+}
+
+/// What [`BlurChain::set_region`] had to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RegionUpdate {
+    /// The region (and the reserve) were already as asked: nothing was written.
+    Unchanged,
+    /// Same size, another position: the uniforms were rewritten.
+    Moved,
+    /// Another size within the reserve: the uniforms and the draw sizes were rewritten, the
+    /// textures kept.
+    Resized,
+    /// The region or the reserve outgrew the textures: the chain was rebuilt, once.
+    Reallocated,
 }
 
 /// u32 words of the blur uniform (`struct Blur` in blur.wgsl): a 64-byte head, then one vec4
@@ -222,6 +254,10 @@ fn pack_head(geometry: &PassGeometry, tap_count: usize, block: u32) -> [u32; UNI
     }
     data[12] = tap_count as u32;
     data[13] = block;
+    // `coord_max`: the centre of the last output pixel. The shader clamps its fragment
+    // position to it, so the border texel a pass draws beyond its size repeats the edge.
+    data[14] = (geometry.out_size[0] - 0.5).to_bits();
+    data[15] = (geometry.out_size[1] - 0.5).to_bits();
     data
 }
 
@@ -242,6 +278,150 @@ fn pack_linear(kernel: &Kernel, geometry: &PassGeometry) -> [u32; UNIFORM_WORDS]
 /// Downsample pass: the mean of `block x block` source pixels per output pixel.
 fn pack_downsample(block: u32, geometry: &PassGeometry) -> [u32; UNIFORM_WORDS] {
     pack_head(geometry, 0, block)
+}
+
+/// Everything about a chain that does not depend on its region.
+struct Shape {
+    scale: u32,
+    kernel: Kernel,
+    /// Backdrop rows and columns read beyond the region; a multiple of `scale`.
+    pad: u32,
+    backdrop: [u32; 2],
+}
+
+/// Sizes of the three targets for a region of at most `reserve` (a multiple of the
+/// decimation): block averages, horizontal output, vertical output (the chain's output).
+struct TargetSizes {
+    downsample: [u32; 2],
+    horizontal: [u32; 2],
+    vertical: [u32; 2],
+}
+
+impl Shape {
+    fn new(backdrop: &wgpu::Texture, sigma: f32, decimation: u32) -> Self {
+        let scale = supported_decimation(decimation);
+        let kernel = Kernel::gaussian(sigma.min(max_sigma_px(scale)) / scale as f32);
+        // The radius is in decimated pixels: `pad` is a multiple of `scale` by construction.
+        let pad = kernel.radius() * scale;
+        Self {
+            scale,
+            kernel,
+            pad,
+            backdrop: [backdrop.width(), backdrop.height()],
+        }
+    }
+
+    /// `size` rounded up to a multiple of the decimation.
+    fn round(&self, size: [u32; 2]) -> [u32; 2] {
+        size.map(|n| n.next_multiple_of(self.scale))
+    }
+
+    /// The pass sizes for a region of `size` (rounded): the horizontal pass writes `pad` rows
+    /// above and below, the downsample pass `pad` on every side.
+    fn target_sizes(&self, size: [u32; 2]) -> TargetSizes {
+        let (s, pad) = (self.scale, self.pad);
+        TargetSizes {
+            downsample: [(size[0] + 2 * pad) / s, (size[1] + 2 * pad) / s],
+            horizontal: [size[0] / s, (size[1] + 2 * pad) / s],
+            vertical: [size[0] / s, size[1] / s],
+        }
+    }
+}
+
+/// Uniform words and draw size of one pass.
+struct PassPlan {
+    uniforms: [u32; UNIFORM_WORDS],
+    viewport: [u32; 2],
+}
+
+struct ChainPlan {
+    downsample: Option<PassPlan>,
+    horizontal: PassPlan,
+    vertical: PassPlan,
+}
+
+/// The uniforms and draw sizes of the chain over `region` (size rounded) with targets of
+/// `tex` (the sizes for the reserve). With `tex` equal to the region's own sizes this is
+/// exactly what a chain without a reserve uses.
+fn plan_chain(shape: &Shape, tex: &TargetSizes, region: Rect) -> ChainPlan {
+    let (scale, pad) = (shape.scale, shape.pad);
+    let (bw, bh) = (shape.backdrop[0] as f32, shape.backdrop[1] as f32);
+    let (rw, rh, padf) = (region.w as f32, region.h as f32, pad as f32);
+    // The Gaussian passes work in decimated pixels: `h_size` is the horizontal output
+    // (region + `pad` rows above and below), `v_size` the chain's output.
+    let sizes = shape.target_sizes([region.w, region.h]);
+    let (h_size, v_size) = (sizes.horizontal, sizes.vertical);
+    // The kernel radius in decimated pixels: how far the Gaussian passes reach.
+    let radius = (pad / scale) as f32;
+    let linear = |geometry: &PassGeometry, viewport: [u32; 2]| PassPlan {
+        uniforms: pack_linear(&shape.kernel, geometry),
+        viewport,
+    };
+
+    let (downsample, horizontal) = if scale == 1 {
+        // Horizontal: backdrop -> (region + pad rows above and below), linear taps.
+        let geometry = PassGeometry {
+            src_origin: [region.x as f32 / bw, (region.y as f32 - padf) / bh],
+            src_extent: [rw / bw, (rh + 2.0 * padf) / bh],
+            axis_uv_per_px: [1.0 / bw, 0.0],
+            out_size: [h_size[0] as f32, h_size[1] as f32],
+            origin_px: [0.0; 2],
+            texel_uv: [0.0; 2],
+        };
+        (None, linear(&geometry, h_size))
+    } else {
+        // Downsample: backdrop -> block averages of (region + pad on every side), 1/d size.
+        // Every source pixel of the region and of its padding lands in exactly one block.
+        let a_size = sizes.downsample;
+        let geometry = PassGeometry {
+            src_origin: [0.0; 2],
+            src_extent: [0.0; 2],
+            axis_uv_per_px: [0.0; 2],
+            out_size: [a_size[0] as f32, a_size[1] as f32],
+            origin_px: [region.x as f32 - padf, region.y as f32 - padf],
+            texel_uv: [1.0 / bw, 1.0 / bh],
+        };
+        let downsample = PassPlan {
+            uniforms: pack_downsample(scale, &geometry),
+            viewport: a_size,
+        };
+        // Horizontal: block averages -> (region + pad rows above and below) at 1/d size.
+        // Output pixel i reads texel `radius + i` and its neighbours at texel centres.
+        let (aw, ah) = (tex.downsample[0] as f32, tex.downsample[1] as f32);
+        let geometry = PassGeometry {
+            src_origin: [radius / aw, 0.0],
+            src_extent: [h_size[0] as f32 / aw, a_size[1] as f32 / ah],
+            axis_uv_per_px: [1.0 / aw, 0.0],
+            out_size: [h_size[0] as f32, a_size[1] as f32],
+            origin_px: [0.0; 2],
+            texel_uv: [0.0; 2],
+        };
+        (Some(downsample), linear(&geometry, h_size))
+    };
+
+    // Vertical: horizontal target -> region, at the horizontal target's resolution
+    // (decimated or not), reading texel centres.
+    let (hw, hh) = (tex.horizontal[0] as f32, tex.horizontal[1] as f32);
+    let geometry = PassGeometry {
+        src_origin: [0.0, radius / hh],
+        src_extent: [h_size[0] as f32 / hw, v_size[1] as f32 / hh],
+        axis_uv_per_px: [0.0, 1.0 / hh],
+        out_size: [v_size[0] as f32, v_size[1] as f32],
+        origin_px: [0.0; 2],
+        texel_uv: [0.0; 2],
+    };
+    // One texel past the output (where the reserve leaves room), repeating its last row and
+    // column: the glass shader's bilinear fetch near the region's edge reads them, where a
+    // chain with no reserve would have clamped to the edge.
+    let viewport = [
+        (v_size[0] + 1).min(tex.vertical[0]),
+        (v_size[1] + 1).min(tex.vertical[1]),
+    ];
+    ChainPlan {
+        downsample,
+        horizontal,
+        vertical: linear(&geometry, viewport),
+    }
 }
 
 /// Timestamp writes for pass slot `slot`, writing only the beginning and/or the end index:
@@ -284,145 +464,225 @@ impl BlurChain {
         sigma: f32,
         decimation: u32,
     ) -> Self {
+        Self::with_reserve(gpu, shared, backdrop, region, [0, 0], sigma, decimation)
+    }
+
+    /// Same as [`with_pipeline`](Self::with_pipeline), with textures for regions up to
+    /// `reserve` (width, height; at least the region's own size, rounded up to a multiple of
+    /// the decimation). [`set_region`](Self::set_region) then moves and resizes the region
+    /// without allocating while it fits.
+    pub fn with_reserve(
+        gpu: &Gpu,
+        shared: &BlurPipeline,
+        backdrop: &wgpu::Texture,
+        region: Rect,
+        reserve: [u32; 2],
+        sigma: f32,
+        decimation: u32,
+    ) -> Self {
+        let shape = Shape::new(backdrop, sigma, decimation);
+        let [w, h] = shape.round([region.w, region.h]);
+        let region = Rect { w, h, ..region };
+        let reserve = shape.round([reserve[0].max(w), reserve[1].max(h)]);
+        Self::build(gpu, shared, backdrop, sigma, shape, region, reserve)
+    }
+
+    fn build(
+        gpu: &Gpu,
+        shared: &BlurPipeline,
+        backdrop: &wgpu::Texture,
+        sigma: f32,
+        shape: Shape,
+        region: Rect,
+        reserve: [u32; 2],
+    ) -> Self {
         let device = &gpu.device;
-        let (layout, pipeline, sampler) = (&shared.layout, &shared.pipeline, &shared.sampler);
-        let scale = supported_decimation(decimation);
-        let kernel = Kernel::gaussian(sigma.min(max_sigma_px(scale)) / scale as f32);
-        // The radius is in decimated pixels: `pad` is a multiple of `scale` by construction.
-        let pad = kernel.radius() * scale;
-        let region = Rect {
-            w: region.w.next_multiple_of(scale),
-            h: region.h.next_multiple_of(scale),
-            ..region
-        };
-        let (bw, bh) = (backdrop.width() as f32, backdrop.height() as f32);
-        let (rw, rh, padf) = (region.w as f32, region.h as f32, pad as f32);
+        let tex = shape.target_sizes(reserve);
+        let plan = plan_chain(&shape, &tex, region);
+        let mut allocations = 0;
 
-        let make_pass = |label: &str,
-                         source: &wgpu::Texture,
-                         target_size: [u32; 2],
-                         uniforms: [u32; UNIFORM_WORDS]| {
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(&uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let target = gpu.target(label, target_size[0], target_size[1]);
-            let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&source_view),
-                    },
-                ],
-            });
-            BlurPass {
-                bind_group,
-                target_view: target.create_view(&wgpu::TextureViewDescriptor::default()),
-                target,
-                _uniforms: buffer,
-            }
-        };
-
-        // The Gaussian passes work in decimated pixels: `h_size` is the horizontal output
-        // (region + `pad` rows above and below), `v_size` the chain's output.
-        let h_size = [region.w / scale, (region.h + 2 * pad) / scale];
-        let v_size = [region.w / scale, region.h / scale];
-        // The kernel radius in decimated pixels: how far the Gaussian passes reach.
-        let radius = (pad / scale) as f32;
-
-        let (downsample, horizontal) = if scale == 1 {
-            // Horizontal: backdrop -> (region + pad rows above and below), linear taps.
-            let geometry = PassGeometry {
-                src_origin: [region.x as f32 / bw, (region.y as f32 - padf) / bh],
-                src_extent: [rw / bw, (rh + 2.0 * padf) / bh],
-                axis_uv_per_px: [1.0 / bw, 0.0],
-                out_size: [h_size[0] as f32, h_size[1] as f32],
-                origin_px: [0.0; 2],
-                texel_uv: [0.0; 2],
+        let mut make_pass =
+            |label: &str, source: &wgpu::Texture, target_size: [u32; 2], plan: &PassPlan| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&plan.uniforms),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+                let target = gpu.target(label, target_size[0], target_size[1]);
+                let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &shared.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&shared.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&source_view),
+                        },
+                    ],
+                });
+                allocations += 3;
+                BlurPass {
+                    bind_group,
+                    target_view: target.create_view(&wgpu::TextureViewDescriptor::default()),
+                    target,
+                    uniforms: buffer,
+                    viewport: plan.viewport,
+                }
             };
-            let uniforms = pack_linear(&kernel, &geometry);
-            (
-                None,
-                make_pass("blur horizontal", backdrop, h_size, uniforms),
-            )
-        } else {
-            // Downsample: backdrop -> block averages of (region + pad on every side), 1/d size.
-            // Every source pixel of the region and of its padding lands in exactly one block.
-            let a_size = [(region.w + 2 * pad) / scale, (region.h + 2 * pad) / scale];
-            let geometry = PassGeometry {
-                src_origin: [0.0; 2],
-                src_extent: [0.0; 2],
-                axis_uv_per_px: [0.0; 2],
-                out_size: [a_size[0] as f32, a_size[1] as f32],
-                origin_px: [region.x as f32 - padf, region.y as f32 - padf],
-                texel_uv: [1.0 / bw, 1.0 / bh],
-            };
-            let downsample = make_pass(
-                "blur downsample",
-                backdrop,
-                a_size,
-                pack_downsample(scale, &geometry),
-            );
-            // Horizontal: block averages -> (region + pad rows above and below) at 1/d size.
-            // Output pixel i reads texel `radius + i` and its neighbours at texel centres.
-            let (aw, ah) = (a_size[0] as f32, a_size[1] as f32);
-            let geometry = PassGeometry {
-                src_origin: [radius / aw, 0.0],
-                src_extent: [h_size[0] as f32 / aw, 1.0],
-                axis_uv_per_px: [1.0 / aw, 0.0],
-                out_size: [h_size[0] as f32, ah],
-                origin_px: [0.0; 2],
-                texel_uv: [0.0; 2],
-            };
-            let uniforms = pack_linear(&kernel, &geometry);
-            let horizontal = make_pass("blur horizontal", &downsample.target, h_size, uniforms);
-            (Some(downsample), horizontal)
-        };
 
-        // Vertical: horizontal target -> region, at the horizontal target's resolution
-        // (decimated or not), reading texel centres.
-        let ah = h_size[1] as f32;
-        let geometry = PassGeometry {
-            src_origin: [0.0, radius / ah],
-            src_extent: [1.0, v_size[1] as f32 / ah],
-            axis_uv_per_px: [0.0, 1.0 / ah],
-            out_size: [v_size[0] as f32, v_size[1] as f32],
-            origin_px: [0.0; 2],
-            texel_uv: [0.0; 2],
-        };
-        let uniforms = pack_linear(&kernel, &geometry);
-        let vertical = make_pass("blur vertical", &horizontal.target, v_size, uniforms);
+        let downsample = plan
+            .downsample
+            .as_ref()
+            .map(|p| make_pass("blur downsample", backdrop, tex.downsample, p));
+        let horizontal = make_pass(
+            "blur horizontal",
+            downsample.as_ref().map_or(backdrop, |d| &d.target),
+            tex.horizontal,
+            &plan.horizontal,
+        );
+        let vertical = make_pass(
+            "blur vertical",
+            &horizontal.target,
+            tex.vertical,
+            &plan.vertical,
+        );
 
         Self {
-            pipeline: pipeline.clone(),
+            shared: shared.clone(),
+            backdrop: backdrop.clone(),
+            sigma,
+            shape,
             downsample,
             horizontal,
             vertical,
             region,
+            reserve,
+            allocations,
         }
     }
 
-    /// The blurred region, `self.region` in size (divided by the decimation when decimated).
+    /// The blurred region at the top-left of the output texture (`self.region` in size,
+    /// divided by the decimation when decimated). The texture is as large as the reserve; see
+    /// [`output_region`](Self::output_region).
     pub fn output(&self) -> &wgpu::Texture {
         &self.vertical.target
+    }
+
+    /// The canvas region the whole output texture spans: `self.region` for a chain with no
+    /// spare reserve, larger than it otherwise. What a shader that samples
+    /// [`output`](Self::output) by canvas position must divide by.
+    pub fn output_region(&self) -> Rect {
+        let out = &self.vertical.target;
+        Rect {
+            w: out.width() * self.shape.scale,
+            h: out.height() * self.shape.scale,
+            ..self.region
+        }
+    }
+
+    /// The largest region size the textures hold (width, height in full-resolution px).
+    pub fn reserve(&self) -> [u32; 2] {
+        self.reserve
     }
 
     /// Textures the chain owns: the two Gaussian targets, and the downsample target of a
     /// decimated chain.
     pub fn texture_count(&self) -> u32 {
         2 + u32::from(self.downsample.is_some())
+    }
+
+    /// Buffers, textures and bind groups the chain created since it was built, including
+    /// those of every reallocation. A [`set_region`](Self::set_region) that fits does not
+    /// change it: tests read it before and after.
+    pub fn allocations(&self) -> u32 {
+        self.allocations
+    }
+
+    /// True when [`set_region_reserving`](Self::set_region_reserving) with these arguments
+    /// allocates nothing.
+    pub fn fits(&self, region: Rect, reserve: [u32; 2]) -> bool {
+        let need = self
+            .shape
+            .round([region.w.max(reserve[0]), region.h.max(reserve[1])]);
+        need[0] <= self.reserve[0] && need[1] <= self.reserve[1]
+    }
+
+    /// Moves and resizes the blurred region. Within the reserve this rewrites the three
+    /// uniforms (`queue.write_buffer`) and the draw sizes, and nothing is allocated; the
+    /// output equals that of a chain built for `region`, in the top-left `region` size (in
+    /// decimated pixels) of [`output`](Self::output). A region beyond the reserve rebuilds
+    /// the chain once with a reserve that holds it.
+    ///
+    /// Write before the frame is submitted: like every `write_buffer`, the new uniforms are
+    /// seen by the commands submitted after the call, not by earlier ones.
+    pub fn set_region(&mut self, gpu: &Gpu, region: Rect) -> RegionUpdate {
+        self.set_region_reserving(gpu, region, [0, 0])
+    }
+
+    /// [`set_region`](Self::set_region) that also grows the reserve to at least `reserve`
+    /// (the way to size the textures for the largest region ahead, e.g. a magnified dock).
+    pub fn set_region_reserving(
+        &mut self,
+        gpu: &Gpu,
+        region: Rect,
+        reserve: [u32; 2],
+    ) -> RegionUpdate {
+        let [w, h] = self.shape.round([region.w, region.h]);
+        let region = Rect { w, h, ..region };
+        if !self.fits(region, reserve) {
+            let wanted = self.shape.round([
+                reserve[0].max(w).max(self.reserve[0]),
+                reserve[1].max(h).max(self.reserve[1]),
+            ]);
+            let shape = Shape::new(&self.backdrop, self.sigma, self.shape.scale);
+            let fresh = Self::build(
+                gpu,
+                &self.shared,
+                &self.backdrop,
+                self.sigma,
+                shape,
+                region,
+                wanted,
+            );
+            let allocations = self.allocations + fresh.allocations;
+            *self = Self {
+                allocations,
+                ..fresh
+            };
+            return RegionUpdate::Reallocated;
+        }
+        if region == self.region {
+            return RegionUpdate::Unchanged;
+        }
+        let update = if (region.w, region.h) == (self.region.w, self.region.h) {
+            RegionUpdate::Moved
+        } else {
+            RegionUpdate::Resized
+        };
+        let tex = self.shape.target_sizes(self.reserve);
+        let plan = plan_chain(&self.shape, &tex, region);
+        let passes = [
+            (self.downsample.as_mut(), plan.downsample),
+            (Some(&mut self.horizontal), Some(plan.horizontal)),
+            (Some(&mut self.vertical), Some(plan.vertical)),
+        ];
+        for (pass, plan) in passes {
+            if let (Some(pass), Some(plan)) = (pass, plan) {
+                gpu.queue
+                    .write_buffer(&pass.uniforms, 0, bytemuck::cast_slice(&plan.uniforms));
+                pass.viewport = plan.viewport;
+            }
+        }
+        self.region = region;
+        update
     }
 
     /// Records the passes: (downsample,) horizontal, vertical. `ts` is a query set and the
@@ -463,7 +723,12 @@ impl BlurChain {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(&self.pipeline);
+            // The pass covers its own size, not the whole target (they differ when the chain
+            // reserves more than its region needs).
+            let [w, h] = pass.viewport;
+            rpass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
+            rpass.set_scissor_rect(0, 0, w, h);
+            rpass.set_pipeline(&self.shared.pipeline);
             rpass.set_bind_group(0, &pass.bind_group, &[]);
             rpass.draw(0..3, 0..1);
         }

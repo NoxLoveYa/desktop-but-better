@@ -244,6 +244,7 @@ impl Scene {
             kind,
             gpu: slot,
             uniforms_dirty,
+            reserve,
             ..
         } = item;
         match kind {
@@ -255,7 +256,8 @@ impl Scene {
                     ItemGpu::Glass(state) => Some(*state),
                     _ => None,
                 };
-                let (mut state, fresh) = self.build_glass(gpu, glass, glass_plan, old, stats);
+                let (mut state, fresh) =
+                    self.build_glass(gpu, glass, glass_plan, *reserve, old, stats);
                 if fresh || *uniforms_dirty || state.written_gen != self.uniform_gen {
                     self.write_glass_uniforms(&gpu.queue, glass, &state, stats);
                     state.written_gen = self.uniform_gen;
@@ -349,14 +351,17 @@ impl Scene {
         self.items = items;
     }
 
-    /// Reuses `old` when its textures still fit, otherwise builds the blur chain or snapshot
-    /// the plan asks for. Returns the state and whether it holds new buffers (uniforms must
-    /// then be written).
+    /// Reuses `old` when its textures still fit; moves or resizes its blur chain in place when
+    /// only the draw rect changed and the chain's reserve holds it; otherwise builds the blur
+    /// chain or snapshot the plan asks for. `reserve` is the item's `Scene::reserve_glass`.
+    /// Returns the state and whether its uniforms must be written (new buffers, or a moved
+    /// blur region).
     fn build_glass(
         &self,
         gpu: &Gpu,
         glass: &GlassItem,
         glass_plan: GlassPlan,
+        reserve: [u32; 2],
         old: Option<GlassGpu>,
         stats: &mut PrepareStats,
     ) -> (GlassGpu, bool) {
@@ -369,18 +374,43 @@ impl Scene {
             source: glass_plan.source,
             snapshot: (glass_plan.source == Source::Snapshot).then_some(setup.footprint),
         };
+        let reserve = [reserve[0].max(setup.rect.w), reserve[1].max(setup.rect.h)];
+        // The reserve never shrinks: a rebuild for a larger rect keeps what the chain held.
+        let held = old
+            .as_ref()
+            .filter(|state| state.key.same_chain(&key))
+            .and_then(|state| state.blur.as_ref())
+            .map_or([0, 0], BlurChain::reserve);
+        let rebuilt = [reserve[0].max(held[0]), reserve[1].max(held[1])];
         let (mut state, mut fresh) = match old {
-            Some(state) if state.key == key => (state, false),
-            _ => (self.create_glass(gpu, key, stats), true),
+            Some(state) if state.key == key && state.fits(key.rect, reserve) => (state, false),
+            Some(mut state) if state.key.same_chain(&key) && state.fits(key.rect, reserve) => {
+                // Only the draw rect changed: the chain's uniforms move, no texture is made.
+                let chain = state.blur.as_mut().expect("a blurred glass has a chain");
+                chain.set_region(gpu, key.rect);
+                stats.buffers_written += chain.texture_count();
+                stats.blur_retargeted += 1;
+                state.blur_region = chain.output_region();
+                state.key = key;
+                (state, true)
+            }
+            _ => (self.create_glass(gpu, key, rebuilt, stats), true),
         };
         if glass_plan.to_work && self.separate_work() && state.work.is_none() {
             state.work = Some(self.dest_binding(&gpu.device, &state.source));
+            stats.gpu_objects_created += 2;
             fresh = true;
         }
         (state, fresh)
     }
 
-    fn create_glass(&self, gpu: &Gpu, key: GlassKey, stats: &mut PrepareStats) -> GlassGpu {
+    fn create_glass(
+        &self,
+        gpu: &Gpu,
+        key: GlassKey,
+        reserve: [u32; 2],
+        stats: &mut PrepareStats,
+    ) -> GlassGpu {
         let sigma = f32::from_bits(key.sigma_bits);
         let whole = Rect {
             x: 0,
@@ -396,27 +426,31 @@ impl Scene {
                 Source::Composite => self.composite_so_far().unwrap_or(&self.backdrop),
                 Source::Backdrop | Source::Snapshot => &self.backdrop,
             };
-            let chain = BlurChain::with_pipeline(
+            let chain = BlurChain::with_reserve(
                 gpu,
                 &self.pipelines.blur,
                 from,
                 key.rect,
+                reserve,
                 sigma,
                 key.decimation,
             );
             stats.textures_created += chain.texture_count();
-            let out = (texture_view(chain.output()), chain.region);
+            stats.gpu_objects_created += chain.allocations();
+            let out = (texture_view(chain.output()), chain.output_region());
             blur = Some(chain);
             out
         } else if let Some(footprint) = key.snapshot {
             let texture = gpu.target("glass snapshot", footprint.w, footprint.h);
             stats.textures_created += 1;
+            stats.gpu_objects_created += 1;
             let out = (texture_view(&texture), footprint);
             snapshot = Some(texture);
             out
         } else {
             (texture_view(&self.backdrop), whole)
         };
+        stats.gpu_objects_created += 2; // the destination's uniform buffer and bind group
         GlassGpu {
             key,
             blur,

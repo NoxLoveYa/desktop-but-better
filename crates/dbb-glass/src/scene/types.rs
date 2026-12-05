@@ -193,6 +193,12 @@ pub struct PrepareStats {
     /// Textures created (a blur chain counts two, three when it decimates; `W` and a snapshot
     /// one each).
     pub textures_created: u32,
+    /// Buffers, textures and bind groups created for glass items: blur chains, snapshots and
+    /// destination bindings (not quads, not `W`). 0 for a move or resize of a blurred glass
+    /// that fits its reserve.
+    pub gpu_objects_created: u32,
+    /// Blur chains moved or resized in place (uniform writes, no allocation).
+    pub blur_retargeted: u32,
     /// The work texture `W` was (re)allocated.
     pub work_allocated: bool,
     /// Custom items whose `prepare` returned `true`.

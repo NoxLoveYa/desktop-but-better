@@ -50,14 +50,18 @@ fn nothing_happens_when_nothing_changed() {
     assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
     assert!(!scene.prepare(&ctx.gpu).unwrap());
 
-    // A move re-plans and reuses nothing it cannot: a new blur chain, no work texture.
+    // A move re-plans, and moves the blur chain in place: no texture, buffer or bind group
+    // is created; the glass uniform and the two blur uniforms are written.
     let mut moved = look.clone();
     moved.centre = [300, 170];
     scene.set_glass(id, &moved);
     assert!(scene.prepare(&ctx.gpu).unwrap());
     let stats = scene.stats();
     assert!(stats.replanned);
-    assert_eq!(stats.textures_created, 2);
+    assert_eq!(stats.textures_created, 0);
+    assert_eq!(stats.gpu_objects_created, 0);
+    assert_eq!(stats.blur_retargeted, 1);
+    assert_eq!(stats.buffers_written, 3);
     assert!(!stats.work_allocated);
     ctx.no_errors();
 }

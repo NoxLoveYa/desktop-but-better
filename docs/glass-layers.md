@@ -597,11 +597,15 @@ another project, it adds a line there.
 
 ## Risks
 
-- **Moving or animating glass reallocates**: `BlurChain` bakes the region into immutable uniforms, so a moved glass
-  item rebuilds its chain (two textures, two buffers, bind groups). That is fine for toggles and drags, and wrong for
-  a per-frame animation such as dock magnification. Follow-up when animation is designed: a `BlurChain::set_region`
-  that rewrites the uniforms when the size is unchanged. This changes `blur.rs` (`COPY_DST` on the uniform buffers)
-  but not its output.
+- **Moving or animating glass** (done, M2 R0): `BlurChain::set_region` rewrites the pass uniforms
+  (`queue.write_buffer`) and the draw sizes; a move, or a resize within the chain's reserve (the largest region size
+  its textures were allocated for, `Scene::reserve_glass` / `BlurChain::with_reserve`), creates no buffer, texture or
+  bind group (`PrepareStats::gpu_objects_created`, `blur_retargeted`). A region beyond the reserve reallocates once and
+  the reserve grows, never shrinks. A move is bit-identical to a fresh chain; a resize can differ by one 8-bit level in
+  a few pixels (uv rounding). The blur sigma follows the glass size unless pinned (`with_blur`, `blur_scale`), and a
+  new sigma, decimation or source is still a rebuild: an animation that resizes pins them. The pass reaching one texel
+  past the region repeats its edge (`coord_max` in `blur.wgsl`), so the glass shader's bilinear fetch near the edge
+  equals the clamp of a chain with no reserve.
 - **Many glass items scale linearly**: each costs 3 to 7 µs [E] in three passes. A dock with one glass per icon
   would want batched blurs later. Measure before designing it.
 - **Conservative dependencies**: an icon with a transparent margin under a glass still makes the glass dependent.
