@@ -1007,3 +1007,280 @@ read 280 Hz back after each of the three switches; one of them ran no gate becau
 
 **Not run, for the owner:** A2 (NVIDIA "protected app" check, by hand), the LB5 soak, `--test anim-measure` (measures DWM, not our code; the stored curves are unchanged), a run
 on a monitor other than 2560×1440 at 280 Hz (secondary monitor not connected), a run at another DPI.
+
+## Run-time latency calibration (design)
+
+Status: design, 2026-12-05. No code changed. Owner decision (2026-12-05): "find the cause, then measure live". Part 1 finds the cause
+in one session with the owner. Part 2 is the run-time measurement; it is built (LC4) only if Part 1 shows that the moving quantity is
+one the library can see. Clean room: sources are Microsoft Learn and our own measurements.
+
+### Recommendation
+
+1. **Measure the landing latency on our own mirror frames.** At each animation tick the tracker records when the pose was computed
+   (`tick_at`) and when its `DwmUpdateThumbnailProperties` calls returned (`posted_at`). The mirror's capture handler, which sees every
+   mirror frame anyway, takes the first frame with `SystemRelativeTime ≥ posted_at` as the frame the update landed in. The sample is
+   `landing = frame.time − tick_at`. One median per animation burst feeds an EWMA, clamped, per mirror (so per monitor). The lead
+   becomes `landing estimate + offset_ms`, where `offset_ms` is one constant fitted by the anim gate. Cost: two atomic stores per tick,
+   one atomic load per mirror frame, nothing while no animation runs.
+2. **This only covers our side of the pipeline.** Nothing in the product can see when the *screen* shows DWM's own animation: a
+   thumbnail never shows DWM's transform (LB2b-2), and the only view of the screen is a monitor capture, which the product does not
+   take (no DDA, no display affinity; WGC monitor capture would capture the user's content and the glass itself). So Part 1 must show
+   that the 2.5-frame shift lives in the landing latency (ours) and not in DWM's animation timeline. If it lives in DWM's timeline,
+   the fallback is option D below (a fitted lead per monitor), and the owner decides.
+3. **No persistence in v1.** The estimate converges within the first animation burst; the first burst of a session uses the seed
+   (−1.0 frame, today's best). Persisting per monitor and driver is a later option if the owner sees the first animation miss.
+
+### What is measurable
+
+The anim gate compares two captures of the same compositor frame. What decides whether the mirror's pose matches the screen
+breaks down into five delays. Each one is measurable in the spike; only d3 and d4 are measurable in the product.
+
+| | delay | what moves it | measurable in the product |
+|---|---|---|---|
+| d1 | Win32 call → WinEvent hook (`call_to_hook_ms`, 0.6 to 5.5 ms) | hook thread load | no (the call is in another process); stored constant |
+| d2 | Win32 call → DWM's animation on the screen, in monitor-capture `SystemRelativeTime` (the curves' time base) | DWM, its pipeline depth, the build | **no** (needs a monitor capture) |
+| d3 | compositor tick (`ClockShared::tick_at`) → our update calls return (`posted_at`) | the post delay (0.5 frame), thread hops, CPU load | yes |
+| d4 | `posted_at` → the mirror frame the update lands in (its `SystemRelativeTime`) | when DWM latches thumbnail properties, missed composes, GPU load | yes, from the mirror capture |
+| d5 | mirror-capture time − monitor-capture time of the same compositor frame (0 or 1 period in LB2) | the two capture paths | no (the product has no monitor capture) |
+
+The lead is right when the pose is evaluated at the curves' time of the frame it lands in: `lead ≈ (d3 + d4) + c`, with `c` made of d2's
+offset from the stored curves and d5. Design A tracks `d3 + d4` live and assumes `c` is constant (`offset_ms`). Today's numbers
+suggest `c` is about −2.5 frames (−9 ms): the best lead is −1 frame while an update cannot land before tick + 1 frame. That is not
+a contradiction: it is the offset between the two capture timelines and the curves' fit, and only Part 1 can show it is stable.
+
+### Options
+
+| option | how | cost | what it misses | verdict |
+|---|---|---|---|---|
+| **A. Landing probe** (mirror frames) | `landing = SRT(first mirror frame after posted_at) − tick_at`, median per burst, EWMA | 2 atomic stores per tick, 1 atomic load per mirror frame, 0 idle | d2 and d5 (DWM's side) | **recommended**, if Part 1 shows `c` constant |
+| B. DWM timing model | `DwmGetCompositionTimingInfo(NULL, …)` at each animation start: `qpcCompose` vs `qpcVBlank`, `cFramesPending`, `qpcRefreshPeriod` ([V] [DwmGetCompositionTimingInfo](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo): `hwnd` must be NULL since Windows 8.1) | one call per animation | our thread hops and missed latches (d3, half of d4); the fields' meaning under flip model and MPO is not documented beyond their names; one global view, not per monitor on mixed rates | diagnostic only (Part 1 logs it). The one try of snapping `t0` with it (LB2b-3) made nothing better |
+| C. Screen-side reference | a monitor capture (WGC monitor, or DDA) watching a probe window of ours that DWM animates | a full-monitor capture at the compositor rate, the glass in it (feedback), a capture of the user's content | nothing | **rejected**: earlier decision (no DDA, no screen capture of real content in the product). A window capture or a thumbnail of the probe shows no DWM transform (LB2b-2), so there is no cheaper screen-side signal |
+| D. Fitted lead per monitor | today's constant, but a table keyed by monitor device + refresh + driver version, filled by the spike gate | none at run time | everything that moves within a session (game load) | fallback if Part 1 puts the cause in d2 or d5 and it depends on the monitor |
+
+### Part 1: the cause (owner session)
+
+**Before the session (coding, no desktop run):** LC1 and LC2 of the build plan below. The lead sweep needs `--anim-lead` again (the
+`LB_LEAD` override of 2026-12-05 was not kept), and the landing samples need the probe (LC1 runs it in measuring-only mode: the lead
+stays the fixed one).
+
+**Setup.** Secondary monitor reconnected (2560×1440 at (−2560, 0), 240 Hz), primary 2560×1440 at 280 Hz, 96 DPI. The owner quits dbb
+before the runs and starts it again after. Debug build, idle priority, as every gate so far. All runs on the secondary monitor except
+C3 (which needs the owner off the PC). Nothing sends input or activates a window.
+
+**Once per session** (PowerShell, repo root):
+
+```powershell
+Stop-Process -Name glass-preview,live-backdrop -ErrorAction SilentlyContinue
+cmd /c "start /low /b /wait cargo build -p live-backdrop -j 2"
+$lb = "target\debug\live-backdrop.exe"
+New-Item -ItemType Directory -Force out | Out-Null
+& $lb --list-monitors *>&1 | Out-File -Encoding utf8 out\lc-env.txt
+cmd /c ver *>&1 | Out-File -Append -Encoding utf8 out\lc-env.txt
+nvidia-smi --query-gpu=name,driver_version --format=csv,noheader *>&1 | Out-File -Append -Encoding utf8 out\lc-env.txt
+Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers -Name HwSchMode -ErrorAction SilentlyContinue *>&1 | Out-File -Append -Encoding utf8 out\lc-env.txt
+```
+
+The owner also writes down: G-Sync / VRR on or off (NVIDIA control panel, and Windows "Variable refresh rate"), and per game condition
+the game and its mode (fullscreen, borderless, windowed) and its frame cap.
+
+**Conditions** (`$C` is the tag):
+
+| tag | monitor of the test | load | why |
+|---|---|---|---|
+| `S-idle` | secondary, 240 Hz | nothing else running | the monitor alone |
+| `S-game` | secondary, 240 Hz | a game running on the primary (as during the LB2b-3 fit) | the load alone |
+| `P-idle` | primary, 280 Hz | nothing; secondary connected | repeats the failing 2026-12-05 run; shows whether a second monitor alone changes it |
+| `P-game` (optional) | primary, 280 Hz | a windowed game on the secondary | load on the other side |
+
+For `P-*` replace `--monitor secondary` by `--monitor primary`.
+
+**Per condition:**
+
+```powershell
+$C = "S-idle"   # then S-game, P-idle
+$m = "secondary"
+nvidia-smi --query-gpu=utilization.gpu,clocks.gr --format=csv,noheader *>&1 | Out-File -Encoding utf8 out\lc-$C-gpu.txt
+& $lb --source mirror-thumbs --monitor $m --bar dock --test cadence *>&1 | Out-File -Encoding utf8 out\lc-$C-cadence.txt
+& $lb --test anim-measure --monitor $m --anim-kinds framed --anim-events open,hide,close --anim-runs 10 *>&1 | Out-File -Encoding utf8 out\lc-$C-measure.txt
+foreach ($lead in "1.5", "0", "-1", "-2") {
+  & $lb --source mirror-thumbs --monitor $m --bar dock --test anim --anim-events open,hide,close --anim-kinds framed,dialog --anim-lead $lead *>&1 |
+    Out-File -Encoding utf8 out\lc-$C-lead$lead.txt
+}
+nvidia-smi --query-gpu=utilization.gpu,clocks.gr --format=csv,noheader *>&1 | Out-File -Append -Encoding utf8 out\lc-$C-gpu.txt
+```
+
+About 12 minutes per condition (anim-measure about 3, each gate run about 2). One run each: no repeat hoping for a different result.
+
+**What to record per condition** (all printed by the runs after LC2; copy into a table in this section):
+
+- From each `--test anim` run: worst blurred level and min / median dB per kind and event; the paired offsets −1 / 0 / +1 per event;
+  the landing samples (median and p10–p90, ms and frames); d3 alone (`posted_at − tick_at`, median); the share of ticks with no sample;
+  the median clock tick interval and `clock_ticks` against `fallback_ticks`; the `DwmGetCompositionTimingInfo` snapshot at each
+  animation start (`qpcRefreshPeriod`, `qpcVBlank − qpcCompose`, `cFramesPending`).
+- From `anim-measure`: the delay of each event against the stored curve (`stored curve ... matches this run` lines): that is d2.
+- From `cadence`: the cross-capture offset (median and spread of mirror time − monitor time for the same stage colour): that is d5.
+
+**How to read it.**
+
+1. Per condition, find `L*`, the lead (in frames) where the paired offsets balance: count(+1) = count(−1), interpolated between the two
+   swept leads that bracket it. Check that the worst level is lowest near it.
+2. Per condition, `M` = median landing (ms) at that lead, and `c = L* × frame_ms − M` (ms).
+3. Decide:
+
+| what the table shows | cause | next |
+|---|---|---|
+| `L*` moves between conditions, `c` stays within ±2 ms (half a frame) | our side (d3 + d4: thread hops, latch misses under load, or the monitor's pipeline) | **build Design A** (LC3, LC4) with `offset_ms` = mean `c` |
+| `L*` moves, `c` moves, the anim-measure delay moves with it | DWM's animation timeline (d2) | Design A cannot see it. If it follows the monitor only: option D. If it follows the load: report to the owner (no product-side signal; accept or keep the fixed lead) |
+| `L*` moves, `c` moves, the cadence cross-capture offset moves with it | the two captures disagree (d5): partly an artefact of the gate's pairing | the owner judges the bar by eye in those conditions; the gate's pairing is fixed before anything else |
+| `L*` is the same in `S-idle` and `S-game`, different in `P-idle` | the monitor, not the load | Design A if `c` is constant (the landing differs per monitor), else option D |
+| `L*` does not move (all near −1) | the earlier fits were made under conditions that no longer exist (driver or build) | re-fit the constant (`DEFAULT_LEAD_FRAMES` = −1.0, trims re-checked); Design A is still worth it only if `S-game` moves `M` |
+
+Two root-cause attempts at most (AGENTS.md): if the table fits none of the rows, stop and report.
+
+### Part 2: the design (Design A)
+
+**Data flow.**
+
+```
+anim-clock thread          tracker thread (on_tick)                     capture pool thread (feed::on_frame)
+tick_at ──CMD_TICK──▶ poses at tick_at + lead()                         every mirror frame:
+                      DwmUpdateThumbnailProperties ...                    probe.on_frame(frame.time, skipped_before)
+                      probe.arm(tick_at, qpc_100ns())  ── atomics ──▶      first frame with time ≥ posted_at → sample
+                      next tick: probe.take() → estimate.sample(...)  ◀── atomics ──
+                      animator empty (burst over): estimate.end_burst()
+```
+
+- **Probe** (`anim/probe.rs`, new, `Arc` in `TrackerShared`). Three atomics: `posted_at` (0 = disarmed), `tick_at`, `result`
+  (landing in 100 ns, `i64::MIN` = none). `arm` stores `tick_at`, then `posted_at`. `on_frame` returns at once when disarmed (one
+  relaxed load); else, for the first frame with `time ≥ posted_at`, it stores `time − tick_at` and disarms. A frame with
+  `skipped_before > 0` disarms without a sample (the landing frame may be the skipped one). A frame with `time < posted_at` is ignored
+  (a late delivery of an older compose). A re-arm replaces an unconsumed one. The hook goes in `feed::on_frame` right after the
+  `os_frames` count, before the dirty, fit and change-gate checks (a frame that the feed drops still has a valid time). CPU and GPU
+  paths alike.
+- **No dirty-rectangle filter in v1.** While a burst runs, the posed thumbnail changes at every tick, so the first mirror frame after
+  `posted_at` is the landing frame unless other content changes in the same few milliseconds. The per-burst median removes those
+  samples. LC2 prints filtered and unfiltered samples; LC1 adds the filter (the frame's dirty rectangles against the animated
+  destinations) only if Part 1 shows the two differ.
+- **Estimator** (`anim/latency.rs`, new, pure). Per burst, up to 32 samples in a fixed array (no allocation; extra samples are dropped).
+  A sample outside `[0.25, 6.0]` frames is rejected and counted. At the end of a burst (the animator is empty, the clock parks) with at
+  least 3 samples, the median folds into the estimate: `est = est + α (median − est)`, `α = 0.5`, the step clamped to ±1 frame. The
+  estimate never changes during a burst: a lead that jumps mid-animation moves the pose by a frame, which shows. The estimate is in
+  milliseconds, so it does not depend on the frame length (VRR, a refresh change).
+- **The lead.** `lead = est + offset_ms` once an estimate exists, else the seed. `rebuild()` (`frame_time`) uses the same lead, as today.
+  The per-kind trims (`Kind::lead_trim_frames`) stay as they are: they are artefacts of each curve's fit, not of the pipeline.
+- **Diagnostics.** `TrackerStats` gets `landing_est_100ns` (`i64::MIN` = none), `landing_samples`, `landing_rejected`,
+  `probe_arms`. The shell's `dbb --diag` prints the estimate per bar (LC5).
+
+**API change in `anim/settings.rs`.** `lead_frames: f64` becomes a mode:
+
+```rust
+/// How far ahead of the tick the poses are evaluated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lead {
+    /// A constant in compositor frames (the behaviour before LC4; the spike's lead sweep, `--anim-lead F`).
+    Fixed { frames: f64 },
+    /// The landing latency measured on this mirror (`latency::LatencyEstimate`) plus `offset_ms`, the constant between
+    /// the mirror frame's capture time and the curves' time base, fitted by the anim gate. `seed_frames` until the
+    /// first burst has given an estimate.
+    Measured { offset_ms: f64, seed_frames: f64 },
+}
+
+pub const DEFAULT_LEAD: Lead = Lead::Measured { offset_ms: OFFSET_MS /* from Part 1 */, seed_frames: -1.0 };
+
+pub struct AnimOptions {
+    pub enabled: bool,
+    pub kinds: KindSwitches,
+    pub fps_cap: u32,
+    pub lead: Lead,
+}
+
+impl AnimOptions {
+    /// The lead in 100 ns for a compositor frame of `frame_ms` and the current landing estimate (100 ns), if any.
+    pub fn lead_100ns(&self, frame_ms: f64, landing: Option<i64>) -> i64;
+}
+```
+
+```rust
+// anim/latency.rs
+pub struct LatencyConfig { pub alpha: f64, pub min_samples: usize, pub range_frames: (f64, f64), pub max_step_frames: f64 }
+pub struct LatencyEstimate { /* est: Option<i64>, burst: [i64; 32], n: usize, accepted: u64, rejected: u64 */ }
+impl LatencyEstimate {
+    pub fn new(config: LatencyConfig) -> Self;
+    /// One landing sample (100 ns) of the running burst; false when rejected.
+    pub fn sample(&mut self, landing: i64, frame_ms: f64) -> bool;
+    /// The burst is over: folds its median in (when it had enough samples) and clears it.
+    pub fn end_burst(&mut self, frame_ms: f64);
+    pub fn current(&self) -> Option<i64>;
+}
+
+// anim/probe.rs
+pub struct LandingProbe { /* posted_at, tick_at, result: AtomicI64 */ }
+impl LandingProbe {
+    pub fn arm(&self, tick_at: i64, posted_at: i64);
+    pub fn on_frame(&self, time: i64, skipped_before: u32);
+    pub fn take(&self) -> Option<i64>;
+}
+```
+
+The estimate lives in the tracker (one per mirror, so one per bar and monitor). A new tracker (monitor change, mirror restart) starts
+from the seed.
+
+**Accuracy target.** The estimate within ±0.5 frame (about 2 ms) of the best lead after the first burst: the 2026-12-05 sweep passes
+1.5 frames on the late side of the best lead and fails 1.5 frames on the early side, so half a frame leaves margin on both. Gate: the anim
+gate's bar, unchanged: every frame ≥ 36 dB and ≤ 12 levels after the blur, median ≥ 42 dB, for framed and dialog open, hide and close,
+**with the same `offset_ms` in every Part 1 condition**. The first repetition of each gate run (the seed) is reported apart and is not
+scored; the owner decides whether it must pass too (then persistence comes in).
+
+**Failure modes.**
+
+| case | what happens | handling |
+|---|---|---|
+| game load spikes, missed composes | a sample lands frames late | per-burst median; range rejection; step clamp ±1 frame per burst; reported in `landing_rejected` |
+| a load change during a burst | that burst plays with the old estimate | accepted: the next burst has it (α = 0.5) |
+| VRR / G-Sync for windowed apps | the compositor period follows a game; frames are not `1000 / refresh_hz` long | the estimate is in ms. The range check and step clamp use `frame_ms` from `refresh_hz` (wide enough: 0.25 to 6 frames). The 0.5-frame post delay may be off; recorded in Part 1 if VRR is on |
+| fullscreen game on the bar's monitor | option B, mirror off: no ticks, no samples | estimate kept, unchanged |
+| two monitors at different rates | the compositor clock's rate on a mixed desktop is [U]; the post delay uses this monitor's frame | samples are per mirror, so per monitor. Part 1 logs the clock's median tick interval on the secondary while the primary runs at 280 Hz |
+| mirror frames do not come (nothing changes, capture stalled) | probe stays armed, re-armed next tick | no sample; a burst under 3 samples changes nothing |
+| capture frames skipped (`skipped_before > 0`) | the landing frame may be the skipped one | no sample |
+| the probe's rule is systematically one frame early (a frame composed before `posted_at` but stamped after it) | constant bias | absorbed by `offset_ms`; Part 1 shows whether it is constant |
+| d2 or d5 moves (DWM's side) | the probe cannot see it | Part 1 decides before LC4; option D or owner decision |
+
+**Idle and cost.** No new thread, timer, wait or system call. Per tick: one QPC read and two atomic stores. Per mirror frame: one relaxed
+atomic load while disarmed. Per burst end: a median of at most 32 values on the stack. Idle: no ticks, so the probe is never armed
+(`probe_arms` stays 0 in the idle gate).
+
+**Out of scope.** The glass's own lag behind the mirror frame (refraction present, A3, owner bar of 2026-12-05) is not part of the lead:
+the anim gate compares the mirror with the screen, not the glass.
+
+### Build plan
+
+| step | what | check |
+|---|---|---|
+| LC1 | `dbb-win`: `anim/probe.rs`, `anim/latency.rs`, the probe in `TrackerShared`, armed in `on_tick`, hooked in `feed::on_frame`, folded at burst end, `TrackerStats` counters. Lead stays `Fixed` (no behaviour change: `Lead::Fixed { frames: 1.5 }` as default until LC4) | unit tests below; `cargo test -p dbb-win`, `cargo clippy -p dbb-win` |
+| LC2 | spike: `--anim-lead F` (Fixed) and `--anim-lead measured`; `--test anim` prints the landing samples (filtered and unfiltered), d3, ticks without a sample, clock tick interval and the `DwmGetCompositionTimingInfo` snapshot; `--test cadence` prints the cross-capture offset; `--test anim-measure` honours `--monitor` | `cargo test -p live-backdrop`, `cargo clippy -p live-backdrop`; no desktop run |
+| LC3 | the owner session (Part 1); results table and decision in this section | the decision table above |
+| LC4 | only if Part 1 says "our side": `Lead::Measured` default with `offset_ms` from LC3, seed −1.0 frame | anim gate in every Part 1 condition with `--anim-lead measured`: pass on reps 2 to 10; first rep reported; negative control (`--anim off --expect fail`) fails; idle check `probe_arms` = 0 and 0 clock wake-ups; tracker CPU per animation within 5 % of LB2b-3's 1.19 ms. Plus the primary at 240 Hz (Windows display settings, set back after) |
+| LC5 | `dbb-shell`: `dbb --diag` prints the estimate, samples and rejects per bar | `cargo test -p dbb-shell` |
+
+**Unit tests (LC1, pure, no desktop):**
+
+- `latency`: the median of a burst folds in; convergence from the seed to a 2.5-frame step within 3 bursts at α = 0.5 with the ±1 frame
+  clamp; samples outside the range are rejected and counted; a burst under 3 samples changes nothing; more than 32 samples drop the
+  extra ones without allocating; the same samples in ms give the same estimate at 240 and 280 Hz.
+- `probe`: disarmed `on_frame` is a no-op; a frame older than `posted_at` is ignored; the first newer frame gives `time − tick_at` and
+  disarms; `skipped_before > 0` disarms without a sample; a re-arm replaces an unconsumed arm; `take` returns a sample once.
+- `settings`: `Lead::Fixed` gives today's numbers (`the_lead_is_in_compositor_frames` unchanged); `Lead::Measured` without an estimate
+  gives the seed, with one gives estimate + offset; a zero refresh rate is no division by zero.
+- tracker: the estimate does not change during a burst and changes at its end (the existing tracker test harness, synthetic ticks).
+
+### Risks and open questions
+
+1. **The cause may be on DWM's side** (d2) or in the gate's two captures (d5). Then Design A does not fix the gate, and the product
+   has no signal to measure it with. Part 1 settles this before any product code changes behaviour.
+2. **`SystemRelativeTime` semantics** (capture or compose time, per capture kind) are not documented beyond "the time the frame was
+   captured" [V: Direct3D11CaptureFrame.SystemRelativeTime]. The design only needs them to be stable relative to the screen; Part 1
+   checks it through `c`.
+3. **First animation of a session** plays with the seed. Owner: is that acceptable, or should the estimate persist per monitor and
+   driver version (one number per monitor in the settings file)?
+4. **Per-kind trims** were fitted at +1.5. If Part 1 changes the common lead by 2.5 frames, LC4 re-checks the trims with the paired
+   offsets (hide and close balanced between −1 and −2 on 2026-12-05).
