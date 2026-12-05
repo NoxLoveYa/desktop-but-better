@@ -88,6 +88,11 @@ pub struct FeedKeep {
 unsafe impl Send for FeedKeep {}
 
 impl FeedKeep {
+    /// Holds neither a device nor a ring.
+    pub fn is_empty(&self) -> bool {
+        self.d3d.is_none() && self.ring.is_none()
+    }
+
     /// Drops the ring, then parks the device for the next mirror instead of releasing it.
     fn release_device(&mut self) {
         self.ring = None;
@@ -153,6 +158,29 @@ struct Shared {
     restart: AtomicBool,
 }
 
+/// Whether a frame can be used for a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    /// The buffer and the window's content have the size of the region.
+    Fits,
+    /// The window's content is not the region's size (the window has not taken its size yet, or is parked at one pixel):
+    /// the frame shows nothing of the region.
+    WrongContent,
+    /// Only the pool's buffer is of another size: the GPU ring cannot take it; the CPU path reads what it can.
+    WrongBuffer,
+}
+
+fn frame_fit(buffer: (u32, u32), content: (u32, u32), region: Region) -> Fit {
+    let want = (region.w, region.h);
+    if content != want {
+        Fit::WrongContent
+    } else if buffer != want {
+        Fit::WrongBuffer
+    } else {
+        Fit::Fits
+    }
+}
+
 /// Owns the pool-thread side: everything the per-frame closure touches.
 struct Handler {
     shared: Arc<Shared>,
@@ -208,6 +236,7 @@ impl Handler {
         // A parked session (no thumbnails behind the mirror), or one waiting for its window to take its size: a frame
         // that was already on its way is of no use.
         if !live {
+            self.counters.parked_frames.fetch_add(1, Ordering::Relaxed);
             return;
         }
         if self.shared.restart.swap(false, Ordering::Acquire) {
@@ -224,16 +253,20 @@ impl Handler {
         if self.shared.forget.swap(false, Ordering::Acquire) {
             self.last_seen = None;
         }
+        // Before the first-frame and gate logic: a frame of a window that has not taken its size yet is not "the first".
+        let fit = frame_fit(frame.size, frame.content, region);
+        if fit != Fit::Fits {
+            self.counters.size_mismatch.fetch_add(1, Ordering::Relaxed);
+        }
+        if fit == Fit::WrongContent || (fit == Fit::WrongBuffer && ring.is_some()) {
+            return;
+        }
         if frame.dirty_count == Some(0) && !first && !self.tapping() {
             self.counters.clean.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let size_ok = frame.size == (region.w, region.h);
-        if !size_ok {
-            self.counters.size_mismatch.fetch_add(1, Ordering::Relaxed);
-        }
         match ring {
-            Some(ring) if size_ok => {
+            Some(ring) if fit == Fit::Fits => {
                 // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
                 // the pixels of the region before a frame is published and the glass redraws.
                 let seen = self.probe(d3d, frame, region);
@@ -502,6 +535,10 @@ impl WindowFeed {
     /// change, also not at a `Recreate`). Never blocks.
     pub fn resume(&mut self) {
         self.shared.restart.store(true, Ordering::Release);
+        if self.ring.is_none() {
+            // The CPU path: a frame the handler parked after `pause` looked at the target must not be shown.
+            *lock(&self.shared.slot) = None;
+        }
         lock(&self.shared.target).live = true;
     }
 
@@ -566,6 +603,20 @@ impl Drop for WindowFeed {
 mod tests {
     use super::*;
     use crate::clock::dwm_flush;
+
+    #[test]
+    fn a_frame_of_a_window_that_has_not_taken_its_size_is_not_a_frame_of_the_region() {
+        let region = Region { x: 0, y: 0, w: 300, h: 60 };
+        let size = (300, 60);
+        assert_eq!(frame_fit(size, size, region), Fit::Fits);
+        // The pool's buffers have the region's size while the window is still one pixel: the content tells.
+        assert_eq!(frame_fit(size, (1, 1), region), Fit::WrongContent);
+        assert_eq!(frame_fit(size, (300, 1), region), Fit::WrongContent);
+        // A buffer of another size with the right content (an old pool): only the GPU ring refuses it.
+        assert_eq!(frame_fit((301, 60), size, region), Fit::WrongBuffer);
+        // Both wrong: the content decides.
+        assert_eq!(frame_fit((1, 1), (1, 1), region), Fit::WrongContent);
+    }
 
     /// A measurement, not a check (`cargo test -p dbb-win -- --ignored --nocapture start_steps`): what the parts of a
     /// capture start cost that need no window, and what a [`FeedKeep`] saves on the next start of the same size.

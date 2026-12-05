@@ -163,7 +163,9 @@ impl BackdropSource for MirrorSource {
 
     fn take(&mut self) -> Option<BackdropFrame> {
         // The mirror's jobs (the session after a resume or a new size) are adopted here, like the shell does at its wake-up.
-        let _ = self.inner.poll_start();
+        if let Some(Err(e)) = self.inner.poll_start() {
+            eprintln!("mirror: a capture job failed: {e}");
+        }
         self.inner.take()
     }
 

@@ -94,6 +94,9 @@ pub struct SourceCounters {
     pub unchanged: AtomicU64,
     /// Frames whose texture was not the size of the region.
     pub size_mismatch: AtomicU64,
+    /// Frames that reached the handler of a parked session (a mirror suspended for a fullscreen app): ignored. It must
+    /// not grow while the mirror stays suspended.
+    pub parked_frames: AtomicU64,
     /// The capture item closed (the secure desktop, a UAC prompt, the mirror window gone): the session delivers
     /// nothing more. The glass owner shows option B and tries again on its next trigger.
     pub closed: AtomicBool,
@@ -103,6 +106,11 @@ impl SourceCounters {
     /// Frames the OS delivered.
     pub fn os_frames(&self) -> u64 {
         self.os_frames.load(Ordering::Relaxed)
+    }
+
+    /// Frames that reached a parked session and were ignored.
+    pub fn parked_frames(&self) -> u64 {
+        self.parked_frames.load(Ordering::Relaxed)
     }
 
     /// Frames published.

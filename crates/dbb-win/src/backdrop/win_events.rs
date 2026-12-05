@@ -446,9 +446,13 @@ where
                 if msg.wParam.0 == 0 {
                     unhook_all(&hooks);
                     hooks.clear();
-                } else if hooks.is_empty() {
+                } else if hooks.len() < ranges.len() {
+                    // Off, or only some hooks stayed after a failed install: whole set again.
+                    unhook_all(&hooks);
                     hooks = install();
-                    if hooks.iter().any(|h| h.0.is_null()) {
+                    hooks.retain(|h| !h.0.is_null());
+                    if hooks.len() < ranges.len() {
+                        // Kept short on purpose: the next `set_hooks(true)` tries again.
                         log::warn!("win events: the hooks could not be put on again; window events are lost");
                     }
                 }

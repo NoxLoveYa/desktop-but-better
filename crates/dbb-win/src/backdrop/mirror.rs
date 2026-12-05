@@ -175,6 +175,17 @@ unsafe impl Send for WatcherBox {}
 struct Job {
     rx: mpsc::Receiver<JobDone>,
     cancelled: Arc<AtomicBool>,
+    /// The acknowledged commands the job waited for (or, for the first job, 0): a `Pause` or `Resume` posted after
+    /// that is not applied by the tracker when the job's feed goes live.
+    ack: u64,
+}
+
+/// Whether a feed a job made or settled may handle frames: it is wanted and the tracker had applied the last `Pause` /
+/// `Resume` when the job's wait ended (`gate_ack` is the count of acknowledged commands after the last of them,
+/// `job_ack` what the job waited for). Otherwise the thumbnails behind the window are not the ones the job waited for,
+/// and the first frame would be empty.
+fn feed_may_go_live(want_feed: bool, gate_ack: u64, job_ack: u64) -> bool {
+    want_feed && gate_ack <= job_ack
 }
 
 /// The thumbnail mirror: mirror window + thumbnails + window capture.
@@ -191,6 +202,8 @@ pub struct ThumbnailMirror {
     counters: Arc<SourceCounters>,
     /// Acknowledged commands (`Region`, `Pause`, `Resume`) posted to the tracker so far.
     tracker_commands: u64,
+    /// `tracker_commands` after the last `Pause` or `Resume` posted (see [`feed_may_go_live`]).
+    gate_ack: u64,
     /// The capture session is wanted (false while suspended).
     want_feed: bool,
     job: Option<Job>,
@@ -227,6 +240,7 @@ impl ThumbnailMirror {
             feed_config: None,
             counters: Arc::new(SourceCounters::default()),
             tracker_commands: 0,
+            gate_ack: 0,
             want_feed: false,
             job: None,
             keep: Some(FeedKeep::default()),
@@ -317,6 +331,9 @@ impl ThumbnailMirror {
         if let Some(t) = self.tracking.as_ref() {
             t.watcher.post(command.code());
             self.tracker_commands += 1;
+            if matches!(command, Command::Pause | Command::Resume) {
+                self.gate_ack = self.tracker_commands;
+            }
         }
     }
 
@@ -358,6 +375,7 @@ impl ThumbnailMirror {
     fn spawn(&mut self, spec: JobSpec) {
         let (tx, rx) = mpsc::channel();
         let cancelled = spec.cancelled.clone();
+        let ack = spec.ack;
         let wake = spec.cfg.wake.clone();
         let spawned = thread::Builder::new().name("mirror-start".into()).spawn(move || {
             let done = run_job(spec);
@@ -366,7 +384,7 @@ impl ThumbnailMirror {
             wake.call();
         });
         match spawned {
-            Ok(_) => self.job = Some(Job { rx, cancelled }),
+            Ok(_) => self.job = Some(Job { rx, cancelled, ack }),
             Err(e) => log::warn!("mirror: cannot start the worker thread: {e}"),
         }
     }
@@ -375,7 +393,8 @@ impl ThumbnailMirror {
     /// nothing finished (also when nothing was started asynchronously). `Some(Err)` when the start failed: stop the
     /// source. Never blocks; call it when the wake-up of [`SourceContext::wake`] comes and at the owner's deadline.
     pub fn poll_start(&mut self) -> Option<Result<()>> {
-        let received = self.job.as_ref()?.rx.try_recv();
+        let job = self.job.as_ref()?;
+        let (received, ack) = (job.rx.try_recv(), job.ack);
         let done = match received {
             Ok(done) => done,
             Err(TryRecvError::Empty) => return None,
@@ -385,21 +404,26 @@ impl ThumbnailMirror {
             }
         };
         self.job = None;
-        Some(self.adopt(done))
+        Some(self.adopt(done, ack))
     }
 
     /// Makes the first job and waits for it (what [`BackdropSource::start`] does).
     fn wait_start(&mut self) -> Result<()> {
         while let Some(job) = self.job.as_ref() {
+            let ack = job.ack;
             let done = job.rx.recv().map_err(|_| BackdropError::Missing("the start worker ended early"))?;
             self.job = None;
-            self.adopt(done)?;
+            self.adopt(done, ack)?;
         }
         Ok(())
     }
 
-    fn adopt(&mut self, done: JobDone) -> Result<()> {
-        self.keep = Some(done.keep);
+    /// `ack` is what the job waited for.
+    fn adopt(&mut self, done: JobDone, ack: u64) -> Result<()> {
+        // A keep saved while the job ran (a resize ended the feed) is newer than what the job hands back.
+        if self.keep.as_ref().is_none_or(FeedKeep::is_empty) {
+            self.keep = Some(done.keep);
+        }
         let steps = done.steps;
         if !steps.0.is_empty() {
             log::info!("mirror start (worker thread): {}", steps.describe());
@@ -409,24 +433,26 @@ impl ThumbnailMirror {
             self.adopt_tracking(tracking.map(|w| w.0)?);
         }
         match done.feed {
-            Some(Ok(feed)) => self.adopt_feed(feed.0),
+            Some(Ok(feed)) => self.adopt_feed(feed.0, ack),
             // A session that could not be made for the state of the mirror now is of no use when it is suspended: `resume`
             // asks again.
             Some(Err(e)) if self.want_feed => return Err(e),
             Some(Err(e)) => log::debug!("mirror: a capture start for a past state failed: {e}"),
-            None => self.settle_parked_feed(),
+            None => self.settle_parked_feed(ack),
         }
         self.ensure_job();
         Ok(())
     }
 
     /// Settles a session a job made with the state of the mirror now: it is live (its window has the size) when a
-    /// session is still wanted for the size it was made for; parked when the mirror was suspended meanwhile; ended
-    /// (its device and ring come along to the next) when the region changed size meanwhile.
-    fn adopt_feed(&mut self, mut feed: WindowFeed) {
+    /// session is still wanted for the size it was made for and the tracker applied every `Pause` / `Resume` before
+    /// the job's wait ended; parked when the mirror was suspended meanwhile (or, when a `Pause` / `Resume` came after
+    /// the wait, until `ensure_job` has a new settle job wait for it); ended (its device and ring come along to the
+    /// next) when the region changed size meanwhile.
+    fn adopt_feed(&mut self, mut feed: WindowFeed, ack: u64) {
         if feed.size() != (self.region.w, self.region.h) {
             self.keep = Some(feed.finish());
-        } else if self.want_feed {
+        } else if feed_may_go_live(self.want_feed, self.gate_ack, ack) {
             self.feed = Some(feed);
         } else {
             feed.pause();
@@ -436,10 +462,11 @@ impl ThumbnailMirror {
     }
 
     /// A settle job is done (the tracker laid the thumbnails out, DWM composed them into the one pixel window): the
-    /// parked session handles frames again and the window takes its size, which makes the first frame.
-    fn settle_parked_feed(&mut self) {
+    /// parked session handles frames again and the window takes its size, which makes the first frame. A `Pause` or
+    /// `Resume` posted after the job's wait leaves it parked: `ensure_job` starts another settle job.
+    fn settle_parked_feed(&mut self, ack: u64) {
         let size = (self.region.w, self.region.h);
-        if !self.want_feed {
+        if !feed_may_go_live(self.want_feed, self.gate_ack, ack) {
             return;
         }
         if let Some(feed) = self.feed.as_mut().filter(|f| !f.is_live() && f.size() == size) {
@@ -578,7 +605,7 @@ fn run_job(spec: JobSpec) -> JobDone {
         if !stopped() {
             steps.time("dwm flush (thumbnails)", dwm_flush);
         }
-    } else {
+    } else if !stopped() {
         if !steps.time("tracker ack", || shared.wait_ack(ack, ACK_TIMEOUT)) {
             log::warn!("mirror: the tracker did not finish its commands in time; the session starts anyway");
         }
@@ -786,6 +813,22 @@ mod tests {
         assert_eq!(need_of(true, Some((true, size)), Region { w: 301, ..a }), Need::Session);
         assert_eq!(need_of(true, Some((false, size)), Region { h: 59, ..a }), Need::Session);
     }
+    #[test]
+    fn a_feed_goes_live_only_when_the_tracker_applied_every_pause_and_resume_the_job_did_not_wait_for() {
+        // The job waited for 3 acknowledged commands; the last Pause / Resume was number 3 (a Region posted after the
+        // wait does not move the gate).
+        assert!(feed_may_go_live(true, 3, 3));
+        // Pause (4) and Resume (5) posted while the job waited for 3: the feed stays parked for a new settle job.
+        assert!(!feed_may_go_live(true, 5, 3));
+        assert!(!feed_may_go_live(true, 4, 3));
+        // The new job waits for everything posted so far.
+        assert!(feed_may_go_live(true, 5, 5));
+        // Suspended meanwhile: never live.
+        assert!(!feed_may_go_live(false, 3, 3));
+        // The first job (nothing acknowledged yet, no gate command before the tracker existed).
+        assert!(feed_may_go_live(true, 0, 0));
+    }
+
     fn process_handles() -> u32 {
         use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
         let mut n = 0;
@@ -904,10 +947,13 @@ mod tests {
                 handles_before = process_handles();
             }
             mirror.suspend();
+            // The change to the one pixel window may deliver one frame to the parked handler; after that nothing may come.
             thread::sleep(Duration::from_millis(400));
-            let os_frames = mirror.counters().os_frames();
+            let (os_frames, parked) = (mirror.counters().os_frames(), mirror.counters().parked_frames());
             thread::sleep(Duration::from_millis(600));
-            assert_eq!(mirror.counters().os_frames(), os_frames, "round {round}: a frame came while suspended");
+            assert_eq!(mirror.counters().os_frames(), os_frames, "round {round}: a frame was handled while suspended");
+            let parked_now = mirror.counters().parked_frames();
+            assert_eq!(parked_now, parked, "round {round}: {} frames reached the parked session while suspended", parked_now - parked);
             assert!(mirror.take().is_none(), "round {round}: nothing to take while suspended");
             mirror.resume().expect("resume");
             assert!(frame_for(&mut mirror, region).is_some(), "round {round}: no frame after the resume");

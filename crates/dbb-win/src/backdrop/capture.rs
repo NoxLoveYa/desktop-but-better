@@ -275,6 +275,9 @@ pub struct FrameView {
     pub texture: ID3D11Texture2D,
     /// Its size in pixels.
     pub size: (u32, u32),
+    /// The size of the captured window's content when the frame was made (`ContentSize`): the pool's buffers keep
+    /// the size of the item at the start, so this is what tells that the window has not taken its size yet.
+    pub content: (u32, u32),
     /// `SystemRelativeTime` in 100 ns, the clock of [`crate::clock::qpc_100ns`].
     pub time: i64,
     /// Number of dirty rectangles the frame reports (`DirtyRegionMode::ReportOnly`); `None` when
@@ -435,9 +438,14 @@ fn on_frames(pool: &Direct3D11CaptureFramePool, state: &StateCell, every_frame: 
             } else {
                 None
             };
+            let size = (desc.Width, desc.Height);
+            let content = frame
+                .ContentSize()
+                .map_or(size, |c| (c.Width.max(0) as u32, c.Height.max(0) as u32));
             let view = FrameView {
                 texture,
-                size: (desc.Width, desc.Height),
+                size,
+                content,
                 time,
                 dirty_count,
                 skipped_before: std::mem::take(&mut skipped),
