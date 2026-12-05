@@ -57,9 +57,11 @@ impl Target {
 
     /// The app identity a launch of this target will show up as (for `Tracker::launched`): the AUMID, else the path.
     pub fn app_id(&self) -> Option<super::AppId> {
-        non_empty(&self.aumid)
-            .and_then(super::AppId::from_aumid)
-            .or_else(|| non_empty(&self.path).and_then(super::AppId::from_path))
+        non_empty(&self.aumid).and_then(super::AppId::from_aumid).or_else(|| {
+            let path = non_empty(&self.path)?;
+            // A pin by `explorer.exe` starts what the folder windows are known as.
+            if super::AppId::is_explorer_image(path) { Some(super::AppId::explorer()) } else { super::AppId::from_path(path) }
+        })
     }
 
     /// The ways to reach the target, best first: the AUMID in the apps folder, then the path with its arguments.

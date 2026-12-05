@@ -8,9 +8,14 @@ description = "Windows plumbing for the desktop-but-better GUI: DPI, windows, mo
 
 [dependencies]
 dbb-glass = { workspace = true }
+log = { workspace = true }
 pollster = { workspace = true }
 raw-window-handle = { workspace = true }
 wgpu = { workspace = true }
+
+[dev-dependencies]
+# examples/text_sheet.rs writes a PNG.
+image = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }

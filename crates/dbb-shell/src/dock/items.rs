@@ -76,11 +76,13 @@ impl Slot {
     }
 }
 
-/// The identities a running app can have that match this pin: its AUMID, its path.
+/// The identities a running app can have that match this pin: its AUMID, its path. A pin by the path of
+/// `explorer.exe` also matches File Explorer's folder windows, which are known by [`AppId::explorer`].
 pub fn pin_ids(pin: &Pin) -> Vec<AppId> {
     let aumid = pin.aumid.as_deref().and_then(AppId::from_aumid);
     let path = pin.path.as_deref().and_then(AppId::from_path);
-    aumid.into_iter().chain(path).collect()
+    let explorer = pin.path.as_deref().is_some_and(AppId::is_explorer_image).then(AppId::explorer);
+    aumid.into_iter().chain(path).chain(explorer).collect()
 }
 
 /// The key of the pinned item `ids` belongs to when `before` items precede it: its first identity, else its position.
@@ -270,6 +272,43 @@ mod tests {
             assert_eq!(s.len(), 1, "matched, so no second icon");
             assert!(s[0].item().unwrap().running());
         }
+    }
+
+    #[test]
+    fn file_explorer_is_one_item_whichever_way_it_is_pinned() {
+        let running = app(AppId::explorer(), 1, true, false);
+        let other = app(path_id(r"c:\b\other.exe"), 1, false, false);
+        // The pin the import writes (AUMID only), a pin by the image path, and one with both.
+        let pins = [
+            pin(Some("Microsoft.Windows.Explorer"), None, Some("File Explorer")),
+            pin(None, Some(r"C:\Windows\explorer.exe"), None),
+            pin(Some("Microsoft.Windows.Explorer"), Some(r"C:\Windows\explorer.exe"), None),
+        ];
+        for p in pins {
+            let s = build(&[p], &[running.clone(), other.clone()], true);
+            assert_eq!(kinds(&s), vec![Kind::Icon, Kind::Divider, Kind::Icon], "pinned Explorer, divider, the other app");
+            let explorer = s[0].item().unwrap();
+            assert!(explorer.pinned && explorer.running() && explorer.foreground());
+            assert!(!s[2].item().unwrap().pinned, "only the other app is listed after the divider");
+        }
+        // A window of explorer.exe that is not a folder window keeps its own item (it matches only a path pin).
+        let desktop_like = app(path_id(r"c:\windows\explorer.exe"), 1, false, false);
+        let s = build(&[pin(Some("Microsoft.Windows.Explorer"), None, None)], std::slice::from_ref(&desktop_like), true);
+        assert_eq!(kinds(&s), vec![Kind::Icon, Kind::Divider, Kind::Icon]);
+        let s = build(&[pin(None, Some(r"C:\Windows\explorer.exe"), None)], &[desktop_like], true);
+        assert_eq!(kinds(&s), vec![Kind::Icon]);
+        assert!(s[0].item().unwrap().running());
+    }
+
+    #[test]
+    fn an_empty_aumid_in_a_pin_matches_nothing() {
+        // The rule that an empty AUMID is no identity: the pin falls back to its path, and a running app with an empty
+        // AUMID is never matched by it.
+        let pins = [pin(Some(""), Some(r"C:\a.exe"), None)];
+        assert_eq!(pin_ids(&pins[0]), vec![path_id(r"c:\a.exe")]);
+        assert!(pin_ids(&pin(Some(" "), None, None)).is_empty());
+        let s = build(&pins, &[app(path_id(r"c:\a.exe"), 1, false, false)], true);
+        assert!(s.len() == 1 && s[0].item().unwrap().running());
     }
 
     #[test]

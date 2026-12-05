@@ -73,3 +73,9 @@ The values of the glass look (edge light, darkened edge, veil, blur per appearan
 from public screenshots of macOS: 9to5Mac, MacStories, MacRumors, and the Apple Human Interface Guidelines and Apple
 Newsroom images. Sources, method and results are in `docs/liquid-glass-look.md`. No Apple image, icon or font is
 shipped, and the screenshots are not in this repository.
+
+### JetBrainsMono Nerd Font Mono
+
+The UI font (top bar, dock labels, menus) is [JetBrainsMono Nerd Font Mono](https://github.com/ryanoasis/nerd-fonts)
+v3.5.1 (SIL OFL 1.1): JetBrains Mono by the JetBrains Mono Project Authors, patched by the Nerd Fonts project. Bundled
+in `crates/dbb-win/fonts/`; notice in `THIRD_PARTY_NOTICES.md`.

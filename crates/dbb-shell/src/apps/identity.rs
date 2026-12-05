@@ -33,8 +33,18 @@ use super::{AppId, Hwnd};
 /// Longest title kept, in UTF-16 units. The bar truncates with an ellipsis long before this.
 const TITLE_UNITS: usize = 512;
 
-/// The identity from what could be read: the AUMID wins, then the image path, then the process.
-pub fn resolve(aumid: Option<&str>, image_path: Option<&str>, pid: u32) -> AppId {
+/// Window classes of File Explorer's folder windows (the classic one and the older explorer-view one).
+fn is_explorer_class(class: &str) -> bool {
+    matches!(class, "CabinetWClass" | "ExploreWClass")
+}
+
+/// The identity from what could be read: a folder window of `explorer.exe` is File Explorer (its windows carry no
+/// AUMID that matches the pin, and the process image alone would also cover the desktop and the taskbar), else the
+/// AUMID wins, then the image path, then the process. An empty AUMID counts as none.
+pub fn resolve(aumid: Option<&str>, image_path: Option<&str>, pid: u32, class: &str) -> AppId {
+    if is_explorer_class(class) && image_path.is_some_and(AppId::is_explorer_image) {
+        return AppId::explorer();
+    }
     aumid
         .and_then(AppId::from_aumid)
         .or_else(|| image_path.and_then(AppId::from_path))
@@ -161,7 +171,7 @@ pub fn read(h: Hwnd, our_pid: u32, known: Option<&AppId>) -> Option<Facts> {
         Some(id) => id.clone(),
         None => {
             let pid = process_id(w);
-            resolve(aumid(w).as_deref(), image_path(pid).as_deref(), pid)
+            resolve(aumid(w).as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
         }
     };
     // SAFETY: a plain call with a handle by value.
@@ -177,19 +187,35 @@ mod tests {
 
     #[test]
     fn the_aumid_wins_over_the_path() {
-        assert_eq!(resolve(Some("Foo.Bar"), Some("C:\\x.exe"), 7), AppId::Aumid("foo.bar".into()));
+        assert_eq!(resolve(Some("Foo.Bar"), Some("C:\\x.exe"), 7, "Foo"), AppId::Aumid("foo.bar".into()));
     }
 
     #[test]
     fn the_path_is_used_without_an_aumid_or_with_an_empty_one() {
-        assert_eq!(resolve(None, Some("C:\\X.EXE"), 7), AppId::Path("c:\\x.exe".into()));
-        assert_eq!(resolve(Some("  "), Some("C:\\X.EXE"), 7), AppId::Path("c:\\x.exe".into()));
+        assert_eq!(resolve(None, Some("C:\\X.EXE"), 7, ""), AppId::Path("c:\\x.exe".into()));
+        assert_eq!(resolve(Some("  "), Some("C:\\X.EXE"), 7, ""), AppId::Path("c:\\x.exe".into()));
     }
 
     #[test]
     fn the_process_is_the_last_resort() {
-        assert_eq!(resolve(None, None, 7), AppId::Process(7));
-        assert_eq!(resolve(Some(""), Some(""), 7), AppId::Process(7));
+        assert_eq!(resolve(None, None, 7, ""), AppId::Process(7));
+        assert_eq!(resolve(Some(""), Some(""), 7, ""), AppId::Process(7));
+    }
+
+    #[test]
+    fn an_explorer_folder_window_is_file_explorer_whatever_it_reports() {
+        let exe = Some(r"C:\Windows\explorer.exe");
+        for class in ["CabinetWClass", "ExploreWClass"] {
+            for aumid in [None, Some(""), Some("Microsoft.Windows.Explorer"), Some("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\explorer.exe")] {
+                assert_eq!(resolve(aumid, exe, 7, class), AppId::explorer(), "{class} {aumid:?}");
+            }
+        }
+        // The class alone is not enough: the image must be explorer.exe.
+        assert_eq!(resolve(None, Some(r"C:\x\other.exe"), 7, "CabinetWClass"), AppId::Path(r"c:\x\other.exe".into()));
+        assert_eq!(resolve(None, None, 7, "CabinetWClass"), AppId::Process(7));
+        // Other windows of explorer.exe (the desktop, popups) keep their image identity.
+        assert_eq!(resolve(None, exe, 7, "Progman"), AppId::Path(r"c:\windows\explorer.exe".into()));
+        assert_eq!(resolve(None, exe, 7, "#32770"), AppId::Path(r"c:\windows\explorer.exe".into()));
     }
 
     #[test]

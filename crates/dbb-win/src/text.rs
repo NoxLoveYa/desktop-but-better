@@ -1,7 +1,11 @@
-//! CPU text: GDI draws white, grayscale-antialiased glyphs into a DIB section, and the coverage
-//! becomes the alpha of a straight-alpha RGBA image. A label is one such image used as a
-//! quad's image, with the quad's fill as the text colour, so the image is white and is never
-//! redrawn for a colour change.
+//! CPU text: GDI draws white glyphs into a DIB section, and the coverage becomes the alpha of a
+//! straight-alpha RGBA image. A label is one such image used as a quad's image, with the quad's
+//! fill as the text colour, so the image is white and is never redrawn for a colour change.
+//!
+//! The face is JetBrainsMono Nerd Font Mono, bundled in `fonts/` and loaded for this process only
+//! (`AddFontMemResourceEx`, nothing is installed); Segoe UI replaces it, with a warning, when
+//! GDI refuses the data. A monospaced face keeps the pixel advance of every glyph equal at small
+//! sizes, which hinted proportional faces do not (their rounded advances give uneven gaps).
 //!
 //! A [`TextStyle`] says how: pixel height, [`Weight`], an optional width limit (the line ends
 //! in an ellipsis when it does not fit) and an optional [`Shadow`]. The shadow is a second,
@@ -10,20 +14,25 @@
 //!
 //! GDI rather than DirectWrite: one line of solid-colour text needs coverage and nothing else.
 //! GDI does that with the `Win32_Graphics_Gdi` feature the workspace already has; DirectWrite
-//! would add COM, a bitmap render target and several `windows` features for the same grayscale
-//! mask. ClearType is not used on purpose: its coloured fringes belong to one background
-//! colour.
+//! would add COM, a bitmap render target and several `windows` features for the same mask.
+//!
+//! Crispness at 10 to 13 px: the font is asked for in natural-width ClearType quality, which GDI
+//! draws with 3x horizontal resolution and hinted stems. The three sub-pixel coverages are
+//! averaged into one, so the result is plain grayscale (no coloured fringes that belong to one
+//! background colour). The classic grayscale quality (`ANTIALIASED_QUALITY`) snaps both axes to
+//! whole pixels, which gives ragged stems and uneven weights at these sizes.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use windows::{
     Win32::{
         Foundation::{COLORREF, SIZE},
         Graphics::Gdi::{
-            ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
+            AddFontMemResourceEx, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS,
             CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, GdiFlush,
-            GetTextExtentExPointW, GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, FONT_QUALITY, FW_BOLD, FW_REGULAR, FW_SEMIBOLD, GdiFlush,
+            GetTextExtentExPointW, GetTextExtentPoint32W, GetTextFaceW, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
             SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
         },
     },
@@ -32,6 +41,10 @@ use windows::{
 
 /// Transparent pixels around the glyphs, so antialiased edges and overhangs are not clipped.
 const PAD: i32 = 2;
+
+/// `CLEARTYPE_NATURAL_QUALITY` as the `FONT_QUALITY` the font call takes (the `windows` crate lists the constant
+/// as a bare number).
+const FONT_QUALITY_NATURAL: FONT_QUALITY = FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8);
 
 /// The horizontal ellipsis character, U+2026.
 const ELLIPSIS: u16 = 0x2026;
@@ -45,19 +58,24 @@ const MAX_BLUR: u32 = 64;
 /// The face a label was drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
-    /// Segoe UI, the face asked for.
+    /// JetBrainsMono Nerd Font Mono, the face asked for: bundled in this crate (`fonts/`) and loaded for this process
+    /// only.
+    JetBrainsMono,
+    /// Segoe UI, because the bundled face could not be loaded.
     SegoeUi,
-    /// The system's default face at the same height, because GDI refused Segoe UI.
+    /// The system's default face at the same height, because GDI refused both.
     SystemDefault,
 }
 
 /// The weight of a label's font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
-    /// Regular (400): window titles, secondary text.
+    /// Regular (400): window titles, the clock, dock labels, secondary text.
     Regular,
-    /// Semibold (600): app names, dock labels.
+    /// Semibold (600): app names.
     Semibold,
+    /// Bold (700): the "dbb" monogram.
+    Bold,
 }
 
 impl Weight {
@@ -65,8 +83,82 @@ impl Weight {
         match self {
             Self::Regular => FW_REGULAR.0 as i32,
             Self::Semibold => FW_SEMIBOLD.0 as i32,
+            Self::Bold => FW_BOLD.0 as i32,
         }
     }
+}
+
+/// The bundled font files (JetBrainsMono Nerd Font Mono v3.5.1, SIL OFL 1.1, see `THIRD_PARTY_NOTICES.md`), in
+/// [`Weight`] order.
+const FONT_FILES: [&[u8]; 3] = [
+    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
+    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-SemiBold.ttf"),
+    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Bold.ttf"),
+];
+
+/// The face name the owner asked for. GDI knows the files by their legacy family names (name ID 1), below; the long
+/// name is the typographic family (name ID 16), which GDI does not look up.
+const FONT_NAME: &str = "JetBrainsMono Nerd Font Mono";
+/// GDI family of the Regular (400) and Bold (700) files.
+const MONO_FAMILY: PCWSTR = w!("JetBrainsMono NFM");
+/// GDI family of the SemiBold file, which is a family of its own (its style is "Regular" at weight 600).
+const MONO_SEMIBOLD_FAMILY: PCWSTR = w!("JetBrainsMono NFM SemiBold");
+
+/// The GDI family for the bundled font in `weight`.
+fn mono_family(weight: Weight) -> PCWSTR {
+    match weight {
+        Weight::Semibold => MONO_SEMIBOLD_FAMILY,
+        Weight::Regular | Weight::Bold => MONO_FAMILY,
+    }
+}
+
+/// Whether the bundled font is usable: loaded once per process on first use (no system install: the fonts live in this
+/// process only and go with it). `false` after a warning when GDI refuses the data or maps a name to another face.
+fn mono_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| match load_mono() {
+        Ok(()) => true,
+        Err(why) => {
+            log::warn!("{FONT_NAME} unavailable ({why}); text falls back to Segoe UI");
+            false
+        }
+    })
+}
+
+fn load_mono() -> Result<(), String> {
+    for (bytes, name) in FONT_FILES.iter().zip(["Regular", "SemiBold", "Bold"]) {
+        let mut count = 0u32;
+        let len = u32::try_from(bytes.len()).map_err(|_| format!("{name}: too big"))?;
+        // SAFETY: `bytes` is static data that lives as long as the process; the call registers it for this process and
+        // writes the number of fonts found into `count`.
+        let handle = unsafe { AddFontMemResourceEx(bytes.as_ptr().cast(), len, None, &raw mut count) };
+        if handle.is_invalid() || count == 0 {
+            return Err(format!("AddFontMemResourceEx refused {name}"));
+        }
+    }
+    // GDI substitutes another face, without an error, for a family name it does not know: ask each weight for the face
+    // it was given.
+    // SAFETY: plain GDI calls on a DC made here; the guards drop in reverse order of creation.
+    let dc = unsafe { CreateCompatibleDC(None) };
+    if dc.is_invalid() {
+        return Err("no device context".into());
+    }
+    let dc = Dc(dc);
+    for weight in [Weight::Regular, Weight::Semibold, Weight::Bold] {
+        let family = mono_family(weight);
+        let font = create_font_in(family, weight, 12).ok_or("CreateFontW failed")?;
+        let _selected = Selection::select(dc.0, font.0);
+        let mut buf = [0u16; 64];
+        // SAFETY: `buf` is a live local the call writes into.
+        let n = unsafe { GetTextFaceW(dc.0, Some(&mut buf)) };
+        let got = String::from_utf16_lossy(&buf[..(n.max(1) as usize - 1).min(buf.len())]);
+        // SAFETY: `family` is a NUL-terminated static string.
+        let want = unsafe { family.to_string() }.unwrap_or_default();
+        if !got.eq_ignore_ascii_case(&want) {
+            return Err(format!("GDI gave {got:?} for {want:?}"));
+        }
+    }
+    Ok(())
 }
 
 /// A text shadow: the label's coverage, shifted and blurred.
@@ -240,35 +332,38 @@ impl Drop for Selection {
     }
 }
 
-/// Creates the label font: Segoe UI at `px` pixels of em height, else the system's default
-/// face at the same height, so a label still follows the layout.
+/// One GDI font of `family` at `px` pixels of em height.
+fn create_font_in(family: PCWSTR, weight: Weight, px: u32) -> Option<Owned> {
+    // SAFETY: a plain GDI call; `family` is a NUL-terminated string that lives through it.
+    let font: HFONT = unsafe {
+        CreateFontW(
+            -(px.min(MAX_PX) as i32),
+            0,
+            0,
+            0,
+            weight.gdi(),
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            FONT_QUALITY_NATURAL,
+            u32::from(DEFAULT_PITCH.0) | u32::from(FF_DONTCARE.0),
+            family,
+        )
+    };
+    (!font.is_invalid()).then(|| Owned(font.into()))
+}
+
+/// Creates the label font: the bundled JetBrainsMono Nerd Font Mono at `px` pixels of em height, else Segoe UI, else
+/// the system's default face at the same height, so a label still follows the layout.
 fn create_font(px: u32, weight: Weight) -> Option<(Owned, Face)> {
-    let faces = [
-        (w!("Segoe UI"), Face::SegoeUi),
-        (w!(""), Face::SystemDefault),
-    ];
-    for (face, which) in faces {
-        // SAFETY: a plain GDI call; `face` is a NUL-terminated string that lives through it.
-        let font: HFONT = unsafe {
-            CreateFontW(
-                -(px.min(MAX_PX) as i32),
-                0,
-                0,
-                0,
-                weight.gdi(),
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
-                u32::from(DEFAULT_PITCH.0) | u32::from(FF_DONTCARE.0),
-                face,
-            )
-        };
-        if !font.is_invalid() {
-            return Some((Owned(font.into()), which));
+    let mono = mono_available().then(|| (mono_family(weight), Face::JetBrainsMono));
+    let faces = mono.into_iter().chain([(w!("Segoe UI"), Face::SegoeUi), (w!(""), Face::SystemDefault)]);
+    for (family, which) in faces {
+        if let Some(font) = create_font_in(family, weight, px) {
+            return Some((font, which));
         }
     }
     None
@@ -465,8 +560,8 @@ pub fn rasterize(text: &str, style: impl Into<TextStyle>) -> Result<TextImage, T
         };
     let _bitmap_selected = Selection::select(dc, bitmap.0);
 
-    // A new DIB section is zeroed: black. White text on it leaves the coverage in every
-    // colour channel.
+    // A new DIB section is zeroed: black. White text on it leaves the coverage in the colour
+    // channels: the three sub-pixel coverages with ClearType, three equal values without.
     // SAFETY: plain GDI calls on the DC made above; `layout.wide` outlives `TextOutW`.
     unsafe {
         SetBkMode(dc, TRANSPARENT);
@@ -477,7 +572,12 @@ pub fn rasterize(text: &str, style: impl Into<TextStyle>) -> Result<TextImage, T
     // SAFETY: after `GdiFlush` the DIB holds `w * h * 4` bytes at `bits`, valid while the
     // bitmap is alive (it is, until this function returns).
     let bgra = unsafe { std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize) };
-    let alpha: Vec<u8> = bgra.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
+    let alpha: Vec<u8> = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) + 1) / 3) as u8)
+        .collect();
     let size = [w as u32, h as u32];
     let shadow = style.shadow.map(|s| shadow_image(&alpha, size, s));
     Ok(TextImage {
@@ -611,14 +711,46 @@ mod tests {
         assert_eq!(measure("", 16).err(), Some(TextError::Empty));
     }
 
+    fn ink(style: TextStyle) -> (TextImage, f32) {
+        let img = rasterize("Window title", style).unwrap();
+        let sum = alpha_of(&img).iter().map(|&a| f32::from(a)).sum();
+        (img, sum)
+    }
+
     #[test]
-    fn semibold_is_wider_than_regular() {
-        let regular = measure("Window title", TextStyle::regular(14)).unwrap();
-        let semibold = measure("Window title", TextStyle::semibold(14)).unwrap();
-        assert!(
-            semibold.size[0] > regular.size[0],
-            "{regular:?} {semibold:?}"
-        );
+    fn the_bundled_face_loads_and_the_weights_get_heavier() {
+        let (regular, r) = ink(TextStyle::regular(14));
+        let (semibold, s) = ink(TextStyle::semibold(14));
+        let (bold, b) = ink(TextStyle::new(14, Weight::Bold));
+        assert_eq!(regular.face, Face::JetBrainsMono, "the font files must load (else Segoe UI would draw)");
+        assert_eq!([semibold.face, bold.face], [Face::JetBrainsMono; 2]);
+        // Monospaced: every weight has the same advance, and heavier weights put more ink on it.
+        assert_eq!([semibold.size, bold.size], [regular.size; 2]);
+        assert!(r < s && s < b, "{r} {s} {b}");
+    }
+
+    #[test]
+    fn a_monospaced_line_is_as_wide_as_its_characters() {
+        for px in [10u32, 12, 13, 16] {
+            let one = measure("0", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+            let ten = measure("0123456789", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+            assert!(one >= 5, "{px}px: {one}");
+            assert_eq!(ten, 10 * one, "{px}px");
+            // A space and an "i" take the same room as a "0".
+            let spaced = measure("0 i0 i0 i0 i0 i", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+            assert_eq!(spaced, 15 * one, "{px}px");
+        }
+    }
+
+    #[test]
+    fn small_text_has_solid_stems_and_no_blur_halo() {
+        // A vertical stem ("l", "I") at 12 px is drawn with at least one fully covered pixel per row it spans, and the
+        // coverage next to it is not a wide grey smear: most of the ink is either solid or empty.
+        let img = rasterize("llIIllII", TextStyle::regular(12)).unwrap();
+        let alpha = alpha_of(&img);
+        let solid = alpha.iter().filter(|&&a| a >= 200).count();
+        let faint = alpha.iter().filter(|&&a| (1..64).contains(&a)).count();
+        assert!(solid > 0 && faint <= solid, "solid {solid}, faint {faint}");
     }
 
     #[test]

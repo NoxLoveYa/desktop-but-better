@@ -141,7 +141,8 @@ impl TopBars {
     pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Settings) -> Placed {
         // Everything of the bar is laid out at the monitor's DPI times `ui.scale`.
         let dpi = crate::bar::ui_dpi(monitor.dpi, settings.ui.scale);
-        let thickness = super::strip_thickness(settings.top_bar.height_px, dpi);
+        // At a small `ui.scale` the text keeps its minimum size, so the strip grows to hold it.
+        let thickness = super::strip_thickness(settings.top_bar.height_px, dpi).max(super::compose::min_strip_h(dpi, &Gdi));
         let placed = crate::bar::reserve(bar, monitor.rect, thickness, true);
         let Placed::Strip { rect: strip, .. } = placed else { return placed };
 

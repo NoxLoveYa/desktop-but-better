@@ -151,7 +151,9 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
         HoverEffect::None => params.icon,
     };
     let rise = (extent - params.icon_bottom()).max(0.0).ceil() as i32;
-    let head = base.margin + rise + params.bounce().ceil() as i32 + params.label_zone as i32;
+    // The label zone holds the real text height: the label never shrinks below its minimum size at a small `ui.scale`.
+    let label_zone = (params.label_zone as i32).max(render::label_zone_min(dpi));
+    let head = base.margin + rise + params.bounce().ceil() as i32 + label_zone;
     let metrics = Metrics {
         glass_w: rest_w.round() as i32,
         glass_h: params.glass_h as i32,

@@ -12,7 +12,7 @@
 //!
 //! The right island has no items before M3 and is not drawn.
 
-use dbb_win::text::TextStyle;
+use dbb_win::text::{TextStyle, Weight};
 
 use super::{islands_px, Piece, Rect};
 use crate::bar::scale;
@@ -29,6 +29,8 @@ const PLATE_PAD_X: i32 = 4;
 const PLATE_INSET_Y: i32 = 4;
 const TEXT_PX: i32 = 13;
 const MONOGRAM_PX: i32 = 14;
+/// The smallest text of the bar at any `ui.scale`.
+pub const MIN_TEXT_PX: i32 = 12;
 const BELL_PX: i32 = 16;
 /// The smallest gap between the left and the centre island.
 const ISLAND_GAP: i32 = 12;
@@ -141,6 +143,38 @@ fn cut(style: TextStyle, ink: i32) -> TextStyle {
     style.with_max_width((ink.max(0) + 2 * TEXT_PAD) as u32)
 }
 
+/// The text styles of the bar at `dpi`: Bold monogram, Semibold app name, Regular title and clock. Text follows the
+/// scale but never gets smaller than [`MIN_TEXT_PX`]: below that the glyphs are not readable (the islands grow
+/// instead, see [`min_strip_h`]).
+pub struct Styles {
+    pub mono: TextStyle,
+    pub name: TextStyle,
+    pub text: TextStyle,
+}
+
+pub fn styles(dpi: u32) -> Styles {
+    let px = |base: i32| scale(base, dpi).max(MIN_TEXT_PX) as u32;
+    Styles {
+        mono: TextStyle::new(px(MONOGRAM_PX), Weight::Bold),
+        name: TextStyle::semibold(px(TEXT_PX)),
+        text: TextStyle::regular(px(TEXT_PX)),
+    }
+}
+
+/// The thinnest strip whose islands still hold the text: the top inset, the ink height of the tallest line (from the
+/// measured images, so it follows the face) and the plate inset above and below. `top_bar.height_px` at this scale is
+/// used when it is more.
+pub fn min_strip_h(dpi: u32, measure: &dyn Measure) -> i32 {
+    let st = styles(dpi);
+    let ink = [("dbb", st.mono), ("Ag", st.name), ("Ag", st.text)]
+        .into_iter()
+        .filter_map(|(t, style)| measure.image(t, style))
+        .map(|img| img[1] - 2 * TEXT_PAD)
+        .max()
+        .unwrap_or(0);
+    scale(super::TOP_INSET, dpi) + ink + 2 * scale(PLATE_INSET_Y, dpi)
+}
+
 /// Lays out the islands and their content.
 pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
@@ -148,9 +182,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let h = i.strip_h - top;
     let side = s(super::SIDE_INSET);
     let (pad, gap) = (s(PAD_X), s(GAP));
-    let mono_style = TextStyle::semibold(s(MONOGRAM_PX).max(1) as u32);
-    let name_style = TextStyle::semibold(s(TEXT_PX).max(1) as u32);
-    let text_style = TextStyle::regular(s(TEXT_PX).max(1) as u32);
+    let Styles { mono: mono_style, name: name_style, text: text_style } = styles(i.dpi);
     let bell_px = s(BELL_PX);
 
     // --- centre island: clock and bell -------------------------------------------------------------------------
@@ -474,6 +506,38 @@ mod tests {
         assert_eq!(left_text(Some("Finder"), Some("  "), true), (Some("Finder".into()), None));
         assert_eq!(left_text(Some(" "), Some("Docs"), true), (None, None), "no name, no title");
         assert_eq!(left_text(None, Some("Docs"), true), (None, None));
+    }
+
+    #[test]
+    fn the_text_never_scales_below_the_floor_and_keeps_its_weights() {
+        // ui.scale 0.5 .. 1 on a 100 % monitor, then big monitors.
+        for dpi in [24, 48, 72] {
+            let st = styles(dpi);
+            assert_eq!([st.mono.px, st.name.px, st.text.px], [12, 12, 12], "dpi {dpi}");
+        }
+        let full = styles(96);
+        assert_eq!([full.mono.px, full.name.px, full.text.px], [14, 13, 13]);
+        let big = styles(192);
+        assert_eq!([big.mono.px, big.name.px, big.text.px], [28, 26, 26]);
+        let st = styles(96);
+        assert_eq!([st.mono.weight, st.name.weight, st.text.weight], [Weight::Bold, Weight::Semibold, Weight::Regular]);
+    }
+
+    #[test]
+    fn the_strip_grows_to_hold_text_that_cannot_shrink() {
+        // Fake images are 21 tall: 17 of ink. At 100 %: inset 5 + 17 + 2 * 4 = 30, under the 37 of the setting.
+        assert_eq!(min_strip_h(96, &Fake), 30);
+        // At 50 % the setting gives 19 but the text still needs 3 + 17 + 2 * 2.
+        assert_eq!(min_strip_h(48, &Fake), 3 + 17 + 4);
+        assert!(min_strip_h(48, &Fake) > scale(37, 48));
+        // Nothing measurable: only the insets.
+        struct Nothing;
+        impl Measure for Nothing {
+            fn image(&self, _: &str, _: TextStyle) -> Option<[i32; 2]> {
+                None
+            }
+        }
+        assert_eq!(min_strip_h(96, &Nothing), 5 + 8);
     }
 
     #[test]

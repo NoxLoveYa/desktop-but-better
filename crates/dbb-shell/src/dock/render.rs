@@ -146,9 +146,18 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
     }
 }
 
-/// The style of the name label at `dpi`: semibold with a soft shadow.
+/// The label's smallest text size: below it the glyphs are not readable, whatever `ui.scale` says.
+pub const MIN_LABEL_PX: i32 = 11;
+
+/// The style of the name label at `dpi`: regular with a soft shadow, never smaller than [`MIN_LABEL_PX`].
 pub fn label_style(dpi: u32) -> TextStyle {
-    TextStyle::semibold(scale(LABEL_PX, dpi) as u32).with_shadow(Shadow { offset: [0, 1], blur: scale(3, dpi) as u32 })
+    TextStyle::regular(scale(LABEL_PX, dpi).max(MIN_LABEL_PX) as u32).with_shadow(Shadow { offset: [0, 1], blur: scale(3, dpi) as u32 })
+}
+
+/// Room the window needs above the icons for a label of the real text height at `dpi`: its image plus the gap to the
+/// icon (0 when the text cannot be measured).
+pub fn label_zone_min(dpi: u32) -> i32 {
+    label_size("Ag", label_style(dpi)).map_or(0, |s| s[1] as i32 + scale(LABEL_GAP, dpi))
 }
 
 /// The size of the label's text image, `None` when the text cannot be measured (empty text, no font).
@@ -234,6 +243,11 @@ mod tests {
     fn the_label_style_scales_with_the_monitor() {
         assert_eq!(label_style(96).px, 13);
         assert_eq!(label_style(192).px, 26);
+        // `ui.scale` 0.75 and below: 13 px would be 10 or less, the floor is 11.
+        assert_eq!([label_style(72).px, label_style(48).px], [11, 11]);
+        assert_eq!(label_style(96).weight, dbb_win::text::Weight::Regular);
+        // The zone above the icons holds the label of the real height, floor included.
+        assert!(label_zone_min(72) >= label_size("Ag", label_style(72)).unwrap()[1] as i32);
         assert!(label_style(96).shadow.is_some());
     }
 

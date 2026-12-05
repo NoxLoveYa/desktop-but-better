@@ -31,7 +31,7 @@ use windows::Win32::{
 
 use crate::actions::{self, Action, AppRef, Step, WindowRef};
 use crate::apps::launch::Target;
-use crate::apps::{identity, AppId, AppInfo, Hwnd, Model};
+use crate::apps::{identity, AppId, AppInfo, Hwnd, Model, EXPLORER_AUMID};
 use crate::menu::{MenuModel, Row};
 use crate::msgs;
 use crate::popup::Anchor;
@@ -573,6 +573,11 @@ fn app_ref(info: Option<&AppInfo>, name: &str, target: Option<&Target>, first: O
             Some(AppId::Path(p)) if path.is_none() => path = Some(p.clone()),
             _ => {}
         }
+    }
+    // File Explorer's folder windows have no AUMID of their own: the model knows them as `AppId::explorer()`, and that
+    // is what its pin (and the pin it would make) carries, so "Pin" and "Unpin" find each other.
+    if aumid.as_deref().is_none_or(str::is_empty) && info.is_some_and(|a| a.id == AppId::explorer()) {
+        aumid = Some(EXPLORER_AUMID.to_string());
     }
     let (aumid, image_path) = identity_of(aumid, path);
     AppRef {

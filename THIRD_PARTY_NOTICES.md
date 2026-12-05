@@ -53,3 +53,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## JetBrainsMono Nerd Font Mono
+
+The text of the top bar, the dock labels and the menus is drawn in this font. It is bundled in the binary and loaded for the running process only; nothing is installed on the system.
+
+- Name: JetBrainsMono Nerd Font Mono (files `JetBrainsMonoNerdFontMono-Regular.ttf`, `-SemiBold.ttf`, `-Bold.ttf`)
+- Version: Nerd Fonts v3.5.1, font version 2.304
+- License: SIL Open Font License 1.1 (full text and copyright line in `crates/dbb-win/fonts/OFL.txt`)
+- Source: https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1 (asset `JetBrainsMono.zip`)
+- Upstream font: JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors, https://github.com/JetBrains/JetBrainsMono
+- Patch notice: this is the Nerd Fonts patched version of JetBrains Mono (the "Mono" variant, with single-width icons added from several icon sets). The patching is by the Nerd Fonts project (https://github.com/ryanoasis/nerd-fonts). The licenses of the added icon sets are listed in `crates/dbb-win/fonts/NERD-FONTS-README.md`.
+- The font files are not modified here. They are shipped as downloaded.

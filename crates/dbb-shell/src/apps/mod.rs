@@ -36,6 +36,9 @@ pub type Ms = u64;
 /// (docs/shell-design.md 6.1, [U: tune]).
 pub const STARTING_MS: Ms = 10_000;
 
+/// The AppUserModelID of File Explorer's taskbar pin (the case Windows writes it in).
+pub const EXPLORER_AUMID: &str = "Microsoft.Windows.Explorer";
+
 /// Which app a window belongs to. Windows of one app are grouped under one id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AppId {
@@ -60,6 +63,18 @@ impl AppId {
     pub fn from_path(path: &str) -> Option<AppId> {
         let p = path.trim();
         (!p.is_empty()).then(|| AppId::Path(without_squirrel_version(&p.replace('/', "\\").to_lowercase())))
+    }
+
+    /// File Explorer, as its taskbar pin names it (`Microsoft.Windows.Explorer`, which the pin import writes). Its
+    /// folder windows (class `CabinetWClass`, process `explorer.exe`) report no AUMID of their own, so the identity
+    /// layer gives them this one (`identity::resolve`) and a pin by AUMID or by `explorer.exe` finds them.
+    pub fn explorer() -> AppId {
+        AppId::Aumid(EXPLORER_AUMID.to_lowercase())
+    }
+
+    /// Whether `path` is the image of the Windows shell, `explorer.exe` in any folder (either slash, any case).
+    pub fn is_explorer_image(path: &str) -> bool {
+        path.trim().rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("explorer.exe"))
     }
 
     /// A stable text form (`aumid:...`, `path:...`, `pid:...`).
@@ -181,6 +196,17 @@ mod tests {
         // Only a version folder directly above the image counts.
         for p in [r"c:\a\app-x\b.exe", r"c:\a\app-\b.exe", r"c:\a\app-1.0\sub\b.exe", r"app-1.0\b.exe", r"c:\a\myapp-1.0\b.exe"] {
             assert_eq!(AppId::from_path(p), Some(AppId::Path(p.to_string())), "{p}");
+        }
+    }
+
+    #[test]
+    fn explorer_has_one_id_and_its_image_is_recognised_in_any_spelling() {
+        assert_eq!(AppId::explorer(), AppId::from_aumid("Microsoft.Windows.Explorer").unwrap());
+        for p in [r"C:\Windows\explorer.exe", "c:/windows/Explorer.EXE", r"\\?\C:\Windows\EXPLORER.EXE", "explorer.exe", " C:\\Windows\\explorer.exe "] {
+            assert!(AppId::is_explorer_image(p), "{p}");
+        }
+        for p in ["", r"C:\Windows\notexplorer.exe", r"C:\x\explorer.exe.bak", r"C:\explorer.exe\other.exe", r"C:\Windows\explorer"] {
+            assert!(!AppId::is_explorer_image(p), "{p}");
         }
     }
 
