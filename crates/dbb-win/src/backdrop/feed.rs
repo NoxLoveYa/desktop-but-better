@@ -119,6 +119,9 @@ struct Handler {
     published: u64,
     /// The GPU path: frames go into the shared ring instead of a CPU buffer.
     ring: Option<Arc<SharedRing>>,
+    /// The epoch of `ring` this session writes for: a ring that a later session reuses refuses what this one still
+    /// writes after it was stopped.
+    epoch: u64,
     /// The copy plan of the GPU path for the region it was made for.
     plan: Option<(Region, Vec<CopyOp>)>,
     tap: Option<Arc<dyn FrameTap>>,
@@ -164,7 +167,7 @@ impl Handler {
             self.plan = Some((region, ops));
         }
         let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region) else {
+        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region, self.epoch) else {
             return;
         };
         self.published += 1;
@@ -261,6 +264,7 @@ impl WindowFeed {
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
         // made on it before the session starts.
         let size = (region.w, region.h);
+        let mut epoch = 0;
         let (d3d, ring) = match &gpu {
             Some(handles) => {
                 let luid = handles.adapter_luid()?;
@@ -277,12 +281,13 @@ impl WindowFeed {
                 };
                 let ring = match keep.ring.as_ref().filter(|r| r.size() == size) {
                     Some(ring) => {
-                        ring.discard_pending();
+                        epoch = ring.discard_pending();
                         ring.clone()
                     }
                     None => {
                         keep.ring = None;
                         let ring = steps.time("shared ring", || SharedRing::new(handles, &d3d, size))?;
+                        epoch = ring.epoch();
                         keep.ring = Some(ring.clone());
                         ring
                     }
@@ -301,6 +306,7 @@ impl WindowFeed {
             reader: Reader::default(),
             published: 0,
             ring: ring.clone(),
+            epoch,
             plan: None,
             tap,
         };

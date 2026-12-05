@@ -303,13 +303,19 @@ impl SharedRing {
         lock(&self.state).has_pending()
     }
 
-    /// Drops the unread frame, if one waits: a capture session that reuses the ring (after a suspension) must not
-    /// show what was captured before it. The frame was never read, so its slot owes no fence.
-    pub fn discard_pending(&self) {
+    /// Starts the epoch of a new capture session that reuses the ring (after a suspension) and returns it: the unread
+    /// frame is dropped (the new session must not show what was captured before it; the frame was never read, so its
+    /// slot owes no fence) and [`write`](Self::write) refuses a writer of an older epoch, one whose handler was still
+    /// running when its session was stopped.
+    pub fn discard_pending(&self) -> u64 {
         let mut table = lock(&self.state);
-        if let Some(p) = table.take() {
-            table.release(p.slot, 0);
-        }
+        table.discard();
+        table.epoch()
+    }
+
+    /// The epoch a writer made now belongs to (`write` takes it).
+    pub fn epoch(&self) -> u64 {
+        lock(&self.state).epoch()
     }
 
     /// The capture-device texture of `slot`, for the frame tap's read-back (tests only: the
@@ -332,20 +338,24 @@ impl SharedRing {
     /// Writer (pool thread): copies `src`, the captured frame, into a slot by `ops` and publishes
     /// it as the newest frame. Returns the frame's sequence number and its slot, or `None` when
     /// the frame was dropped (no free slot, or a D3D11 call failed). `region` is what the frame
-    /// was captured for; the glass reads it back from [`GpuFrame::region`].
+    /// was captured for; the glass reads it back from [`GpuFrame::region`]. `epoch` is the one the writer was made
+    /// for ([`epoch`](Self::epoch), [`discard_pending`](Self::discard_pending)): a frame of an older epoch is dropped.
     pub fn write(
         &self,
         src: &ID3D11Texture2D,
         ops: &[CopyOp],
         time: i64,
         region: Region,
+        epoch: u64,
     ) -> Option<(u64, usize)> {
         let Grant {
             slot,
             wait,
             replaced,
         } = {
-            let granted = lock(&self.state).acquire();
+            let mut table = lock(&self.state);
+            let granted = if table.is_current(epoch) { table.acquire() } else { None };
+            drop(table);
             let Some(grant) = granted else {
                 self.counters.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
@@ -392,6 +402,11 @@ impl SharedRing {
         if !ok {
             table.abandon(slot);
             self.counters.failed.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        if !table.is_current(epoch) {
+            // The session this frame belongs to ended while it was copied: not published.
+            table.abandon(slot);
             return None;
         }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;

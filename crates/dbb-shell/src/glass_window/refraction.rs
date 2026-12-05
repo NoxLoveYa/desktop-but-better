@@ -49,9 +49,6 @@ use super::{
 
 /// The glass redraws at most this often over busy content (owner decision, `docs/live-backdrop.md`).
 pub const FPS_CAP: u32 = 60;
-/// The capture delivers at most this often: one frame per cap interval, in 100 ns units, so the UI thread is not woken
-/// for frames the cap would not draw.
-const CAPTURE_INTERVAL_100NS: i64 = (10_000_000 + FPS_CAP as i64 - 1) / FPS_CAP as i64;
 /// The scheme follows the backdrop at most this often (`dbb_glass::scheme`: "when the backdrop changes, never per frame").
 pub const LUMA_FPS: u32 = 4;
 /// One step of a scheme cross-fade.
@@ -142,6 +139,63 @@ impl Throttle {
     /// Forget a waiting action (the source went away).
     pub fn cancel(&mut self) {
         self.waiting = None;
+    }
+}
+
+/// What a dock animation means for the backdrop frames. The animation presents a frame at every compositor frame, so a
+/// backdrop frame that arrives meanwhile is only uploaded and rides on the next of them. That tick may never come (the
+/// animator was cancelled outside a frame: a slide cut, animations switched off, a drag cancelled), so the draw is also
+/// owed at a deadline: the end of the grace period.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Animating {
+    /// The animation is expected to present a frame before this instant.
+    until: Option<Instant>,
+    /// A backdrop frame was uploaded and not drawn: draw it at this instant if the animation has not by then.
+    draw_due: Option<Instant>,
+}
+
+impl Animating {
+    /// The animation presented a frame at `now` (`on`), or ended.
+    fn set(&mut self, on: bool, now: Instant) {
+        self.until = on.then(|| now + ANIMATION_FRAME_GRACE);
+        // A draw that is still owed stays owed: the last frame of the animation normally presents it (the deadline
+        // then finds nothing new), and if it does not, the deadline does.
+    }
+
+    /// A backdrop frame was uploaded at `now`: `true` when the animation's next frame presents it (a deadline is kept
+    /// for the case that frame never comes), `false` when it must be drawn now.
+    fn defers(&mut self, now: Instant) -> bool {
+        match self.until {
+            Some(until) if now < until => {
+                self.draw_due = Some(until);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The instant a deferred draw is owed, if one is.
+    fn deadline(&self) -> Option<Instant> {
+        self.draw_due
+    }
+
+    /// The deferred draw is due at `now` and nothing presented it: `true` once, then the caller draws. While the
+    /// animation still runs (its frames push `until` forward) the draw is deferred again instead.
+    fn take_due(&mut self, now: Instant) -> bool {
+        let Some(due) = self.draw_due else { return false };
+        if now + SLACK < due {
+            return false;
+        }
+        match self.until {
+            Some(until) if now < until => {
+                self.draw_due = Some(until);
+                false
+            }
+            _ => {
+                self.draw_due = None;
+                true
+            }
+        }
     }
 }
 
@@ -281,9 +335,9 @@ pub struct Refraction {
     read_shapes: Vec<([u32; 2], Shape)>,
     /// The hand-over waits for the first luma, so the first refraction frame has the right scheme.
     first_waits: bool,
-    /// A dock animation draws every compositor frame until this instant: a backdrop frame is only uploaded then, the
-    /// animation's own frame presents it.
-    animating_until: Option<Instant>,
+    /// A dock animation draws every compositor frame: a backdrop frame is only uploaded then, the animation's own frame
+    /// presents it (or the deadline of [`Animating`] does).
+    animating: Animating,
     /// The scheme in use changed since the app last asked ([`GlassWindow::take_look_changed`]).
     look_changed: bool,
     stats: Stats,
@@ -313,7 +367,7 @@ impl Default for Refraction {
             read_polls: 0,
             read_shapes: Vec::new(),
             first_waits: false,
-            animating_until: None,
+            animating: Animating::default(),
             look_changed: false,
             stats: Stats::default(),
         }
@@ -367,6 +421,17 @@ impl Refraction {
         true
     }
 
+    /// The hand-over waits for the first luma read: nothing is presented until it is done, or the first frame would
+    /// show the scheme of before the backdrop was measured and then again with the right one.
+    pub(super) fn blocks_present(&self) -> bool {
+        self.first_waits
+    }
+
+    /// The first luma read is over (or given up): `true` when a hand-over waited for it and its first frame is due.
+    fn release_first(&mut self) -> bool {
+        std::mem::take(&mut self.first_waits)
+    }
+
     pub(super) fn look_changed(&self) -> bool {
         self.look_changed
     }
@@ -391,6 +456,7 @@ impl Refraction {
             self.hide_due,
             self.leave_due,
             self.read_due,
+            self.animating.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -440,7 +506,7 @@ impl GlassWindow {
     /// A dock animation draws a frame at every compositor frame while it runs (`on`): a backdrop frame that arrives
     /// then is only uploaded, and the animation's frame presents it. `false` when it ended.
     pub fn set_animating(&mut self, on: bool) {
-        self.refraction.animating_until = on.then(|| Instant::now() + ANIMATION_FRAME_GRACE);
+        self.refraction.animating.set(on, Instant::now());
     }
 
     /// A retry trigger (unlock, display change, a system change): a failed source starts again.
@@ -507,14 +573,32 @@ impl GlassWindow {
     /// Adopts what the source's start worker made. `false` when the start failed (the source is stopped, option B stays).
     fn poll_source_start(&mut self, now: Instant) -> bool {
         let Some(source) = self.refraction.source.as_mut() else { return true };
-        match source.poll_start() {
+        let polled = source.poll_start();
+        let again = source.is_starting();
+        match polled {
             Some(Err(e)) => {
                 log::warn!("refraction {:#x}: the source did not start: {e}; option B stays until the next trigger", self.hwnd());
                 let actions = self.refraction.machine.fail(Failure::SourceError);
                 self.run(actions, now);
                 false
             }
-            Some(Ok(())) | None => true,
+            // The worker is done (another one may have followed it): the wait for a first frame runs from here.
+            Some(Ok(())) => {
+                if again {
+                    self.refraction.machine.worker_started(now);
+                } else {
+                    self.refraction.machine.worker_done(now);
+                }
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// A start, a resume or a new region size made the source start a worker: the first-frame wait is for it.
+    fn note_worker(&mut self, now: Instant) {
+        if self.refraction.source.as_ref().is_some_and(ThumbnailMirror::is_starting) {
+            self.refraction.machine.worker_started(now);
         }
     }
 
@@ -531,6 +615,10 @@ impl GlassWindow {
         }
         if self.refraction.pace.take_due(now) {
             self.take_and_draw(now);
+        }
+        // A frame uploaded during a dock animation whose next tick never came.
+        if self.refraction.animating.take_due(now) && self.refraction.live() {
+            self.draw_frame();
         }
         if self.refraction.fade_due.is_some_and(|d| now + SLACK >= d) {
             self.step_fade(now);
@@ -605,6 +693,7 @@ impl GlassWindow {
         if resized {
             let actions = self.refraction.machine.region_resized(now);
             self.run(actions, now);
+            self.note_worker(now);
         }
     }
 
@@ -667,7 +756,11 @@ impl GlassWindow {
             hide: HideMode::Cloak,
             wake: Wake::new(crate::msgs::post_backdrop),
             gpu: Some(render.gpu_handles()),
-            options: MirrorOptions { capture_interval_100ns: CAPTURE_INTERVAL_100NS, ..MirrorOptions::default() },
+            // The capture keeps its default `MinUpdateInterval` (1 ms): any interval near the refresh period drops about
+            // one frame in five (LB2, `dbb_win::backdrop::feed`), and one longer than it beats against the display
+            // (1/60 s on a 120 or 144 Hz monitor delivered about 48 fps). The 60 fps pace is `pace` (`FrameCap`); the
+            // frames the source delivers beyond it coalesce in its mailbox and share one wake-up.
+            options: MirrorOptions::default(),
             tap: None,
         };
         let mut mirror = ThumbnailMirror::new();
@@ -685,6 +778,7 @@ impl GlassWindow {
                 self.refraction.grow = grow;
                 self.refraction.stats.started += 1;
                 self.refraction.scheme = SchemeState::new(self.app_look.scheme);
+                self.note_worker(now);
             }
             Err(e) => {
                 log::warn!("refraction {:#x}: the source did not start: {e}; option B stays until the next trigger", self.hwnd());
@@ -715,7 +809,9 @@ impl GlassWindow {
             log::warn!("refraction {:#x}: the source did not resume: {e}", self.hwnd());
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
+            return;
         }
+        self.note_worker(now);
     }
 
     /// What the source counted, for the log when it ends. Which windows were behind the glass is not logged at info
@@ -803,8 +899,9 @@ impl GlassWindow {
                     self.refraction.pace.done(now);
                     self.backdrop_new = true;
                     // A dock animation presents a frame at every compositor frame: this one rides on the next of them
-                    // instead of presenting twice in one.
-                    if !self.refraction.animating_until.is_some_and(|t| now < t) {
+                    // instead of presenting twice in one (`Animating` owes the draw at a deadline if that never comes).
+                    // A hand-over still waiting for its first luma presents nothing (`draw_frame`): `finish_first` does.
+                    if !self.refraction.animating.defers(now) {
                         self.draw_frame();
                     }
                     self.refraction.stats.drawn += 1;
@@ -982,7 +1079,7 @@ impl GlassWindow {
 
     /// The hand-over was waiting for the first luma: its frame is presented now.
     fn finish_first(&mut self) {
-        if std::mem::take(&mut self.refraction.first_waits) {
+        if self.refraction.release_first() {
             self.present_first();
         }
     }
@@ -1217,11 +1314,62 @@ mod tests {
         assert_eq!(frame_delay_for(10), frame_delay_for(30), "never longer than a 30 Hz frame");
     }
 
+    // dock animation and backdrop frames
+
     #[test]
-    fn the_capture_delivers_one_frame_per_cap_interval() {
-        assert_eq!(CAPTURE_INTERVAL_100NS, 166_667, "1/60 s in 100 ns units, rounded up");
-        let cap = Duration::from_secs_f64(1.0 / f64::from(FPS_CAP));
-        assert!(Duration::from_nanos(CAPTURE_INTERVAL_100NS as u64 * 100) >= cap);
+    fn a_frame_uploaded_during_an_animation_is_drawn_at_the_grace_deadline_if_no_tick_comes() {
+        let t0 = Instant::now();
+        let mut a = Animating::default();
+        assert!(!a.defers(t0), "no animation: draw now");
+        assert_eq!(a.deadline(), None);
+        a.set(true, t0);
+        assert!(a.defers(at(5, t0)), "rides on the animation's next frame");
+        let due = t0 + ANIMATION_FRAME_GRACE;
+        assert_eq!(a.deadline(), Some(due), "the draw is owed when the grace ends: the timer is armed for it");
+        // The animator was cancelled outside a frame: no tick, no `set` again.
+        assert!(!a.take_due(at(20, t0)), "not due yet");
+        assert!(a.take_due(due), "due: draw the waiting frame");
+        assert_eq!(a.deadline(), None, "once");
+        assert!(!a.take_due(due + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_running_animation_keeps_the_owed_draw_back_and_its_end_leaves_it_owed() {
+        let t0 = Instant::now();
+        let mut a = Animating::default();
+        a.set(true, t0);
+        assert!(a.defers(at(10, t0)));
+        // The animation ticks again before the deadline: the grace moves on, the draw with it.
+        a.set(true, at(40, t0));
+        assert!(!a.take_due(t0 + ANIMATION_FRAME_GRACE), "the animation still runs: its tick presents");
+        assert_eq!(a.deadline(), Some(at(40, t0) + ANIMATION_FRAME_GRACE));
+        // The animation ends: what it did not present is still owed.
+        a.set(false, at(60, t0));
+        assert!(a.deadline().is_some());
+        assert!(a.take_due(at(40, t0) + ANIMATION_FRAME_GRACE));
+        assert!(!a.defers(at(200, t0)), "after the end a frame is drawn at once");
+    }
+
+    #[test]
+    fn a_draw_owed_to_an_animation_arms_the_window_timer() {
+        let t0 = Instant::now();
+        let mut r = Refraction::default();
+        r.animating.set(true, t0);
+        assert!(r.animating.defers(t0));
+        assert_eq!(r.deadline(), Some(t0 + ANIMATION_FRAME_GRACE));
+        assert!(r.animating.take_due(t0 + ANIMATION_FRAME_GRACE));
+        assert_eq!(r.deadline(), None, "spent: the thread sleeps again");
+    }
+
+    #[test]
+    fn nothing_is_presented_while_the_hand_over_waits_for_its_first_luma() {
+        let mut r = Refraction::default();
+        assert!(!r.blocks_present());
+        r.first_waits = true;
+        assert!(r.blocks_present(), "a draw before the luma would show the old scheme, then again");
+        assert!(r.release_first(), "the luma is done: the first frame is presented now");
+        assert!(!r.blocks_present());
+        assert!(!r.release_first(), "once: no second 'live'");
     }
 
     // pinning

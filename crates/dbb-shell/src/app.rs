@@ -949,6 +949,9 @@ impl App {
                 if let (Some(dock), Some(to)) = (self.docks.first_mut(), target) {
                     log::info!("dock follows the cursor to {}", to.device);
                     self.dock_ui.move_to(dock, &to);
+                    // The slide began (its source pauses now, not a message later) or the dock jumped (animations off:
+                    // refraction is made again for its new monitor).
+                    self.sync_follow_after_slide();
                     self.apply_z_order();
                 }
             }

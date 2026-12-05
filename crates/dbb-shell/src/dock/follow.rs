@@ -205,6 +205,7 @@ mod tests {
             handle,
             rect: crate::bar::Rect { left, top: 0, right: left + 2560, bottom: 1440 },
             dpi: 96,
+            refresh_hz: 60,
             primary,
         }
     }

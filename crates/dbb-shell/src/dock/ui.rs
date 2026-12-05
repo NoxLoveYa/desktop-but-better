@@ -1339,6 +1339,7 @@ mod tests {
             handle: left as isize,
             rect: Rect { left, top: 0, right: left + 2560, bottom: 1440 },
             dpi,
+            refresh_hz: 60,
             primary: left == 0,
         }
     }

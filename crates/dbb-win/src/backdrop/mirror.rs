@@ -20,9 +20,9 @@
 //! owner adopts the result with [`ThumbnailMirror::poll_start`]. A command to the tracker (a new region, pause,
 //! resume) is posted and not waited for; a job that needs the tracker to have finished one waits itself.
 //!
-//! A job belongs to a *generation*: a suspend, a resume, a resize or a stop starts a new one, and the feed a job of
-//! an older generation made is dropped when it is adopted. The capture device and the ring survive the sessions of
-//! one mirror ([`FeedKeep`]).
+//! A job is made for a region: the feed it made is adopted only if the mirror still wants a session of that region
+//! (a suspend followed by a resume while it ran changes nothing, a resize or a stop does), and dropped otherwise. The
+//! capture device and the ring survive the sessions of one mirror ([`FeedKeep`]).
 
 use std::{
     sync::{
@@ -69,6 +69,12 @@ const ACK_TIMEOUT: Duration = Duration::from_millis(500);
 fn is_resize(old: Region, new: Region) -> bool {
     (old.w, old.h) != (new.w, new.h)
 }
+/// A finished job's feed is adopted when a session is still wanted, none runs and the ring of the job has the size of
+/// the region now (a move needs no new session, a suspend followed by a resume while the job ran needs no second one).
+fn job_is_current(job: Region, now: Region, want_feed: bool, has_feed: bool) -> bool {
+    want_feed && !has_feed && !is_resize(job, now)
+}
+
 /// The thumbnail mirror's tracker thread and what it shares.
 struct Tracking {
     watcher: WinEventWatcher,
@@ -94,7 +100,6 @@ struct TrackerSpec {
 
 /// What a worker thread is asked to do.
 struct JobSpec {
-    generation: u64,
     hwnd: isize,
     /// The size of the capture session's ring.
     region: Region,
@@ -111,7 +116,8 @@ struct JobSpec {
 
 /// What a worker thread made.
 struct JobDone {
-    generation: u64,
+    /// The region the capture session was made for.
+    region: Region,
     tracking: Option<Result<WatcherBox>>,
     feed: Option<Result<FeedBox>>,
     keep: FeedKeep,
@@ -152,8 +158,6 @@ pub struct ThumbnailMirror {
     tracker_commands: u64,
     /// The capture session is wanted (false while suspended).
     want_feed: bool,
-    /// Counts the changes that make a running job's feed obsolete.
-    generation: u64,
     job: Option<Job>,
     /// The capture device and ring between sessions; with the worker while a job runs.
     keep: Option<FeedKeep>,
@@ -187,7 +191,6 @@ impl ThumbnailMirror {
             counters: Arc::new(SourceCounters::default()),
             tracker_commands: 0,
             want_feed: false,
-            generation: 0,
             job: None,
             keep: Some(FeedKeep::default()),
             last_steps: Steps::default(),
@@ -260,7 +263,6 @@ impl ThumbnailMirror {
             return;
         };
         let spec = JobSpec {
-            generation: self.generation,
             hwnd: hwnd.0 as isize,
             region: self.region,
             shared,
@@ -327,7 +329,7 @@ impl ThumbnailMirror {
         if let Some(tracking) = done.tracking {
             self.adopt_tracking(tracking.map(|w| w.0)?);
         }
-        let current = done.generation == self.generation && self.want_feed && self.feed.is_none();
+        let current = job_is_current(done.region, self.region, self.want_feed, self.feed.is_some());
         match done.feed {
             Some(Ok(feed)) if current => self.feed = Some(feed.0),
             // Made for a state that is gone (suspended, resized, stopped meanwhile): dropped.
@@ -386,7 +388,6 @@ impl ThumbnailMirror {
         own.push(ctx.glass_hwnd);
         own.push(hwnd.0 as isize);
         let spec = JobSpec {
-            generation: self.generation,
             hwnd: hwnd.0 as isize,
             region,
             shared,
@@ -448,26 +449,35 @@ impl ThumbnailMirror {
 /// The worker: what a start costs, off the UI thread. The first job also makes the tracker thread (its first window
 /// list is the slow part), the others wait for the tracker to have finished the commands the UI thread posted.
 fn run_job(spec: JobSpec) -> JobDone {
-    let JobSpec { generation, hwnd, region, shared, tracker, ack, cfg, counters, mut keep, cancelled } = spec;
+    let JobSpec { hwnd, region, shared, tracker, ack, cfg, counters, mut keep, cancelled } = spec;
     let mut steps = Steps::default();
     let mut tracking = None;
+    // A stopped mirror does not wait for its worker: every slow step checks the flag first.
+    let stopped = || cancelled.load(Ordering::Acquire);
     // Thumbnails reach the mirror at the next DWM frame: a session that starts before that would deliver an empty
     // first frame.
     if let Some(t) = tracker {
         steps.time("dwm flush (window)", dwm_flush);
+        if stopped() {
+            return JobDone { region, tracking: None, feed: None, keep, steps };
+        }
         let started = steps.time("tracker thread", || start_tracking(t, shared.clone()));
         match started {
             Ok(watcher) => tracking = Some(Ok(WatcherBox(watcher))),
-            Err(e) => return JobDone { generation, tracking: Some(Err(e)), feed: None, keep, steps },
+            Err(e) => return JobDone { region, tracking: Some(Err(e)), feed: None, keep, steps },
         }
-        steps.time("dwm flush (thumbnails)", dwm_flush);
+        if !stopped() {
+            steps.time("dwm flush (thumbnails)", dwm_flush);
+        }
     } else {
         if !steps.time("tracker ack", || shared.wait_ack(ack, ACK_TIMEOUT)) {
             log::warn!("mirror: the tracker did not finish its commands in time; the session starts anyway");
         }
-        steps.time("dwm flush (thumbnails)", dwm_flush);
+        if !stopped() {
+            steps.time("dwm flush (thumbnails)", dwm_flush);
+        }
     }
-    let feed = if cancelled.load(Ordering::Acquire) {
+    let feed = if stopped() {
         None
     } else {
         let params = FeedParams {
@@ -482,7 +492,7 @@ fn run_job(spec: JobSpec) -> JobDone {
         };
         Some(WindowFeed::start(params, counters, &mut keep, &mut steps).map(FeedBox))
     };
-    JobDone { generation, tracking, feed, keep, steps }
+    JobDone { region, tracking, feed, keep, steps }
 }
 
 /// The tracker thread: WinEvent hooks and the thumbnails. It lays out for the region of `shared` as it is when the
@@ -555,8 +565,7 @@ impl BackdropSource for ThumbnailMirror {
         }
         self.post(Command::Region);
         if resized {
-            // A running job (or session) was made for the old size.
-            self.generation += 1;
+            // A running job (or session) was made for the old size (`job_is_current`).
             self.stop_feed();
             // Suspended: `resume` starts a session for `self.region`.
             self.ensure_job();
@@ -582,7 +591,6 @@ impl BackdropSource for ThumbnailMirror {
             return;
         }
         self.want_feed = false;
-        self.generation += 1;
         self.stop_feed();
         self.post(Command::Pause);
     }
@@ -594,7 +602,6 @@ impl BackdropSource for ThumbnailMirror {
             return Ok(());
         }
         self.want_feed = true;
-        self.generation += 1;
         self.post(Command::Resume);
         self.ensure_job();
         Ok(())
@@ -614,7 +621,6 @@ impl BackdropSource for ThumbnailMirror {
 
     fn stop(&mut self) {
         self.want_feed = false;
-        self.generation += 1;
         if let Some(job) = self.job.take() {
             // The worker is not waited for (it would block the UI thread for the rest of a start): it sees the flag,
             // drops what it made on its own thread and finds nobody listening.
@@ -647,6 +653,20 @@ mod tests {
         assert!(!is_resize(a, Region { x: 50, y: -8, ..a }));
         assert!(is_resize(a, Region { w: 301, ..a }));
         assert!(is_resize(a, Region { h: 59, ..a }));
+    }
+
+    #[test]
+    fn a_job_is_adopted_unless_its_session_is_no_longer_wanted() {
+        let a = Region { x: 0, y: 0, w: 300, h: 60 };
+        assert!(job_is_current(a, a, true, false));
+        // A suspend and a resume while the job ran leave the same want: no wasted start.
+        assert!(job_is_current(a, a, true, false));
+        // Suspended (or stopped) at the end, a session already running, or another size: dropped.
+        assert!(!job_is_current(a, a, false, false));
+        assert!(!job_is_current(a, a, true, true));
+        assert!(!job_is_current(a, Region { w: 301, ..a }, true, false));
+        // A move keeps the size: the ring of the job still fits.
+        assert!(job_is_current(a, Region { x: 40, y: -8, ..a }, true, false));
     }
 
     #[test]

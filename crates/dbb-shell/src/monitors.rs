@@ -28,25 +28,28 @@ pub struct MonitorDesc {
     pub rect: Rect,
     /// Effective DPI (96 = 100 %).
     pub dpi: u32,
+    /// The display's refresh rate when it was enumerated, never 0 ([`refresh_or_default`]); a display change
+    /// (`WM_DISPLAYCHANGE`) enumerates again.
+    pub refresh_hz: u32,
     pub primary: bool,
 }
 
 impl MonitorDesc {
     fn same(&self, other: &Self) -> bool {
-        self.rect == other.rect && self.dpi == other.dpi && self.primary == other.primary
+        self.rect == other.rect && self.dpi == other.dpi && self.primary == other.primary && self.refresh_hz == other.refresh_hz
     }
 
-    /// For `dbb_win::backdrop::fullscreen` and friends. `refresh_hz` is the display's current rate, never 0: the
-    /// backdrop's window animation counts in compositor frames of `1000 / refresh_hz` ms.
+    /// For `dbb_win::backdrop::fullscreen` and friends: no system call (it is asked per bar per sync). `refresh_hz` is
+    /// the display's rate as enumerated, never 0: the backdrop's window animation counts in compositor frames of
+    /// `1000 / refresh_hz` ms.
     pub fn info(&self) -> dbb_win::monitor::MonitorInfo {
-        let refresh_hz = dbb_win::monitor::monitor_info(HMONITOR(self.handle as *mut c_void)).map_or(0, |m| m.refresh_hz);
         dbb_win::monitor::MonitorInfo {
             handle: self.handle,
             x: self.rect.left,
             y: self.rect.top,
             w: self.rect.width().max(0) as u32,
             h: self.rect.height().max(0) as u32,
-            refresh_hz: refresh_or_default(refresh_hz),
+            refresh_hz: self.refresh_hz,
         }
     }
 }
@@ -73,6 +76,8 @@ pub enum Change {
     Rescaled(String),
     /// The device became the primary monitor.
     PrimaryChanged(String),
+    /// Same device, other refresh rate (the sources are made again for it).
+    Refreshed(String),
 }
 
 /// What changed from `old` to `new`, in the order added, removed, then per device moved, rescaled, primary.
@@ -103,6 +108,9 @@ pub fn diff(old: &[MonitorDesc], new: &[MonitorDesc]) -> Vec<Change> {
         }
         if m.primary && !o.primary {
             out.push(Change::PrimaryChanged(m.device.clone()));
+        }
+        if o.refresh_hz != m.refresh_hz {
+            out.push(Change::Refreshed(m.device.clone()));
         }
     }
     out
@@ -263,11 +271,14 @@ fn describe(handle: isize) -> Option<MonitorDesc> {
         _ => 96,
     };
     let r = info.monitorInfo.rcMonitor;
+    // A system that does not say (a failed call) is taken as 60 Hz until the next enumeration.
+    let refresh_hz = refresh_or_default(dbb_win::monitor::monitor_info(monitor).map_or(0, |m| m.refresh_hz));
     Some(MonitorDesc {
         device,
         handle,
         rect: Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
         dpi,
+        refresh_hz,
         primary: info.monitorInfo.dwFlags & PRIMARY_FLAG != 0,
     })
 }
@@ -282,6 +293,7 @@ mod tests {
             handle: left as isize,
             rect: Rect { left, top: 0, right, bottom: 1440 },
             dpi,
+            refresh_hz: 60,
             primary,
         }
     }
@@ -331,16 +343,26 @@ mod tests {
     }
 
     #[test]
-    fn the_info_for_a_source_always_has_a_refresh_rate() {
-        // A handle the system does not know: the default, never 0 (a 0 makes a compositor frame 1000 ms).
-        let unknown = m("D9", 0, 100, 96, false).info();
-        assert_eq!(unknown.refresh_hz, DEFAULT_REFRESH_HZ);
-        assert_eq!(refresh_or_default(0), 60);
+    fn the_info_for_a_source_always_has_a_refresh_rate_and_asks_the_system_for_nothing() {
+        // What was enumerated is what the source gets, with no call per use.
+        let mut desc = m("D9", 0, 100, 96, false);
+        desc.refresh_hz = 144;
+        assert_eq!(desc.info().refresh_hz, 144);
+        // Never 0 (a 0 makes a compositor frame 1000 ms).
+        assert_eq!(refresh_or_default(0), DEFAULT_REFRESH_HZ);
         assert_eq!(refresh_or_default(144), 144);
-        // A real monitor reports its own rate.
+        // A real monitor reports its own rate once, at enumeration.
         for desc in enumerate() {
-            assert!(desc.info().refresh_hz > 0, "{desc:?}");
+            assert!(desc.refresh_hz > 0 && desc.info().refresh_hz == desc.refresh_hz, "{desc:?}");
         }
+    }
+
+    #[test]
+    fn a_new_refresh_rate_is_a_change_so_the_sources_start_again_for_it() {
+        let mut new = two();
+        new[1].refresh_hz = 144;
+        assert_eq!(diff(&two(), &new), [Change::Refreshed("D2".into())]);
+        assert!(diff(&new, &new).is_empty());
     }
 
     #[test]
