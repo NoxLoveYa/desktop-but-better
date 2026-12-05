@@ -26,9 +26,11 @@
 //! At most one message is in flight: the clock posts the next one only after the handler has called
 //! [`FrameClock::ack`], so a slow UI thread skips frames and never builds up a queue. A frame that stays
 //! unacknowledged for [`ACK_TIMEOUT`] (250 ms) is given up: the next tick posts again, so a lost message
-//! cannot freeze the animations for good. The message
-//! carries the frame: `WPARAM` the [`Frame::target`] (QPC, 100 ns), `LPARAM` the period and the timeout
-//! flag; read them with [`Frame::from_message`].
+//! cannot freeze the animations for good. Each posted frame has a generation number (the high half of `LPARAM`); the
+//! acknowledgement of an older frame that arrives late, after the clock posted again, releases nothing and tells the
+//! handler to skip it ([`FrameClock::ack`]). The message
+//! carries the frame: `WPARAM` the [`Frame::target`] (QPC, 100 ns), the low half of `LPARAM` the period and the
+//! timeout flag; read them with [`Frame::from_message`].
 
 use std::{
     sync::{
@@ -113,19 +115,32 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The `(WPARAM, LPARAM)` of the message.
+    /// The `(WPARAM, LPARAM)` of the message, generation 0.
     pub fn to_message(self) -> (WPARAM, LPARAM) {
+        self.to_message_generation(0)
+    }
+
+    /// The `(WPARAM, LPARAM)` of the message of frame number `generation` (the high half of `LPARAM`; the low half
+    /// holds the period and the timeout flag).
+    pub fn to_message_generation(self, generation: u32) -> (WPARAM, LPARAM) {
         let low = (self.period.clamp(0, i64::from(i32::MAX)) << 1) | i64::from(self.from_timeout);
-        (WPARAM(self.target as usize), LPARAM(low as isize))
+        let lparam = (u64::from(generation) << 32) | low as u64;
+        (WPARAM(self.target as usize), LPARAM(lparam as isize))
     }
 
     /// The frame a message carries.
     pub fn from_message(wparam: WPARAM, lparam: LPARAM) -> Self {
+        let low = lparam.0 as u64 & 0xFFFF_FFFF;
         Self {
             target: wparam.0 as i64,
-            period: (lparam.0 as i64) >> 1,
-            from_timeout: lparam.0 & 1 != 0,
+            period: (low >> 1) as i64,
+            from_timeout: low & 1 != 0,
         }
+    }
+
+    /// The generation a message carries: which posted frame it is ([`FrameClock::ack`]).
+    pub fn generation(lparam: LPARAM) -> u32 {
+        ((lparam.0 as u64) >> 32) as u32
     }
 }
 
@@ -296,8 +311,9 @@ pub struct Stats {
 struct Shared {
     count: RunCount,
     quit: AtomicBool,
-    /// A message is in flight and has not been acknowledged.
-    pending: AtomicBool,
+    /// Bit 0: the latest posted frame has not been acknowledged. The rest: the generation of the latest posted frame
+    /// (one word, so an acknowledgement and a post cannot interleave).
+    flight: AtomicU64,
     /// When the message in flight was posted (QPC, 100 ns). Written by the clock thread only.
     posted_at: AtomicI64,
     resent: AtomicU64,
@@ -306,6 +322,44 @@ struct Shared {
     clock_ticks: AtomicU64,
     timeout_ticks: AtomicU64,
     skipped: AtomicU64,
+}
+
+impl Shared {
+    /// The latest posted frame has not been acknowledged.
+    fn pending(&self) -> bool {
+        self.flight.load(Ordering::SeqCst) & 1 != 0
+    }
+
+    /// Nothing is in flight (the clock parked).
+    fn clear_pending(&self) {
+        self.flight.fetch_and(!1, Ordering::SeqCst);
+    }
+
+    /// The clock thread posts a new frame: its generation (the low 32 bits go in the message) and whether the
+    /// previous frame was still unacknowledged.
+    fn begin_post(&self) -> (u32, bool) {
+        let old = self
+            .flight
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |f| Some(((f >> 1).wrapping_add(1) << 1) | 1))
+            .unwrap_or_default();
+        ((old >> 1).wrapping_add(1) as u32, old & 1 != 0)
+    }
+
+    /// The handler of frame `generation` is done. Only the latest posted frame clears the flag: an older one that
+    /// arrives late (the UI thread was blocked, the clock posted again) must not release the clock while the newer
+    /// frame is still queued. `false`: it is an older frame; the handler returns without drawing.
+    fn ack(&self, generation: u32) -> bool {
+        let mut f = self.flight.load(Ordering::SeqCst);
+        loop {
+            if (f >> 1) as u32 != generation {
+                return false;
+            }
+            match self.flight.compare_exchange(f, f & !1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => f = now,
+            }
+        }
+    }
 }
 
 /// `DCompositionWaitForCompositorClock(count, handles, timeout_ms)`: `WAIT_OBJECT_0 + index` when one of
@@ -398,10 +452,15 @@ impl FrameClock {
     }
 
     /// The handler of the frame message is done with it: the next frame may be posted. Call it first
-    /// thing in the handler (a frame that arrives while the handler works is then posted and handled
-    /// right after it, one that cannot be handled in time is skipped, not queued).
-    pub fn ack(&self) {
-        self.shared.pending.store(false, Ordering::SeqCst);
+    /// thing in the handler, with the message's `lparam` (a frame that arrives while the handler works is then
+    /// posted and handled right after it, one that cannot be handled in time is skipped, not queued).
+    ///
+    /// Returns `false` for a frame that is not the latest one posted: the clock posted again while the UI thread was
+    /// blocked, and this older message arrived late. It does not release the clock (the newer frame is still queued)
+    /// and the handler returns without drawing.
+    #[must_use]
+    pub fn ack(&self, lparam: LPARAM) -> bool {
+        self.shared.ack(Frame::generation(lparam))
     }
 
     /// The counters of the thread.
@@ -478,7 +537,7 @@ fn clock_thread(ctx: ThreadContext) {
         if !shared.count.is_running() {
             // Parked: no wake-up until an animation starts (or the clock is stopped).
             pacer.parked();
-            shared.pending.store(false, Ordering::SeqCst);
+            shared.clear_pending();
             // SAFETY: event is live for the thread's life.
             unsafe { WaitForSingleObject(event, INFINITE) };
             continue;
@@ -529,7 +588,7 @@ fn clock_thread(ctx: ThreadContext) {
             frame.target = qpc_100ns();
         }
         let overdue = match ack_state(
-            shared.pending.load(Ordering::SeqCst),
+            shared.pending(),
             woke_at,
             shared.posted_at.load(Ordering::SeqCst),
         ) {
@@ -548,15 +607,15 @@ fn clock_thread(ctx: ThreadContext) {
                 continue;
             }
         }
-        if shared.pending.swap(true, Ordering::SeqCst) && !overdue {
-            continue;
-        }
-        if overdue {
+        // Only this thread sets the flag, so a tick that was free (or overdue) is still one here. An acknowledgement
+        // that landed during the delay above is not a resend: count one only when the old frame was still in flight.
+        shared.posted_at.store(qpc_100ns(), Ordering::SeqCst);
+        let (generation, was_pending) = shared.begin_post();
+        if overdue && was_pending {
             let n = shared.resent.fetch_add(1, Ordering::Relaxed) + 1;
             log::warn!("frame clock: the last frame was not acknowledged for {} ms; posting again ({n} so far)", ACK_TIMEOUT / 10_000);
         }
-        shared.posted_at.store(qpc_100ns(), Ordering::SeqCst);
-        let (wparam, lparam) = frame.to_message();
+        let (wparam, lparam) = frame.to_message_generation(generation);
         // SAFETY: a plain call; a window that is gone makes it fail, which is handled below.
         let posted =
             unsafe { PostMessageW(Some(HWND(ctx.hwnd as *mut _)), ctx.message, wparam, lparam) };
@@ -564,7 +623,7 @@ fn clock_thread(ctx: ThreadContext) {
             shared.posted.fetch_add(1, Ordering::Relaxed);
         } else {
             // Nobody will acknowledge it.
-            shared.pending.store(false, Ordering::SeqCst);
+            shared.ack(generation);
         }
     }
 }
@@ -683,6 +742,61 @@ mod tests {
             let (w, l) = frame.to_message();
             assert_eq!(Frame::from_message(w, l), frame);
         }
+    }
+
+    #[test]
+    fn the_generation_travels_next_to_the_frame() {
+        let frame = Frame { target: 99, period: i64::from(i32::MAX), from_timeout: true };
+        for generation in [0, 1, 0x7FFF_FFFF, u32::MAX] {
+            let (w, l) = frame.to_message_generation(generation);
+            assert_eq!(Frame::from_message(w, l), frame);
+            assert_eq!(Frame::generation(l), generation);
+        }
+        assert_eq!(Frame::generation(frame.to_message().1), 0);
+    }
+
+    #[test]
+    fn only_the_latest_frame_releases_the_clock() {
+        let s = Shared::default();
+        assert!(!s.pending());
+        let (g1, was) = s.begin_post();
+        assert!((g1, was, s.pending()) == (1, false, true));
+        // The UI thread is blocked; the clock posts again after the timeout.
+        let (g2, was) = s.begin_post();
+        assert!((g2, was) == (2, true), "the first frame was still in flight");
+        // The old frame is handled late: it neither releases the clock nor draws.
+        assert!(!s.ack(g1));
+        assert!(s.pending(), "the newer frame is still queued: the next tick must not post a third");
+        assert_eq!(ack_state(s.pending(), 10, 10), AckState::Waiting);
+        // The newer one does.
+        assert!(s.ack(g2));
+        assert!(!s.pending());
+        // A second acknowledgement of the same frame changes nothing.
+        let (g3, was) = s.begin_post();
+        assert!((g3, was) == (3, false));
+        assert!(!s.ack(g2) && s.pending());
+    }
+
+    #[test]
+    fn an_acknowledgement_between_the_check_and_the_post_is_not_a_resend() {
+        let s = Shared::default();
+        let (g1, _) = s.begin_post();
+        // The tick saw the frame overdue; the handler acknowledged it before the clock posted.
+        assert!(s.ack(g1));
+        let (_, was_pending) = s.begin_post();
+        assert!(!was_pending, "nothing was in flight any more: not counted as a resend");
+    }
+
+    #[test]
+    fn a_post_that_failed_is_given_back() {
+        let s = Shared::default();
+        let (g, _) = s.begin_post();
+        // The clock thread acknowledges the frame nobody will receive.
+        assert!(s.ack(g));
+        assert!(!s.pending());
+        s.begin_post();
+        s.clear_pending();
+        assert!(!s.pending(), "a parked clock has nothing in flight");
     }
 
     #[test]

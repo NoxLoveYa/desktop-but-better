@@ -83,10 +83,8 @@ impl ClockControl for Clock {
             c.release();
         }
     }
-    fn ack(&self) {
-        if let Some(c) = &*self.0 {
-            c.ack();
-        }
+    fn ack(&self, lparam: LPARAM) -> bool {
+        (*self.0).as_ref().is_none_or(|c| c.ack(lparam))
     }
 }
 
@@ -488,7 +486,10 @@ impl DockUi {
     /// One frame of the shared clock: acknowledged once, then every dock that animates advances and draws; the others
     /// do nothing.
     fn on_frame(&mut self, bars: &mut [BarWindow], monitors: &[MonitorDesc], wparam: usize, lparam: isize) {
-        self.clock.ack();
+        if !self.clock.ack(LPARAM(lparam)) {
+            // An older frame than the latest posted, arriving late: the newer one draws.
+            return;
+        }
         let target = ClockFrame::from_message(WPARAM(wparam), LPARAM(lparam)).target;
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {

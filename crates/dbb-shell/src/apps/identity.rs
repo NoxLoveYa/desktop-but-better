@@ -4,8 +4,9 @@
 //! (`QueryFullProcessImageNameW`), else the process id. [`resolve`] is the pure rule; the rest reads the system.
 //! Every call takes a window handle by value and treats a vanished window as "no answer".
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::{
     core::PWSTR,
@@ -125,10 +126,11 @@ pub(crate) fn process_aumid(pid: u32) -> Option<String> {
 }
 
 /// The AUMID of a window: its own property, else the one of its process when that is packaged. Never blocks the
-/// calling thread for long and never pumps its messages ([`window_aumid_probe`]); a window that is too slow to answer
-/// has its process's AUMID, if any.
+/// calling thread for long and never pumps its messages ([`probe`]); a window that is too slow to answer has its
+/// process's AUMID, if any. It looks at an answer the tracker has not taken yet but never uses it up: the tracker's
+/// [`window_aumid_probe`] is the only reader that consumes one.
 pub(crate) fn window_aumid(h: HWND) -> Option<String> {
-    match window_aumid_probe(h) {
+    match probe(h, false) {
         Aumid::Found(a) => a,
         Aumid::Slow => process_aumid(process_id(h)),
     }
@@ -140,14 +142,27 @@ pub(crate) enum Aumid {
     /// The window's identity: its AUMID, or none.
     Found(Option<String>),
     /// The window did not answer in time (it is busy, usually still starting). The answer is kept when it arrives and
-    /// the tracker is told ([`set_notify`], [`take_ready`]).
+    /// the tracker is told ([`set_notify`], [`take_ready`]). After [`SLOW_FALLBACK`] of this the window is given its
+    /// process's AUMID instead (`Found`), so a hung app still shows in the dock.
     Slow,
 }
 
-/// How long the calling thread waits for the property store of a window.
-const AUMID_WAIT: Duration = Duration::from_millis(150);
+/// How long the UI thread waits for the property store of a window: a window that is up answers in well under a
+/// millisecond; one that does not is read on, and the tracker hears of the answer.
+const AUMID_WAIT: Duration = Duration::from_millis(5);
+/// How long a window may stay [`Aumid::Slow`] before it is resolved without its property store.
+const SLOW_FALLBACK: Duration = Duration::from_secs(2);
+/// Most `dbb-aumid` threads at once (each can block forever in a hung app).
+const MAX_WORKERS: usize = 4;
+/// Requests that wait for a free worker; more are turned away as slow.
+const MAX_QUEUED: usize = 16;
 /// Answers kept for windows whose caller stopped waiting.
 const LATE_KEEP: usize = 64;
+/// Windows remembered as slow.
+const SLOW_KEEP: usize = 256;
+
+/// A window and the process it belonged to when it was asked about (a handle can be reused by another process).
+type Key = (isize, u32);
 
 /// The meeting point of the thread that asks and the worker that reads the property store.
 #[derive(Debug)]
@@ -163,6 +178,11 @@ struct Meeting(Mutex<Slot>, Condvar);
 impl Meeting {
     fn new() -> Self {
         Self(Mutex::new(Slot::Waiting), Condvar::new())
+    }
+
+    /// A meeting nobody waits at (a queued request).
+    fn abandoned() -> Self {
+        Self(Mutex::new(Slot::Abandoned), Condvar::new())
     }
 
     /// The worker has the answer. `Err` gives it back when the asker is gone.
@@ -187,19 +207,194 @@ impl Meeting {
     }
 }
 
-/// What came after its asker stopped waiting.
-struct Late {
-    /// Windows with a read under way: a second ask does not start another read (a hung app would pile up threads).
-    in_flight: Vec<isize>,
-    /// The answers, oldest first.
-    answers: Vec<(isize, Option<String>)>,
-    /// Windows with an answer the tracker has not been told about.
-    ready: Vec<isize>,
-    /// The window and message that tell the tracker.
-    notify: Option<(isize, u32)>,
+/// A window the tracker was turned away from.
+struct SlowSince {
+    key: Key,
+    since: Instant,
+    /// The watcher put it in `ready` when [`SLOW_FALLBACK`] ran out.
+    fired: bool,
 }
 
-static LATE: Mutex<Late> = Mutex::new(Late { in_flight: Vec::new(), answers: Vec::new(), ready: Vec::new(), notify: None });
+/// What [`Late::begin`] decided for a request.
+#[derive(Debug, PartialEq, Eq)]
+enum Begin {
+    /// An answer that was kept.
+    Answer(Option<String>),
+    /// Slow for [`SLOW_FALLBACK`]: resolve without the property store.
+    Fallback,
+    /// Not now: a read of this process is running, or every worker is busy and the queue is full.
+    Slow,
+    /// Read it on a new worker and wait [`AUMID_WAIT`] for it.
+    Spawn,
+    /// Waits in the queue for a worker; nobody waits for it.
+    Queued,
+}
+
+/// Reads that outlive their asker, and the bookkeeping that keeps them bounded.
+struct Late {
+    /// Reads running or queued. A second request for the same process does not start another read (a hung app would
+    /// pile up threads, and every window of it would hang the UI thread in turn).
+    in_flight: Vec<Key>,
+    /// Requests waiting for a worker, oldest first.
+    queue: VecDeque<Key>,
+    /// Worker threads alive.
+    workers: usize,
+    /// The answers, oldest first.
+    answers: Vec<(Key, Option<String>)>,
+    /// Windows with an answer, or a fallback due, that the tracker has not been told about.
+    ready: Vec<Key>,
+    /// Windows that were answered `Slow` and not yet resolved.
+    slow: Vec<SlowSince>,
+    /// The window and message that tell the tracker.
+    notify: Option<(isize, u32)>,
+    /// The watcher thread (it wakes the tracker when a slow window's time is up) is running.
+    watching: bool,
+}
+
+impl Late {
+    const fn new() -> Self {
+        Self {
+            in_flight: Vec::new(),
+            queue: VecDeque::new(),
+            workers: 0,
+            answers: Vec::new(),
+            ready: Vec::new(),
+            slow: Vec::new(),
+            notify: None,
+            watching: false,
+        }
+    }
+
+    /// Decides a request for `key` at `now`. `consume`: the tracker asks (it takes the answer, queues, and counts the
+    /// window as slow); otherwise it is a look that leaves everything as it is.
+    fn begin(&mut self, key: Key, consume: bool, now: Instant) -> Begin {
+        if let Some(i) = self.answers.iter().position(|(k, _)| *k == key) {
+            if !consume {
+                return Begin::Answer(self.answers[i].1.clone());
+            }
+            self.slow.retain(|s| s.key != key);
+            self.ready.retain(|k| *k != key);
+            return Begin::Answer(self.answers.remove(i).1);
+        }
+        if self.slow.iter().any(|s| s.key == key && now.saturating_duration_since(s.since) >= SLOW_FALLBACK) {
+            if consume {
+                self.slow.retain(|s| s.key != key);
+            }
+            return Begin::Fallback;
+        }
+        if self.in_flight.iter().any(|k| k.1 == key.1) {
+            if consume {
+                self.mark_slow(key, now);
+            }
+            return Begin::Slow;
+        }
+        if self.workers < MAX_WORKERS {
+            self.in_flight.push(key);
+            self.workers += 1;
+            return Begin::Spawn;
+        }
+        if !consume {
+            return Begin::Slow;
+        }
+        self.mark_slow(key, now);
+        if self.queue.len() < MAX_QUEUED {
+            self.in_flight.push(key);
+            self.queue.push_back(key);
+            return Begin::Queued;
+        }
+        Begin::Slow
+    }
+
+    fn mark_slow(&mut self, key: Key, now: Instant) {
+        if self.slow.iter().any(|s| s.key == key) {
+            return;
+        }
+        if self.slow.len() >= SLOW_KEEP {
+            self.slow.remove(0);
+        }
+        self.slow.push(SlowSince { key, since: now, fired: false });
+    }
+
+    /// `true` when the watcher must be started (and is then counted as running).
+    fn want_watcher(&mut self) -> bool {
+        let wanted = !self.watching && self.slow.iter().any(|s| !s.fired);
+        self.watching |= wanted;
+        wanted
+    }
+
+    /// Slow windows whose time is up are put in `ready`. Returns how long until the next one is due (`None`: none is
+    /// waiting) and whether `ready` grew.
+    fn expire(&mut self, now: Instant) -> (Option<Duration>, bool) {
+        let mut next: Option<Duration> = None;
+        let mut grew = false;
+        for s in self.slow.iter_mut().filter(|s| !s.fired) {
+            let age = now.saturating_duration_since(s.since);
+            if age >= SLOW_FALLBACK {
+                s.fired = true;
+                if !self.ready.contains(&s.key) {
+                    self.ready.push(s.key);
+                    grew = true;
+                }
+            } else {
+                let left = SLOW_FALLBACK - age;
+                next = Some(next.map_or(left, |n| n.min(left)));
+            }
+        }
+        (next, grew)
+    }
+
+    /// The worker is done with `key`: `delivered` is `Err(answer)` when the asker had given up. Returns whether
+    /// `ready` grew.
+    fn finished(&mut self, key: Key, delivered: Result<(), Option<String>>) -> bool {
+        self.in_flight.retain(|k| *k != key);
+        let mut grew = false;
+        match delivered {
+            Ok(()) => self.slow.retain(|s| s.key != key),
+            Err(answer) => {
+                self.answers.retain(|(k, _)| *k != key);
+                self.answers.push((key, answer));
+                if self.answers.len() > LATE_KEEP {
+                    self.answers.remove(0);
+                }
+                if !self.ready.contains(&key) {
+                    self.ready.push(key);
+                    grew = true;
+                }
+            }
+        }
+        // Windows of the same process that were turned away while this read ran can ask for themselves now.
+        let siblings: Vec<Key> = self
+            .slow
+            .iter()
+            .map(|s| s.key)
+            .filter(|k| k.1 == key.1 && *k != key && !self.in_flight.contains(k) && !self.ready.contains(k))
+            .collect();
+        grew |= !siblings.is_empty();
+        self.ready.extend(siblings);
+        grew
+    }
+
+    /// A worker finished a read: the next queued request, or `None` (the worker ends and is no longer counted).
+    fn next_job(&mut self) -> Option<Key> {
+        let next = self.queue.pop_front();
+        if next.is_none() {
+            self.workers = self.workers.saturating_sub(1);
+        }
+        next
+    }
+
+    /// The window is gone: nothing about it is kept (a read that is running ends by itself).
+    fn forget(&mut self, hwnd: isize) {
+        self.answers.retain(|(k, _)| k.0 != hwnd);
+        self.ready.retain(|k| k.0 != hwnd);
+        self.slow.retain(|s| s.key.0 != hwnd);
+        let dropped: Vec<Key> = self.queue.iter().copied().filter(|k| k.0 == hwnd).collect();
+        self.queue.retain(|k| k.0 != hwnd);
+        self.in_flight.retain(|k| !dropped.contains(k));
+    }
+}
+
+static LATE: Mutex<Late> = Mutex::new(Late::new());
 
 fn late() -> std::sync::MutexGuard<'static, Late> {
     LATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -210,73 +405,137 @@ pub(crate) fn set_notify(hwnd: isize, msg: u32) {
     late().notify = (hwnd != 0).then_some((hwnd, msg));
 }
 
-/// The windows that answered after their asker stopped waiting; ask again ([`window_aumid_probe`] has the answer).
+/// The windows that answered after their asker stopped waiting, or whose slow time ran out; the tracker asks again
+/// ([`window_aumid_probe`] has the answer or the fallback).
 pub(crate) fn take_ready() -> Vec<Hwnd> {
-    std::mem::take(&mut late().ready)
+    let mut hwnds: Vec<Hwnd> = std::mem::take(&mut late().ready).into_iter().map(|k| k.0).collect();
+    hwnds.dedup();
+    hwnds
 }
 
-/// The worker's end: hand the answer over, or keep it for the next ask and tell the tracker.
-fn finish(key: isize, meeting: &Meeting, answer: Option<String>) {
-    let delivered = meeting.deliver(answer);
-    let notify = {
-        let mut l = late();
-        l.in_flight.retain(|k| *k != key);
-        let Err(answer) = delivered else { return };
-        l.answers.push((key, answer));
-        if l.answers.len() > LATE_KEEP {
-            l.answers.remove(0);
-        }
-        if !l.ready.contains(&key) {
-            l.ready.push(key);
-        }
-        l.notify
-    };
+/// A window is gone: its kept answer and its wait are dropped.
+pub(crate) fn forget(h: Hwnd) {
+    late().forget(h);
+}
+
+fn tell(notify: Option<(isize, u32)>) {
     if let Some((hwnd, msg)) = notify {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine (the tracker looks at `ready` on
+        // its next turn anyway).
         let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
     }
 }
 
-/// The AUMID of a window (its property, else its process's) read on a worker thread of its own, waited for at most
+/// The worker's end: hand the answer over, or keep it for the next ask and tell the tracker.
+fn finish(key: Key, meeting: &Meeting, answer: Option<String>) {
+    let delivered = meeting.deliver(answer);
+    let notify = {
+        let mut l = late();
+        l.finished(key, delivered).then_some(l.notify).flatten()
+    };
+    tell(notify);
+}
+
+/// A worker thread: reads `first`, then whatever waits in the queue, then ends.
+fn worker(first: (Key, Arc<Meeting>)) {
+    // SAFETY: balanced below; the shell's property handlers expect an STA.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let mut job = Some(first);
+    while let Some((key, meeting)) = job {
+        let answer = aumid(HWND(key.0 as *mut _));
+        finish(key, &meeting, answer);
+        job = late().next_job().map(|k| (k, Arc::new(Meeting::abandoned())));
+    }
+    if com {
+        // SAFETY: pairs with the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Wakes the tracker when a slow window's [`SLOW_FALLBACK`] is up (nothing else would: a window that never answers
+/// sends no event). One thread at most; it ends when no slow window waits.
+fn watch() {
+    loop {
+        let (wait, notify) = {
+            let mut l = late();
+            let (wait, grew) = l.expire(Instant::now());
+            l.watching = wait.is_some();
+            (wait, grew.then_some(l.notify).flatten())
+        };
+        tell(notify);
+        match wait {
+            Some(d) => std::thread::sleep(d),
+            None => return,
+        }
+    }
+}
+
+fn start_watcher() {
+    if let Err(e) = std::thread::Builder::new().name("dbb-aumid-watch".into()).spawn(watch) {
+        log::warn!("identity watcher: {e}");
+        late().watching = false;
+    }
+}
+
+/// The tracker's read of the AUMID of a window: it takes a kept answer (used once). See [`probe`].
+pub(crate) fn window_aumid_probe(h: HWND) -> Aumid {
+    probe(h, true)
+}
+
+/// The AUMID of a window (its property, else its process's) read on a worker thread, waited for at most
 /// [`AUMID_WAIT`] without pumping messages. The property store of another process's window answers through COM; asked
 /// on the UI thread (an STA) a call that waits on a busy app runs a message loop, and our window procedure is entered
-/// again inside the handler that asked.
-pub(crate) fn window_aumid_probe(h: HWND) -> Aumid {
-    let key = h.0 as isize;
-    {
+/// again inside the handler that asked. A read of the same process that is still running, or four reads running,
+/// answers [`Aumid::Slow`] at once; `consume` is the tracker's (see [`Late::begin`]).
+fn probe(h: HWND, consume: bool) -> Aumid {
+    let pid = process_id(h);
+    if pid == 0 {
+        // The window is gone.
+        return Aumid::Found(None);
+    }
+    let key: Key = (h.0 as isize, pid);
+    let (begin, watch) = {
         let mut l = late();
-        if let Some(i) = l.answers.iter().position(|(k, _)| *k == key) {
-            let (_, answer) = l.answers.remove(i);
-            drop(l);
-            return Aumid::Found(answer.or_else(|| process_aumid(process_id(h))));
-        }
-        if l.in_flight.contains(&key) {
-            return Aumid::Slow;
-        }
-        l.in_flight.push(key);
+        let begin = l.begin(key, consume, Instant::now());
+        (begin, l.want_watcher())
+    };
+    if watch {
+        start_watcher();
     }
-    let meeting = Arc::new(Meeting::new());
-    let worker = meeting.clone();
-    let spawned = std::thread::Builder::new().name("dbb-aumid".into()).spawn(move || {
-        // SAFETY: balanced below; the shell's property handlers expect an STA.
-        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        let answer = aumid(HWND(key as *mut _));
-        if com {
-            // SAFETY: pairs with the successful `CoInitializeEx` above.
-            unsafe { CoUninitialize() };
+    match begin {
+        Begin::Answer(answer) => Aumid::Found(answer.or_else(|| process_aumid(pid))),
+        Begin::Fallback => {
+            log::warn!("window {:#x} (process {pid}) did not answer for its AppUserModelID in {} s; using its process's", key.0, SLOW_FALLBACK.as_secs());
+            Aumid::Found(process_aumid(pid))
         }
-        finish(key, &worker, answer);
-    });
-    if let Err(e) = spawned {
-        log::warn!("identity worker: {e}");
-        late().in_flight.retain(|k| *k != key);
-        return Aumid::Slow;
-    }
-    match meeting.wait(AUMID_WAIT) {
-        Some(answer) => Aumid::Found(answer.or_else(|| process_aumid(process_id(h)))),
-        None => {
-            log::debug!("window {key:#x} did not answer for its AppUserModelID in {} ms; reading it again when it does", AUMID_WAIT.as_millis());
-            Aumid::Slow
+        Begin::Slow | Begin::Queued => Aumid::Slow,
+        Begin::Spawn => {
+            let meeting = Arc::new(Meeting::new());
+            let job = (key, meeting.clone());
+            if let Err(e) = std::thread::Builder::new().name("dbb-aumid".into()).spawn(move || worker(job)) {
+                log::warn!("identity worker: {e}");
+                let mut l = late();
+                l.in_flight.retain(|k| *k != key);
+                l.workers = l.workers.saturating_sub(1);
+                return Aumid::Slow;
+            }
+            match meeting.wait(AUMID_WAIT) {
+                Some(answer) => Aumid::Found(answer.or_else(|| process_aumid(pid))),
+                None => {
+                    log::debug!("window {:#x} did not answer for its AppUserModelID in {} ms; reading it again when it does", key.0, AUMID_WAIT.as_millis());
+                    if consume {
+                        let watch = {
+                            let mut l = late();
+                            l.mark_slow(key, Instant::now());
+                            l.want_watcher()
+                        };
+                        if watch {
+                            start_watcher();
+                        }
+                    }
+                    Aumid::Slow
+                }
+            }
         }
     }
 }
@@ -468,33 +727,173 @@ mod tests {
         t.join().unwrap();
     }
 
-    #[test]
-    fn an_answer_that_comes_after_the_asker_gave_up_goes_to_the_late_store_and_is_read_once() {
-        const KEY: isize = 0x7E57_0001;
-        let m = Meeting::new();
-        assert_eq!(m.wait(Duration::from_millis(5)), None, "no answer: the asker gives up");
-        late().in_flight.push(KEY);
-        finish(KEY, &m, Some("Late!App".into()));
-        assert!(!late().in_flight.contains(&KEY));
-        assert!(take_ready().contains(&KEY), "the tracker is told");
-        // The next ask finds the answer without reading the window again.
-        assert_eq!(window_aumid_probe(HWND(KEY as *mut _)), Aumid::Found(Some("Late!App".into())));
-        assert!(!late().answers.iter().any(|(k, _)| *k == KEY), "an answer is used once");
+    fn at(ms: u64) -> Instant {
+        // A fixed origin far enough from the clock's start that `ms` can be subtracted from it as well.
+        static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *ORIGIN.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    /// A window `n` of process `pid`.
+    fn k(n: isize, pid: u32) -> Key {
+        (n, pid)
     }
 
     #[test]
-    fn a_read_that_is_under_way_is_not_started_again() {
-        const KEY: isize = 0x7E57_0002;
-        late().in_flight.push(KEY);
-        assert_eq!(window_aumid_probe(HWND(KEY as *mut _)), Aumid::Slow);
-        late().in_flight.retain(|k| *k != KEY);
+    fn an_answer_that_comes_after_the_asker_gave_up_is_kept_and_read_once_by_the_tracker() {
+        let key = k(1, 10);
+        let m = Meeting::new();
+        assert_eq!(m.wait(Duration::from_millis(5)), None, "no answer: the asker gives up");
+        let mut l = Late::new();
+        assert_eq!(l.begin(key, true, at(0)), Begin::Spawn);
+        let delivered = m.deliver(Some("Late!App".into()));
+        assert!(l.finished(key, delivered), "the tracker is told");
+        assert!(!l.in_flight.contains(&key));
+        assert_eq!(l.ready, [key]);
+        // The next ask finds the answer without reading the window again, and uses it up.
+        assert_eq!(l.begin(key, true, at(1)), Begin::Answer(Some("Late!App".into())));
+        assert!(l.answers.is_empty() && l.ready.is_empty(), "an answer is used once");
+    }
+
+    #[test]
+    fn a_look_does_not_use_up_the_answer_the_tracker_waits_for() {
+        let key = k(1, 10);
+        let mut l = Late::new();
+        l.in_flight.push(key);
+        assert!(l.finished(key, Err(Some("A!B".into()))));
+        // `window_aumid` (names, menus) looks twice: the answer stays, and the tracker is still due to read it.
+        for _ in 0..2 {
+            assert_eq!(l.begin(key, false, at(0)), Begin::Answer(Some("A!B".into())));
+        }
+        assert_eq!((l.answers.len(), l.ready.clone()), (1, vec![key]));
+        assert_eq!(l.begin(key, true, at(0)), Begin::Answer(Some("A!B".into())));
+        assert_eq!(l.answers.len(), 0);
+    }
+
+    #[test]
+    fn a_read_that_is_under_way_for_the_process_is_not_started_again_and_answers_at_once() {
+        let mut l = Late::new();
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Spawn);
+        // Twenty windows of the same hung app: none waits, none starts a thread.
+        for n in 2..22 {
+            assert_eq!(l.begin(k(n, 10), true, at(0)), Begin::Slow);
+        }
+        assert_eq!((l.workers, l.in_flight.len()), (1, 1));
+        // Another process is not held back by it.
+        assert_eq!(l.begin(k(100, 11), true, at(0)), Begin::Spawn);
+        // A look does not mark anything slow.
+        let mut l = Late::new();
+        l.in_flight.push(k(1, 10));
+        assert_eq!(l.begin(k(2, 10), false, at(0)), Begin::Slow);
+        assert!(l.slow.is_empty());
+    }
+
+    #[test]
+    fn workers_are_capped_and_the_extra_requests_wait_in_a_small_queue() {
+        let mut l = Late::new();
+        for pid in 0..MAX_WORKERS as u32 {
+            assert_eq!(l.begin(k(1, pid), true, at(0)), Begin::Spawn);
+        }
+        assert_eq!(l.workers, MAX_WORKERS);
+        for i in 0..MAX_QUEUED as u32 {
+            assert_eq!(l.begin(k(2, 100 + i), true, at(0)), Begin::Queued);
+        }
+        assert_eq!(l.begin(k(3, 999), true, at(0)), Begin::Slow, "the queue is full: turned away");
+        assert_eq!(l.queue.len(), MAX_QUEUED);
+        // A look never queues.
+        assert_eq!(l.begin(k(4, 1000), false, at(0)), Begin::Slow);
+        assert_eq!(l.queue.len(), MAX_QUEUED);
+        // A worker that finishes takes the oldest queued request; the thread count does not grow.
+        assert_eq!(l.next_job(), Some(k(2, 100)));
+        assert_eq!(l.workers, MAX_WORKERS);
+        // A worker that finds the queue empty ends.
+        l.queue.clear();
+        assert_eq!(l.next_job(), None);
+        assert_eq!(l.workers, MAX_WORKERS - 1);
+        assert_eq!(l.begin(k(5, 2000), true, at(0)), Begin::Spawn, "a free slot is used again");
+    }
+
+    #[test]
+    fn a_window_that_stays_slow_is_resolved_without_its_property_store_after_two_seconds() {
+        let mut l = Late::new();
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Spawn);
+        let w = k(2, 10);
+        assert_eq!(l.begin(w, true, at(0)), Begin::Slow);
+        assert_eq!(l.begin(w, true, at(1999)), Begin::Slow);
+        assert_eq!(l.begin(w, true, at(2000)), Begin::Fallback);
+        // The fallback is taken once; the entry is gone.
+        assert!(l.slow.iter().all(|s| s.key != w));
+        // Even a hung read that never ends does not hold a queued window past the limit.
+        for pid in 20..20 + MAX_WORKERS as u32 {
+            l.begin(k(1, pid), true, at(0));
+        }
+        let q = k(3, 99);
+        assert_eq!(l.begin(q, true, at(10)), Begin::Queued);
+        assert_eq!(l.begin(q, true, at(2010)), Begin::Fallback);
+        // The tracker is woken at that moment (nothing else would: a hung window sends no event).
+        let mut l = Late::new();
+        l.in_flight.push(k(1, 10));
+        l.begin(k(2, 10), true, at(100));
+        let (next, grew) = l.expire(at(600));
+        assert_eq!((next, grew), (Some(Duration::from_millis(1500)), false));
+        let (next, grew) = l.expire(at(2100));
+        assert_eq!((next, grew, l.ready.clone()), (None, true, vec![k(2, 10)]));
+        assert!(l.slow[0].fired, "a fired entry is kept for the fallback but does not wake the tracker again");
+        assert_eq!(l.expire(at(9000)), (None, false));
+        assert!(!l.want_watcher());
+    }
+
+    #[test]
+    fn answers_and_waits_are_keyed_by_window_and_process() {
+        let mut l = Late::new();
+        l.in_flight.push(k(1, 10));
+        assert!(l.finished(k(1, 10), Err(Some("Old!App".into()))));
+        // The handle was reused by a window of another process: the old answer is not its answer.
+        assert_eq!(l.begin(k(1, 11), true, at(0)), Begin::Spawn);
+        assert_eq!(l.answers.len(), 1);
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Answer(Some("Old!App".into())));
+        // The same for a wait.
+        let mut l = Late::new();
+        l.in_flight.push(k(7, 10));
+        l.begin(k(8, 10), true, at(0));
+        assert_eq!(l.begin(k(8, 12), true, at(2500)), Begin::Spawn, "another process: no fallback from the old wait");
+    }
+
+    #[test]
+    fn a_destroyed_window_leaves_nothing_behind() {
+        let mut l = Late::new();
+        for pid in 0..MAX_WORKERS as u32 {
+            l.begin(k(1, pid), true, at(0));
+        }
+        l.begin(k(5, 50), true, at(0)); // queued
+        l.begin(k(1, 0), true, at(0)); // slow (same process as a running read)
+        l.finished(k(1, 1), Err(Some("A!B".into())));
+        l.forget(5);
+        l.forget(1);
+        assert!(l.queue.is_empty());
+        assert!(l.answers.is_empty() && l.ready.is_empty() && l.slow.is_empty());
+        // The queued request's in-flight mark is gone too; the running reads end by themselves.
+        assert!(!l.in_flight.contains(&k(5, 50)));
+        assert!(l.in_flight.contains(&k(1, 0)));
+    }
+
+    #[test]
+    fn a_read_that_ends_wakes_the_other_windows_of_its_process_that_were_turned_away() {
+        let mut l = Late::new();
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Spawn);
+        assert_eq!(l.begin(k(2, 10), true, at(0)), Begin::Slow);
+        assert_eq!(l.begin(k(3, 10), true, at(0)), Begin::Slow);
+        // The first answered in time (its asker was still waiting): the others ask for themselves now.
+        assert!(l.finished(k(1, 10), Ok(())));
+        assert_eq!(l.ready, [k(2, 10), k(3, 10)]);
     }
 
     #[test]
     fn a_window_that_is_gone_answers_at_once_with_no_aumid() {
-        let t = std::time::Instant::now();
+        let t = Instant::now();
+        // Not a window: no process, so no thread is started.
         assert_eq!(window_aumid_probe(HWND(0x7E57_0003 as *mut _)), Aumid::Found(None));
-        assert!(t.elapsed() < AUMID_WAIT);
+        assert_eq!(window_aumid(HWND(0x7E57_0003 as *mut _)), None);
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

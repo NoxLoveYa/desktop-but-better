@@ -137,9 +137,10 @@ fn push(raw: Raw) {
         }
         if !s.posted {
             if let Some((hwnd, msg)) = s.notify {
-                s.posted = true;
                 // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-                let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+                let posted = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) }.is_ok();
+                // A post that failed will never be answered: the next record posts again.
+                s.posted = posted;
             }
         }
     });
@@ -371,7 +372,10 @@ impl Tracker {
         match action {
             Action::Ignore => Delta::default(),
             Action::Refresh(h) => self.refresh(h, now),
-            Action::Destroyed(h) => self.model.apply(Event::Destroyed(h), now),
+            Action::Destroyed(h) => {
+                identity::forget(h);
+                self.model.apply(Event::Destroyed(h), now)
+            }
             Action::Activated(h) => {
                 let mut delta = Delta::default();
                 let mut target = h;
@@ -586,6 +590,16 @@ mod tests {
         assert!(add.is_empty() && remove.is_empty(), "nothing changed: no hook is touched");
         let (add, remove) = scope_diff(&[], &[(1, 10)]);
         assert_eq!((add, remove), (vec![], vec![(1, 10)]));
+    }
+
+    #[test]
+    fn a_notification_that_could_not_be_posted_does_not_stay_in_flight() {
+        // A window handle that does not exist: `PostMessageW` fails.
+        SHARED.with(|s| *s.borrow_mut() = Shared { notify: Some((0x7E57_0007, 0x8000)), ..Shared::default() });
+        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 1 });
+        assert!(!SHARED.with(|s| s.borrow().posted), "nobody will answer it: the flag stays clear");
+        assert_eq!(take_queue().0.len(), 1, "the record is kept for the next turn");
+        SHARED.with(|s| *s.borrow_mut() = Shared::default());
     }
 
     #[test]

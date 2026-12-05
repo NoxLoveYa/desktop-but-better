@@ -35,8 +35,8 @@ pub trait ClockControl {
     fn acquire(&self);
     /// One animation fewer (the last one parks the clock).
     fn release(&self);
-    /// The handler of the frame message is done with it.
-    fn ack(&self);
+    /// The handler of the frame message is done with it. `false`: an older frame than the latest posted; skip it.
+    fn ack(&self, lparam: LPARAM) -> bool;
 }
 
 impl ClockControl for FrameClock {
@@ -46,8 +46,8 @@ impl ClockControl for FrameClock {
     fn release(&self) {
         FrameClock::release(self);
     }
-    fn ack(&self) {
-        FrameClock::ack(self);
+    fn ack(&self, lparam: LPARAM) -> bool {
+        FrameClock::ack(self, lparam)
     }
 }
 
@@ -258,7 +258,10 @@ impl<C: ClockControl> Animator<C> {
     /// one animator each: `DockUi` acknowledges once and calls `on_frame` per dock.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_frame_message(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
-        self.clock.ack();
+        if !self.clock.ack(lparam) {
+            // A frame that arrived late, after a newer one was posted: nothing to draw for it.
+            return self.running > 0;
+        }
         self.on_frame(Frame::from_message(wparam, lparam).target)
     }
 
@@ -352,6 +355,8 @@ mod tests {
         starts: Cell<u32>,
         parks: Cell<u32>,
         acks: Cell<u32>,
+        /// The next acknowledgements are for frames older than the latest posted.
+        stale: Cell<bool>,
     }
 
     impl FakeClock {
@@ -374,8 +379,9 @@ mod tests {
                 self.parks.set(self.parks.get() + 1);
             }
         }
-        fn ack(&self) {
+        fn ack(&self, _lparam: LPARAM) -> bool {
             self.acks.set(self.acks.get() + 1);
+            !self.stale.get()
         }
     }
 
@@ -651,6 +657,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_frame_is_acknowledged_but_not_drawn() {
+        let mut a = animator();
+        a.start(A, tween(0.0, 10.0, 100));
+        a.clock().stale.set(true);
+        let frame = |target| Frame { target, period: FRAME, from_timeout: false }.to_message();
+        let (w, l) = frame(7_000_000 + 100 * MS);
+        // The stale frame is acknowledged and nothing advances: it does not even start the tween's clock.
+        assert!(a.on_frame_message(w, l), "still animating: nothing was drawn");
+        assert_eq!(a.clock().acks.get(), 1);
+        a.clock().stale.set(false);
+        let (w0, l0) = frame(7_000_000);
+        assert!(a.on_frame_message(w0, l0));
+        assert!(!a.on_frame_message(w, l), "the real frame at +100 ms ends it");
+        assert_eq!(a.value(A), Some(10.0));
+    }
+
+    #[test]
     fn dropping_gives_the_clock_back() {
         let clock = FakeClock::default();
         {
@@ -668,8 +691,8 @@ mod tests {
         fn release(&self) {
             FakeClock::release(self);
         }
-        fn ack(&self) {
-            FakeClock::ack(self);
+        fn ack(&self, lparam: LPARAM) -> bool {
+            FakeClock::ack(self, lparam)
         }
     }
 }

@@ -224,9 +224,11 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
     // SAFETY: balanced with `CoUninitialize` at the end; the shell's image factory wants an STA.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     // `recv` parks the thread until a job arrives; it ends when the cache (the sender) is dropped.
+    // The last post failed: the UI was not told that results wait, so the next job posts again whatever the outbox holds.
+    let mut unposted = false;
     while let Ok(job) = rx.recv() {
         let px = job.key.px;
-        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render(&job.names, px))).unwrap_or(None);
+        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render_with_retry(&job.names, px, render, std::thread::sleep))).unwrap_or(None);
         let first = {
             let mut o = outbox.lock().unwrap_or_else(|e| e.into_inner());
             let first = o.is_empty();
@@ -234,15 +236,33 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
             first
         };
         crate::trace::count("icon-job", 0);
-        if first && notify.hwnd != 0 {
+        if (first || unposted) && notify.hwnd != 0 {
             // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-            let _ = unsafe { PostMessageW(Some(HWND(notify.hwnd as *mut _)), notify.msg, WPARAM(0), LPARAM(0)) };
+            unposted = unsafe { PostMessageW(Some(HWND(notify.hwnd as *mut _)), notify.msg, WPARAM(0), LPARAM(0)) }.is_err();
         }
     }
     if com {
         // SAFETY: pairs with the successful `CoInitializeEx` above.
         unsafe { CoUninitialize() };
     }
+}
+
+/// How long the worker waits before it asks the shell for a failed icon once more.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`render`], and once more after [`RETRY_AFTER`] when it failed: a failure is kept for good ([`State::Failed`]), and
+/// the shell fails transiently while it is busy (start-up, a hung app), which left a pin with an empty square for the
+/// whole run.
+fn render_with_retry(
+    names: &[String],
+    px: u32,
+    mut render: impl FnMut(&[String], u32) -> Option<IconImage>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Option<IconImage> {
+    render(names, px).or_else(|| {
+        sleep(RETRY_AFTER);
+        render(names, px)
+    })
 }
 
 fn render(names: &[String], px: u32) -> Option<IconImage> {
@@ -412,6 +432,23 @@ mod tests {
         assert!(matches!(c.lookup(&k), Lookup::Failed));
         assert_eq!(c.retry_failed(), 1);
         assert!(matches!(c.lookup(&k), Lookup::Request));
+    }
+
+    #[test]
+    fn a_failed_render_is_asked_for_once_more_after_a_pause() {
+        let names = vec!["x".to_string()];
+        let (mut calls, mut slept) = (0, Vec::new());
+        // The shell is busy for the first call only.
+        let got = render_with_retry(&names, 56, |_, _| { calls += 1; (calls > 1).then(|| img(7)) }, |d| slept.push(d));
+        assert_eq!(got, Some(img(7)));
+        assert_eq!((calls, slept), (2, vec![RETRY_AFTER]));
+        // An icon that is not there is asked for twice, not forever, and a good one is not asked for twice.
+        let (mut calls, mut slept) = (0, 0);
+        assert!(render_with_retry(&names, 56, |_, _| { calls += 1; None }, |_| slept += 1).is_none());
+        assert_eq!((calls, slept), (2, 1));
+        let mut calls = 0;
+        assert!(render_with_retry(&names, 56, |_, _| { calls += 1; Some(img(1)) }, |_| panic!("no pause")).is_some());
+        assert_eq!(calls, 1);
     }
 
     #[test]

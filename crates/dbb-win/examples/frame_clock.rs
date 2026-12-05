@@ -43,8 +43,9 @@ fn pump(hwnd: HWND, clock: &FrameClock, duration: Duration, mut on_frame: impl F
         while unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_FRAME {
                 let arrived = qpc_100ns();
-                clock.ack();
-                on_frame(Frame::from_message(msg.wParam, msg.lParam), arrived);
+                if clock.ack(msg.lParam) {
+                    on_frame(Frame::from_message(msg.wParam, msg.lParam), arrived);
+                }
             } else {
                 // SAFETY: the message came from the queue.
                 unsafe {

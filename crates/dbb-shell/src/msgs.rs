@@ -29,6 +29,8 @@ pub const WM_APP_TASKBAR: u32 = WM_APP + 7;
 pub const WM_APP_RESTART: u32 = WM_APP + 8;
 /// The cursor source's trailing check (`dock::follow`): read the cursor and tell the dwell rule.
 pub const WM_APP_CURSOR: u32 = WM_APP + 9;
+/// Handlers are still waiting (`reentry::Serial` stopped replaying them to let the message loop turn): run the rest.
+pub const WM_APP_WAKE: u32 = WM_APP + 10;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -55,19 +57,24 @@ pub fn app_hwnd() -> isize {
     APP_HWND.load(Ordering::Acquire)
 }
 
-fn post(msg: u32, w: usize, l: isize) {
+/// `false` when nothing was posted (no app window, or the post failed).
+fn post(msg: u32, w: usize, l: isize) -> bool {
     let h = app_hwnd();
-    if h != 0 {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(l)) };
+    // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+    h != 0 && unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(l)) }.is_ok()
+}
+
+/// Posts a message guarded by a one-in-flight `flag`: nothing when one is already queued; a failed post clears the flag
+/// again (no handler will ever take it, and no later post would be made).
+fn post_once(flag: &AtomicBool, msg: u32) {
+    if !flag.swap(true, Ordering::AcqRel) && !post(msg, 0, 0) {
+        flag.store(false, Ordering::Release);
     }
 }
 
 /// Posts [`WM_APP_MONITORS`] unless one is already queued (a display change arrives once per window).
 pub fn post_monitors() {
-    if !MONITORS_PENDING.swap(true, Ordering::AcqRel) {
-        post(WM_APP_MONITORS, 0, 0);
-    }
+    post_once(&MONITORS_PENDING, WM_APP_MONITORS);
 }
 
 /// The handler calls this first, so a change during the handler queues the next one.
@@ -77,9 +84,7 @@ pub fn take_monitors() {
 
 /// Posts [`WM_APP_FULLSCREEN`] unless one is already queued. Callable from any thread.
 pub fn post_fullscreen() {
-    if !FULLSCREEN_PENDING.swap(true, Ordering::AcqRel) {
-        post(WM_APP_FULLSCREEN, 0, 0);
-    }
+    post_once(&FULLSCREEN_PENDING, WM_APP_FULLSCREEN);
 }
 
 pub fn take_fullscreen() {
@@ -112,6 +117,12 @@ pub fn post_cursor() {
     post(WM_APP_CURSOR, 0, 0);
 }
 
+/// Handlers are waiting after a bounded replay (see [`WM_APP_WAKE`]). `false` when it could not be posted: the next
+/// message that arrives runs them.
+pub fn post_wake() -> bool {
+    post(WM_APP_WAKE, 0, 0)
+}
+
 /// Splits the `wParam` of [`WM_APP_APPBAR`] into the `ABN_*` code and its value.
 pub fn decode_appbar(w: usize) -> (u32, isize) {
     ((w & 0xFF) as u32, ((w >> 8) & 0xFF) as isize)
@@ -130,6 +141,20 @@ mod tests {
     }
 
     #[test]
+    fn a_post_that_fails_clears_the_one_in_flight_flag() {
+        // No app window exists in a test: nothing can be posted.
+        assert_eq!(app_hwnd(), 0);
+        let flag = AtomicBool::new(false);
+        post_once(&flag, WM_APP_MONITORS);
+        assert!(!flag.load(Ordering::Acquire), "a later post is not blocked by a message that was never sent");
+        // A flag that is already set stays set and posts nothing.
+        flag.store(true, Ordering::Release);
+        post_once(&flag, WM_APP_MONITORS);
+        assert!(flag.load(Ordering::Acquire));
+        assert!(!post_wake());
+    }
+
+    #[test]
     fn the_app_messages_are_distinct() {
         let all = [
             WM_APP_ABN,
@@ -141,6 +166,7 @@ mod tests {
             WM_APP_TASKBAR,
             WM_APP_RESTART,
             WM_APP_CURSOR,
+            WM_APP_WAKE,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

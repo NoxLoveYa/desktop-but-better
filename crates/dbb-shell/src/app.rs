@@ -170,6 +170,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_APP_WAKE => wake_app(),
         WM_APP_MONITORS => with_app(tag, |a| a.on_monitors()),
         WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
         WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
@@ -226,8 +227,26 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 /// Runs `f` on the app: at once, or, when a handler is busy and a call inside it dispatched this message, right after
 /// that handler returns (see [`Serial`]). `tag` names the message in the log. Nothing is dropped while the app exists.
 fn with_app(tag: Tag, f: impl FnOnce(&mut App) + 'static) -> LRESULT {
-    APP.with(|serial| serial.run(tag, f));
+    if APP.with(|serial| serial.run(tag, f)) {
+        wake_later();
+    }
     LRESULT(0)
+}
+
+/// [`WM_APP_WAKE`]: the replay of waiting handlers stopped at its budget; this turn runs the next part (the message loop
+/// got its turn in between).
+fn wake_app() -> LRESULT {
+    if APP.with(|serial| serial.drain()) {
+        wake_later();
+    }
+    LRESULT(0)
+}
+
+/// Waiting handlers remain: post [`WM_APP_WAKE`]. When that fails they run with the next message that arrives.
+fn wake_later() {
+    if !msgs::post_wake() {
+        log::warn!("handlers are waiting and the wake message could not be posted; they run with the next message");
+    }
 }
 
 fn arm_relayout(hwnd: HWND, ms: u32) {
