@@ -78,6 +78,8 @@ pub struct ThumbTracker {
     set: ThumbSet,
     mirror: isize,
     own: Vec<isize>,
+    /// The process whose windows are all left out (`MirrorOptions::skip_own_process`).
+    skip_process: Option<u32>,
     shared: Arc<TrackerShared>,
     options: MirrorOptions,
     /// One compositor frame, in milliseconds.
@@ -154,6 +156,7 @@ impl ThumbTracker {
             set: ThumbSet::new(mirror, region, options.shadows),
             mirror,
             own,
+            skip_process: options.skip_own_process.then(std::process::id),
             shared,
             options,
             frame_ms,
@@ -230,6 +233,7 @@ impl ThumbTracker {
             occlusion_cull: self.options.occlusion_cull,
             shadows: self.options.shadows,
             include,
+            skip_process: self.skip_process,
         };
         let found = behind(self.mirror, self.region(), &self.own, &rules);
         let mut list = found.entries;
@@ -315,7 +319,8 @@ impl ThumbTracker {
             Event::Command(code) => self.command(code, started),
             Event::Window { .. } if self.paused => {}
             Event::Window { kind, hwnd, at } => {
-                if self.own.contains(&hwnd) || hwnd == self.mirror {
+                // Ours never reach the list, so their events (a popup shown or hidden) rebuild nothing.
+                if hwnd == self.mirror || windows_set::is_left_out(hwnd, &self.own, self.skip_process, windows_set::window_process) {
                     return;
                 }
                 self.event_at = at;

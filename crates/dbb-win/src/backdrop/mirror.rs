@@ -548,6 +548,41 @@ impl ThumbnailMirror {
         Ok(())
     }
 
+    /// Ends the mirror like [`BackdropSource::stop`], without making the UI thread wait: the capture session and the
+    /// tracker's hook thread (unhooked and joined, which waits for the thread to wake) are ended on a short-lived thread
+    /// of their own; only the mirror window is destroyed here, on the thread that made it. For a mirror that stops while
+    /// the user is working (a popup's, after its pool time ran out). Falls back to a plain `stop` when no thread can be
+    /// made.
+    pub fn stop_in_background(&mut self) {
+        self.want_feed = false;
+        if let Some(job) = self.job.take() {
+            job.cancelled.store(true, Ordering::Release);
+        }
+        let feed = self.feed.take().map(FeedBox);
+        let tracking = self.tracking.take().map(|t| WatcherBox(t.watcher));
+        if feed.is_some() || tracking.is_some() {
+            // The pieces travel in a cell the closure owns, so a failed spawn can still end them here.
+            let cell = Arc::new(std::sync::Mutex::new(Some((feed, tracking))));
+            let thread_cell = cell.clone();
+            let spawned = thread::Builder::new().name("mirror-stop".into()).spawn(move || {
+                let taken = thread_cell.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if let Some((feed, tracking)) = taken {
+                    end_pieces(feed, tracking);
+                }
+            });
+            if spawned.is_err() {
+                let taken = cell.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if let Some((feed, tracking)) = taken {
+                    end_pieces(feed, tracking);
+                }
+            }
+        }
+        if let Some(hwnd) = self.hwnd.take() {
+            // SAFETY: the window was created by this source, on this thread.
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+    }
+
     /// Starts like [`BackdropSource::start`] but returns once the mirror window exists: the tracker and the capture
     /// session are made on a worker thread. The owner's wake-up comes when it is done; [`poll_start`](Self::poll_start)
     /// adopts the result.
@@ -582,6 +617,16 @@ impl ThumbnailMirror {
         };
     }
 
+}
+
+/// Ends a capture session and a tracker thread (in this order, as [`ThumbnailMirror::stop`] does).
+fn end_pieces(feed: Option<FeedBox>, tracking: Option<WatcherBox>) {
+    if let Some(mut feed) = feed {
+        feed.0.stop();
+    }
+    if let Some(mut t) = tracking {
+        t.0.stop();
+    }
 }
 
 /// The worker: what a start costs, off the UI thread. The first job also makes the tracker thread (its first window
@@ -980,6 +1025,34 @@ mod tests {
         mirror.stop();
         // SAFETY: made above on this thread.
         let _ = unsafe { DestroyWindow(glass) };
+    }
+
+    #[test]
+    fn a_mirror_stopped_in_the_background_gives_up_its_tracker_at_once_and_the_thread_ends_by_itself() {
+        /// The handler of a hook thread; its drop says the thread ended it.
+        struct Probe(mpsc::Sender<()>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let probe = Probe(tx);
+        let watcher = WinEventWatcher::start(move || {
+            Ok(move |_event: super::super::win_events::Event| {
+                let _ = &probe;
+            })
+        })
+        .expect("hook thread");
+        let mut mirror = ThumbnailMirror::new();
+        mirror.tracking = Some(Tracking { watcher });
+        mirror.want_feed = true;
+        mirror.stop_in_background();
+        assert!(mirror.tracking.is_none() && !mirror.want_feed && mirror.window().is_none(), "nothing is left in the mirror");
+        rx.recv_timeout(Duration::from_secs(5)).expect("the tracker thread ended");
+        // Stopping again, either way, finds nothing to do.
+        mirror.stop_in_background();
+        mirror.stop();
     }
 
     #[test]

@@ -422,18 +422,18 @@ bar window (HWND)
     its windows (the mirror's worker sees the flag), and nothing is left but the one-shot timer being set again. A
     cascade has **one source per level** (the simplest thing that stays correct: each level has its own region, its own
     scheme and its own hand-over); a submenu that closes is suspended, not destroyed, so opening it again resumes the
-    session. A level that never opens never has a source. The first frame takes as long as a dock's start (two `DwmFlush`es
+    session, and so does the next popup (see Cost, below). A level that never opens never has a source. The first frame takes as long as a dock's start (two `DwmFlush`es
     and the worker, 0.55 s measured for the dock): a menu is in option B for about that long. Not measured for popups
     yet.
   - **Never in its own capture.** The mirror lists the windows below it, and the popup is above the bars, so every bar
-    and every other popup window is "behind" it unless left out. The exclusion list is per source (not per process):
-    for a popup window it is the bars' windows (the app gives them: `Facts::bars`), **every window of the popup's own
-    cascade** (so a submenu does not capture its parent, nor the parent's film and shadow) and the windows of the popups
-    that existed when it opened (a pinned popover under a menu). A glass of ours is never what a popup refracts: the user
-    sees the wallpaper and the programs through it (a bar next to a popup is not in its blur). The list is the one the
-    source starts with; a popup opened later is above, so it is not behind an older one, and a bar made later by a
-    hot-plug is above too until a bar re-asserts its own z-order (then it is listed only if it reaches the popup's region,
-    which it cannot: another monitor).
+    and every other popup window is "behind" it unless left out. A popup's source therefore skips **every window of our
+    process**, by process id, whatever the z-order and whenever the window was made (`MirrorOptions::skip_own_process`,
+    `windows_set::is_left_out`; the tracker also ignores their events, so a popup shown or hidden rebuilds nothing). That
+    covers the popup's own cascade (a submenu does not capture its parent, nor the parent's film and shadow), the popups
+    opened before it (a pinned popover under a menu), the bars, and a bar made later by a hot-plug. A glass of ours is
+    never what a popup refracts: the user sees the wallpaper and the programs through it. (Before, the list was fixed
+    when the source started; with parked windows that reach a new popup it could not be right.) Our other processes
+    (`dbb-settings`) are programs like any other and do show.
   - **Scheme.** With `glass.scheme = auto` the popup's window measures the backdrop under its own glass
     (`GlassWindow::look().scheme`) and the content draws with that (`Content::paint` gets the window's look, and the host
     paints again when it moves: `Host::after_backdrop`). Until the first frame it has the dock's scheme (`popup_look`,
@@ -442,16 +442,44 @@ bar window (HWND)
   - **Legibility.** The popup's glass is the one of the dock (`glass_params` of the same `Look`: appearance, opacity, veil
     and tint by scheme), and the content quads are drawn over it with the plates and inks of the scheme in use, as the top
     bar's text is over its strip. No separate rule.
-  - **Pinned popovers** keep their source while pinned. Idle is the pixel gate's: no frames while nothing behind the
-    popover changes. They pause it with a fullscreen app on their monitor (they are hidden then) and resume with it.
+  - **Pinned popovers** keep their source while pinned. Frames and presents are the pixel gate's: none while nothing
+    behind the popover changes. **Wake-ups are not**: a source is its own WinEvent hook thread (the system calls it for
+    every window event and for the pointer's own location events, not only for the windows behind the popover) and a
+    capture device whose driver thread wakes 72 times a second, so a pinned popover costs about what the dock's source
+    costs at idle, and **not** "near zero" (docs/qa/m2-results.md finding 3: dock source 176 against 99 context
+    switches/s). Hook thread alone, measured 2026-12-05 on the owner's desktop while in use (`dbb-win` test
+    `what_idle_hook_threads_cost`, 10 s per reading, one run, a handler that only counts): quiet, 1.6 to 1.8 Mcycles/s; busy, about 690 to 790
+    callbacks/s (40 to 96 window events/s) and 60 to 70 Mcycles/s per hook thread, and three threads cost three times as
+    much (each hears every event). Owner decision open: accept this, keep pinned popovers in option B (the DWM glass costs
+    nothing at idle), or share one hook thread among all sources (a registry of trackers in `dbb_win::backdrop`; it saves
+    the second source on, not the first). They pause with a fullscreen app on their monitor (they are hidden then) and
+    resume with it.
   - **Fallbacks** as for the bars: failure (no frame in 2 s, device lost, capture closed), a fullscreen app on the monitor,
     transparency effects off, high contrast and energy saver give option B or the tint, and a retry trigger (unlock,
     display change, any system change) starts a failed source again. The app tells the popups the same facts it tells the
     bars (`popup::set_backdrop_facts` in `App::sync_refraction`).
-  - **Cost.** One source is one mirror window, one tracker thread, one capture session with its ring and a texture of
-    the popup's size plus the blur reach, for as long as the popup is shown. Menus and popovers are open for seconds, and
-    only one is active; the pinned ones are the standing cost (idle: the pixel gate keeps them at 0 frames). Closing joins
-    the tracker's hook thread, as closing a bar's source does.
+  - **Cost, and the pool of parked windows.** One source is one mirror window, one tracker thread, one capture session
+    with its ring and a texture of the window's size plus the blur reach. Every capture session leaks about 0.56 MB of GPU
+    memory inside Windows (docs/qa/m2-results.md finding 1), so a popup does not make its windows on open and destroy them
+    on close: when it closes, the windows that hold a source are **parked** (hidden, the mirror suspended like a bar's
+    under a fullscreen app: thumbnails dropped, hooks off, a window of one pixel, no frames) in a pool of at most six
+    (`popup/pool.rs`), and the next popup takes them (`Host::build`). The pick is reported before any window is touched.
+    - **Size buckets.** A session has the size of the region, and a new size needs a new session, so a popup window is the
+      glass and its film grown to whole 128 px at the right and bottom (transparent, click-through, no input; the glass
+      stays at the window's top left). A window a little larger than a popup needs (at most one bucket) serves it at its
+      own size and never shrinks while the popup is open, so a submenu of another size over the same level costs no
+      session and no swap to option B. Matching: same size and monitor, same size, smallest that fits, nearest.
+    - **Release.** A parked window is released a minute after it was parked (the same minute as the capture devices of
+      `device_pool`): menus come in bursts, and a parked capture device's driver thread wakes 72 times a second, which
+      must not go on for ever. The one deadline timer of the app covers it (`popup::backdrop_deadline`); no polling. The
+      pool is also released when refraction ends (setting, transparency, high contrast, energy saver), when the monitors
+      change and when the app ends. A source that really stops (release, failure) ends its capture session and hook thread on
+      a thread of its own; only the windows are destroyed on the UI thread.
+    - **Measured** (unit level, `popup::pool` test `fifty_menus_need_far_fewer_capture_sessions_with_buckets_and_a_pool`,
+      the same 50 menus with submenus of five sizes for both policies): 136 capture sessions before, 28 after. In the
+      product `popup pool:` lines at debug level give the sessions started so far (`dbb_win::backdrop::capture::sessions_started`).
+    Not measured on the desktop (it was in use): the open-to-liquid time of a menu (a parked session resumes with a settle
+    job, one `DwmFlush`, instead of a start: expected a few frames).
 
 ### 5.4 Switching modes at runtime
 
@@ -849,7 +877,7 @@ WP-L already lifted capture, mirror, tracker and animator into `dbb_win::backdro
 | L Gates on the library | none (runs `spikes/live-backdrop`) | The spike's gates re-run against the library (list in the spike README, "Re-running the gates after WP-L3") | Report (owner) |
 | R0 Moving glass without reallocation | `crates/dbb-glass/src/{blur.rs, scene/**}` | `BlurChain::set_region` (`glass-layers.md` risks): a move with the same size rewrites uniforms only; a resize within a reserved maximum reuses the textures. Needed for magnification and the slide in refraction mode | `cargo test -p dbb-glass`, clippy; glass-lab PNG hashes unchanged |
 | R1 Refraction in the shell | `crates/dbb-shell/src/glass_window/{refraction,mode}.rs` | 5.3 and 5.4: mode switch, first-frame hand-over, `Mailbox`, 60 fps cap, luma scheme auto, failure and fullscreen fallback, menu toggle; animated glass uses R0; menus and popovers refract too (owner, 2026-12-05, "R1b" below; they stayed option B in the first cut) | Unit tests for the mode state machine; clippy |
-| R1b Menus and popovers refract (2026-12-05) | `popup/{mod,backdrop}.rs`, `glass_window/{popup,refraction}.rs`, `app.rs` | 5.3 "Menus and popovers": the popup windows are `GlassWindow`s and run the same `mode::Machine` and source as the bars; the host feeds them. One source per shown window; B at once, refraction at the first frame; the popup never in its own capture. **As built**: `popup::backdrop::Facts` (setting, environment, monitors, fullscreen devices, the bars' windows; `popup::set_backdrop_facts` from `App::sync_refraction`), `GlassWindow::{set_refraction_hidden, set_exclude, raise_source}`, the host's `feed` (monitor and fullscreen per window, exclusion list), `Raw::{Backdrop, BackdropDeadline, Facts, Retry}`, `Host::{after_backdrop, repaint}` (the content draws again when the scheme that follows the backdrop moves), the app's wake-up, timer and retry reach the popups (`popup::{on_backdrop_wake, on_backdrop_deadline, backdrop_deadline, retry_refraction}`). Tests: `mode::tests` (popup lifecycle), `refraction::tests` (pause, exclusion list), `popup::backdrop::tests`. **Not measured yet** (desktop in use): the open-to-liquid time of a menu, the cost of one source per level, idle of a pinned popover; see 5.3 |
+| R1b Menus and popovers refract (2026-12-05) | `popup/{mod,backdrop}.rs`, `glass_window/{popup,refraction}.rs`, `app.rs` | 5.3 "Menus and popovers": the popup windows are `GlassWindow`s and run the same `mode::Machine` and source as the bars; the host feeds them. One source per shown window; B at once, refraction at the first frame; the popup never in its own capture. **As built**: `popup::backdrop::Facts` (setting, environment, monitors, fullscreen devices, the bars' windows; `popup::set_backdrop_facts` from `App::sync_refraction`), `GlassWindow::{set_refraction_hidden, set_exclude, raise_source}`, the host's `feed` (monitor and fullscreen per window, exclusion list), `Raw::{Backdrop, BackdropDeadline, Facts, Retry}`, `Host::{after_backdrop, repaint}` (the content draws again when the scheme that follows the backdrop moves), the app's wake-up, timer and retry reach the popups (`popup::{on_backdrop_wake, on_backdrop_deadline, backdrop_deadline, retry_refraction}`). Tests: `mode::tests` (popup lifecycle), `refraction::tests` (pause, pinning), `popup::backdrop::tests`. **Audit fixes (2026-12-05)**: parked-window pool with 128 px size buckets and a one-minute release (`popup/pool.rs`; 136 to 28 capture sessions over 50 menus), own-process skip in the tracker (`skip_own_process`, replaces the frozen exclusion list and `Facts::bars`), the pick reported before the windows go, a source that really stops ends on a thread of its own (`ThumbnailMirror::stop_in_background`), a hidden window does not present (`show_dwm`/`leave_overlay`), one present per fade step, `raise_source` on activation. **Not measured** (desktop in use): the open-to-liquid time of a menu; the idle cost of a pinned popover is a reading of one hook thread plus the m2 figures, **owner decision open** (5.3, Pinned popovers) |
 | R1 as built (2026-12-05) | | `glass_window/{mode,refraction}.rs`, `gpu.rs` (refraction render), `backdrop_timer.rs`, `refraction_triggers.rs`, `app.rs` wiring | **State machine** `mode::Machine` (Dwm, Starting, Live, Paused; actions `StartSource`, `ResumeSource`, `HandOver`, `ShowDwm`, `SuspendSource`, `StopSource`). Fullscreen suspends (and resumes), every other reason to leave refraction stops the source; the source exists only in Starting, Live and Paused. Failure (no first frame in 2 s, capture closed, a source call that errors, device lost) latches option B until a retry trigger: unlock or console connect (`WM_WTSSESSION_CHANGE`), display change, any system change (`WM_APP_SYSTEM`: theme, transparency, energy saver, device lost) or the setting going off and on. `SourceCounters::closed` (the `GraphicsCaptureItem.Closed` event) reports a closed capture. **Pacing**: `Throttle` over `dbb_win::backdrop::FrameCap` (60 fps; the luma gate is 4 per second); one deadline per window at most, collected by `App::after_backdrop` into one high-resolution waitable timer (`backdrop_timer::OneShot`) in the message loop's wait set, armed only while a deadline exists. **Blur pinning**: per piece, sigma and decimation resolved at the size of its `bounds` (else its own) and given to every size through `GlassParams::with_blur`; `Scene::reserve_glass` holds the textures for the bounds: magnification and the label pill allocate nothing after their first frame (test `the_magnifying_dock_in_refraction_allocates_nothing_after_its_first_frame`). **Scheme auto** in refraction: at most 4 times a second, the backdrop under each piece is read back (small rectangles), `dbb_glass::scheme::mean_luma`, `SchemeState` (hysteresis, 250 ms cross-fade); the window's `look().scheme` follows and the app redraws the content colours. **Not done**: the top bar has glass only while `top_bar.background` is on with an opacity above 0 % (one strip piece through `place_flat`); without it, it never starts a source. Its source takes the monitor cut to the bar's strip (`refraction::clamp_to_strip`), and the pixel gate looks only at that valid part (`ChangeGate::probe(.., valid, ..)`), so windows below the bar do not wake it; menus and popovers did not ask for refraction in this first cut (R1b: they do now); energy saver sends refraction back to B but does not change option B's paint (option B stays as it was). **First desktop look** (one dock, 2560x1440, a maximized Electron window overlapping the region's top): live after 0.55 s, 60 fps cap holds (1388 draws in 24 s), but the mirror's capture reports every frame as dirty (2490 source frames in 24 s, 0 "clean") while the pixels inside the region did not change: a window behind the region that animates elsewhere makes DWM update its thumbnail, and the dirty report covers the whole thumbnail. "Idle = 0 frames" therefore needed a desktop where nothing behind the region redraws. **Pixel gate (m2-hash)**: the capture thread now reduces each frame on the GPU (`dbb_win::backdrop::gate::ChangeGate`, mip 3, tolerance 3 levels against the last published frame) and drops a frame that looks the same: a window redrawing outside the region published 0 frames in 10 s (582 before), a still desktop 0 (583 before); a redraw under the glass and the drag gate (p95 0 frames) are unchanged. Spike: `live-backdrop --test idle` has the two overlapping-window phases, `--pixel-gate off` is the before. |
 | R2 M2 milestone | `docs/qa/m2-results.md` | A1 affinity, A3 latency, A4 idle, A5 GPU, A6 purity on the product; A2 NVIDIA by the owner; switch 20× between modes with no leak; magnification in refraction mode allocates nothing per frame | Report |
 

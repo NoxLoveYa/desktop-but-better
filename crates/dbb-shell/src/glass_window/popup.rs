@@ -168,6 +168,7 @@ impl GlassWindow {
         let mut window = Self::from_pair(host, pair, rect)?;
         // Not on the screen yet: no refraction source until `show_popup` (a level of a cascade that never opens makes none).
         window.set_refraction_hidden(true);
+        window.set_popup_source();
         Ok(window)
     }
 
@@ -213,7 +214,11 @@ impl GlassWindow {
 
     /// Takes the foreground and the keyboard focus for the input window (after a click on it). `false` when refused.
     pub fn activate(&mut self) -> bool {
-        take_foreground(self.pair.input) != Way::Failed
+        let taken = take_foreground(self.pair.input) != Way::Failed;
+        // Activation raises the window within the topmost band: the mirror stacks itself under the glass again, and the
+        // tracker lists what is below it anew.
+        self.raise_source();
+        taken
     }
 
     /// Takes the popup off the screen (a cascade's window that is not needed now). It can be shown again.

@@ -35,16 +35,25 @@
 //! With `glass.mode = refraction` the popup windows refract like the dock (docs/shell-design.md 5.3): each shown window
 //! of a popup runs its own `GlassWindow` mode machine and source, and option B shows from the first frame of the popup
 //! until the source's first frame. The app tells the host what it knows (`set_backdrop_facts`: the setting, the monitors,
-//! the fullscreen apps, the bars' windows) and passes on the source's wake-ups and deadlines (`on_backdrop_wake`,
-//! `on_backdrop_deadline`, `backdrop_deadline`). The host feeds each window its monitor, leaves every window of ours out
-//! of its backdrop (`backdrop::Facts::exclusions`) and draws the content again when the scheme that follows the backdrop
-//! changes. Each level of a cascade has its own source; a level that closes is suspended, not destroyed.
+//! the fullscreen apps) and passes on the source's wake-ups and deadlines (`on_backdrop_wake`, `on_backdrop_deadline`,
+//! `backdrop_deadline`). The host feeds each window its monitor, and draws the content again when the scheme that follows
+//! the backdrop changes. A popup's source leaves every window of our process out of its backdrop (the tracker's
+//! `skip_own_process`). Each level of a cascade has its own source; a level that closes is suspended, not destroyed.
+//!
+//! # The pool
+//!
+//! Every capture session leaks about 0.56 MB inside Windows, so a popup does not make its windows when it opens and
+//! destroy them when it closes: the windows of a closed popup that hold a source are **parked** (hidden, the source
+//! suspended) in a small pool (`pool`), and the next popup takes them. Windows are made in 128 px buckets so a parked
+//! session fits the next popup; the pool is released a minute after its last use, when refraction ends or when the
+//! monitors change.
 
 #![allow(dead_code)] // first callers: the menu wiring (W14) and the popovers (M3)
 
 pub mod backdrop;
 pub mod pin;
 pub mod place;
+pub mod pool;
 pub mod screen;
 
 use std::cell::{Cell, RefCell};
@@ -63,7 +72,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::ClientToScreen,
         UI::{
-            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_CANCEL, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
                 DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, KillTimer,
                 SetForegroundWindow, SetTimer, GWL_EXSTYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE,
@@ -264,8 +273,8 @@ struct Msg {
 struct Host {
     content: Box<dyn Content>,
     windows: Vec<GlassWindow>,
-    /// The windows of this popup's cascade and of every popup that existed when it opened: never in its backdrop.
-    exclude: Vec<isize>,
+    /// The size each window has had while this popup is open (`pool::window_size`): a window does not shrink meanwhile.
+    floors: Vec<(i32, i32)>,
     visible: Vec<bool>,
     plans: Vec<Plan>,
     look: Look,
@@ -353,6 +362,8 @@ thread_local! {
     static PUMPING: Cell<bool> = const { Cell::new(false) };
     /// What the app last told the popups about refraction (`set_backdrop_facts`). Default: option B.
     static FACTS: RefCell<backdrop::Facts> = RefCell::new(backdrop::Facts::default());
+    /// The windows of closed popups that hold a refraction source, parked for the next popup (see `pool`).
+    static POOL: RefCell<pool::Pool<GlassWindow>> = const { RefCell::new(pool::Pool::new()) };
 }
 
 fn hwnd(h: isize) -> HWND {
@@ -419,10 +430,34 @@ pub fn dismiss() {
     }
 }
 
-/// Closes every popup, pinned ones too: the app ends.
+/// Closes every popup, pinned ones too: the app ends. The pool of parked windows goes with them.
 pub fn dismiss_all() {
     if any_open() {
         dispatch(Raw::Dismiss);
+    }
+    clear_pool();
+}
+
+/// Releases every parked window (their sources stop, on threads of their own).
+fn clear_pool() {
+    let gone = POOL.try_with(|p| p.try_borrow_mut().map(|mut p| p.drain()).unwrap_or_default()).unwrap_or_default();
+    release(gone);
+}
+
+/// Releases the parked windows that have waited out [`pool::KEEP`]. The app's deadline timer calls it (see
+/// [`backdrop_deadline`]).
+fn sweep_pool() {
+    let now = Instant::now();
+    let gone = POOL.try_with(|p| p.try_borrow_mut().map(|mut p| p.expire(now)).unwrap_or_default()).unwrap_or_default();
+    release(gone);
+}
+
+/// Drops windows: their mirrors stop (the capture sessions and hook threads end on a thread of their own, the windows
+/// are destroyed here) and the messages that destroying sends are held until the list is whole again.
+fn release(windows: Vec<GlassWindow>) {
+    if !windows.is_empty() {
+        log::debug!("popup pool: {} window(s) released", windows.len());
+        held(|| drop(windows));
     }
 }
 
@@ -511,17 +546,23 @@ pub fn redraw() {
 /// Remembered for the popups that open later; the open ones follow at once (a source starts, pauses or stops). Called by
 /// the app wherever it tells the bars (`App::sync_refraction`). The same facts again change nothing.
 pub fn set_backdrop_facts(facts: backdrop::Facts) {
+    // `Some(keeps_pool)` when the facts changed.
     let changed = FACTS
         .try_with(|f| {
             let mut f = f.borrow_mut();
-            let changed = *f != facts;
-            if changed {
-                *f = facts;
+            if *f == facts {
+                return None;
             }
-            changed
+            let keeps_pool = f.keeps_pool(&facts);
+            *f = facts;
+            Some(keeps_pool)
         })
-        .unwrap_or(false);
-    if changed && any_open() {
+        .unwrap_or(None);
+    let Some(keeps_pool) = changed else { return };
+    if !keeps_pool {
+        clear_pool();
+    }
+    if any_open() {
         dispatch(Raw::Facts);
     }
 }
@@ -529,6 +570,7 @@ pub fn set_backdrop_facts(facts: backdrop::Facts) {
 /// A refraction source of a popup has a frame (or its capture closed): the popup windows take the frame of their own
 /// source. Called from the app's backdrop wake-up, for every source of the process.
 pub fn on_backdrop_wake() {
+    wake_parked();
     if any_open() {
         dispatch(Raw::Backdrop);
     }
@@ -536,21 +578,25 @@ pub fn on_backdrop_wake() {
 
 /// The deadline timer fired: a capped frame, a first-frame wait or a fade step of a popup window is due.
 pub fn on_backdrop_deadline() {
+    sweep_pool();
     if any_open() {
         dispatch(Raw::BackdropDeadline);
     }
 }
 
-/// The earliest instant a popup window needs the thread for its refraction (see `GlassWindow::backdrop_deadline`);
-/// `None` while nothing waits, which is always so without an open popup in refraction mode.
+/// The earliest instant a popup window needs the thread for its refraction (see `GlassWindow::backdrop_deadline`), or
+/// the pool needs it to release a parked window; `None` while nothing waits, which is always so without an open popup
+/// and a parked window.
 pub fn backdrop_deadline() -> Option<Instant> {
-    HOSTS
+    let open = HOSTS
         .try_with(|h| {
             let hosts = h.try_borrow().ok()?;
             hosts.active.iter().chain(hosts.pinned.iter()).filter_map(Host::backdrop_deadline).min()
         })
         .ok()
-        .flatten()
+        .flatten();
+    let parked = POOL.try_with(|p| p.try_borrow().ok().and_then(|p| p.deadline())).ok().flatten();
+    [open, parked].into_iter().flatten().min()
 }
 
 /// A retry trigger (unlock, display change): a popup whose source failed starts it again.
@@ -558,17 +604,6 @@ pub fn retry_refraction() {
     if any_open() {
         dispatch(Raw::Retry);
     }
-}
-
-/// The windows of every popup that exists, for the exclusion list of a new one. Empty while the list is being changed.
-fn popup_windows() -> Vec<isize> {
-    HOSTS
-        .try_with(|h| {
-            h.try_borrow()
-                .map(|hosts| hosts.active.iter().chain(hosts.pinned.iter()).flat_map(|host| host.windows.iter().flat_map(GlassWindow::hwnds)).collect())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
 }
 
 /// `window` has the mouse capture.
@@ -748,24 +783,47 @@ impl Host {
         let first = plans.first().ok_or("popup: the content has no window")?.outer();
         let n = content.max_levels().max(plans.len()).max(1);
         let active = !mode.is_pinned();
+        // The window of each level, in buckets (`pool`): a level that is not planned yet has the first one's size.
+        let wanted: Vec<Rect> = (0..n).map(|i| pool::bucketed(plans.get(i).map_or(first, Plan::outer))).collect();
+        let sizes: Vec<(i32, i32)> = wanted.iter().map(|r| pool::size_of(*r)).collect();
+        // Windows of closed popups first: each has a source whose session is already paid for.
+        let mut parked = take_parked(&sizes, Self::device_of(&plans).as_deref());
         let mut windows = Vec::with_capacity(n);
-        for i in 0..n {
+        let mut floors = Vec::with_capacity(n);
+        for (i, rect) in wanted.iter().enumerate() {
             // A pinned popup never activates until it is clicked (`engage`).
-            let spec = PopupSpec { input_class: CLASS_INPUT, input_proc, activatable: i == 0 && active };
-            windows.push(GlassWindow::new_popup(ctx.host, &spec, first)?);
+            let activatable = i == 0 && active;
+            // A parked window whose source ended meanwhile (the capture closed) has nothing to keep: a new one takes its place.
+            let window = match parked[i].take().filter(GlassWindow::has_source) {
+                Some(mut window) => {
+                    window.set_activatable(activatable);
+                    // A window that is a little larger than the popup needs keeps its size (no new session).
+                    let have = pool::size_of(window.rect());
+                    floors.push(if pool::fits(have, sizes[i]) { have } else { (0, 0) });
+                    Ok(window)
+                }
+                None => {
+                    floors.push((0, 0));
+                    GlassWindow::new_popup(ctx.host, &PopupSpec { input_class: CLASS_INPUT, input_proc, activatable }, *rect)
+                }
+            };
+            match window {
+                Ok(window) => windows.push(window),
+                Err(e) => {
+                    // What was taken waits for the next popup instead of being lost.
+                    park_windows(windows.into_iter().chain(parked.into_iter().flatten()).collect(), &|_| false, None);
+                    return Err(e);
+                }
+            }
         }
         // The window the previous popup left to return to (its pick opened this one), else the foreground now. A pinned
         // popup takes nothing, so has nothing to return.
         let previous = if active { handover.unwrap_or_else(foreground_now) } else { 0 };
-        // Every window of ours is out of a popup's backdrop: its own levels (a submenu does not capture its parent, nor
-        // the parent the submenu above it), the popups opened before it, and the bars (`backdrop::Facts::exclusions`).
-        let mut exclude = popup_windows();
-        exclude.extend(windows.iter().flat_map(GlassWindow::hwnds));
         let mut host = Host {
             content,
             visible: vec![false; n],
             windows,
-            exclude,
+            floors,
             plans: Vec::new(),
             look: ctx.look,
             previous,
@@ -930,7 +988,12 @@ impl Host {
         }
         let n = plans.len().min(self.windows.len());
         for (i, plan) in plans.iter().take(n).enumerate() {
-            let outer = plan.outer();
+            // The window is the glass and its film grown to whole buckets: a new size of the glass inside the bucket
+            // changes nothing under the source (no new session, no new swap chain).
+            let outer = pool::bucketed(plan.outer());
+            let size = pool::window_size(pool::size_of(outer), self.floors[i]);
+            self.floors[i] = size;
+            let outer = Rect { right: outer.left + size.0, bottom: outer.top + size.1, ..outer };
             let moved = self.plans.get(i) != Some(plan);
             let window = &mut self.windows[i];
             window.set_look(self.look);
@@ -940,7 +1003,7 @@ impl Host {
             // The monitor (and the fullscreen app on it) of a window that is new or moved; before the draw, so a source
             // for the right monitor starts when the window shows.
             if moved {
-                feed(window, &self.exclude, plan.glass);
+                feed(window, plan.glass);
             }
             let spans = rounded_spans(plan.glass.width(), plan.glass.height(), plan.radius, plan.margin);
             if let Err(e) = window.set_input(&spans) {
@@ -970,7 +1033,7 @@ impl Host {
     fn feed_all(&mut self) {
         for (i, window) in self.windows.iter_mut().enumerate() {
             if let Some(plan) = self.plans.get(i).or(self.plans.first()) {
-                feed(window, &self.exclude, plan.glass);
+                feed(window, plan.glass);
             }
         }
         self.after_backdrop();
@@ -1160,16 +1223,114 @@ impl Host {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
+        // The pick is reported first: nothing below (hiding windows, a hook thread that has to wake to be unhooked) stands
+        // between the user's click and the app hearing of it. The windows are not what the content waits for.
+        content.closed(reason);
         // A source that was waiting for a frame leaves its deadline behind: the app sets its timer again (a menu that
         // closes before its first frame cancels the start with its windows, and no timer stays armed for it).
         let waiting = self.backdrop_deadline().is_some();
-        drop(self); // the windows go before the pick is reported
-        if waiting {
+        let device = self.device();
+        let windows = std::mem::take(&mut self.windows);
+        let visible = std::mem::take(&mut self.visible);
+        if self.tracking {
+            if let Some(first) = windows.first() {
+                cancel_tracking(first.input_hwnd());
+            }
+        }
+        // The windows that hold a session wait for the next popup; the others go.
+        let parked = park_windows(windows, &|i| visible.get(i).copied().unwrap_or(false), device);
+        if waiting || parked {
+            // The app sets its one deadline timer again: a parked window is released after `pool::KEEP`.
             crate::msgs::post_backdrop();
         }
-        content.closed(reason);
         crate::msgs::post_popup_closed();
     }
+}
+
+/// `TrackMouseEvent` on `window` is cancelled: no `WM_MOUSELEAVE` comes for it later (the window may belong to another
+/// popup by then).
+fn cancel_tracking(window: isize) {
+    let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_CANCEL | TME_LEAVE, hwndTrack: hwnd(window), dwHoverTime: 0 };
+    // SAFETY: a live local and a window of ours; a window that is gone fails.
+    let _ = unsafe { TrackMouseEvent(&mut track) };
+}
+
+/// Drops what is queued for `windows`: the messages that hiding them sent (activation, focus, capture) are for a popup that
+/// is over, and the next popup may own these very windows.
+fn forget_messages_of(windows: &[isize]) {
+    let _ = QUEUE.try_with(|q| q.borrow_mut().retain(|m| m.win == 0 || !windows.contains(&m.win)));
+}
+
+/// The windows of a popup that closed (`shown(i)`: window `i` is on screen): hidden, then the ones that hold a refraction
+/// source go to the pool, with their images, quads and text dropped and their mirror suspended (as for a fullscreen app:
+/// no thumbnails, no hooks, no frames). The rest are destroyed. `true` when one was parked.
+fn park_windows(windows: Vec<GlassWindow>, shown: &dyn Fn(usize) -> bool, device: Option<String>) -> bool {
+    let now = Instant::now();
+    // A window that has no source (never shown, refraction off, failed) has no session worth keeping.
+    let pool::Closed { keep, dropped, ids } = pool::close_windows(windows, shown);
+    forget_messages_of(&ids);
+    let parked = !keep.is_empty();
+    let mut over = Vec::new();
+    let _ = POOL.try_with(|p| match p.try_borrow_mut() {
+        Ok(mut p) => {
+            for (window, size) in keep {
+                over.extend(p.park(window, size, device.clone(), now));
+            }
+        }
+        Err(_) => over.extend(keep.into_iter().map(|(window, _)| window)),
+    });
+    if parked {
+        log::debug!(
+            "popup pool: {} window(s) parked, {} released; capture sessions so far {}",
+            POOL.try_with(|p| p.try_borrow().map_or(0, |p| p.len())).unwrap_or(0),
+            over.len() + dropped.len(),
+            dbb_win::backdrop::capture::sessions_started()
+        );
+    }
+    release(over);
+    release(dropped);
+    parked
+}
+
+impl pool::Parkable for GlassWindow {
+    fn hide(&mut self) {
+        self.hide_popup();
+    }
+
+    fn holds_source(&self) -> bool {
+        self.has_source()
+    }
+
+    fn make_ready(&mut self) {
+        self.clear_overlay();
+        self.set_activatable(false);
+    }
+
+    fn size(&self) -> (i32, i32) {
+        pool::size_of(self.rect())
+    }
+
+    fn ids(&self) -> [isize; 2] {
+        self.hwnds()
+    }
+}
+
+/// One parked window for each level of `sizes` (the pool's matching, `pool::Pool::take`); `None` where there is none.
+fn take_parked(sizes: &[(i32, i32)], device: Option<&str>) -> Vec<Option<GlassWindow>> {
+    let none = || sizes.iter().map(|_| None).collect();
+    POOL.try_with(|p| p.try_borrow_mut().map_or_else(|_| none(), |mut p| p.take(sizes, device))).unwrap_or_else(|_| none())
+}
+
+/// The parked windows hear the app's wake-up too: a start that ended while a window was parked is adopted (its session
+/// is parked) instead of waiting for the next popup.
+fn wake_parked() {
+    let _ = POOL.try_with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            for window in p.iter_mut() {
+                window.on_backdrop_wake();
+            }
+        }
+    });
 }
 
 /// Stands in for the content while the host is torn down.
@@ -1190,18 +1351,18 @@ impl Content for Gone {
 }
 
 /// Gives `window` the facts of the monitor `glass` (screen pixels) is on: the setting and the environment, the fullscreen
-/// state, the monitor for the source, and the windows left out of its backdrop (`own`: the popup windows, plus the
-/// bars). Option B stays until all of it is known.
-fn feed(window: &mut GlassWindow, own: &[isize], glass: Rect) {
+/// state and the monitor for the source. Option B stays until all of it is known. The facts are copied out first: no
+/// borrow of them is held while the window starts, restarts or stops a source.
+fn feed(window: &mut GlassWindow, glass: Rect) {
     let device = screen::device_at((glass.left + glass.right) / 2, (glass.top + glass.bottom) / 2);
-    let _ = FACTS.try_with(|f| {
+    let facts = FACTS.try_with(|f| {
         let f = f.borrow();
-        let place = f.place(device.as_deref());
-        window.set_exclude(f.exclusions(own));
-        window.set_monitor(place.monitor);
-        window.set_fullscreen(place.fullscreen);
-        window.set_refraction(f.setting, f.env_ok);
+        (f.place(device.as_deref()), f.setting, f.env_ok)
     });
+    let Ok((place, setting, env_ok)) = facts else { return };
+    window.set_monitor(place.monitor);
+    window.set_fullscreen(place.fullscreen);
+    window.set_refraction(setting, env_ok);
 }
 
 // --- shape of the input region ----------------------------------------------------------------------------------

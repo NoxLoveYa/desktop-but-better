@@ -16,7 +16,7 @@ use windows::{
         UI::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW,
+                EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
             },
         },
     },
@@ -149,6 +149,23 @@ pub struct Rules<'a> {
     /// Only the windows this accepts are listed (measurements on a desktop where another program
     /// renders continuously); `None`: every window.
     pub include: Option<&'a dyn Fn(isize) -> bool>,
+    /// Every window of this process id is left out, besides the explicit `own` list (see
+    /// [`MirrorOptions::skip_own_process`](super::options::MirrorOptions::skip_own_process)). `None`: only `own`.
+    pub skip_process: Option<u32>,
+}
+
+/// The process that owns window `h` (0 when the window is gone).
+pub fn window_process(h: isize) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: a plain call with a handle by value and a live out pointer; a stale handle leaves 0.
+    unsafe { GetWindowThreadProcessId(hwnd(h), Some(&mut pid)) };
+    pid
+}
+
+/// `h` never shows in the backdrop: it is in the explicit list, or (`skip_process`) it belongs to that process. Pure:
+/// `process_of` is asked only when a process is skipped.
+pub fn is_left_out(h: isize, own: &[isize], skip_process: Option<u32>, process_of: impl Fn(isize) -> u32) -> bool {
+    own.contains(&h) || skip_process.is_some_and(|pid| process_of(h) == pid)
 }
 
 /// The window list of a rebuild.
@@ -180,15 +197,16 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
             }
         }
     };
+    let left_out = |h: isize| is_left_out(h, own, rules.skip_process, window_process);
     let order: Vec<isize> = below
         .iter()
         .rev()
         .copied()
-        .filter(|h| !own.contains(h))
+        .filter(|&h| !left_out(h))
         .collect();
     let mut entries: Vec<WinEntry> = below
         .iter()
-        .filter(|h| !own.contains(h) && **h != mirror)
+        .filter(|&&h| !left_out(h) && h != mirror)
         .filter(|&&h| rules.include.is_none_or(|accept| accept(h)))
         .filter_map(|&h| {
             if WindowFacts::read(h).skip_reason().is_some() {
@@ -224,7 +242,29 @@ mod tests {
     use super::*;
 
     fn rules<'a>(animating: &'a dyn Fn(isize) -> bool) -> Rules<'a> {
-        Rules { animating, occlusion_cull: true, shadows: true, include: None }
+        Rules { animating, occlusion_cull: true, shadows: true, include: None, skip_process: None }
+    }
+
+    #[test]
+    fn a_window_is_left_out_when_listed_or_when_its_process_is_skipped() {
+        let process_of = |h: isize| if h < 100 { 7 } else { 8 };
+        // Listed: left out whatever the process rule says.
+        assert!(is_left_out(5, &[5], None, process_of));
+        assert!(is_left_out(500, &[500], Some(7), process_of));
+        // Not listed, no process skipped: only the list counts (a bar's own list).
+        assert!(!is_left_out(6, &[5], None, process_of));
+        // A process skipped: every window of it, listed or not, made before or after the list was; others stay.
+        assert!(is_left_out(6, &[5], Some(7), process_of), "a window made after the list was");
+        assert!(!is_left_out(500, &[5], Some(7), process_of), "another program's window");
+        // A window that is gone has process 0: kept, nothing of ours.
+        assert!(!is_left_out(9, &[], Some(7), |_| 0));
+        // The process is asked only when one is skipped.
+        assert!(!is_left_out(9, &[], None, |_| panic!("not asked")));
+    }
+
+    #[test]
+    fn a_window_that_is_gone_has_no_process() {
+        assert_eq!(window_process(1), 0);
     }
 
     #[test]

@@ -864,7 +864,6 @@ impl App {
             env_ok,
             monitors: self.monitors.iter().map(|m| (m.device.clone(), m.info())).collect(),
             fullscreen: self.fullscreen_devices(),
-            bars: self.our_windows(),
         });
         let bars = self.top_bars.iter_mut().map(|b| (b, true)).chain(self.docks.iter_mut().map(|b| (b, false)));
         for (bar, top_bar) in bars {

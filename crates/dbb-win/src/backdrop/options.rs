@@ -41,6 +41,10 @@ pub struct MirrorOptions {
     /// shows at most this much late, and never stays off the glass. Zero checks every frame (owner, 2026-12-05: 100 ms;
     /// docs/qa/m2-results.md, finding 3).
     pub pixel_recheck: Duration,
+    /// Every window of this process is left out of the backdrop, whatever the z-order and whenever it was made (a menu's
+    /// mirror never shows a bar, another popup, a bar made by a hot-plug). Off by default: a bar lists exactly the
+    /// windows its owner names (`SourceContext::own_windows`).
+    pub skip_own_process: bool,
 }
 
 /// The default `MinUpdateInterval`: 1 ms in 100 ns units.
@@ -66,6 +70,7 @@ impl Default for MirrorOptions {
             capture_interval_100ns: DEFAULT_CAPTURE_INTERVAL_100NS,
             pixel_gate: true,
             pixel_recheck: DEFAULT_PIXEL_RECHECK,
+            skip_own_process: false,
         }
     }
 }
@@ -80,6 +85,7 @@ impl std::fmt::Debug for MirrorOptions {
             .field("capture_interval_100ns", &self.capture_interval_100ns)
             .field("pixel_gate", &self.pixel_gate)
             .field("pixel_recheck", &self.pixel_recheck)
+            .field("skip_own_process", &self.skip_own_process)
             .finish()
     }
 }
@@ -92,7 +98,7 @@ mod tests {
     fn the_defaults_are_the_product_behaviour() {
         let o = MirrorOptions::default();
         assert!(o.shadows && o.occlusion_cull && o.window_filter.is_none());
-        assert!(o.anim.enabled && o.pixel_gate);
+        assert!(o.anim.enabled && o.pixel_gate && !o.skip_own_process);
         assert_eq!(o.pixel_recheck, Duration::from_millis(100));
     }
 

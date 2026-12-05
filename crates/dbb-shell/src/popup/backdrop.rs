@@ -16,9 +16,6 @@ pub struct Facts {
     pub monitors: Vec<(String, MonitorInfo)>,
     /// The devices with a fullscreen app that hides the bars.
     pub fullscreen: Vec<String>,
-    /// The windows of the bars: never behind a popup's glass (a popup is not its own backdrop, and the glass of a bar is
-    /// not what the user sees through a menu).
-    pub bars: Vec<isize>,
 }
 
 /// What one popup window gets of the facts, for the monitor it is on.
@@ -38,16 +35,11 @@ impl Facts {
         Place { monitor, fullscreen: self.fullscreen.iter().any(|d| d == device) }
     }
 
-    /// The windows left out of the backdrop of a popup: the bars, `popups` (the windows of every popup that exists: its
-    /// own levels, and the ones opened before it), each once, in that order.
-    pub fn exclusions(&self, popups: &[isize]) -> Vec<isize> {
-        let mut all = self.bars.clone();
-        for &h in popups {
-            if !all.contains(&h) {
-                all.push(h);
-            }
-        }
-        all
+    /// What a parked popup window keeps its capture session for: the setting, the environment and the monitors. When one
+    /// of them changes the session may not serve the next popup (refraction off, another monitor layout): the pool is
+    /// released. Fullscreen apps pause a source, they do not end it.
+    pub fn keeps_pool(&self, newer: &Facts) -> bool {
+        newer.setting && newer.env_ok && self.monitors == newer.monitors
     }
 }
 
@@ -65,7 +57,6 @@ mod tests {
             env_ok: true,
             monitors: vec![(r"\\.\DISPLAY1".into(), monitor(1, 0)), (r"\\.\DISPLAY2".into(), monitor(2, 2560))],
             fullscreen: vec![r"\\.\DISPLAY2".into()],
-            bars: vec![10, 11, 12],
         }
     }
 
@@ -91,10 +82,13 @@ mod tests {
     }
 
     #[test]
-    fn the_exclusions_are_the_bars_then_every_popup_window_once() {
+    fn the_pool_survives_a_fullscreen_change_and_nothing_that_could_end_its_sessions() {
         let f = facts();
-        assert_eq!(f.exclusions(&[20, 21, 11, 20]), vec![10, 11, 12, 20, 21]);
-        assert_eq!(f.exclusions(&[]), vec![10, 11, 12]);
-        assert_eq!(Facts::default().exclusions(&[5]), vec![5]);
+        assert!(f.keeps_pool(&f.clone()));
+        assert!(f.keeps_pool(&Facts { fullscreen: vec![], ..f.clone() }), "a fullscreen app pauses a source, it does not end it");
+        assert!(!f.keeps_pool(&Facts { setting: false, ..f.clone() }), "refraction off: no popup will want a session");
+        assert!(!f.keeps_pool(&Facts { env_ok: false, ..f.clone() }), "transparency off, high contrast or energy saver");
+        let moved = vec![(r"\\.\DISPLAY1".into(), monitor(1, 0))];
+        assert!(!f.keeps_pool(&Facts { monitors: moved, ..f.clone() }), "a monitor left: a session may be for it");
     }
 }

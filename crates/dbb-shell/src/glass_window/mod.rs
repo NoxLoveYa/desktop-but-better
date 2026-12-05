@@ -308,6 +308,12 @@ impl GlassWindow {
         self.content.piece_count()
     }
 
+    /// Drops everything the window shows above its glass (images, quads, text), keeping the glass pieces and the
+    /// window itself: a popup window that waits for the next popup shows nothing of the last.
+    pub fn clear_overlay(&mut self) {
+        self.dirty |= self.content.clear_overlay();
+    }
+
     /// Adds or replaces image `slot` (`w * h * 4` bytes). Re-uploaded only when the pixels differ.
     pub fn set_image(&mut self, slot: usize, rgba: &[u8], w: u32, h: u32, alpha: dbb_glass::Alpha) -> Result<(), String> {
         self.dirty |= self.content.set_image(slot, rgba, w, h, alpha)?;

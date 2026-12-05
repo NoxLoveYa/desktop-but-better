@@ -141,6 +141,16 @@ impl Content {
         self.pieces.len()
     }
 
+    /// Drops the images, quads and text labels (not the glass pieces). The version stamp goes on counting, so an image
+    /// put in a slot later never has the version of one the GPU side still holds for it.
+    pub fn clear_overlay(&mut self) -> bool {
+        let any = !(self.images.is_empty() && self.quads.is_empty() && self.texts.is_empty());
+        self.images.clear();
+        self.quads.clear();
+        self.texts.clear();
+        any
+    }
+
     /// Adds or replaces an image (`w * h * 4` bytes). Replacing it with the same pixels does nothing. A wrong length
     /// is refused, so the GPU side never sees one.
     pub fn set_image(&mut self, slot: usize, rgba: &[u8], w: u32, h: u32, alpha: Alpha) -> Result<bool, String> {

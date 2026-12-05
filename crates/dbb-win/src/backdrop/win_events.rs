@@ -551,6 +551,68 @@ mod tests {
         watcher.stop();
     }
 
+    /// `cargo test -p dbb-win --lib -- --ignored --nocapture what_idle_hook_threads_cost`: what a source's WinEvent hook
+    /// thread costs while nothing of ours happens: one, then three, for 10 s each, with a handler that only counts. The
+    /// desktop is whatever it is (other programs' window events are what wakes them), so it is a reading, not a gate.
+    /// Needs no window, no GPU and no input. The real tracker's handler costs more per event than this counter (a
+    /// structural event is an `EnumWindows` and a diff).
+    #[test]
+    #[ignore = "measurement; reads the window events of the desktop it runs on for 20 s"]
+    fn what_idle_hook_threads_cost() {
+        use std::sync::atomic::AtomicU64;
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::{
+                Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION},
+                WindowsProgramming::QueryThreadCycleTime,
+            },
+        };
+        let cycles_of = |thread_id: u32| -> u64 {
+            let mut cycles = 0u64;
+            // SAFETY: plain calls; the handle is closed again, the out pointer is a live local.
+            unsafe {
+                if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, thread_id) {
+                    let _ = QueryThreadCycleTime(h, &mut cycles);
+                    let _ = CloseHandle(h);
+                }
+            }
+            cycles
+        };
+        let seconds = 10u64;
+        for count in [1usize, 3] {
+            let counters: Vec<Arc<AtomicU64>> = (0..count).map(|_| Arc::new(AtomicU64::new(0))).collect();
+            let mut watchers = Vec::new();
+            for c in &counters {
+                let c = c.clone();
+                watchers.push(
+                    WinEventWatcher::start(move || {
+                        Ok(move |event: Event| {
+                            if matches!(event, Event::Window { .. }) {
+                                c.fetch_add(1, Ordering::Relaxed);
+                            }
+                        })
+                    })
+                    .expect("hook thread"),
+                );
+            }
+            // Let the hooks settle (the first thread of a process loads the accessibility DLLs), then read.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let before: Vec<u64> = watchers.iter().map(|w| cycles_of(w.thread_id)).collect();
+            let callbacks_before: Vec<u64> = watchers.iter().map(|w| w.stats.callbacks.load(Ordering::Relaxed)).collect();
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            let after: Vec<u64> = watchers.iter().map(|w| cycles_of(w.thread_id)).collect();
+            for (i, c) in counters.iter().enumerate() {
+                let events = c.load(Ordering::Relaxed) as f64 / seconds as f64;
+                let callbacks = (watchers[i].stats.callbacks.load(Ordering::Relaxed) - callbacks_before[i]) as f64 / seconds as f64;
+                let mcycles = (after[i] - before[i]) as f64 / 1e6 / seconds as f64;
+                eprintln!("{count} hook thread(s), thread {i}: {callbacks:.0} callbacks/s, {events:.1} window events/s (all run), {mcycles:.2} Mcycles/s");
+            }
+            for w in &mut watchers {
+                w.stop();
+            }
+        }
+    }
+
     #[test]
     fn callback_slots_keep_system_and_object_events_apart() {
         assert_ne!(callback_slot(EVENT_SYSTEM_FOREGROUND), callback_slot(0x8003));

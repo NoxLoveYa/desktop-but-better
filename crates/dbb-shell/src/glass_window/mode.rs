@@ -612,16 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn pinning_a_popup_changes_no_input_and_keeps_its_source() {
-        let t0 = Instant::now();
-        let mut m = live(t0);
-        // Pinning moves the popup from the active slot to the list: the windows and their facts stay the same.
-        assert_eq!(m.set_inputs(on(), t0), vec![]);
-        assert!(m.is_live());
-        assert_eq!(m.deadline(), None, "a pinned popover over a still backdrop owes nothing: 0 wake-ups");
-    }
-
-    #[test]
     fn a_pinned_popup_hidden_by_a_fullscreen_app_pauses_and_its_return_resumes() {
         let t0 = Instant::now();
         let mut m = live(t0);

@@ -290,17 +290,6 @@ fn paused(fullscreen: bool, hidden: bool) -> bool {
     fullscreen || hidden
 }
 
-/// The windows the source leaves out of the backdrop: the window's own pair, then `exclude` (each one once).
-fn own_windows(pair: [isize; 2], exclude: &[isize]) -> Vec<isize> {
-    let mut all = pair.to_vec();
-    for &h in exclude {
-        if !all.contains(&h) {
-            all.push(h);
-        }
-    }
-    all
-}
-
 /// The mean luma of several pieces, each weighted by its area. `None` without a sample.
 pub fn combine_luma(samples: &[(f32, f32)]) -> Option<f32> {
     let weight: f32 = samples.iter().map(|(_, w)| *w).sum();
@@ -340,9 +329,10 @@ pub struct Refraction {
     /// The window is off the screen (a popup that is not shown: a menu level that is not open, a pinned popover under a
     /// fullscreen app). Counts like a fullscreen app: no source starts, a running one is suspended.
     hidden: bool,
-    /// More windows of ours that are never part of this window's backdrop (the other windows of a popup's cascade, the
-    /// bars, the other popups): added to the window's own pair when the source starts.
-    exclude: Vec<isize>,
+    /// The window is a popup's: its source leaves every window of our process out of its backdrop (the bars, the other
+    /// levels and popups, whenever they were made: nothing of ours is what a popup refracts), and it is ended on a
+    /// thread of its own when it stops (the UI thread never waits for a hook thread to unhook).
+    popup: bool,
     /// What the source delivers now (and the glass's texture must be as big as).
     region: Option<Region>,
     /// The region's growth beyond the window.
@@ -389,7 +379,7 @@ impl Default for Refraction {
             env_ok: true,
             fullscreen: false,
             hidden: false,
-            exclude: Vec::new(),
+            popup: false,
             region: None,
             grow: 0,
             pace: Throttle::new(FPS_CAP),
@@ -420,6 +410,19 @@ impl Refraction {
     /// The DWM sprites stay hidden: refraction is live and has been presented.
     pub fn hides_sprites(&self) -> bool {
         self.machine.is_live() && self.shown
+    }
+
+    /// What the mode machine is told for this window: the facts the app fed it, plus what the window knows itself
+    /// (`has_glass`: a piece of glass; `paint_glass`: the look draws glass, not a tint; `has_render`: the GPU side exists).
+    /// Nothing about how the window is used (a popup pinned or not) is in it.
+    fn inputs(&self, has_glass: bool, paint_glass: bool, has_render: bool) -> Inputs {
+        Inputs {
+            setting: self.setting,
+            has_glass,
+            env_ok: self.env_ok && paint_glass,
+            fullscreen: paused(self.fullscreen, self.hidden),
+            ready: has_render && self.monitor.is_some(),
+        }
     }
 
     /// The scheme the glass is drawn with while refraction follows the backdrop, `None` otherwise.
@@ -538,10 +541,14 @@ impl GlassWindow {
         }
     }
 
-    /// Windows of ours besides the window's own pair that never show in its backdrop. Read when the source starts: a
-    /// source that runs keeps the list it started with.
-    pub fn set_exclude(&mut self, windows: Vec<isize>) {
-        self.refraction.exclude = windows;
+    /// The window is a popup's (made by `new_popup`): see [`Refraction::popup`]. Read when the source starts.
+    pub(super) fn set_popup_source(&mut self) {
+        self.refraction.popup = true;
+    }
+
+    /// A source exists, running or suspended: its session is what a pool keeps for the next popup.
+    pub fn has_source(&self) -> bool {
+        self.refraction.source.is_some()
     }
 
     /// The monitor the window is on, for the source. A running source for another monitor is started again.
@@ -726,13 +733,8 @@ impl GlassWindow {
     pub(super) fn refraction_sync(&mut self) {
         let now = Instant::now();
         let r = &self.refraction;
-        let inputs = Inputs {
-            setting: r.setting,
-            has_glass: self.content.pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0),
-            env_ok: r.env_ok && self.look.paint == super::look::Paint::Glass,
-            fullscreen: paused(r.fullscreen, r.hidden),
-            ready: self.render.is_some() && r.monitor.is_some(),
-        };
+        let has_glass = self.content.pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0);
+        let inputs = r.inputs(has_glass, self.look.paint == super::look::Paint::Glass, self.render.is_some());
         if inputs != r.machine.inputs() {
             let actions = self.refraction.machine.set_inputs(inputs, now);
             self.run(actions, now);
@@ -834,7 +836,7 @@ impl GlassWindow {
         let ctx = SourceContext {
             monitor,
             glass_hwnd: self.hwnd(),
-            own_windows: own_windows(self.hwnds(), &self.refraction.exclude),
+            own_windows: self.hwnds().to_vec(),
             hide: HideMode::Cloak,
             wake: Wake::new(crate::msgs::post_backdrop),
             gpu: Some(render.gpu_handles()),
@@ -842,7 +844,7 @@ impl GlassWindow {
             // one frame in five (LB2, `dbb_win::backdrop::feed`), and one longer than it beats against the display
             // (1/60 s on a 120 or 144 Hz monitor delivered about 48 fps). The 60 fps pace is `pace` (`FrameCap`); the
             // frames the source delivers beyond it coalesce in its mailbox and share one wake-up.
-            options: MirrorOptions::default(),
+            options: MirrorOptions { skip_own_process: self.refraction.popup, ..MirrorOptions::default() },
             tap: None,
         };
         let mut mirror = ThumbnailMirror::new();
@@ -944,7 +946,11 @@ impl GlassWindow {
             }
         }
         if let Some(mut source) = self.refraction.source.take() {
-            source.stop();
+            if self.refraction.popup {
+                source.stop_in_background();
+            } else {
+                source.stop();
+            }
             self.refraction.stats.stopped += 1;
         }
         self.refraction.source_monitor = None;
@@ -1067,19 +1073,29 @@ impl GlassWindow {
         // The scheme in use goes back to the app's: the content follows it.
         self.apply_scheme();
         self.sprites_stale = true;
+        if !self.shown {
+            // Off the screen (a popup that was hidden, or is being parked): nobody sees a frame in between, so there is
+            // no compositor frame to wait for and nothing to present or commit.
+            self.refraction.leave_due = None;
+            self.leave_overlay();
+            return;
+        }
         self.commit_sprites();
         self.refraction.leave_due = Some(now + self.frame_delay());
         crate::msgs::post_backdrop();
     }
 
-    /// The second half of [`show_dwm`](Self::show_dwm).
+    /// The second half of [`show_dwm`](Self::show_dwm). A window that is off the screen only swaps its scene: what it
+    /// owes is drawn when it is shown again.
     fn leave_overlay(&mut self) {
         self.refraction.leave_due = None;
         if let Some(render) = self.render.as_mut() {
             render.leave_refraction();
         }
         self.dirty = true;
-        self.draw_frame();
+        if self.shown {
+            self.draw_frame();
+        }
     }
 
     /// A new backdrop frame is on the glass: the scheme may need to follow it.
@@ -1194,7 +1210,11 @@ impl GlassWindow {
         self.refraction.scheme.advance(now);
         self.refraction.fade_due = self.refraction.scheme.animating().then_some(now + FADE_STEP);
         self.apply_scheme();
-        self.draw_frame();
+        // A step that moved the look is followed by the owner's repaint (`take_look_changed`), which draws the frame: this
+        // one would be a second present for the same step. A step that moved nothing has nothing to draw either way.
+        if !self.refraction.look_changed {
+            self.draw_frame();
+        }
     }
 
     /// The look in use: the app's, with the scheme of the backdrop while refraction is live and the scheme is `auto`.
@@ -1551,16 +1571,38 @@ mod tests {
         assert!(paused(true, true), "both: it resumes only when both are over");
     }
 
-    #[test]
-    fn the_windows_left_out_of_a_backdrop_are_the_pair_then_the_exclusions_each_once() {
-        assert_eq!(own_windows([1, 2], &[]), vec![1, 2]);
-        assert_eq!(own_windows([1, 2], &[7, 2, 8, 7]), vec![1, 2, 7, 8]);
+    /// A popup window that a host fed, as `popup::feed` does, on a monitor with refraction on.
+    fn fed_popup() -> Refraction {
+        let monitor = MonitorInfo { handle: 1, x: 0, y: 0, w: 2560, h: 1440, refresh_hz: 144 };
+        Refraction { setting: true, env_ok: true, monitor: Some(monitor), popup: true, ..Refraction::default() }
     }
 
     #[test]
-    fn a_window_that_never_asked_has_no_exclusions_and_is_not_hidden() {
+    fn pinning_a_popup_changes_no_input_and_keeps_its_source() {
+        let t0 = Instant::now();
+        let mut r = fed_popup();
+        // Shown (the host cleared `hidden`), with its glass and its GPU side: the source starts and goes live.
+        r.hidden = false;
+        let inputs = r.inputs(true, true, true);
+        assert!(inputs.wanted() && !inputs.fullscreen);
+        assert_eq!(r.machine.set_inputs(inputs, t0), vec![Action::StartSource]);
+        r.machine.first_frame();
+        // Pinning changes the host's mode and nothing the window is fed (`Host::pin` calls no setter that reaches here):
+        // the inputs are what they were, and the machine has nothing to do.
+        assert_eq!(r.inputs(true, true, true), r.machine.inputs());
+        assert_eq!(r.machine.set_inputs(r.inputs(true, true, true), t0), vec![]);
+        assert!(r.live());
+        assert_eq!(r.deadline(), None, "a pinned popover over a still backdrop owes nothing: 0 wake-ups");
+        // What does change them: the window going off the screen, which pauses (not stops) the source.
+        r.hidden = true;
+        assert_eq!(r.machine.set_inputs(r.inputs(true, true, true), t0), vec![Action::ShowDwm, Action::SuspendSource]);
+        assert!(r.machine.has_source());
+    }
+
+    #[test]
+    fn a_window_that_never_asked_is_not_hidden_and_is_not_a_popup() {
         let r = Refraction::default();
-        assert!(!r.hidden && r.exclude.is_empty(), "the bars are never hidden and need no list");
+        assert!(!r.hidden && !r.popup, "a bar is never hidden, and keeps the list of windows its owner names");
     }
 
     #[test]

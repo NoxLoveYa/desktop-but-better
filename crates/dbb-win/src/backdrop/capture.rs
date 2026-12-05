@@ -400,8 +400,18 @@ impl CaptureSession {
             info,
         };
         this.session.StartCapture().map_err(win32("StartCapture"))?;
+        SESSIONS_STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(this)
     }
+}
+
+/// Capture sessions started by this process so far. Each one leaves about 0.56 MB of GPU memory behind inside Windows
+/// (`mirror.rs`), so a caller that wants to know what a feature costs reads this before and after.
+static SESSIONS_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of capture sessions this process started (`CreateCaptureSession` + `StartCapture`).
+pub fn sessions_started() -> u64 {
+    SESSIONS_STARTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Takes every queued frame and calls the handler with the newest (closing an older one returns it
