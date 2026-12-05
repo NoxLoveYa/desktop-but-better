@@ -833,12 +833,15 @@ impl App {
     fn sync_refraction(&mut self) {
         let on = self.settings.glass.mode == dbb_config::GlassMode::Refraction;
         let env_ok = self.glass_env.refraction_ok();
-        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+        let bars = self.top_bars.iter_mut().map(|b| (b, true)).chain(self.docks.iter_mut().map(|b| (b, false)));
+        for (bar, top_bar) in bars {
             // A dock that slides to another monitor, hides or slides in or out of its place (`dock.space = autohide`) is
             // paused like under a fullscreen app (option B shows).
             let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden) || self.dock_ui.is_paused(bar);
             let monitor = self.monitors.iter().find(|m| m.device == bar.device).map(MonitorDesc::info);
             let glass = bar.glass();
+            // The top bar's backdrop is its own strip (see `refraction::clamp_to_strip`), the dock's the whole monitor.
+            glass.set_strip_only(top_bar);
             glass.set_monitor(monitor);
             glass.set_fullscreen(hidden);
             glass.set_refraction(on, env_ok);

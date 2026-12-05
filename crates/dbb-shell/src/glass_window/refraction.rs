@@ -269,6 +269,15 @@ pub fn region_of(window: Rect, grow: u32) -> Region {
     }
 }
 
+/// `monitor` cut to the strip a window along its top edge covers: the rows from the monitor's top to the window's bottom.
+/// The source's valid rectangle (`dbb_win::backdrop::geometry::valid_rect`) is then that strip, and what lies below it
+/// (the title bars and tab strips of maximised windows, which the blur would reach) is the repeated last row: it is
+/// neither copied nor looked at by the pixel gate, so a change there does not wake the bar.
+pub fn clamp_to_strip(monitor: MonitorInfo, window: Rect) -> MonitorInfo {
+    let bottom = window.bottom.clamp(monitor.y, monitor.y.saturating_add(monitor.h as i32));
+    MonitorInfo { h: (bottom - monitor.y) as u32, ..monitor }
+}
+
 /// One compositor frame of a display with `refresh_hz` (60 when it is not known, never slower than 30), plus 2 ms: how
 /// long the DWM sprites and the overlay wait for each other at a hand-over (docs/shell-design.md 5.4).
 pub fn frame_delay_for(refresh_hz: u32) -> Duration {
@@ -304,8 +313,11 @@ pub struct Refraction {
     machine: Machine,
     source: Option<ThumbnailMirror>,
     monitor: Option<MonitorInfo>,
-    /// The monitor the running source was started for.
+    /// The monitor the running source was started for (as [`GlassWindow::source_monitor_for`] cut it).
     source_monitor: Option<MonitorInfo>,
+    /// The window is a strip along the top of its monitor (the top bar): only the monitor's rows down to the window's
+    /// bottom edge count as backdrop, below it the source repeats the strip's last row ([`clamp_to_strip`]).
+    strip_only: bool,
     setting: bool,
     env_ok: bool,
     fullscreen: bool,
@@ -350,6 +362,7 @@ impl Default for Refraction {
             source: None,
             monitor: None,
             source_monitor: None,
+            strip_only: false,
             setting: false,
             env_ok: true,
             fullscreen: false,
@@ -491,16 +504,37 @@ impl GlassWindow {
             return;
         }
         self.refraction.monitor = monitor;
-        let moved = self.refraction.source.is_some() && self.refraction.source_monitor != monitor;
-        // Without a monitor there is nothing to start for: `refraction_sync` stops the source (`ready` goes false).
-        // With one, the source is made again for it: stopped without a failure, started at once when still wanted.
-        if moved && monitor.is_some() {
+        self.restart_for_monitor();
+        self.refraction_sync();
+    }
+
+    /// The window is a strip along the top of its monitor (the top bar): the source takes the monitor cut to it
+    /// ([`clamp_to_strip`]).
+    pub fn set_strip_only(&mut self, on: bool) {
+        if self.refraction.strip_only != on {
+            self.refraction.strip_only = on;
+            self.restart_for_monitor();
+            self.refraction_sync();
+        }
+    }
+
+    /// The monitor the source is made for: the window's, cut to the strip for a top bar.
+    fn source_monitor_for(&self) -> Option<MonitorInfo> {
+        let m = self.refraction.monitor?;
+        Some(if self.refraction.strip_only { clamp_to_strip(m, self.rect) } else { m })
+    }
+
+    /// Makes a running source again when the monitor it was started for is not the one wanted now. Without a monitor
+    /// there is nothing to start for: `refraction_sync` stops the source (`ready` goes false). With one, the source is
+    /// made again for it: stopped without a failure, started at once when still wanted.
+    fn restart_for_monitor(&mut self) {
+        let wanted = self.source_monitor_for();
+        if self.refraction.source.is_some() && self.refraction.source_monitor != wanted && wanted.is_some() {
             log::info!("refraction {:#x}: the monitor changed, the source starts again", self.hwnd());
             let now = Instant::now();
             let actions = self.refraction.machine.restart(now);
             self.run(actions, now);
         }
-        self.refraction_sync();
     }
 
     /// A dock animation draws a frame at every compositor frame while it runs (`on`): a backdrop frame that arrives
@@ -675,6 +709,8 @@ impl GlassWindow {
         if matches!(self.refraction.machine.phase(), Phase::Paused) {
             return;
         }
+        // A top bar that changed height: the strip the source treats as the backdrop changed with it.
+        self.restart_for_monitor();
         let Some((region, grow)) = self.wanted_region() else { return };
         let Some(old) = self.refraction.region else { return };
         if old == region {
@@ -742,7 +778,7 @@ impl GlassWindow {
 
     /// Makes the mirror under this window and starts it; the window keeps showing option B.
     fn start_source(&mut self, now: Instant) {
-        let (Some(monitor), Some(render)) = (self.refraction.monitor, self.render.as_ref()) else {
+        let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref()) else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
@@ -1440,6 +1476,22 @@ mod tests {
         let r = region_of(w, 24);
         assert_eq!((r.x, r.y, r.w, r.h), (76, 1276, 848, 188));
         assert_eq!((r.right(), r.bottom()), (924, 1464), "it may reach past the monitor: the source repeats the edge");
+    }
+
+    #[test]
+    fn a_top_bar_takes_the_monitor_cut_to_its_strip_so_the_windows_below_are_not_backdrop() {
+        let monitor = MonitorInfo { handle: 1, x: 2560, y: 0, w: 2560, h: 1440, refresh_hz: 144 };
+        let bar = Rect { left: 2560, top: 0, right: 5120, bottom: 37 };
+        let cut = clamp_to_strip(monitor, bar);
+        assert_eq!((cut.x, cut.y, cut.w, cut.h), (2560, 0, 2560, 37));
+        assert_eq!((cut.handle, cut.refresh_hz), (1, 144), "only the rectangle changes");
+        // The region reaches `grow` px below the bar; the valid part stops at the strip, the rest repeats its last row.
+        let region = region_of(bar, 56);
+        assert_eq!(dbb_win::backdrop::geometry::valid_rect(region, &cut), Some((56, 56, 2616, 93)));
+        assert_eq!(region.h, 37 + 112);
+        // A bar taller than the monitor, or above it, never gives a negative or oversized height.
+        assert_eq!(clamp_to_strip(monitor, Rect { bottom: 9999, ..bar }).h, 1440);
+        assert_eq!(clamp_to_strip(monitor, Rect { bottom: -5, ..bar }).h, 0);
     }
 
     #[test]

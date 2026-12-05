@@ -180,6 +180,18 @@ fn place(measure: &dyn Measure, text: &str, style: TextStyle) -> Option<Placed> 
     Some(Placed { ink_w: (img[0] - 2 * TEXT_PAD).max(0), img })
 }
 
+/// The ink width of `text` with each of its digits replaced by the widest digit of the face (a proportional face has
+/// digits of different widths): the room a clock needs whatever time it shows. `0` when it cannot be measured.
+fn reserved_ink_w(measure: &dyn Measure, text: &str, style: TextStyle) -> i32 {
+    let widest = ('0'..='9')
+        .filter_map(|d| measure.image(&d.to_string(), style).map(|img| (img[0], d)))
+        .max_by_key(|(w, _)| *w)
+        .map(|(_, d)| d);
+    let Some(widest) = widest else { return 0 };
+    let wide: String = text.chars().map(|c| if c.is_ascii_digit() { widest } else { c }).collect();
+    place(measure, &wide, style).map_or(0, |p| p.ink_w)
+}
+
 /// The style cut to `ink` pixels of text.
 fn cut(style: TextStyle, ink: i32) -> TextStyle {
     style.with_max_width((ink.max(0) + 2 * TEXT_PAD) as u32)
@@ -215,9 +227,17 @@ pub fn min_strip_h(dpi: u32, measure: &dyn Measure) -> i32 {
 /// glass window's overlay (hairlines, dark line, film) needs a few pixels of room around a piece (`look::overlay_params`
 /// refuses less than 2), so the strip stops that far short of the screen edge and of the bottom of the reserved strip.
 ///
-/// `None` while `top_bar.background` is off: no piece means no glass window resources and no refraction source.
+/// `None` while `on` is false (see [`background_shown`]): no piece means no glass window resources and no refraction
+/// source.
 pub fn background(on: bool, window_w: i32, strip_h: i32, dpi: u32) -> Option<Piece> {
     on.then(|| strip_piece(window_w, strip_h, dpi))
+}
+
+/// Whether the glass strip exists: `top_bar.background` is on and its opacity is above 0 %. At 0 % there is nothing to
+/// see, and a piece would still cost a sprite (in refraction a source, a blur and readbacks) or, with transparency off
+/// or high contrast (opacity forced to 1), a solid band.
+pub fn background_shown(background: bool, opacity_pct: u32) -> bool {
+    background && opacity_pct > 0
 }
 
 fn strip_piece(window_w: i32, strip_h: i32, dpi: u32) -> Piece {
@@ -254,9 +274,11 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     areas.push(Area { item: Item::Logo, rect: logo_plate });
 
     // --- the clock, centred on the bar; left out when the logo would crowd it ---------------------------------------
+    // The plate has the width of the text with every digit as wide as the widest one, and the text starts at its left
+    // edge: the plate (and its click area) stays put as the time changes.
     let clock_text = place(measure, &i.clock, text_style);
     let clock_plate = clock_text.as_ref().and_then(|c| {
-        let w = c.ink_w + 2 * pad;
+        let w = reserved_ink_w(measure, &i.clock, text_style).max(c.ink_w) + 2 * pad;
         let left = (i.window_w - w) / 2;
         (left >= logo_plate.right + gap && left + w <= i.window_w - edge).then(|| plate(left, left + w))
     });
@@ -830,6 +852,44 @@ mod tests {
             let p = background(true, 2560, strip_h, dpi).unwrap();
             assert!(p.rect.left >= 2 && p.rect.top >= 2 && 2560 - p.rect.right >= 2 && strip_h - p.rect.bottom >= 2, "dpi {dpi}: {p:?}");
             assert!(p.rect.width() > 0 && p.rect.height() > 0 && p.radius <= p.rect.height() / 2, "dpi {dpi}: {p:?}");
+        }
+    }
+
+    /// A face whose `1` is 3 px narrower than the other digits (7 px), the colon 4 px, other characters 7 px.
+    struct Proportional;
+
+    impl Measure for Proportional {
+        fn image(&self, text: &str, _: TextStyle) -> Option<[i32; 2]> {
+            let ink: i32 = text.chars().map(|c| match c {
+                '1' => 4,
+                ':' => 4,
+                _ => 7,
+            }).sum();
+            (!text.is_empty()).then_some([ink + 2 * TEXT_PAD, 21])
+        }
+    }
+
+    #[test]
+    fn the_clock_plate_does_not_move_or_resize_as_the_time_changes() {
+        let at = |clock: &str| compose(&Inputs { clock: clock.into(), ..inputs() }, &Proportional);
+        let (narrow, wide) = (at("11:11"), at("20:08"));
+        let (a, b) = (narrow.area(Item::Clock).unwrap(), wide.area(Item::Clock).unwrap());
+        assert_eq!(a, b, "the same click area for the narrowest and the widest time");
+        // Reserved: 4 digits of 7 px and a colon of 4 px, plus the padding on both sides; centred on the bar.
+        assert_eq!(a.width(), 4 * 7 + 4 + 14);
+        assert_eq!(a.left, (1920 - a.width()) / 2);
+        // The text starts at the plate's left padding whatever it says.
+        let (x_narrow, x_wide) = (narrow.clock.unwrap().origin[0], wide.clock.unwrap().origin[0]);
+        assert_eq!(x_narrow, x_wide);
+        assert_eq!(x_wide, (a.left + 7 - 2) as f32);
+    }
+
+    #[test]
+    fn zero_percent_opacity_has_no_background_piece() {
+        for (on, pct, shown) in [(false, 70, false), (false, 0, false), (true, 0, false), (true, 1, true), (true, 100, true)] {
+            assert_eq!(background_shown(on, pct), shown, "on {on}, {pct} %");
+            let piece = background(background_shown(on, pct), 1920, 37, 96);
+            assert_eq!(piece.is_some(), shown, "on {on}, {pct} %");
         }
     }
 

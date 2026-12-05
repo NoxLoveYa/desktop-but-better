@@ -164,6 +164,14 @@ impl Seen {
     }
 }
 
+/// The box of a frame of `size` that is looked at: `valid` (the part of the region that lies on the monitor, region-local,
+/// see `geometry::valid_rect`) cut to the frame, or the whole frame without one. `None` when nothing of it is left.
+fn probe_box(valid: Option<(u32, u32, u32, u32)>, size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (x0, y0, x1, y1) = valid.unwrap_or((0, 0, size.0, size.1));
+    let (x1, y1) = (x1.min(size.0), y1.min(size.1));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
 /// Packs `h` rows of `w` BGRA texels that are `pitch` bytes apart.
 fn pack(data: &[u8], pitch: usize, w: usize, h: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * 4);
@@ -250,16 +258,21 @@ impl ChangeGate {
     /// `region`. Call it on the capture thread: it waits for the GPU to finish the reduction, on a fence and
     /// not inside `Map`, and `stop` ends the wait. `None` when `stop` is set, the device refuses the copy, the
     /// fence or the map, or the GPU takes longer than [`GPU_WAIT_MS`].
-    pub fn probe(&self, d3d: &D3d, texture: &ID3D11Texture2D, region: Region, stop: &Event) -> Option<Seen> {
+    ///
+    /// `valid` (region-local `x0, y0, x1, y1`, `None` for the whole frame) is the part that counts: only it is copied
+    /// into the scratch texture, the rest keeps what the scratch held (a constant), so what changes outside it, where
+    /// the glass shows repeated edge pixels, does not change the picture.
+    pub fn probe(&self, d3d: &D3d, texture: &ID3D11Texture2D, region: Region, valid: Option<(u32, u32, u32, u32)>, stop: &Event) -> Option<Seen> {
         if stop.is_set() {
             return None;
         }
-        let full = D3D11_BOX { left: 0, top: 0, front: 0, right: self.size.0, bottom: self.size.1, back: 1 };
+        let (x0, y0, x1, y1) = probe_box(valid, self.size)?;
+        let part = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
         let value = self.signalled.get() + 1;
         // SAFETY: the box lies inside both textures (the scratch one is at least as big as the frame); the
         // subresource numbers are inside the chains; the fence and the event are live.
         unsafe {
-            d3d.context.CopySubresourceRegion(&self.scratch, 0, 0, 0, 0, texture, 0, Some(&full));
+            d3d.context.CopySubresourceRegion(&self.scratch, 0, x0, y0, 0, texture, 0, Some(&part));
             d3d.context.GenerateMips(&self.view);
             d3d.context.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &self.scratch, self.level, None);
             self.context.Signal(&self.fence, value).ok()?;
@@ -470,7 +483,7 @@ mod tests {
                 _ => gradient(x, y, drift),
             })
         };
-        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, &stop).expect("probe");
+        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, None, &stop).expect("probe");
         let base = probe(&make(None, 0));
         // 822 x 111 is padded to 824 x 112: 103 x 14 texels at level 3.
         assert_eq!(base.texels.len(), 103 * 14 * 4);
@@ -478,6 +491,39 @@ mod tests {
         assert!(base.same_picture(&probe(&make(None, 1))), "one level of drift");
         for at in [(100, 50), (0, 0), (814, 103)] {
             assert!(!base.same_picture(&probe(&make(Some(at), 0))), "a block at {at:?} must be seen");
+        }
+    }
+
+    #[test]
+    fn the_probe_box_is_the_valid_part_cut_to_the_frame() {
+        assert_eq!(probe_box(None, (100, 40)), Some((0, 0, 100, 40)));
+        assert_eq!(probe_box(Some((0, 0, 100, 37)), (100, 40)), Some((0, 0, 100, 37)));
+        assert_eq!(probe_box(Some((5, 0, 300, 90)), (100, 40)), Some((5, 0, 100, 40)), "never past the frame");
+        assert_eq!(probe_box(Some((50, 0, 50, 10)), (100, 40)), None);
+        assert_eq!(probe_box(Some((120, 0, 200, 10)), (100, 40)), None);
+    }
+
+    /// Pixels outside `valid` (a window below the top bar's strip, the other side of a monitor edge) do not change the
+    /// picture; pixels inside still do.
+    #[test]
+    fn a_change_outside_the_valid_box_is_not_seen() {
+        let (w, h) = (822u32, 111u32);
+        let Some((d3d, gate, stop)) = gate_for(w, h) else { return };
+        let region = Region { x: 0, y: 0, w, h };
+        let valid = Some((0, 0, w, 40));
+        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, valid, &stop).expect("probe");
+        let make = |block: Option<(u32, u32)>| {
+            frame(&d3d, w, h, |x, y| match block {
+                Some((bx, by)) if (bx..bx + 8).contains(&x) && (by..by + 8).contains(&y) => [255; 4],
+                _ => gradient(x, y, 0),
+            })
+        };
+        let base = probe(&make(None));
+        for at in [(100, 60), (0, 103), (814, 80)] {
+            assert!(base.same_picture(&probe(&make(Some(at)))), "a block at {at:?} is outside the box");
+        }
+        for at in [(100, 10), (0, 0), (814, 31)] {
+            assert!(!base.same_picture(&probe(&make(Some(at)))), "a block at {at:?} is inside the box");
         }
     }
 
@@ -489,10 +535,10 @@ mod tests {
         let region = Region { x: 0, y: 0, w, h };
         let t = frame(&d3d, w, h, |x, y| gradient(x, y, 0));
         stop.set();
-        assert!(gate.probe(&d3d, &t, region, &stop).is_none());
+        assert!(gate.probe(&d3d, &t, region, None, &stop).is_none());
         let live = Event::new(true).expect("event");
-        assert!(gate.probe(&d3d, &t, region, &live).is_some());
-        assert!(gate.probe(&d3d, &t, region, &live).is_some(), "a second probe waits for its own value");
+        assert!(gate.probe(&d3d, &t, region, None, &live).is_some());
+        assert!(gate.probe(&d3d, &t, region, None, &live).is_some(), "a second probe waits for its own value");
     }
 
     /// On an odd size the mip chain of the frame itself would skip rows and columns (111 -> 55 -> 27 -> 13
@@ -503,7 +549,7 @@ mod tests {
         let (w, h) = (822u32, 111u32);
         let Some((d3d, gate, stop)) = gate_for(w, h) else { return };
         let region = Region { x: 0, y: 0, w, h };
-        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, &stop).expect("probe");
+        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, None, &stop).expect("probe");
         let base = probe(&frame(&d3d, w, h, |x, y| gradient(x, y, 0)));
         for row in 0..h {
             let line = frame(&d3d, w, h, |x, y| if y == row { [255; 4] } else { gradient(x, y, 0) });

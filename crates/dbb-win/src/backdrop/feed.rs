@@ -221,7 +221,9 @@ impl Handler {
                 return None;
             }
         }
-        self.gate.as_ref()?.probe(d3d, &frame.texture, region, &self.stop)
+        // Only the part on the monitor counts: the rest of the region is the repeated edge in what the glass shows.
+        let valid = valid_rect(region, &self.monitor);
+        self.gate.as_ref()?.probe(d3d, &frame.texture, region, valid, &self.stop)
     }
 
     fn on_frame(&mut self, d3d: &D3d, frame: &FrameView) {
