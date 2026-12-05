@@ -11,6 +11,10 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+            DWM_WINDOW_CORNER_PREFERENCE,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
@@ -164,9 +168,22 @@ pub(super) fn register(class: PCWSTR, proc: WndProc) {
     }
 }
 
+/// No DWM border and no DWM corner rounding. On Windows 11 DWM rounds the corners of every top-level window and draws
+/// its 1 px border (the accent colour on an active window) along them; on these full-rectangle windows that left one
+/// stray coloured pixel at each outer corner of the bar. All glass shapes are drawn by us, so DWM has nothing to add.
+/// Older Windows ignores both attributes.
+fn no_dwm_frame(hwnd: HWND) {
+    let (round, border) = (DWMWCP_DONOTROUND, DWMWA_COLOR_NONE);
+    // SAFETY: our window; each value outlives its call and the size passed is its size.
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border as *const u32).cast(), size_of::<u32>() as u32);
+    }
+}
+
 pub(super) fn create(class: PCWSTR, ex: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE, rect: Rect) -> Result<HWND, String> {
     // SAFETY: plain calls with literals and values; the window is destroyed by `Pair::destroy`.
-    unsafe {
+    let hwnd = unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         CreateWindowExW(
             ex,
@@ -182,8 +199,10 @@ pub(super) fn create(class: PCWSTR, ex: windows::Win32::UI::WindowsAndMessaging:
             Some(instance.into()),
             None,
         )
-        .map_err(|e| format!("CreateWindowExW: {e}"))
-    }
+        .map_err(|e| format!("CreateWindowExW: {e}"))?
+    };
+    no_dwm_frame(hwnd);
+    Ok(hwnd)
 }
 
 /// The visible window and its input window, both hidden.
