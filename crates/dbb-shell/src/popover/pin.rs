@@ -27,6 +27,9 @@ pub trait Pinnable: Content {
     fn id(&self) -> &'static str;
     /// The pin button in glass pixels.
     fn pin_rect(&self) -> IRect;
+    /// A pick that would have closed the popover left it open because it is pinned: whatever the pick waited to do until
+    /// the close happens now. Nothing by default.
+    fn kept_open(&mut self) {}
 }
 
 /// A popover with a pin button.
@@ -165,6 +168,7 @@ impl<C: Pinnable> Content for Pin<C> {
         // A pick keeps a pinned popover open.
         if self.pinned && reply.close && is_pick(event) {
             reply = Reply { redraw: true, close: false, timer: reply.timer };
+            self.inner.kept_open();
         }
         reply
     }
@@ -179,6 +183,10 @@ impl<C: Pinnable> Content for Pin<C> {
 
     fn hands_over(&self) -> bool {
         self.inner.hands_over()
+    }
+
+    fn gives_foreground(&self) -> bool {
+        self.inner.gives_foreground()
     }
 
     fn opened(&mut self) -> TimerRequest {

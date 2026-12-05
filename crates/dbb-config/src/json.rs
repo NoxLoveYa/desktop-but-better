@@ -203,6 +203,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
         tray: r.flag("tray", d.tray),
+        tray_expanded: r.flag("tray_expanded", d.tray_expanded),
         background: r.flag("background", d.background),
         background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
     };
@@ -287,6 +288,7 @@ pub fn to_value(s: &Settings) -> Value {
             "network": s.top_bar.network,
             "battery": s.top_bar.battery,
             "tray": s.top_bar.tray,
+            "tray_expanded": s.top_bar.tray_expanded,
             "background": s.top_bar.background,
             "background_opacity": s.top_bar.background_opacity,
         },
@@ -446,6 +448,20 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_icons_start_collapsed_and_the_state_the_chevron_sets_round_trips() {
+        assert!(!Settings::default().top_bar.tray_expanded);
+        let old = parse(r#"{"top_bar": {"tray": true}}"#).unwrap();
+        assert!(!old.settings.top_bar.tray_expanded && old.warnings.is_empty(), "a file from before the inline icons: collapsed");
+        let open = parse(r#"{"top_bar": {"tray": true, "tray_expanded": true}}"#).unwrap();
+        assert!(open.settings.top_bar.tray_expanded && open.warnings.is_empty());
+        assert_eq!(parse(&to_json(&open.settings)).unwrap().settings, open.settings, "round trip");
+        assert!(to_json(&open.settings).contains("\"tray_expanded\": true"));
+        assert_eq!(changed_keys(&old.settings, &open.settings), ["top_bar.tray_expanded"]);
+        let bad = parse(r#"{"top_bar": {"tray_expanded": "yes"}}"#).unwrap();
+        assert!(!bad.settings.top_bar.tray_expanded && !bad.warnings.is_empty(), "a wrong kind keeps the default and warns");
+    }
+
+    #[test]
     fn the_top_bar_background_is_off_at_70_percent_and_a_file_can_set_both() {
         let d = parse("{}").unwrap().settings.top_bar;
         assert!(!d.background && d.background_opacity == 70);
@@ -499,6 +515,7 @@ mod tests {
             network: false,
             battery: false,
             tray: true,
+            tray_expanded: true,
             background: true,
             background_opacity: 35,
         };

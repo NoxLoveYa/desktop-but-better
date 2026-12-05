@@ -19,10 +19,13 @@
 //! the menu key opens the icon's menu (`WM_CONTEXTMENU` for version 4: a key is no mouse).
 //!
 //! **Who closes first.** A click that sends something closes the popover in the same turn (a pinned one stays, as with every
-//! pick): the callbacks are posted before it closes, but an app handles them on its own thread, after this turn, so its
-//! menu or window opens with our glass already gone and is not hidden behind it, and the foreground goes back to the
-//! window it came from unless the app already took it. Before a click or a key (not a hover) the app's process is allowed to
-//! take the foreground (`AllowSetForegroundWindow`), or its menu would not get the focus.
+//! pick) and the order is fixed: 1. the popover closes **without giving the foreground back** to the window it came from
+//! ([`Content::gives_foreground`]: the app is about to take it for its menu, and a restore between the grant and the app's
+//! `SetForegroundWindow`, or after it, made the menu open behind the user's window or close at once: the right click that
+//! "sometimes does not pop"); 2. [`Content::closed`] allows the app's process to take the foreground
+//! (`AllowSetForegroundWindow`; only for a click or a key, never a hover); 3. it posts the callbacks (`crate::tray::deliver`,
+//! one debug line says what was posted). The app handles them on its own thread afterwards, so its menu or window opens
+//! with our glass already gone. A pinned popover has no close: the same grant and posts come at once.
 //!
 //! The icons are read when the popover opens and again on every `external_changed` (the host posted a change). Nothing
 //! here polls. The boxes ([`Layout`]) and the answers to input are pure and unit-tested; the icons, the delivery and the
@@ -179,6 +182,9 @@ pub struct Tray {
     last_click: Option<(IconKey, u32)>,
     /// The icon that was sent `NIN_POPUPOPEN` and is owed a `NIN_POPUPCLOSE`.
     popup_open: Option<IconKey>,
+    /// The callbacks of the click or key that closes the popover: posted by [`Content::closed`], after the host has decided
+    /// not to give the foreground back (a pinned popover posts them at once, [`Pinnable::kept_open`]).
+    pending: Option<Delivery>,
     /// The hash of the picture each image slot holds (0: none).
     uploaded: Vec<u64>,
     hooks: Hooks,
@@ -228,6 +234,7 @@ impl Tray {
             pressed: None,
             last_click: None,
             popup_open: None,
+            pending: None,
             uploaded: Vec::new(),
             hooks,
             measure,
@@ -284,15 +291,23 @@ impl Tray {
         }
     }
 
-    /// The release of a click on icon `i` with `primary` (the left button) or the other: the events, and the popover closes.
+    /// The release of a click on icon `i` with `primary` (the left button) or the other: the events are kept for the close
+    /// (see [`Tray::pending`]), and the popover closes.
     fn click(&mut self, i: usize, primary: bool) -> Reply {
         let double = primary && self.is_double(i);
         let button = if primary { Button::Left } else { Button::Right };
-        self.send(i, click_events(self.icons[i].version, button, double));
+        self.pending = Some(self.delivery(i, click_events(self.icons[i].version, button, double)));
         self.last_click = primary.then(|| (self.icons[i].key.clone(), (self.hooks.now_ms)()));
         // The popup after the menu or window of the app opens: ours is already closing.
         self.popup_open = None;
         Reply { redraw: false, close: true, timer: TimerRequest::Cancel }
+    }
+
+    /// Posts the callbacks of the click or key that closed the popover (or, pinned, left it open), if any.
+    fn flush(&mut self) {
+        if let Some(d) = self.pending.take() {
+            (self.hooks.deliver)(&d);
+        }
     }
 
     fn is_double(&self, i: usize) -> bool {
@@ -305,7 +320,7 @@ impl Tray {
     /// Enter, Space (`Button::Left`) or the menu key (`Button::Right`) on the focused icon.
     fn key_activate(&mut self, button: Button) -> Reply {
         let Some(i) = self.focus.filter(|i| *i < self.icons.len()) else { return Reply::IDLE };
-        self.send(i, key_events(self.icons[i].version, button));
+        self.pending = Some(self.delivery(i, key_events(self.icons[i].version, button)));
         self.popup_open = None;
         Reply { redraw: false, close: true, timer: TimerRequest::Cancel }
     }
@@ -509,9 +524,16 @@ impl Content for Tray {
         self.reread()
     }
 
+    fn gives_foreground(&self) -> bool {
+        // The click's app is about to open its menu: it takes the foreground, the host does not give it back.
+        self.pending.as_ref().is_some_and(Delivery::wants_foreground)
+    }
+
     fn closed(&mut self, _: CloseReason) {
         // An app that drew its own pop-up on hover is told it may take it down.
         self.close_popup();
+        // The popover is closed, the foreground was not restored: now the app is allowed to take it and is told.
+        self.flush();
     }
 }
 
@@ -554,6 +576,11 @@ impl Pinnable for Tray {
 
     fn pin_rect(&self) -> IRect {
         self.layout.pin
+    }
+
+    fn kept_open(&mut self) {
+        // Pinned: the pick leaves the popover where it is, so there is no close to wait for.
+        self.flush();
     }
 }
 
@@ -627,10 +654,24 @@ mod tests {
         t.anchor_of(i)
     }
 
+    /// A click as the host sees it: the reply, and when it closes the popover, the close (which posts the callbacks).
     fn click(t: &mut Tray, i: usize, primary: bool) -> Reply {
         let (x, y) = at(t, i);
         t.event(Event::MouseDown { x, y, primary });
-        t.event(Event::MouseUp { x, y, primary })
+        let r = t.event(Event::MouseUp { x, y, primary });
+        if r.close {
+            t.closed(CloseReason::Content);
+        }
+        r
+    }
+
+    /// A key as the host sees it, like [`click`].
+    fn key(t: &mut Tray, vk: u32) -> Reply {
+        let r = t.event(Event::Key(vk));
+        if r.close {
+            t.closed(CloseReason::Content);
+        }
+        r
     }
 
     fn three() -> Vec<IconView> {
@@ -815,6 +856,29 @@ mod tests {
     }
 
     #[test]
+    fn a_click_posts_from_the_close_after_the_host_was_told_not_to_give_the_foreground_back() {
+        let mut t = popover(three());
+        assert!(!t.gives_foreground(), "nothing was picked");
+        let (x, y) = at(&t, 1);
+        t.event(Event::MouseDown { x, y, primary: false });
+        let r = t.event(Event::MouseUp { x, y, primary: false });
+        // The pick asks the host to close and not to restore the foreground; nothing is posted yet.
+        assert!(r.close);
+        assert!(t.gives_foreground(), "the app opens its menu: the host must not hand the foreground back");
+        assert!(sent().is_empty(), "the callbacks wait for the close: grant and posts come after it");
+        t.closed(CloseReason::Content);
+        let d = sent();
+        assert_eq!((d.len(), d[0].events.clone()), (1, vec![WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]));
+        assert!(d[0].wants_foreground() && d[0].pid == 4002, "so the delivery grants the app's process first");
+        assert!(!t.gives_foreground(), "once posted there is nothing left");
+        // Closing again (or for another reason) posts nothing twice.
+        t.closed(CloseReason::Dismissed);
+        assert!(sent().is_empty());
+        // A popover dismissed without a pick gives the foreground back as it always did.
+        assert!(!popover(three()).gives_foreground());
+    }
+
+    #[test]
     fn a_second_left_click_on_the_same_icon_within_the_double_click_time_is_a_double_click() {
         let mut t = popover(three());
         click(&mut t, 0, true);
@@ -890,16 +954,16 @@ mod tests {
         t.event(Event::Key(VK_HOME));
         assert_eq!(t.focus, Some(0));
         // Enter selects: left click events for an old icon, NIN_KEYSELECT for a version 4 one.
-        assert!(t.event(Event::Key(VK_RETURN)).close);
+        assert!(key(&mut t, VK_RETURN).close);
         assert_eq!(sent()[0].events, [WM_LBUTTONDOWN, WM_LBUTTONUP]);
         t.event(Event::Key(VK_END));
-        assert!(t.event(Event::Key(VK_SPACE)).close);
+        assert!(key(&mut t, VK_SPACE).close);
         assert_eq!(sent()[0].events, [NIN_KEYSELECT]);
         t.event(Event::Key(VK_HOME));
-        assert!(t.event(Event::Key(VK_APPS)).close);
+        assert!(key(&mut t, VK_APPS).close);
         assert_eq!(sent()[0].events, [WM_RBUTTONDOWN, WM_RBUTTONUP]);
         t.event(Event::Key(VK_END));
-        t.event(Event::Key(VK_APPS));
+        key(&mut t, VK_APPS);
         assert_eq!(sent()[0].events, [WM_CONTEXTMENU], "a key is no mouse: no button messages for a version 4 icon");
         assert!(t.event(Event::Key(VK_ESCAPE)).close);
         let other = t.event(Event::Key(0x41));

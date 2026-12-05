@@ -8,10 +8,11 @@
 //!   logo    name    title (70 %, ellipsis)      clock, centred on the bar   volume    network    battery    notification icon
 //! ```
 //!
-//! The clock is centred on the bar. The status items (M3: the tray chevron, volume, network and battery) sit in the
-//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (chevron, volume, network, battery).
-//! On a narrow bar the left text is cut first; then the right group gives up items, from the one nearest the clock,
-//! so it never reaches the clock; a clock that would touch the logo is left out.
+//! The clock is centred on the bar. The status items (M3: the tray row, volume, network and battery) sit in the
+//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, volume, network, battery).
+//! The tray row is a chevron and, when expanded, the tray icons after it (the ones that fit, then a "more" item; see
+//! [`super::tray_row`]). On a narrow bar the left text is cut first; then the right group gives up items, from the one
+//! nearest the clock, so it never reaches the clock; a clock that would touch the logo is left out.
 //!
 //! [`compose`] turns the texts and the strip size into a [`Frame`]: the glyph boxes, one label per text and the click
 //! areas (which are also the plates), all in window pixels. Text widths come from a [`Measure`] (GDI in the shell, a
@@ -19,6 +20,7 @@
 
 use dbb_win::{glyph::Glyph, text::TextStyle};
 
+use super::tray_row::{self, TrayRow};
 use crate::bar::{scale, Piece, Rect};
 use crate::battery;
 
@@ -50,6 +52,8 @@ const BATTERY_PX: i32 = 20;
 const BATTERY_GAP: i32 = 2;
 /// The tray chevron's box (the drawing inside it spans about 60 % of the side).
 const TRAY_PX: i32 = 16;
+/// A tray icon's picture in the bar: the size of the other status items' glyphs.
+const TRAY_ICON_PX: i32 = 18;
 /// The smallest gap between the clock and what is left of it (the logo, the left text) and right of it (the right group).
 const GROUP_GAP: i32 = 12;
 /// Space between the glass strip (`top_bar.background`) and the edges of the window, and the strip's corner radius.
@@ -73,8 +77,13 @@ pub enum Item {
     Network,
     /// The battery and its percentage: a click opens the battery popover.
     Battery,
-    /// The `^` chevron: a click opens the popover with the tray icons of the background apps (`top_bar.tray`).
+    /// The chevron at the left end of the tray row: a click shows or hides the icons (`top_bar.tray_expanded`), a right click
+    /// opens the popover with all of them.
     Tray,
+    /// Tray icon number `n` (in the order apps added them), drawn in the bar while the row is expanded.
+    TrayIcon(u16),
+    /// The "more" item at the right end of an expanded row that did not fit every icon: it opens the popover.
+    TrayMore,
 }
 
 /// How wide a line of text is drawn.
@@ -108,8 +117,9 @@ pub struct Inputs {
     /// The battery glyph and percentage (`crate::battery::item_for`); `None`: no battery item (the setting is off, or
     /// the machine has no battery).
     pub battery: Option<battery::Item>,
-    /// The tray chevron is shown: `top_bar.tray` is on and at least one tray icon is visible.
-    pub tray: bool,
+    /// The tray row: `None` when `top_bar.tray` is off or no tray icon is visible, else whether it is expanded and how many
+    /// icons there are.
+    pub tray: Option<TrayRow>,
 }
 
 /// One line of text: the image's top-left corner in window pixels and its style (with the width limit that cuts it).
@@ -147,6 +157,13 @@ pub struct Frame {
     pub battery_text: Option<Label>,
     /// The tray chevron's box (a square), window pixels.
     pub tray: Option<Rect>,
+    /// The chevron points right (the icons are shown, a click hides them); else left.
+    pub tray_open: bool,
+    /// The pictures of the tray icons drawn in the bar (squares), window pixels, left to right: icon `n` is the `n`-th of the
+    /// list the bar was given.
+    pub tray_icons: Vec<Rect>,
+    /// The glyph box of the "more" item that follows them when not every icon fits.
+    pub tray_more: Option<Rect>,
     /// Click and hover areas, left to right.
     pub areas: Vec<Area>,
 }
@@ -260,8 +277,8 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
     let Styles { name: name_style, text: text_style } = styles(i.dpi);
     let (edge, pad) = (s(EDGE), s(PAD_X));
-    let (logo_px, bell_px, volume_px, network_px, battery_px, tray_px) =
-        (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX), s(TRAY_PX));
+    let (logo_px, bell_px, volume_px, network_px, battery_px, tray_px, tray_icon_px) =
+        (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX), s(TRAY_PX), s(TRAY_ICON_PX));
     let plate_inset = s(PLATE_INSET_Y).min(i.strip_h / 4);
     let plate = |left: i32, right: i32| Rect { left, top: plate_inset, right, bottom: i.strip_h - plate_inset };
     let glyph_box = |at: i32, px: i32| {
@@ -300,17 +317,8 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     // It never reaches the clock (or the logo when there is no clock): an item that does not fit, and every item after
     // it, is left out.
     let floor = clock_plate.map_or(logo_plate.right, |r| r.right) + gap;
-    let mut right = i.window_w - edge;
-    let mut open = true;
-    let mut take = |width: i32| -> Option<i32> {
-        if !open || right - width < floor {
-            open = false;
-            return None;
-        }
-        right -= width;
-        Some(right)
-    };
-    let bell = i.bell.then(|| take(bell_px + 2 * pad)).flatten().map(|left| {
+    let mut cur = Cursor { right: i.window_w - edge, floor, open: true };
+    let bell = i.bell.then(|| cur.take(bell_px + 2 * pad)).flatten().map(|left| {
         areas.push(Area { item: Item::Bell, rect: plate(left, left + bell_px + 2 * pad) });
         glyph_box(left + pad, bell_px)
     });
@@ -321,7 +329,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         let text = place(measure, &b.text, text_style);
         let text_w = text.as_ref().map_or(0, |p| p.ink_w + s(BATTERY_GAP));
         let width = battery_px + text_w + 2 * pad;
-        let left = take(width)?;
+        let left = cur.take(width)?;
         areas.push(Area { item: Item::Battery, rect: plate(left, left + width) });
         if let Some(p) = &text {
             battery_text = Some(label_at(left + pad + battery_px + s(BATTERY_GAP), p, &b.text, text_style, 1.0));
@@ -330,27 +338,46 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     });
     let network = i.network.and_then(|glyph| {
         let width = network_px + 2 * pad;
-        let left = take(width)?;
+        let left = cur.take(width)?;
         areas.push(Area { item: Item::Network, rect: plate(left, left + width) });
         Some((glyph_box(left + pad, network_px), glyph))
     });
     let volume = i.volume.and_then(|glyph| {
         let width = volume_px + 2 * pad;
-        let left = take(width)?;
+        let left = cur.take(width)?;
         areas.push(Area { item: Item::Volume, rect: plate(left, left + width) });
         Some((glyph_box(left + pad, volume_px), glyph))
     });
-    // The tray chevron is the innermost item of the group, left of the speaker.
-    let tray = i.tray.then(|| take(tray_px + 2 * pad)).flatten().map(|left| {
-        areas.push(Area { item: Item::Tray, rect: plate(left, left + tray_px + 2 * pad) });
-        glyph_box(left + pad, tray_px)
-    });
+    // The tray row is the innermost item of the group, left of the speaker: the chevron, then the icons, then "more" when
+    // they did not all fit (docs/visual-design.md 4). It takes what the group has left; with a clock that is room between the
+    // clock and the speaker, so the left text is not touched; without one the text is cut by what the row took (below).
+    let (chevron_w, icon_w) = (tray_px + 2 * pad, tray_icon_px + 2 * pad);
+    let (mut tray, mut tray_icons, mut tray_more) = (None, Vec::new(), None);
+    let tray_open = i.tray.is_some_and(|t| t.expanded);
+    if let Some(TrayRow { expanded, icons }) = i.tray {
+        let fit = tray_row::fit(cur.room(), chevron_w, icon_w, chevron_w, icons, expanded);
+        if let Some(left) = fit.and_then(|f| cur.take(f.width(chevron_w, icon_w, chevron_w))) {
+            let f = fit.unwrap_or(tray_row::Fit { shown: 0, more: false });
+            areas.push(Area { item: Item::Tray, rect: plate(left, left + chevron_w) });
+            tray = Some(glyph_box(left + pad, tray_px));
+            for n in 0..f.shown {
+                let at = left + chevron_w + n as i32 * icon_w;
+                areas.push(Area { item: Item::TrayIcon(n as u16), rect: plate(at, at + icon_w) });
+                tray_icons.push(glyph_box(at + pad, tray_icon_px));
+            }
+            if f.more {
+                let at = left + chevron_w + f.shown as i32 * icon_w;
+                areas.push(Area { item: Item::TrayMore, rect: plate(at, at + chevron_w) });
+                tray_more = Some(glyph_box(at + pad, tray_px));
+            }
+        }
+    }
     let right_group = bell.is_some() || tray.is_some() || volume.is_some() || network.is_some() || battery.is_some();
 
     // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
     let limit = match clock_plate {
         Some(r) => r.left - gap,
-        None if right_group => right - gap,
+        None if right_group => cur.right - gap,
         None => i.window_w - edge,
     };
 
@@ -369,7 +396,36 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let title = title_text.map(|(text, p, style)| label_at(x, &p, &text, style, super::style::TITLE_OPACITY));
 
     areas.sort_by_key(|a| a.rect.left);
-    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, tray, areas }
+    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, tray, tray_open, tray_icons, tray_more, areas }
+}
+
+/// The right group's edge as it fills from the screen edge inwards: it never goes below `floor` (the clock, or the logo when
+/// there is no clock), and the first item that does not fit closes it, so nothing after it is placed.
+struct Cursor {
+    right: i32,
+    floor: i32,
+    open: bool,
+}
+
+impl Cursor {
+    /// The left edge of an item `width` wide put next to what is placed, or `None` when it does not fit.
+    fn take(&mut self, width: i32) -> Option<i32> {
+        if !self.open || self.right - width < self.floor {
+            self.open = false;
+            return None;
+        }
+        self.right -= width;
+        Some(self.right)
+    }
+
+    /// The room left (0 once an item did not fit).
+    fn room(&self) -> i32 {
+        if self.open {
+            (self.right - self.floor).max(0)
+        } else {
+            0
+        }
+    }
 }
 
 /// A fitted text: the text, its measure at the width it gets, and the style that cuts it.
@@ -463,8 +519,13 @@ mod tests {
             volume: None,
             network: None,
             battery: None,
-            tray: false,
+            tray: None,
         }
+    }
+
+    /// The tray row with `icons` icons, collapsed or expanded.
+    fn row(icons: usize, expanded: bool) -> Option<TrayRow> {
+        Some(TrayRow { expanded, icons })
     }
 
     fn battery_item(text: &str) -> Option<battery::Item> {
@@ -655,7 +716,7 @@ mod tests {
 
     #[test]
     fn the_tray_chevron_is_the_innermost_item_left_of_the_speaker() {
-        let f = frame(&Inputs { tray: true, ..all_on() });
+        let f = frame(&Inputs { tray: row(3, false), ..all_on() });
         let (tray, volume) = (f.area(Item::Tray).unwrap(), f.area(Item::Volume).unwrap());
         assert_eq!(tray, Rect { left: volume.left - 30, top: 2, right: volume.left, bottom: 35 }, "16 + 2 * 7 wide, touching the speaker's plate");
         let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
@@ -669,16 +730,116 @@ mod tests {
             assert_eq!(f.area(item), without.area(item), "{item:?}");
         }
         // Alone, it takes the far edge.
-        let alone = frame(&Inputs { tray: true, bell: false, clock: String::new(), ..inputs() });
+        let alone = frame(&Inputs { tray: row(3, false), bell: false, clock: String::new(), ..inputs() });
         assert_eq!(alone.area(Item::Tray).unwrap().right, 1920 - 8);
         // It scales with the monitor.
-        let big = frame(&Inputs { tray: true, dpi: 192, strip_h: scale(37, 192), window_w: 3840, ..inputs() });
+        let big = frame(&Inputs { tray: row(3, false), dpi: 192, strip_h: scale(37, 192), window_w: 3840, ..inputs() });
         assert_eq!(big.tray.unwrap().width(), 32);
     }
 
     #[test]
+    fn collapsed_the_row_is_the_chevron_alone_pointing_left_and_expanded_it_points_right_with_the_icons_after_it() {
+        let collapsed = frame(&Inputs { tray: row(3, false), ..all_on() });
+        assert!(!collapsed.tray_open, "collapsed: the chevron says \"show\", it points left");
+        assert!(collapsed.tray_icons.is_empty() && collapsed.tray_more.is_none());
+        assert!(collapsed.areas.iter().all(|a| !matches!(a.item, Item::TrayIcon(_) | Item::TrayMore)));
+
+        let open = frame(&Inputs { tray: row(3, true), ..all_on() });
+        assert!(open.tray_open, "expanded: the chevron says \"hide\", it points right");
+        assert_eq!(open.tray_icons.len(), 3);
+        assert!(open.tray_more.is_none());
+        let items: Vec<_> = open.areas.iter().map(|a| a.item).collect();
+        assert_eq!(
+            items,
+            [Item::Logo, Item::AppName, Item::Clock, Item::Tray, Item::TrayIcon(0), Item::TrayIcon(1), Item::TrayIcon(2), Item::Volume, Item::Network, Item::Battery, Item::Bell]
+        );
+        // Each icon has the status items' glyph size (18) in a plate of 18 + 2 * 7, and the plates touch: chevron, icons, speaker.
+        let volume = open.area(Item::Volume).unwrap();
+        let mut at = open.area(Item::Tray).unwrap().right;
+        for n in 0..3u16 {
+            let plate = open.area(Item::TrayIcon(n)).unwrap();
+            assert_eq!((plate.left, plate.width()), (at, 32), "icon {n}");
+            let pic = open.tray_icons[n as usize];
+            assert_eq!((pic.width(), pic.height(), pic.left, pic.top), (18, 18, plate.left + 7, (37 - 18) / 2), "icon {n}");
+            at = plate.right;
+        }
+        assert_eq!(at, volume.left, "the last icon touches the speaker's plate");
+        // The row moves nothing else: the clock and the other items are where they were.
+        for item in [Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery] {
+            assert_eq!(open.area(item), collapsed.area(item), "{item:?}");
+        }
+        // Without a tray row there is no chevron either.
+        let none = frame(&all_on());
+        assert!(none.tray.is_none() && none.tray_icons.is_empty() && !none.tray_open);
+    }
+
+    #[test]
+    fn the_icons_scale_with_the_monitor() {
+        let one = frame(&Inputs { tray: row(2, true), ..inputs() });
+        let two = frame(&Inputs { tray: row(2, true), dpi: 192, strip_h: scale(37, 192), window_w: 3840, ..inputs() });
+        assert_eq!(two.tray_icons[0].width(), 2 * one.tray_icons[0].width());
+        assert_eq!(two.area(Item::TrayIcon(1)).unwrap().width(), 2 * one.area(Item::TrayIcon(1)).unwrap().width());
+    }
+
+    #[test]
+    fn a_row_that_does_not_fit_shows_the_first_icons_then_the_more_item_and_never_reaches_the_clock() {
+        let i = Inputs { tray: row(8, true), ..all_on() };
+        let (mut saw_more, mut saw_all, mut saw_partial) = (false, false, false);
+        for w in 300..=1400 {
+            let f = frame(&Inputs { window_w: w, ..i.clone() });
+            let icons = f.tray_icons.len();
+            saw_all |= icons == 8 && f.tray_more.is_none();
+            saw_more |= f.tray_more.is_some();
+            saw_partial |= f.tray_more.is_some() && icons > 0;
+            // The icons are the first ones, in order, each with its plate.
+            for n in 0..icons {
+                assert!(f.area(Item::TrayIcon(n as u16)).is_some(), "w {w}: icon {n}");
+            }
+            assert!(f.area(Item::TrayIcon(icons as u16)).is_none(), "w {w}: only the shown ones have a plate");
+            if let Some(more) = f.area(Item::TrayMore) {
+                // The more item ends the row, touching the speaker (or the next item) and the chevron's side of it.
+                let last = f.area(Item::TrayIcon(icons.saturating_sub(1) as u16)).unwrap_or_else(|| f.area(Item::Tray).unwrap());
+                assert_eq!(more.left, last.right, "w {w}");
+                assert_eq!(more.width(), 30, "w {w}");
+            }
+            if let (Some(c), Some(t)) = (f.area(Item::Clock), f.area(Item::Tray)) {
+                assert!(t.left >= c.right + GROUP_GAP, "w {w}: the row reaches the clock");
+            }
+            // The row and the items after it never overlap.
+            for pair in f.areas.windows(2) {
+                assert!(pair[0].rect.right <= pair[1].rect.left, "w {w}: {pair:?}");
+            }
+        }
+        assert!(saw_all && saw_more && saw_partial);
+    }
+
+    #[test]
+    fn the_title_is_cut_first_when_there_is_no_clock_and_the_row_takes_the_room() {
+        // With a clock the row lives between the clock and the speaker, so the left text keeps its room; without one (a narrow
+        // bar) the row takes room from the left text, which is cut before anything of the row.
+        let narrow = |tray| Inputs { window_w: 800, clock: String::new(), title: Some("x".repeat(100)), tray, ..all_on() };
+        let without = frame(&narrow(None));
+        let with = frame(&narrow(row(4, true)));
+        let width = |f: &Frame| f.title.as_ref().and_then(|t| t.style.max_width).unwrap_or(u32::MAX);
+        assert!(width(&with) < width(&without), "the title gives up what the icons took: {} / {}", width(&with), width(&without));
+        assert_eq!(with.tray_icons.len(), 4, "every icon is still there");
+    }
+
+    #[test]
+    fn a_click_finds_an_icon_and_the_chevron_and_the_gaps_find_nothing() {
+        let f = frame(&Inputs { tray: row(2, true), ..all_on() });
+        for item in [Item::Tray, Item::TrayIcon(0), Item::TrayIcon(1)] {
+            let a = f.area(item).unwrap();
+            assert_eq!(f.item_at((a.left + a.right) / 2, 20), Some(item));
+        }
+        let first = f.area(Item::TrayIcon(0)).unwrap();
+        assert_eq!(f.item_at(first.left - 1, 20), Some(Item::Tray), "the chevron's plate ends where the icon's begins");
+        assert_eq!(f.item_at(first.left, 1), None, "above the plates");
+    }
+
+    #[test]
     fn the_tray_chevron_is_the_first_item_a_narrow_bar_gives_up() {
-        let i = Inputs { tray: true, title: Some("x".repeat(100)), ..all_on() };
+        let i = Inputs { tray: row(3, false), title: Some("x".repeat(100)), ..all_on() };
         let (mut saw_all, mut saw_partial) = (false, false);
         for w in 100..=1400 {
             let f = frame(&Inputs { window_w: w, ..i.clone() });
@@ -838,7 +999,7 @@ mod tests {
             let r = f.area(item).unwrap();
             ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
         };
-        let with_tray = frame(&Inputs { tray: true, ..inputs() });
+        let with_tray = frame(&Inputs { tray: row(1, false), ..inputs() });
         let t = with_tray.area(Item::Tray).unwrap();
         assert_eq!(with_tray.item_at((t.left + t.right) / 2, 20), Some(Item::Tray));
         for item in [Item::Logo, Item::AppName, Item::Clock, Item::Bell] {

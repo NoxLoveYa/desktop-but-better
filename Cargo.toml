@@ -69,6 +69,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Packaging_Appx",
     # dbb-shell W7b (top bar clock: GetDateFormatEx, GetTimeFormatEx).
     "Win32_Globalization",
+    # dbb-shell top bar tray icons (the tooltip under an icon: the system's tooltip control).
+    "Win32_UI_Controls",
     # dbb-shell DBB_TRACE memory report (private bytes, working set, the process's committed regions and heaps).
     "Win32_System_ProcessStatus", "Win32_System_Memory",
     # dbb-win audio (top bar volume: IMMDeviceEnumerator, IAudioEndpointVolume, the endpoints' friendly names).

@@ -25,10 +25,12 @@ pub mod model;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use dbb_win::tray::table::{callback_params, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
+use dbb_win::tray::table::{callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
 use dbb_win::tray::payload::Packet;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, IsWindow, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, ASFW_ANY,
+};
 
 pub use model::IconView;
 use model::{Applied, Image, Model};
@@ -42,17 +44,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The process of the shell window (explorer): the owner of explorer's own icons (0: no shell window).
+fn shell_pid() -> u32 {
+    let mut pid = 0;
+    // SAFETY: plain calls; `pid` is a live local.
+    unsafe {
+        let shell = GetShellWindow();
+        if !shell.0.is_null() {
+            GetWindowThreadProcessId(shell, Some(&mut pid));
+        }
+    }
+    pid
+}
+
+/// The model, told which process is explorer so its own volume icon is left out of every list and count
+/// ([`model::is_explorer_volume`]).
+fn model() -> MutexGuard<'static, Model> {
+    let mut m = lock(&MODEL);
+    m.set_explorer_pid(shell_pid());
+    m
+}
+
 // --- the model, for the host's thread ------------------------------------------------------------------------------------
 
 /// One parsed call, from a window of process `pid`. Another process than an icon's owner is asked about only when it calls
 /// (the owner may be gone: then it gives the icon up).
 pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    lock(&MODEL).apply(p, image, pid, &host::process_alive)
+    model().apply(p, image, pid, &host::process_alive)
 }
 
 /// The process `pid` ended. `true` when the visible list changed.
 pub(crate) fn remove_pid(pid: u32) -> bool {
-    lock(&MODEL).remove_pid(pid)
+    model().remove_pid(pid)
 }
 
 /// The host ended: no icon is held any more. The UI is told (the chevron goes).
@@ -68,15 +91,15 @@ fn window_alive(h: isize) -> bool {
     unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()
 }
 
-/// How many icons are visible now and have a window (one `IsWindow` each; nothing else is asked, the bar item uses it on
-/// every draw, and an icon whose window is gone must not keep the chevron on).
+/// How many icons are visible now and have a window (the host's tests read it).
+#[cfg(test)]
 pub fn visible_count() -> usize {
-    lock(&MODEL).visible_count(window_alive)
+    model().visible_count(window_alive)
 }
 
 /// The visible icons, in the order apps added them, after the ones whose window is gone were removed (`IsWindow`).
 pub fn snapshot() -> Vec<IconView> {
-    let mut m = lock(&MODEL);
+    let mut m = model();
     if m.prune(window_alive) {
         crate::msgs::post_tray();
     }
@@ -359,31 +382,102 @@ impl Delivery {
     }
 }
 
-/// Posts the callbacks to the app, after letting its process take the foreground (for a click or a key). Returns how many
-/// were posted. A window that is gone is dropped from the model (the chevron follows).
+/// One thing done for an app, in order ([`Delivery::acts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// `AllowSetForegroundWindow(pid)`: the app may take the foreground for its menu (it calls `SetForegroundWindow(own
+    /// window)` before `TrackPopupMenu`). A refusal is retried with [`Act::AllowAny`].
+    Allow(u32),
+    /// `AllowSetForegroundWindow(ASFW_ANY)` for this click only: the app's process is not known (the dock launch does the same).
+    AllowAny,
+    /// `PostMessage(hwnd, msg, wp, lp)` to the icon's window.
+    Post { msg: u32, wp: usize, lp: isize },
+}
+
+impl Delivery {
+    /// What is done, in order: for a click or a key the grant to take the foreground comes **before** the first post (the app
+    /// reads its message on its own thread, so it may ask for the foreground at once), and never for a hover. A caller that
+    /// closes our popover must have done it without giving the foreground back first (`popup::pin::should_restore`).
+    pub fn acts(&self) -> Vec<Act> {
+        let mut acts = Vec::new();
+        if self.wants_foreground() {
+            acts.push(if self.pid != 0 { Act::Allow(self.pid) } else { Act::AllowAny });
+        }
+        acts.extend(self.messages().into_iter().map(|(msg, wp, lp)| Act::Post { msg, wp, lp }));
+        acts
+    }
+}
+
+/// The grant, as one word for the log.
+fn allow(pid: u32) -> String {
+    // SAFETY: a plain call with a process id; a failure only means the app's menu may open behind other windows.
+    match unsafe { AllowSetForegroundWindow(pid) } {
+        Ok(()) => format!("pid {pid}"),
+        Err(e) => {
+            // The process may be one we cannot name a grant for: this click may use the wide one, which the next input ends.
+            // SAFETY: as above.
+            match unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+                Ok(()) => format!("pid {pid} refused ({e}), ASFW_ANY"),
+                Err(e2) => format!("pid {pid} refused ({e}), ASFW_ANY refused ({e2})"),
+            }
+        }
+    }
+}
+
+/// Carries out [`Delivery::acts`]. Returns how many callbacks were posted. A window that is gone is dropped from the model
+/// (the chevron follows). A click or a key logs one debug line: the grant and every message posted, with its `wParam` and
+/// `lParam` as the app gets them.
 pub fn deliver(d: &Delivery) -> usize {
     if d.callback_msg == 0 || d.hwnd == 0 {
         return 0;
     }
-    if d.pid != 0 && d.wants_foreground() {
-        // SAFETY: a plain call with a process id; a failure only means the app's menu may open behind other windows.
-        if let Err(e) = unsafe { AllowSetForegroundWindow(d.pid) } {
-            log::debug!("AllowSetForegroundWindow({}): {e}", d.pid);
+    let hwnd = HWND(d.hwnd as *mut _);
+    let (mut posted, mut grant, mut sent) = (0, String::from("none"), Vec::new());
+    for act in d.acts() {
+        match act {
+            Act::Allow(pid) => grant = allow(pid),
+            Act::AllowAny => {
+                // SAFETY: a plain call.
+                grant = match unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+                    Ok(()) => "ASFW_ANY (pid unknown)".into(),
+                    Err(e) => format!("ASFW_ANY refused ({e})"),
+                };
+            }
+            Act::Post { msg, wp, lp } => {
+                // SAFETY: a plain post; a window that is gone, or one of a higher integrity level (UIPI), refuses it.
+                let ok = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(wp), LPARAM(lp)) };
+                if let Err(e) = &ok {
+                    log::debug!("tray callback {msg:#x} to {:#x}: {e}", d.hwnd);
+                }
+                posted += usize::from(ok.is_ok());
+                sent.push(format!("{}{}", if ok.is_ok() { "" } else { "FAILED " }, describe(d.version, wp, lp)));
+            }
         }
     }
-    let hwnd = HWND(d.hwnd as *mut _);
-    let mut posted = 0;
-    for (msg, wp, lp) in d.messages() {
-        // SAFETY: a plain post; a window that is gone, or one of a higher integrity level (UIPI), refuses it.
-        match unsafe { PostMessageW(Some(hwnd), msg, WPARAM(wp), LPARAM(lp)) } {
-            Ok(()) => posted += 1,
-            Err(e) => log::debug!("tray callback {msg:#x} to {:#x}: {e}", d.hwnd),
-        }
+    if d.wants_foreground() {
+        log::debug!(
+            "tray click: hwnd {:#x} pid {} v{} uid {} callback {:#x} anchor {:?} grant [{grant}] posted {posted}/{}: {}",
+            d.hwnd,
+            d.pid,
+            d.version,
+            d.uid,
+            d.callback_msg,
+            d.anchor,
+            sent.len(),
+            sent.join(", ")
+        );
     }
     if posted == 0 && !window_alive(d.hwnd) {
         let _ = snapshot();
     }
     posted
+}
+
+/// `WM_RBUTTONUP(wp 0x…, lp 0x…)`: one posted message for the log (`version` tells where the event is: `lParam` before
+/// version 4, its low word from version 4).
+fn describe(version: u32, wp: usize, lp: isize) -> String {
+    let event = if version >= 4 { (lp as u32) & 0xFFFF } else { lp as u32 };
+    format!("{}(wp {wp:#x}, lp {lp:#x})", event_name(event))
 }
 
 #[cfg(test)]
@@ -591,6 +685,46 @@ mod tests {
         assert!(delivery(4, click_events(4, Button::Right, false), (0, 0)).wants_foreground());
         assert!(delivery(4, key_events(4, Button::Left), (0, 0)).wants_foreground());
         assert!(delivery(4, key_events(4, Button::Right), (0, 0)).wants_foreground());
+    }
+
+    #[test]
+    fn the_grant_to_take_the_foreground_comes_before_every_post_of_a_click_and_a_hover_has_none() {
+        // A right click of a version 4 icon: the grant, then the three messages in order.
+        let d = delivery(4, click_events(4, Button::Right, false), (900, 18));
+        let acts = d.acts();
+        assert_eq!(acts.len(), 4);
+        assert_eq!(acts[0], Act::Allow(99), "the app's process, before anything is posted");
+        let events: Vec<isize> = acts[1..]
+            .iter()
+            .map(|a| match a {
+                Act::Post { lp, .. } => lp & 0xFFFF,
+                other => panic!("{other:?} after a post"),
+            })
+            .collect();
+        assert_eq!(events, [WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize, WM_CONTEXTMENU as isize]);
+        assert!(acts[1..].iter().all(|a| matches!(a, Act::Post { msg: 0x401, .. })), "to the icon's callback message");
+        // An old icon: the same order, the id in `wParam`.
+        let old = delivery(0, click_events(0, Button::Right, false), (900, 18)).acts();
+        assert_eq!(old[0], Act::Allow(99));
+        assert_eq!(old[1], Act::Post { msg: 0x401, wp: 7, lp: WM_RBUTTONDOWN as isize });
+        assert_eq!(old[2], Act::Post { msg: 0x401, wp: 7, lp: WM_RBUTTONUP as isize });
+        assert_eq!(old.len(), 3);
+        // A key counts as a click; an unknown process gets the wide grant for this click only.
+        assert_eq!(delivery(4, key_events(4, Button::Right), (1, 1)).acts()[0], Act::Allow(99));
+        assert_eq!(Delivery { pid: 0, ..delivery(0, click_events(0, Button::Left, false), (1, 1)) }.acts()[0], Act::AllowAny);
+        // A hover posts one message and grants nothing.
+        for events in [vec![WM_MOUSEMOVE], vec![NIN_POPUPOPEN], vec![NIN_POPUPCLOSE]] {
+            let acts = delivery(4, events, (1, 1)).acts();
+            assert!(acts.len() == 1 && matches!(acts[0], Act::Post { .. }), "{acts:?}");
+        }
+    }
+
+    #[test]
+    fn a_posted_message_is_described_with_its_event_name_for_the_log() {
+        assert_eq!(describe(0, 7, WM_RBUTTONUP as isize), "WM_RBUTTONUP(wp 0x7, lp 0x205)");
+        let (wp, lp) = callback_params(4, WM_CONTEXTMENU, 7, 900, 18);
+        assert_eq!(describe(4, wp, lp), format!("WM_CONTEXTMENU(wp {wp:#x}, lp {lp:#x})"));
+        assert!(describe(4, 0, 0x71234).starts_with("?("), "an event we do not know");
     }
 
     #[test]
