@@ -10,7 +10,10 @@ use windows::{
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
-            WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindowAsync, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL},
+            WindowsAndMessaging::{
+                AllowSetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindowAsync, ASFW_ANY, SW_MINIMIZE, SW_RESTORE,
+                SW_SHOWNORMAL,
+            },
         },
     },
 };
@@ -57,11 +60,22 @@ impl Target {
 
     /// The app identity a launch of this target will show up as (for `Tracker::launched`): the AUMID, else the path.
     pub fn app_id(&self) -> Option<super::AppId> {
-        non_empty(&self.aumid).and_then(super::AppId::from_aumid).or_else(|| {
-            let path = non_empty(&self.path)?;
-            // A pin by `explorer.exe` starts what the folder windows are known as.
-            if super::AppId::is_explorer_image(path) { Some(super::AppId::explorer()) } else { super::AppId::from_path(path) }
-        })
+        self.aumid_id().or_else(|| self.path_id())
+    }
+
+    /// Every identity the started app can show up as: the AUMID and the path ([`Target::app_id`] is the first).
+    pub fn app_ids(&self) -> Vec<super::AppId> {
+        self.aumid_id().into_iter().chain(self.path_id()).collect()
+    }
+
+    fn aumid_id(&self) -> Option<super::AppId> {
+        non_empty(&self.aumid).and_then(super::AppId::from_aumid)
+    }
+
+    fn path_id(&self) -> Option<super::AppId> {
+        let path = non_empty(&self.path)?;
+        // A pin by `explorer.exe` starts what the folder windows are known as.
+        if super::AppId::is_explorer_image(path) { Some(super::AppId::explorer()) } else { super::AppId::from_path(path) }
     }
 
     /// The ways to reach the target, best first: the AUMID in the apps folder, then the path with its arguments.
@@ -160,10 +174,26 @@ pub fn launch(target: Target, done: impl FnOnce(Result<(), String>) + Send + 'st
     }
 }
 
-/// Performs a click action. `Launch` starts `target` through [`launch`]; the other actions ignore `done`.
+/// Lets the process we are about to start take the foreground. Call it on the UI thread while handling the user's
+/// click, before the launch: our process has the last input event then, so Windows allows it. (Our input windows are
+/// `WS_EX_NOACTIVATE`, so we are never the foreground process, and a launched app would otherwise open behind the
+/// user's window.)
+pub fn allow_foreground() {
+    // SAFETY: a plain call; a refusal only leaves the launched app to the normal foreground rules.
+    if let Err(e) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+        log::debug!("AllowSetForegroundWindow(ASFW_ANY): {e}");
+    }
+}
+
+/// Performs a click action. `Launch` starts `target` through [`launch`] and brings its first window forward
+/// ([`super::pending`]); the other actions ignore `done`.
 pub fn run(action: &ClickAction, target: &Target, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     match action {
-        ClickAction::Launch => launch(target.clone(), done),
+        ClickAction::Launch => {
+            allow_foreground();
+            super::pending::note_click(target.app_ids());
+            launch(target.clone(), done);
+        }
         ClickAction::Ignore => {}
         ClickAction::Activate { hwnd, restore } => activate(*hwnd, *restore),
         ClickAction::MinimizeAll(hwnds) => minimize_all(hwnds),
@@ -309,6 +339,15 @@ mod tests {
         assert_eq!(both.app_id(), Some(AppId::Aumid("a!b".into())));
         assert_eq!(Target::from_path("C:/X.exe").app_id(), Some(AppId::Path("c:\\x.exe".into())));
         assert_eq!(Target::default().app_id(), None);
+    }
+
+    #[test]
+    fn every_identity_of_a_target_is_listed_aumid_first() {
+        use super::super::AppId;
+        let both = Target { aumid: Some("A!B".into()), path: Some("C:/X.exe".into()), args: None };
+        assert_eq!(both.app_ids(), vec![AppId::Aumid("a!b".into()), AppId::Path("c:\\x.exe".into())]);
+        assert_eq!(Target::from_path(r"C:\Windows\explorer.exe").app_ids(), vec![AppId::explorer()]);
+        assert!(Target::default().app_ids().is_empty());
     }
 
     #[test]

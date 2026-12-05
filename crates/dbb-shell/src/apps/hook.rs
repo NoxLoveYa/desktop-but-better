@@ -29,6 +29,7 @@ use windows::{
 
 use super::identity;
 use super::model::{Event, Facts, Model};
+use super::pending::{self, Pending};
 use super::{AppId, Delta, Hwnd, Ms};
 
 const CLASS_NAME: PCWSTR = w!("DesktopButBetter.ShellHook");
@@ -207,6 +208,18 @@ fn top_level_windows() -> Vec<Hwnd> {
     list
 }
 
+/// Brings a window of a launched app to the front. The plain call first (we may have just had the user's input);
+/// when that is refused, the one fallback the popups use: share the foreground thread's input state for that one call.
+fn bring_forward(h: Hwnd) {
+    let hwnd = HWND(h as *mut _);
+    // SAFETY: a plain call.
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return;
+    }
+    let way = crate::glass_window::take_foreground(hwnd);
+    log::debug!("launched app window {h:#x} to the front: {way:?}");
+}
+
 /// Owns the hooks and the model. Create it on the UI thread; drop it there.
 pub struct Tracker {
     model: Model,
@@ -216,6 +229,8 @@ pub struct Tracker {
     name_hooks: Vec<ScopedHook>,
     started: Instant,
     our_pid: u32,
+    /// Launches clicked in our dock or menus that wait for their first window (it is brought to the front).
+    pending: Pending,
 }
 
 /// A WinEvent hook that only hears one thread: (process, thread) and its handle.
@@ -274,7 +289,15 @@ impl Tracker {
             .map(|&(lo, hi)| unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT) })
             .collect();
         if hooks.iter().any(|h| h.0.is_null()) {
-            let mut t = Tracker { model: Model::new(), window, hooks, name_hooks: Vec::new(), started: Instant::now(), our_pid: 0 };
+            let mut t = Tracker {
+                model: Model::new(),
+                window,
+                hooks,
+                name_hooks: Vec::new(),
+                started: Instant::now(),
+                our_pid: 0,
+                pending: Pending::default(),
+            };
             t.stop();
             return Err("SetWinEventHook failed".into());
         }
@@ -286,6 +309,7 @@ impl Tracker {
             started: Instant::now(),
             // SAFETY: no preconditions.
             our_pid: unsafe { GetCurrentProcessId() },
+            pending: Pending::default(),
         };
         t.rescan();
         Ok(t)
@@ -304,6 +328,8 @@ impl Tracker {
     pub fn process(&mut self) -> Delta {
         let (raws, overflow) = take_queue();
         let mut delta = Delta::default();
+        // The clicks come first: what the queue holds happened after them (or at least is not older than the turn).
+        self.take_clicks();
         if overflow {
             log::warn!("window events overflowed: scanning every window");
             delta.merge(self.rescan());
@@ -389,6 +415,10 @@ impl Tracker {
                         }
                     }
                 }
+                if h != 0 {
+                    // Not one of ours in front: the user moved on (or the launched app raised itself).
+                    self.pending.foreground(thread_of(h).is_some_and(|(pid, _)| pid == self.our_pid));
+                }
                 delta.merge(self.model.apply(Event::Activated(target), now));
                 // Some windows (WinUI/Chromium shells such as Arc and Dia) may change their text without a name-change
                 // event reaching us: the title is read again whenever the window comes to the front [U].
@@ -435,7 +465,29 @@ impl Tracker {
         }
         let known: Option<AppId> = if recheck { None } else { self.model.app_of(h).cloned() };
         let facts: Option<Facts> = identity::read(h, self.our_pid, known.as_ref());
-        self.model.apply(Event::Seen { hwnd: h, facts }, now)
+        let fresh = if tracked { None } else { facts.as_ref().map(|f| (f.id.clone(), f.minimized)) };
+        let mut delta = self.model.apply(Event::Seen { hwnd: h, facts }, now);
+        if let Some((id, minimized)) = fresh {
+            delta.merge(self.on_new_window(h, &id, minimized, now));
+        }
+        delta
+    }
+
+    /// A window that counts appeared. When it is the first of a launch clicked in our dock or menus, it comes to the
+    /// front (the launched process may not be allowed to do that itself) and the icon stops bouncing.
+    fn on_new_window(&mut self, h: Hwnd, id: &AppId, minimized: bool, now: Ms) -> Delta {
+        self.take_clicks();
+        let Some(ids) = self.pending.window(id, minimized, now) else { return Delta::default() };
+        bring_forward(h);
+        self.model.stop_starting(&ids)
+    }
+
+    /// Starts the launches clicked since the last call.
+    fn take_clicks(&mut self) {
+        for (ids, at) in pending::take_clicks() {
+            let at = at.saturating_duration_since(self.started).as_millis() as Ms;
+            self.pending.start(ids, at);
+        }
     }
 
     /// Looks at every window again (start-up, overflow, explorer restart) and takes the foreground window.
@@ -465,19 +517,23 @@ impl Tracker {
     /// A launch was started: the dock icon of `id` bounces until its first window (or 10 s).
     pub fn launched(&mut self, id: AppId) -> Delta {
         let now = self.now();
+        // The click that started this launch is known before the launch returns: its wait starts now, with the timer.
+        self.take_clicks();
         self.model.apply(Event::Launch(id), now)
     }
 
-    /// Milliseconds until the next `starting` state ends, for a one-shot timer (at least 1); `None` when no app
-    /// is starting.
+    /// Milliseconds until the next `starting` state or pending launch ends, for a one-shot timer (at least 1); `None`
+    /// when nothing is waiting.
     pub fn next_timeout_ms(&self) -> Option<u32> {
         let now = self.now();
-        self.model.next_deadline().map(|d| d.saturating_sub(now).clamp(1, u32::MAX as u64) as u32)
+        let deadline = [self.model.next_deadline(), self.pending.next_deadline()].into_iter().flatten().min();
+        deadline.map(|d| d.saturating_sub(now).clamp(1, u32::MAX as u64) as u32)
     }
 
     /// The one-shot timer of [`Tracker::next_timeout_ms`] fired.
     pub fn on_deadline(&mut self) -> Delta {
         let now = self.now();
+        self.pending.expire(now);
         self.model.expire(now)
     }
 

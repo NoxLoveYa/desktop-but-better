@@ -21,6 +21,7 @@ pub mod icons;
 pub mod identity;
 pub mod launch;
 pub mod model;
+pub mod pending;
 
 #[allow(unused_imports)]
 pub use hook::Tracker;

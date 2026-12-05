@@ -17,6 +17,8 @@ use windows::{
 };
 
 use super::{pins, AppRef, Launch, Step};
+use crate::apps::launch::{allow_foreground, Target};
+use crate::apps::pending;
 
 fn hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
@@ -53,10 +55,15 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
                 }
             }
             Step::Launch(l) => {
+                // The user just picked this in our menu: the launched app may take the foreground, and its new window
+                // is brought forward when it shows up.
+                allow_foreground();
+                note_launch(l);
                 let l = l.clone();
                 spawn_worker("dbb-launch", move || launch(&l));
             }
             Step::Reveal(path) => {
+                allow_foreground();
                 let path = path.clone();
                 spawn_worker("dbb-reveal", move || reveal(&path));
             }
@@ -64,6 +71,15 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
             Step::Unpin(app) => write_pin(settings_file, app, false),
         }
     }
+}
+
+/// Records a menu launch for [`crate::apps::pending`]: the app's first new window comes to the front.
+fn note_launch(l: &Launch) {
+    let target = match l {
+        Launch::AppsFolder(aumid) => Target::from_aumid(aumid.clone()),
+        Launch::Path { path, .. } => Target::from_path(path.clone()),
+    };
+    pending::note_click(target.app_ids());
 }
 
 fn write_pin(settings_file: Option<&Path>, app: &AppRef, pin: bool) {
@@ -141,6 +157,7 @@ pub fn has_association(ext: &str) -> bool {
 
 /// Opens a file or a URL with its default app, on a worker thread (the About popover's links).
 pub fn open_target(target: &str) {
+    allow_foreground();
     let target = target.to_string();
     spawn_worker("dbb-open", move || {
         let _com = Apartment::enter();

@@ -172,6 +172,14 @@ impl Model {
         Self::diff(&before, &self.snapshot())
     }
 
+    /// Ends the `starting` state of these identities now (the launch's first window appeared under another one).
+    pub fn stop_starting(&mut self, ids: &[AppId]) -> Delta {
+        let before = self.snapshot();
+        self.starting.retain(|id, _| !ids.contains(id));
+        self.prune();
+        Self::diff(&before, &self.snapshot())
+    }
+
     /// When the next `starting` state ends, for a one-shot timer.
     pub fn next_deadline(&self) -> Option<Ms> {
         self.starting.values().copied().min()
@@ -617,6 +625,17 @@ mod tests {
         assert_eq!(m.apps().len(), 1);
         let d = m.expire(100 + STARTING_MS);
         assert!(d.dock);
+        assert!(m.apps().is_empty());
+        assert_eq!(m.next_deadline(), None);
+    }
+
+    #[test]
+    fn stopping_a_launch_ends_the_bounce_under_any_of_its_identities() {
+        let mut m = Model::new();
+        m.apply(Event::Launch(id("c:\\a.exe")), 0);
+        assert!(!m.stop_starting(&[id("c:\\b.exe")]).any());
+        assert!(m.apps()[0].starting);
+        assert!(m.stop_starting(&[id("c:\\b.exe"), id("c:\\a.exe")]).dock);
         assert!(m.apps().is_empty());
         assert_eq!(m.next_deadline(), None);
     }
