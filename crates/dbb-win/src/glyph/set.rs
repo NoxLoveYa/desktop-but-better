@@ -244,6 +244,14 @@ fn hammer() -> Vec<Op> {
     ]
 }
 
+/// A ring with a cross inside.
+fn force_quit() -> Vec<Op> {
+    let mut ops = vec![Op::Add(circle(C, 9.5)), Op::Sub(circle(C, 7.4))];
+    ops.extend(path(&[[8.8, 8.8], [15.2, 15.2]], 1.1));
+    ops.extend(path(&[[15.2, 8.8], [8.8, 15.2]], 1.1));
+    ops
+}
+
 fn unpin() -> Vec<Op> {
     let mut ops = pin();
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
@@ -296,6 +304,7 @@ impl Glyph {
             Self::TopBar => top_bar(),
             Self::DockBar => dock_bar(),
             Self::Hammer => hammer(),
+            Self::ForceQuit => force_quit(),
         }
     }
 }

@@ -2,8 +2,10 @@
 //!
 //! ```text
 //! dbb menu         right click on the monogram       About >, Appearance…, Settings…, Restart dbb, Quit dbb
-//! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app
-//! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit
+//! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app,
+//!                                                    Force quit
+//! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
+//!                                                    Force quit (both menus: only for a running app that is not Explorer)
 //! empty-dock menu  right click between the icons     Magnification, Appearance >, Light/dark >, Dock settings…
 //! ```
 //!
@@ -88,19 +90,21 @@ enum AppCmd {
     CloseWindow,
     CloseAll,
     QuitApp,
+    ForceQuit,
     ShowInExplorer,
     Pin,
     Unpin,
 }
 
 impl AppCmd {
-    const ALL: [AppCmd; 9] = [
+    const ALL: [AppCmd; 10] = [
         AppCmd::NewWindow,
         AppCmd::Minimise,
         AppCmd::HideOthers,
         AppCmd::CloseWindow,
         AppCmd::CloseAll,
         AppCmd::QuitApp,
+        AppCmd::ForceQuit,
         AppCmd::ShowInExplorer,
         AppCmd::Pin,
         AppCmd::Unpin,
@@ -114,6 +118,7 @@ impl AppCmd {
             AppCmd::CloseWindow => Action::CloseWindow,
             AppCmd::CloseAll => Action::CloseAllWindows,
             AppCmd::QuitApp => Action::QuitApp,
+            AppCmd::ForceQuit => Action::ForceQuit,
             AppCmd::ShowInExplorer => Action::ShowInExplorer,
             AppCmd::Pin => Action::Pin,
             AppCmd::Unpin => Action::Unpin,
@@ -250,6 +255,13 @@ pub fn app_menu(app: &AppRef, others: &[AppRef], pins: &[Pin]) -> MenuModel {
     if !can(Action::HideOthers, others) {
         hide_others = hide_others.disabled();
     }
+    let mut close = vec![
+        row(Cmd::App(AppCmd::CloseWindow), "Close window").with_glyph(Glyph::Close).with_shortcut("Alt+F4"),
+        row(Cmd::App(AppCmd::QuitApp), "Quit app").with_glyph(Glyph::Quit),
+    ];
+    if can(Action::ForceQuit, &[]) {
+        close.push(row(Cmd::App(AppCmd::ForceQuit), "Force quit").with_glyph(Glyph::ForceQuit));
+    }
     grouped(vec![
         vec![Row::header(clip(&name, MAX_TITLE_CHARS))],
         vec![new_window],
@@ -257,10 +269,7 @@ pub fn app_menu(app: &AppRef, others: &[AppRef], pins: &[Pin]) -> MenuModel {
             row(Cmd::App(AppCmd::Minimise), "Minimise").with_glyph(Glyph::Minimise).with_shortcut("Win+↓"),
             hide_others,
         ],
-        vec![
-            row(Cmd::App(AppCmd::CloseWindow), "Close window").with_glyph(Glyph::Close).with_shortcut("Alt+F4"),
-            row(Cmd::App(AppCmd::QuitApp), "Quit app").with_glyph(Glyph::Quit),
-        ],
+        close,
     ])
 }
 
@@ -289,6 +298,9 @@ pub fn dock_icon_menu(app: &AppRef, foreground: isize, pins: &[Pin]) -> MenuMode
     if !app.windows.is_empty() {
         close.push(row(Cmd::App(AppCmd::CloseAll), "Close all windows").with_glyph(Glyph::Close));
         close.push(row(Cmd::App(AppCmd::QuitApp), "Quit").with_glyph(Glyph::Quit));
+        if can(Action::ForceQuit) {
+            close.push(row(Cmd::App(AppCmd::ForceQuit), "Force quit").with_glyph(Glyph::ForceQuit));
+        }
     }
     grouped(vec![windows, app_rows, close])
 }
@@ -725,11 +737,14 @@ mod tests {
     }
 
     #[test]
-    fn the_app_menu_has_the_six_rows_with_their_shortcuts() {
+    fn the_app_menu_has_its_rows_with_their_shortcuts() {
         let app = notes(vec![win(3, "b", false)]);
         let other = notes(vec![win(9, "x", false)]);
         let m = app_menu(&app, &[other], &[]);
-        assert_eq!(labels(&m), ["# Notes", "-", "New window", "-", "Minimise", "Hide others", "-", "Close window", "Quit app"]);
+        assert_eq!(
+            labels(&m),
+            ["# Notes", "-", "New window", "-", "Minimise", "Hide others", "-", "Close window", "Quit app", "Force quit"]
+        );
         let shortcut = |l: &str| match item(&m, l) {
             Row::Item { shortcut, .. } => shortcut.clone(),
             _ => None,
@@ -776,7 +791,7 @@ mod tests {
         let m = dock_icon_menu(&app, 3, &[]);
         assert_eq!(
             labels(&m),
-            ["b.txt", "a.txt", "-", "New window", "Pin to dock", "Show in Explorer", "-", "Close all windows", "Quit"]
+            ["b.txt", "a.txt", "-", "New window", "Pin to dock", "Show in Explorer", "-", "Close all windows", "Quit", "Force quit"]
         );
         assert!(is_checked(&m, "b.txt"));
         assert!(!is_checked(&m, "a.txt"));
@@ -802,7 +817,21 @@ mod tests {
     fn an_app_with_nothing_to_start_or_pin_still_lists_and_closes_its_windows() {
         let anon = AppRef { aumid: None, image_path: None, name: Some("Tool".into()), windows: vec![win(3, "", false)] };
         let m = dock_icon_menu(&anon, 3, &[]);
-        assert_eq!(labels(&m), ["Tool", "-", "Close all windows", "Quit"], "an untitled window shows the app name");
+        assert_eq!(labels(&m), ["Tool", "-", "Close all windows", "Quit", "Force quit"], "an untitled window shows the app name");
+    }
+
+    #[test]
+    fn force_quit_is_hidden_for_explorer_and_for_an_app_that_is_not_running() {
+        let explorer = AppRef {
+            aumid: Some(EXPLORER_AUMID.into()),
+            image_path: Some(r"C:\Windows\explorer.exe".into()),
+            name: Some("Finder".into()),
+            windows: vec![win(3, r"C:\", false)],
+        };
+        let dock = labels(&dock_icon_menu(&explorer, 3, &[]));
+        assert_eq!(dock.last().map(String::as_str), Some("Quit"), "{dock:?}");
+        assert!(!labels(&app_menu(&explorer, &[], &[])).contains(&"Force quit".to_string()));
+        assert!(!labels(&dock_icon_menu(&notes(Vec::new()), 0, &[pin()])).contains(&"Force quit".to_string()));
     }
 
     #[test]
@@ -827,6 +856,7 @@ mod tests {
         assert_eq!(pick("a.txt"), Outcome::Steps(vec![Step::Activate { hwnd: 2, restore: true }]));
         assert_eq!(pick("Close all windows"), Outcome::Steps(vec![Step::Close(3), Step::Close(2)]));
         assert_eq!(pick("Quit"), Outcome::Steps(vec![Step::Close(3), Step::Close(2)]));
+        assert_eq!(pick("Force quit"), Outcome::Steps(vec![Step::ForceQuit(vec![3, 2])]));
         assert_eq!(pick("Show in Explorer"), Outcome::Steps(vec![Step::Reveal(r"C:\n\notes.exe".into())]));
         assert_eq!(pick("Pin to dock"), Outcome::Steps(vec![Step::Pin(app.clone())]));
         // With the pin in the settings, the same app unpins.

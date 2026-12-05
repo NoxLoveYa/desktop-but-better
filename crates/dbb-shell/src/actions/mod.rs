@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 mod exec;
+mod force_quit;
 mod lnk;
 mod pin_sync;
 mod pins;
@@ -60,6 +61,8 @@ pub enum Action {
     CloseAllWindows,
     /// Same steps as `CloseAllWindows` (the app decides whether it quits); the two rows have different labels.
     QuitApp,
+    /// Terminate the processes that own the app's windows ("End task"); none for File Explorer (`force_quit.rs`).
+    ForceQuit,
     /// Open the folder of the app's image and select it.
     ShowInExplorer,
     Pin,
@@ -82,6 +85,8 @@ pub enum Launch {
 pub enum Step {
     /// `PostMessageW(hwnd, WM_CLOSE)`.
     Close(isize),
+    /// Terminate the processes that own these windows, on a worker thread (the rule: `force_quit::kill_set`).
+    ForceQuit(Vec<isize>),
     /// `ShowWindowAsync(hwnd, SW_MINIMIZE)`.
     Minimise(isize),
     /// `ShowWindowAsync(hwnd, SW_RESTORE)` when `restore`, then `SetForegroundWindow` (the 6.1 rule for a click).
@@ -128,6 +133,9 @@ pub fn plan(action: &Action, app: &AppRef, others: &[AppRef], pins: &[Pin]) -> V
         Action::HideOthers => others.iter().flat_map(|a| a.windows.iter().filter(visible)).map(|w| Step::Minimise(w.hwnd)).collect(),
         Action::CloseWindow => app.windows.first().map(|w| Step::Close(w.hwnd)).into_iter().collect(),
         Action::CloseAllWindows | Action::QuitApp => app.windows.iter().map(|w| Step::Close(w.hwnd)).collect(),
+        Action::ForceQuit if force_quit::is_explorer_app(app.aumid.as_deref(), app.image_path.as_deref()) => Vec::new(),
+        Action::ForceQuit if app.windows.is_empty() => Vec::new(),
+        Action::ForceQuit => vec![Step::ForceQuit(app.windows.iter().map(|w| w.hwnd).collect())],
         Action::ShowInExplorer => reveal_target(app, pins).map(Step::Reveal).into_iter().collect(),
         Action::Pin => match find_pin(pins, app) {
             Some(_) => Vec::new(),
@@ -237,6 +245,16 @@ mod tests {
         let none = app(None, Some("p"), Vec::new());
         assert!(plan(&Action::CloseWindow, &none, &[], &[]).is_empty());
         assert!(plan(&Action::QuitApp, &none, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn force_quit_takes_every_window_of_a_running_app_but_never_explorer() {
+        assert_eq!(plan(&Action::ForceQuit, &notes(), &[], &[]), [Step::ForceQuit(vec![3, 2, 1])]);
+        assert!(plan(&Action::ForceQuit, &app(None, Some(r"C:\n\notes.exe"), Vec::new()), &[], &[]).is_empty());
+        let explorer = app(Some("Microsoft.Windows.Explorer"), Some(r"C:\Windows\explorer.exe"), vec![win(1, "C:\\", false)]);
+        assert!(plan(&Action::ForceQuit, &explorer, &[], &[]).is_empty());
+        let by_image = app(None, Some(r"C:\Windows\explorer.exe"), vec![win(1, "C:\\", false)]);
+        assert!(plan(&Action::ForceQuit, &by_image, &[], &[]).is_empty());
     }
 
     #[test]

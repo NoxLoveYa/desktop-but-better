@@ -73,11 +73,13 @@ pub enum Glyph {
     DockBar,
     /// A hammer (advanced settings).
     Hammer,
+    /// A ring with a cross inside (Force quit).
+    ForceQuit,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 28] = [
+    pub const ALL: [Glyph; 29] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -106,6 +108,7 @@ impl Glyph {
         Self::TopBar,
         Self::DockBar,
         Self::Hammer,
+        Self::ForceQuit,
     ];
 }
 

@@ -33,6 +33,10 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
                     log::debug!("WM_CLOSE to {h:#x}: {e}");
                 }
             }
+            Step::ForceQuit(hwnds) => {
+                let hwnds = hwnds.clone();
+                spawn_worker("dbb-force-quit", move || super::force_quit::perform(&hwnds));
+            }
             Step::Minimise(h) => {
                 // SAFETY: `ShowWindowAsync` posts the request to the window's thread and returns at once.
                 unsafe {
