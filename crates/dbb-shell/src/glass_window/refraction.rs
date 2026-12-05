@@ -589,8 +589,40 @@ impl GlassWindow {
         }
     }
 
+    /// What the source counted and which windows it shows behind the glass, for the log when it ends.
+    fn describe_source(&self) -> String {
+        use dbb_win::backdrop::windows_set::class_name;
+        let Some(source) = self.refraction.source.as_ref() else { return String::new() };
+        let c = source.counters();
+        let o = std::sync::atomic::Ordering::Relaxed;
+        let windows = source
+            .tracker()
+            .and_then(|t| {
+                t.last_list.lock().ok().map(|list| {
+                    list.iter()
+                        .map(|w| format!("{:#x} {} {}x{} at {},{}", w.hwnd, class_name(w.hwnd), w.rect.width(), w.rect.height(), w.rect.left, w.rect.top))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+            })
+            .unwrap_or_default();
+        format!(
+            "os frames {}, published {}, clean {}, skipped {}, size mismatches {}; drawn {}, stale {}; windows behind: [{windows}]",
+            c.os_frames.load(o),
+            c.published.load(o),
+            c.clean.load(o),
+            c.skipped.load(o),
+            c.size_mismatch.load(o),
+            self.refraction.stats.drawn,
+            self.refraction.stats.stale,
+        )
+    }
+
     /// Destroys the source: its windows, its threads, its sessions. The window is already option B (or never left it).
     pub(super) fn stop_source(&mut self) {
+        if self.refraction.source.is_some() {
+            log::info!("refraction {:#x}: source stops: {}", self.hwnd(), self.describe_source());
+        }
         if let Some(mut source) = self.refraction.source.take() {
             source.stop();
             self.refraction.stats.stopped += 1;
