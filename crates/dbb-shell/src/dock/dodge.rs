@@ -1,13 +1,14 @@
 //! The rule of an auto-hiding dock (`dock.space = autohide`, docs/shell-design.md 4): **the dock hides only while the
 //! front window of its own monitor covers its area.** The front window of a monitor is the foreground (focused) window
-//! when that one is on the monitor; for a monitor the focus is not on, it is the top-most app window there (the one
-//! that was last active on it), so a hidden dock stays hidden while its app is still maximised, whoever has the focus.
-//! It stays where it is when other windows sit behind the front one, when the desktop or the Start menu has the focus
-//! on its monitor, and when its monitor has no window.
+//! when that one is on the monitor; for a monitor the focus is not on, it is the window that was last active there
+//! (the front app of the monitor in the apps model, `Model::front_on`; not the top of the z-order, where a small
+//! always-on-top window would be taken for it), so a hidden dock stays hidden while its app is still maximised, whoever
+//! has the focus. It stays where it is when other windows sit behind the front one, when the desktop or the Start menu
+//! has the focus on its monitor, and when its monitor has no window.
 //!
 //! This module is the judgment, free of state: [`classify`] turns the facts read about the foreground window into a
-//! [`Front`], [`front_per_monitor`] picks the top-most window of each monitor, [`Fronts`] holds both and [`judge`] says
-//! whether the front of one monitor covers the glass of its dock. [`read`] reads the facts (the system calls). Nothing
+//! [`Front`], [`Fronts`] holds it with the front window of each monitor and [`judge`] says whether the front of one
+//! monitor covers the glass of its dock. [`read`] reads the facts (the system calls). Nothing
 //! here wakes up by itself: the fullscreen watcher's foreground hooks (`dbb_win::backdrop::fullscreen`,
 //! [`Scope::Foreground`](dbb_win::backdrop::win_events::Scope)) and the apps tracker (a tracked window of any monitor
 //! that is minimised, closed, hidden or moved) post `WM_APP_FOREGROUND` and the app reads once per message.
@@ -26,9 +27,7 @@
 
 use windows::Win32::{
     System::Threading::GetCurrentProcessId,
-    UI::WindowsAndMessaging::{
-        GetAncestor, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowThreadProcessId, IsIconic, GA_ROOTOWNER, GW_HWNDNEXT,
-    },
+    UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, GA_ROOTOWNER},
 };
 
 use crate::bar::Rect;
@@ -92,8 +91,8 @@ pub fn classify(f: &Facts) -> Front {
     f.frame.map_or(Front::Keep, |frame| Front::Window { frame, owner })
 }
 
-/// The front window of one monitor that does not have the focus: the top-most app window on it (z-order), the one that
-/// was last active there.
+/// The front window of one monitor that does not have the focus: the app window that was last active there (not
+/// minimised), from the apps model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Behind {
     /// The monitor's rectangle (as `monitors::enumerate` gives it).
@@ -110,7 +109,7 @@ pub struct Fronts {
     /// Where a [`Front::Clear`] focus is (the Start flyout, a taskbar): the docks on the monitors it touches are shown.
     /// `None` (the desktop, a window that is minimised, hidden or cloaked): the focus says nothing about a monitor.
     pub clear_at: Option<Rect>,
-    /// The top-most app window of each monitor that has one.
+    /// The front (last active) app window of each monitor that has one.
     pub behind: Vec<Behind>,
 }
 
@@ -135,41 +134,16 @@ pub fn assemble(f: &Facts, behind: Vec<Behind>) -> Fronts {
     Fronts { foreground, clear_at, behind }
 }
 
-/// The monitor a frame is on: the one it overlaps the most (the first on a tie); `None` when it overlaps none.
-fn monitor_of(frame: &Rect, monitors: &[Rect]) -> Option<usize> {
-    let area = |m: &Rect| frame.intersect(m).map_or(0i64, |r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
-    let mut best: Option<(usize, i64)> = None;
-    for (i, m) in monitors.iter().enumerate() {
-        let a = area(m);
-        if a > 0 && best.is_none_or(|(_, b)| a > b) {
-            best = Some((i, a));
-        }
-    }
-    best.map(|(i, _)| i)
-}
-
-/// The first window of `z` (the z-order, top first) on each of `monitors`. Lazy: the walk stops as soon as every monitor
-/// has one.
-pub fn front_per_monitor(z: impl IntoIterator<Item = Rect>, monitors: &[Rect]) -> Vec<Behind> {
-    let mut found: Vec<Option<Rect>> = vec![None; monitors.len()];
-    for frame in z {
-        if let Some(i) = monitor_of(&frame, monitors) {
-            found[i].get_or_insert(frame);
-        }
-        if found.iter().all(Option::is_some) {
-            break;
-        }
-    }
-    found.into_iter().zip(monitors).filter_map(|(f, m)| f.map(|frame| Behind { monitor: *m, frame })).collect()
-}
-
 /// Does the front window of the dock's monitor cover the dock whose glass is `glass` (screen pixels, at rest, not
 /// magnified) on `monitor`? `None`: the reading says nothing, the dock keeps what it has.
 ///
 /// The foreground window is the front of every monitor it touches (a window that spans two counts for the dock it
 /// touches, a dialog counts through its owner), and a [`Front::Clear`] focus that is at this monitor shows the dock.
-/// For a monitor the focus is not on, the front is its top-most app window ([`Behind`]): a hidden dock stays hidden
+/// For a monitor the focus is not on, the front is its last active app window ([`Behind`]): a hidden dock stays hidden
 /// while the app that hid it is still maximised there, whoever has the focus. No window on the monitor: shown.
+///
+/// Edge, left as it is: a focused window that pokes a few pixels into another monitor touches that monitor, so it is
+/// judged there as the front (and misses that dock's glass), instead of that monitor's own front window.
 pub fn judge(fronts: &Fronts, glass: Rect, monitor: Rect) -> Option<bool> {
     let touches = |r: &Rect| r.intersect(&monitor).is_some();
     match fronts.foreground {
@@ -194,31 +168,30 @@ fn shown(h: isize) -> Shown {
     }
 }
 
-/// The frames of the app windows in z-order, top first: the windows that count as taskbar windows
-/// ([`Candidate::counts`](crate::apps::Candidate::counts)), on the screen (visible, not minimised, not cloaked), without
-/// the Alt+Tab and Task View hosts. Lazy.
-fn z_order_frames() -> impl Iterator<Item = Rect> {
-    // SAFETY: no preconditions.
-    let our_pid = unsafe { GetCurrentProcessId() };
-    // SAFETY: plain calls on handles that may have gone away (they then fail and the walk ends).
-    let first = unsafe { GetTopWindow(None) }.ok();
-    std::iter::successors(first, |h| unsafe { GetWindow(*h, GW_HWNDNEXT) }.ok()).take(4096).filter_map(move |h| {
-        let h = h.0 as isize;
-        let c = crate::apps::identity::candidate(h, our_pid)?;
-        let hosts = dbb_win::backdrop::fullscreen::is_task_switcher_class(&c.class) || dbb_win::backdrop::fullscreen::is_shell_class(&c.class);
-        let s = shown(h);
-        (c.counts() && !hosts && s.on_screen).then_some(s.frame).flatten()
-    })
+/// The front window of each monitor that has one, as the apps model says ([`Model::front_on`](crate::apps::Model::front_on)):
+/// `monitors` pairs a monitor's rectangle with the handle of its front window. One query per monitor, and no walk of the
+/// z-order: an always-on-top window (picture in picture, a sticky note) is the front of a monitor only when it was the
+/// last one active there. A window that is no longer on the screen, or has no frame, is no front.
+fn behind_of(monitors: &[(Rect, Option<isize>)]) -> Vec<Behind> {
+    monitors
+        .iter()
+        .filter_map(|&(monitor, front)| {
+            let s = shown(front?);
+            s.on_screen.then_some(s.frame).flatten().map(|frame| Behind { monitor, frame })
+        })
+        .collect()
 }
 
-/// Reads the foreground window and the front window of each of `monitors` now (a handful of calls, and a walk of the
-/// z-order down to the first window of every monitor; once per `WM_APP_FOREGROUND`).
-pub fn read(monitors: &[Rect]) -> Fronts {
+/// Reads the foreground window and the front window of each of `monitors` now (a handful of calls; once per
+/// `WM_APP_FOREGROUND`). A window of ours, the Alt+Tab host or no foreground window at all gives a [`Front::Keep`]
+/// reading that still carries the fronts of the monitors.
+pub fn read(monitors: &[(Rect, Option<isize>)]) -> Fronts {
+    let behind = behind_of(monitors);
     // SAFETY: plain window queries on handles that may have gone away (they then fail).
     let (fg, root, pid) = unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return Fronts::default();
+            return Fronts { behind, ..Fronts::default() };
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
@@ -231,11 +204,7 @@ pub fn read(monitors: &[Rect]) -> Fronts {
     // SAFETY: no preconditions.
     let ours = pid == unsafe { GetCurrentProcessId() };
     let facts = Facts { ours, on_screen: me.on_screen, class: &class, frame: me.frame, owner };
-    // A window of ours or an Alt+Tab host changes nothing: no need to look at the other windows.
-    if classify(&facts) == Front::Keep {
-        return Fronts::default();
-    }
-    let fronts = assemble(&facts, front_per_monitor(z_order_frames(), monitors));
+    let fronts = assemble(&facts, behind);
     log::debug!("dock cover: foreground {class:?} (owner {:?}) -> {fronts:?}", owner.map(|o| o.frame));
     fronts
 }
@@ -392,26 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn the_front_of_a_monitor_is_its_top_most_window() {
-        let monitors = [MON_A, MON_B, MON_C];
-        // Top first: a window on B, a small one on A, the maximised one on A, one on C.
-        let z = [r(-2000, 0, -100, 1000), r(100, 100, 700, 600), MON_A, r(2600, 0, 5000, 1400)];
-        assert_eq!(
-            front_per_monitor(z, &monitors),
-            vec![behind(MON_A, r(100, 100, 700, 600)), behind(MON_B, r(-2000, 0, -100, 1000)), behind(MON_C, r(2600, 0, 5000, 1400))]
-        );
-        // A window on no monitor is skipped; a window that spans two belongs to the one it overlaps more.
-        assert_eq!(front_per_monitor([r(9000, 0, 9500, 100), r(-100, 0, 1500, 1440)], &monitors), vec![behind(MON_A, r(-100, 0, 1500, 1440))]);
-        assert_eq!(front_per_monitor([r(-1500, 0, 100, 1440)], &monitors), vec![behind(MON_B, r(-1500, 0, 100, 1440))]);
-        assert!(front_per_monitor([], &monitors).is_empty());
-    }
-
-    #[test]
-    fn the_walk_stops_when_every_monitor_has_a_front() {
-        let mut read = 0;
-        let z = [MON_A, MON_B, r(0, 0, 10, 10), r(0, 0, 20, 20)].into_iter().inspect(|_| read += 1);
-        assert_eq!(front_per_monitor(z, &[MON_A, MON_B]).len(), 2);
-        assert_eq!(read, 2);
+    fn a_small_always_on_top_window_does_not_make_the_dock_show() {
+        // A picture-in-picture window on A that misses the glass sits above the maximised app, focus on B. The front of A
+        // is the app that was last active there (the apps model), not the top of the z-order: dock A stays hidden.
+        let fronts = Fronts { behind: vec![behind(MON_A, MON_A)], ..Fronts::window(r(-2000, 100, -1000, 800)) };
+        assert_eq!(judge(&fronts, GLASS, MON_A), Some(true));
+        // The same when the focus is on a window of the desktop or on the Start flyout of the other monitor.
+        let f = assemble(&start(r(-1800, 300, -800, 1300)), vec![behind(MON_A, MON_A)]);
+        assert_eq!(judge(&f, GLASS, MON_A), Some(true));
     }
 
     #[test]

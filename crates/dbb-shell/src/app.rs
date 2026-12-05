@@ -978,9 +978,15 @@ impl App {
     }
 
     fn read_foreground(&mut self) {
-        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
+        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache. The read
+        // is a handful of calls (the foreground window, and the front window of each monitor from the apps model).
         if !self.docks.is_empty() {
-            let monitors: Vec<Rect> = self.monitors.iter().map(|m| m.rect).collect();
+            let model = self.apps.as_ref().map(Tracker::model);
+            let monitors: Vec<(Rect, Option<isize>)> = self
+                .monitors
+                .iter()
+                .map(|m| (m.rect, model.and_then(|model| model.front_on(&m.device)).map(|f| f.hwnd)))
+                .collect();
             self.dock_ui.set_front(&mut self.docks, dodge::read(&monitors));
         }
     }
