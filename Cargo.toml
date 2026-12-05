@@ -13,6 +13,7 @@ members = [
     "spikes/appbar-probe",
     "spikes/cursor-probe",
     "spikes/tray-host",
+    "spikes/start-pos",
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",

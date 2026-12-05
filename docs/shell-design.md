@@ -551,6 +551,75 @@ windows and states out; unit-tested with event scripts.
 | Tray | M3 | 6.5 |
 | Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
 
+#### Start position and z-order (spike, 2026-12-05)
+
+Probe: `spikes/start-pos` (`start-pos open [--reserve PX] [--ztest] [--move DY] [--shot PREFIX]`). Windows 11 build 26300,
+primary monitor 2560x1440 at 100 % DPI, owner settings `dock.space = autohide`, scale 0.75, taskbar auto-hide (guard). Start
+was opened by `SC_TASKLIST` and closed by the same post (a toggle); no input was sent. Foreground window found by
+`EVENT_SYSTEM_FOREGROUND`, no polling.
+
+**Facts**
+
+- Start is one top-level window: class `Windows.UI.Core.CoreWindow`, image **`SearchHost.exe`** on this build (not
+  `StartMenuExperienceHost.exe`; `top_bar::system::is_start_host` already accepts both), parent = desktop, ex style
+  `WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP`, low integrity, AppContainer. It is cloaked until about 150 ms after the post,
+  then shown. Size 858x890 (centred horizontally); its drawn panel is 13 px inside the window rect on every side (shadow
+  margin).
+- **Position rule (A).** Start's window bottom = `min(top of the taskbar rect, bottom of the monitor work area)`. Measured:
+  no reservation: `rcWork` bottom 1440, `ABM_GETTASKBARPOS` rc (0,1392,2560,1440) even though the taskbar is hidden and
+  not reserved: Start rect bottom **1392** (panel bottom 1379). With our own bottom app bar of 58 px (`rcWork` bottom
+  1382, taskbar rect unchanged): Start rect bottom **1382** (same run, `GetWindowRect`). So Start **does** follow the work
+  area (and never goes below the taskbar rect's top, which explorer keeps at monitor bottom minus 48 px while hidden).
+  [U: a reserve smaller than 48 px was not run; the rule predicts no change.] Start recomputes its rect at every open
+  (a rect we had moved was back at the computed value once Start was shown again).
+- **The touching look.** Dock panel top is at `monitor bottom - bottom_gap - height` (here 1382); Start's panel bottom is
+  1379: a 3 px gap. In autohide the free gap is `61 - (height + bottom_gap)` physical px (61 = 48 px taskbar rect + 13 px
+  shadow margin; read the 48 from `ABM_GETTASKBARPOS` at run time). At scale 1.0 (71 + 6 = 77 px) Start's panel would end
+  16 px **inside** the dock.
+- **Moving Start (B).** `SetWindowPos(start, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)` from our medium-integrity
+  process **succeeds** (UIPI does not block a low-integrity target): `GetWindowRect` shows the new rect immediately and it
+  does not snap back while Start is open. But a screen capture 1.1 s later shows the **drawn panel at the old place**
+  (same place as in an unmoved run, compared by eye): the window rect moved, the visual did not. The rect and the picture then disagree
+  (hit testing is untested, probably off by the move). Dead end; not a product option.
+- **Z-order (C).** A magenta `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` window of ours, placed over Start's
+  body, ended **below** Start: the pixel at its centre was Start's content, before and after a second
+  `SetWindowPos(HWND_TOPMOST)`. `EnumWindows` listed our window above the dock triggers but **never listed Start** (not
+  with the foreground hook's handle either), so Start sits in a band above the topmost band and is hidden from a
+  non-UIAccess enumeration. The dock, bar, menus and popovers are all `WS_EX_TOPMOST` windows of the same kind, so they
+  all go behind Start. Re-asserting topmost does not help.
+
+**UIAccess (Microsoft Learn, "Security Considerations for Assistive Technologies" and the UAC "only elevate UIAccess
+applications installed in secure locations" policy page).** Grants: bypass UIPI, set the foreground window, `SendInput`
+to any window, and "run as the topmost application in the z-order at any time". Needs: `uiAccess="true"` in the manifest
+(`requestedExecutionLevel`), an Authenticode signature that chains to the Trusted Root store, and an install under
+`%ProgramFiles%` or `%WinDir%`. The same page says it should **not** be used "by applications that just want to appear
+above other applications in the new Windows UI". Whether the UIAccess band is above Start's band is **unverified**: the
+only signed UIAccess app at hand, `osk.exe`, needs elevation (`CreateProcess` error 740), so a check means a UAC prompt on
+the owner's screen; from memory of the (undocumented) band order the UIAccess band is below the shell's immersive bands,
+so it may not even be enough. Do not use `SetWindowBand` / `CreateWindowInBand` (undocumented, and gated to UIAccess or
+system anyway).
+
+**Recommendation**
+
+1. *Start higher.* (a) `dock.space = reserve` already gives about a 13 px gap (the shadow margin; derived from the rule,
+   not captured) at no cost. A larger gap is `strip = dock + extra` (a transparent reserved margin; cost: maximised windows
+   stop `extra` px higher). (b) In `autohide` or `overlay` Start cannot be moved (B) and stays at taskbar top; the only
+   levers are the dock's own size (`height + bottom_gap <= 61 - gap` px, so at most 53 px for an 8 px gap) or a permanent
+   reserve (that is `reserve`). Changing the taskbar size setting in the registry moves Start but needs an explorer
+   restart and edits the user's Windows setup: not recommended. Owner decision: reserve by default, or shrink the dock in
+   autohide, or accept 3 px.
+2. *Menu and labels above Start.* Impossible with a normal window (C). Cheap (about 40 lines in the dock, one test, no
+   packaging): when Start is the foreground window (`start_is_front`, the foreground hook the dodge logic already runs) a
+   right click first closes it with the documented `SC_TASKLIST` post and opens the menu when Start has left the
+   foreground (event driven, one `EVENT_SYSTEM_FOREGROUND`); hover labels are not shown while Start is open (or the owner
+   accepts closing Start on hover, which is aggressive; not recommended). Menu activation closes Start anyway in normal
+   use [U: not tested, no input allowed in this spike]. The only way to really draw above Start is UIAccess, with the cost
+   of a code-signing certificate trusted on the machine (public CA, or a self-signed root the user must install: admin),
+   an admin installer to Program Files, a manifest in the build, no UIAccess when run from `target/` (a signed copy per
+   test), the Microsoft guidance above, and an outcome that is unverified (UAC-prompted `osk.exe` test or a signed probe
+   first).
+3. Not possible: moving Start's panel, or any z-order trick without UIAccess.
+
 ### 6.5 Tray (notification area)
 
 `Shell_NotifyIcon` is documented as "a message to the taskbar" [V: The Taskbar, "Adding, Modifying, and Deleting

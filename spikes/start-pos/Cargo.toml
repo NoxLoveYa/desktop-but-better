@@ -1,0 +1,10 @@
+[package]
+name = "start-pos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike (docs/shell-design.md 6.4): where Start opens next to the dock, whether it can be moved, and its z-order against our topmost windows."
+
+[dependencies]
+windows = { workspace = true }
