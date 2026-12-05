@@ -37,8 +37,9 @@ struct Blur {
     tap_count: u32,
     // 0: linear mode, d >= 2: block-average mode at decimation d.
     block: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // Centre of the last output pixel. A pass drawn one texel past its size (a chain with a
+    // reserve) clamps its fragment position to it, so that texel repeats the edge.
+    coord_max: vec2f,
     // taps[0] = (0, centre weight); taps[1..=tap_count] = (offset px, weight), used at +/- offset.
     taps: array<vec4f, 17>,
 };
@@ -73,11 +74,12 @@ fn block_average(coord: vec2f) -> vec4f {
 }
 
 @fragment
-fn frag_main(@builtin(position) coord: vec4f) -> @location(0) vec4f {
+fn frag_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let coord = min(position.xy, blur.coord_max);
     if (blur.block > 1u) {
-        return block_average(coord.xy);
+        return block_average(coord);
     }
-    let uv = blur.src_origin + (coord.xy / blur.out_size) * blur.src_extent;
+    let uv = blur.src_origin + (coord / blur.out_size) * blur.src_extent;
     var sum = textureSampleLevel(source_texture, blur_sampler, uv, 0.0) * blur.taps[0].y;
     for (var i = 1u; i <= blur.tap_count; i = i + 1u) {
         let tap = blur.taps[i];

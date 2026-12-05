@@ -242,6 +242,7 @@ impl Scene {
             kind,
             gpu: ItemGpu::None,
             uniforms_dirty: true,
+            reserve: [0, 0],
         });
         self.dirty.plan = true;
         self.dirty.frame = true;
@@ -281,8 +282,12 @@ impl Scene {
     }
 
     /// Replaces a glass item. Equal values do nothing; look values only cost one uniform
-    /// write per destination; a move, a resize or a blur change re-plans. An unknown id or
-    /// a non-glass item does nothing.
+    /// write per destination; a move, a resize or a blur change re-plans. A move or a resize
+    /// of a blurred glass moves the existing blur chain
+    /// ([`BlurChain::set_region`](crate::blur::BlurChain::set_region)) and allocates nothing
+    /// while the new draw rect fits the reserve ([`reserve_glass`](Self::reserve_glass));
+    /// changing the blur (sigma, decimation, source) rebuilds the chain. An unknown id or a
+    /// non-glass item does nothing.
     pub fn set_glass(&mut self, id: ItemId, glass: &GlassItem) {
         let canvas = self.canvas;
         let Some(item) = self.item_mut(id) else {
@@ -304,6 +309,27 @@ impl Scene {
             if geometry_changed {
                 self.dirty.plan = true;
             }
+            self.dirty.frame = true;
+        }
+    }
+
+    /// Reserves blur textures for a glass item whose draw rect (size plus margin) will grow
+    /// up to `size` (width, height in px): a resize through [`set_glass`](Self::set_glass)
+    /// within it, like a move, rewrites uniforms only and allocates nothing. Without a
+    /// reserve the textures fit the draw rect of the first `prepare`, and the first growth
+    /// beyond them allocates once and keeps the larger size (the reserve never shrinks).
+    /// Applied at the next `prepare`; a larger reserve than the textures hold allocates then.
+    /// An unknown id or a non-glass item does nothing.
+    pub fn reserve_glass(&mut self, id: ItemId, size: [u32; 2]) {
+        let Some(item) = self.item_mut(id) else {
+            return;
+        };
+        if !matches!(item.kind, ItemKind::Glass(_)) || item.reserve == size {
+            return;
+        }
+        item.reserve = size;
+        if item.visible {
+            self.dirty.plan = true;
             self.dirty.frame = true;
         }
     }

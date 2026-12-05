@@ -28,6 +28,7 @@ pub(super) struct DestBinding {
 /// What invalidates the textures of a glass item (see `Scene::build_glass`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct GlassKey {
+    // `rect` is not part of what a blur chain is bound to: see `same_chain`.
     /// `Scene::epoch` when it was built: the source textures `B`, `T`, `W` are the same.
     pub(super) epoch: u64,
     pub(super) rect: Rect,
@@ -37,6 +38,29 @@ pub(super) struct GlassKey {
     pub(super) source: Source,
     /// Footprint of the snapshot texture (unblurred dependent glass only).
     pub(super) snapshot: Option<Rect>,
+}
+
+impl GlassKey {
+    /// The two keys differ at most in `rect`, and the glass blurs: a blur chain built for one
+    /// can be moved or resized to the other (`BlurChain::set_region`).
+    pub(super) fn same_chain(&self, other: &Self) -> bool {
+        Self {
+            rect: other.rect,
+            ..*self
+        } == *other
+            && self.snapshot.is_none()
+            && self.sigma_bits != 0
+    }
+}
+
+impl GlassGpu {
+    /// The blur chain (if any) can hold a draw rect `rect` and a reserve `reserve` without a
+    /// new texture.
+    pub(super) fn fits(&self, rect: Rect, reserve: [u32; 2]) -> bool {
+        self.blur
+            .as_ref()
+            .is_none_or(|chain| chain.fits(rect, reserve))
+    }
 }
 
 pub(super) struct GlassGpu {
@@ -90,6 +114,9 @@ pub(super) struct Item {
     pub(super) gpu: ItemGpu,
     /// Look values changed: the next `prepare` rewrites the uniforms.
     pub(super) uniforms_dirty: bool,
+    /// Glass only: the largest draw rect size the blur textures are allocated for
+    /// (`Scene::reserve_glass`); `[0, 0]` reserves the draw rect's own size.
+    pub(super) reserve: [u32; 2],
 }
 
 /// The work texture `W` (Layer mode): canvas-sized, holds the backdrop and the items below
