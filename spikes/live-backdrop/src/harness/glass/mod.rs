@@ -21,7 +21,7 @@ use dbb_glass::{
     BlurPipeline, GlassParams, GlassPipeline, GlassRenderer, Gpu, OutputMode, PassTimer,
 };
 use dbb_win::{
-    backdrop::{BackdropFrame, FrameData, GpuHandles},
+    backdrop::{BackdropFrame, FrameData, GpuFrame, GpuHandles},
     surface::{LayerDevice, PresentChoice, PresentRequest, WindowSurface},
 };
 use winit::{
@@ -123,6 +123,8 @@ pub struct Glass {
     renderer: GlassRenderer,
     debug: DebugBinding,
     has_backdrop: bool,
+    /// The newest GPU frame, copied into ackdrop inside the next frame's submit (one GPU submit per frame).
+    pending: Option<GpuFrame>,
     pub present: PresentInfo,
 }
 
@@ -179,6 +181,7 @@ impl Glass {
             renderer,
             debug: debug_binding,
             has_backdrop: false,
+            pending: None,
             present,
         })
     }
@@ -205,7 +208,8 @@ impl Glass {
 
     /// Makes a source frame the backdrop. False when its region is not the one the glass was
     /// built for. A CPU frame is uploaded (`write_texture`); a GPU frame is one region-sized
-    /// GPU copy from its shared slot, ordered by the ring's fences.
+    /// GPU copy from its shared slot, ordered by the ring's fences, recorded into the next
+    /// `render` (a newer frame replaces it before that).
     pub fn upload(&mut self, frame: &mut BackdropFrame) -> bool {
         if frame.region != self.layout.region {
             return false;
@@ -227,36 +231,14 @@ impl Glass {
                         depth_or_array_layers: 1,
                     },
                 );
+                self.pending = None;
             }
-            FrameData::Gpu(gpu) => {
-                let queue = &self.gfx.gpu.queue;
-                // Order of the staged fences: the next submit waits for the capture device's copy,
-                // runs the copy below, then signals that the slot may be reused.
-                if let Err(e) = gpu.wait_for_capture(queue) {
-                    println!("GPU frame skipped: {e}");
-                    return false;
+            // Taken out of the frame: the next render copies it, in its own submit. Whoever reads the frame afterwards
+            // (`take_frame`) knows it was a GPU one.
+            FrameData::Gpu(_) => {
+                if let FrameData::Gpu(gpu) = std::mem::replace(&mut frame.data, FrameData::Cpu(Vec::new())) {
+                    self.pending = Some(gpu);
                 }
-                let mut encoder =
-                    self.gfx
-                        .gpu
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("backdrop copy"),
-                        });
-                encoder.copy_texture_to_texture(
-                    gpu.texture().as_image_copy(),
-                    self.backdrop.as_image_copy(),
-                    wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                if let Err(e) = gpu.done_reading(queue) {
-                    println!("GPU frame skipped: {e}");
-                    return false;
-                }
-                queue.submit([encoder.finish()]);
             }
         }
         self.has_backdrop = true;
@@ -264,8 +246,31 @@ impl Glass {
     }
 
     /// The backdrop texture as BGRA bytes (tests: blocks until the GPU is done).
-    pub fn read_backdrop(&self) -> Vec<u8> {
+    pub fn read_backdrop(&mut self) -> Vec<u8> {
+        let mut encoder = self
+            .gfx
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
+        let held = self.record_pending(&mut encoder);
+        self.gfx.gpu.queue.submit([encoder.finish()]);
+        drop(held);
         self.gfx.gpu.read_rgba8(&self.backdrop)
+    }
+
+    /// Records the copy of the pending GPU frame into `encoder`, whose submit must come next. The
+    /// frame goes back to the ring when it is dropped after that submit.
+    fn record_pending(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<GpuFrame> {
+        let mut gpu = self.pending.take()?;
+        let (w, h) = (self.layout.region.w, self.layout.region.h);
+        let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        match gpu.copy_to(&self.gfx.gpu.queue, encoder, self.backdrop.as_image_copy(), extent) {
+            Ok(()) => Some(gpu),
+            Err(e) => {
+                println!("GPU frame skipped: {e}");
+                None
+            }
+        }
     }
 
     /// Draws one frame in `mode` and presents it.
@@ -290,13 +295,14 @@ impl Glass {
             GlassMode::Shader => &["glass"],
             _ => &["debug"],
         };
-        let timer = &self.gfx.timer;
+        let timer = self.gfx.timer.clone();
         let ts = timer.begin(names.len());
         let mut encoder = self
             .gfx
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let held = self.record_pending(&mut encoder);
         match mode {
             GlassMode::Shader => self.renderer.encode(&mut encoder, &view, ts),
             GlassMode::PassThrough | GlassMode::Magenta => {
@@ -307,6 +313,7 @@ impl Glass {
             timer.resolve(&mut encoder, names.len());
         }
         self.gfx.gpu.queue.submit([encoder.finish()]);
+        drop(held);
         self.gfx.gpu.queue.present(frame);
         if ts.is_some() {
             timer.after_submit(names.iter().copied());

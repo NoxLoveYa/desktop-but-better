@@ -189,6 +189,8 @@ pub(super) fn take_frame(
 ) {
     shared.source_frames.fetch_add(1, Ordering::SeqCst);
     shared.last_taken_seq.store(frame.seq, Ordering::SeqCst);
+    // `upload` takes a GPU frame out of `frame` (the glass copies it in its next render).
+    let on_gpu = matches!(frame.data, FrameData::Gpu(_));
     if !glass.upload(&mut frame) {
         println!(
             "source frame #{} has region {:?}, the glass wants {:?}: dropped",
@@ -202,8 +204,8 @@ pub(super) fn take_frame(
     if count || keep {
         let read_back;
         let bgra: &[u8] = match &frame.data {
-            FrameData::Cpu(b) => b,
-            FrameData::Gpu(_) => {
+            FrameData::Cpu(b) if !on_gpu => b,
+            _ => {
                 read_back = glass.read_backdrop();
                 &read_back
             }
@@ -231,7 +233,9 @@ pub(super) fn take_frame(
             });
         }
     }
-    if let Some(bgra) = frame.into_bgra() {
-        source.recycle(bgra);
+    if !on_gpu {
+        if let Some(bgra) = frame.into_bgra() {
+            source.recycle(bgra);
+        }
     }
 }
