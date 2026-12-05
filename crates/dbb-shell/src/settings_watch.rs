@@ -52,11 +52,11 @@ pub fn plan(keys: &[String]) -> Apply {
             }
             // The glass strip behind the top bar: the piece appears or goes in the layout pass, its opacity is part of the
             // top bar's look.
-            "top_bar.background" => {
+            // Crossing 0 % adds or removes the piece, so the opacity needs the layout pass too.
+            "top_bar.background" | "top_bar.background_opacity" => {
                 a.layout = true;
                 a.look = true
             }
-            "top_bar.background_opacity" => a.look = true,
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn the_top_bar_background_places_its_glass_and_both_keys_restyle() {
         assert_eq!(plan(&keys(&["top_bar.background"])), Apply { layout: true, look: true, ..Apply::default() });
-        assert_eq!(plan(&keys(&["top_bar.background_opacity"])), Apply { look: true, ..Apply::default() });
+        assert_eq!(plan(&keys(&["top_bar.background_opacity"])), Apply { layout: true, look: true, ..Apply::default() });
     }
 
     #[test]

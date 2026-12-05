@@ -1,5 +1,6 @@
 //! The top bar: one per monitor, in the style of the macOS menu bar (`docs/visual-design.md` Overall): a full-width
-//! strip with no glass and no backgrounds, only glyphs and text over the wallpaper.
+//! strip with no glass by default, only glyphs and text over the wallpaper (an optional glass strip behind them:
+//! `top_bar.background`).
 //!
 //! * `mod.rs`: the geometry of the strip and the window.
 //! * `compose`: what the strip holds and where, as pure layout from text metrics (W7b).

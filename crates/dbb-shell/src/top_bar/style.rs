@@ -1,7 +1,8 @@
 //! Colours of the top bar's content. Pure.
 //!
-//! The bar has no background: its text and glyphs sit directly on the wallpaper, so their colour follows what is
-//! behind them (macOS does the same). [`Ink::Light`] is near-white text with a soft dark shadow, for a dark
+//! By default the bar has no background: its text and glyphs sit directly on the wallpaper, so their colour follows what
+//! is behind them (macOS does the same). With the optional glass strip (`top_bar.background`) that is opaque enough
+//! ([`GLASS_INK_OPACITY`]) the glass scheme decides instead. [`Ink::Light`] is near-white text with a soft dark shadow, for a dark
 //! wallpaper; [`Ink::Dark`] is near-black text with a soft light shadow, for a light one. The wallpaper's mean luma
 //! under the strip (`dbb_win::wallpaper`) decides, with hysteresis so a slideshow hovering around the middle does not
 //! flip the text at every picture. When the wallpaper cannot be read the Windows theme decides: a light theme gets dark
@@ -54,15 +55,20 @@ fn theme_wants_dark(look: &Look) -> bool {
     }
 }
 
+/// From this effective opacity (`look.opacity`, the glass opacity times `top_bar.background_opacity`) a glass background
+/// covers the wallpaper enough for the glass scheme to decide the text colour; below it the wallpaper still dominates.
+pub const GLASS_INK_OPACITY: f32 = 0.5;
+
 /// The ink to draw with: in high contrast always the theme's (no soft shadows, no guessing); with a glass background
-/// (`top_bar.background`) the glass scheme's, which in refraction with `glass.scheme = auto` is the one the backdrop's
-/// luma chose (`look.scheme`); otherwise the wallpaper's `sampled` ink, or the theme's when the wallpaper could not be
-/// read.
+/// (`top_bar.background`) that is opaque enough ([`GLASS_INK_OPACITY`], or the tint of "transparency off", which is
+/// opaque) the glass scheme's, which in refraction with `glass.scheme = auto` is the one the backdrop's luma chose
+/// (`look.scheme`); otherwise the wallpaper's `sampled` ink, or the theme's when the wallpaper could not be read.
 pub fn resolve(look: &Look, sampled: Option<Ink>, background: bool) -> Ink {
     let theme = if theme_wants_dark(look) { Ink::Dark } else { Ink::Light };
+    let glass_decides = background && (matches!(look.paint, Paint::Tint) || look.opacity >= GLASS_INK_OPACITY);
     match look.paint {
         Paint::HighContrast(_) => theme,
-        _ if background => theme,
+        _ if glass_decides => theme,
         _ => sampled.unwrap_or(theme),
     }
 }
@@ -142,6 +148,21 @@ mod tests {
         // The tint of "transparency off" is a scheme too; high contrast still follows its window colour.
         assert_eq!(resolve(&look(1.0, Paint::Tint), Some(Ink::Light), true), Ink::Dark);
         assert_eq!(resolve(&look(0.0, Paint::HighContrast([1.0; 3])), Some(Ink::Light), true), Ink::Dark);
+    }
+
+    #[test]
+    fn a_faint_glass_background_leaves_the_text_to_the_wallpaper() {
+        let faint = |scheme: f32, opacity: f32, paint: Paint| Look { scheme, opacity, paint, ..Look::default() };
+        // Below the threshold the wallpaper decides, even though the glass scheme says otherwise.
+        assert_eq!(resolve(&faint(1.0, 0.49, Paint::Glass), Some(Ink::Light), true), Ink::Light);
+        assert_eq!(resolve(&faint(0.0, 0.1, Paint::Glass), Some(Ink::Dark), true), Ink::Dark);
+        // Without a readable wallpaper the theme covers.
+        assert_eq!(resolve(&faint(1.0, 0.1, Paint::Glass), None, true), Ink::Dark);
+        // At the threshold the glass takes over.
+        assert_eq!(resolve(&faint(1.0, GLASS_INK_OPACITY, Paint::Glass), Some(Ink::Light), true), Ink::Dark);
+        // The tint is opaque whatever `opacity` says; high contrast ignores both.
+        assert_eq!(resolve(&faint(1.0, 0.0, Paint::Tint), Some(Ink::Light), true), Ink::Dark);
+        assert_eq!(resolve(&faint(0.0, 0.0, Paint::HighContrast([1.0; 3])), Some(Ink::Light), true), Ink::Dark);
     }
 
     #[test]
