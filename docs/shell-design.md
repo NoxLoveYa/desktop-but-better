@@ -343,7 +343,8 @@ two trees change in the same compositor frame is S1a's question (risk K10). Refr
 | Start-up scan | `EnumWindows` once, same filter | |
 
 Filter = the taskbar-button rule [V: The Taskbar, "Managing Taskbar Buttons"]: visible, unowned (or
-`WS_EX_APPWINDOW`), not `WS_EX_TOOLWINDOW`; plus not shell-cloaked on another desktop (`DWMWA_CLOAKED`), not ours.
+`WS_EX_APPWINDOW`), not `WS_EX_TOOLWINDOW`; plus not shell-cloaked on another desktop (`DWMWA_CLOAKED`), not ours, not a shell window (desktop, taskbars, and any top-level
+`Windows.UI.Core.CoreWindow`: the Start/Search/ShellExperience hosts, which explorer gives no button).
 Gaps [U]: `ITaskbarList::DeleteTab` and other taskbar-only overrides are invisible to us.
 
 Identity and grouping: AppUserModelID from the window's property store (`SHGetPropertyStoreForWindow`,

@@ -14,8 +14,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::{AppId, AppInfo, Delta, Front, Hwnd, Ms, WindowInfo, STARTING_MS};
 
-/// Classes of shell windows that are visible and unowned but never get a taskbar button.
-const SHELL_CLASSES: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+/// Classes of shell windows that are visible and unowned but never get a taskbar button. `Windows.UI.Core.CoreWindow`
+/// at top level is a shell host (Start, Search, ShellExperienceHost, TextInputHost, LockApp): a UWP app's CoreWindow is
+/// a child of its `ApplicationFrameWindow`, and the hosts uncloak while they are open and would pass the rest of the
+/// rule. Decided by class alone: no process lookup, and any future host of that class is covered.
+const SHELL_CLASSES: [&str; 5] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"];
 
 /// What the system says about a top-level window, before the taskbar-button rule.
 #[derive(Clone, Debug, Default)]
@@ -380,6 +383,18 @@ mod tests {
         for class in SHELL_CLASSES {
             assert!(!Candidate { class: class.into(), ..base() }.counts(), "{class}");
         }
+    }
+
+    #[test]
+    fn a_shell_host_corewindow_never_counts_even_when_uncloaked_or_appwindow() {
+        // Start / Search / ShellExperienceHost while open: visible, uncloaked, unowned.
+        let host = Candidate { class: "Windows.UI.Core.CoreWindow".into(), ..base() };
+        assert!(!host.counts());
+        assert!(!Candidate { appwindow: true, ..host.clone() }.counts());
+        // The same window cloaked again (Start closed) does not count either.
+        assert!(!Candidate { cloaked: true, ..host }.counts());
+        // A UWP app's window is its frame.
+        assert!(Candidate { class: "ApplicationFrameWindow".into(), ..base() }.counts());
     }
 
     #[test]
