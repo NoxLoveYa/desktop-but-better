@@ -1365,6 +1365,8 @@ state one frame earlier, the same, one frame later). They were found at 280 Hz u
 frame at the first trims (10 runs): open 13.0, hide 7.4, close 8.4; at 0.25 and 0.0, open 7.9 and 8.0 over 16 runs. The trims
 are in frames, but the 280 and 240 Hz calibrations differ (and the tick interval changed from 3.6 ms to 16.7 ms), so whether the
 difference is frames or milliseconds is still not known; both monitors have a different frame length, so it was not separated.
+**Settled 2026-12-05** (`docs/live-backdrop.md`, "Anim gate failure at 280 Hz"): on the primary monitor, switched between 240 and 280 Hz, the best lead is about -1 frame at both rates
+against +1.5 here, so the shift is the setup of the session, not the frame length.
 
 ### The open miss (open 16 to 24 levels, uncapped at 280 Hz, top bar on the primary monitor)
 

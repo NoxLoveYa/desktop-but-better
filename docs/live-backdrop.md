@@ -940,10 +940,51 @@ secondary monitor at 240 Hz with a game on the primary. A1 `WDA_NONE` at start, 
 **The `anim` open, hide and close failure is the only new result.** The pass/fail logic of the test is unchanged, and the animation is played (10 of 10 runs
 started, no pop-in beyond 0.12), but the mirror is 2 to 4 times further from the screen than in the WP-L3 run (worst blurred 22 to 33 levels against 7.6 to 10.4). The setup
 changed in two ways at once: the monitor (280 Hz, frame 3.57 ms, instead of 240 Hz, frame 4.17 ms, under the same 60 fps cap) and the desktop (the primary monitor with the taskbar and
-the owner's windows, instead of an empty secondary monitor). The lead and per-kind trims in the README ("Calibration") were fitted at 240 Hz with the cap and, for the uncapped run, at 280 Hz,
-and that section says the frame-or-millisecond question was never separated. So this is most likely the calibration being specific to the 240 Hz
-monitor, not a regression from the lift; it is not proven, because the secondary monitor is gone and the gate was run once. To tell the two
-apart: re-run on a 240 Hz monitor, or re-run the same gate at 280 Hz on the pre-lift commit (812bd38, built from `git archive`). Not fixed, no code change.
+the owner's windows, instead of an empty secondary monitor). Settled below.
+
+### Anim gate failure at 280 Hz: not the lift, not the refresh rate (2026-12-05)
+
+Run on the primary monitor (the only one connected), debug build, `--source mirror-thumbs --bar dock --test anim --anim-events open,hide,close --anim-kinds framed`,
+60 fps cap, the owner's dbb quit for the runs and restarted after (Task Scheduler), nothing else running. Worst blurred levels over 10 runs, **open / hide / close**
+(bar 12). The pre-lift spike (812bd38, a scratch worktree with its own target, removed after) took a temporary `LB_LEAD` environment override of the lead so the lead could
+be swept; the override was not kept.
+
+| run | open | hide | close |
+|---|---|---|---|
+| library, M2 L re-run (above), 280 Hz, lead 1.5 | 33.1 | 22.5 | 23.0 |
+| **pre-lift spike 812bd38, 280 Hz, lead 1.5 (as shipped then)** | 52.7 | 24.5 | 24.3 (dialog 23.3 / 21.0 / 21.1) |
+| same, normal priority instead of idle | 50.1 | 23.2 | 22.6 |
+| same, `--bar topbar` | 44.6 | 20.3 | 19.5 |
+| same, uncapped (`--fps-cap 0`) | 36.5 | 30.5 | 30.8 |
+| same, lead 1.0 / 0.5 | 24.1 / 12.4 | 23.0 / 22.0 | 23.7 / 21.6 |
+| **same, lead -1.0** | **7.9** | **9.1** | **7.9** |
+| same, lead -2.5 | 7.9 | 5.0 | 7.7 (but almost every frame is a frame *behind*) |
+| **display switched to 240 Hz** (`ChangeDisplaySettingsEx`, temporary), lead 1.5 | 55.0 | 34.3 | 36.2 |
+| **240 Hz, lead -1.0** | **8.3** | **6.7** | **5.0** |
+
+* **Not a regression from the lift.** The pre-lift spike fails the same way as the library on this desktop (52.7 / 24.5 / 24.3 against 33.1 / 22.5 / 23.0; the open number
+  is the noisier one, 33 to 55 between runs). The lift changed nothing in the animator's timing.
+* **Not the refresh rate, so not "frames against milliseconds".** The same desktop at 240 Hz, the rate the constants were fitted at, fails as badly (55.0 / 34.3 / 36.2) and
+  passes with the same lead of -1.0 frame (8.3 / 6.7 / 5.0) that passes at 280 Hz. The best lead is about the same number of frames at both rates (4.17 against 3.57 ms per frame cannot hide a
+  shift of 2.5 frames), so converting the lead to milliseconds changes nothing here. It was not done.
+* **Not the priority class, the cap, or the taskbar behind the dock.** Normal priority, uncapped and the top bar (no taskbar in the region) fail alike.
+* **The mirror is ahead of the screen** (paired offsets +1 on 127 of 131 open frames, 80 of 98 hide frames; the `pop` mean is negative for a hide: the mirror is less opaque than the screen at all times).
+  The lead that balances the offsets on this desktop is about **-1 frame for an open and between -1 and -2 for a hide and a close** (open -1.0: 46 / 77 / 7 frames at -1 / 0 / +1; hide -1.0: 0 / 56 / 48), plus or minus the
+  per-kind trims; the code has **+1.5** (+1.5 +0 open, +1.4 hide, +1.25 close). About 2.5 frames, about 10 ms, of difference, and the same at 240 and 280 Hz.
+* **So the calibration depends on something else in the setup.** The fits at +1.5 (240 Hz, cap, secondary monitor, a game on the primary monitor) and +2.25 (280 Hz uncapped, top bar on the primary) were
+  made in sessions that are not this one. What differs and was not isolated: the monitor (secondary against primary), the load on the GPU (a game was running then), the Windows or driver build since.
+  A latency that moves by 10 ms between sessions cannot be a constant in frames or in milliseconds.
+
+**Not fixed, no product code changed** (two root-cause attempts, then stopped, as the debugging rule says). Open for the owner:
+
+1. Re-fit the lead and trims for the primary monitor on this machine (about -1.0 for open and -1.5 for hide and close as a start, then the paired offsets) and accept that the shipped numbers then
+   fail the gate on a machine under a game load. Cheap; it changes what the owner sees, so the owner should judge it by eye first (the lead is `AnimOptions::lead_frames`, already a field, so a trial needs no code change in the library).
+2. Measure the latency at run time instead of fitting a constant: the glass knows when it presents, but nothing in the library knows when the *screen* shows the real window's animation, so it needs a
+   reference (for example a probe thumbnail of a window DWM animates). A design task, not a constant.
+3. Find out what moves it: re-run the lead sweep on the secondary monitor (when connected) with and without a game on the primary monitor. If the load is the cause, option 2 is the answer; if the monitor is, option 1 per monitor.
+
+Method note: the 240 Hz run changed the primary monitor's mode for the length of the run with `CDS_FULLSCREEN` (reverts when the process ends; the script restored the registry mode explicitly and
+read 280 Hz back after each of the three switches; one of them ran no gate because of an argument error). Display mode apart, nothing outside the repo was touched.
 
 **Not run, for the owner:** A2 (NVIDIA "protected app" check, by hand), the LB5 soak, `--test anim-measure` (measures DWM, not our code; the stored curves are unchanged), a run
 on a monitor other than 2560×1440 at 280 Hz (secondary monitor not connected), a run at another DPI.
