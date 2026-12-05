@@ -53,7 +53,7 @@ pub use content::{QuadSpec, TextSpec};
 pub use gpu::{abandon_warm_up, device_lost, release, warm_up, warming, WARM_DEADLINE_MS};
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
-pub use popup::{take_foreground, PopupSpec};
+pub use popup::{raise_foreground, PopupSpec};
 
 use content::Content;
 use gpu::{Outcome, Render};

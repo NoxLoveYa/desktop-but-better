@@ -16,7 +16,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow,
                 SetLayeredWindowAttributes, ShowWindow, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
@@ -52,7 +52,7 @@ fn is_foreground(h: HWND) -> bool {
 }
 
 fn set_foreground(h: HWND) -> bool {
-    // SAFETY: plain calls on our own window.
+    // SAFETY: a plain call with a handle by value (ours, or another app's: a stale handle fails).
     unsafe {
         let _ = SetForegroundWindow(h);
     }
@@ -69,7 +69,7 @@ fn set_foreground(h: HWND) -> bool {
 /// `SetForegroundWindow` call, so that the system sees the request from the thread that owns the foreground.
 /// The result is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
 pub fn take_foreground(h: HWND) -> Way {
-    let way = if set_foreground(h) { Way::Plain } else { attach_and_set(h) };
+    let way = acquire(h, true);
     if way != Way::Failed {
         // SAFETY: a plain call on our own window, which is now the active one.
         unsafe {
@@ -80,11 +80,35 @@ pub fn take_foreground(h: HWND) -> Way {
     way
 }
 
+/// Brings `h`, a window of **another app** (a launched app's new window), to the front. As [`take_foreground`] but
+/// without the keyboard focus, which only the window's own thread may set. `attach`: the fallback may borrow the
+/// foreground thread's input state; the caller passes `false` when the user has given input elsewhere since the click
+/// that entitles us (Windows then flashes the taskbar button instead of pulling the app in front of what they type in).
+pub fn raise_foreground(h: HWND, attach: bool) -> Way {
+    let way = acquire(h, attach);
+    log::debug!("app window {:#x} to the front: {way:?} (attach allowed: {attach})", h.0 as isize);
+    way
+}
+
+fn acquire(h: HWND, attach: bool) -> Way {
+    if set_foreground(h) {
+        Way::Plain
+    } else if attach {
+        attach_and_set(h)
+    } else {
+        Way::Failed
+    }
+}
+
 fn attach_and_set(h: HWND) -> Way {
     // SAFETY: plain calls; the attachment is undone before returning, whatever the result.
     unsafe {
         let ours = GetCurrentThreadId();
         let front = GetForegroundWindow();
+        // A hung foreground window never reads its input queue: attaching to its thread would stall ours with it.
+        if !front.0.is_null() && IsHungAppWindow(front).as_bool() {
+            return Way::Failed;
+        }
         let theirs = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
         if !needs_attach(theirs, ours) || !AttachThreadInput(ours, theirs, true).as_bool() {
             return Way::Failed;

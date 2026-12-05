@@ -19,6 +19,7 @@ use windows::{
 use super::{pins, AppRef, Launch, Step};
 use crate::apps::launch::{allow_foreground, Target};
 use crate::apps::pending;
+use crate::apps::AppId;
 
 fn hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
@@ -75,11 +76,16 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
 
 /// Records a menu launch for [`crate::apps::pending`]: the app's first new window comes to the front.
 fn note_launch(l: &Launch) {
+    pending::note_click(launch_ids(l));
+}
+
+/// The identities the launched app can show up as.
+fn launch_ids(l: &Launch) -> Vec<AppId> {
     let target = match l {
         Launch::AppsFolder(aumid) => Target::from_aumid(aumid.clone()),
         Launch::Path { path, .. } => Target::from_path(path.clone()),
     };
-    pending::note_click(target.app_ids());
+    target.app_ids()
 }
 
 fn write_pin(settings_file: Option<&Path>, app: &AppRef, pin: bool) {
@@ -178,6 +184,7 @@ fn launch(target: &Launch) {
     };
     if !ok {
         log::warn!("New window: cannot start {target:?}");
+        pending::cancel(&launch_ids(target));
     }
 }
 

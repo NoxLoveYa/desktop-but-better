@@ -17,6 +17,7 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
         UI::{
             Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, EnumWindows, GetAncestor,
                 GetDesktopWindow, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
@@ -29,7 +30,7 @@ use windows::{
 
 use super::identity;
 use super::model::{Event, Facts, Model};
-use super::pending::{self, Pending};
+use super::pending::{self, Front, Pending, Verdict};
 use super::{AppId, Delta, Hwnd, Ms};
 
 const CLASS_NAME: PCWSTR = w!("DesktopButBetter.ShellHook");
@@ -208,16 +209,26 @@ fn top_level_windows() -> Vec<Hwnd> {
     list
 }
 
-/// Brings a window of a launched app to the front. The plain call first (we may have just had the user's input);
-/// when that is refused, the one fallback the popups use: share the foreground thread's input state for that one call.
-fn bring_forward(h: Hwnd) {
+/// `GetTickCount` of the last input of the session (keyboard or mouse); `None` when the system does not say.
+fn last_input_tick() -> Option<u32> {
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `info` is a live local with its size set, as the call requires.
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+/// Brings a window of a launched app to the front. The plain call first (we may have just had the user's input).
+/// When that is refused, the fallback the popups use (share the foreground thread's input state for that one call) is
+/// only for the case that the click is still the last input: if the user typed or moved the mouse elsewhere since
+/// `click` (a `GetTickCount` value), pulling the app in front of what they work in would steal the focus, and Windows
+/// is left to flash the app's taskbar button instead.
+fn bring_forward(h: Hwnd, click: u32) {
     let hwnd = HWND(h as *mut _);
     // SAFETY: a plain call.
     if unsafe { GetForegroundWindow() } == hwnd {
         return;
     }
-    let way = crate::glass_window::take_foreground(hwnd);
-    log::debug!("launched app window {h:#x} to the front: {way:?}");
+    let attach = last_input_tick().is_some_and(|last| !pending::input_after_click(last, click));
+    crate::glass_window::raise_foreground(hwnd, attach);
 }
 
 /// Owns the hooks and the model. Create it on the UI thread; drop it there.
@@ -328,7 +339,9 @@ impl Tracker {
     pub fn process(&mut self) -> Delta {
         let (raws, overflow) = take_queue();
         let mut delta = Delta::default();
-        // The clicks come first: what the queue holds happened after them (or at least is not older than the turn).
+        // The clicks come first, so that the waits they start exist before this turn's events are judged. The queue may
+        // hold events older than a click (the foreground a menu gave back before it reported its pick): a click carries
+        // the foreground window it was made over, and moving to that window does not end its launch.
         self.take_clicks();
         if overflow {
             log::warn!("window events overflowed: scanning every window");
@@ -415,9 +428,11 @@ impl Tracker {
                         }
                     }
                 }
-                if h != 0 {
-                    // Not one of ours in front: the user moved on (or the launched app raised itself).
-                    self.pending.foreground(thread_of(h).is_some_and(|(pid, _)| pid == self.our_pid));
+                if h != 0 && !self.pending.is_empty() {
+                    // Another window than the click's in front, and not a window of a waiting launch: the user moved on.
+                    let ours = thread_of(h).is_some_and(|(pid, _)| pid == self.our_pid);
+                    let who = if ours { Vec::new() } else { self.identities_of(&[h, target]) };
+                    self.pending.foreground(h, ours, &who);
                 }
                 delta.merge(self.model.apply(Event::Activated(target), now));
                 // Some windows (WinUI/Chromium shells such as Arc and Dia) may change their text without a name-change
@@ -473,20 +488,58 @@ impl Tracker {
         delta
     }
 
-    /// A window that counts appeared. When it is the first of a launch clicked in our dock or menus, it comes to the
-    /// front (the launched process may not be allowed to do that itself) and the icon stops bouncing.
+    /// A window that counts appeared. When it belongs to a launch clicked in our dock or menus, it comes to the front
+    /// (the launched process may not be allowed to do that itself) and the icon stops bouncing; see
+    /// [`Pending::window`] for the windows that are not raised.
     fn on_new_window(&mut self, h: Hwnd, id: &AppId, minimized: bool, now: Ms) -> Delta {
         self.take_clicks();
-        let Some(ids) = self.pending.window(id, minimized, now) else { return Delta::default() };
-        bring_forward(h);
-        self.model.stop_starting(&ids)
+        if self.pending.is_empty() {
+            return Delta::default();
+        }
+        let front = self.front();
+        match self.pending.window(id, minimized, now, &front) {
+            Verdict::Ignore => Delta::default(),
+            Verdict::Seen(ids) => self.model.stop_starting(&ids),
+            Verdict::Raise { ids, click } => {
+                bring_forward(h, click);
+                self.model.stop_starting(&ids)
+            }
+        }
     }
 
-    /// Starts the launches clicked since the last call.
+    /// Who holds the foreground now.
+    fn front(&self) -> Front {
+        // SAFETY: no preconditions.
+        let h = unsafe { GetForegroundWindow() }.0 as isize;
+        match thread_of(h) {
+            None => Front::Empty,
+            Some((pid, _)) if pid == self.our_pid => Front::Ours,
+            Some(_) => Front::Other(self.identities_of(&[h])),
+        }
+    }
+
+    /// Every identity the foreground window is known by: the app of any of `windows` in the model, and the image of its
+    /// process (a splash screen or tool window the model does not count is still the launched app's).
+    fn identities_of(&self, windows: &[Hwnd]) -> Vec<AppId> {
+        let mut ids: Vec<AppId> = windows.iter().filter_map(|&w| self.model.app_of(w).cloned()).collect();
+        let image = windows.first().and_then(|&w| thread_of(w)).and_then(|(pid, _)| identity::image_path(pid));
+        if let Some(path) = image {
+            ids.extend(if AppId::is_explorer_image(&path) { Some(AppId::explorer()) } else { AppId::from_path(&path) });
+        }
+        ids
+    }
+
+    /// Starts the launches clicked since the last call, and ends the ones that failed.
     fn take_clicks(&mut self) {
-        for (ids, at) in pending::take_clicks() {
-            let at = at.saturating_duration_since(self.started).as_millis() as Ms;
-            self.pending.start(ids, at);
+        for click in pending::take_clicks() {
+            let at = click.at.saturating_duration_since(self.started).as_millis() as Ms;
+            // One of our own windows in front at the click is no window to stay at.
+            let ours = thread_of(click.window).is_some_and(|(pid, _)| pid == self.our_pid);
+            self.pending.start(click.ids, at, if ours { 0 } else { click.window }, click.tick);
+        }
+        let failed = pending::take_cancelled();
+        if !failed.is_empty() {
+            self.pending.cancel(&failed);
         }
     }
 

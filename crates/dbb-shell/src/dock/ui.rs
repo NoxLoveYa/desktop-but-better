@@ -48,6 +48,7 @@ use crate::anim::{Anim, AnimId, Animator, ClockControl, Curve, Magnify, PRESS_DU
 use crate::appbar::Placed;
 use crate::apps::icons::{IconCache, Notify};
 use crate::apps::launch::{self, AppWindow};
+use crate::apps::pending;
 use crate::apps::{AppId, AppInfo, Delta, Model, Tracker};
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
@@ -185,7 +186,7 @@ fn take_launched() -> Vec<AppId> {
 }
 
 /// The closure for `launch::run`: runs on the launch thread, posts [`wm::LAUNCHED`] after a success.
-fn launch_done(id: Option<AppId>, app: isize) -> impl FnOnce(Result<(), String>) + Send + 'static {
+fn launch_done(id: Option<AppId>, app: isize, ids: Vec<AppId>) -> impl FnOnce(Result<(), String>) + Send + 'static {
     move |result| match result {
         Ok(()) => {
             if let Some(id) = id {
@@ -194,7 +195,11 @@ fn launch_done(id: Option<AppId>, app: isize) -> impl FnOnce(Result<(), String>)
                 let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), wm::LAUNCHED, WPARAM(0), LPARAM(0)) };
             }
         }
-        Err(e) => log::warn!("launch failed: {e}"),
+        Err(e) => {
+            log::warn!("launch failed: {e}");
+            // Nothing was started: no window will come to be raised.
+            pending::cancel(&ids);
+        }
     }
 }
 
@@ -1270,7 +1275,7 @@ impl View {
         let target = item.target.clone().unwrap_or_default();
         let id = target.app_id();
         log::debug!("dock click on {}: {action:?}", item.name);
-        launch::run(&action, &target, launch_done(id, self.app_hwnd));
+        launch::run(&action, &target, launch_done(id, self.app_hwnd, target.app_ids()));
     }
 
     /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
@@ -1396,9 +1401,10 @@ mod tests {
     fn launches_that_succeeded_are_handed_over_once() {
         let _ = take_launched();
         // No window to post to (0): the id is queued, the post is skipped by the failing call.
-        launch_done(Some(AppId::from_path("c:\\a.exe").unwrap()), 0)(Ok(()));
-        launch_done(Some(AppId::from_path("c:\\b.exe").unwrap()), 0)(Err("no".into()));
-        launch_done(None, 0)(Ok(()));
+        // (No identities to cancel either: the registry of failed launches is shared with other tests.)
+        launch_done(Some(AppId::from_path("c:\\a.exe").unwrap()), 0, Vec::new())(Ok(()));
+        launch_done(Some(AppId::from_path("c:\\b.exe").unwrap()), 0, Vec::new())(Err("no".into()));
+        launch_done(None, 0, Vec::new())(Ok(()));
         assert_eq!(take_launched(), vec![AppId::from_path("c:\\a.exe").unwrap()]);
         assert!(take_launched().is_empty());
     }
