@@ -536,6 +536,8 @@ impl Items {
             let c = s.centre();
             let centre = [c[0] + off, c[1] + off];
             let (params, reserve) = match grow {
+                // A flat panel has no edge for an overlay to draw: the sprite shows alone.
+                None if p.flat => (None, None),
                 None => (overlay_params(look, size, p.radius, dpi, room), None),
                 Some(_) => {
                     // The snapped piece: the glass edges fall on whole pixels, as the overlay's do.
@@ -1478,6 +1480,33 @@ mod tests {
         rig.content.set_piece(0, rect(6.0, 100.0), 16.0);
         assert!(rig.owed());
         assert!(rig.items.glass[0].is_some());
+    }
+
+    #[test]
+    fn a_flat_piece_draws_no_edge_even_flush_with_the_window_and_a_plate_beside_it_still_does() {
+        let Some(mut rig) = rig() else { return };
+        // The top bar's strip: the whole window, square. Its sprite is the glass; the overlay has nothing to add.
+        let whole = RectF { x: 0.0, y: 0.0, w: WINDOW[0] as f32, h: WINDOW[1] as f32 };
+        rig.content.set_piece(0, whole, 0.0);
+        assert!(rig.content.set_piece_flat(0, true));
+        // A plate inside it is normal glass.
+        rig.content.set_piece(1, RectF { x: 100.0, y: 6.0, w: 120.0, h: 28.0 }, 14.0);
+        assert!(rig.owed());
+        assert_eq!(rig.items.glass[0], None, "no overlay for a flat piece");
+        assert!(rig.items.glass[1].is_some(), "the plate keeps its rim");
+        let px = rig.draw();
+        for (x, y) in [(0, 0), (WINDOW[0] - 1, 0), (0, WINDOW[1] - 1), (WINDOW[0] - 1, WINDOW[1] - 1), (500, 0), (500, WINDOW[1] - 1)] {
+            assert_eq!(Rig::alpha(&px, x, y), 0, "nothing at the edge of the strip, ({x}, {y})");
+        }
+        assert!(Rig::alpha(&px, 160, 6) > 0, "the plate's hairline");
+        // Back to normal glass: flush with the window it has no room, as before.
+        assert!(rig.content.set_piece_flat(0, false));
+        rig.owed();
+        assert_eq!(rig.items.glass[0], None);
+        // The flat flag is not reset by moving the piece.
+        assert!(rig.content.set_piece_flat(0, true));
+        rig.content.set_piece(0, RectF { w: whole.w - 1.0, ..whole }, 0.0);
+        assert!(rig.content.pieces[0].flat);
     }
 
     #[test]

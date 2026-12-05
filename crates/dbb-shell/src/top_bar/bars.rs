@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use dbb_config::Settings;
+use dbb_config::{ItemBackground, Settings};
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::{
     glyph::{self, Glyph},
@@ -37,7 +37,7 @@ use super::{style, system};
 use crate::appbar::Placed;
 use crate::apps::{AppId, Hwnd, Model};
 use crate::bar::window::BarWindow;
-use crate::bar::Rect;
+use crate::bar::{Piece, Rect};
 use crate::clock::{self, Locale};
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
 use crate::monitors::MonitorDesc;
@@ -78,6 +78,8 @@ const QUAD_BATTERY: usize = 16;
 const QUAD_BATTERY_SHADOW: usize = 17;
 const QUAD_TRAY: usize = 18;
 const QUAD_TRAY_SHADOW: usize = 19;
+/// The hairline along the bottom of the full-width strip.
+const QUAD_STRIP_LINE: usize = 20;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
 const IMAGE_VOLUME: usize = 2;
@@ -632,13 +634,39 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
     }
     let Some(frame) = st.frame.as_ref() else { return };
     let look = *bar.glass().look();
-    let background = compose::background_shown(settings.top_bar.background, settings.top_bar.background_opacity);
-    let ink = style::resolve(&look, st.ink, background);
-    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, ink);
+    let pct = settings.top_bar.background_opacity;
+    let background = compose::background_shown(settings.top_bar.background, pct);
+    let plated = settings.top_bar.item_background;
+    let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
+    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, &ink);
+    let line = background.then(|| (compose::strip_line(g.window.width(), g.strip_h, g.dpi), style::resolve(&look, st.ink, true)));
+    strip_line(bar.glass(), line, &look);
     let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
-    let piece = compose::background(background, g.window.width(), g.strip_h, g.dpi);
-    if let Err(e) = bar.place_flat(g.window, piece, &areas) {
+    let piece = compose::background(background, g.window.width(), g.strip_h);
+    // No plates at 0 % opacity, like the strip: nothing to see, but a sprite (and in refraction a source) to pay for.
+    let plates: Vec<Piece> = if pct > 0 { compose::plates(frame, &plated, g.strip_h).into_iter().map(|(_, p)| p).collect() } else { Vec::new() };
+    if let Err(e) = bar.place_flat(g.window, piece, &plates, &areas) {
         log::warn!("top bar on {}: {e}", bar.device);
+    }
+}
+
+/// The colour family of one element's text and glyphs: the glass scheme when glass sits behind it (the whole bar's
+/// strip, or its own plate) and is opaque enough (`style::resolve`), the wallpaper's ink otherwise.
+fn ink_of(item: Item, look: &Look, sampled: Option<Ink>, background: bool, plated: &ItemBackground, pct: u32) -> Ink {
+    let plate = compose::background_shown(compose::has_plate(plated, item), pct);
+    style::resolve(look, sampled, background || plate)
+}
+
+/// The bottom outline of the full-width strip (quad `QUAD_STRIP_LINE`): a hairline in the family opposite to the glass,
+/// above the glass and below the content. `None`: no strip, no line. The glass has no edge of its own (it is a flat
+/// piece), so this is the one outline the strip has.
+fn strip_line(glass: &mut GlassWindow, line: Option<(Rect, Ink)>, look: &Look) {
+    match line {
+        Some((r, ink)) => glass.set_quad(
+            QUAD_STRIP_LINE,
+            QuadSpec { z: Z_PLATE - 1, rect: rect_f(r), radius: 0.0, fill: Fill::Solid(style::strip_line_rgba(look, ink)), image: None, opacity: 1.0 },
+        ),
+        None => glass.clear_quad(QUAD_STRIP_LINE),
     }
 }
 
@@ -681,20 +709,30 @@ fn glyph_quads(
     glass.set_quad(quad, quad_at(Z_CONTENT, at, colour));
 }
 
-/// Puts the content of `frame` into the window's model: text, hover plates, the two glyphs, all in the colours of
-/// `ink`. Labels are rasterised again only when their text or style changed.
-fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink: Ink) {
-    let rgb = style::text_rgb(ink);
-    let colour = [rgb[0], rgb[1], rgb[2], 1.0];
-    let shadow = style::shadow_rgba(look, ink);
-    // No shadow in high contrast: the style without one is cheaper and sharper.
-    let shadowed = shadow[3] > 0.0;
-    let labels = [(TEXT_NAME, &frame.name), (TEXT_TITLE, &frame.title), (TEXT_CLOCK, &frame.clock), (TEXT_BATTERY, &frame.battery_text)];
-    for (slot, label) in labels {
+/// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, each in the colours of its
+/// element's ink (`ink_of`: the glass behind an element can decide its colour while the wallpaper decides the others').
+/// Labels are rasterised again only when their text or style changed.
+fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink_of: &dyn Fn(Item) -> Ink) {
+    // Text colour and its soft shadow (straight RGBA) of one element.
+    let colours = |item: Item| {
+        let ink = ink_of(item);
+        let rgb = style::text_rgb(ink);
+        ([rgb[0], rgb[1], rgb[2], 1.0], style::shadow_rgba(look, ink))
+    };
+    let labels = [
+        (TEXT_NAME, &frame.name, Item::AppName),
+        (TEXT_TITLE, &frame.title, Item::AppName),
+        (TEXT_CLOCK, &frame.clock, Item::Clock),
+        (TEXT_BATTERY, &frame.battery_text, Item::Battery),
+    ];
+    for (slot, label, item) in labels {
         let Some(l) = label else {
             glass.clear_text(slot);
             continue;
         };
+        let (colour, shadow) = colours(item);
+        // No shadow in high contrast: the style without one is cheaper and sharper.
+        let shadowed = shadow[3] > 0.0;
         let spec = TextSpec {
             text: &l.text,
             style: if shadowed { l.style.with_shadow(TEXT_SHADOW) } else { l.style },
@@ -720,7 +758,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
                     z: Z_PLATE,
                     rect: rect_f(a.rect),
                     radius: a.rect.height() as f32 / 2.0,
-                    fill: Fill::Solid(style::plate_rgba(ink, pressed == Some(item))),
+                    fill: Fill::Solid(style::plate_rgba(ink_of(item), pressed == Some(item))),
                     image: None,
                     opacity: 1.0,
                 },
@@ -730,9 +768,15 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
 
     // The glyph shadow is a copy one pixel down, at the strength of the text's.
-    let glyph_shadow = [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6];
+    let glyph_colours = |item: Item| {
+        let (colour, shadow) = colours(item);
+        (colour, [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6])
+    };
+    let (colour, glyph_shadow) = glyph_colours(Item::Logo);
     glyph_quads(glass, Glyph::Windows, Some(frame.logo), (IMAGE_LOGO, QUAD_LOGO, QUAD_LOGO_SHADOW), &mut glyphs.logo, colour, glyph_shadow);
+    let (colour, glyph_shadow) = glyph_colours(Item::Bell);
     glyph_quads(glass, Glyph::Bell, frame.bell, (IMAGE_BELL, QUAD_BELL, QUAD_BELL_SHADOW), &mut glyphs.bell, colour, glyph_shadow);
+    let (colour, glyph_shadow) = glyph_colours(Item::Volume);
     // The speaker has a drawing per level: another one is rasterised again even at the same size.
     let speaker = frame.volume.map(|(_, g)| g);
     if glyphs.volume_glyph != speaker {
@@ -742,6 +786,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let (which, rect) = frame.volume.map_or((Glyph::Speaker0, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW), &mut glyphs.volume, colour, glyph_shadow);
     // The network glyph changes with the connection and the signal, as the speaker does with the level.
+    let (colour, glyph_shadow) = glyph_colours(Item::Network);
     let connection = frame.network.map(|(_, g)| g);
     if glyphs.network_glyph != connection {
         glyphs.network = 0;
@@ -750,6 +795,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let (which, rect) = frame.network.map_or((Glyph::NetworkOff, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_NETWORK, QUAD_NETWORK, QUAD_NETWORK_SHADOW), &mut glyphs.network, colour, glyph_shadow);
     // The battery has a drawing per level, charging state and alert: another one is rasterised again at the same size.
+    let (colour, glyph_shadow) = glyph_colours(Item::Battery);
     let battery = frame.battery.map(|(_, g)| g);
     if glyphs.battery_glyph != battery {
         glyphs.battery = 0;
@@ -758,6 +804,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
     // The tray chevron points up (our own drawing), whatever the icons are.
+    let (colour, glyph_shadow) = glyph_colours(Item::Tray);
     glyph_quads(glass, Glyph::ChevronUp, frame.tray, (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW), &mut glyphs.tray, colour, glyph_shadow);
 }
 
@@ -907,6 +954,7 @@ mod tests {
             QUAD_BATTERY_SHADOW,
             QUAD_TRAY,
             QUAD_TRAY_SHADOW,
+            QUAD_STRIP_LINE,
         ];
         assert!(glyph_slots.iter().all(|s| *s >= ITEMS.len()));
         for (i, a) in glyph_slots.iter().enumerate() {
@@ -921,6 +969,39 @@ mod tests {
         for (i, a) in texts.iter().enumerate() {
             assert!(texts[i + 1..].iter().all(|b| a != b));
         }
+    }
+
+    #[test]
+    fn an_element_with_its_own_plate_takes_the_glass_scheme_and_the_others_keep_the_wallpaper() {
+        use crate::glass_window::Paint;
+        // Light glass (scheme 1) over a dark wallpaper (light ink): the wallpaper asks for light text, the glass for dark.
+        let glass = Look { scheme: 1.0, opacity: 0.7, ..Look::default() };
+        let wallpaper = Some(Ink::Light);
+        let none = ItemBackground::default();
+        let clock = ItemBackground { clock: true, ..none };
+        let at = |item, look: &Look, full, b: &ItemBackground, pct| ink_of(item, look, wallpaper, full, b, pct);
+        for item in ITEMS {
+            assert_eq!(at(item, &glass, false, &none, 70), Ink::Light, "{item:?}: no glass, the wallpaper decides");
+            assert_eq!(at(item, &glass, true, &none, 70), Ink::Dark, "{item:?}: the whole strip decides for everything");
+        }
+        for item in ITEMS {
+            let want = if item == Item::Clock { Ink::Dark } else { Ink::Light };
+            assert_eq!(at(item, &glass, false, &clock, 70), want, "{item:?}: only the plated element follows the glass");
+        }
+        // Every toggle maps to its own element.
+        let b = ItemBackground { windows: true, app: true, tray: true, volume: true, network: true, battery: true, bell: true, clock: false };
+        for item in ITEMS {
+            let want = if item == Item::Clock { Ink::Light } else { Ink::Dark };
+            assert_eq!(at(item, &glass, false, &b, 70), want, "{item:?}");
+        }
+        // The same rule as the strip's: a faint glass leaves the text to the wallpaper, 0 % has no plate at all, the tint
+        // (transparency off) is opaque, and high contrast follows its window colour.
+        let faint = Look { opacity: 0.2, ..glass };
+        assert_eq!(at(Item::Clock, &faint, false, &clock, 20), Ink::Light);
+        assert_eq!(at(Item::Clock, &glass, false, &clock, 0), Ink::Light);
+        assert_eq!(at(Item::Clock, &Look { opacity: 0.1, paint: Paint::Tint, ..glass }, false, &clock, 10), Ink::Dark);
+        let hc = Look { paint: Paint::HighContrast([1.0; 3]), scheme: 0.0, ..glass };
+        assert_eq!(at(Item::Clock, &hc, false, &none, 70), Ink::Dark);
     }
 
     #[test]

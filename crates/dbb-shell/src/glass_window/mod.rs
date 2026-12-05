@@ -299,6 +299,12 @@ impl GlassWindow {
         self.dirty |= self.content.set_piece_bounds(i, bounds);
     }
 
+    /// Piece `i` is a flat panel: the body of the glass without its edge (no rim, glow, dark line, shadow or lens), so it
+    /// may touch the window's edges. The caller draws whatever outline it wants as a quad. `false`: normal glass.
+    pub fn set_glass_flat(&mut self, i: usize, flat: bool) {
+        self.dirty |= self.content.set_piece_flat(i, flat);
+    }
+
     /// Keeps the first `n` pieces.
     pub fn truncate_glass(&mut self, n: usize) {
         self.dirty |= self.content.truncate_pieces(n);

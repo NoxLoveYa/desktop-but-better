@@ -158,23 +158,28 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Bar", "top_bar.height_px", "Height", "", px(range::TOP_BAR_HEIGHT_PX)),
     row(
         Page::TopBar,
-        "Background",
+        "Backgrounds",
         "top_bar.background",
-        "Glass background",
-        "Put one glass strip behind the whole bar, made the way Appearance > Glass says (Windows glass or refraction). Off: the text sits on the wallpaper.",
+        "Whole bar",
+        "One square glass strip behind the whole bar with a line at its bottom, made the way Appearance > Glass says (Windows glass or refraction). Off: the text sits on the wallpaper.",
         Control::Toggle,
     ),
-    Row {
-        gate: Some(Gate { key: "top_bar.background", name: "true" }),
-        ..row(
-            Page::TopBar,
-            "Background",
-            "top_bar.background_opacity",
-            "Opacity",
-            "How strong the strip is: 0 shows nothing, 100 is the look of the dock.",
-            Control::Slider { num: range::TOP_BAR_BACKGROUND_OPACITY, integer: true, unit: " %", decimals: 0, ends: None },
-        )
-    },
+    row(
+        Page::TopBar,
+        "Backgrounds",
+        "top_bar.background_opacity",
+        "Opacity",
+        "How strong the glass of the bar and of the plates below is: 0 shows nothing, 100 is the look of the dock.",
+        Control::Slider { num: range::TOP_BAR_BACKGROUND_OPACITY, integer: true, unit: " %", decimals: 0, ends: None },
+    ),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.windows", "Windows button", "A rounded glass plate behind the Windows glyph.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.app", "App name and title", "One plate behind the app name and the window title.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.clock", "Clock", "A plate behind the date and time.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.tray", "Tray chevron", "A plate behind the chevron that opens the tray icons.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.volume", "Volume", "A plate behind the speaker.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.network", "Network", "A plate behind the network icon.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.battery", "Battery", "A plate behind the battery icon and percentage.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.bell", "Notification icon", "A plate behind the bell.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
@@ -300,6 +305,14 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.tray" => Value::Bool(s.top_bar.tray),
         "top_bar.background" => Value::Bool(s.top_bar.background),
         "top_bar.background_opacity" => Value::Num(f64::from(s.top_bar.background_opacity)),
+        "top_bar.item_background.windows" => Value::Bool(s.top_bar.item_background.windows),
+        "top_bar.item_background.app" => Value::Bool(s.top_bar.item_background.app),
+        "top_bar.item_background.clock" => Value::Bool(s.top_bar.item_background.clock),
+        "top_bar.item_background.tray" => Value::Bool(s.top_bar.item_background.tray),
+        "top_bar.item_background.volume" => Value::Bool(s.top_bar.item_background.volume),
+        "top_bar.item_background.network" => Value::Bool(s.top_bar.item_background.network),
+        "top_bar.item_background.battery" => Value::Bool(s.top_bar.item_background.battery),
+        "top_bar.item_background.bell" => Value::Bool(s.top_bar.item_background.bell),
         "clock.format" => Value::Name(s.clock.format.clone()),
         "clock.seconds" => Value::Bool(s.clock.seconds),
         "dock.enabled" => Value::Bool(s.dock.enabled),
@@ -365,6 +378,14 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "top_bar.tray" => flag(v).map(|b| s.top_bar.tray = b).is_some(),
         "top_bar.background" => flag(v).map(|b| s.top_bar.background = b).is_some(),
         "top_bar.background_opacity" => num_of(key, v).map(|n| s.top_bar.background_opacity = n as u32).is_some(),
+        "top_bar.item_background.windows" => flag(v).map(|b| s.top_bar.item_background.windows = b).is_some(),
+        "top_bar.item_background.app" => flag(v).map(|b| s.top_bar.item_background.app = b).is_some(),
+        "top_bar.item_background.clock" => flag(v).map(|b| s.top_bar.item_background.clock = b).is_some(),
+        "top_bar.item_background.tray" => flag(v).map(|b| s.top_bar.item_background.tray = b).is_some(),
+        "top_bar.item_background.volume" => flag(v).map(|b| s.top_bar.item_background.volume = b).is_some(),
+        "top_bar.item_background.network" => flag(v).map(|b| s.top_bar.item_background.network = b).is_some(),
+        "top_bar.item_background.battery" => flag(v).map(|b| s.top_bar.item_background.battery = b).is_some(),
+        "top_bar.item_background.bell" => flag(v).map(|b| s.top_bar.item_background.bell = b).is_some(),
         "clock.format" => match v {
             Value::Name(n) if !n.trim().is_empty() => {
                 s.clock.format = n.trim().to_string();
@@ -574,22 +595,43 @@ mod tests {
     }
 
     #[test]
-    fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_that_waits_for_it() {
+    fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_in_the_backgrounds_card() {
         let (toggle, slider) = (row_of("top_bar.background").unwrap(), row_of("top_bar.background_opacity").unwrap());
-        assert_eq!((toggle.page, toggle.card, slider.page, slider.card), (Page::TopBar, "Background", Page::TopBar, "Background"));
+        assert_eq!((toggle.page, toggle.card, slider.page, slider.card), (Page::TopBar, "Backgrounds", Page::TopBar, "Backgrounds"));
         assert!(matches!(toggle.control, Control::Toggle));
         let Control::Slider { num, integer, unit, .. } = slider.control else { panic!("a slider") };
         assert_eq!((num.min, num.max, num.default, integer, unit), (0.0, 100.0, 70.0, true, " %"));
         let mut s = Settings::default();
         assert_eq!(get(&s, "top_bar.background"), Some(Value::Bool(false)), "off by default");
-        assert!(is_enabled(toggle, &s) && !is_enabled(slider, &s), "the slider waits for the switch");
+        // The opacity serves the plates too, so it never waits for the whole-bar switch.
+        assert!(is_enabled(toggle, &s) && is_enabled(slider, &s));
         assert!(set(&mut s, "top_bar.background", &Value::Bool(true)));
-        assert!(is_enabled(slider, &s));
         assert!(set(&mut s, "top_bar.background_opacity", &Value::Num(250.0)));
         assert_eq!(s.top_bar.background_opacity, 100);
         assert!(set(&mut s, "top_bar.background_opacity", &Value::Num(33.4)));
         assert_eq!(get(&s, "top_bar.background_opacity"), Some(Value::Num(33.0)));
         assert!(!set(&mut s, "top_bar.background_opacity", &Value::Bool(true)));
+    }
+
+    #[test]
+    fn every_element_has_its_own_background_toggle_that_starts_off() {
+        let keys = ["windows", "app", "clock", "tray", "volume", "network", "battery", "bell"].map(|k| format!("top_bar.item_background.{k}"));
+        let mut s = Settings::default();
+        for key in &keys {
+            let r = row_of(key).unwrap_or_else(|| panic!("{key} has no row"));
+            assert_eq!((r.page, r.card), (Page::TopBar, "Backgrounds"), "{key}");
+            assert!(matches!(r.control, Control::Toggle) && r.gate.is_none(), "{key}");
+            assert_eq!(get(&s, key), Some(Value::Bool(false)), "{key} is off by default");
+        }
+        assert!(!s.top_bar.item_background.any());
+        // Each toggle writes its own field and no other.
+        for (i, key) in keys.iter().enumerate() {
+            assert!(set(&mut s, key, &Value::Bool(true)));
+            let on = keys.iter().filter(|k| get(&s, k) == Some(Value::Bool(true))).count();
+            assert_eq!(on, i + 1, "{key}");
+        }
+        assert!(s.top_bar.item_background.windows && s.top_bar.item_background.bell && !s.top_bar.background);
+        assert!(!set(&mut s, &keys[0], &Value::Num(1.0)), "a wrong kind changes nothing");
     }
 
     #[test]

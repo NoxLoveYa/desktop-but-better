@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, FILE_VERSION,
+    range, Choice, Clock, Dock, Glass, ItemBackground, Num, Pin, Settings, TopBar, FILE_VERSION,
 };
 use crate::store::Error;
 
@@ -167,6 +167,30 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// `top_bar.item_background`: an object of flags, all off when missing.
+fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBackground {
+    let d = ItemBackground::default();
+    let map = match root.get("top_bar").and_then(Value::as_object).and_then(|t| t.get("item_background")) {
+        None => None,
+        Some(Value::Object(m)) => Some(m),
+        Some(_) => {
+            warnings.push("top_bar.item_background: expected an object, using the defaults".to_string());
+            None
+        }
+    };
+    let mut r = Reader { map, section: "top_bar.item_background", warnings };
+    ItemBackground {
+        windows: r.flag("windows", d.windows),
+        app: r.flag("app", d.app),
+        clock: r.flag("clock", d.clock),
+        tray: r.flag("tray", d.tray),
+        volume: r.flag("volume", d.volume),
+        network: r.flag("network", d.network),
+        battery: r.flag("battery", d.battery),
+        bell: r.flag("bell", d.bell),
+    }
+}
+
 /// Parses the text of `settings.json`. Unknown keys are ignored, missing keys take their default, a bad value takes
 /// its default (a number outside its range is clamped); each of those adds a line to `warnings`. Only text that is
 /// not a JSON object is an error.
@@ -205,7 +229,9 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         tray: r.flag("tray", d.tray),
         background: r.flag("background", d.background),
         background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
+        item_background: ItemBackground::default(),
     };
+    let top_bar = TopBar { item_background: item_background(root, &mut w), ..top_bar };
 
     let d = Dock::default();
     let mut r = Reader::section(root, "dock", &mut w);
@@ -289,6 +315,16 @@ pub fn to_value(s: &Settings) -> Value {
             "tray": s.top_bar.tray,
             "background": s.top_bar.background,
             "background_opacity": s.top_bar.background_opacity,
+            "item_background": {
+                "windows": s.top_bar.item_background.windows,
+                "app": s.top_bar.item_background.app,
+                "clock": s.top_bar.item_background.clock,
+                "tray": s.top_bar.item_background.tray,
+                "volume": s.top_bar.item_background.volume,
+                "network": s.top_bar.item_background.network,
+                "battery": s.top_bar.item_background.battery,
+                "bell": s.top_bar.item_background.bell,
+            },
         },
         "dock": {
             "enabled": s.dock.enabled,
@@ -462,6 +498,27 @@ mod tests {
     }
 
     #[test]
+    fn the_element_backgrounds_are_off_by_default_and_each_one_has_its_own_key() {
+        let d = parse("{}").unwrap();
+        assert_eq!(d.settings.top_bar.item_background, ItemBackground::default());
+        assert!(!d.settings.top_bar.item_background.any() && d.warnings.is_empty());
+        let on = parse(r#"{"top_bar": {"item_background": {"clock": true, "bell": true}}}"#).unwrap();
+        let b = on.settings.top_bar.item_background;
+        assert!(b.clock && b.bell && !b.windows && !b.app && !b.tray && !b.volume && !b.network && !b.battery && b.any());
+        assert!(on.warnings.is_empty());
+        assert_eq!(parse(&to_json(&on.settings)).unwrap().settings, on.settings, "round trip");
+        assert!(to_json(&on.settings).contains("\"item_background\""));
+        assert_eq!(changed_keys(&Settings::default(), &on.settings), ["top_bar.item_background.bell", "top_bar.item_background.clock"]);
+        // Every key is a flag: a wrong kind keeps the default and warns under its full name; a section that is no object too.
+        let bad = parse(r#"{"top_bar": {"item_background": {"windows": "yes"}}}"#).unwrap();
+        assert!(!bad.settings.top_bar.item_background.windows);
+        assert!(bad.warnings.iter().any(|w| w.starts_with("top_bar.item_background.windows:")), "{:?}", bad.warnings);
+        let not_object = parse(r#"{"top_bar": {"item_background": true}}"#).unwrap();
+        assert_eq!(not_object.settings.top_bar.item_background, ItemBackground::default());
+        assert!(not_object.warnings.iter().any(|w| w.starts_with("top_bar.item_background:")));
+    }
+
+    #[test]
     fn dock_monitor_names_are_primary_follow_and_all() {
         for (name, want) in [("primary", DockMonitor::Primary), ("follow", DockMonitor::Follow), ("all", DockMonitor::All)] {
             let p = parse(&format!(r#"{{"dock": {{"monitor": "{name}"}}}}"#)).unwrap();
@@ -501,6 +558,16 @@ mod tests {
             tray: true,
             background: true,
             background_opacity: 35,
+            item_background: ItemBackground {
+                windows: true,
+                app: true,
+                clock: false,
+                tray: true,
+                volume: true,
+                network: false,
+                battery: true,
+                bell: true,
+            },
         };
         s.dock = Dock {
             enabled: false,

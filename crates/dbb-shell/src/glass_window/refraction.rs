@@ -42,7 +42,7 @@ use dbb_win::{
 use super::{
     content::PieceData,
     gpu::ReadState,
-    look::{base_params, glass_params, Look},
+    look::{base_params, flat_glass_params, flatten, glass_params, Look},
     mode::{Action, Failure, Inputs, Machine, Phase},
     GlassWindow,
 };
@@ -218,7 +218,9 @@ fn pin_size(p: &PieceData) -> [f32; 2] {
 /// the backdrop texture, `look::glass_params`.
 pub(super) fn piece_params(look: &Look, p: &PieceData, dpi: u32, room: i32) -> Option<GlassParams> {
     let (sigma, decimation) = pinned_blur(look, pin_size(p), p.radius, dpi);
-    glass_params(look, [p.rect.w, p.rect.h], p.radius, dpi, room).map(|g| g.with_blur(sigma, decimation))
+    let size = [p.rect.w, p.rect.h];
+    let params = if p.flat { flat_glass_params(look, size, p.radius, dpi, room) } else { glass_params(look, size, p.radius, dpi, room) };
+    params.map(|g| g.with_blur(sigma, decimation))
 }
 
 /// The draw size the blur textures of piece `p` are reserved for (`Scene::reserve_glass`): that of its bounds. `None`
@@ -241,7 +243,8 @@ pub(super) fn reach_px(look: &Look, pieces: &[PieceData], dpi: u32) -> u32 {
                 return None;
             }
             let (sigma, decimation) = pinned_blur(look, big, p.radius, dpi);
-            let r = base_params(look, big, p.radius, dpi).with_blur(sigma, decimation).resolve();
+            let base = base_params(look, big, p.radius, dpi);
+            let r = if p.flat { flatten(base) } else { base }.with_blur(sigma, decimation).resolve();
             Some(r.margin + r.blur_reach_px())
         })
         .max()
@@ -1243,7 +1246,7 @@ mod tests {
     }
 
     fn piece(w: f32, h: f32, bounds: Option<RectF>) -> PieceData {
-        PieceData { rect: RectF { x: 10.0, y: 9.0, w, h }, radius: h * 0.34, bounds }
+        PieceData { rect: RectF { x: 10.0, y: 9.0, w, h }, radius: h * 0.34, bounds, flat: false }
     }
 
     fn dock_bounds(w: f32, h: f32) -> RectF {
