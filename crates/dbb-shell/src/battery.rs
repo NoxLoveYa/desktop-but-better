@@ -19,6 +19,8 @@
 //! documented call for it (`PowerSetActiveOverlayScheme` is undocumented), so the popover shows the mode and links to the
 //! Settings app's power page.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dbb_win::{
     glyph::Glyph,
     power::{Mode, Status},
@@ -101,7 +103,7 @@ pub fn duration(seconds: u32) -> String {
 /// What the popover calls a power mode (the names of the Settings app's "Power mode" list).
 pub fn mode_label(mode: Mode) -> &'static str {
     match mode {
-        Mode::BatterySaver => "Battery saver",
+        Mode::BatterySaver => "Energy saver",
         Mode::BetterBattery => "Best power efficiency",
         Mode::Balanced => "Balanced",
         Mode::HighPerformance => "Best performance",
@@ -114,6 +116,25 @@ pub fn mode_label(mode: Mode) -> &'static str {
 /// The energy saver's value in the popover.
 pub fn saver_label(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
+}
+
+/// Whether the bar shows the battery item (`top_bar.battery`); set by the app, read by an open popover (it closes when the
+/// item goes off).
+static ITEM_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_item_on(on: bool) {
+    ITEM_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn item_on() -> bool {
+    ITEM_ON.load(Ordering::Relaxed)
+}
+
+/// Whether the power notifications (level, source, effective power mode) should run: the item is on and the machine has a
+/// battery. A desktop registers nothing; `PBT_APMPOWERSTATUSCHANGE` (no registration needed) re-asks when a battery
+/// appears or goes away.
+pub fn listens(item_on: bool, status: &Status) -> bool {
+    item_on && status.present
 }
 
 /// Starts following the power mode; a change posts `WM_APP_BATTERY` to the app window. Harmless when it runs already.
@@ -226,6 +247,19 @@ mod tests {
     fn the_title_is_the_level() {
         assert_eq!(title(&laptop(83, false, false)), "83%");
         assert_eq!(title(&Status { present: true, ..Status::default() }), "Battery");
+    }
+
+    #[test]
+    fn the_power_notifications_run_only_for_an_item_on_a_machine_with_a_battery() {
+        assert!(listens(true, &laptop(50, false, false)));
+        assert!(!listens(false, &laptop(50, false, false)), "the item is off");
+        assert!(!listens(true, &Status::default()), "a desktop");
+        assert!(listens(true, &Status { percent: None, ..laptop(50, false, false) }), "a battery of unknown level stays followed");
+    }
+
+    #[test]
+    fn mode_zero_and_the_saver_row_share_a_name() {
+        assert_eq!(mode_label(Mode::BatterySaver), "Energy saver");
     }
 
     #[test]

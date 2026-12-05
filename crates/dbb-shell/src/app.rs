@@ -1304,24 +1304,31 @@ impl App {
     // --- battery (M3) --------------------------------------------------------------------------------------------
 
     /// The power state changed (a power broadcast, or the power mode callback): the item on the bars and an open battery
-    /// popover follow. Cheap while the machine has no battery: one `GetSystemPowerStatus` and a comparison.
+    /// popover follow. Cheap while the machine has no battery: two `GetSystemPowerStatus` calls and a comparison (nothing is registered).
     fn on_battery(&mut self) {
+        self.listen_battery();
         self.top.on_battery(&mut self.top_bars, &self.settings);
         crate::popup::content_changed();
     }
 
-    /// `top_bar.battery` decides whether the battery notifications and the power mode callback run: nothing listens to
-    /// the power state while the item is off. An open battery popover is told too (it closes when the item is gone).
-    fn sync_battery(&mut self) {
-        let on = self.settings.top_bar.battery;
+    /// The battery notifications and the power mode callback run while `top_bar.battery` is on and the machine has a
+    /// battery (`battery::listens`); `PBT_APMPOWERSTATUSCHANGE` needs no registration and comes here when a battery
+    /// appears or goes away. Both calls are harmless when the state is the wanted one already.
+    fn listen_battery(&mut self) {
+        let listen = crate::battery::listens(self.settings.top_bar.battery, &dbb_win::power::status());
         if let Some(t) = &mut self.triggers {
-            t.set_battery(on);
+            t.set_battery(listen);
         }
-        if on {
+        if listen {
             crate::battery::start();
         } else {
             crate::battery::stop();
         }
+    }
+
+    /// `top_bar.battery` changed: an open battery popover is told too (it closes when the item is gone).
+    fn sync_battery(&mut self) {
+        crate::battery::set_item_on(self.settings.top_bar.battery);
         self.on_battery();
     }
 

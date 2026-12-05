@@ -115,6 +115,8 @@ const TEXT_SETTINGS: usize = 6;
 #[derive(Clone, Copy)]
 struct Hooks {
     read: fn() -> Status,
+    /// The bar shows the battery item (`top_bar.battery`); the popover closes when it does not.
+    enabled: fn() -> bool,
     open_settings: fn(&'static str),
 }
 
@@ -140,7 +142,7 @@ pub struct Battery {
 impl Battery {
     /// The popover under `anchor` on the monitor with work area `work`, showing the system's state now.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
-        let hooks = Hooks { read: sys::status, open_settings: crate::actions::open_target };
+        let hooks = Hooks { read: sys::status, enabled: crate::battery::item_on, open_settings: crate::actions::open_target };
         Self::with(anchor, work, dpi, hooks, measure)
     }
 
@@ -164,8 +166,9 @@ impl Battery {
     /// Reads the system again. The size follows the text and the mode row.
     fn reread(&mut self) -> Reply {
         let new = (self.hooks.read)();
-        if glyph_for(&new).is_none() {
-            // The battery went away (or its level is not known any more): the item is gone, so is the popover.
+        if !(self.hooks.enabled)() || glyph_for(&new).is_none() {
+            // The setting went off, or the battery went away (or its level is not known any more): the item is gone, so is
+            // the popover.
             return Reply { redraw: false, close: true, timer: TimerRequest::Keep };
         }
         if new == self.state {
@@ -353,6 +356,7 @@ mod tests {
     thread_local! {
         static SYSTEM: RefCell<Status> = RefCell::new(Status::default());
         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     }
 
     /// An injected state: a laptop at `percent` on the battery, with `mode`.
@@ -363,6 +367,7 @@ mod tests {
     fn system(state: Status) {
         SYSTEM.with(|s| *s.borrow_mut() = state);
         LOG.with(|l| l.borrow_mut().clear());
+        ENABLED.with(|e| e.set(true));
     }
 
     fn calls() -> Vec<String> {
@@ -371,6 +376,10 @@ mod tests {
 
     fn read() -> Status {
         SYSTEM.with(|s| s.borrow().clone())
+    }
+
+    fn enabled() -> bool {
+        ENABLED.with(|e| e.get())
     }
 
     fn open_settings(page: &'static str) {
@@ -389,7 +398,7 @@ mod tests {
     fn popover(state: Status) -> Battery {
         system(state);
         let anchor = Anchor::Below(Rect { left: 1640, top: 5, right: 1700, bottom: 32 });
-        Battery::with(anchor, work(), 96, Hooks { read, open_settings }, fixed_measure)
+        Battery::with(anchor, work(), 96, Hooks { read, enabled, open_settings }, fixed_measure)
     }
 
     fn screen(v: &Battery, r: IRect) -> (i32, i32) {
@@ -564,6 +573,14 @@ mod tests {
         let r = v.external_changed();
         assert!(r.redraw);
         assert_eq!((v.layout.w, v.layout.h), size);
+    }
+
+    #[test]
+    fn turning_the_item_off_closes_the_popover() {
+        let mut v = popover(laptop(83, None));
+        assert!(!v.external_changed().close);
+        ENABLED.with(|e| e.set(false));
+        assert!(v.external_changed().close, "the battery is there, the setting is off");
     }
 
     #[test]
