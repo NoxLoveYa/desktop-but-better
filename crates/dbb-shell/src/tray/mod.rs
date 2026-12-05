@@ -94,6 +94,7 @@ pub struct Lifecycle {
 }
 
 impl Lifecycle {
+    #[cfg(test)]
     pub fn on(&self) -> bool {
         self.on
     }

@@ -144,10 +144,12 @@ impl Model {
     }
 
     /// Every icon, hidden ones too.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.table.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
@@ -175,7 +177,8 @@ impl Model {
         *self = Self::default();
     }
 
-    /// The distinct processes of the icons, for the process watches.
+    /// The distinct processes of the icons.
+    #[cfg(test)]
     pub fn pids(&self) -> Vec<u32> {
         let mut v: Vec<u32> = self.pids.values().copied().collect();
         v.sort_unstable();

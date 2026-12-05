@@ -8,7 +8,7 @@
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
-//! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (	op_bar.tray, crate::tray)
+//! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
 //! pin.rs        Pin<C>      the pin button of every popover and the `P` key: pinned, a popover stays open (see below)
 //! ```
 //!

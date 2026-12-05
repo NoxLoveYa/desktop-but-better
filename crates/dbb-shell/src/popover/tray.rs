@@ -28,7 +28,7 @@
 //! clock are injected.
 
 use dbb_glass::{Alpha, Fill, RectF};
-use dbb_win::{backdrop::Rect, text::TextStyle};
+use dbb_win::backdrop::Rect;
 
 use dbb_win::tray::table::{click_events, key_events, wants_popup_events, Button, IconKey, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
 
@@ -560,6 +560,7 @@ impl Pinnable for Tray {
 mod tests {
     use super::*;
     use crate::tray::model::Image;
+    use dbb_win::text::TextStyle;
     use dbb_win::tray::table::{NIN_KEYSELECT, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;

@@ -1575,7 +1575,7 @@ impl App {
     }
 
     /// `top_bar.tray` decides whether dbb hosts the notification area: on, the host window exists and apps are told to add
-    /// their icons again; off, the window goes and apps add them to explorer again (	ray::sync). Nothing runs while it is off.
+    /// their icons again; off, the window goes and apps add them to explorer again (`tray::sync`). Nothing runs while it is off.
     fn sync_tray(&mut self) {
         let skip: Vec<u32> = self.guard.as_ref().map(GuardLink::pid).filter(|p| *p != 0).into_iter().collect();
         crate::tray::sync(self.settings.top_bar.tray, &skip);

@@ -114,6 +114,7 @@ impl Cache {
         arc
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_hash.len()
     }

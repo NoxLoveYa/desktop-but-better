@@ -229,7 +229,7 @@ struct Status {
     network: Option<Glyph>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
     battery: Option<crate::battery::Item>,
-    /// The tray chevron is shown (	op_bar.tray is on and a tray icon is visible).
+    /// The tray chevron is shown (`top_bar.tray` is on and a tray icon is visible).
     tray: bool,
 }
 

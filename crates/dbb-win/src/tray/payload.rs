@@ -527,7 +527,7 @@ pub mod synth {
     pub struct Rng(pub u64);
 
     impl Rng {
-        pub fn next(&mut self) -> u64 {
+        pub fn next_u64(&mut self) -> u64 {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
             self.0 ^= self.0 >> 27;
@@ -535,7 +535,7 @@ pub mod synth {
         }
 
         pub fn below(&mut self, n: usize) -> usize {
-            (self.next() % n.max(1) as u64) as usize
+            (self.next_u64() % n.max(1) as u64) as usize
         }
     }
 
@@ -551,7 +551,7 @@ pub mod synth {
                 }
             }
             1 => data.truncate(rng.below(data.len() + 1)),
-            2 => data.extend((0..rng.below(4096)).map(|_| rng.next() as u8)),
+            2 => data.extend((0..rng.below(4096)).map(|_| rng.next_u64() as u8)),
             3 => {
                 if !data.is_empty() {
                     let start = rng.below(data.len());
@@ -836,7 +836,7 @@ mod tests {
         let mut rng = Rng(12345);
         for _ in 0..20_000 {
             let n = rng.below(1200);
-            let mut d: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
+            let mut d: Vec<u8> = (0..n).map(|_| rng.next_u64() as u8).collect();
             if d.len() >= 8 && rng.below(2) == 0 {
                 d[0..4].copy_from_slice(&MAGIC.to_le_bytes());
                 d[4..8].copy_from_slice(&(rng.below(5) as u32).to_le_bytes());
