@@ -688,7 +688,7 @@ Automation for bars and menus, keyboard mode; a notification badge if a source e
 - **Start glyph: the Windows logo as our own drawing** (four flat squares, `dbb_win::glyph::Glyph::Windows`; not a
   Microsoft asset), no "dbb" text.
 - **Dock: floating**, centred, 6 px above the bottom edge, as wide as its content, radius from the look defaults
-  (about 0.34 × height); hover label as plain text with a shadow above the icon (changed by `visual-design.md` §1).
+  (about 0.34 × height); hover label as plain text with a shadow above the icon, or on a real glass pill (`dock.label_style`; `visual-design.md` §1).
 - **Running indicator: bar** under the icon (18 × 3 px, radius 2, 8 px below the icon); the foreground app's bar is
   wider (30 px) and fully opaque; attention (`HSHELL_FLASH`) tints it orange; text and bar colours follow the scheme
   (near-black on light, near-white on dark).

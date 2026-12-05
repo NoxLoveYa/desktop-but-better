@@ -90,6 +90,8 @@ pub struct DevOpts {
     /// `--sim-cursor`: the monitor the cursor is on at given seconds, instead of the real cursor (desktop checks of
     /// the dock's follow mode without moving the mouse).
     pub sim_cursor: Vec<(u32, monitors::Only)>,
+    /// `--show-label`: every dock shows the name label of this item without a hover (desktop checks of the label).
+    pub show_label: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -983,6 +985,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     };
     // Every start: `dock.pinned` is synced with the Windows taskbar pins (`actions::pin_sync`), before the settings load.
     let _ = crate::actions::sync_pins();
+    let mut dock_ui = DockUi::new(hwnd.0 as isize);
+    dock_ui.set_dev_label(dev.show_label);
     let app = App {
         hwnd,
         host,
@@ -996,7 +1000,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         top: top_bar::TopBars::new(),
         docks: Vec::new(),
         apps: None,
-        dock_ui: DockUi::new(hwnd.0 as isize),
+        dock_ui,
         fullscreen: HashMap::new(),
         watchers: Watchers::default(),
         follow: Follow::new(dev.sim_cursor),

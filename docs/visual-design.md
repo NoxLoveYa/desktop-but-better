@@ -27,7 +27,7 @@ Windows glyph box 14, bell 12); dock glass 48 tall (the layout DPI 57.6 rounds t
 | Part | Decision | Notes |
 |---|---|---|
 | Hover effect | **Magnification** (default): the icon under the cursor grows most, neighbours grow less with distance, like a classic dock | Customisable alternatives: lift (3 px up), grow (8 % scale on the hovered icon only), none. Magnification is an animation that resizes the dock glass while the cursor moves: needs per-frame layout, the dock window sized for the largest magnified state, and `BlurChain::set_region` (glass-layers risk list). Scope (M1 or later) to be set when planning |
-| Name label | **Plain text** above the icon, with a text shadow, no glass pill | |
+| Name label | **Plain text** above the icon, with a text shadow (`dock.label_style = plain`, default). `pill`: the text on a small **real glass pill** (DWM backdrop blur clipped to the pill's rounded shape, plus our overlay edge and tint; the dock's `glass.*` look and light/dark scheme). The pill is a second glass piece of the dock's own window: it moves in the same frame as the icon, takes no focus, is click-through and costs nothing while the label is hidden | Settings `dock.label_*` (style, weight, size, shadow, offset). The label appears and goes at once (no fade) |
 | Press | **Shrink** (about 92 %) while the button is down | |
 | App starting | **Bounce** (two bounces, about 0.8 s each) until the app's first window appears | |
 | Click on the app in front with several windows | **Minimise all its windows** | One window: minimise it (as `shell-design.md` §6.1) |

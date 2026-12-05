@@ -4,6 +4,8 @@
 //!
 //! Slots: image `i` and quad `i` are item `i`'s icon; the running indicator is quad `SLOT_INDICATOR + i`; the divider
 //! is quad `SLOT_DIVIDER + i`; the name label is text slot `LABEL_SLOT`. Content sits at z 100 and up, above the glass.
+//! The dock's strip is glass piece 0; the label's pill is glass piece `LABEL_PIECE` (its own DWM sprite and overlay, in
+//! the same window and the same `draw`), present only while a pill label shows.
 
 use dbb_config::{Dock, LabelStyle, LabelWeight};
 use dbb_glass::{Fill, RectF};
@@ -17,11 +19,10 @@ use crate::glass_window::{GlassWindow, QuadSpec, TextSpec};
 pub const SLOT_INDICATOR: usize = 1000;
 pub const SLOT_DIVIDER: usize = 2000;
 pub const LABEL_SLOT: usize = 0;
-/// The label's pill is a quad of its own, after the dividers' slots.
-pub const SLOT_LABEL_PILL: usize = 3000;
+/// The label's pill is glass piece 1 (piece 0 is the dock's strip).
+pub const LABEL_PIECE: usize = 1;
 
 const Z_ICON: i32 = 100;
-const Z_LABEL_PILL: i32 = 129;
 const Z_INDICATOR: i32 = 101;
 /// The icon being dragged, above its neighbours and their indicators.
 const Z_RAISED: i32 = 102;
@@ -33,10 +34,9 @@ pub const ORANGE: [f32; 4] = [1.0, 0.58, 0.05, 1.0];
 const RUNNING_ALPHA: f32 = 0.55;
 const DIVIDER_ALPHA: f32 = 0.28;
 const PLACEHOLDER_ALPHA: f32 = 0.16;
-/// The pill behind the label: its padding around the text image (px at 100 %) and its veil's alpha.
+/// The glass pill behind the label: its padding around the text image (px at 100 %).
 const PILL_PAD_X: i32 = 6;
 const PILL_PAD_Y: i32 = 2;
-const PILL_ALPHA: f32 = 0.38;
 
 /// Text, indicator and divider colours: near-black on a light scheme, near-white on a dark one (12a).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,18 +205,13 @@ pub fn label_origin(icon: RectF, size: [f32; 2], look: &LabelLook, window_w: f32
     [x.round(), (icon.y - look.gap - look.pad[1] - size[1]).round()]
 }
 
-/// The pill's colour: the shadow's colour, the opposite of the text, as a veil so the text reads on any wallpaper.
-pub fn pill_fill(ink: &Ink) -> Fill {
-    Fill::Solid([ink.shadow[0], ink.shadow[1], ink.shadow[2], PILL_ALPHA])
-}
-
 /// The pill behind a text image at `origin` of `size`.
 pub fn pill_rect(origin: [f32; 2], size: [f32; 2], pad: [f32; 2]) -> RectF {
     RectF { x: origin[0] - pad[0], y: origin[1] - pad[1], w: size[0] + 2.0 * pad[0], h: size[1] + 2.0 * pad[1] }
 }
 
-/// Shows `name` at `origin` (the text is rasterised again only when `name` or the text style changed; the pill is a
-/// quad and costs no rasterising).
+/// Shows `name` at `origin` (the text is rasterised again only when `name` or the text style changed). A pill is real
+/// glass (DWM backdrop blur plus our overlay, the look of the dock), made in the same `draw` as the text and the strip.
 pub fn set_label(g: &mut GlassWindow, name: &str, look: &LabelLook, origin: [f32; 2], size: [f32; 2], scheme: f32) {
     let ink = ink(scheme);
     let spec = TextSpec {
@@ -233,18 +228,15 @@ pub fn set_label(g: &mut GlassWindow, name: &str, look: &LabelLook, origin: [f32
     }
     if look.pill {
         let rect = pill_rect(origin, size, look.pad);
-        g.set_quad(
-            SLOT_LABEL_PILL,
-            QuadSpec { z: Z_LABEL_PILL, rect, radius: rect.h / 2.0, fill: pill_fill(&ink), image: None, opacity: 1.0 },
-        );
+        g.set_glass(LABEL_PIECE, rect, rect.h / 2.0);
     } else {
-        g.clear_quad(SLOT_LABEL_PILL);
+        g.truncate_glass(LABEL_PIECE);
     }
 }
 
 pub fn clear_label(g: &mut GlassWindow) {
     g.clear_text(LABEL_SLOT);
-    g.clear_quad(SLOT_LABEL_PILL);
+    g.truncate_glass(LABEL_PIECE);
 }
 
 #[cfg(test)]
@@ -350,13 +342,10 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_is_the_text_plus_its_padding_and_the_veil_opposes_the_text() {
+    fn the_pill_is_the_text_plus_its_padding() {
         let r = pill_rect([100.0, 50.0], [80.0, 20.0], [6.0, 2.0]);
         assert_eq!((r.x, r.y, r.w, r.h), (94.0, 48.0, 92.0, 24.0));
-        let Fill::Solid(dark_text) = pill_fill(&ink(0.0)) else { panic!() };
-        let Fill::Solid(light_text) = pill_fill(&ink(1.0)) else { panic!() };
-        assert!(dark_text[0] == 0.0 && light_text[0] == 1.0, "a dark veil behind light text and the reverse");
-        assert!(dark_text[3] > 0.0 && dark_text[3] < 1.0);
+        assert_eq!(LABEL_PIECE, 1, "piece 0 is the dock's strip");
     }
 
     /// GDI is there on every Windows machine that builds this.

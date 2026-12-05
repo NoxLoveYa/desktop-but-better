@@ -247,6 +247,8 @@ pub struct DockUi {
     views: Vec<View>,
     /// `UISettings.AnimationsEnabled` (the views made later start with it).
     animations: bool,
+    /// `--show-label`: the item whose label every dock shows without a hover.
+    dev_label: Option<usize>,
 }
 
 /// The view of the bar `bar` and that bar, for every view that has one.
@@ -298,6 +300,8 @@ struct View {
     /// Where the window is on its way off the monitor (see `placement::slid`); 0 at rest.
     slide_f: f32,
     slide: Option<Slide>,
+    /// `--show-label`: the item whose label shows without a hover.
+    dev_label: Option<usize>,
 }
 
 impl DockUi {
@@ -324,7 +328,13 @@ impl DockUi {
             },
             views: Vec::new(),
             animations: true,
+            dev_label: None,
         }
+    }
+
+    /// `--show-label <item>`: the docks made from now on show that item's label without a hover.
+    pub fn set_dev_label(&mut self, item: Option<usize>) {
+        self.dev_label = item;
     }
 
     /// Before the docks are laid out (once per pass, whatever their number): the settings and the apps the items come
@@ -345,6 +355,7 @@ impl DockUi {
             Some(i) => i,
             None => {
                 self.views.push(View::new(self.app_hwnd, self.clock.clone(), self.animations, bar));
+                self.views.last_mut().expect("just pushed").dev_label = self.dev_label;
                 self.views.len() - 1
             }
         };
@@ -553,6 +564,7 @@ impl View {
             monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
             slide_f: 0.0,
             slide: None,
+            dev_label: None,
         }
     }
 
@@ -745,6 +757,9 @@ impl View {
     fn refresh_content(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         self.ensure_images(sh, bar.glass());
         self.retarget();
+        if let (Some(i), None) = (self.dev_label, &self.label) {
+            self.set_hover(bar.glass(), Some(i));
+        }
         self.render(bar.glass());
         self.update_input(bar);
     }
