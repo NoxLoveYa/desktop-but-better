@@ -26,6 +26,7 @@ pub mod screen;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use dbb_glass::{RectF, Shape};
 use dbb_win::{
@@ -154,6 +155,15 @@ pub trait Content {
     /// Called after every `redraw`; setters only mark what changed, so repeating is free.
     fn paint(&mut self, level: usize, window: &mut GlassWindow, glass: RectF, look: &Look);
     fn event(&mut self, event: Event) -> Reply;
+    /// The system time or time zone changed (not an `Event`: a menu's timer is not a clock). Nothing by default.
+    fn time_changed(&mut self) -> Reply {
+        Reply::IDLE
+    }
+    /// The pick that closed the popup opens another popup at once: the host then keeps the foreground away from the
+    /// user's window (it would flip there and back) and the next popup returns it. Asked when the content closed it.
+    fn hands_over(&self) -> bool {
+        false
+    }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
     fn opened(&mut self) -> TimerRequest {
         TimerRequest::Keep
@@ -172,6 +182,8 @@ enum Raw {
     Lost,
     /// Something that makes an open popup wrong: a display change, a close request, a bar clicked.
     Dismiss,
+    /// The system time or time zone changed.
+    TimeChanged,
 }
 
 struct Host {
@@ -182,11 +194,46 @@ struct Host {
     look: Look,
     /// The foreground window when the popup opened (0: none).
     previous: isize,
-    timer: bool,
+    timer: Timer,
     captured: bool,
 }
 
+/// The popup's one timer, on its first input window. `SetTimer` repeats until it is killed, so a timer that fired
+/// must be killed (the content arms it again if it wants another tick): an open menu would wake every
+/// `SUBMENU_DELAY_MS` otherwise.
+#[derive(Default)]
+struct Timer {
+    armed: bool,
+}
+
+impl Timer {
+    /// Starts (or restarts) the timer: one `WM_TIMER` after `ms` milliseconds, then every `ms` until [`Timer::kill`].
+    fn arm(&mut self, window: HWND, ms: u32) {
+        // SAFETY: our window; setting the same timer id again restarts it.
+        unsafe { SetTimer(Some(window), TIMER_ID, ms.max(1), None) };
+        self.armed = true;
+    }
+
+    fn kill(&mut self, window: HWND) {
+        if self.armed {
+            // SAFETY: our window.
+            let _ = unsafe { KillTimer(Some(window), TIMER_ID) };
+            self.armed = false;
+        }
+    }
+
+    /// The timer fired: it is over until the content arms it again.
+    fn fired(&mut self, window: HWND) {
+        self.kill(window);
+    }
+}
+
+/// How long a handed-over foreground window stays valid: the next popup is asked for by a posted message.
+const HANDOVER_MS: u128 = 1000;
+
 thread_local! {
+    /// The window to return the foreground to, left by a popup whose pick opens another one (`Content::hands_over`).
+    static HANDOVER: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Raw>> = const { RefCell::new(VecDeque::new()) };
     static PUMPING: Cell<bool> = const { Cell::new(false) };
@@ -214,6 +261,22 @@ pub fn dismiss() {
     if is_open() {
         dispatch(Raw::Dismiss);
     }
+}
+
+/// Tells the open popup, if any, that the system time or time zone changed. Not from inside the message that reports it
+/// (the sender may be waiting): post it to the app and call this from there.
+pub fn time_changed() {
+    if is_open() {
+        dispatch(Raw::TimeChanged);
+    }
+}
+
+/// The window a closed popup left for the next one to return the foreground to, once.
+fn take_handover() -> Option<isize> {
+    let (window, at) = HANDOVER.with(Cell::take)?;
+    // SAFETY: a plain call with a handle by value; a stale handle fails.
+    let alive = window != 0 && unsafe { IsWindow(Some(hwnd(window))) }.as_bool();
+    (alive && at.elapsed().as_millis() < HANDOVER_MS).then_some(window)
 }
 
 /// A popup is open (or being handled right now).
@@ -257,8 +320,9 @@ impl Host {
             let spec = PopupSpec { input_class: CLASS_INPUT, input_proc, activatable: i == 0 };
             windows.push(GlassWindow::new_popup(ctx.host, &spec, first)?);
         }
+        // The window the previous popup left to return to (its pick opened this one), else the foreground now.
         // SAFETY: a plain call.
-        let previous = unsafe { GetForegroundWindow() }.0 as isize;
+        let previous = take_handover().unwrap_or_else(|| unsafe { GetForegroundWindow() }.0 as isize);
         let mut host = Host {
             content,
             visible: vec![false; n],
@@ -266,7 +330,7 @@ impl Host {
             plans: Vec::new(),
             look: ctx.look,
             previous,
-            timer: false,
+            timer: Timer::default(),
             captured: false,
         };
         host.sync(plans);
@@ -323,17 +387,19 @@ impl Host {
 
     /// `Some` when the popup is over.
     fn handle(&mut self, raw: Raw) -> Option<CloseReason> {
-        let event = match raw {
+        let reply = match raw {
             Raw::Dismiss => return Some(CloseReason::Dismissed),
             Raw::Lost => return (!self.foreground_is_ours()).then_some(CloseReason::Dismissed),
             Raw::Event(Event::MouseDown { x, y, .. }) if !self.over_glass(x, y) => return Some(CloseReason::Dismissed),
-            Raw::Event(e) => e,
+            Raw::Event(event) => {
+                if event == Event::Timer {
+                    let window = self.timer_window();
+                    self.timer.fired(window);
+                }
+                self.content.event(event)
+            }
+            Raw::TimeChanged => self.content.time_changed(),
         };
-        if event == Event::Timer {
-            self.timer = false;
-            self.kill_timer();
-        }
-        let reply = self.content.event(event);
         if reply.close {
             return Some(CloseReason::Content);
         }
@@ -348,38 +414,39 @@ impl Host {
         None
     }
 
-    fn apply_timer(&mut self, request: TimerRequest) {
-        match request {
-            TimerRequest::Keep => {}
-            TimerRequest::Cancel => self.kill_timer(),
-            TimerRequest::Arm(ms) => {
-                // SAFETY: our window; setting the same timer id again restarts it.
-                unsafe { SetTimer(Some(hwnd(self.windows[0].input_hwnd())), TIMER_ID, ms.max(1), None) };
-                self.timer = true;
-            }
-        }
+    /// The window the timer runs on.
+    fn timer_window(&self) -> HWND {
+        hwnd(self.windows[0].input_hwnd())
     }
 
-    fn kill_timer(&mut self) {
-        if self.timer {
-            // SAFETY: our window.
-            let _ = unsafe { KillTimer(Some(hwnd(self.windows[0].input_hwnd())), TIMER_ID) };
-            self.timer = false;
+    fn apply_timer(&mut self, request: TimerRequest) {
+        let window = self.timer_window();
+        match request {
+            TimerRequest::Keep => {}
+            TimerRequest::Cancel => self.timer.kill(window),
+            TimerRequest::Arm(ms) => self.timer.arm(window, ms),
         }
     }
 
     /// Releases everything, returns the foreground and tells the content. The host is already out of `HOST`.
     fn close(mut self, reason: CloseReason) {
-        self.kill_timer();
+        let window = self.timer_window();
+        self.timer.kill(window);
         if self.captured {
             // SAFETY: a plain call; also fine when the capture is gone already.
             let _ = unsafe { ReleaseCapture() };
+        }
+        // A pick that opens another popup at once keeps the foreground away from the user's window (it would flip
+        // there and straight back): the next popup takes over the window to return to.
+        let handed_over = reason == CloseReason::Content && self.content.hands_over();
+        if handed_over {
+            HANDOVER.with(|h| h.set(Some((self.previous, Instant::now()))));
         }
         // Back to the window the user had, but only if nobody else took the foreground since (a click on another
         // program is the user's choice and stays).
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if self.previous != 0 && (self.foreground_is_ours() || nobody_in_front) {
+        if self.previous != 0 && !handed_over && (self.foreground_is_ours() || nobody_in_front) {
             let prev = hwnd(self.previous);
             // SAFETY: plain calls with a handle by value; a stale handle fails.
             unsafe {
@@ -507,6 +574,72 @@ mod tests {
         assert_eq!(p.outer(), Rect { left: 88, top: 188, right: 312, bottom: 462 });
         let g = p.glass_in_window();
         assert_eq!((g.x, g.y, g.w, g.h), (12.0, 12.0, 200.0, 250.0));
+    }
+
+    /// A message-only window of a system class: it can own a timer and be asked for its `WM_TIMER`s.
+    fn timer_window() -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WS_OVERLAPPED};
+        // SAFETY: plain calls with static strings; a message-only window needs no parent procedure of ours.
+        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("dbb-timer-test"), WS_OVERLAPPED, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }
+            .expect("a message-only window")
+    }
+
+    /// `WM_TIMER` for `TIMER_ID` is due on `window` (taken off its queue).
+    fn timer_due(window: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE};
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is a live local; the window belongs to this thread.
+        unsafe { PeekMessageW(&mut msg, Some(window), WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool() && msg.wParam.0 == TIMER_ID
+    }
+
+    #[test]
+    fn a_timer_that_fired_is_killed_and_does_not_tick_again() {
+        let window = timer_window();
+        let mut timer = Timer::default();
+        timer.arm(window, 1);
+        assert!(timer.armed);
+        let start = Instant::now();
+        while !timer_due(window) {
+            assert!(start.elapsed().as_secs() < 5, "the timer never fired");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // What the host does when the tick reaches it: the content has not armed it again.
+        timer.fired(window);
+        assert!(!timer.armed);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(!timer_due(window), "a repeating timer was left running: KillTimer never ran");
+        // Armed again by the content: it ticks again.
+        timer.arm(window, 1);
+        let start = Instant::now();
+        while !timer_due(window) {
+            assert!(start.elapsed().as_secs() < 5, "the timer did not restart");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        timer.kill(window);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(!timer_due(window));
+        // SAFETY: our window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
+    }
+
+    #[test]
+    fn a_handed_over_foreground_is_used_once_and_only_while_it_is_fresh() {
+        // No window of that handle exists: nothing to give back.
+        HANDOVER.with(|h| h.set(Some((0x7fff_fff0, Instant::now()))));
+        assert_eq!(take_handover(), None);
+        assert_eq!(take_handover(), None, "taken either way");
+        // A real window, but too old.
+        let window = timer_window();
+        HANDOVER.with(|h| h.set(Some((window.0 as isize, Instant::now()))));
+        assert_eq!(take_handover(), Some(window.0 as isize));
+        assert_eq!(take_handover(), None, "once");
+        let stale = Instant::now().checked_sub(std::time::Duration::from_millis(HANDOVER_MS as u64 + 50));
+        if let Some(stale) = stale {
+            HANDOVER.with(|h| h.set(Some((window.0 as isize, stale))));
+            assert_eq!(take_handover(), None);
+        }
+        // SAFETY: our window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
     }
 
     #[test]

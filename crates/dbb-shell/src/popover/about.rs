@@ -11,7 +11,7 @@ use dbb_glass::{Fill, RectF};
 use dbb_win::{backdrop::Rect, text::TextStyle};
 
 use super::{
-    measure, plan as plan_of, put_text, IRect, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_MARK, Z_PLATE,
+    measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_MARK, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -28,6 +28,8 @@ const LINKS: [(&str, &str); 2] = [("Credits", "CREDITS.md"), ("Source code", "Gi
 // Sizes at 100 % scale, in device pixels [U: taste]; the glass, its radius, its film, the row height and the text
 // sizes are the menus'.
 const MIN_W: i32 = 250;
+/// The popover is never wider than this: a longer line is cut with an ellipsis.
+const MAX_W: i32 = 480;
 const TITLE_H: i32 = 34;
 const LINE_H: i32 = 20;
 const TITLE_PX: u32 = style::LABEL_PX + 2;
@@ -67,7 +69,7 @@ impl Layout {
     pub fn new(dpi: u32, widths: Widths) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
         let content = widths.title.max(widths.lines).max(widths.link + px(style::HINT_GAP, dpi));
-        let w = px(MIN_W, dpi).max(content + 2 * (pad + inset));
+        let w = px(MIN_W, dpi).max(content + 2 * (pad + inset)).min(px(MAX_W, dpi));
         let row = |y: i32, h: i32| IRect { x: pad, y, w: w - 2 * pad, h };
         let mut y = pad;
         let mut next = |h: i32| {
@@ -109,15 +111,17 @@ pub struct About {
     pressed: Option<usize>,
     /// What a link is opened with.
     open: fn(&str),
+    measure: Measurer,
 }
 
 impl About {
     /// The popover under `anchor` on the monitor with work area `work`. `credits_file`: the `CREDITS.md` of the install.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32, version: &str, credits_file: Option<PathBuf>) -> Self {
-        Self::with(anchor, work, dpi, version, credits_file, crate::actions::open_target)
+        Self::with(anchor, work, dpi, version, credits_file, crate::actions::open_target, measure)
     }
 
-    fn with(anchor: Anchor, work: Rect, dpi: u32, version: &str, credits_file: Option<PathBuf>, open: fn(&str)) -> Self {
+    /// `open`: what a link is opened with; `measure`: what sizes the text (the tests give fixed widths).
+    fn with(anchor: Anchor, work: Rect, dpi: u32, version: &str, credits_file: Option<PathBuf>, open: fn(&str), measure: Measurer) -> Self {
         let version_line = format!("Version {version}");
         let (title_style, line_style, label_style, hint_style) = styles(dpi);
         let widths = Widths {
@@ -127,7 +131,7 @@ impl About {
         };
         let layout = Layout::new(dpi, widths);
         let glass = place::place(anchor, (layout.w, layout.h), work, px(style::ANCHOR_GAP, dpi));
-        Self { layout, version_line, credits_file, glass, dpi, hc: style::system_hc(), selected: None, pressed: None, open }
+        Self { layout, version_line, credits_file, glass, dpi, hc: style::system_hc(), selected: None, pressed: None, open, measure }
     }
 
     fn link_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -178,10 +182,13 @@ impl Content for About {
         let pal = style::palette(look, &self.hc);
         let origin = [glass.x, glass.y];
         win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
+        let measure = self.measure;
         let (title_style, line_style, label_style, hint_style) = styles(dpi);
-        // The text of a row: its left edge `inset` in, centred on the row's height.
+        // The text of a row: its left edge `inset` in, centred on the row's height. A line is cut where the row ends.
         let inset = px(style::ROW_PAD_X, dpi) as f32;
         let at = |r: IRect, h: i32| [origin[0] + r.x as f32 + inset, origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0];
+        let room = (self.layout.title.w - 2 * inset as i32).max(1) as u32;
+        let (title_style, line_style) = (title_style.with_max_width(room), line_style.with_max_width(room));
 
         put_text(win, TEXT_TITLE, NAME, title_style, at(self.layout.title, measure(NAME, &title_style).1), pal.text);
         put_text(win, TEXT_VERSION, &self.version_line, line_style, at(self.layout.version, measure("0", &line_style).1), pal.dim);
@@ -286,7 +293,12 @@ mod tests {
     fn about(credits: Option<&str>) -> About {
         opened();
         let anchor = Anchor::Below(Rect { left: 10, top: 5, right: 60, bottom: 32 });
-        About::with(anchor, work(), 96, "0.3.1", credits.map(PathBuf::from), record)
+        About::with(anchor, work(), 96, "0.3.1", credits.map(PathBuf::from), record, fixed_measure)
+    }
+
+    /// Half an em per character: no GDI (measuring on parallel test threads is not stable).
+    fn fixed_measure(s: &str, style: &TextStyle) -> (i32, i32) {
+        (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5)
     }
 
     fn centre(a: &About, link: usize) -> (i32, i32) {
@@ -330,6 +342,14 @@ mod tests {
         assert_eq!(long_title.w, 400 + 2 * (6 + 10));
         let big = Layout::new(192, Widths { title: 100, lines: 90, link: 120 });
         assert_eq!((big.w, big.h), (2 * MIN_W, 2 * Layout::new(96, Widths::default()).h));
+    }
+
+    #[test]
+    fn a_very_wide_text_stops_widening_the_popover_at_the_maximum() {
+        let huge = Layout::new(96, Widths { title: 5000, lines: 0, link: 0 });
+        assert_eq!(huge.w, MAX_W);
+        assert_eq!(Layout::new(192, Widths { title: 5000, lines: 0, link: 0 }).w, 2 * MAX_W);
+        assert_eq!(Layout::new(96, Widths { title: 300, lines: 0, link: 0 }).w, 300 + 2 * (6 + 10), "below the maximum nothing changes");
     }
 
     #[test]

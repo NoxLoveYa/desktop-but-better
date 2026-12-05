@@ -229,8 +229,8 @@ fn clip(s: &str, max: usize) -> String {
 
 // --- the models --------------------------------------------------------------------------------------------------------
 
-/// The dbb menu (right click on the monogram). `_version`: the About popover shows it now, the menu no longer does.
-pub fn dbb_menu(_version: &str) -> MenuModel {
+/// The dbb menu (right click on the monogram).
+pub fn dbb_menu() -> MenuModel {
     grouped(vec![
         vec![row(Cmd::About, "About").with_glyph(Glyph::Info)],
         vec![
@@ -522,15 +522,22 @@ pub struct Opened {
     pub anchor: Anchor,
 }
 
+impl Opened {
+    /// The id of the row whose pick opens another popup at once (About, in the dbb menu): the foreground goes from the
+    /// menu to the popover without a stop at the user's window (`menu::open`).
+    pub fn hands_over(&self) -> Option<u32> {
+        matches!(self.ctx, Ctx::Dbb).then(|| Cmd::About.id())
+    }
+}
+
 /// The menu for `pending`, from the settings and the window model (`None` when there is no tracker: the dock then
-/// shows pinned apps only and still gets its menu). `version`: unused by the menus now (the About popover shows it).
-/// `None` when the app of an app menu is gone. `guarded`: a guard runs (not `--standalone`); without one "Show Windows
-/// taskbar" has nobody to ask, so the row is left out.
-pub fn build(pending: Pending, settings: &Settings, model: Option<&Model>, version: &str, guarded: bool) -> Option<Opened> {
+/// shows pinned apps only and still gets its menu). `None` when the app of an app menu is gone. `guarded`: a guard runs
+/// (not `--standalone`); without one "Show Windows taskbar" has nobody to ask, so the row is left out.
+pub fn build(pending: Pending, settings: &Settings, model: Option<&Model>, guarded: bool) -> Option<Opened> {
     let pins = &settings.dock.pinned;
     match pending {
         Pending::Dbb { anchor } => {
-            let mut menu = dbb_menu(version);
+            let mut menu = dbb_menu();
             if !guarded {
                 menu.rows.retain(|r| !matches!(r, Row::Item { id, .. } if *id == Cmd::RevealTaskbar.id()));
             }
@@ -722,7 +729,7 @@ mod tests {
         let app = notes(vec![win(3, "b", false), win(2, "a", true)]);
         let pins = vec![pin()];
         let menus = [
-            dbb_menu("1.0"),
+            dbb_menu(),
             app_menu(&app, std::slice::from_ref(&notes(vec![win(9, "x", false)])), &pins),
             dock_icon_menu(&app, 3, &pins),
             dock_icon_menu(&app, 3, &[]),
@@ -739,7 +746,7 @@ mod tests {
 
     #[test]
     fn the_dbb_menu_has_the_rows_of_the_plan_and_none_of_later_milestones() {
-        let m = dbb_menu("0.3.1");
+        let m = dbb_menu();
         assert_eq!(
             labels(&m),
             ["About", "-", "Appearance…", "Settings…", "Show Windows taskbar", "-", "Restart dbb", "Quit dbb"]
@@ -749,13 +756,13 @@ mod tests {
 
     fn built_dbb_menu(guarded: bool) -> MenuModel {
         let anchor = Anchor::Below(crate::bar::Rect { left: 0, top: 0, right: 10, bottom: 10 });
-        build(Pending::Dbb { anchor }, &Settings::default(), None, "1", guarded).expect("the dbb menu always builds").model
+        build(Pending::Dbb { anchor }, &Settings::default(), None, guarded).expect("the dbb menu always builds").model
     }
 
     #[test]
     fn show_windows_taskbar_is_in_the_menu_with_a_guard_and_gone_without_one() {
         let with = built_dbb_menu(true);
-        assert_eq!(labels(&with), labels(&dbb_menu("1")));
+        assert_eq!(labels(&with), labels(&dbb_menu()));
         assert!(labels(&with).contains(&"Show Windows taskbar".to_string()));
         // Standalone: no row, and no stray separator where it was (it shares the Settings group).
         let without = built_dbb_menu(false);
@@ -763,8 +770,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_dbb_menus_about_row_hands_the_foreground_to_the_next_popup() {
+        let anchor = Anchor::Below(crate::bar::Rect { left: 0, top: 0, right: 10, bottom: 10 });
+        let dbb = build(Pending::Dbb { anchor }, &Settings::default(), None, true).expect("the dbb menu always builds");
+        assert_eq!(dbb.hands_over(), Some(id_of(&dbb.model, "About")));
+        let empty = build(Pending::DockEmpty { anchor }, &Settings::default(), None, true).expect("the dock menu always builds");
+        assert_eq!(empty.hands_over(), None);
+    }
+
+    #[test]
     fn picking_show_windows_taskbar_asks_the_guard_and_only_in_the_dbb_menu() {
-        let m = dbb_menu("1");
+        let m = dbb_menu();
         let s = Settings::default();
         assert_eq!(resolve(id_of(&m, "Show Windows taskbar"), &Ctx::Dbb, &s), Outcome::RevealTaskbar);
         assert_eq!(resolve(Cmd::RevealTaskbar.id(), &Ctx::DockEmpty, &s), Outcome::None);
@@ -772,7 +788,7 @@ mod tests {
 
     #[test]
     fn dbb_menu_picks() {
-        let m = dbb_menu("1");
+        let m = dbb_menu();
         let s = Settings::default();
         let pick = |label: &str| resolve(id_of(&m, label), &Ctx::Dbb, &s);
         assert_eq!(pick("Settings…"), Outcome::OpenSettings(Page::General));

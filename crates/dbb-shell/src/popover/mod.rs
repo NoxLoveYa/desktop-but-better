@@ -37,8 +37,10 @@ use crate::popup::{self, screen, Plan};
 pub use crate::popup::{Anchor, Context};
 
 /// Posted to the app window by [`submit`]. Clear of `msgs` (1 to 10), `menu::WM_APP_MENU` (+40), the dock (+0x40 to
-/// +0x46), the clock (+0x60, +0x61) and the menu request (+0x70).
+/// +0x46), the clock (+0x60, +0x61), the menu request (+0x70) and the popover request (+0x72).
 pub const WM_APP_POPOVER_OPEN: u32 = WM_APP + 0x72;
+/// Posted to the app window when the system time or time zone changed: an open popover reads the date again.
+pub const WM_APP_POPOVER_TIME: u32 = WM_APP + 0x73;
 
 /// Virtual-key codes the popovers answer.
 pub(crate) const VK_RETURN: u32 = 0x0D;
@@ -94,6 +96,16 @@ pub fn submit(request: Request) {
     }
 }
 
+/// Wakes the app window to tell an open popover that the time changed (posted: `WM_TIMECHANGE` is sent, and the sender
+/// may be waiting for us). Nothing happens when no popup is open.
+pub fn post_time_changed() {
+    let app = msgs::app_hwnd();
+    if app != 0 && popup::is_open() {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_POPOVER_TIME, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 pub fn take_pending() -> Option<Request> {
     PENDING.with(|p| p.borrow_mut().take())
 }
@@ -103,17 +115,44 @@ pub fn take_pending() -> Option<Request> {
 pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
     let anchor = request.anchor();
     let (x, y) = screen::anchor_point(anchor);
-    let (work, dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
-    let content: Box<dyn popup::Content> = match request {
-        Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
-        Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, installed_credits())),
-    };
-    popup::open(ctx, content)
+    let (work, mut dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
+    let credits = installed_credits();
+    let mut tries = 0;
+    loop {
+        let mut content: Box<dyn popup::Content> = match request {
+            Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
+            Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, credits.clone())),
+        };
+        // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
+        let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
+        if fit >= dpi || tries == FIT_TRIES {
+            return popup::open(ctx, content);
+        }
+        (dpi, tries) = (fit, tries + 1);
+    }
 }
 
-/// `CREDITS.md` next to the running exe, when the install has it.
+/// Most times a popover is made again to fit the work area (the text does not scale exactly with the dpi).
+const FIT_TRIES: u32 = 3;
+/// The scale never goes below this (a quarter of 96 dpi): under it nothing is readable and fitting is pointless.
+const MIN_FIT_DPI: u32 = 24;
+
+/// The dpi at which a popover of `size` (made at `dpi`) fits in `work`: `dpi` itself when it fits already, else `dpi`
+/// reduced in proportion, a little under so that the rounding of the sizes does not leave it a pixel too large.
+pub fn fit_dpi(dpi: u32, size: (i32, i32), work: Rect) -> u32 {
+    let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    let ratio = (f64::from(work.width()) / w).min(f64::from(work.height()) / h);
+    if ratio >= 1.0 {
+        return dpi;
+    }
+    ((f64::from(dpi) * ratio * 0.98) as u32).clamp(MIN_FIT_DPI.min(dpi), dpi)
+}
+
+/// `CREDITS.md` next to the running exe, when the install has it and something opens `.md` files (else the link goes
+/// to the file in the repository, which every browser opens).
 fn installed_credits() -> Option<PathBuf> {
-    std::env::current_exe().ok().map(|e| e.with_file_name("CREDITS.md")).filter(|p| p.is_file())
+    let file = std::env::current_exe().ok().map(|e| e.with_file_name("CREDITS.md")).filter(|p| p.is_file())?;
+    crate::actions::has_association(".md").then_some(file)
 }
 
 // --- shared pieces -----------------------------------------------------------------------------------------------
@@ -142,6 +181,10 @@ impl IRect {
     }
 }
 
+/// What measures text for a popover's layout: [`measure`] in the product, fixed widths in the tests (GDI measuring on
+/// several test threads at once is not stable).
+pub type Measurer = fn(&str, &TextStyle) -> (i32, i32);
+
 /// The padded size of `text` as an image, from GDI; a rough guess when GDI refuses.
 pub fn measure(s: &str, style: &TextStyle) -> (i32, i32) {
     match text::measure(s, *style) {
@@ -162,9 +205,9 @@ pub fn put_text(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, o
     }
 }
 
-/// Text slot `slot` centred on `centre` (window pixels).
-pub fn put_text_centred(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, centre: [f32; 2], colour: [f32; 4]) {
-    let (w, h) = measure(s, &style);
+/// Text slot `slot` centred on `centre` (window pixels); `size`: the measured size of `s` in `style`.
+pub fn put_text_centred(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, size: (i32, i32), centre: [f32; 2], colour: [f32; 4]) {
+    let (w, h) = size;
     let origin = [(centre[0] - w as f32 / 2.0).round(), (centre[1] - h as f32 / 2.0).round()];
     put_text(win, slot, s, style, origin, colour);
 }
@@ -195,6 +238,22 @@ mod tests {
         assert_eq!(r.centre(), [25.0, 40.0]);
         let s = r.shifted([12.0, 12.0]);
         assert_eq!((s.x, s.y, s.w, s.h), (22.0, 32.0, 30.0, 40.0));
+    }
+
+    #[test]
+    fn a_popover_that_fits_keeps_its_scale_and_one_that_does_not_shrinks_to_the_work_area() {
+        let work = Rect { left: 0, top: 37, right: 1280, bottom: 720 - 85 };
+        assert_eq!(fit_dpi(96, (738, 450), work), 96, "fits");
+        assert_eq!(fit_dpi(96, (1280, 598), work), 96, "exactly the work area");
+        // 786 x 786 at 288 dpi in a 1280 x 598 work area: scaled by 598 / 786, a little under.
+        let fit = fit_dpi(288, (786, 786), work);
+        assert!(fit < 288 && fit >= (288.0 * 598.0 / 786.0 * 0.97) as u32, "{fit}");
+        // The width can be the one that does not fit.
+        let narrow = Rect { left: 0, top: 0, right: 400, bottom: 2000 };
+        assert!(fit_dpi(96, (800, 300), narrow) < 96);
+        // Never below the floor, never above the dpi it was asked for.
+        assert_eq!(fit_dpi(96, (100_000, 100_000), work), MIN_FIT_DPI);
+        assert_eq!(fit_dpi(16, (100_000, 100_000), work), 16);
     }
 
     #[test]

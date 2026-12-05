@@ -16,7 +16,7 @@ use dbb_win::{
 };
 
 use super::{
-    accent, measure, plan as plan_of, put_text, put_text_centred, IRect, VK_DOWN, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    accent, measure, plan as plan_of, put_text, put_text_centred, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
     VK_RIGHT, VK_UP, Z_ICON, Z_MARK, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
@@ -39,6 +39,8 @@ const DAY_H: i32 = 30;
 /// A day column is at least this wide, and wider than its widest text by this much.
 const COL_MIN: i32 = 34;
 const COL_PAD: i32 = 14;
+/// ...and at most this many times `COL_MIN` wide: a very long weekday name is cut instead of widening the popover.
+const COL_MAX_FACTOR: i32 = 3;
 /// The chevron glyphs.
 const ICON: i32 = 16;
 /// The today disc is this much smaller than its cell.
@@ -237,7 +239,8 @@ impl Layout {
     /// `text_w`: the widest of a day number and a weekday name, in device pixels.
     pub fn new(dpi: u32, text_w: i32) -> Self {
         let pad = px(PAD, dpi);
-        let col_w = px(COL_MIN, dpi).max(text_w + px(COL_PAD, dpi));
+        let col_min = px(COL_MIN, dpi);
+        let col_w = col_min.max(text_w + px(COL_PAD, dpi)).min(col_min * COL_MAX_FACTOR);
         let w = 2 * pad + COLS as i32 * col_w;
         let button = px(BUTTON, dpi);
         let header_h = px(HEADER_H, dpi);
@@ -283,7 +286,10 @@ mod locale {
         core::PCWSTR,
         Win32::{
             Foundation::SYSTEMTIME,
-            Globalization::{GetDateFormatEx, GetLocaleInfoEx, DATE_YEARMONTH, ENUM_DATE_FORMATS_FLAGS, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE},
+            Globalization::{
+                GetCalendarInfoEx, GetDateFormatEx, GetLocaleInfoEx, CAL_GREGORIAN, CAL_SMONTHNAME1, DATE_YEARMONTH,
+                ENUM_DATE_FORMATS_FLAGS, LOCALE_ICALENDARTYPE, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE,
+            },
         },
     };
 
@@ -310,8 +316,26 @@ mod locale {
         }
     }
 
-    /// `picture` (or the locale's year-month format when `None`) for the date `year-month-day`.
-    fn date_text(locale: Option<&str>, year: i32, month: u32, day: u32, picture: Option<&str>) -> String {
+    /// The locale's default calendar (`CAL_*`; Gregorian when it cannot be read).
+    pub fn calendar_type(locale: Option<&str>) -> u32 {
+        let name = locale.map(wide);
+        let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+        let flags = LOCALE_ICALENDARTYPE | if locale.is_some() { LOCALE_NOUSEROVERRIDE } else { 0 };
+        let mut buf = [0u16; 8];
+        // SAFETY: the locale name and `buf` are live for the call; the call writes at most `buf.len()` units.
+        let n = unsafe { GetLocaleInfoEx(name, flags, Some(&mut buf)) };
+        text(&buf, n).and_then(|s| s.trim().parse().ok()).unwrap_or(CAL_GREGORIAN)
+    }
+
+    /// The calendars whose years are the Gregorian ones: Gregorian itself and its US, Middle East and transliterated
+    /// variants. The grid is Gregorian, so any other calendar (Buddhist, Hijri, Japanese eras...) needs another title.
+    pub fn is_gregorian(calendar: u32) -> bool {
+        matches!(calendar, 1 | 2 | 9..=12)
+    }
+
+    /// `picture` (or the locale's year-month format when `None`) for the date `year-month-day`. `None` when the
+    /// system gives no text.
+    fn date_text(locale: Option<&str>, year: i32, month: u32, day: u32, picture: Option<&str>) -> Option<String> {
         let t = SYSTEMTIME {
             wYear: year.clamp(1601, 9999) as u16,
             wMonth: month as u16,
@@ -332,22 +356,47 @@ mod locale {
             (None, Some(_)) => DATE_YEARMONTH.0 | LOCALE_NOUSEROVERRIDE,
             (None, None) => DATE_YEARMONTH.0,
         };
-        let mut buf = [0u16; 64];
-        // SAFETY: `t`, the locale name, `format` (into `picture`, which lives to the end of the function) and `buf` are
-        // live for the call; the call writes at most `buf.len()` units.
-        let n = unsafe { GetDateFormatEx(name, ENUM_DATE_FORMATS_FLAGS(flags), Some(&t), format, Some(&mut buf), PCWSTR::null()) };
-        text(&buf, n).unwrap_or_default()
+        let flags = ENUM_DATE_FORMATS_FLAGS(flags);
+        // SAFETY: `t`, the locale name and `format` (into `picture`, which lives to the end of the function) are live
+        // for the call; with no buffer the call only returns the size it needs.
+        let need = unsafe { GetDateFormatEx(name, flags, Some(&t), format, None, PCWSTR::null()) };
+        let mut buf = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 1)?];
+        // SAFETY: as above, and `buf` is live; the call writes at most `buf.len()` units.
+        let n = unsafe { GetDateFormatEx(name, flags, Some(&t), format, Some(&mut buf), PCWSTR::null()) };
+        text(&buf, n)
+    }
+
+    /// The Gregorian name of month `month` in the locale's language (`GetCalendarInfoEx` with `CAL_GREGORIAN`, whatever
+    /// the locale's own calendar is).
+    fn gregorian_month_name(locale: Option<&str>, month: u32) -> Option<String> {
+        let name = locale.map(wide);
+        let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+        let caltype = CAL_SMONTHNAME1 + month.clamp(1, 12) - 1;
+        // SAFETY: the locale name is live; with no buffer the call only returns the size it needs.
+        let need = unsafe { GetCalendarInfoEx(name, CAL_GREGORIAN, PCWSTR::null(), caltype, None, None) };
+        let mut buf = vec![0u16; usize::try_from(need).ok().filter(|n| *n > 1)?];
+        // SAFETY: as above, and `buf` is live; the call writes at most `buf.len()` units.
+        let n = unsafe { GetCalendarInfoEx(name, CAL_GREGORIAN, PCWSTR::null(), caltype, Some(&mut buf), None) };
+        text(&buf, n)
     }
 
     /// The short name of weekday `weekday` (0 = Sunday).
     pub fn weekday_name(locale: Option<&str>, weekday: u32) -> String {
         // 2023-01-01 was a Sunday; the system ignores the day of the week of a SYSTEMTIME.
-        date_text(locale, 2023, 1, 1 + weekday % 7, Some("ddd"))
+        date_text(locale, 2023, 1, 1 + weekday % 7, Some("ddd")).unwrap_or_default()
     }
 
-    /// The month and year as the locale writes them ("December 2026").
+    /// The month and year as the locale writes them ("December 2026"). For a locale whose own calendar is not the
+    /// Gregorian one (th-TH, ar-SA, fa-IR...) `DATE_YEARMONTH` would write the year of that calendar (2569 for th-TH), which does
+    /// not fit the Gregorian grid under it: the title is then the Gregorian month name and year. `"12/2026"` when the
+    /// system gives no text.
     pub fn month_title(locale: Option<&str>, year: i32, month: u32) -> String {
-        date_text(locale, year, month, 1, None)
+        let title = if is_gregorian(calendar_type(locale)) {
+            date_text(locale, year, month, 1, None)
+        } else {
+            gregorian_month_name(locale, month).map(|name| format!("{name} {year}"))
+        };
+        title.unwrap_or_else(|| format!("{month}/{year}"))
     }
 }
 
@@ -387,6 +436,9 @@ pub struct Calendar {
     names: Vec<String>,
     locale: Option<String>,
     now: fn() -> Now,
+    measure: Measurer,
+    /// What `measure` answered for the labels painted so far: a month has the same day numbers every paint.
+    sizes: Vec<(String, TextStyle, (i32, i32))>,
     /// The title of the month shown, made again only when the month changes.
     title: Option<(Month, String)>,
     /// The glass rectangle on the screen.
@@ -401,10 +453,11 @@ pub struct Calendar {
 impl Calendar {
     /// The calendar for the user's locale and the date now, under `anchor` on the monitor with work area `work`.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
-        Self::with(anchor, work, dpi, None, system_now)
+        Self::with(anchor, work, dpi, None, system_now, measure)
     }
 
-    fn with(anchor: Anchor, work: Rect, dpi: u32, locale: Option<&str>, now: fn() -> Now) -> Self {
+    /// `measure`: what sizes the labels (the tests give fixed widths).
+    fn with(anchor: Anchor, work: Rect, dpi: u32, locale: Option<&str>, now: fn() -> Now, measure: Measurer) -> Self {
         let first = locale::first_weekday(locale);
         let names: Vec<String> = (0..COLS as u32).map(|i| locale::weekday_name(locale, (first + i) % 7)).collect();
         let day_style = TextStyle::semibold(px(DAY_PX as i32, dpi).max(1) as u32);
@@ -418,6 +471,8 @@ impl Calendar {
             names,
             locale: locale.map(str::to_string),
             now,
+            measure,
+            sizes: Vec::new(),
             title: None,
             glass,
             dpi,
@@ -449,6 +504,16 @@ impl Calendar {
             Target::Next => self.state.step(1),
             Target::Title => self.state.go_today(),
         }
+    }
+
+    /// The size of a label, measured once per text and style.
+    fn size_of(&mut self, s: &str, style: &TextStyle) -> (i32, i32) {
+        if let Some((_, _, size)) = self.sizes.iter().find(|(t, st, _)| t == s && st == style) {
+            return *size;
+        }
+        let size = (self.measure)(s, style);
+        self.sizes.push((s.to_string(), *style, size));
+        size
     }
 
     fn title_text(&mut self) -> &str {
@@ -520,7 +585,7 @@ impl Content for Calendar {
         // The title and the buttons.
         let title_style = TextStyle::semibold(px(TITLE_PX as i32, dpi).max(1) as u32);
         let title = self.layout.rect(Target::Title);
-        let title_h = measure("0", &title_style).1;
+        let title_h = self.size_of("0", &title_style).1;
         let title_origin = [origin[0] + title.x as f32 + px(6, dpi) as f32, origin[1] + title.y as f32 + (title.h - title_h) as f32 / 2.0];
         let text = self.title_text().to_string();
         put_text(win, TEXT_TITLE, &text, title_style.with_max_width(title.w.max(1) as u32), title_origin, pal.text);
@@ -532,10 +597,12 @@ impl Content for Calendar {
         }
 
         // The weekday names.
-        let weekday_style = TextStyle::regular(px(WEEKDAY_PX as i32, dpi).max(1) as u32);
-        for (col, name) in self.names.iter().enumerate() {
+        let weekday_style = TextStyle::regular(px(WEEKDAY_PX as i32, dpi).max(1) as u32).with_max_width(self.layout.col_w.max(1) as u32);
+        for col in 0..self.names.len() {
+            let name = self.names[col].clone();
+            let size = self.size_of(&name, &weekday_style);
             let c = self.layout.weekday(col).centre();
-            put_text_centred(win, TEXT_WEEKDAY + col, name, weekday_style, [origin[0] + c[0], origin[1] + c[1]], pal.dim);
+            put_text_centred(win, TEXT_WEEKDAY + col, &name, weekday_style, size, [origin[0] + c[0], origin[1] + c[1]], pal.dim);
         }
 
         // The days: today in the accent wherever it shows (also as a neighbour's day), the other months' days dimmed.
@@ -556,7 +623,8 @@ impl Content for Calendar {
                 };
                 let c = rect.centre();
                 let label = cell.date.day.to_string();
-                put_text_centred(win, TEXT_DAY + row * COLS + col, &label, font, [origin[0] + c[0], origin[1] + c[1]], ink);
+                let size = self.size_of(&label, &font);
+                put_text_centred(win, TEXT_DAY + row * COLS + col, &label, font, size, [origin[0] + c[0], origin[1] + c[1]], ink);
             }
         }
         match today_cell {
@@ -612,6 +680,12 @@ impl Content for Calendar {
 
     fn opened(&mut self) -> TimerRequest {
         TimerRequest::Arm((self.now)().ms_to_midnight)
+    }
+
+    /// The system time or time zone changed: today may be another day, and midnight is somewhere else.
+    fn time_changed(&mut self) -> Reply {
+        let redraw = self.refresh_today();
+        Reply { redraw, close: false, timer: TimerRequest::Arm((self.now)().ms_to_midnight) }
     }
 
     fn closed(&mut self, _: CloseReason) {}
@@ -845,6 +919,15 @@ mod tests {
     }
 
     #[test]
+    fn a_very_wide_text_stops_widening_the_columns_at_three_times_the_minimum() {
+        let l = Layout::new(96, 5000);
+        assert_eq!(l.cell(0, 1).x - l.cell(0, 0).x, 3 * 34);
+        assert_eq!(l.w, 2 * 12 + 7 * 3 * 34);
+        let big = Layout::new(192, 5000);
+        assert_eq!(big.w, 2 * l.w, "the cap scales with the dpi");
+    }
+
+    #[test]
     fn pointer_hits_find_the_buttons_and_the_title_only() {
         let l = Layout::new(96, 20);
         let c = |t: Target| {
@@ -884,6 +967,31 @@ mod tests {
         assert!(!locale::weekday_name(None, 3).is_empty());
     }
 
+    #[test]
+    fn the_gregorian_variants_are_told_from_the_other_calendars() {
+        for gregorian in [1, 2, 9, 10, 11, 12] {
+            assert!(locale::is_gregorian(gregorian), "{gregorian}");
+        }
+        // Japanese era (3), Taiwan (4), Korean Tangun (5), Hijri (6), Thai Buddhist (7), Hebrew (8), Persian (22), UmAlQura (23).
+        for other in [3, 4, 5, 6, 7, 8, 22, 23] {
+            assert!(!locale::is_gregorian(other), "{other}");
+        }
+        assert_eq!(locale::calendar_type(Some("en-US")), 1);
+        assert_eq!(locale::calendar_type(Some("th-TH")), 7, "Thai Buddhist");
+    }
+
+    #[test]
+    fn a_locale_with_its_own_calendar_still_gets_a_title_with_the_gregorian_year() {
+        // DATE_YEARMONTH of th-TH would say 2569 (the Buddhist year) over a Gregorian grid.
+        let th = locale::month_title(Some("th-TH"), 2026, 12);
+        assert!(th.ends_with("2026") && !th.contains("2569"), "{th}");
+        assert!(th.len() > "2026".len() + 1, "the month name is there too: {th}");
+        let ar = locale::month_title(Some("ar-SA"), 2026, 12);
+        assert!(ar.ends_with("2026") && !ar.contains("1448"), "{ar}");
+        // A Gregorian locale keeps its own year-month picture.
+        assert_eq!(locale::month_title(Some("en-US"), 2026, 12), "December 2026");
+    }
+
     // --- the content --------------------------------------------------------------------------------------------------
 
     thread_local! {
@@ -906,7 +1014,12 @@ mod tests {
     fn calendar() -> Calendar {
         TODAY.with(|t| t.set(d(2026, 12, 5)));
         MS.with(|t| t.set(1000));
-        Calendar::with(clock_anchor(), work(), 96, Some("en-GB"), fixed_now)
+        Calendar::with(clock_anchor(), work(), 96, Some("en-GB"), fixed_now, fixed_measure)
+    }
+
+    /// Half an em per character: no GDI (measuring on parallel test threads is not stable).
+    fn fixed_measure(s: &str, style: &TextStyle) -> (i32, i32) {
+        (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5)
     }
 
     /// The centre of `t` on the screen.
@@ -1052,6 +1165,41 @@ mod tests {
         assert_eq!(c.state.today, d(2026, 12, 5));
         assert!(c.event(Event::Key(VK_ESCAPE + 1)).redraw, "any other event does");
         assert_eq!(c.state.today, d(2026, 12, 6));
+    }
+
+    #[test]
+    fn a_time_change_moves_today_and_arms_the_timer_for_the_new_midnight() {
+        let mut c = calendar();
+        let r = c.time_changed();
+        assert!(!r.redraw, "same day");
+        assert_eq!(r.timer, TimerRequest::Arm(1000));
+        TODAY.with(|t| t.set(d(2027, 1, 1)));
+        MS.with(|t| t.set(7_000));
+        let r = c.time_changed();
+        assert!(r.redraw && !r.close);
+        assert_eq!(r.timer, TimerRequest::Arm(7_000));
+        assert_eq!((c.state.today, c.state.shown), (d(2027, 1, 1), m(2027, 1)));
+    }
+
+    #[test]
+    fn a_label_is_measured_once_per_text_and_style() {
+        thread_local! {
+            static CALLS: StdCell<u32> = const { StdCell::new(0) };
+        }
+        fn counting(s: &str, style: &TextStyle) -> (i32, i32) {
+            CALLS.with(|c| c.set(c.get() + 1));
+            fixed_measure(s, style)
+        }
+        let mut c = calendar();
+        c.measure = counting;
+        CALLS.with(|n| n.set(0));
+        let style = TextStyle::regular(13);
+        assert_eq!(c.size_of("15", &style), fixed_measure("15", &style));
+        assert_eq!(c.size_of("15", &style), fixed_measure("15", &style));
+        assert_eq!(CALLS.with(StdCell::get), 1);
+        c.size_of("15", &TextStyle::semibold(13));
+        c.size_of("16", &style);
+        assert_eq!(CALLS.with(StdCell::get), 3, "another style or text is another label");
     }
 
     #[test]

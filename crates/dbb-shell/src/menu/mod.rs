@@ -20,7 +20,7 @@
 //!     Row::item(ID_QUIT, "Quit app").with_glyph(Glyph::Quit),
 //! ]);
 //! // `ctx`: the app's CompHost and the glass look; `Anchor::Above(item_rect)` for the dock, `Anchor::Below` for the top bar.
-//! menu::open(&Context { host: &self.host, look }, model, Anchor::Below(item), self.hwnd)?;
+//! menu::open(&Context { host: &self.host, look }, model, Anchor::Below(item), self.hwnd, None)?;
 //! // Later, in the app window's procedure: WM_APP_MENU, wParam = the picked id. Nothing is sent when the menu is
 //! // dismissed (Escape, an outside click, focus loss).
 //! ```
@@ -51,11 +51,12 @@ pub const WM_APP_MENU: u32 = WM_APP + 40;
 
 /// Opens `model` next to `anchor` (screen pixels) on the monitor the anchor is on; closes any popup that is open.
 /// The menu takes the foreground and the mouse until it closes, then gives the foreground back. Access keys are
-/// filled in for items that have none.
-pub fn open(ctx: &Context<'_>, model: MenuModel, anchor: Anchor, owner: HWND) -> Result<(), String> {
+/// filled in for items that have none. `hands_over`: the id of a row whose pick opens another popup at once (the
+/// foreground then goes straight from this menu to that popup, not back to the user's window in between).
+pub fn open(ctx: &Context<'_>, model: MenuModel, anchor: Anchor, owner: HWND, hands_over: Option<u32>) -> Result<(), String> {
     let (px, py) = screen::anchor_point(anchor);
     let (work, dpi) = screen::work_area_at(px, py).ok_or("menu: no monitor at the anchor")?;
-    let menu = session::Menu::new(model.with_access_keys(), anchor, work, dpi, owner.0 as isize);
+    let menu = session::Menu::new(model.with_access_keys(), anchor, work, dpi, owner.0 as isize).with_hands_over(hands_over);
     popup::open(ctx, Box::new(menu))
 }
 

@@ -69,6 +69,10 @@ pub struct Menu {
     /// A button went down on this `(level, row)`; the pick happens when it comes up on the same row.
     pressed: Option<(usize, usize)>,
     picked: Option<u32>,
+    /// The row whose pick opens another popup at once (the dbb menu's About).
+    hands_over: Option<u32>,
+    /// What sizes the text of a level (the tests give fixed widths: GDI measuring on parallel test threads is not stable).
+    measure: fn(&str, &text::TextStyle) -> (i32, i32),
     hc: Hc,
     painter: Painter,
 }
@@ -88,9 +92,17 @@ impl Menu {
             places: Vec::new(),
             pressed: None,
             picked: None,
+            hands_over: None,
+            measure,
             hc: style::system_hc(),
             painter: Painter::default(),
         }
+    }
+
+    /// Picking row `id` opens another popup at once: the foreground is not given back in between (`Content::hands_over`).
+    pub fn with_hands_over(mut self, id: Option<u32>) -> Self {
+        self.hands_over = id;
+        self
     }
 
     /// Brings `layouts` and `places` up to date with the open levels.
@@ -102,7 +114,7 @@ impl Menu {
         for level in 0..depth {
             let key = if level == 0 { usize::MAX } else { self.nav.opener(level - 1).unwrap_or(usize::MAX) };
             if self.keys.get(level) != Some(&key) {
-                let l = layout::layout(self.nav.rows(level), self.dpi, &measure);
+                let l = layout::layout(self.nav.rows(level), self.dpi, &self.measure);
                 self.keys.truncate(level);
                 self.layouts.truncate(level);
                 self.keys.push(key);
@@ -213,6 +225,10 @@ impl Content for Menu {
         self.reply(out)
     }
 
+    fn hands_over(&self) -> bool {
+        self.picked.is_some() && self.picked == self.hands_over
+    }
+
     fn closed(&mut self, reason: CloseReason) {
         let Some(id) = self.picked.take().filter(|_| reason == CloseReason::Content) else { return };
         if self.owner == 0 {
@@ -232,6 +248,11 @@ mod tests {
         Rect { left: 0, top: 37, right: 1920, bottom: 1080 - 85 }
     }
 
+    /// Half an em per character: no GDI.
+    fn fixed_measure(s: &str, style: &text::TextStyle) -> (i32, i32) {
+        (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5)
+    }
+
     fn menu() -> Menu {
         let model = MenuModel::new(vec![
             Row::header("Finder"),
@@ -243,6 +264,7 @@ mod tests {
         ])
         .with_access_keys();
         let mut m = Menu::new(model, Anchor::Below(Rect { left: 100, top: 5, right: 180, bottom: 32 }), work(), 96, 0);
+        m.measure = fixed_measure;
         m.plan();
         m
     }
@@ -252,6 +274,20 @@ mod tests {
         let r = m.layouts[level].row(row).unwrap().rect;
         let g = m.places[level];
         (g.left + r.x + r.w / 2, g.top + r.y + r.h / 2)
+    }
+
+    #[test]
+    fn only_the_pick_of_the_handing_over_row_keeps_the_foreground_for_the_next_popup() {
+        let handing = || menu().with_hands_over(Some(2));
+        let mut m = handing();
+        assert!(!m.hands_over(), "nothing is picked yet");
+        m.picked = Some(1);
+        assert!(!m.hands_over(), "another row");
+        m.picked = Some(2);
+        assert!(m.hands_over());
+        let mut plain = menu();
+        plain.picked = Some(2);
+        assert!(!plain.hands_over(), "no row hands over unless the menu was opened that way");
     }
 
     #[test]

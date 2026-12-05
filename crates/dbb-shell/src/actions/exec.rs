@@ -5,12 +5,12 @@
 use std::path::Path;
 
 use windows::{
-    core::{HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
         UI::{
-            Shell::ShellExecuteW,
+            Shell::{AssocQueryStringW, ShellExecuteW, ASSOCF, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE},
             WindowsAndMessaging::{PostMessageW, SetForegroundWindow, ShowWindowAsync, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE},
         },
     },
@@ -121,6 +121,24 @@ fn shell_execute(file: &str, args: Option<&str>, dir: Option<&str>) -> bool {
     result.0 as isize > 32
 }
 
+/// Something is set up to open files with the extension `ext` (with the dot, ".md"): the association names a program.
+pub fn has_association(ext: &str) -> bool {
+    // Without IGNOREUNKNOWN an extension nobody handles still answers with the "Open with" program of the Unknown type.
+    const FLAGS: ASSOCF = ASSOCF(ASSOCF_NOTRUNCATE.0 | ASSOCF_INIT_IGNOREUNKNOWN.0);
+    let ext = HSTRING::from(ext);
+    let mut len = 0u32;
+    // SAFETY: `ext` outlives both calls; the first only asks for the length (the call then reports S_FALSE and sets
+    // `len`), the second writes at most `len` units into `buf`.
+    unsafe {
+        let _ = AssocQueryStringW(FLAGS, ASSOCSTR_EXECUTABLE, &ext, PCWSTR::null(), None, &mut len);
+        if len == 0 {
+            return false;
+        }
+        let mut buf = vec![0u16; len as usize];
+        AssocQueryStringW(FLAGS, ASSOCSTR_EXECUTABLE, &ext, PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut len).is_ok()
+    }
+}
+
 /// Opens a file or a URL with its default app, on a worker thread (the About popover's links).
 pub fn open_target(target: &str) {
     let target = target.to_string();
@@ -153,5 +171,18 @@ fn reveal(path: &str) {
     let _com = Apartment::enter();
     if !shell_execute("explorer.exe", Some(&format!("/select,\"{path}\"")), None) {
         log::warn!("Show in Explorer: cannot open {path}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_extension_with_no_program_has_no_association() {
+        assert!(!has_association(".dbb-no-such-extension"));
+        assert!(!has_association(""));
+        // Every Windows opens .exe files.
+        assert!(has_association(".exe"));
     }
 }

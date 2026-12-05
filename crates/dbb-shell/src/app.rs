@@ -179,6 +179,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // The system time or time zone changed (sent, so only a post is safe here).
         WM_TIMECHANGE => {
             post_clock();
+            crate::popover::post_time_changed();
             LRESULT(0)
         }
         WM_APP_APPBAR => {
@@ -229,6 +230,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
         // The calendar and About popovers (W12): a request from the clock click or the dbb menu's About row.
         crate::popover::WM_APP_POPOVER_OPEN => with_app(tag, |a| a.on_popover_open()),
+        // The system time changed: an open calendar reads today again (the popup host is not part of `App`).
+        crate::popover::WM_APP_POPOVER_TIME => with_app(tag, |_| crate::popup::time_changed()),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -825,11 +828,12 @@ impl App {
         }
         let model = self.apps.as_ref().map(Tracker::model);
         let guarded = self.guard.is_some();
-        let Some(opened) = crate::menus::build(pending, &self.settings, model, env!("CARGO_PKG_VERSION"), guarded) else {
+        let Some(opened) = crate::menus::build(pending, &self.settings, model, guarded) else {
             return;
         };
         let ctx = crate::menu::Context { host: &self.host, look: self.look() };
-        match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd) {
+        let hands_over = opened.hands_over();
+        match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd, hands_over) {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
             Err(e) => {
                 crate::menus::set_active(None);
