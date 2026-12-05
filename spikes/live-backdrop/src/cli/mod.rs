@@ -107,6 +107,9 @@ pub struct MirrorArgs {
     pub shadows: bool,
     /// `--occlude off`: no occlusion cull.
     pub occlude: bool,
+    /// `--pixel-gate off`: frames whose pixels equal the last published ones are published anyway
+    /// (the "before" of the pixel gate measurement).
+    pub pixel_gate: bool,
     /// `--thumb-only ours,Class,...`: only windows of this process (`ours`) and of the listed
     /// classes (idle measurements on a desktop where another program renders continuously).
     pub only: Option<Vec<String>>,
@@ -121,6 +124,7 @@ impl Default for MirrorArgs {
             play: None,
             shadows: true,
             occlude: true,
+            pixel_gate: true,
             only: None,
             skip: Vec::new(),
         }
@@ -344,6 +348,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--anim-play" => out.mirror.play = Some(kind_list("--anim-play", &value("--anim-play")?)?),
             "--shadows" => out.mirror.shadows = on_off("--shadows", &value("--shadows")?)?,
             "--occlude" => out.mirror.occlude = on_off("--occlude", &value("--occlude")?)?,
+            "--pixel-gate" => out.mirror.pixel_gate = on_off("--pixel-gate", &value("--pixel-gate")?)?,
             "--thumb-only" => out.mirror.only = Some(class_list(&value("--thumb-only")?)),
             "--thumb-skip" => out.mirror.skip = class_list(&value("--thumb-skip")?),
             "--passthrough" => out.passthrough = true,

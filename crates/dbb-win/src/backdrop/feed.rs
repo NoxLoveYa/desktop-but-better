@@ -7,6 +7,8 @@
 //! frame:
 //!
 //! * a frame that reports no dirty rectangle is not read (counted as `clean`), except the first;
+//! * **GPU path**: a frame that reports dirty rectangles but looks like the one published last (the
+//!   [`ChangeGate`] reduces it on the GPU and compares) is dropped the same way (`clean` and `unchanged`);
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
 //!   region that sticks out of the monitor, alpha is forced to 255 and the frame is parked in a
 //!   one-slot mailbox;
@@ -35,6 +37,7 @@ use super::{
     },
     error::Result,
     frame::BackdropFrame,
+    gate::{ChangeGate, Seen},
     geometry::{valid_rect, Region},
     share::{fill_off_monitor, plan_copies, CopyOp, GpuHandles, RingStats, SharedRing},
     source::{SourceCounters, Wake},
@@ -99,6 +102,8 @@ pub struct FeedParams {
     pub tap: Option<Arc<dyn FrameTap>>,
     /// `MinUpdateInterval` of the session in 100 ns units.
     pub interval_100ns: i64,
+    /// Drop frames whose pixels equal the last published ones ([`ChangeGate`]); GPU path only.
+    pub pixel_gate: bool,
 }
 
 /// What the pool thread and the UI thread share.
@@ -122,11 +127,39 @@ struct Handler {
     /// The copy plan of the GPU path for the region it was made for.
     plan: Option<(Region, Vec<CopyOp>)>,
     tap: Option<Arc<dyn FrameTap>>,
+    /// The pixel gate is on.
+    pixel_gate: bool,
+    /// Made when the first frame of a size arrives; `None` before and when the device refused it.
+    gate: Option<ChangeGate>,
+    /// The frame size the device refused a gate for (not asked again).
+    gate_refused: Option<(u32, u32)>,
+    /// What the frame last published looked like and for which region.
+    last_seen: Option<Seen>,
 }
 
 impl Handler {
+    /// What the frame looks like when reduced ([`ChangeGate`]); `None` when the gate is off, a tap wants the
+    /// pixels of every frame, or the GPU refused the reduction.
+    fn probe(&mut self, d3d: &D3d, frame: &FrameView, region: Region) -> Option<Seen> {
+        if !self.pixel_gate || self.tapping() {
+            return None;
+        }
+        if self.gate.as_ref().map(ChangeGate::size) != Some(frame.size) {
+            if self.gate_refused == Some(frame.size) {
+                return None;
+            }
+            self.gate = ChangeGate::new(d3d, frame.size.0, frame.size.1);
+            if self.gate.is_none() {
+                self.gate_refused = Some(frame.size);
+                return None;
+            }
+        }
+        self.gate.as_ref()?.probe(d3d, &frame.texture, region)
+    }
+
     fn on_frame(&mut self, d3d: &D3d, frame: &FrameView) {
-        let c = &self.counters;
+        let counters = self.counters.clone();
+        let c = &*counters;
         c.os_frames.fetch_add(1, Ordering::Relaxed);
         c.skipped
             .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
@@ -141,7 +174,26 @@ impl Handler {
             c.size_mismatch.fetch_add(1, Ordering::Relaxed);
         }
         match self.ring.clone() {
-            Some(ring) if size_ok => self.on_frame_gpu(d3d, frame, &ring, region),
+            Some(ring) if size_ok => {
+                // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
+                // the pixels of the region before a frame is published and the glass redraws.
+                let seen = self.probe(d3d, frame, region);
+                let same = match (&seen, &self.last_seen) {
+                    (Some(now), Some(then)) => now.same_picture(then),
+                    _ => false,
+                };
+                if same && !first {
+                    c.clean.fetch_add(1, Ordering::Relaxed);
+                    c.unchanged.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                let before = self.published;
+                self.on_frame_gpu(d3d, frame, &ring, region);
+                // Only a frame that was published is what the glass shows.
+                if self.published != before {
+                    self.last_seen = seen;
+                }
+            }
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
             Some(_) => {}
@@ -251,7 +303,7 @@ impl WindowFeed {
         keep: &mut FeedKeep,
         steps: &mut Steps,
     ) -> Result<Self> {
-        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns } = params;
+        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate } = params;
         let shared = Arc::new(Shared {
             region: tag,
             slot: Mutex::new(None),
@@ -303,6 +355,10 @@ impl WindowFeed {
             ring: ring.clone(),
             plan: None,
             tap,
+            pixel_gate,
+            gate: None,
+            gate_refused: None,
+            last_seen: None,
         };
         let item = steps.time("capture item", || item_for_window(hwnd))?;
         // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session

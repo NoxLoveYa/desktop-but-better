@@ -23,7 +23,7 @@ use crate::{
             is_graphics_thread, process_sample, thread_cycles, thread_growth, Calibration,
             CpuSample, ThreadCpu,
         },
-        layout::elsewhere_rect,
+        layout::{elsewhere_rect, overlap_stage},
         os::{cursor_pos, set_cursor_pos},
     },
     selftest::{Report, TestEnv},
@@ -44,6 +44,7 @@ struct Window {
     taken_frames: u64,
     os_frames: u64,
     published: u64,
+    unchanged: u64,
 }
 
 pub fn run(env: &TestEnv) -> Report {
@@ -124,6 +125,44 @@ pub fn run(env: &TestEnv) -> Report {
         }
         Err(e) => rep.line(format!("  skipped the animation phase: {e}")),
     }
+    // A window that overlaps the glass and redraws only far from it (an Electron window with a
+    // clock or a spinner elsewhere): the pixels behind the glass do not change, so no glass frame.
+    // Then the same window redrawing the rows under the glass: frames must come.
+    let (rect, far, near) = overlap_stage(&env.layout, &env.monitor);
+    match Stage::start(&env.registry, rect, Content::Rows { top: far.0, bottom: far.1, index: 0 }) {
+        Ok(stage) => {
+            // A window made now is above the glass: put it under the mirror, where the backdrop is.
+            if let Some(mirror) = env.mirror.window() {
+                stage.place_below(mirror);
+            }
+            // Let the compositor and the capture settle on the new window first.
+            thread::sleep(Duration::from_millis(1000));
+            let helper = stage.thread_cpu();
+            for (label, (top, bottom), expect_frames) in [
+                ("overlapping window redrawing far from the glass", far, false),
+                ("overlapping window redrawing under the glass", near, true),
+            ] {
+                let run = measure(env, &me, helper, || {
+                    stage.run(Script::AnimRowsFor { duration: Duration::from_secs(secs), top, bottom });
+                });
+                report_window(&rep, &cal, label, &run);
+                if expect_frames {
+                    rep.check(
+                        "redrawing under the glass: the glass draws",
+                        run.glass_frames > 0,
+                        format!("{} glass frames, {} published", run.glass_frames, run.published),
+                    );
+                } else {
+                    rep.check(
+                        "redrawing far from the glass: 0 glass frames",
+                        run.glass_frames == 0,
+                        format!("{} glass frames, {} OS frames", run.glass_frames, run.os_frames),
+                    );
+                }
+            }
+        }
+        Err(e) => rep.line(format!("  skipped the overlapping-window phases: {e}")),
+    }
     rep.line(env.gpu_line());
     if let Some((x, y)) = saved_cursor {
         set_cursor_pos(x, y);
@@ -175,6 +214,7 @@ fn measure(
             .load(std::sync::atomic::Ordering::SeqCst),
         counters.os_frames(),
         counters.published(),
+        counters.unchanged(),
     );
     let started = std::time::Instant::now();
     during();
@@ -204,6 +244,7 @@ fn measure(
             - before.3,
         os_frames: counters.os_frames() - before.4,
         published: counters.published() - before.5,
+        unchanged: counters.unchanged() - before.6,
     }
 }
 
@@ -226,7 +267,7 @@ impl Window {
 
 fn report_window(rep: &Report, cal: &Calibration, label: &str, w: &Window) {
     rep.line(format!(
-        "  {label} ({:.1} s): process CPU {:.2} ms by cycles / {:.1} ms by 15.6 ms ticks; helper threads {:.2} ms; net {:.2} ms, of which app threads {:.2} ms; event-loop wake-ups {}; glass frames {}; source frames taken {}, OS frames {}, published {}",
+        "  {label} ({:.1} s): process CPU {:.2} ms by cycles / {:.1} ms by 15.6 ms ticks; helper threads {:.2} ms; net {:.2} ms, of which app threads {:.2} ms; event-loop wake-ups {}; glass frames {}; source frames taken {}, OS frames {}, published {}, same pixels {}",
         w.secs,
         cal.ms(w.process.cycles),
         w.process.tick_ms,
@@ -238,6 +279,7 @@ fn report_window(rep: &Report, cal: &Calibration, label: &str, w: &Window) {
         w.taken_frames,
         w.os_frames,
         w.published,
+        w.unchanged,
     ));
     // The threads that used the CPU, biggest first (an unnamed one is a driver or OS thread).
     for (tid, name, cycles) in w.threads.iter().take(4).filter(|t| cal.ms(t.2) >= 0.05) {

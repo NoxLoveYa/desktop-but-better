@@ -89,6 +89,9 @@ pub struct SourceCounters {
     pub skipped: AtomicU64,
     /// Frames the OS reported with no dirty rectangle: not read.
     pub clean: AtomicU64,
+    /// Frames that reported dirty rectangles but whose reduced pixels equal the frame published last
+    /// ([`ChangeGate`](super::gate::ChangeGate)): not published, counted in `clean` too.
+    pub unchanged: AtomicU64,
     /// Frames whose texture was not the size of the region.
     pub size_mismatch: AtomicU64,
     /// The capture item closed (the secure desktop, a UAC prompt, the mirror window gone): the session delivers
@@ -105,6 +108,11 @@ impl SourceCounters {
     /// Frames published.
     pub fn published(&self) -> u64 {
         self.published.load(Ordering::Relaxed)
+    }
+
+    /// Frames dropped because their pixels equal the last published frame.
+    pub fn unchanged(&self) -> u64 {
+        self.unchanged.load(Ordering::Relaxed)
     }
 
     /// True once the capture item closed; cleared by [`reset_closed`](Self::reset_closed) when a new session starts.

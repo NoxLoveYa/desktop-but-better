@@ -39,6 +39,7 @@ pub mod feed;
 pub mod fidelity;
 mod frame;
 pub mod fullscreen;
+pub mod gate;
 pub mod geometry;
 pub mod mirror;
 pub mod mirror_window;

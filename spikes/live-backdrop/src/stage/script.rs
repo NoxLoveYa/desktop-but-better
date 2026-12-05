@@ -74,6 +74,22 @@ pub(super) fn run_script(
                 end: qpc_100ns(),
             });
         }
+        Script::AnimRowsFor { duration, top, bottom } => {
+            let start = qpc_100ns();
+            let end_at = start + duration.as_micros() as i64 * 10;
+            while qpc_100ns() < end_at && !cancelled() {
+                dwm_flush();
+                state.counter += 1;
+                // Index 0 is the static colour: the animated rows cycle through 1..PALETTE_LEN.
+                let index = (state.counter as usize % (PALETTE_LEN - 1) + 1) as u8;
+                set_rows(hwnd, top, bottom, index);
+                pump();
+            }
+            spans.push(RunSpan {
+                start,
+                end: qpc_100ns(),
+            });
+        }
     }
     spans
 }

@@ -251,6 +251,21 @@ captured alone with `CreateForWindow`. The glass is above the mirror in z-order,
   deliver none. Whether a backdrop change marks the mirror dirty only when the pixels under it change, or on every
   DWM frame, decides the idle and video-elsewhere cost. glass-preview's live mode needed a pixel comparison to stop a
   redraw loop for the monitor session [M]; the mirror should not need it because our redraws are above it.
+- **A window that redraws elsewhere** [M: m2-hash, 2560x1440, dock region 822x111, a maximised Electron window and
+  a stage window overlapping the region, 10 s per phase]: DWM updates the whole thumbnail and the dirty report covers all
+  of it, so the capture delivered a frame per compositor frame (582 glass frames in 10 s) while no pixel of the region
+  changed. Cropping each thumbnail's `rcSource` to the part under the region changed nothing (582 and 583 frames: DWM
+  reports the whole thumbnail anyway), and was dropped. `backdrop::gate::ChangeGate` fixes it on the capture thread
+  (GPU path): the frame is copied to a scratch texture, `GenerateMips` runs, mip 3 (1/8 per side, 102 x 13 texels) goes to
+  a staging texture and is mapped on the capture thread (never the UI thread); a frame whose texels are within 3 levels of
+  the last *published* frame's (same region) is dropped (`SourceCounters::clean` and `unchanged`). The first version hashed
+  the texels quantised to 6 bits: texels on a quantisation edge flipped by one level all the time and one frame in five
+  still got through, so the comparison is a tolerance against the last published frame (a slow fade is shown once it has
+  moved by more than 3 levels). After: 0 glass frames in 10 s for the far redraw (794 OS frames, 794 "same pixels"), 0 for
+  a still desktop (was 583), 23 with the mouse moving elsewhere (was 590); a redraw under the glass still draws every
+  frame (582) and the drag gate keeps lag p50/p95/max 0 frames (360/360 steps). `--pixel-gate off` in the spike is the
+  before. Blind spot: a change that moves a texel of mip 3 by 3 levels or less (one lone pixel of low contrast) is not
+  shown until it grows; the glass blurs it away.
 - **Latency** [U]: DWM frame N composes the moved window, renders the mirror from the same frame, and hands the
   capture to us; we render and present for frame N+1 (N+2 if we miss the deadline). Same as the old live mode.
 

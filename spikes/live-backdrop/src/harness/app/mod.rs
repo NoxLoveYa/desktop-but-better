@@ -338,18 +338,24 @@ impl App {
         );
 
         // 4. First frame, then show the glass.
+        // The wake also comes when the source's start (a worker) is done, before any frame: a wake
+        // with nothing to take is not the first frame, so the flag is cleared and the wait goes on.
+        let mut first = None;
         {
             // The wait pumps this thread's messages.
             let (flag, _) = &*signal;
             let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-            while !*lock(flag) {
+            loop {
                 let now = Instant::now();
                 if now >= deadline {
                     break;
                 }
                 os::pump_messages();
-                if *lock(flag) {
-                    break;
+                if std::mem::take(&mut *lock(flag)) {
+                    first = source.take();
+                    if first.is_some() {
+                        break;
+                    }
                 }
                 os::wait_for_message((deadline - now).as_millis().min(50) as u32);
             }
@@ -360,7 +366,7 @@ impl App {
             glass: {
                 // Upload the first frame before the glass is visible, so it is already
                 // drawn over the backdrop on its first visible frame.
-                if let Some(frame) = source.take() {
+                if let Some(frame) = first.or_else(|| source.take()) {
                     take_frame(&self.shared, &mut gl, &mut *source, frame);
                 }
                 gl

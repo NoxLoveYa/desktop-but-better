@@ -195,6 +195,11 @@ unsafe extern "system" fn window_proc(
                         let white = HBRUSH(unsafe { GetStockObject(WHITE_BRUSH) }.0);
                         unsafe { FillRect(hdc, &client, white) };
                     }
+                    Content::Rows { top, bottom, index } => {
+                        unsafe { FillRect(hdc, &client, p.brushes[0]) };
+                        let rows = RECT { top, bottom, ..client };
+                        unsafe { FillRect(hdc, &rows, p.brushes[usize::from(index) % PALETTE_LEN]) };
+                    }
                     Content::Black => {
                         let black = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
                         unsafe { FillRect(hdc, &client, black) };

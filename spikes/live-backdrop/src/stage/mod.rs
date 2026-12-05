@@ -119,6 +119,10 @@ pub enum Content {
     /// Plain black: with the frame extended into the client area (`DwmExtendFrameIntoClientArea`) black
     /// GDI pixels are transparent, so a system backdrop (Mica) shows through the client area.
     Black,
+    /// Palette 0 everywhere except the rows `top..bottom` (client coordinates), which are
+    /// `palette[index]`: a window that redraws only part of itself (the idle test of the glass's
+    /// own changes versus a window behind it that changes elsewhere).
+    Rows { top: i32, bottom: i32, index: u8 },
 }
 
 /// A scripted motion, one step per compositor frame.
@@ -140,6 +144,9 @@ pub enum Script {
     },
     /// Counter steps for `duration`, one per compositor frame.
     AnimFor(Duration),
+    /// Like `AnimFor`, but only the rows `top..bottom` of the client area change and are
+    /// invalidated: a window that redraws one part of itself, one step per compositor frame.
+    AnimRowsFor { duration: Duration, top: i32, bottom: i32 },
 }
 
 /// When a run of a script started and ended, in `win::qpc_100ns` units (the clock of

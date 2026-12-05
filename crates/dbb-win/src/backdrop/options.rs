@@ -29,6 +29,10 @@ pub struct MirrorOptions {
     /// an owner that draws at most N frames a second sets 1/N s, so its thread is not woken for frames it would not
     /// draw.
     pub capture_interval_100ns: i64,
+    /// Drop a captured frame whose reduced pixels equal the frame published last ([`ChangeGate`](super::gate::ChangeGate)):
+    /// DWM reports the whole thumbnail as changed when a window behind the region redraws somewhere else. On by
+    /// default; off for a before / after measurement.
+    pub pixel_gate: bool,
 }
 
 /// The default `MinUpdateInterval`: 1 ms in 100 ns units.
@@ -42,6 +46,7 @@ impl Default for MirrorOptions {
             window_filter: None,
             anim: AnimOptions::default(),
             capture_interval_100ns: DEFAULT_CAPTURE_INTERVAL_100NS,
+            pixel_gate: true,
         }
     }
 }
@@ -54,6 +59,7 @@ impl std::fmt::Debug for MirrorOptions {
             .field("window_filter", &self.window_filter.is_some())
             .field("anim", &self.anim)
             .field("capture_interval_100ns", &self.capture_interval_100ns)
+            .field("pixel_gate", &self.pixel_gate)
             .finish()
     }
 }
@@ -66,6 +72,6 @@ mod tests {
     fn the_defaults_are_the_product_behaviour() {
         let o = MirrorOptions::default();
         assert!(o.shadows && o.occlusion_cull && o.window_filter.is_none());
-        assert!(o.anim.enabled);
+        assert!(o.anim.enabled && o.pixel_gate);
     }
 }

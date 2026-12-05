@@ -29,6 +29,8 @@ usage: live-backdrop [options]
   --shadows on|off     mirror-thumbs: grow every thumbnail by its DWM shadow (default on; off is the
                        negative control of --test shadow)
   --occlude on|off     mirror-thumbs: drop the windows under an opaque window that covers the glass
+  --pixel-gate on|off  mirror-thumbs, GPU path: drop frames whose pixels equal the last published ones
+                       (default on; off is the before run of the gate measurement)
   --thumb-only C,C     mirror-thumbs: only windows of this process (ours) and of these classes
   --thumb-skip C,C     mirror-thumbs: leave these window classes out
   --passthrough        draw the backdrop 1:1 inside the glass instead of the glass shader

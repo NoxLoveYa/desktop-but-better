@@ -82,6 +82,7 @@ struct FeedConfig {
     gpu: Option<GpuHandles>,
     tap: Option<Arc<dyn FrameTap>>,
     interval_100ns: i64,
+    pixel_gate: bool,
 }
 
 /// What a job makes the tracker with (only the first job of a mirror).
@@ -377,6 +378,7 @@ impl ThumbnailMirror {
             gpu: ctx.gpu.clone(),
             tap: ctx.tap.clone(),
             interval_100ns: ctx.options.capture_interval_100ns,
+            pixel_gate: ctx.options.pixel_gate,
         };
         self.feed_config = Some(cfg.clone());
         let shared = Arc::new(TrackerShared::new(region));
@@ -479,6 +481,7 @@ fn run_job(spec: JobSpec) -> JobDone {
             gpu: cfg.gpu.clone(),
             tap: cfg.tap.clone(),
             interval_100ns: cfg.interval_100ns,
+            pixel_gate: cfg.pixel_gate,
         };
         Some(WindowFeed::start(params, counters, &mut keep, &mut steps).map(FeedBox))
     };
