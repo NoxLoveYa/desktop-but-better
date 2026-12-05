@@ -20,6 +20,7 @@
 //! * [`text`]: one line of CPU text, rasterised with GDI (styles, ellipsis, shadow).
 //! * [`glyph`]: our own icon set, drawn from vector primitives and rasterised at any size.
 //! * [`wallpaper`]: how light the wallpaper is under a strip of a monitor (placement maths, decode, `IDesktopWallpaper`).
+//! * [`gpu_pick`]: which graphics adapter the shell uses (the one that drives the monitors).
 //! * [`surface`]: the wgpu device and the DirectComposition (premultiplied alpha) surface of a
 //!   glass window (vsynced, or `Mailbox` when offered), and the surface of an ordinary opaque
 //!   window.
@@ -47,6 +48,7 @@ pub mod cursor_monitor;
 pub mod dpi;
 pub mod frame_clock;
 pub mod glyph;
+pub mod gpu_pick;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;

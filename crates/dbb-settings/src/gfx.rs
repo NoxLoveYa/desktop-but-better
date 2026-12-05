@@ -139,11 +139,7 @@ fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPositio
         backends: wgpu::Backends::DX12,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: dbb_win::surface::SHELL_POWER,
-        ..Default::default()
-    }))
-    .map_err(|e| format!("no adapter: {e}"))?;
+    let adapter = dbb_win::surface::request_shell_adapter(&instance, None)?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("dbb-settings"),
         ..Default::default()

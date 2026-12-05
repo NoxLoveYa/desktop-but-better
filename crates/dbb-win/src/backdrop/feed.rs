@@ -12,7 +12,10 @@
 //!   check, frames are dropped unchecked (`clean` and `recheck_skipped`) until `MirrorOptions::pixel_recheck` (100 ms)
 //!   of frame time has passed, and the first frame after that is checked again; a check that says "changed" publishes
 //!   at once and every frame is checked until the next "same pixels". A start, a resume, a region change, a dropped
-//!   frame (`forget_published`) and a tap's wish for pixels all end the quiet spell;
+//!   frame (`forget_published`) and a tap's wish for pixels all end the quiet spell. The newest frame dropped
+//!   unchecked is copied aside and a one-shot timer ([`OneShot`], armed only while one is kept) checks it when the
+//!   interval ends, unless a newer frame was checked first ([`Recheck`]): the capture sends frames only on change, so
+//!   a change inside the interval would otherwise stay off the glass until something else redraws;
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
 //!   region that sticks out of the monitor, alpha is forced to 255 and the frame is parked in a
 //!   one-slot mailbox;
@@ -26,13 +29,14 @@
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock, Weak,
 };
 
 use windows::{
     core::IInspectable,
     Foundation::TypedEventHandler,
     Graphics::Capture::GraphicsCaptureItem,
+    Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT},
 };
 
 use super::{
@@ -43,13 +47,14 @@ use super::{
     error::{win32, Result},
     anim::probe::LandingProbe,
     frame::BackdropFrame,
-    gate::{gate_drops, gateable, remember, skips_probe, ChangeGate, Event, Seen},
+    gate::{gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen},
     geometry::{valid_rect, Region},
     share::{fill_off_monitor, plan_copies, CopyOp, GpuHandles, RingStats, SharedRing},
     source::{SourceCounters, Wake},
     tap::{FrameTap, TapFrame},
+    timer::{OneShot, TimerHandle},
 };
-use crate::monitor::MonitorInfo;
+use crate::{clock::qpc_100ns, monitor::MonitorInfo};
 
 /// Frames in the capture pool.
 const POOL_BUFFERS: i32 = 3;
@@ -219,7 +224,33 @@ struct Handler {
     probe: Option<Arc<LandingProbe>>,
     /// Set when the feed stops: ends the gate's wait for the GPU and the handling of frames still to come.
     stop: Arc<Event>,
+    /// The capture device, for the timer's callback (the pool thread gets it from the session).
+    d3d: D3d,
+    /// What describes the frame kept in `kept_texture` (see [`Handler::hold_skipped`]).
+    held: Recheck<Held>,
+    /// The copy of the newest frame that was dropped unchecked.
+    kept_texture: Option<((u32, u32), ID3D11Texture2D)>,
+    /// Arms the one-shot timer for `held`; `None` when no timer could be made (a frame is then never dropped unchecked).
+    timer: Option<TimerHandle>,
 }
+
+/// A frame that was dropped unchecked and is kept ([`Recheck`]): the pixels are in `Handler::kept_texture`.
+struct Held {
+    time: i64,
+    region: Region,
+    size: (u32, u32),
+    /// The ring epoch the frame arrived in: after a pause (a new epoch) it is stale.
+    epoch: u64,
+}
+
+/// The handler behind the mutex that the pool thread and the timer's thread share.
+struct HandlerCell(Mutex<Handler>);
+
+// SAFETY: the same as `capture::StateCell`: every access goes through the mutex, and the D3D11 device it holds is
+// created multithread protected.
+unsafe impl Send for HandlerCell {}
+// SAFETY: as above.
+unsafe impl Sync for HandlerCell {}
 
 impl Handler {
     /// What the frame looks like when reduced ([`ChangeGate`]); `None` when the gate is off, the frame is too big
@@ -262,6 +293,7 @@ impl Handler {
             self.published = 0;
             self.last_seen = None;
             self.quiet = None;
+            self.drop_held();
         }
         self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
         self.counters
@@ -295,29 +327,134 @@ impl Handler {
                 // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
                 // the pixels of the region before a frame is published and the glass redraws.
                 // A check said "same pixels" a moment ago: drop the frame unchecked until the recheck interval is over.
-                if skips_probe(self.quiet, frame.time, region, first, self.tapping(), self.recheck_100ns) {
+                // The capture sends frames only on change, so the dropped frame is kept and checked when the
+                // interval is over, unless a newer frame is checked first.
+                if skips_probe(self.quiet, frame.time, region, first, self.tapping(), self.recheck_100ns)
+                    && self.hold_skipped(d3d, frame, region, epoch)
+                {
                     self.counters.clean.fetch_add(1, Ordering::Relaxed);
                     self.counters.recheck_skipped.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
-                let seen = self.probe(d3d, frame, region);
-                if gate_drops(seen.as_ref(), self.last_seen.as_ref(), first, self.tapping()) {
-                    self.counters.clean.fetch_add(1, Ordering::Relaxed);
-                    self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
-                    self.quiet = Some((frame.time, region));
-                    return;
-                }
-                // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
-                self.quiet = None;
-                let before = self.published;
-                self.on_frame_gpu(d3d, frame, &ring, epoch, region);
-                // Only a frame that was published is what the glass shows.
-                self.last_seen = remember(self.published != before, seen, self.last_seen.take());
+                // This frame shows newer pixels than the one that was kept.
+                self.drop_held();
+                self.check_and_publish(d3d, frame, &ring, epoch, region, first);
             }
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
             Some(_) => {}
             None => self.on_frame_cpu(d3d, frame, region),
+        }
+    }
+
+    /// The pixel check and, unless the frame shows the picture published last, the publish.
+    fn check_and_publish(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, epoch: u64, region: Region, first: bool) {
+        let seen = self.probe(d3d, frame, region);
+        if gate_drops(seen.as_ref(), self.last_seen.as_ref(), first, self.tapping()) {
+            self.counters.clean.fetch_add(1, Ordering::Relaxed);
+            self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
+            self.quiet = Some((frame.time, region));
+            return;
+        }
+        // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
+        self.quiet = None;
+        let before = self.published;
+        self.on_frame_gpu(d3d, frame, ring, epoch, region);
+        // Only a frame that was published is what the glass shows.
+        self.last_seen = remember(self.published != before, seen, self.last_seen.take());
+    }
+
+    /// Keeps a copy of a frame that is about to be dropped unchecked and arms the timer for the end of the quiet spell.
+    /// `false` when it could not (no timer, no texture): the frame must then be checked like any other.
+    ///
+    /// The frame is copied (`CopyResource`, GPU only, region-sized) and not held: a held `FrameView` pins one of the
+    /// pool's three buffers for up to `recheck_100ns`, and a busy window could then starve the pool (DWM drops frames
+    /// when none is free, and nothing says it sends the latest one when one comes back). The copy costs a few
+    /// microseconds of GPU time per dropped frame and only happens inside a quiet spell.
+    fn hold_skipped(&mut self, d3d: &D3d, frame: &FrameView, region: Region, epoch: u64) -> bool {
+        let (Some(timer), Some((quiet_at, _))) = (self.timer, self.quiet) else { return false };
+        if self.kept_texture.as_ref().map(|(size, _)| *size) != Some(frame.size) {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `desc` is a live local the call writes into.
+            unsafe { frame.texture.GetDesc(&mut desc) };
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = 0;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: a valid description and a live out pointer.
+            if unsafe { d3d.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.is_err() {
+                return false;
+            }
+            let Some(texture) = texture else { return false };
+            self.kept_texture = Some((frame.size, texture));
+        }
+        let Some((_, kept)) = &self.kept_texture else { return false };
+        // SAFETY: both textures are live, on this device, of the same size and format.
+        unsafe { d3d.context.CopyResource(kept, &frame.texture) };
+        let deadline = quiet_at.saturating_add(self.recheck_100ns);
+        let held = Held { time: frame.time, region, size: frame.size, epoch };
+        if let Some(delay) = self.held.on_skip(held, deadline, qpc_100ns()) {
+            timer.arm(delay);
+        }
+        true
+    }
+
+    /// The kept frame (if any) is stale: forget it and cancel the timer.
+    fn drop_held(&mut self) {
+        if self.held.on_frame() {
+            if let Some(timer) = self.timer {
+                timer.disarm();
+            }
+        }
+    }
+
+    /// The timer fired (a pool thread): the kept frame has had its interval, check it and publish it like a frame that
+    /// just arrived.
+    fn on_deadline(&mut self) {
+        if self.stop.is_set() {
+            return;
+        }
+        let held = match self.held.on_deadline(qpc_100ns()) {
+            Due::Nothing => return,
+            Due::Wait(delay) => {
+                if let Some(timer) = self.timer {
+                    timer.arm(delay);
+                }
+                return;
+            }
+            Due::Check(held) => held,
+        };
+        let (ring, epoch, live) = {
+            let t = lock(&self.shared.target);
+            (t.ring.clone(), t.epoch, t.live)
+        };
+        let region = *lock(&self.shared.region);
+        // A pause (new epoch), a resume (restart), a region change or a parked session make the kept frame stale.
+        let Some(ring) = ring.filter(|_| {
+            live && epoch == held.epoch
+                && held.region == region
+                && !self.shared.restart.load(Ordering::Acquire)
+                && frame_fit(held.size, held.size, region) == Fit::Fits
+        }) else {
+            return;
+        };
+        let Some(texture) = self.kept_texture.as_ref().filter(|(size, _)| *size == held.size).map(|(_, t)| t.clone()) else {
+            return;
+        };
+        let view = FrameView { texture, size: held.size, content: held.size, time: held.time, dirty_count: None, skipped_before: 0 };
+        self.quiet = None;
+        // The owner dropped what it was shown: the kept frame is published whatever it looks like.
+        if self.shared.forget.swap(false, Ordering::Acquire) {
+            self.last_seen = None;
+        }
+        let d3d = self.d3d.clone();
+        let first = self.published == 0;
+        self.check_and_publish(&d3d, &view, &ring, epoch, region, first);
+        // A check that said "same pixels" was made now on the newest frame the capture delivered: the next quiet spell
+        // starts now, not at the time stamp of the kept frame.
+        if self.quiet.is_some() {
+            self.quiet = Some((qpc_100ns(), region));
         }
     }
 
@@ -423,6 +560,9 @@ pub struct WindowFeed {
     /// Set before the session is dropped: the handler that is running leaves its wait for the GPU, so dropping the
     /// session (which waits for that handler) does not wait for the GPU.
     stop: Arc<Event>,
+    /// The timer for the frame kept after a quiet check ([`Handler::hold_skipped`]); cancelled and waited for in
+    /// [`stop`](Self::stop), before the handler goes.
+    timer: Option<OneShot>,
 }
 
 impl WindowFeed {
@@ -489,7 +629,22 @@ impl WindowFeed {
         counters.reset_closed();
         *lock(&shared.target) = Target { ring: ring.clone(), epoch, live: true };
         let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
-        let mut handler = Handler {
+        // The timer that ends a quiet spell ([`Handler::hold_skipped`]): made once for the session, armed only while a
+        // dropped frame waits. Without a timer no frame is ever dropped unchecked.
+        let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
+        let timer = if gpu.is_some() && pixel_gate && recheck_100ns > 0 {
+            let slot = slot.clone();
+            OneShot::new(move || {
+                if let Some(cell) = slot.get().and_then(Weak::upgrade) {
+                    lock(&cell.0).on_deadline();
+                }
+            })
+            .map_err(|e| log::warn!("feed: no recheck timer, every frame is checked: {e}"))
+            .ok()
+        } else {
+            None
+        };
+        let handler = Handler {
             shared: shared.clone(),
             counters,
             wake,
@@ -506,7 +661,13 @@ impl WindowFeed {
             recheck_100ns,
             probe,
             stop: stop.clone(),
+            d3d: d3d.clone(),
+            held: Recheck::default(),
+            kept_texture: None,
+            timer: timer.as_ref().map(OneShot::handle),
         };
+        let handler = Arc::new(HandlerCell(Mutex::new(handler)));
+        let _ = slot.set(Arc::downgrade(&handler));
         let item = steps.time("capture item", || item_for_window(hwnd))?;
         // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session
         // then delivers nothing more, and the owner needs to hear of it (it cannot tell that from an idle desktop).
@@ -528,11 +689,12 @@ impl WindowFeed {
                     every_frame: false,
                     dirty_report: true,
                 },
-                move |d3d, frame| handler.on_frame(d3d, frame),
+                move |d3d, frame| lock(&handler.0).on_frame(d3d, frame),
             )
         })?;
         Ok(Self {
             shared,
+            timer,
             session: Some(session),
             ring,
             // The device and the ring belong to the feed from here on: they are parked with it.
@@ -625,6 +787,9 @@ impl WindowFeed {
     pub fn stop(&mut self) {
         self.stop.set();
         self.session = None;
+        // No due time, and a callback that runs (it sees `stop` and leaves) has finished: no handler call starts after
+        // this returns, from the timer either.
+        self.timer = None;
         if let Some((item, token)) = self.closed_hook.take() {
             let _ = item.RemoveClosed(token);
         }

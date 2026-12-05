@@ -117,6 +117,11 @@ impl Status {
 /// and not `BatteriesAreShortTerm`. A UPS on the serial or USB port shows up as a battery in `GetSystemPowerStatus`, but
 /// its capabilities say "short term" (and a desktop that only has the UPS has no system battery at all): the item stays
 /// hidden for it.
+///
+/// Known limit: the flag is machine-wide. A laptop that also has a USB UPS attached may report `BatteriesAreShortTerm`
+/// and so hide the item although it has its own battery. Telling them apart needs the per-battery
+/// `BATTERY_IS_SHORT_TERM` capability (SetupAPI over `GUID_DEVCLASS_BATTERY`, then `IOCTL_BATTERY_QUERY_INFORMATION` on
+/// each battery), which is not done here.
 pub fn system_battery(batteries_present: bool, batteries_are_short_term: bool) -> bool {
     batteries_present && !batteries_are_short_term
 }
