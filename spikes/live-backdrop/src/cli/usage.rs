@@ -26,6 +26,12 @@ usage: live-backdrop [options]
   --anim-play K,K|all|none
                        mirror-thumbs: which animations play (open,hide,close,minimize,restore,
                        maximize,restore-down; default all, approved by the owner by eye). --test anim-window adds the kinds of its --anim-events
+  --anim-lead F|measured
+                       mirror-thumbs: how far ahead of the compositor tick the poses are evaluated, in
+                       compositor frames (default: the library's, 1.5; F may be negative: the lead sweep
+                       of the latency calibration). measured: the landing latency estimated on this
+                       mirror plus --anim-offset-ms (seed -1 frame until a first animation has given one)
+  --anim-offset-ms MS  with --anim-lead measured: the offset added to the landing estimate (default 0)
   --shadows on|off     mirror-thumbs: grow every thumbnail by its DWM shadow (default on; off is the
                        negative control of --test shadow)
   --occlude on|off     mirror-thumbs: drop the windows under an opaque window that covers the glass

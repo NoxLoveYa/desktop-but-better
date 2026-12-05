@@ -13,7 +13,8 @@ pub use dbb_win::{
 };
 use dbb_win::window::{hide, show, HideMethod};
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::HWND,
+    Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
     System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
         Input::KeyboardAndMouse::{
@@ -25,10 +26,9 @@ use windows::Win32::{
             BringWindowToTop, DispatchMessageW, GetForegroundWindow, GetSystemMetrics,
             GetWindowLongPtrW, GetWindowThreadProcessId, MsgWaitForMultipleObjects, PeekMessageW,
             SetCursorPos, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SwitchToThisWindow,
-            SystemParametersInfoW, TranslateMessage, GWL_EXSTYLE, HWND_TOPMOST, MSG, PM_REMOVE,
-            QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-            SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            TranslateMessage, GWL_EXSTYLE, HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         },
     },
 };
@@ -127,19 +127,12 @@ pub fn raise_topmost(hwnd: HWND) {
     };
 }
 
-/// The work area of the primary monitor (the monitor without the taskbar) as
-/// `(left, top, right, bottom)`.
-pub fn work_area() -> Option<(i32, i32, i32, i32)> {
-    let mut r = RECT::default();
-    unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut r as *mut RECT as *mut c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    }
-    .ok()?;
+/// The work area of `monitor` (the monitor without the taskbar) as `(left, top, right, bottom)`.
+pub fn work_area_of(monitor: &MonitorInfo) -> Option<(i32, i32, i32, i32)> {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `info` is a live local with `cbSize` set; a stale handle makes the call fail.
+    unsafe { GetMonitorInfoW(HMONITOR(monitor.handle as *mut c_void), &mut info) }.as_bool().then_some(())?;
+    let r = info.rcWork;
     Some((r.left, r.top, r.right, r.bottom))
 }
 

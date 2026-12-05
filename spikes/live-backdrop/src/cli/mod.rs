@@ -6,7 +6,10 @@ mod tests;
 
 use std::path::PathBuf;
 
-use dbb_win::backdrop::{anim::curves::Event, HideMode};
+use dbb_win::backdrop::{
+    anim::{curves::Event, settings::DEFAULT_LEAD},
+    HideMode, Lead,
+};
 
 use crate::{harness::layout::Bar, sources::SourceKind};
 
@@ -93,9 +96,28 @@ impl Default for AnimArgs {
     }
 }
 
+/// `--anim-lead`: how far ahead of the tick the mirror evaluates its poses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeadArg {
+    /// The library's own (`DEFAULT_LEAD`).
+    Product,
+    /// `--anim-lead F`: a fixed lead of F compositor frames (the lead sweep of the owner session).
+    Fixed(f64),
+    /// `--anim-lead measured`: the landing estimate plus `--anim-offset-ms`.
+    Measured,
+}
+
+/// The seed of `--anim-lead measured` (compositor frames, before the first burst has an estimate): the
+/// design's "today's best" (docs/live-backdrop.md, "Run-time latency calibration").
+pub const MEASURED_SEED_FRAMES: f64 = -1.0;
+
 /// What the harness asks of the library's thumbnail mirror (`dbb_win::backdrop::MirrorOptions`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MirrorArgs {
+    /// `--anim-lead`.
+    pub lead: LeadArg,
+    /// `--anim-offset-ms`: the offset of `--anim-lead measured`, ms (default 0).
+    pub offset_ms: f64,
     /// `--anim off`: the window animations do not play (the negative control of the animation
     /// acceptance test).
     pub anim: bool,
@@ -117,9 +139,22 @@ pub struct MirrorArgs {
     pub skip: Vec<String>,
 }
 
+impl MirrorArgs {
+    /// The library's lead option for these arguments.
+    pub fn lead(&self) -> Lead {
+        match self.lead {
+            LeadArg::Product => DEFAULT_LEAD,
+            LeadArg::Fixed(frames) => Lead::Fixed { frames },
+            LeadArg::Measured => Lead::Measured { offset_ms: self.offset_ms, seed_frames: MEASURED_SEED_FRAMES },
+        }
+    }
+}
+
 impl Default for MirrorArgs {
     fn default() -> Self {
         Self {
+            lead: LeadArg::Product,
+            offset_ms: 0.0,
             anim: true,
             play: None,
             shadows: true,
@@ -160,6 +195,18 @@ fn kind_list(name: &str, v: &str) -> Result<Vec<Event>, String> {
             .collect(),
     }
 }
+/// `measured`, or a number of compositor frames (negative allowed, at most 10 either way).
+fn lead_arg(v: &str) -> Result<LeadArg, String> {
+    if v == "measured" {
+        return Ok(LeadArg::Measured);
+    }
+    v.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite() && f.abs() <= 10.0)
+        .map(LeadArg::Fixed)
+        .ok_or_else(|| format!("--anim-lead wants measured or a number of frames (at most 10 either way), not {v}"))
+}
+
 fn pair<T: std::str::FromStr>(name: &str, v: &str) -> Result<(T, T), String> {
     let bad = || format!("{name} wants two numbers like 640,300, not {v}");
     let (a, b) = v.split_once(',').ok_or_else(bad)?;
@@ -348,6 +395,15 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                 }
             }
             "--anim" => out.mirror.anim = on_off("--anim", &value("--anim")?)?,
+            "--anim-lead" => out.mirror.lead = lead_arg(&value("--anim-lead")?)?,
+            "--anim-offset-ms" => {
+                let v = value("--anim-offset-ms")?;
+                out.mirror.offset_ms = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite() && f.abs() <= 100.0)
+                    .ok_or_else(|| format!("--anim-offset-ms wants a number of milliseconds (at most 100 either way), not {v}"))?;
+            }
             "--anim-play" => out.mirror.play = Some(kind_list("--anim-play", &value("--anim-play")?)?),
             "--shadows" => out.mirror.shadows = on_off("--shadows", &value("--shadows")?)?,
             "--occlude" => out.mirror.occlude = on_off("--occlude", &value("--occlude")?)?,

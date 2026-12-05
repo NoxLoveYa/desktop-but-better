@@ -57,11 +57,12 @@ use crate::{
         support::{dump::write_bmp, watch::RegionWatcher},
         Report, TestEnv,
     },
-    sources::snapshot::grab_monitor,
+    sources::{mirror::lead_text, snapshot::grab_monitor},
     stage::{Content, Stage},
 };
 
 mod checks;
+mod landing;
 mod rig;
 
 use checks::*;
@@ -115,6 +116,8 @@ struct Recorded {
     after: Vec<u8>,
     screen: Vec<Timed>,
     mirror: Vec<Timed>,
+    /// What the landing probe and DWM's timing said during the event (LC2).
+    landing: landing::EventLanding,
 }
 
 /// The worst frame of a (kind, event), for the pictures.
@@ -144,6 +147,8 @@ struct Pooled {
     /// was half done (ms after the call, `half_change_ms`): is the start of DWM's animation tied to the
     /// frame phase?
     phase_half: Vec<(f64, f64)>,
+    /// The landing probe's records of the events, and DWM's timing at their starts.
+    landing: landing::LandingPool,
 }
 
 struct Rig<'a> {
@@ -191,11 +196,11 @@ pub fn run(env: &TestEnv) -> Report {
         },
     ));
     rep.line(format!(
-        "refresh {} Hz (frame {:.2} ms); glass fps cap {} (ticks at most that often; 0 = every compositor frame); lead {} frame(s); region {}x{} at ({}, {}); blur sigma {} px; bar x{}",
+        "refresh {} Hz (frame {:.2} ms); glass fps cap {} (ticks at most that often; 0 = every compositor frame); lead {}; region {}x{} at ({}, {}); blur sigma {} px; bar x{}",
         mon.refresh_hz,
         env.period_ms(),
         env.args.effective_fps_cap(),
-        anim_settings::DEFAULT_LEAD_FRAMES,
+        lead_text(env.args.mirror.lead()),
         region.w,
         region.h,
         region.x,
@@ -274,6 +279,8 @@ pub fn run(env: &TestEnv) -> Report {
     // Whatever the stage's own open animation and the glass's cloak did is over before anything is measured.
     env.sleep(1000);
     env.registry.check("running");
+    // The tracker's landing probe records every tick of the recorded events (off again for the cost check).
+    rig.tracker.probe.set_trace(true);
 
     let mut problems = Vec::new();
     let mut aborted = false;
@@ -370,6 +377,7 @@ pub fn run(env: &TestEnv) -> Report {
         drop(rig);
         return finish(rep);
     }
+    rig.tracker.probe.set_trace(false);
     cost_checks(&mut rep, &rig);
     env.registry.check("running");
     drop(rig);

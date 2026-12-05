@@ -46,7 +46,7 @@ use super::report::{
 };
 use crate::{
     harness::os::{
-        cursor_pos, force_foreground, foreground, hwnd_from_value, set_cloak, work_area,
+        cursor_pos, force_foreground, foreground, hwnd_from_value, set_cloak, work_area_of,
         MonitorInfo,
     },
     measure::{
@@ -212,7 +212,8 @@ pub fn run(env: &TestEnv) -> Report {
     ));
     rep.line("not measured: snap (Win+Left needs the keyboard and acts on the foreground window), the settings matrix (the person's settings are not changed), the minimise end point with the Windows taskbar hidden (hiding it would change the shell)");
 
-    let work = work_area().unwrap_or((mon.x, mon.y, mon.x + mon.w as i32, mon.y + mon.h as i32));
+    // The work area of the monitor under test (`--monitor`), not the primary's.
+    let work = work_area_of(&mon).unwrap_or((mon.x, mon.y, mon.x + mon.w as i32, mon.y + mon.h as i32));
     let stage_area = Region {
         x: work.0,
         y: work.1,

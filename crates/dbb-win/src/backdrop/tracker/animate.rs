@@ -8,11 +8,12 @@ use super::{
     exit::{deferred_rebuild_due, under_of},
     is_iconic, is_zoomed, ThumbTracker,
 };
-use crate::monitor::monitor_at;
+use crate::{clock::qpc_100ns, monitor::monitor_at};
 use super::super::{
     anim::{
         curves::curves_for,
         eligibility::animates,
+        probe::LandingRecord,
         Animation, Kind as AnimKind,
     },
     geometry::{Margin, Rect},
@@ -218,6 +219,8 @@ impl ThumbTracker {
             self.sync_clock();
             return;
         }
+        // The sample of the previous tick's update, if its mirror frame has come.
+        self.take_landing();
         // The time of the compositor frame the clock woke for, not of this handler (a thread hop
         // later, by a varying amount), plus the lead.
         let tick = self
@@ -225,11 +228,13 @@ impl ThumbTracker {
             .as_ref()
             .map_or(0, |c| c.tick_at.load(Ordering::SeqCst));
         let at = if tick > 0 {
-            tick + self.options.anim.lead_100ns(self.frame_ms)
+            tick + self.lead_100ns()
         } else {
             self.frame_time()
         };
         let over = self.animator.expire(at);
+        // This is the last tick of the burst: the clock parks after it.
+        let burst_over = self.animator.is_empty();
         // A window that left is gone first (a last full-opacity pose for it would show for a
         // frame).
         let mut rebuild = false;
@@ -259,6 +264,45 @@ impl ThumbTracker {
         } else {
             self.sync_clock();
         }
+        if burst_over {
+            self.end_burst();
+        } else if tick > 0 {
+            // The update calls have returned: from now on the first mirror frame is the one it landed in.
+            let posted_at = qpc_100ns();
+            self.shared.probe.arm(tick, posted_at);
+            self.last_arm = Some((tick, posted_at));
+            self.shared.stats.probe_arms.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes the landing sample of the tick armed last (the probe has it, or the mirror has not shown a
+    /// frame since) into the burst, and into the trace when the spike asks for one.
+    fn take_landing(&mut self) {
+        let Some((tick_at, posted_at)) = self.last_arm.take() else {
+            return;
+        };
+        let landing = self.shared.probe.take();
+        if let Some(l) = landing {
+            self.estimate.sample(l, self.frame_ms);
+            let s = &self.shared.stats;
+            s.landing_samples.store(self.estimate.accepted(), Ordering::Relaxed);
+            s.landing_rejected.store(self.estimate.rejected(), Ordering::Relaxed);
+        }
+        if self.shared.probe.tracing() {
+            self.shared.probe.record(LandingRecord { tick_at, posted_at, landing });
+        }
+    }
+
+    /// The animation burst is over (the last animation ended, or the mirror paused): its samples fold into
+    /// the estimate, and the probe stops waiting. The only place the estimate changes.
+    pub(super) fn end_burst(&mut self) {
+        self.take_landing();
+        self.estimate.end_burst(self.frame_ms);
+        self.shared.probe.clear();
+        self.shared
+            .stats
+            .landing_est_100ns
+            .store(self.estimate.current().unwrap_or(i64::MIN), Ordering::Relaxed);
     }
 
     /// A window moved or resized: a maximise or restore-down morph starts, or its thumbnail is

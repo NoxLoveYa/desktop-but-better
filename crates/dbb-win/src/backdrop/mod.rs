@@ -54,7 +54,7 @@ pub mod tracker;
 pub mod win_events;
 pub mod windows_set;
 
-pub use anim::settings::{AnimOptions, KindSwitches};
+pub use anim::settings::{AnimOptions, KindSwitches, Lead};
 pub use error::{BackdropError, Result};
 pub use frame::{BackdropFrame, FrameData};
 pub use fullscreen::{FullscreenChange, FullscreenWatcher};
