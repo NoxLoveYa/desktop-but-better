@@ -39,6 +39,7 @@ use windows::Win32::{
 };
 
 use super::autohide::{self, Machine};
+use super::dodge;
 use super::items::{self, Item, Slot};
 use super::layout::{self, Frame, Kind, Pose};
 use super::menus::{self, Anchor, Request};
@@ -234,6 +235,8 @@ struct Shared {
     reordered: bool,
     /// A slide ended before its time (mode change, target gone): where follow thinks the dock is may be wrong.
     slide_cut: bool,
+    /// The foreground window as `app.rs` last read it (`dodge::read`): what an auto-hiding dock judges its cover by.
+    front: dodge::Front,
 }
 
 impl Shared {
@@ -354,6 +357,7 @@ impl DockUi {
                 slots: Vec::new(),
                 reordered: false,
                 slide_cut: false,
+                front: dodge::Front::default(),
             },
             views: Vec::new(),
             animations: true,
@@ -433,6 +437,17 @@ impl DockUi {
     /// place (`dock.space = autohide`). Its refraction source is paused then.
     pub fn is_paused(&self, bar: &BarWindow) -> bool {
         self.sliding_to(bar).is_some() || self.views.iter().find(|v| v.bar == bar.hwnd()).is_some_and(|v| v.ah.is_some_and(|m| !m.is_settled_shown()))
+    }
+
+    /// The foreground window changed, moved, hid or showed (`dodge::read`): every auto-hiding dock judges whether it
+    /// covers its glass on its own monitor and hides or comes back accordingly (after the leave time, see `autohide`).
+    pub fn set_front(&mut self, bars: &mut [BarWindow], front: dodge::Front) {
+        if self.shared.front == front {
+            return;
+        }
+        self.shared.front = front;
+        each(&mut self.views, bars, |v, b| v.sync_cover(b, front));
+        self.sync_timer();
     }
 
     /// A fullscreen app runs (or stopped running) on the monitor of dock `bar`: its reveal trigger is not there.
@@ -760,7 +775,7 @@ impl View {
         self.compute_frame();
         let Some(g) = self.geom else { return Placed::NotRegistered };
         // The mode first: a dock that is hidden is placed below the edge from its first frame.
-        self.sync_autohide();
+        self.sync_autohide(sh.front);
         let (placed, strip) = placement::layout_with(bar, monitor, &self.settings, self.dpi, &g.metrics, self.glass_piece(), self.offset());
         self.strip = strip;
         if strip.is_some() {
@@ -768,6 +783,8 @@ impl View {
             self.sync_trigger();
             // A drag the new items ended no longer holds the dock.
             self.sync_hold(bar);
+            // The glass is somewhere else (another monitor, another size): what covers it may be another window.
+            self.sync_cover(bar, sh.front);
         }
         placed
     }
@@ -784,9 +801,31 @@ impl View {
         self.ah.is_some_and(|m| m.is_hidden())
     }
 
-    /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden; one that was on the screen hides
-    /// when the cursor is not on it (after the leave time); leaving the mode brings it back.
-    fn sync_autohide(&mut self) {
+    /// The glass at rest (not slid, not magnified) in screen pixels; `None` before the dock is placed.
+    fn rest_glass(&self) -> Option<Rect> {
+        let (strip, g) = (self.strip?, self.geom?);
+        let (w, p) = (window_rect(strip, &g.metrics), super::piece(&g.metrics).rect);
+        Some(Rect { left: w.left + p.left, top: w.top + p.top, right: w.left + p.right, bottom: w.top + p.bottom })
+    }
+
+    /// Does the foreground window `front` cover this dock? `None` when the front says nothing or the dock is not placed.
+    fn covered_by(&self, front: dodge::Front) -> Option<bool> {
+        self.rest_glass().and_then(|glass| dodge::judge(front, glass))
+    }
+
+    /// The foreground window is `front` (or this dock's glass is somewhere else): tells the rule whether it covers it.
+    fn sync_cover(&mut self, bar: &mut BarWindow, front: dodge::Front) {
+        let Some(cover) = self.covered_by(front) else { return };
+        let out = self.ah.as_mut().map(|m| m.cover(cover));
+        if let Some(out) = out {
+            self.apply_out(bar, out);
+        }
+    }
+
+    /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden (it comes up when nothing covers
+    /// it, see [`View::sync_cover`]); one that was on the screen hides when the foreground window covers it and the
+    /// cursor is not on it (after the leave time); leaving the mode brings it back.
+    fn sync_autohide(&mut self, front: dodge::Front) {
         match (autohide::enabled(self.settings.space), self.ah.is_some()) {
             (true, false) => {
                 // Without the trigger there would be no way to bring the dock back: no autohide then.
@@ -800,7 +839,12 @@ impl View {
                 let fresh = self.strip.is_none();
                 // The inputs are set without stepping: the one `settle` decides on the timer (stepping them one by one
                 // arms it at the first call and the answer is lost).
-                let mut m = if fresh { Machine::new(true) } else { Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held) };
+                let cover = self.covered_by(front).unwrap_or(true);
+                let mut m = if fresh {
+                    Machine::new(true)
+                } else {
+                    Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held, cover)
+                };
                 let out = m.settle();
                 log::info!("dock autohide: on ({})", if fresh { "starts hidden" } else { "hides after the cursor leaves" });
                 self.ah = Some(m);
@@ -1069,8 +1113,9 @@ impl View {
             log::warn!("dock: {e}");
         }
         self.after_place(sh, bar);
-        // The glass has another width: so has the trigger.
+        // The glass has another width: so has the trigger, and what covers it may be another window.
         self.sync_trigger();
+        self.sync_cover(bar, sh.front);
     }
 
     /// After the window is placed: its sprite bounds, icons, content, input region.
@@ -1710,6 +1755,7 @@ mod tests {
             slots: Vec::new(),
             reordered: false,
             slide_cut: false,
+            front: dodge::Front::default(),
         };
         sh.rebuild();
         sh

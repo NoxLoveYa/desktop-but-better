@@ -15,6 +15,7 @@
 //! raised icons while the cursor is on the dock.
 
 pub mod autohide;
+pub mod dodge;
 pub mod follow;
 pub mod input;
 pub mod items;

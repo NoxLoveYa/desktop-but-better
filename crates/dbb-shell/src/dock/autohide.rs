@@ -3,17 +3,21 @@
 //! Not `ABM_SETAUTOHIDEBAREX`: explorer's auto-hide taskbar owns the bottom slot while the guard runs, and the call is
 //! never made on an edge we do not own. The dock floats like `overlay` and reveals itself:
 //!
+//! - it wants to hide only while the foreground window covers it (`cover`, judged by [`dodge`](super::dodge)): windows
+//!   behind it, the desktop, Start or a window on the other monitor in focus leave it shown, and a dock that is hidden
+//!   comes back when the cover ends;
 //! - hidden, it is slid below the monitor's bottom edge ([`placement::slid`](super::placement::slid), the slide of
 //!   W13) and takes no input; a 1 px topmost [`trigger`](super::trigger) window along the bottom edge of the monitor
 //!   is the only window of ours there;
-//! - the cursor entering the trigger (`WM_MOUSEMOVE`, once per entry) reveals it; the trigger and the dock both count
-//!   as "over";
-//! - when the cursor is neither over the trigger nor the dock, and nothing holds the dock (a drag of a pinned icon, one
-//!   of its menus), it hides [`LEAVE_MS`] later (one one-shot timer for all docks).
+//! - the cursor entering the trigger (`WM_MOUSEMOVE`, once per entry) reveals it even under a cover; the trigger and
+//!   the dock both count as "over";
+//! - when the foreground covers it, the cursor is neither over the trigger nor the dock, and nothing holds the dock (a
+//!   drag of a pinned icon, one of its menus), it hides [`LEAVE_MS`] later (one one-shot timer for all docks). A dock
+//!   that nothing covers does not hide.
 //!
-//! [`Machine`] is the pure rule: it takes what happened (`over`, `hold`, the timer, the end of the slide) and answers
-//! with an [`Out`]: where the slide goes and what to do with the timer. `ui.rs` does the rest. Nothing wakes up while
-//! the dock is hidden and the cursor is elsewhere: the trigger window gets no message then.
+//! [`Machine`] is the pure rule: it takes what happened (`cover`, `over`, `hold`, the timer, the end of the slide) and
+//! answers with an [`Out`]: where the slide goes and what to do with the timer. `ui.rs` does the rest. Nothing wakes up
+//! while the dock is hidden and the cursor is elsewhere: the trigger window gets no message then.
 //!
 //! Not done (macOS reveals for a bouncing icon): the dock does not reveal itself for an app that wants attention or
 //! starts; the user's own click is what starts apps, and the dock is revealed then.
@@ -79,18 +83,20 @@ pub struct Machine {
     held: bool,
     /// The leave timer runs.
     armed: bool,
+    /// The foreground window covers the dock ([`dodge::judge`](super::dodge::judge)): without it the dock does not hide.
+    cover: bool,
 }
 
 impl Machine {
     /// A dock that starts hidden (a new dock in this mode) or shown (the mode was switched on while it was there: it hides
-    /// when the cursor is not on it, see [`Machine::settle`]).
+    /// when something covers it and the cursor is not on it, see [`Machine::settle`]). Covered until told otherwise.
     pub fn new(hidden: bool) -> Self {
-        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false }
+        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false, cover: true }
     }
 
     /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.
-    pub fn with(hidden: bool, over: bool, held: bool) -> Self {
-        Self { over, held, ..Self::new(hidden) }
+    pub fn with(hidden: bool, over: bool, held: bool, cover: bool) -> Self {
+        Self { over, held, cover, ..Self::new(hidden) }
     }
 
     pub fn phase(&self) -> Phase {
@@ -108,7 +114,7 @@ impl Machine {
     }
 
     fn wants_shown(&self) -> bool {
-        self.over || self.held
+        self.over || self.held || !self.cover
     }
 
     /// The rule after any input has changed.
@@ -147,6 +153,13 @@ impl Machine {
     /// A drag or a menu of the dock began (`true`) or ended.
     pub fn hold(&mut self, held: bool) -> Out {
         self.held = held;
+        self.step()
+    }
+
+    /// The foreground window covers the dock (`true`) or no longer does. A cover that begins away from the dock starts the
+    /// leave time (the dock hides after it); a cover that ends brings a hidden dock back and cancels the time.
+    pub fn cover(&mut self, cover: bool) -> Out {
+        self.cover = cover;
         self.step()
     }
 
@@ -346,11 +359,107 @@ mod tests {
         assert_eq!(m.hold(false), Out::NONE);
         assert_eq!(m.settle(), Out::NONE, "the machine thinks the timer runs");
         // Setting the inputs without stepping and settling asks for it once.
-        let mut m = Machine::with(false, false, false);
+        let mut m = Machine::with(false, false, false, true);
         assert_eq!(m.settle(), ARM);
-        let mut over = Machine::with(false, true, false);
+        let mut over = Machine::with(false, true, false, true);
         assert_eq!(over.settle(), Out::NONE);
-        let mut held = Machine::with(false, false, true);
+        let mut held = Machine::with(false, false, true, true);
         assert_eq!(held.settle(), Out::NONE);
+    }
+
+    // --- the cover rule (dock::dodge) ---------------------------------------------------------------------------
+
+    #[test]
+    fn a_dock_that_nothing_covers_never_hides() {
+        // Switched into the mode with nothing in front of it: no timer.
+        let mut m = Machine::with(false, false, false, false);
+        assert_eq!(m.settle(), Out::NONE);
+        // The cursor coming and going changes nothing: the dock is not on its way out.
+        assert_eq!(m.over(true), Out::NONE);
+        assert_eq!(m.over(false), Out::NONE);
+        assert_eq!(m.hold(true), Out::NONE);
+        assert_eq!(m.hold(false), Out::NONE);
+        assert_eq!(m.timer(), Out::NONE);
+        assert!(m.is_settled_shown());
+    }
+
+    #[test]
+    fn a_cover_that_begins_away_from_the_dock_hides_it_after_the_leave_time() {
+        let mut m = Machine::with(false, false, false, false);
+        m.settle();
+        assert_eq!(m.cover(true), ARM);
+        assert_eq!(m.cover(true), Out::NONE, "armed once");
+        assert_eq!(m.timer(), Out { slide: Some(HIDDEN), timer: Timer::Keep });
+        assert_eq!(m.done(), Out::NONE);
+        assert!(m.is_hidden());
+    }
+
+    #[test]
+    fn a_cover_that_begins_with_the_cursor_on_the_dock_waits_for_it_to_leave() {
+        let mut m = Machine::with(false, true, false, false);
+        m.settle();
+        assert_eq!(m.cover(true), Out::NONE, "the cursor is on the dock");
+        assert_eq!(m.over(false), ARM);
+        assert_eq!(m.timer().slide, Some(HIDDEN));
+    }
+
+    #[test]
+    fn a_cover_that_ends_while_the_dock_is_hidden_brings_it_back() {
+        let mut m = Machine::new(true);
+        assert_eq!(m.cover(false), REVEAL, "the focus moved to the desktop or to a window that misses the dock");
+        assert_eq!(m.done(), Out::NONE);
+        assert!(m.is_settled_shown());
+        // And it stays when the cursor has nothing to do with it.
+        assert_eq!(m.over(false), Out::NONE);
+        assert_eq!(m.timer(), Out::NONE);
+    }
+
+    #[test]
+    fn a_cover_that_ends_while_it_hides_turns_it_around_and_while_the_timer_runs_cancels_it() {
+        let mut m = Machine::with(false, false, false, true);
+        assert_eq!(m.settle(), ARM);
+        assert_eq!(m.cover(false), CANCEL, "the leave time was running");
+        assert_eq!(m.timer(), Out::NONE, "a late timer does not hide it");
+        let mut hiding = Machine::with(false, false, false, true);
+        hiding.settle();
+        hiding.timer();
+        assert_eq!(hiding.phase(), Phase::Hiding);
+        assert_eq!(hiding.cover(false), REVEAL);
+    }
+
+    #[test]
+    fn a_dock_revealed_by_the_edge_under_a_cover_hides_again_after_the_leave_time() {
+        let mut m = Machine::new(true);
+        assert_eq!(m.over(true), REVEAL, "the cursor touched the bottom edge");
+        m.done();
+        assert_eq!(m.cover(true), Out::NONE, "still covered, still hovered");
+        assert_eq!(m.over(false), ARM);
+        assert_eq!(m.timer().slide, Some(HIDDEN));
+    }
+
+    #[test]
+    fn a_dock_revealed_by_the_edge_stays_when_the_cover_ended_meanwhile() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        m.done();
+        assert_eq!(m.cover(false), Out::NONE);
+        assert_eq!(m.over(false), Out::NONE, "the rule says show: no leave time");
+        assert_eq!(m.timer(), Out::NONE);
+        assert!(m.is_settled_shown());
+        // The cover comes back while the cursor is away: it hides after the leave time.
+        assert_eq!(m.cover(true), ARM);
+    }
+
+    #[test]
+    fn a_menu_or_a_drag_holds_the_dock_under_a_cover_and_the_cover_ending_changes_nothing_then() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        m.done();
+        m.hold(true);
+        m.over(false);
+        assert_eq!(m.cover(true), Out::NONE);
+        assert_eq!(m.cover(false), Out::NONE);
+        assert_eq!(m.cover(true), Out::NONE);
+        assert_eq!(m.hold(false), ARM, "the hold ends away from the dock under a cover");
     }
 }

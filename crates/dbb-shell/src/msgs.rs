@@ -49,6 +49,9 @@ pub const WM_APP_NETWORK: u32 = WM_APP + 16;
 /// open battery popover read the state again. The level, the power source and the energy saver arrive as
 /// `WM_POWERBROADCAST` and need no post.
 pub const WM_APP_BATTERY: u32 = WM_APP + 17;
+/// The foreground window changed, or moved, hid or showed (the fullscreen watcher's hooks post it): an auto-hiding dock
+/// reads the foreground window and judges whether it covers the dock (`dock::dodge`).
+pub const WM_APP_FOREGROUND: u32 = WM_APP + 18;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -72,6 +75,7 @@ static BACKDROP_PENDING: AtomicBool = AtomicBool::new(false);
 static AUDIO_PENDING: AtomicBool = AtomicBool::new(false);
 static NETWORK_PENDING: AtomicBool = AtomicBool::new(false);
 static BATTERY_PENDING: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -155,6 +159,16 @@ pub fn post_battery() {
 /// The handler calls this first, so a change during the handler queues the next message.
 pub fn take_battery() {
     BATTERY_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_FOREGROUND`] unless one is already queued. Callable from any thread (the fullscreen watcher's).
+pub fn post_foreground() {
+    post_once(&FOREGROUND_PENDING, WM_APP_FOREGROUND);
+}
+
+/// The handler calls this first, so a change during the handler queues the next message.
+pub fn take_foreground() {
+    FOREGROUND_PENDING.store(false, Ordering::Release);
 }
 
 /// A retry trigger for refraction sources (unlock, console reconnect).
@@ -315,6 +329,7 @@ mod tests {
             WM_APP_AUDIO,
             WM_APP_NETWORK,
             WM_APP_BATTERY,
+            WM_APP_FOREGROUND,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

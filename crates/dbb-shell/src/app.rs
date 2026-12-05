@@ -42,6 +42,7 @@ use crate::bar::render;
 use crate::refraction_triggers::{self, Triggers};
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
+use crate::dock::dodge;
 use crate::dock::follow::{self, Follow};
 use crate::dock::placement;
 use crate::dock::{wm as dock_wm, DockUi};
@@ -247,6 +248,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_WAKE => wake_app(),
         WM_APP_MONITORS => with_app(tag, |a| a.on_monitors()),
         WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
+        msgs::WM_APP_FOREGROUND => with_app(tag, |a| a.on_foreground()),
         WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
         WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
         // A refraction source has a frame, or its capture closed.
@@ -753,6 +755,7 @@ impl App {
         crate::trace::timed("sync fronts", || self.sync_fronts());
         self.restart_watchers();
         self.on_fullscreen();
+        self.on_foreground();
         crate::trace::mark("start_bars ends");
         self.open_boot_popover();
     }
@@ -908,6 +911,7 @@ impl App {
         self.reconcile();
         self.restart_watchers();
         self.on_fullscreen();
+        self.on_foreground();
         // A display change is a retry trigger for a refraction source that failed.
         self.retry_refraction();
     }
@@ -947,6 +951,16 @@ impl App {
         }
         self.apply_z_order();
         self.update_follow();
+    }
+
+    /// The foreground window changed, moved, hid or showed (the fullscreen watcher's hooks), or the docks or monitors
+    /// changed: the auto-hiding docks judge whether the foreground window covers them (`dock::dodge`).
+    fn on_foreground(&mut self) {
+        msgs::take_foreground();
+        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
+        if !self.docks.is_empty() {
+            self.dock_ui.set_front(&mut self.docks, dodge::read());
+        }
     }
 
     fn on_restore_timer(&mut self) {
@@ -1364,6 +1378,7 @@ impl App {
             self.reconcile();
             self.restart_watchers();
             self.on_fullscreen();
+            self.on_foreground();
         } else if plan.layout {
             self.layout_all();
             // A taller or smaller strip covers other pixels of the wallpaper.

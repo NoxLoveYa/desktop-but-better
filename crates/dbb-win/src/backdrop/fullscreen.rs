@@ -129,11 +129,13 @@ impl FullscreenWatcher {
         ignore: Vec<isize>,
         on_change: impl Fn(FullscreenChange) + Send + 'static,
     ) -> Result<Self> {
-        Self::start_many(vec![monitor], ignore, on_change)
+        Self::start_many(vec![monitor], ignore, on_change, || {})
     }
 
     /// One watcher (one thread) for several monitors: `on_change` runs when the answer of any of them flips,
-    /// with the new state of that monitor.
+    /// with the new state of that monitor. `on_foreground` runs for every event that can change what the foreground
+    /// window is or where it is (a foreground change, or its show, hide, minimise, cloak or the end of a move or
+    /// resize), flip or not, on the watcher's thread: the dock's auto-hide rule reads the foreground window then.
     ///
     /// The hooks hear the foreground window alone ([`Scope::Foreground`]): the rule is about the foreground
     /// window, so a system-wide hook for show, hide, location and the rest only costs wake-ups.
@@ -141,6 +143,7 @@ impl FullscreenWatcher {
         monitors: Vec<MonitorInfo>,
         ignore: Vec<isize>,
         on_change: impl Fn(FullscreenChange) + Send + 'static,
+        on_foreground: impl Fn() + Send + 'static,
     ) -> Result<Self> {
         let watcher = WinEventWatcher::start_scoped(Scope::Foreground, move || {
             let mut states: Vec<Option<isize>> =
@@ -152,6 +155,10 @@ impl FullscreenWatcher {
                 // The fullscreen window of any monitor, or the foreground window, is the candidate of this event.
                 if !states.iter().any(|s| relevant(kind, h, *s)) {
                     return;
+                }
+                // The start of a move or resize changes nothing: its end is what the dock waits for.
+                if kind != Kind::MoveSizeStart {
+                    on_foreground();
                 }
                 for (monitor, state) in monitors.iter().zip(states.iter_mut()) {
                     let now = current(monitor, &ignore).map(|a| a.hwnd);
