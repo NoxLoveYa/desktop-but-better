@@ -256,8 +256,12 @@ captured alone with `CreateForWindow`. The glass is above the mirror in z-order,
   of it, so the capture delivered a frame per compositor frame (582 glass frames in 10 s) while no pixel of the region
   changed. Cropping each thumbnail's `rcSource` to the part under the region changed nothing (582 and 583 frames: DWM
   reports the whole thumbnail anyway), and was dropped. `backdrop::gate::ChangeGate` fixes it on the capture thread
-  (GPU path): the frame is copied to a scratch texture, `GenerateMips` runs, mip 3 (1/8 per side, 102 x 13 texels) goes to
-  a staging texture and is mapped on the capture thread (never the UI thread); a frame whose texels are within 3 levels of
+  (GPU path): the frame is copied into the top left of a scratch texture padded to a multiple of 8 (exact 2 x 2 averages
+  on odd sizes; plain mips skipped rows: 111 -> 55 -> 27 -> 13), `GenerateMips` runs, mip 3 (1/8 per side, 103 x 14 texels
+  for 822 x 111) goes to a staging texture; a fence signalled behind the copy is waited for (with the feed's stop event, so
+  stopping the feed never waits for the GPU) before the map, on the capture thread (never the UI thread); regions above
+  1 MP are not gated; the shell's `frame_dropped` hook (stale region, failed upload) makes the handler forget the last
+  published picture; a frame whose texels are within 3 levels of
   the last *published* frame's (same region) is dropped (`SourceCounters::clean` and `unchanged`). The first version hashed
   the texels quantised to 6 bits: texels on a quantisation edge flipped by one level all the time and one frame in five
   still got through, so the comparison is a tolerance against the last published frame (a slow fade is shown once it has

@@ -6,9 +6,14 @@
 //! them different). The gate reduces each frame on the GPU and compares what is left with the frame
 //! last published:
 //!
-//! 1. the frame is copied into a scratch texture with a mip chain, `GenerateMips` fills it;
+//! 1. the frame is copied into the top left of a scratch texture with a mip chain, whose size is the
+//!    frame's rounded up to a multiple of 8 (every level then halves an even size: exact 2 x 2 averages,
+//!    no source row or column left out; the padding is never written, so it stays the same), and
+//!    `GenerateMips` fills it;
 //! 2. one coarse mip ([`MIP_LEVEL`]: the region at 1/8 of its size, a few thousand texels) is copied
-//!    to a staging texture and mapped, on the capture thread (the UI thread is never involved);
+//!    to a staging texture, a fence is signalled behind that copy, and the capture thread waits for the
+//!    fence (or for the stop event of the feed) before it maps the texels: the map itself never waits
+//!    and the thread never sits inside a driver call that a stop cannot end;
 //! 3. the texels are compared with those of the last published frame: no channel apart by more than
 //!    [`TOLERANCE`] levels means the same picture, and the frame is dropped like a clean one.
 //!
@@ -18,20 +23,75 @@
 //! desktop texels that sit on a quantisation edge flipped by one level all the time and one frame in
 //! five still got through.)
 
-use windows::Win32::Graphics::{
-    Direct3D11::{
-        ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
-        D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RESOURCE_MISC_GENERATE_MIPS,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+use std::cell::Cell;
+
+use windows::{
+    core::Interface,
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Graphics::{
+            Direct3D11::{
+                ID3D11Device5, ID3D11DeviceContext4, ID3D11Fence, ID3D11ShaderResourceView, ID3D11Texture2D,
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ,
+                D3D11_FENCE_FLAG_NONE, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+                D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+            },
+            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+        },
+        System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
     },
-    Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
 };
 
 use super::{capture::D3d, geometry::Region};
 
 /// The mip the frame is compared at: 1/8 of the region's size in each direction (an 822 x 111 region
-/// gives 102 x 13 texels).
+/// gives 103 x 14 texels).
 pub const MIP_LEVEL: u32 = 3;
+
+/// The largest frame (in pixels) that is gated: the gate copies the whole frame into its scratch texture, and a
+/// big glass would pay more for that than a published frame costs. Larger regions are published as the capture
+/// reports them.
+pub const MAX_PIXELS: u64 = 1_000_000;
+
+/// The longest the capture thread waits for the GPU to finish the reduction of one frame. Past it the frame is
+/// published without the comparison.
+const GPU_WAIT_MS: u32 = 500;
+
+/// A Win32 event: the stop event of a feed (manual reset) or the completion event of a fence (auto reset).
+pub struct Event(HANDLE);
+
+// SAFETY: an event handle can be waited on and signalled from any thread.
+unsafe impl Send for Event {}
+// SAFETY: as above.
+unsafe impl Sync for Event {}
+
+impl Event {
+    /// A new, unsignalled event.
+    pub fn new(manual_reset: bool) -> windows::core::Result<Self> {
+        // SAFETY: a plain call; the handle is closed in `Drop`.
+        unsafe { CreateEventW(None, manual_reset, false, None) }.map(Self)
+    }
+
+    /// Signals the event (and leaves it signalled when it is a manual-reset one).
+    pub fn set(&self) {
+        // SAFETY: the handle is live until `Drop`.
+        let _ = unsafe { SetEvent(self.0) };
+    }
+
+    /// Whether the event is signalled now (a manual-reset event stays so).
+    pub fn is_set(&self) -> bool {
+        // SAFETY: as above; a zero timeout only looks.
+        let r = unsafe { WaitForSingleObject(self.0, 0) };
+        r == WAIT_OBJECT_0
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and not used again.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 
 /// The most a colour channel of a texel may differ (in levels of 255) for two frames to count as the
 /// same picture. A pixel of full contrast that changes alone moves its texel at level 3 by 4 levels, so
@@ -45,9 +105,38 @@ pub fn level_for(w: u32, h: u32) -> u32 {
     MIP_LEVEL.min(smallest.ilog2())
 }
 
-/// The size of mip `level` of a `w` x `h` texture (at least 1 x 1).
+/// Whether a frame of `w` x `h` is small enough for the gate ([`MAX_PIXELS`]).
+pub fn gateable(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) <= MAX_PIXELS
+}
+
+/// `w` x `h` rounded up to a multiple of `1 << level` in each direction: the scratch texture's size, whose
+/// every mip down to `level` halves an even size.
+pub fn padded_size(w: u32, h: u32, level: u32) -> (u32, u32) {
+    let m = (1u32 << level) - 1;
+    ((w + m) & !m, (h + m) & !m)
+}
+
+/// The size of mip `level` of the padded scratch texture of a `w` x `h` frame: what is compared.
 pub fn mip_size(w: u32, h: u32, level: u32) -> (u32, u32) {
-    ((w >> level).max(1), (h >> level).max(1))
+    let (pw, ph) = padded_size(w, h, level);
+    (pw >> level, ph >> level)
+}
+
+/// Whether a frame is dropped as showing the picture that was published last: not the first frame, not while a tap
+/// wants every frame, and only when both pictures are known and the same (another region is never the same).
+pub fn gate_drops(seen: Option<&Seen>, last: Option<&Seen>, first: bool, tap: bool) -> bool {
+    !first && !tap && matches!((seen, last), (Some(now), Some(then)) if now.same_picture(then))
+}
+
+/// What the last published picture is after a frame was handled: the frame's own when it was published (what the
+/// glass shows now; unknown, `None`, when it was not reduced), the one before when it was not.
+pub fn remember(published: bool, seen: Option<Seen>, last: Option<Seen>) -> Option<Seen> {
+    if published {
+        seen
+    } else {
+        last
+    }
 }
 
 /// What a frame was reduced to, for which region.
@@ -84,7 +173,8 @@ fn pack(data: &[u8], pitch: usize, w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// The GPU side: a scratch texture with mips, a staging texture for one of them.
+/// The GPU side: a scratch texture with mips, a staging texture for one of them, a fence that says when the
+/// staging copy is done.
 pub struct ChangeGate {
     size: (u32, u32),
     level: u32,
@@ -92,19 +182,26 @@ pub struct ChangeGate {
     view: ID3D11ShaderResourceView,
     staging: ID3D11Texture2D,
     mip: (u32, u32),
+    context: ID3D11DeviceContext4,
+    fence: ID3D11Fence,
+    /// Signalled by `fence` when it reaches the value waited for (auto reset).
+    done: Event,
+    /// The last value signalled on `fence`.
+    signalled: Cell<u64>,
 }
 
 impl ChangeGate {
-    /// A gate for frames of `w` x `h` on the capture device. `None` when the device refuses a texture.
+    /// A gate for frames of `w` x `h` on the capture device. `None` when the device refuses a texture or a fence.
     pub fn new(d3d: &D3d, w: u32, h: u32) -> Option<Self> {
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || !gateable(w, h) {
             return None;
         }
         let level = level_for(w, h);
+        let (pw, ph) = padded_size(w, h, level);
         let sample = DXGI_SAMPLE_DESC { Count: 1, Quality: 0 };
         let scratch_desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
+            Width: pw,
+            Height: ph,
             MipLevels: level + 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -135,7 +232,13 @@ impl ChangeGate {
         let (scratch, staging): (ID3D11Texture2D, ID3D11Texture2D) = (scratch?, staging?);
         // SAFETY: `scratch` is a live texture made with the shader resource bind flag.
         unsafe { d3d.device.CreateShaderResourceView(&scratch, None, Some(&mut view)).ok()? };
-        Some(Self { size: (w, h), level, scratch, view: view?, staging, mip })
+        let device: ID3D11Device5 = d3d.device.cast().ok()?;
+        let context: ID3D11DeviceContext4 = d3d.context.cast().ok()?;
+        let mut fence: Option<ID3D11Fence> = None;
+        // SAFETY: a plain call with a live out pointer.
+        unsafe { device.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence).ok()? };
+        let done = Event::new(false).ok()?;
+        Some(Self { size: (w, h), level, scratch, view: view?, staging, mip, context, fence: fence?, done, signalled: Cell::new(0) })
     }
 
     /// The frame size the gate was made for.
@@ -144,17 +247,39 @@ impl ChangeGate {
     }
 
     /// The reduced picture of `texture` (a frame of [`size`](Self::size) on the same device), tagged
-    /// `region`. Blocks until the GPU has made the mip: call it on the capture thread. `None` when the
-    /// device refuses the copy or the map.
-    pub fn probe(&self, d3d: &D3d, texture: &ID3D11Texture2D, region: Region) -> Option<Seen> {
+    /// `region`. Call it on the capture thread: it waits for the GPU to finish the reduction, on a fence and
+    /// not inside `Map`, and `stop` ends the wait. `None` when `stop` is set, the device refuses the copy, the
+    /// fence or the map, or the GPU takes longer than [`GPU_WAIT_MS`].
+    pub fn probe(&self, d3d: &D3d, texture: &ID3D11Texture2D, region: Region, stop: &Event) -> Option<Seen> {
+        if stop.is_set() {
+            return None;
+        }
         let full = D3D11_BOX { left: 0, top: 0, front: 0, right: self.size.0, bottom: self.size.1, back: 1 };
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: the box lies inside both textures (same size); the subresource numbers are inside the
-        // chains; `mapped` is a live local; the staging texture is unmapped before it is used again.
+        let value = self.signalled.get() + 1;
+        // SAFETY: the box lies inside both textures (the scratch one is at least as big as the frame); the
+        // subresource numbers are inside the chains; the fence and the event are live.
         unsafe {
             d3d.context.CopySubresourceRegion(&self.scratch, 0, 0, 0, 0, texture, 0, Some(&full));
             d3d.context.GenerateMips(&self.view);
             d3d.context.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &self.scratch, self.level, None);
+            self.context.Signal(&self.fence, value).ok()?;
+            self.signalled.set(value);
+            d3d.context.Flush();
+            self.fence.SetEventOnCompletion(value, self.done.0).ok()?;
+        }
+        // The wait holds no lock of the context: the capture runtime and the shared ring use it meanwhile.
+        // SAFETY: both handles are live for the call.
+        let woken = unsafe { WaitForMultipleObjects(&[self.done.0, stop.0], false, GPU_WAIT_MS) };
+        // A stale signal of an earlier value that timed out is told apart by the fence's own count.
+        // SAFETY: a plain call on a live fence.
+        if woken != WAIT_OBJECT_0 || unsafe { self.fence.GetCompletedValue() } < value {
+            return None;
+        }
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: `mapped` is a live local; the staging texture is unmapped before it is used again. The copy is
+        // complete: the map waits for nothing but the runtime's own bookkeeping of it (`DO_NOT_WAIT` is refused
+        // as "still drawing" for a moment after the fence completed, so it is not used).
+        unsafe {
             d3d.context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
         }
         let (w, h) = (self.mip.0 as usize, self.mip.1 as usize);
@@ -192,10 +317,49 @@ mod tests {
     }
 
     #[test]
-    fn a_mip_is_the_size_shifted_and_never_empty() {
-        assert_eq!(mip_size(822, 111, 3), (102, 13));
-        assert_eq!(mip_size(2580, 57, 3), (322, 7));
-        assert_eq!(mip_size(3, 2, 3), (1, 1));
+    fn the_scratch_texture_is_padded_to_a_multiple_of_the_level_and_the_mip_is_exact() {
+        assert_eq!(padded_size(822, 111, 3), (824, 112));
+        assert_eq!(padded_size(824, 112, 3), (824, 112));
+        assert_eq!(padded_size(2580, 57, 3), (2584, 64));
+        assert_eq!(padded_size(5, 7, 0), (5, 7));
+        assert_eq!(padded_size(5, 7, 2), (8, 8));
+        assert_eq!(mip_size(822, 111, 3), (103, 14));
+        assert_eq!(mip_size(2580, 57, 3), (323, 8));
+        assert_eq!(mip_size(8, 8, 3), (1, 1));
+        assert_eq!(mip_size(5, 7, 2), (2, 2));
+    }
+
+    #[test]
+    fn a_big_region_is_not_gated() {
+        assert!(gateable(2580, 57));
+        assert!(gateable(1000, 1000));
+        assert!(!gateable(1001, 1000));
+        assert!(!gateable(3840, 2160));
+        assert!(!gateable(u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn a_frame_is_dropped_only_when_it_shows_the_picture_published_last() {
+        let a = seen(&[1, 2, 3, 255]);
+        let near = seen(&[1 + TOLERANCE, 2, 3, 255]);
+        let far = seen(&[1 + TOLERANCE + 1, 2, 3, 255]);
+        let elsewhere = Seen { region: Region { x: 9, ..region() }, texels: a.texels.clone() };
+        assert!(gate_drops(Some(&near), Some(&a), false, false));
+        assert!(!gate_drops(Some(&far), Some(&a), false, false), "a visible change is published");
+        assert!(!gate_drops(Some(&a), Some(&a), true, false), "the first frame is never gated");
+        assert!(!gate_drops(Some(&a), Some(&a), false, true), "a tap that wants every frame turns the gate off");
+        assert!(!gate_drops(Some(&elsewhere), Some(&a), false, false), "another region forces a publish");
+        assert!(!gate_drops(None, Some(&a), false, false), "a frame that was not reduced is published");
+        assert!(!gate_drops(Some(&a), None, false, false), "nothing published before: nothing to compare with");
+    }
+
+    #[test]
+    fn the_last_picture_changes_only_when_a_frame_is_published() {
+        let (a, b) = (seen(&[1, 2, 3, 255]), seen(&[9, 9, 9, 255]));
+        assert_eq!(remember(false, Some(b.clone()), Some(a.clone())), Some(a.clone()), "not published: unchanged");
+        assert_eq!(remember(false, None, None), None);
+        assert_eq!(remember(true, Some(b.clone()), Some(a.clone())), Some(b), "published: the new one");
+        assert_eq!(remember(true, None, Some(a)), None, "published but not reduced: not known any more");
     }
 
     #[test]
@@ -249,56 +413,107 @@ mod tests {
         assert_eq!(published, 10);
     }
 
+    /// A `w` x `h` frame texture whose pixels are `paint(x, y)` (B, G, R, A).
+    fn frame(d3d: &D3d, w: u32, h: u32, paint: impl Fn(u32, u32) -> [u8; 4]) -> ID3D11Texture2D {
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                data[i..i + 4].copy_from_slice(&paint(x, y));
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+        let mut t = None;
+        // SAFETY: valid description, initial data alive for the call.
+        unsafe { d3d.device.CreateTexture2D(&desc, Some(&init), Some(&mut t)) }.expect("texture");
+        t.expect("texture")
+    }
+
+    /// The gradient the GPU tests draw on.
+    fn gradient(x: u32, y: u32, drift: u8) -> [u8; 4] {
+        [(x / 4) as u8, (y * 2) as u8, 90 + drift, 255]
+    }
+
+    /// A device and a gate for `w` x `h`, or `None` (skipped) without hardware.
+    fn gate_for(w: u32, h: u32) -> Option<(D3d, ChangeGate, Event)> {
+        let Ok(d3d) = D3d::new() else {
+            eprintln!("no D3D11 hardware device: skipped");
+            return None;
+        };
+        let Some(gate) = ChangeGate::new(&d3d, w, h) else {
+            eprintln!("the device refuses the gate textures: skipped");
+            return None;
+        };
+        Some((d3d, gate, Event::new(true).expect("event")))
+    }
+
     /// The GPU half on a real device: the same frame twice is the same picture, a block of 8 x 8 pixels
     /// changed to white is another one wherever it sits, and a one-level drift is not.
     #[test]
     fn the_gpu_reduction_sees_a_block_change_and_ignores_a_repeat() {
-        let Ok(d3d) = D3d::new() else {
-            eprintln!("no D3D11 hardware device: skipped");
-            return;
-        };
         let (w, h) = (822u32, 111u32);
-        let Some(gate) = ChangeGate::new(&d3d, w, h) else {
-            eprintln!("the device refuses the gate textures: skipped");
-            return;
-        };
+        let Some((d3d, gate, stop)) = gate_for(w, h) else { return };
         let region = Region { x: 0, y: 0, w, h };
-        let make = |block: Option<(u32, u32)>, drift: u8| -> ID3D11Texture2D {
-            let mut data = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h {
-                for x in 0..w {
-                    let i = ((y * w + x) * 4) as usize;
-                    data[i..i + 4].copy_from_slice(&[(x / 4) as u8, (y * 2) as u8, 90 + drift, 255]);
-                    if let Some((bx, by)) = block {
-                        if (bx..bx + 8).contains(&x) && (by..by + 8).contains(&y) {
-                            data[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-                        }
-                    }
-                }
-            }
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: w,
-                Height: h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                ..Default::default()
-            };
-            let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
-            let mut t = None;
-            // SAFETY: valid description, initial data alive for the call.
-            unsafe { d3d.device.CreateTexture2D(&desc, Some(&init), Some(&mut t)) }.expect("texture");
-            t.expect("texture")
+        let make = |block: Option<(u32, u32)>, drift: u8| {
+            frame(&d3d, w, h, |x, y| match block {
+                Some((bx, by)) if (bx..bx + 8).contains(&x) && (by..by + 8).contains(&y) => [255; 4],
+                _ => gradient(x, y, drift),
+            })
         };
-        let base = gate.probe(&d3d, &make(None, 0), region).expect("probe");
-        assert_eq!(base.texels.len(), 102 * 13 * 4);
-        assert!(base.same_picture(&gate.probe(&d3d, &make(None, 0), region).expect("probe")));
-        assert!(base.same_picture(&gate.probe(&d3d, &make(None, 1), region).expect("probe")), "one level of drift");
+        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, &stop).expect("probe");
+        let base = probe(&make(None, 0));
+        // 822 x 111 is padded to 824 x 112: 103 x 14 texels at level 3.
+        assert_eq!(base.texels.len(), 103 * 14 * 4);
+        assert!(base.same_picture(&probe(&make(None, 0))));
+        assert!(base.same_picture(&probe(&make(None, 1))), "one level of drift");
         for at in [(100, 50), (0, 0), (814, 103)] {
-            let moved = gate.probe(&d3d, &make(Some(at), 0), region).expect("probe");
-            assert!(!base.same_picture(&moved), "a block at {at:?} must be seen");
+            assert!(!base.same_picture(&probe(&make(Some(at), 0))), "a block at {at:?} must be seen");
+        }
+    }
+
+    /// A set stop event ends the probe at once, before it queues any GPU work; cleared, nothing is left over.
+    #[test]
+    fn a_stopped_probe_returns_nothing() {
+        let (w, h) = (64u32, 32u32);
+        let Some((d3d, gate, stop)) = gate_for(w, h) else { return };
+        let region = Region { x: 0, y: 0, w, h };
+        let t = frame(&d3d, w, h, |x, y| gradient(x, y, 0));
+        stop.set();
+        assert!(gate.probe(&d3d, &t, region, &stop).is_none());
+        let live = Event::new(true).expect("event");
+        assert!(gate.probe(&d3d, &t, region, &live).is_some());
+        assert!(gate.probe(&d3d, &t, region, &live).is_some(), "a second probe waits for its own value");
+    }
+
+    /// On an odd size the mip chain of the frame itself would skip rows and columns (111 -> 55 -> 27 -> 13
+    /// samples bilinearly, some source rows with no weight at all): a one-pixel line must still be seen
+    /// wherever it falls.
+    #[test]
+    fn a_one_pixel_line_is_seen_on_an_odd_size() {
+        let (w, h) = (822u32, 111u32);
+        let Some((d3d, gate, stop)) = gate_for(w, h) else { return };
+        let region = Region { x: 0, y: 0, w, h };
+        let probe = |t: &ID3D11Texture2D| gate.probe(&d3d, t, region, &stop).expect("probe");
+        let base = probe(&frame(&d3d, w, h, |x, y| gradient(x, y, 0)));
+        for row in 0..h {
+            let line = frame(&d3d, w, h, |x, y| if y == row { [255; 4] } else { gradient(x, y, 0) });
+            let seen = probe(&line);
+            // A row where the gradient is white anyway cannot show; none of these is.
+            assert!(!base.same_picture(&seen), "a white row at y={row} must be seen");
+        }
+        for col in 0..w {
+            let line = frame(&d3d, w, h, |x, y| if x == col { [255; 4] } else { gradient(x, y, 0) });
+            assert!(!base.same_picture(&probe(&line)), "a white column at x={col} must be seen");
         }
     }
 }

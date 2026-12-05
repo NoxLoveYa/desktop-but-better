@@ -21,7 +21,7 @@
 //! too, and on the GPU path each published slot is read back for it.
 
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 
@@ -35,9 +35,9 @@ use super::{
     capture::{
         item_for_window, lock, CaptureSession, D3d, FrameView, LocalRect, Reader, SessionOptions,
     },
-    error::Result,
+    error::{win32, Result},
     frame::BackdropFrame,
-    gate::{ChangeGate, Seen},
+    gate::{gate_drops, gateable, remember, ChangeGate, Event, Seen},
     geometry::{valid_rect, Region},
     share::{fill_off_monitor, plan_copies, CopyOp, GpuHandles, RingStats, SharedRing},
     source::{SourceCounters, Wake},
@@ -112,6 +112,9 @@ struct Shared {
     slot: Mutex<Option<BackdropFrame>>,
     spare: Mutex<Vec<u8>>,
     seq: AtomicU64,
+    /// The owner dropped a published frame: the handler forgets what it published last
+    /// ([`WindowFeed::forget_published`]).
+    forget: AtomicBool,
 }
 
 /// Owns the pool-thread side: everything the per-frame closure touches.
@@ -138,13 +141,15 @@ struct Handler {
     gate_refused: Option<(u32, u32)>,
     /// What the frame last published looked like and for which region.
     last_seen: Option<Seen>,
+    /// Set when the feed stops: ends the gate's wait for the GPU and the handling of frames still to come.
+    stop: Arc<Event>,
 }
 
 impl Handler {
-    /// What the frame looks like when reduced ([`ChangeGate`]); `None` when the gate is off, a tap wants the
-    /// pixels of every frame, or the GPU refused the reduction.
+    /// What the frame looks like when reduced ([`ChangeGate`]); `None` when the gate is off, the frame is too big
+    /// for it, a tap wants the pixels of every frame, or the GPU refused the reduction.
     fn probe(&mut self, d3d: &D3d, frame: &FrameView, region: Region) -> Option<Seen> {
-        if !self.pixel_gate || self.tapping() {
+        if !self.pixel_gate || self.tapping() || !gateable(frame.size.0, frame.size.1) {
             return None;
         }
         if self.gate.as_ref().map(ChangeGate::size) != Some(frame.size) {
@@ -157,45 +162,46 @@ impl Handler {
                 return None;
             }
         }
-        self.gate.as_ref()?.probe(d3d, &frame.texture, region)
+        self.gate.as_ref()?.probe(d3d, &frame.texture, region, &self.stop)
     }
 
     fn on_frame(&mut self, d3d: &D3d, frame: &FrameView) {
-        let counters = self.counters.clone();
-        let c = &*counters;
-        c.os_frames.fetch_add(1, Ordering::Relaxed);
-        c.skipped
+        // The feed is stopping (its owner waits for this call): handle nothing more.
+        if self.stop.is_set() {
+            return;
+        }
+        self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .skipped
             .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
         let region = *lock(&self.shared.region);
         let first = self.published == 0;
+        // The glass did not show the frame published last: it is not what the next frame is compared with.
+        if self.shared.forget.swap(false, Ordering::Acquire) {
+            self.last_seen = None;
+        }
         if frame.dirty_count == Some(0) && !first && !self.tapping() {
-            c.clean.fetch_add(1, Ordering::Relaxed);
+            self.counters.clean.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let size_ok = frame.size == (region.w, region.h);
         if !size_ok {
-            c.size_mismatch.fetch_add(1, Ordering::Relaxed);
+            self.counters.size_mismatch.fetch_add(1, Ordering::Relaxed);
         }
         match self.ring.clone() {
             Some(ring) if size_ok => {
                 // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
                 // the pixels of the region before a frame is published and the glass redraws.
                 let seen = self.probe(d3d, frame, region);
-                let same = match (&seen, &self.last_seen) {
-                    (Some(now), Some(then)) => now.same_picture(then),
-                    _ => false,
-                };
-                if same && !first {
-                    c.clean.fetch_add(1, Ordering::Relaxed);
-                    c.unchanged.fetch_add(1, Ordering::Relaxed);
+                if gate_drops(seen.as_ref(), self.last_seen.as_ref(), first, self.tapping()) {
+                    self.counters.clean.fetch_add(1, Ordering::Relaxed);
+                    self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 let before = self.published;
                 self.on_frame_gpu(d3d, frame, &ring, region);
                 // Only a frame that was published is what the glass shows.
-                if self.published != before {
-                    self.last_seen = seen;
-                }
+                self.last_seen = remember(self.published != before, seen, self.last_seen.take());
             }
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
@@ -293,6 +299,9 @@ pub struct WindowFeed {
     ring: Option<Arc<SharedRing>>,
     /// The item and the token of its `Closed` handler (`SourceCounters::closed`).
     closed_hook: Option<(GraphicsCaptureItem, i64)>,
+    /// Set before the session is dropped: the handler that is running leaves its wait for the GPU, so dropping the
+    /// session (which waits for that handler) does not wait for the GPU.
+    stop: Arc<Event>,
 }
 
 impl WindowFeed {
@@ -312,7 +321,9 @@ impl WindowFeed {
             slot: Mutex::new(None),
             spare: Mutex::new(Vec::new()),
             seq: AtomicU64::new(0),
+            forget: AtomicBool::new(false),
         });
+        let stop = Arc::new(Event::new(true).map_err(win32("CreateEventW"))?);
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
         // made on it before the session starts.
         let size = (region.w, region.h);
@@ -365,6 +376,7 @@ impl WindowFeed {
             gate: None,
             gate_refused: None,
             last_seen: None,
+            stop: stop.clone(),
         };
         let item = steps.time("capture item", || item_for_window(hwnd))?;
         // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session
@@ -395,7 +407,14 @@ impl WindowFeed {
             session: Some(session),
             ring,
             closed_hook,
+            stop,
         })
+    }
+
+    /// The owner dropped a frame it took (stale region, failed upload): the next frame is published whatever it
+    /// looks like. Never blocks.
+    pub fn forget_published(&self) {
+        self.shared.forget.store(true, Ordering::Release);
     }
 
     /// A frame waits for [`take`](Self::take). Never blocks.
@@ -429,6 +448,7 @@ impl WindowFeed {
     /// Stops the session (no handler call starts after this returns); the frame already parked
     /// stays available.
     pub fn stop(&mut self) {
+        self.stop.set();
         self.session = None;
         if let Some((item, token)) = self.closed_hook.take() {
             let _ = item.RemoveClosed(token);

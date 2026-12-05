@@ -822,10 +822,11 @@ impl GlassWindow {
         let o = std::sync::atomic::Ordering::Relaxed;
         let behind = source.tracker().and_then(|t| t.last_list.lock().ok().map(|list| list.len())).unwrap_or(0);
         format!(
-            "os frames {}, published {}, clean {}, skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
+            "os frames {}, published {}, clean {} (same pixels {}), skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
             c.os_frames.load(o),
             c.published.load(o),
             c.clean.load(o),
+            c.unchanged.load(o),
             c.skipped.load(o),
             c.size_mismatch.load(o),
             self.refraction.stats.drawn,
@@ -881,6 +882,7 @@ impl GlassWindow {
         let Some(frame) = self.refraction.source.as_mut().and_then(BackdropSource::take) else { return };
         if self.refraction.region != Some(frame.region) {
             self.refraction.stats.stale += 1;
+            self.drop_source_frame();
             return;
         }
         match self.refraction.machine.phase() {
@@ -895,7 +897,9 @@ impl GlassWindow {
                     self.poll_luma(now);
                 }
                 let uploaded = self.render.as_mut().is_some_and(|r| r.upload(frame));
-                if uploaded {
+                if !uploaded {
+                    self.drop_source_frame();
+                } else {
                     self.refraction.pace.done(now);
                     self.backdrop_new = true;
                     // A dock animation presents a frame at every compositor frame: this one rides on the next of them
@@ -909,6 +913,13 @@ impl GlassWindow {
                 }
             }
             Phase::Paused | Phase::Dwm => {}
+        }
+    }
+
+    /// A frame the source published was not put on the glass: the source must not compare the next one with it.
+    fn drop_source_frame(&mut self) {
+        if let Some(source) = self.refraction.source.as_mut() {
+            source.frame_dropped();
         }
     }
 

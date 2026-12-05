@@ -214,6 +214,8 @@ pub struct Args {
     pub runs: u32,
     pub steps: u32,
     pub secs: Option<u64>,
+    /// `--no-cursor`: idle leaves the cursor alone (no parking, no mouse phases).
+    pub no_cursor: bool,
     pub stage: StageKind,
     pub run_secs: Option<u64>,
     pub out: PathBuf,
@@ -242,6 +244,7 @@ impl Default for Args {
             runs: 30,
             steps: 12,
             secs: None,
+            no_cursor: false,
             stage: StageKind::None,
             run_secs: None,
             out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out"),
@@ -414,6 +417,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--runs" => out.runs = number("--runs", &value("--runs")?)?,
             "--steps" => out.steps = number("--steps", &value("--steps")?)?,
             "--secs" => out.secs = Some(number("--secs", &value("--secs")?)?),
+            "--no-cursor" => out.no_cursor = true,
             "--stage" => {
                 out.stage = match value("--stage")?.as_str() {
                     "none" => StageKind::None,

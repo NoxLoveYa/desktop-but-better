@@ -586,6 +586,12 @@ impl BackdropSource for ThumbnailMirror {
         }
     }
 
+    fn frame_dropped(&mut self) {
+        if let Some(feed) = self.feed.as_ref() {
+            feed.forget_published();
+        }
+    }
+
     fn suspend(&mut self) {
         // The capture session first (no more frames, the pool thread is gone when it returns),
         // then the thumbnails: with nothing registered DWM has nothing to update for the mirror. The tracker is not

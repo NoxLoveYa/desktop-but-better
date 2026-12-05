@@ -70,6 +70,8 @@ pub struct LiveStats {
     pub skipped: u64,
     /// Frames without a dirty rectangle (not read).
     pub clean: u64,
+    /// Frames with dirty rectangles whose pixels equal the frame published last (counted in `clean` too).
+    pub unchanged: u64,
     /// Frames put on the glass.
     pub drawn: u64,
     /// Frames dropped because the bubble had moved on (another region).
@@ -207,8 +209,8 @@ fn stats_block(ui: &mut egui::Ui, s: &PanelStats) {
                         ui.end_row();
                         ui.label("");
                         ui.label(format!(
-                            "frames {} from the OS, {} published, {} drawn, {} stale, {} unchanged, {} skipped",
-                            c.os_frames, c.published, c.drawn, c.stale, c.clean, c.skipped
+                            "frames {} from the OS, {} published, {} drawn, {} stale, {} unchanged ({} of them same pixels), {} skipped",
+                            c.os_frames, c.published, c.drawn, c.stale, c.clean, c.unchanged, c.skipped
                         ));
                     }
                     None => {

@@ -148,6 +148,11 @@ pub trait BackdropSource {
     /// Gives a CPU frame's buffer back so the next one does not allocate.
     fn recycle(&mut self, _bgra: Vec<u8>) {}
 
+    /// The owner dropped a frame it took (another region than the current one, or the upload failed): what the
+    /// glass shows is not what the source last published. A source that compares frames with the last published
+    /// one (the pixel gate) forgets that one, so the next frame is published whatever it looks like.
+    fn frame_dropped(&mut self) {}
+
     /// The counters the source updates.
     fn counters(&self) -> Arc<SourceCounters>;
 

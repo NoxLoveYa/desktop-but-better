@@ -71,6 +71,7 @@ impl Live {
             published: c.published(),
             skipped: c.skipped.load(Ordering::Relaxed),
             clean: c.clean.load(Ordering::Relaxed),
+            unchanged: c.unchanged(),
             drawn: self.drawn,
             stale: self.stale,
             last_age: std::time::Duration::from_nanos(self.last_age_100ns.max(0) as u64 * 100),

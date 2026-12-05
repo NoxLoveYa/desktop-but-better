@@ -71,6 +71,7 @@ usage: live-backdrop [options]
   --runs N             runs of drag / anim (default 30)
   --steps N            steps per run of drag / anim (default 12)
   --secs N             idle: seconds per phase (default 10); purity: seconds (default 30)
+  --no-cursor          idle: do not move the cursor (skips the mouse phases)
   --stage none|bars|anim|drag
                        a stage window behind the glass without a test (default none)
   --run-secs N         without --test: exit after N seconds (default: until Ctrl+C)

@@ -64,8 +64,11 @@ pub fn run(env: &TestEnv) -> Report {
     ));
     // "Mouse still" means still and away from the glass: a cursor over the bar would make
     // the window answer hit-test messages (the bar covers whatever is at the top).
-    let saved_cursor = cursor_pos();
-    park_cursor(env);
+    let touch_cursor = !env.args.no_cursor;
+    let saved_cursor = if touch_cursor { cursor_pos() } else { None };
+    if touch_cursor {
+        park_cursor(env);
+    }
     // Let start-up work settle: first frame presented, shader caches, the surface.
     thread::sleep(Duration::from_millis(1500));
     env.registry.check("running");
@@ -91,24 +94,26 @@ pub fn run(env: &TestEnv) -> Report {
         net - app
     ));
 
-    let mouse = measure(env, &me, None, || move_cursor(env, secs, false));
-    report_window(&rep, &cal, "mouse moving elsewhere", &mouse);
-    rep.check(
-        "mouse elsewhere: 0 glass frames",
-        mouse.glass_frames == 0,
-        format!("{} glass frames", mouse.glass_frames),
-    );
+    if touch_cursor {
+        let mouse = measure(env, &me, None, || move_cursor(env, secs, false));
+        report_window(&rep, &cal, "mouse moving elsewhere", &mouse);
+        rep.check(
+            "mouse elsewhere: 0 glass frames",
+            mouse.glass_frames == 0,
+            format!("{} glass frames", mouse.glass_frames),
+        );
 
-    // The cursor over the glass window: the window answers a hit-test message for every
-    // move. Reported, not judged (the bar is click-through outside its shape).
-    let over = measure(env, &me, None, || move_cursor(env, secs, true));
-    report_window(&rep, &cal, "mouse moving over the glass window", &over);
-    rep.check(
-        "mouse over the glass: 0 glass frames",
-        over.glass_frames == 0,
-        format!("{} glass frames", over.glass_frames),
-    );
-    park_cursor(env);
+        // The cursor over the glass window: the window answers a hit-test message for every
+        // move. Reported, not judged (the bar is click-through outside its shape).
+        let over = measure(env, &me, None, || move_cursor(env, secs, true));
+        report_window(&rep, &cal, "mouse moving over the glass window", &over);
+        rep.check(
+            "mouse over the glass: 0 glass frames",
+            over.glass_frames == 0,
+            format!("{} glass frames", over.glass_frames),
+        );
+        park_cursor(env);
+    }
 
     match Stage::start(&env.registry, elsewhere_rect(&env.layout, &env.monitor), Content::Stripe(0)) {
         Ok(stage) => {
