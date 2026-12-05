@@ -62,6 +62,9 @@ pub struct Palette {
     pub toggle_off: Color32,
     /// The 1 px line round the window.
     pub hairline: Color32,
+    /// The scroll bar's thumb (white about 30 %), and while the pointer is on it.
+    pub scroll: Color32,
+    pub scroll_hot: Color32,
     /// The opaque page behind everything, used only when the glass is not available.
     pub page: Color32,
     /// Popups (the open list of a dropdown) are opaque so the text stays readable over any backdrop.
@@ -94,6 +97,8 @@ pub fn palette(dark: bool) -> Palette {
             track: Color32::from_white_alpha(64),
             toggle_off: Color32::from_white_alpha(66),
             hairline: Color32::from_white_alpha(46),
+            scroll: Color32::from_white_alpha(77),
+            scroll_hot: Color32::from_white_alpha(128),
             page: Color32::from_rgb(30, 30, 35),
             popup: Color32::from_rgb(52, 52, 60),
         }
@@ -117,6 +122,8 @@ pub fn palette(dark: bool) -> Palette {
             track: Color32::from_black_alpha(55),
             toggle_off: Color32::from_black_alpha(55),
             hairline: Color32::from_black_alpha(40),
+            scroll: Color32::from_black_alpha(77),
+            scroll_hot: Color32::from_black_alpha(128),
             page: Color32::from_rgb(238, 238, 243),
             popup: Color32::from_rgb(250, 250, 252),
         }
@@ -164,6 +171,8 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.interact_size.y = 26.0;
         s.spacing.slider_width = 160.0;
         s.spacing.combo_height = 360.0;
+        // The page's scroll bar is our own (`ui::scrollbar`); egui's top and bottom fades would tint the glass.
+        s.spacing.scroll.fade.strength = 0.0;
         for (style, size) in [(TextStyle::Body, 13.0), (TextStyle::Button, 13.0), (TextStyle::Small, 11.5), (TextStyle::Heading, 20.0)] {
             s.text_styles.insert(style, regular(size));
         }

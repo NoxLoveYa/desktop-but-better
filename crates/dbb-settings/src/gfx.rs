@@ -83,7 +83,11 @@ fn attributes(glass: bool, dark: bool, position: Option<PhysicalPosition<i32>>) 
         .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
         .with_no_redirection_bitmap(glass);
     if glass {
-        a = a.with_decorations(false).with_corner_preference(CornerPreference::Round);
+        // Winit's "undecorated" window keeps WS_CAPTION | WS_BORDER | WS_SIZEBOX and only zeroes the non-client area in
+        // WM_NCCALCSIZE, so on Windows 11 DWM still draws its 1 px border and rounds the corners at the HWND's edge,
+        // which here is the outer edge of the shadow margin. No border colour and no DWM rounding: the only outline is
+        // our own rounded one, and the margin shows nothing but our shadow.
+        a = a.with_decorations(false).with_border_color(None).with_corner_preference(CornerPreference::DoNotRound);
     }
     if let Some(p) = position {
         // A placed window is a dev check on another monitor: it must not take the foreground from the owner's work.

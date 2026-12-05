@@ -3,6 +3,7 @@
 
 pub mod icons;
 pub mod pages;
+pub mod scrollbar;
 pub mod shadow;
 pub mod theme;
 pub mod widgets;
@@ -12,7 +13,9 @@ use std::path::PathBuf;
 use dbb_config::{Pin, Settings};
 use dbb_settings::{page::Page, rows::Value};
 use dbb_win::glyph::Glyph;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder};
+use egui::{
+    scroll_area::ScrollBarVisibility, Align2, Color32, CornerRadius, CursorIcon, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+};
 
 use theme::Palette;
 
@@ -61,11 +64,13 @@ pub struct UiState {
     pub clock_custom: bool,
     /// The text of that field.
     pub clock_text: String,
+    /// The page's overlay scroll bar.
+    pub scroll: scrollbar::ScrollBar,
 }
 
 impl UiState {
     pub fn new(page: Page) -> Self {
-        Self { page, confirm_reset: false, clock_custom: false, clock_text: String::new() }
+        Self { page, confirm_reset: false, clock_custom: false, clock_text: String::new(), scroll: scrollbar::ScrollBar::default() }
     }
 }
 
@@ -169,10 +174,20 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
     let mut side_ui = ui.new_child(UiBuilder::new().max_rect(side.shrink2(egui::vec2(8.0, 0.0))));
     sidebar(&mut side_ui, state, pal, out);
 
-    let mut main_ui = ui.new_child(UiBuilder::new().max_rect(main.shrink2(egui::vec2(CONTENT_PAD, 0.0))));
-    ScrollArea::vertical().auto_shrink(false).show(&mut main_ui, |ui| {
+    // The page scrolls under an overlay bar (`scrollbar.rs`) in the gutter at the right edge. The scroll area reaches the
+    // window's edge (the wheel works over the gutter) but the content keeps `CONTENT_PAD` on both sides, so no card ever
+    // lies under the bar and the padding is symmetric.
+    let track = scrollbar::track(full, DRAG_H);
+    let near = scrollbar::near_strip(full, track);
+    let wanted = state.scroll.drag(ui, track);
+    let mut main_ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(egui::pos2(main.min.x + CONTENT_PAD, main.min.y), main.max)));
+    let mut area = ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = wanted {
+        area = area.vertical_scroll_offset(y);
+    }
+    let scrolled = area.show(&mut main_ui, |ui| {
         // `set_max_width` also widens: never past what the window leaves.
-        ui.set_max_width(ui.available_width().min(CONTENT_MAX_W));
+        ui.set_max_width((ui.available_width() - CONTENT_PAD).min(CONTENT_MAX_W));
         ui.add_space(22.0);
         ui.label(RichText::new(state.page.title()).font(theme::bold(20.0)));
         ui.add_space(4.0);
@@ -184,6 +199,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
         pages::show(ui, state, view, out);
         ui.add_space(24.0);
     });
+    let (offset, view, content) = (scrolled.state.clamped_offset().y, scrolled.inner_rect.height(), scrolled.content_size.y);
+    state.scroll.paint(ui, track, near, pal, offset, view, content);
 
     if glass {
         window_buttons(ui, full, pal, out);

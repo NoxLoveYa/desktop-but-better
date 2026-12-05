@@ -73,12 +73,14 @@ impl Page {
     }
 }
 
-/// The command line: `dbb-settings [--page <name>] [--monitor secondary]`.
+/// The command line: `dbb-settings [--page <name>] [--monitor secondary] [--scroll-to <points>]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub page: Option<Page>,
     /// `--monitor secondary`: open on the second monitor (a dev switch).
     pub secondary_monitor: bool,
+    /// `--scroll-to <points>`: scroll the page this far down and keep the scroll bar shown (a dev switch for captures).
+    pub scroll_to: Option<u32>,
 }
 
 /// Parses the arguments after the program name. `--page general` and `--page=general` both work; anything else is an
@@ -97,6 +99,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 return Err(format!("unknown monitor: {m} (only \"secondary\" is known)"));
             }
             out.secondary_monitor = true;
+            continue;
+        }
+        let scroll = if a == "--scroll-to" {
+            Some(it.next().map(String::as_str).ok_or("--scroll-to needs a number of points")?)
+        } else {
+            a.strip_prefix("--scroll-to=")
+        };
+        if let Some(v) = scroll {
+            out.scroll_to = Some(v.parse().map_err(|_| format!("--scroll-to needs a whole number of points, not \"{v}\""))?);
             continue;
         }
         let value = if a == "--page" {
@@ -139,7 +150,11 @@ mod tests {
 
     #[test]
     fn page_argument_forms() {
-        assert_eq!(parse_args(&[]).unwrap(), Args { page: None, secondary_monitor: false });
+        assert_eq!(parse_args(&[]).unwrap(), Args { page: None, secondary_monitor: false, scroll_to: None });
+        assert_eq!(parse_args(&args(&["--scroll-to", "300"])).unwrap().scroll_to, Some(300));
+        assert_eq!(parse_args(&args(&["--scroll-to=0"])).unwrap().scroll_to, Some(0));
+        assert!(parse_args(&args(&["--scroll-to"])).is_err());
+        assert!(parse_args(&args(&["--scroll-to", "far"])).is_err());
         let both = parse_args(&args(&["--monitor", "secondary", "--page=dock"])).unwrap();
         assert_eq!((both.page, both.secondary_monitor), (Some(Page::Dock), true));
         assert!(parse_args(&args(&["--monitor=primary"])).is_err());

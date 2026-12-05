@@ -56,6 +56,8 @@ pub struct App {
     page: Option<Page>,
     /// Dev switch (`--monitor secondary`): open on the secondary monitor.
     secondary: bool,
+    /// Dev switch (`--scroll-to`): scroll the page this far and keep the scroll bar shown.
+    scroll_to: Option<u32>,
     proxy: EventLoopProxy<UserEvent>,
     run: Option<Running>,
     /// Why the window could not be opened.
@@ -63,8 +65,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(page: Option<Page>, secondary: bool, proxy: EventLoopProxy<UserEvent>) -> Self {
-        Self { page, secondary, proxy, run: None, failure: None }
+    pub fn new(page: Option<Page>, secondary: bool, scroll_to: Option<u32>, proxy: EventLoopProxy<UserEvent>) -> Self {
+        Self { page, secondary, scroll_to, proxy, run: None, failure: None }
     }
 }
 
@@ -75,7 +77,12 @@ impl ApplicationHandler<UserEvent> for App {
         }
         el.set_control_flow(ControlFlow::Wait);
         match Running::new(el, &self.proxy, self.page.unwrap_or(Page::General), self.secondary) {
-            Ok(run) => self.run = Some(run),
+            Ok(mut run) => {
+                if let Some(y) = self.scroll_to {
+                    run.ui.scroll.dev_scroll_to(y as f32);
+                }
+                self.run = Some(run);
+            }
             Err(e) => {
                 log::error!("settings window: {e}");
                 self.failure = Some(e);
