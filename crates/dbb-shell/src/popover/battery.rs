@@ -20,7 +20,10 @@ use dbb_win::{
     text::TextStyle,
 };
 
-use super::{measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_PLATE};
+use super::{
+    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+    VK_UP, Z_ICON, Z_PLATE,
+};
 use crate::battery::{detail, glyph_for, mode_label, saver_label, title};
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -65,6 +68,8 @@ pub struct Layout {
     pub mode: Option<IRect>,
     pub saver: IRect,
     pub settings: IRect,
+    /// The pin button, at the right end of the level block.
+    pub pin: IRect,
 }
 
 impl Layout {
@@ -72,7 +77,7 @@ impl Layout {
     pub fn new(dpi: u32, widths: Widths, mode: bool) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
         let sides = 2 * (pad + inset);
-        let conn_min = sides + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection;
+        let conn_min = sides + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection + pin_room(dpi);
         let info_min = sides + widths.label + px(style::HINT_GAP, dpi) + widths.value;
         let action_min = sides + widths.action;
         let w = px(MIN_W, dpi).max(conn_min).max(info_min).max(action_min).min(px(MAX_W, dpi).max(px(MIN_W, dpi)));
@@ -89,7 +94,7 @@ impl Layout {
         let saver = next(px(style::ROW_H, dpi));
         let sep2 = next(px(style::SEPARATOR_H, dpi));
         let settings = next(px(style::ROW_H, dpi));
-        Self { w, h: y + pad, connection, separators: [sep1, sep2], mode, saver, settings }
+        Self { w, h: y + pad, connection, separators: [sep1, sep2], mode, saver, settings, pin: pin_box(connection, dpi) }
     }
 
     /// Whether a point of the glass is on the one control, the settings row.
@@ -275,7 +280,7 @@ impl Content for Battery {
             win.clear_quad(QUAD_ICON);
         }
         let text_x = c.x as f32 + inset + icon + px(CONN_GAP, dpi) as f32;
-        let text_room = (room as f32 - icon - px(CONN_GAP, dpi) as f32).max(1.0) as u32;
+        let text_room = (room as f32 - icon - px(CONN_GAP, dpi) as f32 - pin_room(dpi) as f32).max(1.0) as u32;
         let (label_h, hint_h) = (measure("0", &label).1, measure("0", &hint).1);
         let top = c.y as f32 + (c.h as f32 - (label_h + hint_h) as f32) / 2.0;
         put_text(win, TEXT_TITLE, &title(&self.state), label.with_max_width(text_room), [origin[0] + text_x, origin[1] + top], pal.text);
@@ -354,6 +359,16 @@ impl Content for Battery {
     }
 
     fn closed(&mut self, _: CloseReason) {}
+}
+
+impl Pinnable for Battery {
+    fn id(&self) -> &'static str {
+        "battery"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +487,41 @@ mod tests {
             assert!(!l.on_settings(x, y), "{r:?} is shown only");
         }
         assert!(!l.on_settings(0, 0));
+    }
+
+    #[test]
+    fn the_pin_button_ends_the_level_block_and_leaves_its_text_room() {
+        for (dpi, connection) in [(96, 100), (96, 5000), (144, 120), (192, 100)] {
+            let l = Layout::new(dpi, Widths { connection, label: 80, value: 60, action: 90 }, true);
+            let pin = l.pin;
+            assert_eq!((pin.x + pin.w, pin.w), (l.connection.x + l.connection.w, px(super::super::PIN_BTN, dpi)), "flush right");
+            assert!(pin.y >= l.connection.y && pin.y + pin.h <= l.connection.y + l.connection.h);
+            // The text starts after the icon and is `connection` wide while the popover is not at its maximum.
+            let text_x = l.connection.x + px(style::ROW_PAD_X, dpi) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi);
+            if l.w < px(MAX_W, dpi) {
+                assert!(text_x + connection <= pin.x, "{text_x} + {connection} reaches {pin:?}");
+            }
+            let [x, y] = pin.centre();
+            assert!(!l.on_settings(x as i32, y as i32));
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_pin_pins_and_a_pinned_popover_stays_open_when_the_settings_row_opens_the_page() {
+        let v = popover(laptop(83, Some(Mode::Balanced)));
+        let (pin_at, row_at) = (screen(&v, v.layout.pin), screen(&v, v.layout.settings));
+        let mut p = super::super::pin::Pin::new(v, false);
+        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        assert_eq!(p.take_pin_request(), Some(true));
+        assert!(calls().is_empty());
+        p.event(Event::MouseDown { x: row_at.0, y: row_at.1, primary: true });
+        let r = p.event(Event::MouseUp { x: row_at.0, y: row_at.1, primary: true });
+        assert_eq!(calls(), ["open ms-settings:powersleep"]);
+        assert!(!r.close, "pinned: the page opens and the popover stays");
+        // The battery going away still closes it.
+        system(Status::default());
+        assert!(p.external_changed().close);
     }
 
     #[test]

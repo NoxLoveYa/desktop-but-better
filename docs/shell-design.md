@@ -184,6 +184,23 @@ that time, and a UI that makes the device on its own thread would block for it.
 | Top bar input | `DesktopButBetter.Input` | `WS_POPUP`; ex `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST \| WS_EX_NOREDIRECTIONBITMAP` | none | Window region = glass shape (`HitTest::shape_to`) |
 | Dock, dock input (one pair in total) | `DesktopButBetter.Dock`, `...Input` | same | same | same; the input region grows over the magnification headroom while the cursor is on the dock (W7a) |
 | Menu, popover | `DesktopButBetter.Popup` | `WS_POPUP`; ex `WS_EX_TOOLWINDOW \| WS_EX_TOPMOST \| WS_EX_NOREDIRECTIONBITMAP` (activatable) | Composition only | Whole glass; takes the foreground while open (keyboard), gives it back on close (W11) |
+| Pinned popover | same class | same, plus `WS_EX_NOACTIVATE` on the input window (set when pinned, taken off while the user holds it) | Composition only | Whole glass; mouse only (hover, click, wheel through `MA_NOACTIVATE`) until clicked |
+
+- **Popup host contract** (`popup/`): one **active** popup (a menu or a popover: foreground and mouse capture, closed by an
+  outside click, a focus loss or a display change) and any number of **pinned** popovers, each its own windows and
+  content, in a list (`popup::pin::Hosts`). Opening a popup closes only the active one. Messages are routed by the
+  input window they came from (`Msg { win, raw }`; 0 = every popup). Pinning (`Content::take_pin_request`): the capture
+  is released, the input window gets `WS_EX_NOACTIVATE` and the foreground goes back to the window the user had (when the
+  popup still holds it or nobody does: `should_restore`). A pinned popup is never dismissed by focus loss, an outside
+  press or a system change (the app re-lays it out); a press on it **engages** it: it takes the foreground (the user just
+  clicked us) and the keyboard works until the user goes elsewhere (`Lost::Disengage`, no close); a press holds the
+  mouse capture until the button goes up (a slider drag goes on outside); the pointer leaving is learned from
+  `TrackMouseEvent(TME_LEAVE)` (armed on the first move, no polling). Esc (the content's close) closes it; unpinning
+  makes it the active popup again. `popover::open` for a widget that is pinned closes that popover instead.
+  `popup::sync_pinned(present, fullscreen)` (called on every fullscreen or monitor change) closes the ones on a monitor
+  that is gone and hides the ones on a monitor with a fullscreen app; `popover::relayout_pinned` makes them again at
+  the new scale after a monitor change (from the latest request: the anchor is where the bar item was). Idle cost: none
+  (no timer but the calendar's midnight one, a redraw only on a content or hover change).
 
 - `WS_EX_TOOLWINDOW`: no taskbar button, not in our own dock [V: The Taskbar, "Managing Taskbar Buttons"]; not in
   Alt+Tab [U].
@@ -701,7 +718,7 @@ write keys through its API.
 | WP | Size | Owns | Content | Done when |
 |---|---|---|---|---|
 | **W13** Dock follows the cursor | M | `crates/dbb-shell/src/{dock/follow.rs, cursor_monitor.rs}` | The 4.3 source (S1c's choice); dwell 350 ms (a one-shot timer armed on a monitor change, cancelled when the cursor returns); no move while a mouse button is down or a window move/size runs (`EVENT_SYSTEM_MOVESIZESTART/END`); slide out 200 ms -> `placement::move_to(new)` (one `ABM_SETPOS`) -> slide in 200 ms, by moving the window while a window region clips it to its monitor (a fade instead if S1a found the region does not clip); no move onto a monitor that runs a fullscreen app; the source is installed only with 2+ monitors and `dock.monitor = "follow"`, and paused while a fullscreen app is in front; the default of `dock.monitor` becomes `"follow"`. | Unit tests (dwell state machine with a fake clock, hold rules), clippy; desktop (owner: mouse) |
-| **W12** Calendar and About popovers | M | `crates/dbb-shell/src/popover/{calendar,about}.rs`, the clock click in `top_bar/mod.rs`, the About row in `top_bar/menus.rs` | Calendar: month grid, first weekday from the locale (`LOCALE_IFIRSTDAYOFWEEK`), today highlighted, previous/next month, Esc. About: name, version, licence, a link to `CREDITS.md`. Both on `popup::Host`. | Unit tests (grid for fixed months and locales), clippy; desktop (owner) |
+| **W12** Calendar and About popovers | M | `crates/dbb-shell/src/popover/{calendar,about}.rs`, the clock click in `top_bar/mod.rs`, the About row in `top_bar/menus.rs` | Calendar: month grid, first weekday from the locale (`LOCALE_IFIRSTDAYOFWEEK`), today highlighted, previous/next month, Esc. About: name, version, licence, a link to `CREDITS.md`. Both on `popup::Host`. Every popover can be pinned open (`popover/pin.rs`, `popup/pin.rs`, 4.1). | Unit tests (grid for fixed months and locales), clippy; desktop (owner) |
 | **W15a** Settings window | L | `crates/dbb-settings/**` (new), root `Cargo.toml` (member) | Separate `dbb-settings.exe` (winit + egui + egui-wgpu, as glass-preview); glass base = a `dbb_win::comp` host-backdrop sprite under the egui surface (R1 recipe), fallback the DWM system backdrop; sidebar + content, cards of rows; pages General, Top bar, Dock, Pinned apps (remove, reorder, add from a file picker), Advanced, About; changes apply at once through `dbb-config`; single instance (`--page <name>` activates the running one); opened by "Settings…" and "Dock settings…". Split point: W15a-1 window, glass, General, Top bar, Dock; W15a-2 Pinned apps, Advanced, About. | `cargo test -p dbb-settings` (page rows -> keys), clippy; desktop (owner) |
 | **W15b** Appearance page + preview strip | M | `crates/dbb-settings/src/appearance/**` | Glass mode (from M2), clarity, light/dark, opacity, darkened edge; preview strip: a mini dock drawn by `dbb_glass::Scene` (composite over the wallpaper image) shown as an egui texture on the same device. | Unit tests (control -> key), clippy; one look at the strip (owner) |
 | **T4** Show the Windows taskbar | S | `crates/dbb-taskbar/**`, `crates/dbb/**` (guard side of 3.6), the row in `top_bar/menus.rs` | `DBB_REVEAL_TASKBAR`: reveal until the foreground leaves the taskbar, then hide again; the dbb menu row. | `cargo test -p dbb-taskbar -p dbb`, clippy; desktop (owner) |

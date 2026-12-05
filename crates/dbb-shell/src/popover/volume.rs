@@ -24,8 +24,8 @@ use dbb_win::{
 };
 
 use super::{
-    accent, measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_MARK, Z_PLATE,
+    accent, measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_MARK, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, faded, px, Hc};
@@ -98,6 +98,8 @@ pub struct Layout {
     /// One row per device (at least one row: "No output device").
     pub devices: Vec<IRect>,
     pub settings: IRect,
+    /// The pin button, at the right end of the slider row, after the level.
+    pub pin: IRect,
 }
 
 impl Layout {
@@ -105,14 +107,15 @@ impl Layout {
     pub fn new(dpi: u32, widths: Widths, rows: usize) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
         let (btn, gap, thumb) = (px(MUTE_BTN, dpi), px(GAP, dpi), px(THUMB, dpi));
-        let slider_min = pad + px(MUTE_INSET, dpi) + btn + gap + px(TRACK_MIN_W, dpi) + gap + widths.percent + inset + pad;
+        let slider_min = pad + px(MUTE_INSET, dpi) + btn + gap + px(TRACK_MIN_W, dpi) + gap + widths.percent + pin_room(dpi) + pad;
         let rows_min = 2 * (pad + inset) + (px(style::ICON, dpi) + px(style::ICON_GAP, dpi) + widths.device).max(widths.action);
         let w = px(MIN_W, dpi).max(slider_min).max(rows_min).min(px(MAX_W, dpi).max(slider_min));
 
         let mut y = pad;
         let slider_h = px(SLIDER_ROW_H, dpi);
         let mute = IRect { x: pad + px(MUTE_INSET, dpi), y: y + (slider_h - btn) / 2, w: btn, h: btn };
-        let percent = IRect { x: w - pad - inset - widths.percent, y, w: widths.percent, h: slider_h };
+        let pin = pin_box(IRect { x: pad, y, w: w - 2 * pad, h: slider_h }, dpi);
+        let percent = IRect { x: pin.x - px(super::PIN_GAP, dpi) - widths.percent, y, w: widths.percent, h: slider_h };
         let band = IRect { x: mute.x + mute.w + gap, y, w: (percent.x - gap - (mute.x + mute.w + gap)).max(1), h: slider_h };
         let track_h = px(TRACK_H, dpi).max(1);
         let track = IRect { x: band.x + thumb / 2, y: y + (slider_h - track_h) / 2, w: (band.w - thumb).max(1), h: track_h };
@@ -129,7 +132,7 @@ impl Layout {
         let devices: Vec<IRect> = (0..rows.max(1)).map(|_| next(px(style::ROW_H, dpi))).collect();
         let sep2 = next(px(style::SEPARATOR_H, dpi));
         let settings = next(px(style::ROW_H, dpi));
-        Self { w, h: y + pad, mute, band, track, percent, separators: [sep1, sep2], header, devices, settings }
+        Self { w, h: y + pad, mute, band, track, percent, separators: [sep1, sep2], header, devices, settings, pin }
     }
 
     /// The control at a point of the glass.
@@ -593,6 +596,16 @@ impl Content for Volume {
     fn closed(&mut self, _: CloseReason) {}
 }
 
+impl Pinnable for Volume {
+    fn id(&self) -> &'static str {
+        "volume"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
+    }
+}
+
 impl Volume {
     fn open_settings(&mut self) -> Reply {
         (self.hooks.open_settings)();
@@ -695,12 +708,52 @@ mod tests {
         let l = Layout::new(96, Widths { percent: 30, device: 100, action: 90 }, 1);
         assert!(l.mute.x + l.mute.w < l.band.x);
         assert!(l.band.x + l.band.w < l.percent.x);
-        assert_eq!(l.percent.x + l.percent.w, l.w - 6 - style::ROW_PAD_X);
+        assert_eq!(l.percent.x + l.percent.w + super::super::PIN_GAP, l.pin.x, "the level, then the pin button");
         // The thumb overhangs the track by half its width on each side, inside the band.
         assert_eq!(l.track.x, l.band.x + THUMB / 2);
         assert_eq!(l.track.x + l.track.w, l.band.x + l.band.w - THUMB / 2);
         assert!(l.track.w >= TRACK_MIN_W - THUMB);
         assert_eq!(l.mute.y + l.mute.h / 2, l.band.y + l.band.h / 2, "centred on the row");
+    }
+
+    #[test]
+    fn the_pin_button_ends_the_slider_row_and_is_apart_from_every_control() {
+        for (dpi, widths, rows) in [
+            (96, Widths { percent: 30, device: 100, action: 90 }, 2),
+            (96, Widths { percent: 30, device: 5000, action: 90 }, 1),
+            (96, Widths { percent: 60, device: 10, action: 10 }, 0),
+            (144, Widths { percent: 45, device: 100, action: 90 }, 3),
+        ] {
+            let l = Layout::new(dpi, widths, rows);
+            let pin = l.pin;
+            assert_eq!((pin.x + pin.w, pin.w), (l.w - px(style::PAD, dpi), px(super::super::PIN_BTN, dpi)), "flush right in the slider row");
+            assert!(pin.y >= l.band.y && pin.y + pin.h <= l.band.y + l.band.h, "{pin:?} in the slider row {:?}", l.band);
+            assert!(l.percent.x + l.percent.w < pin.x && l.band.x + l.band.w < l.percent.x, "mute, track, level, pin in a row");
+            // No control answers on the button: its hit test is the wrapper's alone.
+            let [x, y] = pin.centre();
+            assert_eq!(l.target_at(x as i32, y as i32), None);
+            assert!(l.track.w > 0);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_pin_pins_and_the_wheel_and_the_slider_still_work_while_pinned() {
+        let v = popover(0.5, false);
+        let (pin_at, mute_at) = (screen(&v, v.layout.pin), screen(&v, v.layout.mute));
+        let mut p = super::super::pin::Pin::new(v, false);
+        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        assert_eq!(p.take_pin_request(), Some(true));
+        assert!(calls().is_empty(), "the pin is no mute button");
+        // Pinned: the wheel over the popover moves the level by notches.
+        let r = p.event(Event::Wheel { x: pin_at.0, y: pin_at.1, delta: 120 });
+        assert!(r.redraw && !r.close);
+        assert_eq!(calls(), ["volume 0.52"]);
+        // The mute button still toggles: the click is the popover's.
+        p.event(Event::MouseDown { x: mute_at.0, y: mute_at.1, primary: true });
+        assert!(p.event(Event::MouseUp { x: mute_at.0, y: mute_at.1, primary: true }).redraw);
+        assert_eq!(calls(), ["muted true"]);
+        assert_eq!(p.take_pin_request(), None);
     }
 
     #[test]

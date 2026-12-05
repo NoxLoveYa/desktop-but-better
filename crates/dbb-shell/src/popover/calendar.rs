@@ -16,8 +16,8 @@ use dbb_win::{
 };
 
 use super::{
-    accent, measure, plan as plan_of, put_text, put_text_centred, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
-    VK_RIGHT, VK_UP, Z_ICON, Z_MARK, Z_PLATE,
+    accent, measure, pin::Pinnable, pin_box, plan as plan_of, put_text, put_text_centred, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_HOME,
+    VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP, Z_ICON, Z_MARK, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -238,6 +238,8 @@ pub struct Layout {
     prev: IRect,
     next: IRect,
     title: IRect,
+    /// The pin button, at the right end of the header, after the month buttons.
+    pub pin: IRect,
 }
 
 impl Layout {
@@ -250,7 +252,8 @@ impl Layout {
         let button = px(BUTTON, dpi);
         let header_h = px(HEADER_H, dpi);
         let button_y = pad + (header_h - button) / 2;
-        let next = IRect { x: w - pad - button, y: button_y, w: button, h: button };
+        let pin = pin_box(IRect { x: pad, y: pad, w: w - 2 * pad, h: header_h }, dpi);
+        let next = IRect { x: pin.x - px(BUTTON_GAP, dpi) - button, y: button_y, w: button, h: button };
         let prev = IRect { x: next.x - px(BUTTON_GAP, dpi) - button, ..next };
         let title = IRect { x: pad, y: button_y, w: (prev.x - px(TITLE_GAP, dpi) - pad).max(0), h: button };
         let weekday_y = pad + header_h + px(HEADER_GAP, dpi);
@@ -258,7 +261,7 @@ impl Layout {
         let row_h = px(DAY_H, dpi);
         let grid_y = weekday_y + weekday_h;
         let plate_inset = px(DAY_PLATE_INSET, dpi);
-        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad, weekday_y, weekday_h, grid_y, row_h, plate_inset, prev, next, title }
+        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad, weekday_y, weekday_h, grid_y, row_h, plate_inset, prev, next, title, pin }
     }
 
     /// The box of a target (a day's plate sits `plate_inset` inside its cell, so neighbouring plates do not touch).
@@ -721,6 +724,16 @@ impl Content for Calendar {
     fn closed(&mut self, _: CloseReason) {}
 }
 
+impl Pinnable for Calendar {
+    fn id(&self) -> &'static str {
+        "calendar"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,12 +942,32 @@ mod tests {
         assert_eq!(l.cell(5, 6), IRect { x: 12 + 6 * 34, y: 12 + 32 + 4 + 22 + 5 * 30, w: 34, h: 30 });
         assert_eq!(l.cell(5, 6).x + l.cell(5, 6).w, l.w - 12);
         assert_eq!(l.cell(5, 6).y + l.cell(5, 6).h, l.h - 12);
-        // next is flush right, prev left of it, the title takes the rest.
+        // The pin is flush right, next left of it, prev left of that, the title takes the rest.
         let (p, n, t) = (l.rect(Target::Prev), l.rect(Target::Next), l.rect(Target::Title));
-        assert_eq!(n.x + n.w, l.w - 12);
+        assert_eq!(l.pin.x + l.pin.w, l.w - 12);
+        assert_eq!(n.x + n.w + 2, l.pin.x);
         assert_eq!(p.x + p.w + 2, n.x);
         assert_eq!((t.x, t.x + t.w + 8), (12, p.x));
         assert_eq!(l.weekday(3).x, l.cell(0, 3).x);
+    }
+
+    #[test]
+    fn the_pin_button_is_in_the_header_apart_from_every_control() {
+        for (dpi, text_w) in [(96, 20), (96, 5000), (144, 30), (192, 20)] {
+            let l = Layout::new(dpi, text_w);
+            let pin = l.pin;
+            assert_eq!(pin.w, px(crate::popover::PIN_BTN, dpi));
+            assert!(pin.x >= 0 && pin.y >= 0 && pin.x + pin.w <= l.w && pin.y + pin.h <= l.h, "inside the glass: {pin:?} in {}x{}", l.w, l.h);
+            let (header_top, header_bottom) = (px(PAD, dpi), px(PAD, dpi) + px(HEADER_H, dpi));
+            assert!(pin.y >= header_top && pin.y + pin.h <= header_bottom, "in the header row: {pin:?}");
+            let apart = |r: IRect| pin.x >= r.x + r.w || r.x >= pin.x + pin.w;
+            for t in [Target::Prev, Target::Next, Target::Title] {
+                assert!(apart(l.rect(t)), "{t:?} {:?} touches {pin:?}", l.rect(t));
+            }
+            // A point on the button is on no calendar control, so the pin's hit test is the wrapper's alone.
+            let [x, y] = pin.centre();
+            assert_eq!(l.target_at(x as i32, y as i32), None);
+        }
     }
 
     #[test]
@@ -1098,6 +1131,22 @@ mod tests {
             assert_eq!(c.state.shown, month, "{vk:#x}");
         }
         assert!(!c.event(Event::Key(0x41)).redraw, "another key does nothing");
+    }
+
+    #[test]
+    fn a_click_on_the_pin_button_pins_and_a_click_on_next_still_changes_the_month() {
+        let c = calendar();
+        let at = |c: &Calendar, r: IRect| (c.glass.left + r.x + r.w / 2, c.glass.top + r.y + r.h / 2);
+        let (pin_at, next_at) = (at(&c, c.layout.pin), at(&c, c.layout.rect(Target::Next)));
+        let mut p = super::super::pin::Pin::new(c, false);
+        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        assert_eq!(p.take_pin_request(), Some(true));
+        p.event(Event::MouseDown { x: next_at.0, y: next_at.1, primary: true });
+        assert!(p.event(Event::MouseUp { x: next_at.0, y: next_at.1, primary: true }).redraw);
+        assert_eq!(p.take_pin_request(), None, "next is the calendar's own button");
+        // The calendar keeps its midnight timer while pinned, and the pin forwards it.
+        assert!(matches!(p.opened(), TimerRequest::Arm(_)));
     }
 
     #[test]

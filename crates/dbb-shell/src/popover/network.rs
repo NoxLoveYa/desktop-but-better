@@ -29,7 +29,8 @@ use dbb_win::{
 use windows::core::GUID;
 
 use super::{
-    measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_PLATE,
+    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+    VK_UP, Z_ICON, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -89,6 +90,8 @@ pub struct Layout {
     /// One row per network (at least one in a Wi-Fi section: the placeholder), empty without a Wi-Fi section.
     pub rows: Vec<IRect>,
     pub settings: IRect,
+    /// The pin button, at the right end of the connection block.
+    pub pin: IRect,
 }
 
 impl Layout {
@@ -96,7 +99,7 @@ impl Layout {
     pub fn new(dpi: u32, widths: Widths, rows: usize, wifi: bool) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
         let icon = px(style::ICON, dpi);
-        let conn_min = 2 * (pad + inset) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection;
+        let conn_min = 2 * (pad + inset) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection + pin_room(dpi);
         let rows_min = 2 * (pad + inset) + icon + px(style::ICON_GAP, dpi) + widths.network + px(style::HINT_GAP, dpi) + 2 * icon + px(ICON_SPACE, dpi);
         let action_min = 2 * (pad + inset) + widths.action;
         let w = px(MIN_W, dpi).max(conn_min).max(rows_min).max(action_min).min(px(MAX_W, dpi).max(px(MIN_W, dpi)));
@@ -119,7 +122,7 @@ impl Layout {
             (None, Vec::new())
         };
         let settings = next(px(style::ROW_H, dpi));
-        Self { w, h: y + pad, connection, separators, header, rows, settings }
+        Self { w, h: y + pad, connection, separators, header, rows, settings, pin: pin_box(connection, dpi) }
     }
 
     /// The control at a point of the glass; `pressable` says which network rows a click does something with.
@@ -457,7 +460,7 @@ impl Content for Network {
             None => win.clear_quad(QUAD_CONNECTION),
         }
         let text_x = c.x as f32 + inset + icon + px(CONN_GAP, dpi) as f32;
-        let text_room = (room as f32 - icon - px(CONN_GAP, dpi) as f32).max(1.0) as u32;
+        let text_room = (room as f32 - icon - px(CONN_GAP, dpi) as f32 - pin_room(dpi) as f32).max(1.0) as u32;
         let (label_h, hint_h) = (measure("0", &label).1, measure("0", &hint).1);
         let block = (label_h + hint_h) as f32;
         let top = c.y as f32 + (c.h as f32 - block) / 2.0;
@@ -586,6 +589,16 @@ impl Content for Network {
 
     fn closed(&mut self, _: CloseReason) {
         (self.hooks.scan_done)();
+    }
+}
+
+impl Pinnable for Network {
+    fn id(&self) -> &'static str {
+        "network"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
     }
 }
 
@@ -748,6 +761,42 @@ mod tests {
         let (x, y) = c(l.connection);
         assert_eq!(l.target_at(x, y, all), None);
         assert_eq!(l.target_at(0, 0, all), None);
+    }
+
+    #[test]
+    fn the_pin_button_ends_the_connection_block_and_leaves_its_text_room() {
+        for (dpi, connection, wifi) in [(96, 100, true), (96, 5000, true), (144, 120, false), (192, 100, true)] {
+            let l = Layout::new(dpi, Widths { connection, network: 100, action: 90 }, 3, wifi);
+            let pin = l.pin;
+            assert_eq!((pin.x + pin.w, pin.w), (l.connection.x + l.connection.w, px(super::super::PIN_BTN, dpi)), "flush right");
+            assert!(pin.y >= l.connection.y && pin.y + pin.h <= l.connection.y + l.connection.h);
+            let text_x = l.connection.x + px(style::ROW_PAD_X, dpi) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi);
+            if l.w < px(MAX_W, dpi) {
+                assert!(text_x + connection <= pin.x, "{text_x} + {connection} reaches {pin:?}");
+            }
+            // No network row or the settings row answers on the button.
+            let [x, y] = pin.centre();
+            assert_eq!(l.target_at(x as i32, y as i32, |_| true), None);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_pin_pins_and_a_pinned_popover_still_connects_and_follows_the_list() {
+        let v = popover(wifi_state(three()));
+        let (pin_at, cafe_at) = (screen(&v, v.layout.pin), screen(&v, v.layout.rows[1]));
+        let mut p = super::super::pin::Pin::new(v, false);
+        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        assert_eq!(p.take_pin_request(), Some(true));
+        assert!(calls().is_empty(), "the pin connects to nothing");
+        p.event(Event::MouseDown { x: cafe_at.0, y: cafe_at.1, primary: true });
+        assert!(!p.event(Event::MouseUp { x: cafe_at.0, y: cafe_at.1, primary: true }).close);
+        assert_eq!(calls(), ["connect Cafe-profile"]);
+        // The list changing while it is pinned redraws it; the service going away closes it.
+        system(wifi_state(vec![net("Home", 90, true, true, true)]));
+        assert!(p.external_changed().redraw);
+        system(State::default());
+        assert!(p.external_changed().close);
     }
 
     #[test]

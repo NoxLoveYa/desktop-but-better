@@ -11,7 +11,8 @@ use dbb_glass::{Fill, RectF};
 use dbb_win::{backdrop::Rect, text::TextStyle};
 
 use super::{
-    measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_MARK, Z_PLATE,
+    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+    VK_UP, Z_MARK, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -63,12 +64,14 @@ pub struct Layout {
     pub licence: IRect,
     pub separator: IRect,
     pub links: [IRect; LINKS.len()],
+    /// The pin button, at the right end of the title row.
+    pub pin: IRect,
 }
 
 impl Layout {
     pub fn new(dpi: u32, widths: Widths) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
-        let content = widths.title.max(widths.lines).max(widths.link + px(style::HINT_GAP, dpi));
+        let content = (widths.title + pin_room(dpi)).max(widths.lines).max(widths.link + px(style::HINT_GAP, dpi));
         let w = px(MIN_W, dpi).max(content + 2 * (pad + inset)).min(px(MAX_W, dpi));
         let row = |y: i32, h: i32| IRect { x: pad, y, w: w - 2 * pad, h };
         let mut y = pad;
@@ -82,7 +85,7 @@ impl Layout {
         let licence = next(px(LINE_H, dpi));
         let separator = next(px(style::SEPARATOR_H, dpi));
         let links = [next(px(style::ROW_H, dpi)), next(px(style::ROW_H, dpi))];
-        Self { w, h: y + pad, title, version, licence, separator, links }
+        Self { w, h: y + pad, title, version, licence, separator, links, pin: pin_box(title, dpi) }
     }
 
     /// The link row at a point of the glass.
@@ -277,9 +280,20 @@ impl Content for About {
     fn closed(&mut self, _: CloseReason) {}
 }
 
+impl Pinnable for About {
+    fn id(&self) -> &'static str {
+        "about"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::popover::PIN_BTN;
     use std::cell::RefCell;
 
     thread_local! {
@@ -347,7 +361,7 @@ mod tests {
         let wide = Layout::new(96, Widths { title: 100, lines: 90, link: 300 });
         assert_eq!(wide.w, 300 + style::HINT_GAP + 2 * (6 + 10));
         let long_title = Layout::new(96, Widths { title: 400, lines: 0, link: 0 });
-        assert_eq!(long_title.w, 400 + 2 * (6 + 10));
+        assert_eq!(long_title.w, 400 + pin_room(96) + 2 * (6 + 10), "the title leaves room for the pin button");
         let big = Layout::new(192, Widths { title: 100, lines: 90, link: 120 });
         assert_eq!((big.w, big.h), (2 * MIN_W, 2 * Layout::new(96, Widths::default()).h));
     }
@@ -357,7 +371,42 @@ mod tests {
         let huge = Layout::new(96, Widths { title: 5000, lines: 0, link: 0 });
         assert_eq!(huge.w, MAX_W);
         assert_eq!(Layout::new(192, Widths { title: 5000, lines: 0, link: 0 }).w, 2 * MAX_W);
-        assert_eq!(Layout::new(96, Widths { title: 300, lines: 0, link: 0 }).w, 300 + 2 * (6 + 10), "below the maximum nothing changes");
+        assert_eq!(Layout::new(96, Widths { title: 300, lines: 0, link: 0 }).w, 300 + pin_room(96) + 2 * (6 + 10), "below the maximum nothing changes");
+    }
+
+    #[test]
+    fn the_pin_button_ends_the_title_row_and_covers_no_text_or_link() {
+        for (dpi, title) in [(96, 100), (96, 5000), (144, 140), (192, 100)] {
+            let l = Layout::new(dpi, Widths { title, lines: 90, link: 120 });
+            let pin = l.pin;
+            assert_eq!((pin.x + pin.w, pin.w), (l.title.x + l.title.w, px(PIN_BTN, dpi)), "flush right in the title row");
+            assert!(pin.y >= l.title.y && pin.y + pin.h <= l.title.y + l.title.h, "{pin:?} in {:?}", l.title);
+            // The title text starts `inset` in and is `title` wide (up to what the popover can hold): the button is right of it.
+            let inset = px(style::ROW_PAD_X, dpi);
+            if l.w < px(MAX_W, dpi) {
+                assert!(l.title.x + inset + title <= pin.x, "the title ends before the button");
+            }
+            let [x, y] = pin.centre();
+            assert_eq!(l.link_at(x as i32, y as i32), None);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_pin_button_pins_and_a_click_on_a_link_still_opens_it() {
+        use crate::popup::Content;
+        let a = about(None);
+        let at = |a: &About, r: IRect| (a.glass.left + r.x + r.w / 2, a.glass.top + r.y + r.h / 2);
+        let (pin_at, link_at) = (at(&a, a.layout.pin), at(&a, a.layout.links[0]));
+        let mut p = super::super::pin::Pin::new(a, false);
+        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        assert_eq!(p.take_pin_request(), Some(true));
+        assert!(opened().is_empty(), "the pin is no link");
+        p.event(Event::MouseDown { x: link_at.0, y: link_at.1, primary: true });
+        let r = p.event(Event::MouseUp { x: link_at.0, y: link_at.1, primary: true });
+        assert_eq!(opened().len(), 1);
+        assert!(!r.close, "pinned: the link opens and the popover stays");
+        assert_eq!(p.take_pin_request(), None);
     }
 
     #[test]

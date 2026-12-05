@@ -69,20 +69,32 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
     // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
-    // `--open-popover calendar|about|volume|network` (that popover opens under the first top bar once the bars are up).
+    // `--open-popover calendar|about|volume|network|battery` (that popover opens under the first top bar once the bars
+    // are up). `--pin-popover calendar|about|volume|network|battery`, repeatable, in `--guard` runs too: that popover
+    // opens pinned and stays on screen (debugging).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
         let known = ["--only-monitor", "--run-secs", "--sim-cursor", "--show-label", "--open-popover"];
-        if mode != Mode::Standalone || !known.contains(&arg.as_str()) {
+        let pin = arg == "--pin-popover";
+        if !pin && (mode != Mode::Standalone || !known.contains(&arg.as_str())) {
             return Err(format!("unexpected argument {arg:?}"));
         }
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-        if arg == "--only-monitor" {
+        if pin {
+            let kind = app::DevPopover::parse(&value)
+                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network or battery"))?;
+            if !dev.pin_popovers.contains(&kind) {
+                dev.pin_popovers.push(kind);
+            }
+        } else if arg == "--only-monitor" {
             dev.only_monitor = Some(monitors::Only::parse(&value));
         } else if arg == "--show-label" {
             dev.show_label = Some(value.parse::<usize>().map_err(|_| format!("--show-label: {value:?} is not an item index"))?);
         } else if arg == "--open-popover" {
-            dev.open_popover = Some(app::DevPopover::parse(&value).ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume or network"))?);
+            dev.open_popover = Some(
+                app::DevPopover::parse(&value)
+                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network or battery"))?,
+            );
         } else if arg == "--sim-cursor" {
             dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
         } else {
@@ -198,12 +210,36 @@ mod tests {
         assert_eq!(args(&["--standalone", "--open-popover", "volume"]), Ok(Command::Run(Mode::Standalone, dev)));
         let dev = DevOpts { open_popover: Some(app::DevPopover::Network), ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--open-popover", "network"]), Ok(Command::Run(Mode::Standalone, dev)));
+        let dev = DevOpts { open_popover: Some(app::DevPopover::Battery), ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--open-popover", "battery"]), Ok(Command::Run(Mode::Standalone, dev)));
         assert!(args(&["--standalone", "--open-popover", "menu"]).is_err());
         assert!(args(&["--guard", "1", "--open-popover", "about"]).is_err());
         assert!(args(&["--standalone", "--only-monitor"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "x"]).is_err());
         assert!(args(&["--guard", "1", "--only-monitor", "primary"]).is_err());
+    }
+
+    #[test]
+    fn pin_popover_is_repeatable_and_works_standalone_and_under_the_guard() {
+        use app::DevPopover::{Battery, Calendar, Volume};
+        let dev = DevOpts { pin_popovers: vec![Calendar, Volume], ..DevOpts::default() };
+        assert_eq!(
+            args(&["--standalone", "--pin-popover", "calendar", "--pin-popover", "volume"]),
+            Ok(Command::Run(Mode::Standalone, dev.clone()))
+        );
+        assert_eq!(args(&["--guard", "7", "--pin-popover", "calendar", "--pin-popover", "volume"]), Ok(Command::Run(Mode::Guard(7), dev)));
+        // A repeat is one pin; all five widgets are known; the other development options mix in (standalone only).
+        let dev = DevOpts { pin_popovers: vec![Battery], ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--pin-popover", "battery", "--pin-popover", "battery"]), Ok(Command::Run(Mode::Standalone, dev)));
+        for name in ["calendar", "volume", "network", "battery", "about"] {
+            assert!(args(&["--standalone", "--pin-popover", name]).is_ok(), "{name}");
+        }
+        let dev = DevOpts { pin_popovers: vec![Calendar], run_secs: Some(20), ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--pin-popover", "calendar", "--run-secs", "20"]), Ok(Command::Run(Mode::Standalone, dev)));
+        assert!(args(&["--guard", "7", "--pin-popover", "calendar", "--run-secs", "20"]).is_err());
+        assert!(args(&["--standalone", "--pin-popover", "menu"]).is_err());
+        assert!(args(&["--standalone", "--pin-popover"]).is_err());
     }
 
     #[test]

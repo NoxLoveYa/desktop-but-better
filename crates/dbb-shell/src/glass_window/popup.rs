@@ -16,9 +16,9 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow,
-                SetLayeredWindowAttributes, ShowWindow, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow,
+                SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, LWA_ALPHA, SW_HIDE,
+                SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -191,6 +191,22 @@ impl GlassWindow {
         }
         self.shown = true;
         !activate || take_foreground(self.pair.input) != Way::Failed
+    }
+
+    /// Lets the input window take the foreground (`true`) or never (`false`: `WS_EX_NOACTIVATE`, clicks work through
+    /// `MA_NOACTIVATE`). A pinned popover is not activatable until the user clicks it.
+    pub fn set_activatable(&mut self, on: bool) {
+        // SAFETY: our window; only the one style bit changes (the extended style is read and written back whole).
+        unsafe {
+            let ex = GetWindowLongPtrW(self.pair.input, GWL_EXSTYLE);
+            let ex = if on { ex & !(WS_EX_NOACTIVATE.0 as isize) } else { ex | WS_EX_NOACTIVATE.0 as isize };
+            SetWindowLongPtrW(self.pair.input, GWL_EXSTYLE, ex);
+        }
+    }
+
+    /// Takes the foreground and the keyboard focus for the input window (after a click on it). `false` when refused.
+    pub fn activate(&mut self) -> bool {
+        take_foreground(self.pair.input) != Way::Failed
     }
 
     /// Takes the popup off the screen (a cascade's window that is not needed now). It can be shown again.

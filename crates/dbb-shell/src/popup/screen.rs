@@ -3,7 +3,7 @@
 use dbb_win::backdrop::Rect;
 use windows::Win32::{
     Foundation::POINT,
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST},
     UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
 };
 
@@ -34,9 +34,32 @@ pub fn work_area_at(x: i32, y: i32) -> Option<(Rect, u32)> {
     }
 }
 
+/// The device name (`\\.\DISPLAY1`, as `monitors` lists it) of the monitor nearest to `(x, y)`.
+pub fn device_at(x: i32, y: i32) -> Option<String> {
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() },
+        szDevice: [0; 32],
+    };
+    // SAFETY: plain calls with values and a live local whose first field is the `MONITORINFO` the call fills.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            return None;
+        }
+    }
+    let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+    Some(String::from_utf16_lossy(&info.szDevice[..len]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_primary_monitor_has_a_device_name() {
+        let device = device_at(0, 0).expect("a monitor");
+        assert!(device.starts_with(r"\\.\"), "{device}");
+    }
 
     #[test]
     fn the_anchor_point_is_inside_the_anchor() {
