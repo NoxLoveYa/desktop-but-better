@@ -531,6 +531,11 @@ impl GlassWindow {
                 Action::StopSource => self.stop_source(),
             }
         }
+        // A start (or a resume, or a new hand-over) owes a first frame within two seconds: the app arms its one deadline
+        // timer when it hears of it. Actions also come out of `draw`, which the app does not follow with a timer check.
+        if self.refraction.machine.deadline().is_some() {
+            crate::msgs::post_backdrop();
+        }
     }
 
     /// Makes the mirror under this window and starts it; the window keeps showing option B.
