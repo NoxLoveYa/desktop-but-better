@@ -65,11 +65,19 @@ pub enum Glyph {
     ArrowUp,
     /// Four flat squares in two rows (the top bar's logo: Start). Our own drawing, not a Microsoft asset.
     Windows,
+    /// A ring with its right half filled (appearance, light and dark).
+    Contrast,
+    /// A screen outline with a filled strip along its top edge (the top bar).
+    TopBar,
+    /// A wide, low rounded outline (the dock).
+    DockBar,
+    /// A hammer (advanced settings).
+    Hammer,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 24] = [
+    pub const ALL: [Glyph; 28] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -94,6 +102,10 @@ impl Glyph {
         Self::ArrowLeft,
         Self::ArrowUp,
         Self::Windows,
+        Self::Contrast,
+        Self::TopBar,
+        Self::DockBar,
+        Self::Hammer,
     ];
 }
 

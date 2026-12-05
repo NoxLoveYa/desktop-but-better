@@ -89,8 +89,8 @@ impl Weight {
 }
 
 /// The bundled font files (JetBrainsMono Nerd Font Mono v3.5.1, SIL OFL 1.1, see `THIRD_PARTY_NOTICES.md`), in
-/// [`Weight`] order.
-const FONT_FILES: [&[u8]; 3] = [
+/// [`Weight`] order (regular, semibold, bold). Public so egui windows can use the bars' font.
+pub const FONT_FILES: [&[u8]; 3] = [
     include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
     include_bytes!("../fonts/JetBrainsMonoNerdFontMono-SemiBold.ttf"),
     include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Bold.ttf"),

@@ -6,10 +6,11 @@ use dbb_settings::{
     pins,
     rows::{rows_of, Row},
 };
-use egui::{Align2, CornerRadius, RichText, Stroke, Ui};
+use egui::{Align2, CornerRadius, Sense, Ui};
 
-use super::widgets::{action_button, card, row_frame, table_card, value_text, RowSpec};
-use super::{Action, UiState, View};
+use super::theme;
+use super::widgets::{action_button, card, pill_button, row_frame, table_card, value_text, RowSpec};
+use super::{Action, UiState, View, PREVIEW_H, PREVIEW_PAD};
 
 pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>) {
     match state.page {
@@ -21,36 +22,37 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
 }
 
 fn rows_page(ui: &mut Ui, state: &mut UiState, view: &View, page: Page, out: &mut Vec<Action>) {
-    if page == Page::Appearance {
-        appearance_preview(ui, view);
-    }
     let rows: Vec<&Row> = rows_of(page).collect();
     let mut start = 0;
     while start < rows.len() {
         let card = rows[start].card;
         let end = rows[start..].iter().position(|r| r.card != card).map_or(rows.len(), |n| start + n);
-        table_card(ui, &view.pal, state, view.settings, card, &rows[start..end], out);
+        // The live preview sits at the top of the first card of the Appearance page.
+        let mut preview = |ui: &mut Ui| appearance_preview(ui, view);
+        let header = (page == Page::Appearance && start == 0).then_some(&mut preview as &mut dyn FnMut(&mut Ui));
+        table_card(ui, &view.pal, state, view.settings, card, &rows[start..end], header, out);
         start = end;
     }
 }
 
-/// The place of the live preview strip of W15b (`crates/dbb-settings/src/appearance`): a mini dock drawn by
-/// `dbb_glass::Scene` over the wallpaper, shown as an egui texture. Until then a plate of the same size says so.
+/// The live preview strip (W15b): a rounded image of a sample backdrop (or the wallpaper) with a glass pill drawn by
+/// `dbb_glass` from the current settings (`preview.rs` renders it into an egui texture, only when something changed).
 fn appearance_preview(ui: &mut Ui, view: &View) {
     let pal = &view.pal;
-    ui.add_space(4.0);
-    ui.label(RichText::new("Preview").size(12.5).color(pal.weak));
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 110.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(12), pal.card_fill);
-    ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, pal.card_stroke), egui::StrokeKind::Inside);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "A live preview of the dock will show here.",
-        egui::FontId::proportional(13.5),
-        pal.weak,
-    );
-    ui.add_space(12.0);
+    ui.add_space(PREVIEW_PAD);
+    let size = egui::vec2(ui.available_width() - 2.0 * PREVIEW_PAD, PREVIEW_H);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), PREVIEW_H), Sense::hover());
+    let image = egui::Rect::from_min_size(egui::pos2(rect.left() + PREVIEW_PAD, rect.top()), size);
+    match view.preview {
+        Some(id) => {
+            egui::Image::new(egui::load::SizedTexture::new(id, size)).corner_radius(CornerRadius::same(8)).paint_at(ui, image);
+        }
+        None => {
+            ui.painter().rect_filled(image, CornerRadius::same(8), pal.control);
+            ui.painter().text(image.center(), Align2::CENTER_CENTER, "Preview unavailable", theme::regular(12.0), pal.weak);
+        }
+    }
+    ui.add_space(PREVIEW_PAD);
 }
 
 fn pinned(ui: &mut Ui, view: &View, out: &mut Vec<Action>) {
@@ -72,15 +74,13 @@ fn pinned(ui: &mut Ui, view: &View, out: &mut Vec<Action>) {
                         out.push(Action::SetPins(next));
                     }
                 }
-                let down = ui.add_enabled(i + 1 < list.len(), egui::Button::new("Down").min_size(egui::vec2(0.0, 30.0)));
-                if down.clicked() {
+                if pill_button(ui, i + 1 < list.len(), "Down").clicked() {
                     let mut next = list.clone();
                     if pins::move_down(&mut next, i) {
                         out.push(Action::SetPins(next));
                     }
                 }
-                let up = ui.add_enabled(i > 0, egui::Button::new("Up").min_size(egui::vec2(0.0, 30.0)));
-                if up.clicked() {
+                if pill_button(ui, i > 0, "Up").clicked() {
                     let mut next = list.clone();
                     if pins::move_up(&mut next, i) {
                         out.push(Action::SetPins(next));
@@ -90,8 +90,7 @@ fn pinned(ui: &mut Ui, view: &View, out: &mut Vec<Action>) {
         }
     });
     ui.horizontal(|ui| {
-        let add = ui.add_enabled(!view.env.picking, egui::Button::new("Add an app\u{2026}").min_size(egui::vec2(0.0, 32.0)));
-        if add.clicked() {
+        if pill_button(ui, !view.env.picking, "Add an app\u{2026}").clicked() {
             out.push(Action::AddPin);
         }
     });

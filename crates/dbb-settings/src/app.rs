@@ -22,13 +22,15 @@ use dbb_win::{
 };
 use winit::{
     application::ApplicationHandler,
+    dpi::PhysicalPosition,
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
-    window::{Theme, Window, WindowId},
+    window::{ResizeDirection, Theme, Window, WindowId},
 };
 
 use crate::gfx::{self, glass_look, Gfx, Opened, Painted};
-use crate::ui::{self, theme, Action, Env, Status, UiState, View};
+use crate::preview::{self, Picture, Preview};
+use crate::ui::{self, theme, Action, Edge, Env, Status, UiState, View};
 use crate::{os, watch};
 
 #[derive(Debug)]
@@ -41,6 +43,8 @@ pub enum UserEvent {
     FileChanged,
     /// The file picker answered.
     Picked(Option<PathBuf>),
+    /// The wallpaper crop for the preview was read (`None`: it could not be).
+    Wallpaper(Option<Picture>),
 }
 
 /// A slider that keeps moving is written at most this often.
@@ -50,6 +54,8 @@ const RELOAD_DELAY: Duration = Duration::from_millis(80);
 
 pub struct App {
     page: Option<Page>,
+    /// Dev switch (`--monitor secondary`): open on the secondary monitor.
+    secondary: bool,
     proxy: EventLoopProxy<UserEvent>,
     run: Option<Running>,
     /// Why the window could not be opened.
@@ -57,8 +63,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(page: Option<Page>, proxy: EventLoopProxy<UserEvent>) -> Self {
-        Self { page, proxy, run: None, failure: None }
+    pub fn new(page: Option<Page>, secondary: bool, proxy: EventLoopProxy<UserEvent>) -> Self {
+        Self { page, secondary, proxy, run: None, failure: None }
     }
 }
 
@@ -68,7 +74,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         el.set_control_flow(ControlFlow::Wait);
-        match Running::new(el, &self.proxy, self.page.unwrap_or(Page::General)) {
+        match Running::new(el, &self.proxy, self.page.unwrap_or(Page::General), self.secondary) {
             Ok(run) => self.run = Some(run),
             Err(e) => {
                 log::error!("settings window: {e}");
@@ -118,13 +124,22 @@ struct Running {
     /// The look the window has now: dark, and `glass.appearance`.
     applied: (bool, f32),
 
+    /// The live preview of the Appearance page, built at the first visit.
+    preview: Option<Preview>,
+    /// The wallpaper crop, when it has been read (kept for a preview built later).
+    picture: Option<Picture>,
+    /// The close button was pressed: the window closes after the frame.
+    quit: bool,
+    /// Opened with `--monitor secondary`: never takes the focus.
+    quiet: bool,
+
     write_due: Option<Instant>,
     reload_due: Option<Instant>,
     repaint_at: Option<Instant>,
 }
 
 impl Running {
-    fn new(el: &ActiveEventLoop, proxy: &EventLoopProxy<UserEvent>, page: Page) -> Result<Self, String> {
+    fn new(el: &ActiveEventLoop, proxy: &EventLoopProxy<UserEvent>, page: Page, secondary: bool) -> Result<Self, String> {
         let path = dbb_config::settings_path();
         let mut status = None;
         let settings = match path.as_deref().map(dbb_config::load) {
@@ -157,7 +172,16 @@ impl Running {
 
         let dark = is_dark(settings.glass.scheme, sys.dark_theme);
         let appearance = settings.glass.appearance;
-        let Opened { window, mut gfx } = gfx::open(el, &glass_look(appearance, !dark), dark)?;
+        let position = if secondary {
+            let m = dbb_win::monitor::secondary_monitor();
+            if m.is_none() {
+                log::warn!("--monitor secondary: no second monitor, opening where Windows puts the window");
+            }
+            m.map(|m| PhysicalPosition::new(m.x + 60, m.y + 40))
+        } else {
+            None
+        };
+        let Opened { window, mut gfx } = gfx::open(el, &glass_look(appearance, !dark), dark, position)?;
         if !sys.advanced_effects {
             gfx.set_tint(true);
         }
@@ -183,6 +207,7 @@ impl Running {
             picking: false,
         };
         watch::spawn(proxy.clone());
+        spawn_wallpaper(&window, proxy);
         window.request_redraw();
         Ok(Self {
             window,
@@ -199,6 +224,10 @@ impl Running {
             system,
             sys,
             applied: (dark, appearance),
+            preview: None,
+            picture: None,
+            quit: false,
+            quiet: secondary,
             write_due: None,
             reload_due: None,
             repaint_at: None,
@@ -208,6 +237,9 @@ impl Running {
     fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
         if matches!(event, WindowEvent::RedrawRequested) {
             self.render();
+            if self.quit {
+                self.close(el);
+            }
             return;
         }
         let response = self.state.on_window_event(&self.window, &event);
@@ -215,18 +247,21 @@ impl Running {
             self.window.request_redraw();
         }
         match event {
-            WindowEvent::CloseRequested => {
-                self.flush();
-                log::info!("settings window closed");
-                crate::logger::flush();
-                el.exit();
-            }
+            WindowEvent::CloseRequested => self.close(el),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.gfx.set_scale(scale_factor as f32),
             WindowEvent::Resized(size) => {
                 self.gfx.resize(size.width, size.height);
                 self.window.request_redraw();
             }
             _ => {}
         }
+    }
+
+    fn close(&mut self, el: &ActiveEventLoop) {
+        self.flush();
+        log::info!("settings window closed");
+        crate::logger::flush();
+        el.exit();
     }
 
     fn user_event(&mut self, event: UserEvent) {
@@ -248,7 +283,9 @@ impl Running {
                     self.select(page);
                 }
                 self.window.set_minimized(false);
-                self.window.focus_window();
+                if !self.quiet {
+                    self.window.focus_window();
+                }
                 self.window.request_redraw();
             }
             UserEvent::FileChanged => {
@@ -261,7 +298,38 @@ impl Running {
                 }
                 self.window.request_redraw();
             }
+            UserEvent::Wallpaper(picture) => {
+                if let Some(picture) = picture {
+                    if let Some(p) = self.preview.as_mut() {
+                        p.set_picture(picture.clone());
+                    }
+                    self.picture = Some(picture);
+                    self.window.request_redraw();
+                }
+            }
         }
+    }
+
+    /// The preview strip as a texture, drawn again only when the look, the size or the backdrop changed. `None` off the
+    /// Appearance page (nothing is drawn there) and when the strip cannot be drawn.
+    fn update_preview(&mut self, window_px: [u32; 2]) -> Option<egui::TextureId> {
+        if self.ui.page != Page::Appearance {
+            return None;
+        }
+        let g = &self.model.settings.glass;
+        let look = preview::Look { appearance: g.appearance, opacity: g.opacity, edge_dark: g.edge_dark, light: !self.applied.0 };
+        let ppp = self.window.scale_factor() as f32;
+        let logical = ui::preview_size(window_px[0] as f32 / ppp, self.gfx.is_glass());
+        let picture = &self.picture;
+        let gpu = &self.gfx.dev.gpu;
+        let preview = self.preview.get_or_insert_with(|| {
+            let mut p = Preview::new(gpu);
+            if let Some(pic) = picture {
+                p.set_picture(pic.clone());
+            }
+            p
+        });
+        preview.update(gpu, &mut self.renderer, logical, ppp, look)
     }
 
     /// The deadlines that have come are served; the next one is returned.
@@ -288,10 +356,11 @@ impl Running {
         }
         self.repaint_at = None;
         let pal = theme::palette(self.applied.0);
+        let preview = self.update_preview([size.width, size.height]);
         let raw = self.state.take_egui_input(&self.window);
         let mut actions = Vec::new();
         let full = {
-            let view = View { settings: &self.model.settings, pal, status: self.status.as_ref(), env: &self.env };
+            let view = View { settings: &self.model.settings, pal, status: self.status.as_ref(), env: &self.env, preview };
             let ui_state = &mut self.ui;
             self.ctx.run_ui(raw, |ui| ui::show(ui, ui_state, &view, &mut actions))
         };
@@ -340,6 +409,23 @@ impl Running {
 
     fn perform(&mut self, action: Action) {
         match action {
+            Action::Close => self.quit = true,
+            Action::Minimise => self.window.set_minimized(true),
+            Action::DragWindow => {
+                let _ = self.window.drag_window();
+            }
+            Action::ResizeWindow(edge) => {
+                let _ = self.window.drag_resize_window(match edge {
+                    Edge::North => ResizeDirection::North,
+                    Edge::South => ResizeDirection::South,
+                    Edge::East => ResizeDirection::East,
+                    Edge::West => ResizeDirection::West,
+                    Edge::NorthEast => ResizeDirection::NorthEast,
+                    Edge::NorthWest => ResizeDirection::NorthWest,
+                    Edge::SouthEast => ResizeDirection::SouthEast,
+                    Edge::SouthWest => ResizeDirection::SouthWest,
+                });
+            }
             Action::Select(page) => self.select(page),
             Action::Change { key, value, urgent } => self.change(key, value, urgent),
             Action::SetPins(list) => self.change("dock.pinned", Value::Pins(list), true),
@@ -497,5 +583,29 @@ impl Running {
         } else {
             self.set_status("That app is already pinned.", false);
         }
+    }
+}
+
+/// Reads a crop of the wallpaper of the window's monitor on a worker thread (decoding a large picture takes a while) and
+/// sends it for the preview strip. Without a monitor or a readable picture the preview keeps its sample backdrop.
+fn spawn_wallpaper(window: &Window, proxy: &EventLoopProxy<UserEvent>) {
+    let Some(m) = window.current_monitor() else { return };
+    let (p, s) = (m.position(), m.size());
+    let rect = dbb_win::backdrop::Rect { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 };
+    let proxy = proxy.clone();
+    let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
+        // The aspect of the strip at the default window size (about 606 by 70 points).
+        let size = [1280u32, 148];
+        let picture = match dbb_win::wallpaper::crop(rect, size, 0.6) {
+            Ok(rgba) => Some(Picture { rgba, size }),
+            Err(e) => {
+                log::info!("preview wallpaper: {e}");
+                None
+            }
+        };
+        let _ = proxy.send_event(UserEvent::Wallpaper(picture));
+    });
+    if let Err(e) = spawned {
+        log::warn!("wallpaper thread: {e}");
     }
 }

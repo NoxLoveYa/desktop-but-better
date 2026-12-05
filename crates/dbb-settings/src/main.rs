@@ -2,8 +2,9 @@
 //! process, so a crash or the weight of egui and winit never touches the bars. Changes are written to `settings.json` as
 //! they are made; the shell reloads the file.
 //!
-//! Usage: `dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about]`. A second launch brings the
-//! open window to the front (on that page).
+//! Usage: `dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary]`. A second
+//! launch brings the open window to the front (on that page). `--monitor secondary` opens the window on the second
+//! monitor (a dev switch for desktop checks that must stay off the main one).
 //!
 //! Release builds have no console window; debug builds keep it for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -16,6 +17,8 @@ mod gfx;
 mod logger;
 #[cfg(windows)]
 mod os;
+#[cfg(windows)]
+mod preview;
 #[cfg(windows)]
 mod single;
 #[cfg(windows)]
@@ -35,7 +38,7 @@ fn main() -> std::process::ExitCode {
     let parsed = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("dbb-settings: {e}\nusage: dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about]");
+            eprintln!("dbb-settings: {e}\nusage: dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary]");
             return ExitCode::from(2);
         }
     };
@@ -77,7 +80,7 @@ fn main() -> std::process::ExitCode {
     let proxy = event_loop.create_proxy();
     let _ = proxy_cell.set(proxy.clone());
 
-    let mut app = app::App::new(parsed.page, proxy);
+    let mut app = app::App::new(parsed.page, parsed.secondary_monitor, proxy);
     let result = event_loop.run_app(&mut app);
     if let Err(e) = &result {
         log::error!("event loop: {e}");

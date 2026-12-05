@@ -73,10 +73,12 @@ impl Page {
     }
 }
 
-/// The command line: `dbb-settings [--page <name>]`.
+/// The command line: `dbb-settings [--page <name>] [--monitor secondary]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub page: Option<Page>,
+    /// `--monitor secondary`: open on the second monitor (a dev switch).
+    pub secondary_monitor: bool,
 }
 
 /// Parses the arguments after the program name. `--page general` and `--page=general` both work; anything else is an
@@ -85,6 +87,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        let monitor = if a == "--monitor" {
+            Some(it.next().map(String::as_str).ok_or("--monitor needs a value (secondary)")?)
+        } else {
+            a.strip_prefix("--monitor=")
+        };
+        if let Some(m) = monitor {
+            if m != "secondary" {
+                return Err(format!("unknown monitor: {m} (only \"secondary\" is known)"));
+            }
+            out.secondary_monitor = true;
+            continue;
+        }
         let value = if a == "--page" {
             it.next().map(String::as_str).ok_or("--page needs a page name")?
         } else if let Some(v) = a.strip_prefix("--page=") {
@@ -125,7 +139,11 @@ mod tests {
 
     #[test]
     fn page_argument_forms() {
-        assert_eq!(parse_args(&[]).unwrap(), Args { page: None });
+        assert_eq!(parse_args(&[]).unwrap(), Args { page: None, secondary_monitor: false });
+        let both = parse_args(&args(&["--monitor", "secondary", "--page=dock"])).unwrap();
+        assert_eq!((both.page, both.secondary_monitor), (Some(Page::Dock), true));
+        assert!(parse_args(&args(&["--monitor=primary"])).is_err());
+        assert!(parse_args(&args(&["--monitor"])).is_err());
         assert_eq!(parse_args(&args(&["--page", "dock"])).unwrap().page, Some(Page::Dock));
         assert_eq!(parse_args(&args(&["--page=about"])).unwrap().page, Some(Page::About));
         assert!(parse_args(&args(&["--page"])).is_err());

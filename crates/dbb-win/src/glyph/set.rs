@@ -207,6 +207,43 @@ fn windows() -> Vec<Op> {
         .collect()
 }
 
+/// A ring with a filled half disc inside, on its right.
+fn contrast() -> Vec<Op> {
+    let inner = 5.9;
+    let mut half = vec![[12.0, 12.0 - inner]];
+    half.extend((0..=16).map(|i| polar(inner, -90.0 + 180.0 * i as f32 / 16.0)));
+    vec![
+        Op::Add(circle(C, 9.4)),
+        Op::Sub(circle(C, 7.6)),
+        Op::Add(Shape::Polygon(half)),
+    ]
+}
+
+/// A screen outline with its top strip filled.
+fn top_bar() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect(C, [9.5, 7.2], 2.4)),
+        Op::Sub(round_rect(C, [8.0, 5.7], 1.2)),
+        Op::Add(round_rect([12.0, 8.2], [8.0, 1.7], 0.7)),
+    ]
+}
+
+/// A wide low outline, the dock seen from the front.
+fn dock_bar() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect([12.0, 14.0], [9.5, 4.6], 2.4)),
+        Op::Sub(round_rect([12.0, 14.0], [8.0, 3.1], 1.2)),
+    ]
+}
+
+/// Handle and a square head across its top.
+fn hammer() -> Vec<Op> {
+    vec![
+        line([5.6, 18.4], [14.6, 9.4], 1.15),
+        line([11.8, 5.8], [18.2, 12.2], 2.1),
+    ]
+}
+
 fn unpin() -> Vec<Op> {
     let mut ops = pin();
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
@@ -255,6 +292,10 @@ impl Glyph {
             Self::ArrowLeft => arrow(2),
             Self::ArrowUp => arrow(3),
             Self::Windows => windows(),
+            Self::Contrast => contrast(),
+            Self::TopBar => top_bar(),
+            Self::DockBar => dock_bar(),
+            Self::Hammer => hammer(),
         }
     }
 }

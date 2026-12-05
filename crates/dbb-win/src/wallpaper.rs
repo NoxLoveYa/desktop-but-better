@@ -211,6 +211,84 @@ pub fn sample(monitor: Rect, strip_h: i32) -> Sample {
     Sample::Picture { luma, path, position: info.position }
 }
 
+/// The part of a monitor [`crop`] shows, as `[x0, y0, x1, y1]` in monitor pixels: centred, `width_frac` of the monitor
+/// wide, as tall as `aspect` (width over height) says, its bottom a little above the monitor's bottom edge, where a dock
+/// sits. The height is capped at the monitor's.
+pub fn crop_area(monitor: [u32; 2], aspect: f32, width_frac: f32) -> [f32; 4] {
+    let (mw, mh) = (monitor[0].max(1) as f32, monitor[1].max(1) as f32);
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+    let mut w = mw * width_frac.clamp(0.05, 1.0);
+    let mut h = w / aspect;
+    if h > mh {
+        h = mh;
+        w = h * aspect;
+    }
+    let bottom = (mh - 24.0).max(h);
+    let x0 = (mw - w) / 2.0;
+    [x0, bottom - h, x0 + w, bottom]
+}
+
+/// A crop of the wallpaper as `monitor` shows it, resampled to `out` px (straight RGBA8, rows from the top, `out[0] *
+/// out[1] * 4` bytes), for the settings window's preview. The region is [`crop_area`] with `out`'s aspect. Where the
+/// picture does not reach, the background colour shows. Initialises COM for the calling thread; decodes the whole file,
+/// so call it from a worker thread.
+pub fn crop(monitor: Rect, out: [u32; 2], width_frac: f32) -> Result<Vec<u8>, String> {
+    let (ow, oh) = (out[0].max(1), out[1].max(1));
+    let info = read(monitor)?;
+    let desktop = virtual_desktop();
+    let (area, origin) = match info.position {
+        Position::Span => (desktop, [monitor.left - desktop.left, monitor.top - desktop.top]),
+        _ => (monitor, [0, 0]),
+    };
+    let area_size = [area.width().max(1) as u32, area.height().max(1) as u32];
+    let picture = match &info.path {
+        Some(path) => {
+            Some(decode_rgba(path).map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        None => None,
+    };
+    let region = crop_area([monitor.width().max(1) as u32, monitor.height().max(1) as u32], ow as f32 / oh as f32, width_frac);
+    let mut rgba = Vec::with_capacity((ow * oh * 4) as usize);
+    for y in 0..oh {
+        for x in 0..ow {
+            // Four samples per pixel (a box filter, good enough for a picture shown smaller than it is).
+            let mut sum = [0.0f32; 3];
+            for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let p = [
+                    origin[0] as f32 + region[0] + (x as f32 + dx) * (region[2] - region[0]) / ow as f32,
+                    origin[1] as f32 + region[1] + (y as f32 + dy) * (region[3] - region[1]) / oh as f32,
+                ];
+                let c = match &picture {
+                    Some(img) => match source_point(info.position, [img.width(), img.height()], area_size, p) {
+                        Some([u, v]) => {
+                            let px = img.get_pixel((u as u32).min(img.width() - 1), (v as u32).min(img.height() - 1)).0;
+                            [px[0], px[1], px[2]]
+                        }
+                        None => info.background,
+                    },
+                    None => info.background,
+                };
+                for (s, v) in sum.iter_mut().zip(c) {
+                    *s += f32::from(v);
+                }
+            }
+            rgba.extend(sum.map(|s| (s / 4.0).round() as u8));
+            rgba.push(255);
+        }
+    }
+    Ok(rgba)
+}
+
+fn decode_rgba(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+    let img = image::ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+    Ok(img.to_rgba8())
+}
+
 fn decode(path: &std::path::Path) -> Result<Grey, String> {
     // The file may have no extension (`TranscodedWallpaper`), so the format comes from the content.
     let img = image::ImageReader::open(path)
@@ -331,6 +409,18 @@ mod tests {
     fn luma_weighs_green_most() {
         assert!(near(luma([0, 0, 0]), 0.0) && near(luma([255, 255, 255]), 1.0));
         assert!(luma([0, 255, 0]) > luma([255, 0, 0]) && luma([255, 0, 0]) > luma([0, 0, 255]));
+    }
+
+    #[test]
+    fn crop_area_is_centred_has_the_aspect_and_stays_on_the_monitor() {
+        let [x0, y0, x1, y1] = crop_area([1920, 1080], 8.0, 0.5);
+        assert!(near((x0 + x1) / 2.0, 960.0) && near(x1 - x0, 960.0) && near((x1 - x0) / (y1 - y0), 8.0));
+        assert!(near(y1, 1056.0) && y0 >= 0.0);
+        // A tall aspect is capped by the monitor's height, a bad one counts as square.
+        let [_, y0, _, y1] = crop_area([1920, 1080], 0.5, 1.0);
+        assert!(near(y1 - y0, 1080.0) && y0 >= 0.0);
+        let [x0, _, x1, _] = crop_area([100, 100], f32::NAN, 0.5);
+        assert!(near(x1 - x0, 50.0));
     }
 
     #[test]

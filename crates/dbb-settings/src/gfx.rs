@@ -5,8 +5,9 @@
 //! two composition trees are its only content. The lower one (Windows.UI.Composition) holds one host-backdrop sprite
 //! over the whole client area, through the effect graph of `glass.appearance` and the scheme; the upper one
 //! (DirectComposition, topmost) holds the wgpu swap chain that egui draws into, premultiplied alpha over a transparent
-//! clear. The cards and text of egui therefore sit on real DWM glass. The native frame (title bar, resize border,
-//! buttons) stays the system's: no custom caption to get wrong.
+//! clear. The cards and text of egui therefore sit on real DWM glass. The sprite is clipped to a rounded rectangle and
+//! the window has no native frame: `ui` draws the drag strip, the minimise and close buttons, the hairline and the
+//! resize border (`drag_window` / `drag_resize_window` of winit do the moving).
 //!
 //! **Opaque fallback**: when any step of the glass setup fails (no composition, a missing host-backdrop attribute on an
 //! old Windows), an ordinary window with an opaque swap chain is made instead, and the UI paints its own dark or light
@@ -21,11 +22,13 @@ use dbb_win::{
     window::hwnd_of,
 };
 use winit::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event_loop::ActiveEventLoop,
-    platform::windows::WindowAttributesExtWindows,
-    window::{Theme, Window, WindowAttributes},
+    platform::windows::{CornerPreference, WindowAttributesExtWindows},
+    window::{Theme, Window, WindowAttributes, WindowLevel},
 };
+
+use crate::ui::{SHADOW_PAD, WINDOW_RADIUS};
 
 /// The window class, so a second instance finds the first (`single.rs`).
 pub const CLASS_NAME: &str = "DesktopButBetter.Settings";
@@ -57,6 +60,8 @@ pub struct Gfx {
     pub dev: LayerDevice,
     /// What egui's renderer is built for.
     pub format: wgpu::TextureFormat,
+    /// The window's scale factor: the glass corner radius is [`WINDOW_RADIUS`] points.
+    scale: f32,
 }
 
 /// The window and what draws into it.
@@ -65,30 +70,44 @@ pub struct Opened {
     pub gfx: Gfx,
 }
 
-fn attributes(glass: bool, dark: bool) -> WindowAttributes {
-    Window::default_attributes()
+/// The glass window has no native frame: our own rounded outline, title strip, buttons and resize border (`ui`), and
+/// DWM's shadow round it. The opaque fallback keeps the native frame, so it can always be moved and closed.
+fn attributes(glass: bool, dark: bool, position: Option<PhysicalPosition<i32>>) -> WindowAttributes {
+    // The glass window is surrounded by a transparent margin that holds its shadow (`ui::shadow`).
+    let pad = if glass { 2.0 * SHADOW_PAD } else { 0.0 };
+    let mut a = Window::default_attributes()
         .with_title(TITLE)
-        .with_inner_size(LogicalSize::new(880.0, 640.0))
-        .with_min_inner_size(LogicalSize::new(640.0, 480.0))
+        .with_inner_size(LogicalSize::new(880.0 + pad, 640.0 + pad))
+        .with_min_inner_size(LogicalSize::new(640.0 + pad, 480.0 + pad))
         .with_class_name(CLASS_NAME)
         .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
-        .with_no_redirection_bitmap(glass)
+        .with_no_redirection_bitmap(glass);
+    if glass {
+        a = a.with_decorations(false).with_corner_preference(CornerPreference::Round);
+    }
+    if let Some(p) = position {
+        // A placed window is a dev check on another monitor: it must not take the foreground from the owner's work.
+        a = a.with_position(p).with_active(false).with_window_level(WindowLevel::AlwaysOnTop);
+    }
+    a
 }
 
-/// Opens the window on glass; on any failure of the glass setup, opens the opaque one.
-pub fn open(el: &ActiveEventLoop, look: &GlassLook, dark: bool) -> Result<Opened, String> {
-    match open_glass(el, look, dark) {
+/// Opens the window on glass; on any failure of the glass setup, opens the opaque one. `position` places it (a dev
+/// switch, `--monitor secondary`); `None` leaves it to Windows.
+pub fn open(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
+    match open_glass(el, look, dark, position) {
         Ok(o) => Ok(o),
         Err(e) => {
             log::warn!("glass base unavailable ({e}); using an opaque window");
-            open_plain(el, dark)
+            open_plain(el, dark, position)
         }
     }
 }
 
-fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool) -> Result<Opened, String> {
-    let window = Arc::new(el.create_window(attributes(true, dark)).map_err(|e| format!("create window: {e}"))?);
+fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
+    let window = Arc::new(el.create_window(attributes(true, dark, position)).map_err(|e| format!("create window: {e}"))?);
     let hwnd = hwnd_of(&*window).ok_or("no window handle")?;
+    let scale = window.scale_factor() as f32;
     let size = window.inner_size();
     let (w, h) = (size.width.max(1), size.height.max(1));
 
@@ -96,18 +115,18 @@ fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool) -> Result<Open
     let target = GlassTarget::new(&host, hwnd, [w as f32, h as f32]).map_err(|e| e.to_string())?;
     let overlay = OverlayTarget::new(hwnd).map_err(|e| e.to_string())?;
     let mut sprite = target.add_sprite(look).map_err(|e| e.to_string())?;
-    sprite.set_rect(whole(w, h), 0.0).map_err(|e| e.to_string())?;
+    sprite.set_rect(body(w, h, scale), WINDOW_RADIUS * scale).map_err(|e| e.to_string())?;
     let (dev, surface, _) = LayerDevice::from_visual(&overlay, [w, h], "dbb-settings", PresentRequest::AutoVsync)?;
     host.commit().map_err(|e| e.to_string())?;
     log::info!("glass window on {} ({:?})", dev.gpu.info.name, dev.gpu.info.backend);
     Ok(Opened {
         window,
-        gfx: Gfx { surface, base: Some(GlassBase { sprite, target, _overlay: overlay, host }), dev, format: FORMAT },
+        gfx: Gfx { surface, base: Some(GlassBase { sprite, target, _overlay: overlay, host }), dev, format: FORMAT, scale },
     })
 }
 
-fn open_plain(el: &ActiveEventLoop, dark: bool) -> Result<Opened, String> {
-    let window = Arc::new(el.create_window(attributes(false, dark)).map_err(|e| format!("create window: {e}"))?);
+fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
+    let window = Arc::new(el.create_window(attributes(false, dark, position)).map_err(|e| format!("create window: {e}"))?);
     let size = window.inner_size();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
@@ -126,11 +145,13 @@ fn open_plain(el: &ActiveEventLoop, dark: bool) -> Result<Opened, String> {
     let gpu = dbb_glass::Gpu::from_parts(device, queue, adapter.get_info(), false);
     let (surface, format) =
         opaque_surface(&instance, &adapter, &gpu.device, window.clone(), [size.width, size.height])?;
-    Ok(Opened { window, gfx: Gfx { surface, base: None, dev: LayerDevice { instance, adapter, gpu }, format } })
+    Ok(Opened { window, gfx: Gfx { surface, base: None, dev: LayerDevice { instance, adapter, gpu }, format, scale: 1.0 } })
 }
 
-fn whole(w: u32, h: u32) -> RectF {
-    RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }
+/// The glass body: the window without its shadow margin.
+fn body(w: u32, h: u32, scale: f32) -> RectF {
+    let pad = SHADOW_PAD * scale;
+    RectF { x: pad, y: pad, w: (w as f32 - 2.0 * pad).max(1.0), h: (h as f32 - 2.0 * pad).max(1.0) }
 }
 
 /// How a frame ended.
@@ -151,13 +172,19 @@ impl Gfx {
     pub fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = (w.max(1), h.max(1));
         self.surface.resize(&self.dev.gpu.device, w, h);
+        let (scale, radius) = (self.scale, WINDOW_RADIUS * self.scale);
         if let Some(b) = &mut self.base {
-            let result = b.target.set_size([w as f32, h as f32]).and_then(|()| b.sprite.set_rect(whole(w, h), 0.0));
+            let result = b.target.set_size([w as f32, h as f32]).and_then(|()| b.sprite.set_rect(body(w, h, scale), radius));
             match result.and_then(|()| b.host.commit()) {
                 Ok(()) => {}
                 Err(e) => log::warn!("glass resize: {e}"),
             }
         }
+    }
+
+    /// The window moved to a monitor with another scale: the corner radius follows at the next `resize`.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
     }
 
     /// A new look for the glass (a `glass.*` key or the Windows theme changed).
