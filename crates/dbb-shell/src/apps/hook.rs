@@ -309,6 +309,11 @@ impl Tracker {
                     }
                 }
                 delta.merge(self.model.apply(Event::Activated(target), now));
+                // Some windows (WinUI/Chromium shells such as Arc and Dia) may change their text without a name-change
+                // event reaching us: the title is read again whenever the window comes to the front [U].
+                if target != 0 && self.model.contains(target) {
+                    delta.merge(self.model.apply(Event::Title { hwnd: target, title: identity::title(target) }, now));
+                }
                 delta
             }
             Action::Flash(h) => {

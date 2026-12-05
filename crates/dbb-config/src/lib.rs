@@ -203,8 +203,14 @@ pub struct Dock {
     /// Show running apps that are not pinned.
     pub show_running: bool,
     pub pinned: Vec<Pin>,
-    /// Set once by the taskbar pin import.
+    /// Set by the first taskbar pin sync (kept from the one-time import it replaced).
     pub pins_imported: bool,
+    /// Keys of the Windows taskbar pins that the last start-up sync put in `pinned` (the sync's record; not a
+    /// preference).
+    pub windows_pins: Vec<String>,
+    /// Keys of Windows taskbar pins the user removed from the dock: the sync does not add them again while Windows
+    /// still pins them.
+    pub unpinned: Vec<String>,
 }
 
 /// `clock.*`
@@ -269,6 +275,8 @@ impl Default for Dock {
             show_running: true,
             pinned: Vec::new(),
             pins_imported: false,
+            windows_pins: Vec::new(),
+            unpinned: Vec::new(),
         }
     }
 }

@@ -820,8 +820,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
             None
         }
     };
-    // First start: the Windows taskbar pins become `dock.pinned` (once; `dock.pins_imported`), before the settings load.
-    let _ = crate::actions::import_pins_once();
+    // Every start: `dock.pinned` is synced with the Windows taskbar pins (`actions::pin_sync`), before the settings load.
+    let _ = crate::actions::sync_pins();
     let app = App {
         hwnd,
         host,

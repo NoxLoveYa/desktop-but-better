@@ -7,12 +7,12 @@
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{CloseHandle, HWND, RECT},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
             Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST},
         },
-        Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId},
         System::{
             Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc},
             Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -84,18 +84,44 @@ fn is_cloaked(h: HWND) -> bool {
     r.is_ok() && cloaked != 0
 }
 
-/// The AppUserModelID of the window's property store, when it has one [U: availability per app].
+/// The AppUserModelID of the window's property store, when it has a non-empty one [U: availability per app]. WinUI
+/// windows of packaged apps (Arc, Dia) answer with an empty value: that is no AUMID.
 pub(crate) fn aumid(h: HWND) -> Option<String> {
     // SAFETY: plain calls; the interface and the string are released here. COM must be initialised on the thread
     // (the composition host does it); if it is not, the call fails and the image path is used.
-    unsafe {
+    let text = unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
         let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
         let text = PropVariantToStringAlloc(&value).ok()?;
         let s = text.to_string().ok();
         CoTaskMemFree(Some(text.0 as *const _));
         s
+    };
+    text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The AppUserModelID of a packaged (MSIX/UWP) process, `<package family>!<app id>`; `None` for a classic process
+/// (`APPMODEL_ERROR_NO_APPLICATION`) or one that cannot be opened.
+pub(crate) fn process_aumid(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed before returning; `buf` outlives the call and `len` is its capacity in units.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 130]; // APPLICATION_USER_MODEL_ID_MAX_LENGTH
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(process);
+        if r != ERROR_SUCCESS || len < 2 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..len as usize - 1]);
+        let s = s.trim();
+        (!s.is_empty()).then(|| s.to_string())
     }
+}
+
+/// The AUMID of a window: its own property, else the one of its process when that is packaged.
+pub(crate) fn window_aumid(h: HWND) -> Option<String> {
+    aumid(h).or_else(|| process_aumid(process_id(h)))
 }
 
 /// The full image path of process `pid`, when it can be opened with limited rights.
@@ -171,7 +197,7 @@ pub fn read(h: Hwnd, our_pid: u32, known: Option<&AppId>) -> Option<Facts> {
         Some(id) => id.clone(),
         None => {
             let pid = process_id(w);
-            resolve(aumid(w).as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
+            resolve(window_aumid(w).as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
         }
     };
     // SAFETY: a plain call with a handle by value.
@@ -224,6 +250,59 @@ mod tests {
         assert!(read(1, 0, None).is_none());
         assert_eq!(title(1), "");
         assert!(image_path(0xFFFF_FFF0).is_none());
+    }
+
+    /// Read-only dump of every top-level window of a process whose image path contains `DBB_DIAG_EXE` (default
+    /// `WindowsApps`): class, title, styles, AUMID, cloaking, and what `resolve` makes of it.
+    /// `cargo test -p dbb-shell windows_dry_run -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the windows of this PC"]
+    fn windows_dry_run() {
+        use windows::Win32::{
+            Foundation::LPARAM,
+            System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            UI::WindowsAndMessaging::EnumWindows,
+        };
+        unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+            // SAFETY: `lp` is the `&mut Vec<isize>` below, alive for the whole call.
+            unsafe { &mut *(lp.0 as *mut Vec<isize>) }.push(h.0 as isize);
+            windows::core::BOOL(1)
+        }
+        let needle = std::env::var("DBB_DIAG_EXE").unwrap_or_else(|_| "WindowsApps".into()).to_lowercase();
+        // SAFETY: COM for the property store; never uninitialised (the test process ends).
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut list: Vec<isize> = Vec::new();
+        // SAFETY: the callback only pushes into `list`.
+        let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize)) };
+        for h in list {
+            let w = hwnd(h);
+            let pid = process_id(w);
+            let Some(image) = image_path(pid) else { continue };
+            if !image.to_lowercase().contains(&needle) {
+                continue;
+            }
+            let cand = candidate(h, 0).unwrap_or_default();
+            let class = class_name(w);
+            let (a, proc_a) = (aumid(w), process_aumid(pid));
+            let a = a.or_else(|| proc_a.clone());
+            // SAFETY: plain calls.
+            let (owner, ex) = unsafe { (GetWindow(w, GW_OWNER).map(|o| o.0 as isize).unwrap_or(0), GetWindowLongPtrW(w, GWL_EXSTYLE) as u32) };
+            println!(
+                "hwnd={h:#x} pid={pid} class={class:?} title={:?} visible={} cloaked={} owner={owner:#x} ex={ex:#x} counts={}\n    image={image}\n    window aumid={:?} process aumid={proc_a:?}\n    resolve={:?}",
+                title(h),
+                cand.visible,
+                cand.cloaked,
+                cand.counts(),
+                aumid(w),
+                resolve(a.as_deref(), Some(&image), pid, &class),
+            );
+        }
+    }
+
+    #[test]
+    fn a_classic_process_has_no_package_aumid() {
+        assert_eq!(process_aumid(std::process::id()), None);
+        assert_eq!(process_aumid(0xFFFF_FFF0), None);
     }
 
     #[test]

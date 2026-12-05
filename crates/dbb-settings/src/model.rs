@@ -66,12 +66,14 @@ pub fn is_dark(scheme: dbb_config::Scheme, system_dark: bool) -> bool {
 }
 
 /// "Reset settings": every key back to its default except the ones that are not preferences. The pinned apps and the flag
-/// that stops the taskbar pin import from running again stay, and so does `start_at_signin` (it mirrors the registry
-/// entry of the guard, which a reset does not touch).
+/// that stops the taskbar pin import from running again and the pin sync's record stay, and so does `start_at_signin`
+/// (it mirrors the registry entry of the guard, which a reset does not touch).
 pub fn reset(s: &mut Settings) {
     let mut fresh = Settings::default();
     fresh.dock.pinned = std::mem::take(&mut s.dock.pinned);
     fresh.dock.pins_imported = s.dock.pins_imported;
+    fresh.dock.windows_pins = std::mem::take(&mut s.dock.windows_pins);
+    fresh.dock.unpinned = std::mem::take(&mut s.dock.unpinned);
     fresh.start_at_signin = s.start_at_signin;
     *s = fresh;
 }
@@ -186,11 +188,15 @@ mod tests {
         s.clock.format = "HH:mm".into();
         s.dock.pinned = vec![Pin { path: Some("a.exe".into()), ..Pin::default() }];
         s.dock.pins_imported = true;
+        s.dock.windows_pins = vec!["path:a.exe".into()];
+        s.dock.unpinned = vec!["path:b.exe".into()];
         s.start_at_signin = true;
         reset(&mut s);
         let mut want = Settings::default();
         want.dock.pinned = vec![Pin { path: Some("a.exe".into()), ..Pin::default() }];
         want.dock.pins_imported = true;
+        want.dock.windows_pins = vec!["path:a.exe".into()];
+        want.dock.unpinned = vec!["path:b.exe".into()];
         want.start_at_signin = true;
         assert_eq!(s, want);
     }

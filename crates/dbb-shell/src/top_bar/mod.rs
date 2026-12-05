@@ -15,7 +15,7 @@ mod bars;
 pub mod compose;
 mod input;
 pub mod menus;
-mod names;
+pub(crate) mod names;
 mod style;
 mod system;
 

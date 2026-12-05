@@ -561,7 +561,7 @@ fn app_ref(info: Option<&AppInfo>, name: &str, target: Option<&Target>, first: O
     let (mut aumid, mut path) = (None, None);
     if let Some(h) = window {
         let h = HWND(h as *mut _);
-        aumid = identity::aumid(h);
+        aumid = identity::window_aumid(h);
         path = identity::image_path(identity::process_id(h));
     }
     if aumid.is_none() && path.is_none() {

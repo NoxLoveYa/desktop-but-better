@@ -1,10 +1,10 @@
-//! Pins: building `dock.pinned` entries (from a running app, from a taskbar link), the pure list edits, and the
-//! one-time import of the Windows taskbar pins (`docs/shell-design.md` 9, W6b).
+//! Pins: building `dock.pinned` entries (from a running app, from a taskbar link), and the pure list edits. The sync
+//! with the Windows taskbar pins is `pin_sync.rs` (`docs/shell-design.md` 9, W6b).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use dbb_config::{Pin, Settings};
+use dbb_config::Pin;
 
 use super::lnk::{self, ParsedLink};
 use super::AppRef;
@@ -33,23 +33,25 @@ pub fn pin_from_app(app: &AppRef) -> Option<Pin> {
 /// neither (File Explorer: its target is a shell item) is pinned by the link's own path, which `ShellExecute` starts
 /// like a double click.
 pub fn pin_from_link(file: &Path, link: &ParsedLink, env: &dyn Fn(&str) -> Option<String>) -> Pin {
+    let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+    pin_from_parts(link, name, Some(file), env).unwrap_or_default()
+}
+
+/// The pin of a link read from `file` (when it came from one) under `name`. `None` when the link has no AUMID and no
+/// target and there is no file to start it by.
+pub fn pin_from_parts(link: &ParsedLink, name: Option<String>, file: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Option<Pin> {
     let aumid = link.aumid.clone().filter(|a| !a.is_empty());
     let target = link.target.as_deref().map(|t| lnk::expand_env(t, env));
-    let mut pin = Pin {
-        aumid,
-        path: target,
-        args: link.args.clone(),
-        name: file.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty()),
-    };
+    let mut pin = Pin { aumid, path: target, args: link.args.clone(), name };
     if pin.aumid.as_deref().is_some_and(is_packaged) {
         pin.path = None;
         pin.args = None;
     }
     if pin.aumid.is_none() && pin.path.is_none() {
-        pin.path = Some(file.to_string_lossy().into_owned());
+        pin.path = Some(file?.to_string_lossy().into_owned());
         pin.args = None;
     }
-    pin
+    Some(pin)
 }
 
 fn same_ignore_case(a: &str, b: &str) -> bool {
@@ -83,15 +85,6 @@ pub fn remove_pin(pins: &mut Vec<Pin>, pin: &Pin) -> usize {
     let before = pins.len();
     pins.retain(|p| !same_app(p, pin));
     before - pins.len()
-}
-
-/// `existing` followed by the new pins, in order, without duplicates (of `existing` or of each other).
-pub fn merge_pins(existing: &[Pin], new: Vec<Pin>) -> Vec<Pin> {
-    let mut all = existing.to_vec();
-    for pin in new {
-        add_pin(&mut all, pin);
-    }
-    all
 }
 
 /// `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`, where explorer keeps the taskbar pins.
@@ -130,43 +123,6 @@ pub fn read_taskbar_pins(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> io
     Ok(pins)
 }
 
-/// What `import_once` did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Import {
-    /// The import ran earlier (`dock.pins_imported`); nothing was read or written.
-    pub already_done: bool,
-    /// Pins added to `dock.pinned`.
-    pub added: usize,
-}
-
-/// The first-start import of the taskbar pins: while `dock.pins_imported` is false, appends the pins of `dir` to
-/// `dock.pinned` (pins already there are not doubled) and sets `dock.pins_imported`. The check, the folder read and the
-/// write sit in one `dbb_config::update`, so it reads the file again right before it writes. When the folder cannot be
-/// read the flag stays false and the next start tries again. A broken `settings.json` is an `Err` (never overwritten).
-pub fn import_once(settings_file: &Path, dir: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<Import, dbb_config::Error> {
-    let mut out = Import::default();
-    dbb_config::update(settings_file, |s: &mut Settings| {
-        if s.dock.pins_imported {
-            out.already_done = true;
-            return;
-        }
-        let read = match dir {
-            Some(d) => read_taskbar_pins(d, env),
-            None => Ok(Vec::new()),
-        };
-        match read {
-            Ok(new) => {
-                let merged = merge_pins(&s.dock.pinned, new);
-                out.added = merged.len() - s.dock.pinned.len();
-                s.dock.pinned = merged;
-                s.dock.pins_imported = true;
-            }
-            Err(e) => log::warn!("pin import: cannot read the taskbar folder: {e}"),
-        }
-    })?;
-    Ok(out)
-}
-
 /// Writes the pin of `app` (no-op when pinned already or when the app cannot be pinned).
 pub fn pin_app(settings_file: &Path, app: &AppRef) -> Result<(), dbb_config::Error> {
     let Some(pin) = pin_from_app(app) else { return Ok(()) };
@@ -196,7 +152,7 @@ pub fn reorder_app(settings_file: &Path, expected: &[String], from: usize, to: u
     Ok(moved.then_some(saved.dock.pinned))
 }
 
-/// The process environment, for `import_once` and `read_taskbar_pins`.
+/// The process environment, for `read_taskbar_pins` and the pin sync.
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -243,14 +199,14 @@ mod tests {
 
     #[test]
     fn link_with_aumid_and_target_keeps_both() {
-        let link = ParsedLink { target: Some(r"%WINDIR%\a.exe".into()), args: Some("-p".into()), name: None, aumid: Some("Disc.Ord".into()) };
+        let link = ParsedLink { target: Some(r"%WINDIR%\a.exe".into()), args: Some("-p".into()), name: None, aumid: Some("Disc.Ord".into()), ..Default::default() };
         let pin = pin_from_link(Path::new(r"C:\x\Discord.lnk"), &link, &env);
         assert_eq!(pin, Pin { aumid: Some("Disc.Ord".into()), path: Some(r"C:\Windows\a.exe".into()), args: Some("-p".into()), name: Some("Discord".into()) });
     }
 
     #[test]
     fn packaged_link_is_pinned_by_aumid_only() {
-        let link = ParsedLink { target: Some(r"C:\Program Files\WindowsApps\p\a.exe".into()), args: Some("x".into()), name: None, aumid: Some("Pkg!App".into()) };
+        let link = ParsedLink { target: Some(r"C:\Program Files\WindowsApps\p\a.exe".into()), args: Some("x".into()), name: None, aumid: Some("Pkg!App".into()), ..Default::default() };
         let pin = pin_from_link(Path::new("Terminal.lnk"), &link, &env);
         assert_eq!((pin.aumid.as_deref(), pin.path, pin.args), (Some("Pkg!App"), None, None));
     }
@@ -306,42 +262,12 @@ mod tests {
     }
 
     #[test]
-    fn import_runs_once_keeps_existing_pins_and_sets_the_flag() {
-        let s = Scratch::new("import");
-        let links = s.0.join("TaskBar");
-        std::fs::create_dir_all(&links).unwrap();
-        write_links(&links);
-        let settings = s.0.join("settings.json");
-        // The user pinned zeta by hand before the import ran.
-        dbb_config::update(&settings, |c| c.dock.pinned.push(Pin { path: Some(r"c:\z\ZETA.exe".into()), ..Pin::default() })).unwrap();
-
-        let first = import_once(&settings, Some(&links), &env).unwrap();
-        assert_eq!(first, Import { already_done: false, added: 2 });
-        let cfg = dbb_config::load(&settings).unwrap().settings;
-        assert!(cfg.dock.pins_imported);
-        assert_eq!(cfg.dock.pinned.len(), 3);
-        assert_eq!(cfg.dock.pinned[0].path.as_deref(), Some(r"c:\z\ZETA.exe"));
-
-        // Once: a changed folder and a second call change nothing.
-        std::fs::write(links.join("New.lnk"), LinkBuilder { local_path: Some(r"C:\n\new.exe"), ..Default::default() }.build()).unwrap();
-        let again = import_once(&settings, Some(&links), &env).unwrap();
-        assert_eq!(again, Import { already_done: true, added: 0 });
-        assert_eq!(dbb_config::load(&settings).unwrap().settings, cfg);
-    }
-
-    #[test]
-    fn import_with_no_folder_still_sets_the_flag_and_a_read_error_does_not() {
-        let s = Scratch::new("noimport");
-        let settings = s.0.join("settings.json");
-        assert_eq!(import_once(&settings, None, &env).unwrap(), Import { already_done: false, added: 0 });
-        assert!(dbb_config::load(&settings).unwrap().settings.dock.pins_imported);
-
-        // A file where the folder should be: reading it fails (not NotFound), so the flag stays false.
-        let other = s.0.join("other.json");
+    fn a_folder_that_is_no_folder_is_an_error_and_a_missing_one_is_empty() {
+        let s = Scratch::new("nofolder");
         let not_a_dir = s.0.join("file");
         std::fs::write(&not_a_dir, "x").unwrap();
-        assert_eq!(import_once(&other, Some(&not_a_dir), &env).unwrap().added, 0);
-        assert!(!dbb_config::load(&other).unwrap().settings.dock.pins_imported);
+        assert!(read_taskbar_pins(&not_a_dir, &env).is_err());
+        assert!(read_taskbar_pins(&s.0.join("missing"), &env).unwrap().is_empty());
     }
 
     #[test]

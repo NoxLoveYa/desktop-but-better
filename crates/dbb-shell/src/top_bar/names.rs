@@ -47,7 +47,7 @@ impl Names {
 
 fn resolve(id: &AppId, hwnd: Hwnd) -> String {
     let h = HWND(hwnd as *mut c_void);
-    if let Some(name) = identity::aumid(h).and_then(|a| apps_folder_name(&a)).and_then(|n| clean(&n)) {
+    if let Some(name) = identity::window_aumid(h).and_then(|a| apps_folder_name(&a)).and_then(|n| clean(&n)) {
         return name;
     }
     let path = identity::image_path(identity::process_id(h));
@@ -69,7 +69,7 @@ fn clean(raw: &str) -> Option<String> {
 
 /// The name Windows shows for an AUMID in its apps folder (Start, "All apps"), when the app is in it. An empty AUMID
 /// (some windows have the property set to "") is `shell:AppsFolder\` itself, the folder named "Applications".
-fn apps_folder_name(aumid: &str) -> Option<String> {
+pub(crate) fn apps_folder_name(aumid: &str) -> Option<String> {
     let aumid = aumid.trim();
     if aumid.is_empty() {
         return None;

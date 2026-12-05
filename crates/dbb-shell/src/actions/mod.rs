@@ -1,5 +1,5 @@
-//! Per-app actions behind the dock icon menu and the top bar app menu (`docs/visual-design.md` 3), and the first-start
-//! import of the Windows taskbar pins (`docs/shell-design.md` 6.1, 6.4 and 9, W6b).
+//! Per-app actions behind the dock icon menu and the top bar app menu (`docs/visual-design.md` 3), and the start-up sync
+//! with the Windows taskbar pins (`docs/shell-design.md` 6.1, 6.4 and 9, W6b).
 //!
 //! Two layers. `plan` is pure: an `Action` plus the app (and, for "Hide others", the other apps) in, a list of `Step`s
 //! out; it is unit-tested. `perform` runs the steps: calls into other processes are asynchronous (`PostMessageW`,
@@ -15,12 +15,14 @@
 
 mod exec;
 mod lnk;
+mod pin_sync;
 mod pins;
+mod taskband;
 
 use dbb_config::Pin;
 
 pub use exec::perform;
-pub use pins::{find_pin, import_once, pin_from_app, process_env, reorder_app, taskbar_dir, Import};
+pub use pins::{find_pin, pin_from_app, process_env, reorder_app};
 
 /// One window of an app, as the menus need it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,21 +163,30 @@ pub fn window_rows(app: &AppRef, foreground: isize) -> Vec<WindowRow> {
         .collect()
 }
 
-/// Runs the first-start import for the real settings file and the real taskbar folder. Call once at start-up, after
-/// the settings loaded and before the dock reads `dock.pinned`; when `Import::added > 0` the settings watch picks the
-/// change up like any other edit. Logs the outcome; returns it for the caller.
-pub fn import_pins_once() -> Option<Import> {
+/// Syncs `dock.pinned` with the Windows taskbar pins (`pin_sync.rs`): the real taskbar, the real settings file. Call at
+/// every start, before the settings load (COM must be initialised: packaged apps are named by the apps folder). Logs
+/// the outcome; returns it for the caller.
+pub fn sync_pins() -> Option<pin_sync::Report> {
     let settings = dbb_config::settings_path()?;
-    let dir = taskbar_dir();
-    match import_once(&settings, dir.as_deref(), &process_env) {
-        Ok(i) => {
-            if !i.already_done {
-                log::info!("pin import: {} taskbar pin(s) added", i.added);
-            }
-            Some(i)
+    let windows = pin_sync::read_windows_pins(&process_env, &|aumid| crate::top_bar::names::apps_folder_name(aumid));
+    match pin_sync::sync_file(&settings, windows.as_deref()) {
+        Ok(Some(r)) => {
+            log::info!(
+                "pin sync: {} added, {} removed{}; dock pins before: {:?}; after: {:?}",
+                r.sync.added,
+                r.sync.removed,
+                if r.sync.reordered { ", put in Windows' order" } else { "" },
+                r.before,
+                r.after
+            );
+            Some(r)
+        }
+        Ok(None) => {
+            log::warn!("pin sync: the taskbar pins could not be read, dock.pinned is unchanged");
+            None
         }
         Err(e) => {
-            log::warn!("pin import: {e}");
+            log::warn!("pin sync: {e}");
             None
         }
     }

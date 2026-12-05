@@ -151,6 +151,20 @@ impl<'a> Reader<'a> {
         }
         out
     }
+
+    /// A list of non-empty strings; other items are dropped.
+    fn strings(&mut self, key: &str) -> Vec<String> {
+        match self.get(key) {
+            None => Vec::new(),
+            Some(Value::Array(list)) => {
+                list.iter().filter_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect()
+            }
+            Some(_) => {
+                self.bad(key, "a list");
+                Vec::new()
+            }
+        }
+    }
 }
 
 /// Parses the text of `settings.json`. Unknown keys are ignored, missing keys take their default, a bad value takes
@@ -205,6 +219,8 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         show_running: r.flag("show_running", d.show_running),
         pinned: r.pins("pinned"),
         pins_imported: r.flag("pins_imported", d.pins_imported),
+        windows_pins: r.strings("windows_pins"),
+        unpinned: r.strings("unpinned"),
     };
 
     let d = Clock::default();
@@ -272,6 +288,8 @@ pub fn to_value(s: &Settings) -> Value {
             "show_running": s.dock.show_running,
             "pinned": s.dock.pinned.iter().map(pin_value).collect::<Vec<_>>(),
             "pins_imported": s.dock.pins_imported,
+            "windows_pins": s.dock.windows_pins,
+            "unpinned": s.dock.unpinned,
         },
         "clock": {
             "format": s.clock.format,
@@ -409,6 +427,8 @@ mod tests {
                 Pin { path: Some(r"C:\Program Files\App\app.exe".into()), args: Some("--x \"y\"".into()), ..Pin::default() },
             ],
             pins_imported: true,
+            windows_pins: vec!["aumid:a!b".into(), r"path:c:\app\app.exe".into()],
+            unpinned: vec!["aumid:x.y".into()],
         };
         s.clock = Clock { format: "HH:mm".into(), seconds: true };
         s.monitors = Monitors::Primary;
@@ -537,6 +557,14 @@ mod tests {
         let p = parse(r#"{"dock": {"pinned": [{"name": "x"}, 4, {"path": "a.exe"}, {"aumid": "A!B", "path": ""}]}}"#).unwrap();
         assert_eq!(p.settings.dock.pinned, vec![pin(None, Some("a.exe")), pin(Some("A!B"), None)]);
         assert_eq!(p.warnings.len(), 2);
+    }
+
+    #[test]
+    fn the_sync_record_keeps_only_non_empty_strings() {
+        let p = parse(r#"{"dock": {"windows_pins": ["aumid:a", "", 3, "path:b"], "unpinned": 7}}"#).unwrap();
+        assert_eq!(p.settings.dock.windows_pins, ["aumid:a", "path:b"]);
+        assert!(p.settings.dock.unpinned.is_empty());
+        assert_eq!(p.warnings.len(), 1);
     }
 
     #[test]

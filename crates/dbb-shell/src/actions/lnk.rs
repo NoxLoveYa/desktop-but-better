@@ -38,6 +38,12 @@ pub struct ParsedLink {
     /// The link's own description (`NAME_STRING`); rarely set for taskbar pins.
     pub name: Option<String>,
     pub aumid: Option<String>,
+    /// The `.lnk` file name the target ID list ends in (the pin's file in the taskbar folders), found as text in the
+    /// list [U: the item layout is not documented, so the list is scanned for a string ending in `.lnk`]. `None` for
+    /// a packaged app, whose list names no file.
+    pub list_file: Option<String>,
+    /// The AUMID of a packaged app, found as text in the ID list the same way (such a record has no property store).
+    pub list_aumid: Option<String>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -78,7 +84,11 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
     let mut pos = HEADER_SIZE as usize;
 
     if flags & FLAG_ID_LIST != 0 {
-        pos += 2 + u16_at(b, pos)? as usize;
+        let len = u16_at(b, pos)? as usize;
+        let runs = b.get(pos + 2..pos + 2 + len).map(text_runs).unwrap_or_default();
+        out.list_file = last_lnk_name(&runs);
+        out.list_aumid = packaged_aumid(&runs);
+        pos += 2 + len;
     }
     if flags & FLAG_LINK_INFO != 0 {
         let size = u32_at(b, pos)? as usize;
@@ -135,6 +145,61 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
         pos += size;
     }
     Some(out)
+}
+
+/// The UTF-16 text runs of `list` with the byte offset each starts at, at either byte parity (the shell items are not
+/// aligned), of at least 5 units. A unit counts as text when it is printable ASCII or Latin (U+00A0 to U+024F). Runs of
+/// one parity can be junk, and a stray unit can sit in front of a name; callers check the shape of what they look for.
+fn text_runs(list: &[u8]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for parity in 0..2 {
+        let Some(bytes) = list.get(parity..) else { continue };
+        let mut run: Vec<u16> = Vec::new();
+        let mut start = 0usize;
+        let mut flush = |run: &mut Vec<u16>, start: usize| {
+            if run.len() >= 5 {
+                out.push((start, String::from_utf16_lossy(run)));
+            }
+            run.clear();
+        };
+        for (i, c) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let u = u16::from_le_bytes(*c);
+            if (0x20..0x7f).contains(&u) || (0xa0..0x250).contains(&u) {
+                if run.is_empty() {
+                    start = i * 2 + parity;
+                }
+                run.push(u);
+            } else {
+                flush(&mut run, start);
+            }
+        }
+        flush(&mut run, start);
+    }
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// The last `Name.lnk` among `runs`, without any folder part.
+fn last_lnk_name(runs: &[(usize, String)]) -> Option<String> {
+    runs.iter()
+        .rev()
+        .find(|(_, t)| t.to_ascii_lowercase().ends_with(".lnk"))
+        .map(|(_, t)| t.rsplit(['\\', '/']).next().unwrap_or(t).to_string())
+}
+
+/// The first packaged-app AUMID among `runs`: `<name>_<13 characters>!<app id>`, the name and the app id made of
+/// letters, digits, `.`, `-` and `_`. Stray characters in front of it (a size field read as text) are not told from the
+/// name; the caller checks the AUMID against the apps folder [U].
+fn packaged_aumid(runs: &[(usize, String)]) -> Option<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    runs.iter().find_map(|(_, t)| {
+        let bang = t.find('!')?;
+        let head: String = t[..bang].chars().rev().take_while(|&c| word(c)).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: String = t[bang + 1..].chars().take_while(|&c| word(c)).collect();
+        let (name, hash) = head.rsplit_once('_')?;
+        (!name.is_empty() && hash.len() == 13 && hash.chars().all(|c| c.is_ascii_alphanumeric()) && !tail.is_empty())
+            .then(|| format!("{head}!{tail}"))
+    })
 }
 
 /// The local path of a link-info structure: `LocalBasePath` + `CommonPathSuffix`. A link to a network share has none.
@@ -242,6 +307,8 @@ pub(crate) mod tests {
         pub args: Option<&'static str>,
         pub env_target: Option<&'static str>,
         pub aumid: Option<&'static str>,
+        /// A file name written into the ID list as UTF-16 text, at an odd offset (as shell items have it).
+        pub id_file: Option<&'static str>,
     }
 
     fn utf16z_bytes(s: &str) -> Vec<u8> {
@@ -259,7 +326,12 @@ pub(crate) mod tests {
             let mut body = Vec::new();
             if self.id_list {
                 flags |= FLAG_ID_LIST;
-                let list = [0u8; 20];
+                let mut list = vec![0u8; 20];
+                if let Some(f) = self.id_file {
+                    list.push(0x91); // a stray byte: the text starts at an odd offset
+                    list.extend(utf16z_bytes(f));
+                    list.extend([0xdb, 0xdc, 0x91, 0x00]); // junk after it
+                }
                 body.extend((list.len() as u16).to_le_bytes());
                 body.extend(list);
             }
@@ -374,6 +446,31 @@ pub(crate) mod tests {
         assert_eq!(link.target.as_deref(), Some(r"C:\Program Files\Spotify\Spotify.exe"));
         assert_eq!(link.args.as_deref(), Some("--profile Work"));
         assert_eq!(link.aumid.as_deref(), Some("Spotify.Desktop"));
+    }
+
+    #[test]
+    fn the_file_name_in_the_id_list_is_found_at_any_alignment() {
+        // Stray text units in front of a name stay (a name that ends the text is what callers compare).
+        for file in ["Steam.lnk", r"UserPinned\TaskBar\Spotify.LNK", "Discord Canary.lnk"] {
+            let bytes = LinkBuilder { id_list: true, id_file: Some(file), ..Default::default() }.build();
+            let want = file.rsplit('\\').next().unwrap();
+            assert_eq!(parse(&bytes).unwrap().list_file.as_deref(), Some(want), "{file}");
+        }
+        // A packaged app's AUMID is text in the list too; a stray printable unit before it is cut off by the name rules.
+        for (text, want) in [
+            ("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc", Some("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc")),
+            ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")),
+            ("Valve.Steam.Client", None),
+            ("Pkg_short!App", None),
+            ("C:\\Program Files\\WindowsApps\\x", None),
+        ] {
+            let bytes = LinkBuilder { id_list: true, id_file: Some(text), ..Default::default() }.build();
+            assert_eq!(parse(&bytes).unwrap().list_aumid.as_deref(), want, "{text}");
+        }
+        // No text, or text that is no link: none.
+        assert_eq!(parse(&LinkBuilder { id_list: true, ..Default::default() }.build()).unwrap().list_file, None);
+        let bytes = LinkBuilder { id_list: true, id_file: Some("readme.txt"), ..Default::default() }.build();
+        assert_eq!(parse(&bytes).unwrap().list_file, None);
     }
 
     #[test]
