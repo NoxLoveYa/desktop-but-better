@@ -189,6 +189,42 @@ fn feed_may_go_live(want_feed: bool, gate_ack: u64, job_ack: u64) -> bool {
     want_feed && gate_ack <= job_ack
 }
 
+/// Acknowledged commands the tracker's message queue refused (it is full: the tracker is stuck or far behind), to be
+/// posted again at the next chance. Only the latest state matters for each: a `Region` is read from the shared region
+/// when it runs, and a later `Pause` / `Resume` replaces an earlier one.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Unposted {
+    region: bool,
+    gate: Option<Command>,
+}
+
+impl Unposted {
+    /// Notes the outcome of posting `command`.
+    fn note(&mut self, command: Command, posted: bool) {
+        match command {
+            Command::Region => self.region = !posted,
+            Command::Pause | Command::Resume => self.gate = (!posted).then_some(command),
+            Command::Rebuild | Command::Tick => {}
+        }
+    }
+
+    /// What is to be posted again before `next` (everything `next` replaces is left out), in the order it was needed.
+    fn pending(&self, next: Option<Command>) -> Vec<Command> {
+        let is_gate = |c: Command| matches!(c, Command::Pause | Command::Resume);
+        let mut out = Vec::new();
+        if let Some(gate) = self.gate.filter(|_| !next.is_some_and(is_gate)) {
+            out.push(gate);
+        }
+        if self.region && next != Some(Command::Region) {
+            out.push(Command::Region);
+        }
+        out
+    }
+}
+
+/// How long the UI thread waits for a tracker thread to end before the rest is done on a thread of its own.
+const STOP_UI_WAIT: Duration = Duration::from_millis(100);
+
 /// The thumbnail mirror: mirror window + thumbnails + window capture.
 pub struct ThumbnailMirror {
     hide: HideMode,
@@ -205,6 +241,8 @@ pub struct ThumbnailMirror {
     tracker_commands: u64,
     /// `tracker_commands` after the last `Pause` or `Resume` posted (see [`feed_may_go_live`]).
     gate_ack: u64,
+    /// Commands the tracker's queue refused; posted again by `post` and `ensure_job`.
+    unposted: Unposted,
     /// The capture session is wanted (false while suspended).
     want_feed: bool,
     job: Option<Job>,
@@ -242,6 +280,7 @@ impl ThumbnailMirror {
             counters: Arc::new(SourceCounters::default()),
             tracker_commands: 0,
             gate_ack: 0,
+            unposted: Unposted::default(),
             want_feed: false,
             job: None,
             keep: Some(FeedKeep::default()),
@@ -271,7 +310,10 @@ impl ThumbnailMirror {
         self.hwnd.map(|h| h.0 as isize)
     }
 
-    /// The tracker's WinEvent callback counters; `None` before `start` or before the first job is done.
+    /// The tracker's event counters; `None` before `start` or before the first job is done. The tracker listens to the
+    /// process's shared hook thread, so these are the window events that *reached it* (after the hub's filter), not
+    /// system callbacks: those are counted once for the process in `win_events::callback_counts`, however many mirrors
+    /// there are. See [`EventStats`](super::win_events::EventStats).
     pub fn event_stats(&self) -> Option<Arc<super::win_events::EventStats>> {
         self.tracking.as_ref().map(|t| t.watcher.stats.clone())
     }
@@ -319,7 +361,11 @@ impl ThumbnailMirror {
         };
     }
 
-    /// Hooks on or off for the tracker thread, in order with its commands.
+    /// Puts the tracker's window events on or off. The tracker's thread is a [`Scope::Shared`] watcher: it is put in or
+    /// out of the hub's hearing at once, *not* in order with its commands (that holds for a `Scope::All` watcher
+    /// only). What this leaves to the tracker and the hub: the tracker ignores window events while it is paused, and
+    /// the hub tells every active tracker to list the windows again (`Event::Resync`) once its hooks are back, so a
+    /// list the tracker made on `Resume` before that is made up for.
     fn hooks(&self, on: bool) {
         if let Some(t) = self.tracking.as_ref() {
             t.watcher.set_hooks(on);
@@ -327,14 +373,40 @@ impl ThumbnailMirror {
     }
 
     /// Posts an acknowledged command to the tracker without waiting for it. Nothing when the tracker does not exist
-    /// yet: the job that makes it finds the facts as they are then (see `adopt_tracking`).
+    /// yet: the job that makes it finds the facts as they are then (see `adopt_tracking`). A command the tracker's
+    /// queue refuses is not counted as sent (a job would wait for its acknowledgement); it is posted again with the
+    /// next command or job (`unposted`).
     fn post(&mut self, command: Command) {
-        if let Some(t) = self.tracking.as_ref() {
-            t.watcher.post(command.code());
-            self.tracker_commands += 1;
-            if matches!(command, Command::Pause | Command::Resume) {
-                self.gate_ack = self.tracker_commands;
-            }
+        if self.tracking.is_none() {
+            return;
+        }
+        for earlier in self.unposted.pending(Some(command)) {
+            self.post_now(earlier);
+        }
+        self.post_now(command);
+    }
+
+    /// Posts what an earlier `post` could not.
+    fn retry_unposted(&mut self) {
+        if self.tracking.is_none() {
+            return;
+        }
+        for command in self.unposted.pending(None) {
+            self.post_now(command);
+        }
+    }
+
+    fn post_now(&mut self, command: Command) {
+        let Some(t) = self.tracking.as_ref() else { return };
+        let posted = t.watcher.post(command.code());
+        self.unposted.note(command, posted);
+        if !posted {
+            log::warn!("mirror: {command:?} could not be posted to the tracker; it is tried again with the next one");
+            return;
+        }
+        self.tracker_commands += 1;
+        if matches!(command, Command::Pause | Command::Resume) {
+            self.gate_ack = self.tracker_commands;
         }
     }
 
@@ -344,6 +416,8 @@ impl ThumbnailMirror {
         if self.job.is_some() || self.tracking.is_none() {
             return;
         }
+        // A job waits for what was posted: post what the queue refused before, so that it counts.
+        self.retry_unposted();
         let feed = self.feed.as_ref().map(|f| (f.is_live(), f.size()));
         let session = match need_of(self.want_feed, feed, self.region) {
             Need::Nothing => return,
@@ -793,7 +867,8 @@ impl BackdropSource for ThumbnailMirror {
             return Ok(());
         }
         self.want_feed = true;
-        // In this order: the tracker seeds its window list on `Resume`, and must not miss an event after that.
+        // The hooks are the hub's to put in again and that is not in order with the `Resume` (the tracker may seed its
+        // window list before they are in): once they are, the hub has the tracker list the windows again.
         self.hooks(true);
         self.post(Command::Resume);
         self.ensure_job();
@@ -821,12 +896,34 @@ impl BackdropSource for ThumbnailMirror {
         }
         self.stop_feed();
         if let Some(mut t) = self.tracking.take() {
-            t.watcher.stop();
+            // A tracker that does not end at once (its handler is busy, its queue full) is not waited for here: the
+            // UI thread gives it a moment and a thread of its own finishes the stop.
+            if !t.watcher.stop_within(STOP_UI_WAIT) {
+                finish_stop_in_background(t.watcher);
+            }
         }
         if let Some(hwnd) = self.hwnd.take() {
             // SAFETY: the window was created by this source, on this thread.
             let _ = unsafe { DestroyWindow(hwnd) };
         }
+    }
+}
+
+/// Ends a tracker thread that `stop_within` could not end in time, on a thread of its own (the `WinEventWatcher::stop` of
+/// that thread waits for the tracker at most a few seconds and lets go of it after that).
+fn finish_stop_in_background(watcher: WinEventWatcher) {
+    // The watcher travels in a cell the closure owns, so a failed spawn can still end it here.
+    let cell = Arc::new(std::sync::Mutex::new(Some(WatcherBox(watcher))));
+    let thread_cell = cell.clone();
+    let spawned = thread::Builder::new().name("mirror-stop".into()).spawn(move || {
+        let taken = thread_cell.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(mut w) = taken {
+            w.0.stop();
+        }
+    });
+    if spawned.is_err() {
+        // No thread to spare: `Drop` ends it, waiting a bounded time.
+        drop(cell.lock().unwrap_or_else(|p| p.into_inner()).take());
     }
 }
 
@@ -839,6 +936,30 @@ impl Drop for ThumbnailMirror {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_command_is_posted_again_with_the_next_and_a_newer_one_replaces_the_older() {
+        let mut u = Unposted::default();
+        assert!(u.pending(None).is_empty());
+        // Resume and Region were refused.
+        u.note(Command::Resume, false);
+        u.note(Command::Region, false);
+        assert_eq!(u.pending(None), vec![Command::Resume, Command::Region]);
+        // The next command replaces what it supersedes.
+        assert_eq!(u.pending(Some(Command::Region)), vec![Command::Resume]);
+        assert_eq!(u.pending(Some(Command::Pause)), vec![Command::Region]);
+        assert_eq!(u.pending(Some(Command::Rebuild)), vec![Command::Resume, Command::Region]);
+        // A newer gate command that was posted ends the old one; a Region that was posted ends the owed one.
+        u.note(Command::Pause, true);
+        assert_eq!(u.pending(None), vec![Command::Region]);
+        u.note(Command::Region, true);
+        assert_eq!(u, Unposted::default());
+        // A refused Pause is owed, and a refused Rebuild or Tick is not (the tracker makes it up itself).
+        u.note(Command::Pause, false);
+        u.note(Command::Tick, false);
+        u.note(Command::Rebuild, false);
+        assert_eq!(u.pending(None), vec![Command::Pause]);
+    }
 
     #[test]
     fn only_a_change_of_size_needs_a_new_session() {

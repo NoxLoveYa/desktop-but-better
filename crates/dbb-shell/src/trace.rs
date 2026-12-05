@@ -95,7 +95,11 @@ pub fn init() {
                 snapshot.insert(("raw-input", 0), raw - last_raw);
                 last_raw = raw;
             }
-            // The fullscreen watcher's hook thread lives in dbb-win: its callbacks by event.
+            // The WinEvent hook threads live in dbb-win: their callbacks by event (the fullscreen watcher's own hooks and
+            // the one shared hub thread of the mirrors). The hub takes each callback once for all the mirrors, so a total
+            // here no longer grows with the number of sources (it did, x N, when every tracker had hooks of its own); the
+            // `fs-hook` name is kept for the trace's readers. A tracker's own count is `EventStats` (events that reached
+            // it), not these.
             for (event, n) in dbb_win::backdrop::win_events::callback_counts() {
                 let seen = last_hook.entry(event).or_insert(0);
                 if n != *seen {

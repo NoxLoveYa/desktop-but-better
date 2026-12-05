@@ -317,6 +317,13 @@ impl ThumbTracker {
     fn dispatch(&mut self, event: Event, started: Instant) {
         match event {
             Event::Command(code) => self.command(code, started),
+            // Events may have been lost (the hub's hooks were off, or the queue overflowed): what was kept of the
+            // windows may be stale, as after a `Resume`. A paused tracker keeps nothing, and its `Resume` lists.
+            Event::Resync if !self.paused => {
+                self.seed();
+                self.rebuild();
+            }
+            Event::Resync => {}
             Event::Window { .. } if self.paused => {}
             Event::Window { kind, hwnd, at } => {
                 // Ours never reach the list, so their events (a popup shown or hidden) rebuild nothing.
@@ -413,6 +420,21 @@ mod tests {
         assert!(!tracker.paused);
         assert_eq!(shared.stats.rebuilds.load(Ordering::Relaxed), 2);
         assert!(shared.wait_ack(2, std::time::Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_resync_lists_the_windows_again_unless_the_tracker_is_paused() {
+        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let (mut tracker, shared) = tracker(vec![], region);
+        let rebuilds = || shared.stats.rebuilds.load(Ordering::Relaxed);
+        let before = rebuilds();
+        tracker.handle(Event::Resync);
+        assert_eq!(rebuilds(), before + 1);
+        tracker.handle(Event::Command(Command::Pause.code()));
+        let paused = rebuilds();
+        tracker.handle(Event::Resync);
+        assert_eq!(rebuilds(), paused, "a paused tracker keeps nothing: its Resume lists");
+        assert!(tracker.paused);
     }
 
     #[test]

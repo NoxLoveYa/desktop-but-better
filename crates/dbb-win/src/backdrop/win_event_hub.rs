@@ -12,14 +12,21 @@
 //!   subscriber that suspends (a parked or one-pixel mirror, a fullscreen app) does not count, and the hub thread then
 //!   sleeps in `GetMessageW` with nothing to wake it. A change is a message to the hub thread, which makes the hooks
 //!   match the registry (it reads the state, so messages that arrive together or late do no harm).
-//! * **The first subscriber waits** until the hooks are in (the tracker is made on a worker, not the UI thread) and
-//!   gets the error when they cannot be made; a later change of activity never waits.
+//! * **A new subscriber waits** until the hooks are in (the tracker is made on a worker, not the UI thread) and
+//!   gets the error when they cannot be made (the first install may take longer than a later one); a later change of
+//!   activity never waits. A hub whose last install failed tries again at the next change that wants the hooks.
 //! * **Own process.** A subscriber that leaves the windows of a process out is not woken for them; the process of a
 //!   window is asked once per event.
 //! * **Order and loss.** A subscriber is in the hearing before its first window list is made, so an event after the
 //!   list is queued on its thread. The registry lock is held while the hub posts, so a subscriber that leaves is not
 //!   posted to afterwards (a thread id may be reused once its thread is gone); an event already in a queue is dropped
 //!   with the thread, or by the handler's pause.
+//! * **Resync.** Events are lost while the hooks are off (every subscriber suspended) and while a subscriber's queue
+//!   is full. Once the hub has put its hooks in, it posts [`Event::Resync`](super::win_events::Event::Resync) to every
+//!   active subscriber (a paused tracker ignores it, so it cannot undo a suspension); a subscriber with more than
+//!   [`QUEUE_CAP`] events waiting does not get more location events, and gets one `Resync` itself when its queue has
+//!   drained. A message that could not be posted is counted in
+//!   [`EventStats::failed_posts`](super::win_events::EventStats::failed_posts) and also ends in a `Resync`.
 //!
 //! The hub thread lives from the first subscription to the end of the process (asleep, it costs a stack that is
 //! reserved and not committed); [`EventHub::start`] makes private hubs, which end when dropped, for tests.
@@ -27,7 +34,7 @@
 use std::{
     cell::RefCell,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc, Arc, Condvar, Mutex, MutexGuard,
     },
     thread::{self, JoinHandle},
@@ -48,18 +55,95 @@ use windows::Win32::{
 
 use super::{
     error::{BackdropError, Result},
-    win_events::{classify, count_callback, unhook_all, Kind, ALL_RANGES, WINEVENT_OUTOFCONTEXT},
+    win_events::{
+        classify, count_callback, unhook_all, EventStats, Kind, ALL_RANGES, WINEVENT_OUTOFCONTEXT, WM_RESYNC,
+    },
     windows_set::window_process,
 };
 use crate::clock::qpc_100ns;
 
 /// Message that tells the hub thread to make the hooks match the registry.
 const WM_SYNC: u32 = WM_APP + 9;
-/// How long the first subscriber waits for the hooks.
+/// How long a subscriber waits for the hook install that was the first of the process: the first thread of a process
+/// loads the accessibility DLLs (it runs on a worker).
+const FIRST_SYNC_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a subscriber waits for a later pass.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+/// Window events that may wait in one subscriber's queue (the system's limit is 10,000 messages per thread, shared with
+/// the commands of the UI thread): above it, location events are not posted.
+const QUEUE_CAP: u32 = 512;
+/// A subscriber that dropped events asks for a resync once no more than this many are waiting.
+const RESYNC_BELOW: u32 = 32;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// How long to wait for a pass of the hub thread: the first install gets longer than the later ones.
+fn sync_timeout(hooks_installed_before: bool) -> Duration {
+    if hooks_installed_before {
+        SYNC_TIMEOUT
+    } else {
+        FIRST_SYNC_TIMEOUT
+    }
+}
+
+/// Whether the hub thread has to be asked for a pass after a change of the registry: when whether the hooks are
+/// wanted flipped, and also when they are wanted and the last pass could not install them (the change is the retry).
+fn needs_sync(flipped: bool, wanted: bool, hooks_ok: bool) -> bool {
+    flipped || (wanted && !hooks_ok)
+}
+
+/// The queue of one subscriber as the hub sees it: the messages posted and not yet taken by the subscriber's thread.
+#[derive(Debug)]
+pub(super) struct Intake {
+    /// Messages of the hub waiting in the thread's queue.
+    in_flight: AtomicU32,
+    /// Something was lost (an event dropped or a post that failed): a resync is owed.
+    overflowed: AtomicBool,
+    stats: Arc<EventStats>,
+}
+
+impl Intake {
+    pub(super) fn new(stats: Arc<EventStats>) -> Self {
+        Self { in_flight: AtomicU32::new(0), overflowed: AtomicBool::new(false), stats }
+    }
+
+    /// Hub side, before a post: takes a place in the queue. False when the message is not to be posted: a location
+    /// event for a queue that holds [`QUEUE_CAP`] already (it is counted, and a resync is owed). Everything else is
+    /// posted, whatever the count: a show, hide or destroy that is lost cannot be told from a window that never was.
+    fn admit(&self, kind: Option<Kind>) -> bool {
+        let waiting = self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= QUEUE_CAP && kind == Some(Kind::Location) {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+            self.overflowed.store(true, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    /// Hub side: the post after `admit` failed (a full queue, or the thread is gone). Counts it and owes a resync.
+    fn post_failed(&self) {
+        let _ = self.in_flight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        self.overflowed.store(true, Ordering::Release);
+        if self.stats.post_failed() {
+            log::warn!("win event hub: a window event could not be posted to a subscriber (queue full or gone)");
+        }
+    }
+
+    /// Subscriber side: a message of the hub left the queue. Whether a resync is due.
+    pub(super) fn received(&self) -> bool {
+        let _ = self.in_flight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        self.resync_due()
+    }
+
+    /// Subscriber side: something was lost and the queue has drained: true once, then false until the next loss.
+    pub(super) fn resync_due(&self) -> bool {
+        self.overflowed.load(Ordering::Acquire)
+            && self.in_flight.load(Ordering::Acquire) < RESYNC_BELOW
+            && self.overflowed.swap(false, Ordering::AcqRel)
+    }
 }
 
 /// One subscriber of the registry.
@@ -72,6 +156,8 @@ struct Sub {
     skip_process: Option<u32>,
     /// Counts for the hooks and is posted to.
     active: bool,
+    /// What waits in the thread's queue.
+    intake: Arc<Intake>,
 }
 
 /// Who listens: the pure state of the hub (no thread, no hook).
@@ -83,9 +169,9 @@ struct Registry {
 
 impl Registry {
     /// A new subscriber, active.
-    fn add(&mut self, thread: u32, skip_process: Option<u32>) -> u64 {
+    fn add(&mut self, thread: u32, skip_process: Option<u32>, intake: Arc<Intake>) -> u64 {
         self.next_id += 1;
-        self.subs.push(Sub { id: self.next_id, thread, skip_process, active: true });
+        self.subs.push(Sub { id: self.next_id, thread, skip_process, active: true, intake });
         self.next_id
     }
 
@@ -109,9 +195,9 @@ impl Registry {
         self.subs.iter().any(|s| s.active)
     }
 
-    /// Calls `post(thread)` for every active subscriber that hears `hwnd`. `process_of` is asked at most once, and only
-    /// when a subscriber leaves a process out (0 for a window that is gone, which no process is skipped for).
-    fn route(&self, hwnd: isize, process_of: &dyn Fn(isize) -> u32, mut post: impl FnMut(u32)) {
+    /// Calls `post(subscriber)` for every active subscriber that hears `hwnd`. `process_of` is asked at most once, and
+    /// only when a subscriber leaves a process out (0 for a window that is gone, which no process is skipped for).
+    fn route(&self, hwnd: isize, process_of: &dyn Fn(isize) -> u32, mut post: impl FnMut(&Sub)) {
         let mut process = None;
         for s in self.subs.iter().filter(|s| s.active) {
             if let Some(skip) = s.skip_process {
@@ -119,7 +205,7 @@ impl Registry {
                     continue;
                 }
             }
-            post(s.thread);
+            post(s);
         }
     }
 }
@@ -133,12 +219,18 @@ struct SyncState {
     done: u64,
     /// The last pass left the hooks as the registry wants them.
     hooks_ok: bool,
+    /// A pass installed the hooks at least once (the first install may be slow: see [`sync_timeout`]).
+    installed_once: bool,
 }
+
+/// Puts the hooks in; what the hub thread calls (tests give it another).
+type Installer = Box<dyn Fn() -> Vec<HWINEVENTHOOK> + Send + Sync>;
 
 struct Shared {
     registry: Mutex<Registry>,
     sync: Mutex<SyncState>,
     changed: Condvar,
+    install: Installer,
     /// The hooks are installed (what the hub thread did last).
     hooks_on: AtomicBool,
     /// Window events posted to subscribers.
@@ -149,13 +241,31 @@ impl Shared {
     /// Posts the event to every subscriber that hears it. Runs in the hook callback of the hub thread.
     fn fan_out(&self, kind: Kind, hwnd: isize, at: i64) {
         let registry = lock(&self.registry);
-        registry.route(hwnd, &window_process, |thread| {
-            // SAFETY: a plain call with values only; it fails when the thread has no queue (any more).
-            let posted = unsafe { PostThreadMessageW(thread, kind.message(), WPARAM(hwnd as usize), LPARAM(at as isize)) };
-            if posted.is_ok() {
-                self.posted.fetch_add(1, Ordering::Relaxed);
-            }
-        });
+        registry.route(hwnd, &window_process, |sub| self.post_to(sub, Some(kind), kind.message(), hwnd as usize, at as isize));
+    }
+
+    /// Tells every active subscriber to read the windows again ([`Event::Resync`](super::win_events::Event::Resync)):
+    /// the hooks were off a moment ago. A tracker that is paused ignores it.
+    fn resync_active(&self) {
+        let registry = lock(&self.registry);
+        for sub in registry.subs.iter().filter(|s| s.active) {
+            self.post_to(sub, None, WM_RESYNC, 0, 0);
+        }
+    }
+
+    /// One message to a subscriber's thread, counted against its queue. A post that fails owes the subscriber a resync
+    /// (it is made when its queue has drained).
+    fn post_to(&self, sub: &Sub, kind: Option<Kind>, message: u32, wparam: usize, lparam: isize) {
+        if !sub.intake.admit(kind) {
+            return;
+        }
+        // SAFETY: a plain call with values only; it fails when the thread has no queue (any more) or its queue is full.
+        let posted = unsafe { PostThreadMessageW(sub.thread, message, WPARAM(wparam), LPARAM(lparam)) };
+        if posted.is_ok() {
+            self.posted.fetch_add(1, Ordering::Relaxed);
+        } else {
+            sub.intake.post_failed();
+        }
     }
 }
 
@@ -209,8 +319,10 @@ fn install_hooks() -> Vec<HWINEVENTHOOK> {
 fn reconcile(shared: &Shared, hooks: &mut Vec<HWINEVENTHOOK>) {
     let requested = lock(&shared.sync).requested;
     let wanted = lock(&shared.registry).hooks_wanted();
+    let mut installed = false;
     if wanted && hooks.is_empty() {
-        *hooks = install_hooks();
+        *hooks = (shared.install)();
+        installed = !hooks.is_empty();
         if hooks.is_empty() {
             log::warn!("win event hub: the hooks could not be made; window events are lost");
         }
@@ -219,9 +331,16 @@ fn reconcile(shared: &Shared, hooks: &mut Vec<HWINEVENTHOOK>) {
         hooks.clear();
     }
     shared.hooks_on.store(!hooks.is_empty(), Ordering::SeqCst);
+    if installed {
+        // Events were lost while the hooks were off, and a subscriber may have listed the windows before they came
+        // back (a tracker that resumed, or was made, while this pass removed the hooks): every active subscriber lists
+        // them again, now that nothing can be missed.
+        shared.resync_active();
+    }
     let mut sync = lock(&shared.sync);
     sync.done = requested;
     sync.hooks_ok = !wanted || !hooks.is_empty();
+    sync.installed_once |= !hooks.is_empty();
     shared.changed.notify_all();
 }
 
@@ -262,10 +381,16 @@ pub struct EventHub {
 impl EventHub {
     /// Starts the hub thread. It has no hooks until a subscriber is active.
     pub fn start() -> Result<Arc<Self>> {
+        Self::start_with(Box::new(install_hooks))
+    }
+
+    /// [`EventHub::start`] with the function that makes the hooks.
+    fn start_with(install: Installer) -> Result<Arc<Self>> {
         let shared = Arc::new(Shared {
             registry: Mutex::new(Registry::default()),
             sync: Mutex::new(SyncState::default()),
             changed: Condvar::new(),
+            install,
             hooks_on: AtomicBool::new(false),
             posted: AtomicU64::new(0),
         });
@@ -306,23 +431,28 @@ impl EventHub {
     /// Waits until the hub thread made a pass for `epoch`; whether the hooks were as wanted after it.
     fn wait_sync(&self, epoch: u64) -> bool {
         let sync = lock(&self.shared.sync);
+        let timeout = sync_timeout(sync.installed_once);
         let (sync, _) = self
             .shared
             .changed
-            .wait_timeout_while(sync, SYNC_TIMEOUT, |s| s.done < epoch)
+            .wait_timeout_while(sync, timeout, |s| s.done < epoch)
             .unwrap_or_else(|p| p.into_inner());
         sync.done >= epoch && sync.hooks_ok
     }
 
-    /// Changes the registry and, when that changes whether the hooks are wanted, tells the hub thread (without waiting).
+    /// Changes the registry and tells the hub thread (without waiting) when that changes whether the hooks are wanted,
+    /// or when they are wanted and the last pass could not make them (this change is the retry).
     fn change<R>(&self, f: impl FnOnce(&mut Registry) -> R) -> R {
-        let (result, flipped) = {
+        let (result, flipped, wanted) = {
             let mut registry = lock(&self.shared.registry);
             let before = registry.hooks_wanted();
             let result = f(&mut registry);
-            (result, before != registry.hooks_wanted())
+            let wanted = registry.hooks_wanted();
+            (result, before != wanted, wanted)
         };
-        if flipped {
+        // Not under the registry lock: the hub thread takes `sync` and `registry` one after the other too.
+        let hooks_ok = lock(&self.shared.sync).hooks_ok;
+        if needs_sync(flipped, wanted, hooks_ok) {
             self.request_sync();
         }
         result
@@ -330,16 +460,18 @@ impl EventHub {
 
     /// Puts the thread `thread` in the hub's hearing (active) and waits until the hooks are in. Call it on that
     /// thread, once its message queue exists. `Err` when the hooks cannot be made (nothing stays subscribed).
-    pub(super) fn subscribe(self: &Arc<Self>, thread: u32, skip_process: Option<u32>) -> Result<Subscription> {
-        let id = self.change(|r| r.add(thread, skip_process));
-        let subscription = Subscription { control: Control { hub: self.clone(), id } };
-        // The hooks may be in already (another subscriber) and need no wait; they may also have failed for a former one.
-        if !self.shared.hooks_on.load(Ordering::SeqCst) || !lock(&self.shared.sync).hooks_ok {
-            let epoch = self.request_sync();
-            if !self.wait_sync(epoch) {
-                // Dropping the subscription takes the thread out again.
-                return Err(BackdropError::Unsupported("SetWinEventHook failed"));
-            }
+    ///
+    /// It always waits for a pass of the hub thread, also when the hooks look installed: a pass that removes them may be
+    /// running (the last subscriber suspended a moment ago), and a list of the windows made before the hooks are back
+    /// would miss events. The pass that installs them posts a resync to this subscriber too.
+    pub(super) fn subscribe(self: &Arc<Self>, thread: u32, skip_process: Option<u32>, stats: Arc<EventStats>) -> Result<Subscription> {
+        let intake = Arc::new(Intake::new(stats));
+        let id = self.change(|r| r.add(thread, skip_process, intake.clone()));
+        let subscription = Subscription { control: Control { hub: self.clone(), id }, intake };
+        let epoch = self.request_sync();
+        if !self.wait_sync(epoch) {
+            // Dropping the subscription takes the thread out again.
+            return Err(BackdropError::Unsupported("SetWinEventHook failed"));
         }
         Ok(subscription)
     }
@@ -380,11 +512,17 @@ impl Control {
 /// A thread in the hub's hearing; dropping it takes the thread out (and the hooks off when it was the last active one).
 pub(super) struct Subscription {
     control: Control,
+    intake: Arc<Intake>,
 }
 
 impl Subscription {
     pub(super) fn control(&self) -> Control {
         self.control.clone()
+    }
+
+    /// The count of what waits in the thread's queue (the subscriber's side of it).
+    pub(super) fn intake(&self) -> Arc<Intake> {
+        self.intake.clone()
     }
 }
 
@@ -419,9 +557,14 @@ mod tests {
     };
     use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
+    /// A subscriber with a queue of its own that nobody counts.
+    fn add(registry: &mut Registry, thread: u32, skip_process: Option<u32>) -> u64 {
+        registry.add(thread, skip_process, Arc::new(Intake::new(Arc::default())))
+    }
+
     fn routed(registry: &Registry, hwnd: isize, process_of: &dyn Fn(isize) -> u32) -> Vec<u32> {
         let mut threads = Vec::new();
-        registry.route(hwnd, process_of, |t| threads.push(t));
+        registry.route(hwnd, process_of, |s| threads.push(s.thread));
         threads
     }
 
@@ -429,9 +572,9 @@ mod tests {
     fn the_hooks_are_wanted_while_any_subscriber_is_active() {
         let mut r = Registry::default();
         assert!(!r.hooks_wanted());
-        let a = r.add(10, None);
+        let a = add(&mut r, 10, None);
         assert!(r.hooks_wanted());
-        let b = r.add(11, None);
+        let b = add(&mut r, 11, None);
         assert!(r.set_active(a, false));
         assert!(r.hooks_wanted(), "b is still active");
         assert!(r.set_active(b, false));
@@ -448,9 +591,9 @@ mod tests {
     #[test]
     fn an_event_goes_to_the_active_subscribers_that_hear_the_window() {
         let mut r = Registry::default();
-        let a = r.add(10, None);
-        let b = r.add(11, Some(7));
-        let _c = r.add(12, Some(8));
+        let a = add(&mut r, 10, None);
+        let b = add(&mut r, 11, Some(7));
+        let _c = add(&mut r, 12, Some(8));
         let process_of = |h: isize| if h == 100 { 7 } else { 9 };
         // Window 100 is of process 7: b leaves it out; c skips process 8 only.
         assert_eq!(routed(&r, 100, &process_of), vec![10, 12]);
@@ -469,11 +612,11 @@ mod tests {
             1
         };
         let mut r = Registry::default();
-        r.add(10, None);
+        add(&mut r, 10, None);
         routed(&r, 5, &process_of);
         assert_eq!(asked.get(), 0, "nobody skips a process");
-        r.add(11, Some(2));
-        r.add(12, Some(3));
+        add(&mut r, 11, Some(2));
+        add(&mut r, 12, Some(3));
         assert_eq!(routed(&r, 5, &process_of), vec![10, 11, 12]);
         assert_eq!(asked.get(), 1, "once for both");
     }
@@ -481,7 +624,7 @@ mod tests {
     #[test]
     fn a_window_that_is_gone_is_not_of_a_skipped_process() {
         let mut r = Registry::default();
-        r.add(10, Some(7));
+        add(&mut r, 10, Some(7));
         assert_eq!(routed(&r, 5, &|_| 0), vec![10]);
     }
 
@@ -656,6 +799,139 @@ mod tests {
         assert_eq!(rx.recv_timeout(WAIT), Ok(7));
         watcher.stop();
         watcher.stop();
+    }
+
+    #[test]
+    fn a_full_queue_drops_location_events_only_and_asks_for_one_resync_when_it_has_drained() {
+        let stats = Arc::new(EventStats::default());
+        let intake = Intake::new(stats.clone());
+        for _ in 0..QUEUE_CAP {
+            assert!(intake.admit(Some(Kind::Location)));
+        }
+        // Full: a location event is dropped and counted; everything that is not one still goes in.
+        assert!(!intake.admit(Some(Kind::Location)));
+        assert!(!intake.admit(Some(Kind::Location)));
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 2);
+        assert!(intake.admit(Some(Kind::Show)), "a structural event is never dropped");
+        assert!(intake.admit(None), "neither is a resync");
+        // The subscriber takes messages: no resync while more than `RESYNC_BELOW` wait, then exactly one.
+        let mut resyncs = 0;
+        let waiting = QUEUE_CAP + 2;
+        for taken in 1..=waiting {
+            if intake.received() {
+                resyncs += 1;
+                assert!(waiting - taken < RESYNC_BELOW, "not before the queue has drained");
+            }
+        }
+        assert_eq!(resyncs, 1);
+        assert!(!intake.resync_due(), "owed once");
+        // Nothing was lost since: no resync owed.
+        assert!(intake.admit(Some(Kind::Location)));
+        assert!(!intake.received());
+    }
+
+    #[test]
+    fn a_failed_post_is_counted_gives_its_place_back_and_owes_a_resync() {
+        let stats = Arc::new(EventStats::default());
+        let intake = Intake::new(stats.clone());
+        assert!(intake.admit(Some(Kind::Hide)));
+        intake.post_failed();
+        intake.post_failed();
+        assert_eq!(stats.failed_posts.load(Ordering::Relaxed), 2);
+        assert_eq!(intake.in_flight.load(Ordering::Relaxed), 0, "the count does not underflow");
+        assert!(intake.resync_due(), "a lost event is made up for");
+        assert!(!intake.resync_due());
+    }
+
+    #[test]
+    fn the_first_install_gets_longer_to_finish_and_a_failed_one_is_tried_again_by_the_next_change() {
+        assert!(sync_timeout(false) > sync_timeout(true));
+        assert!(needs_sync(true, true, true), "the hooks became wanted");
+        assert!(needs_sync(true, false, true), "the hooks became unwanted");
+        assert!(!needs_sync(false, true, true), "nothing changed and the hooks are as wanted");
+        assert!(!needs_sync(false, false, false), "unwanted hooks need no retry");
+        assert!(needs_sync(false, true, false), "wanted, and the last pass failed to make them");
+    }
+
+    /// Waits for `what` to hold, for at most `WAIT`.
+    fn eventually(what: impl Fn() -> bool) -> bool {
+        let until = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < until {
+            if what() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        what()
+    }
+
+    #[test]
+    fn hooks_that_failed_are_made_again_when_a_subscriber_asks_for_them_once_more() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let installer_fail = fail.clone();
+        let hub = EventHub::start_with(Box::new(move || {
+            if installer_fail.load(Ordering::SeqCst) {
+                Vec::new()
+            } else {
+                install_hooks()
+            }
+        }))
+        .expect("hub");
+        // A subscriber without a thread of its own (the posts to it fail: nothing here reads them).
+        let sub = hub.subscribe(0, None, Arc::default()).expect("subscribed");
+        let control = sub.control();
+        assert!(hub.hooks_on());
+        control.set_active(false);
+        hub.settle();
+        assert!(!hub.hooks_on());
+        // The system refuses the hooks when the subscriber resumes: nothing is on, and the hub says so.
+        fail.store(true, Ordering::SeqCst);
+        control.set_active(true);
+        assert!(eventually(|| {
+            let sync = lock(&hub.shared.sync);
+            sync.done >= sync.requested
+        }));
+        assert!(!hub.hooks_on());
+        assert!(!lock(&hub.shared.sync).hooks_ok);
+        // The next resume asks again, though the subscriber was active already (nothing flipped).
+        fail.store(false, Ordering::SeqCst);
+        control.set_active(true);
+        assert!(eventually(|| hub.hooks_on()), "the retry installed the hooks");
+        assert!(lock(&hub.shared.sync).hooks_ok);
+    }
+
+    #[test]
+    fn the_hooks_coming_back_make_every_active_subscriber_list_the_windows_again() {
+        let hub = EventHub::start().expect("hub");
+        let (resyncs_tx, resyncs) = mpsc::channel();
+        let make = |tx: mpsc::Sender<&'static str>, name: &'static str| {
+            WinEventWatcher::start_in(Scope::Shared { skip_process: None }, Some(hub.clone()), move || {
+                Ok(move |event: Event| {
+                    if matches!(event, Event::Resync) {
+                        let _ = tx.send(name);
+                    }
+                })
+            })
+            .expect("shared watcher")
+        };
+        let mut a = make(resyncs_tx.clone(), "a");
+        let mut b = make(resyncs_tx.clone(), "b");
+        // The first subscription installed the hooks, and `a` was told; `b` found them in.
+        assert_eq!(resyncs.recv_timeout(WAIT), Ok("a"));
+        a.set_hooks(false);
+        b.set_hooks(false);
+        hub.settle();
+        assert!(!hub.hooks_on());
+        while resyncs.try_recv().is_ok() {}
+        // `a` comes back: the hooks go in and `a` is told; `b` is suspended and is not.
+        a.set_hooks(true);
+        assert_eq!(resyncs.recv_timeout(WAIT), Ok("a"));
+        assert!(resyncs.recv_timeout(Duration::from_millis(200)).is_err(), "b is suspended");
+        // `b` comes back while the hooks are in: nothing was lost for `a`, so only a hub that installs resyncs.
+        b.set_hooks(true);
+        assert!(resyncs.recv_timeout(Duration::from_millis(200)).is_err());
+        a.stop();
+        b.stop();
     }
 
     #[test]

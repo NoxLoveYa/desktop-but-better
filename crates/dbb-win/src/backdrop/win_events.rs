@@ -19,10 +19,11 @@
 use std::{
     cell::{Cell, RefCell},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use windows::Win32::{
@@ -167,15 +168,37 @@ pub enum Event {
     },
     /// A command posted with [`WinEventWatcher::post`].
     Command(usize),
+    /// Window events may have been lost (a [`Scope::Shared`] watcher only): the hub put its hooks in again after they
+    /// were off, or this watcher's queue overflowed and dropped location events. The handler should read the windows
+    /// as they are now instead of trusting what it kept.
+    Resync,
 }
 
 /// How many callbacks the system made and how many reached the handler.
+///
+/// For a [`Scope::All`] or [`Scope::Foreground`] watcher these are the callbacks of its own hooks. For a
+/// [`Scope::Shared`] watcher there are no callbacks of its own: the hub thread takes them once for the whole process
+/// (see [`callback_counts`], which therefore no longer grows with the number of watchers), and `callbacks` and
+/// `delivered` both count the window events that reached this watcher's thread (the top-level window events that
+/// passed the hub's filter, minus the ones it dropped).
 #[derive(Debug, Default)]
 pub struct EventStats {
-    /// Every callback (any object: caret, cursor, child windows).
+    /// Every callback (any object: caret, cursor, child windows); shared watcher: the window events that reached it.
     pub callbacks: AtomicU64,
-    /// Callbacks for a top-level window that the handler saw.
+    /// Callbacks for a top-level window that the handler saw; shared watcher: as `callbacks`.
     pub delivered: AtomicU64,
+    /// Location events the hub did not post because this watcher's queue was full (shared watcher).
+    pub dropped: AtomicU64,
+    /// Thread messages that could not be posted to the watcher's thread: the queue was full or the thread is gone
+    /// (commands, hook switches, events of the hub).
+    pub failed_posts: AtomicU64,
+}
+
+impl EventStats {
+    /// Counts a failed post. True for the failures that are worth a log line (the first, then every power of two).
+    pub(super) fn post_failed(&self) -> bool {
+        (self.failed_posts.fetch_add(1, Ordering::Relaxed) + 1).is_power_of_two()
+    }
 }
 
 type Handler = Box<dyn FnMut(Event)>;
@@ -265,8 +288,10 @@ pub(super) fn unhook_all(hooks: &[HWINEVENTHOOK]) {
     }
 }
 
-/// Callbacks of all watchers of the process by event (system events `0x0000..0x0020`, object events `0x8000..0x8020`),
-/// for the shell's `DBB_TRACE` wake-up counts. Read with [`callback_counts`].
+/// Callbacks of all hook threads of the process by event (system events `0x0000..0x0020`, object events
+/// `0x8000..0x8020`), for the shell's `DBB_TRACE` wake-up counts. Read with [`callback_counts`]. The shared hub thread
+/// ([`Scope::Shared`]) counts each callback once, however many watchers listen to it: the totals do not grow with the
+/// number of sources (unlike the sum of the [`EventStats`] of own-hook watchers).
 static CALLBACKS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 
 fn callback_slot(event: u32) -> usize {
@@ -356,21 +381,41 @@ unsafe extern "system" fn on_win_event(
 const WM_COMMAND_FOR_HOOK: u32 = WM_APP + 7;
 /// Message that takes the hooks off (`wparam` 0) or puts them on again (`wparam` 1).
 const WM_HOOKS_FOR_HOOK: u32 = WM_APP + 8;
+/// Message the hub posts to a shared watcher after its hooks were put in again: [`Event::Resync`].
+pub(super) const WM_RESYNC: u32 = WM_APP + 10;
+
+/// How long [`WinEventWatcher::stop`] waits for the thread before it lets go of it (the thread ends by itself as soon
+/// as its handler returns).
+const STOP_WAIT: Duration = Duration::from_secs(2);
+/// How often, and how far apart, `stop` tries to post `WM_QUIT` to a thread whose queue is full.
+const QUIT_TRIES: u32 = 20;
+const QUIT_RETRY: Duration = Duration::from_millis(5);
 
 /// Posts `command` to the hook thread `thread_id` (what [`WinEventWatcher::post`] does, for a
-/// thread that only has the id: the animation clock). False when the thread has no message queue.
+/// thread that only has the id: the animation clock). False when the thread has no message queue, or its queue is full.
 pub fn post_command(thread_id: u32, command: usize) -> bool {
     // SAFETY: a plain call with values only; it fails when the thread is gone.
     unsafe { PostThreadMessageW(thread_id, WM_COMMAND_FOR_HOOK, WPARAM(command), LPARAM(0)) }.is_ok()
 }
 
-/// Owns the hook thread. Dropping it unhooks and joins.
+/// What `stop` does with a thread: posting `WM_QUIT` failed `tries` times (a full queue is drained by the thread, which
+/// also sees the stop flag after each message it handles), so only wait for an exit that can still come.
+fn quit_retry_wanted(posted: bool, tries_made: u32) -> bool {
+    !posted && tries_made < QUIT_TRIES
+}
+
+/// Owns the hook thread. Dropping it unhooks and joins (waiting [`STOP_WAIT`] at most).
 pub struct WinEventWatcher {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
     /// A [`Scope::Shared`] watcher: how it is put in and out of the hub's hearing.
     control: Option<Control>,
-    /// Callback counters. For a [`Scope::Shared`] watcher both are the events that reached it.
+    /// `stop` asked the thread to end: it checks after every message, so a full queue (where `WM_QUIT` cannot be
+    /// posted) does not keep it alive.
+    quit: Arc<AtomicBool>,
+    /// Disconnects when the thread ends (the thread owns the sender): the wait of `stop` without polling.
+    ended: mpsc::Receiver<()>,
+    /// Counters; see [`EventStats`] for what they mean for a [`Scope::Shared`] watcher.
     pub stats: Arc<EventStats>,
 }
 
@@ -410,14 +455,21 @@ impl WinEventWatcher {
         };
         let stats = Arc::new(EventStats::default());
         let thread_stats = stats.clone();
+        let quit = Arc::new(AtomicBool::new(false));
+        let thread_quit = quit.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(u32, Option<Control>)>>();
+        let (ended_tx, ended) = mpsc::channel::<()>();
         let thread = thread::Builder::new()
             .name("win-events".into())
-            .spawn(move || match (scope, hub) {
-                (Scope::Shared { skip_process }, Some(hub)) => {
-                    shared_thread(skip_process, hub, make_handler, thread_stats, ready_tx);
+            .spawn(move || {
+                // Dropped when the thread ends, after the handler is gone.
+                let _ended = ended_tx;
+                match (scope, hub) {
+                    (Scope::Shared { skip_process }, Some(hub)) => {
+                        shared_thread(skip_process, hub, make_handler, thread_stats, thread_quit, ready_tx);
+                    }
+                    _ => hook_thread(scope, make_handler, thread_stats, thread_quit, ready_tx),
                 }
-                _ => hook_thread(scope, make_handler, thread_stats, ready_tx),
             })
             .map_err(BackdropError::Thread)?;
         let (thread_id, control) = ready_rx
@@ -427,36 +479,85 @@ impl WinEventWatcher {
             thread_id,
             thread: Some(thread),
             control,
+            quit,
+            ended,
             stats,
         })
     }
 
-    /// Sends a command to the handler, on the hook thread.
-    pub fn post(&self, command: usize) {
-        post_command(self.thread_id, command);
+    /// Sends a command to the handler, on the hook thread. False (and counted in [`EventStats::failed_posts`]) when
+    /// the message could not be posted: the thread's queue is full or the thread is gone. The caller decides what to do
+    /// about a command that did not arrive.
+    pub fn post(&self, command: usize) -> bool {
+        let posted = post_command(self.thread_id, command);
+        if !posted && self.stats.post_failed() {
+            log::warn!("win events: command {command} could not be posted to the watcher thread (queue full or gone)");
+        }
+        posted
     }
 
-    /// Takes the hooks off (`false`) or puts them on again (`true`), on the hook thread, in order with the commands
-    /// posted before and after. With the hooks off the thread has nothing to wake for: a mirror that is suspended
-    /// (a fullscreen app) does not look at window events, so it should not be woken by them. A [`Scope::All`]
-    /// watcher does it on its own thread; a [`Scope::Shared`] one leaves the hub's hearing at once (the process's
-    /// hooks go with the last watcher that was in), and events already posted to it are dropped by the handler's own
-    /// pause. A [`Scope::Foreground`] one ignores it.
+    /// Takes the hooks off (`false`) or puts them on again (`true`). With the hooks off the thread has nothing to wake
+    /// for: a mirror that is suspended (a fullscreen app) does not look at window events, so it should not be woken by
+    /// them. A [`Scope::All`] watcher does it on its own thread, in order with the commands posted before and after.
+    /// A [`Scope::Shared`] one leaves or enters the hub's hearing at once, *not* in order with its commands (the
+    /// process's hooks go with the last watcher that was in, and come back on the hub thread a moment later: the hub
+    /// then posts [`Event::Resync`] to every active watcher); events already posted to it are dropped by the handler's
+    /// own pause. A [`Scope::Foreground`] one ignores it.
     pub fn set_hooks(&self, on: bool) {
         if let Some(control) = &self.control {
             control.set_active(on);
             return;
         }
         // SAFETY: a plain call with values only; it fails when the thread is gone.
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_HOOKS_FOR_HOOK, WPARAM(usize::from(on)), LPARAM(0)) };
+        let posted = unsafe { PostThreadMessageW(self.thread_id, WM_HOOKS_FOR_HOOK, WPARAM(usize::from(on)), LPARAM(0)) };
+        if posted.is_err() && self.stats.post_failed() {
+            log::warn!("win events: the hooks switch could not be posted to the watcher thread (queue full or gone)");
+        }
     }
 
-    /// Unhooks and joins the thread. Safe to call twice.
-    pub fn stop(&mut self) {
-        if let Some(t) = self.thread.take() {
+    /// Asks the thread to end and waits at most `wait` for it. True when it ended (and was joined) or there was none.
+    /// On false the watcher still owns the thread: it ends by itself once its handler returns, and a later call can
+    /// join it. Never waits for longer than `wait`, whatever state the thread's queue is in.
+    pub fn stop_within(&mut self, wait: Duration) -> bool {
+        if self.thread.is_none() {
+            return true;
+        }
+        // The thread checks this after every message: when `WM_QUIT` cannot be posted (a full queue) the messages that
+        // fill it wake the thread, which then sees the flag.
+        self.quit.store(true, Ordering::Release);
+        let mut tries = 0;
+        loop {
             // SAFETY: a plain call with values only.
-            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            let posted = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
+            tries += 1;
+            if !quit_retry_wanted(posted, tries) {
+                break;
+            }
+            if self.ended_within(QUIT_RETRY) {
+                break;
+            }
+        }
+        if !self.ended_within(wait) {
+            return false;
+        }
+        if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        true
+    }
+
+    /// Whether the thread ended within `wait` (its sender dropped).
+    fn ended_within(&self, wait: Duration) -> bool {
+        matches!(self.ended.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected))
+    }
+
+    /// Unhooks and joins the thread, for at most [`STOP_WAIT`]: a thread that does not end by then (its handler is stuck)
+    /// is let go, to end by itself. Safe to call twice.
+    pub fn stop(&mut self) {
+        if !self.stop_within(STOP_WAIT) {
+            log::warn!("win events: the watcher thread did not end in {STOP_WAIT:?}; it is left to end by itself");
+            // Dropping the handle detaches the thread.
+            self.thread = None;
         }
     }
 }
@@ -475,6 +576,7 @@ fn shared_thread<H, F>(
     hub: Arc<EventHub>,
     make_handler: F,
     stats: Arc<EventStats>,
+    quit: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
 ) where
     H: FnMut(Event) + 'static,
@@ -486,7 +588,7 @@ fn shared_thread<H, F>(
     let _ = unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE) };
     // SAFETY: no preconditions.
     let thread_id = unsafe { GetCurrentThreadId() };
-    let subscription = match hub.subscribe(thread_id, skip_process) {
+    let subscription = match hub.subscribe(thread_id, skip_process, stats.clone()) {
         Ok(s) => s,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -502,27 +604,9 @@ fn shared_thread<H, F>(
         }
     };
     STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
+    let intake = subscription.intake();
     let _ = ready.send(Ok((thread_id, Some(subscription.control()))));
-    // SAFETY: `msg` is a live local the call writes into.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        if !msg.hwnd.0.is_null() {
-            // SAFETY: `msg` was filled by `GetMessageW`.
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            continue;
-        }
-        let event = if msg.message == WM_COMMAND_FOR_HOOK {
-            Some(Event::Command(msg.wParam.0))
-        } else {
-            Kind::from_message(msg.message).map(|kind| Event::Window {
-                kind,
-                hwnd: msg.wParam.0 as isize,
-                at: msg.lParam.0 as i64,
-            })
-        };
-        let Some(event) = event else { continue };
+    let deliver = |event: Event| {
         STATE.with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
                 if let Some((handler, stats)) = s.as_mut() {
@@ -534,6 +618,41 @@ fn shared_thread<H, F>(
                 }
             }
         });
+    };
+    // SAFETY: `msg` is a live local the call writes into.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if quit.load(Ordering::Acquire) {
+            break;
+        }
+        if !msg.hwnd.0.is_null() {
+            // SAFETY: `msg` was filled by `GetMessageW`.
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            continue;
+        }
+        let event = if msg.message == WM_COMMAND_FOR_HOOK {
+            Some(Event::Command(msg.wParam.0))
+        } else if msg.message == WM_RESYNC {
+            Some(Event::Resync)
+        } else {
+            Kind::from_message(msg.message).map(|kind| Event::Window {
+                kind,
+                hwnd: msg.wParam.0 as isize,
+                at: msg.lParam.0 as i64,
+            })
+        };
+        // A message of the hub leaves the queue (the count the hub caps), whatever the handler does with it.
+        let from_hub = matches!(event, Some(Event::Window { .. } | Event::Resync));
+        let resync_due = if from_hub { intake.received() } else { intake.resync_due() };
+        if let Some(event) = event {
+            deliver(event);
+        }
+        // The queue dropped events while it was full and has drained: read the windows again, once.
+        if resync_due && !matches!(event, Some(Event::Resync)) {
+            deliver(Event::Resync);
+        }
     }
     // Out of the hub's hearing before anything is dropped: the thread id may be reused once this thread is gone.
     drop(subscription);
@@ -545,6 +664,7 @@ fn hook_thread<H, F>(
     scope: Scope,
     make_handler: F,
     stats: Arc<EventStats>,
+    quit: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
 ) where
     H: FnMut(Event) + 'static,
@@ -600,6 +720,9 @@ fn hook_thread<H, F>(
     // `GetMessageW` returns 0 on WM_QUIT and -1 on error: both end the loop.
     // SAFETY: `msg` is a live local the call writes into.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if quit.load(Ordering::Acquire) {
+            break;
+        }
         if msg.hwnd.0.is_null() && msg.message == WM_COMMAND_FOR_HOOK {
             STATE.with(|s| {
                 if let Ok(mut s) = s.try_borrow_mut() {
@@ -864,6 +987,74 @@ mod tests {
         if let Some(t) = synth_thread {
             let _ = t.join();
         }
+    }
+
+    #[test]
+    fn a_quit_is_posted_again_only_while_it_can_still_come_through() {
+        assert!(!quit_retry_wanted(true, 1), "posted: done");
+        assert!(quit_retry_wanted(false, 1), "a full queue: the thread drains it, try again");
+        assert!(!quit_retry_wanted(false, QUIT_TRIES), "never for ever");
+    }
+
+    /// A watcher of `scope` whose handler blocks on its first command until `release` is sent; `entered` says it did.
+    fn stuck_watcher(scope: Scope, hub: Option<Arc<EventHub>>) -> (WinEventWatcher, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let watcher = WinEventWatcher::start_in(scope, hub, move || {
+            Ok(move |event: Event| {
+                if let Event::Command(1) = event {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }
+            })
+        })
+        .expect("watcher");
+        (watcher, entered, release)
+    }
+
+    /// A handler that does not return (and a thread queue that the UI thread has filled) must not make `stop` wait for
+    /// ever: `WM_QUIT` cannot be posted, the failures are counted, `stop_within` gives up after its time, and the thread
+    /// ends by itself (the stop flag) as soon as the handler returns.
+    fn stop_with_a_stuck_handler_and_a_full_queue(scope: Scope, hub: Option<Arc<EventHub>>) {
+        let (mut watcher, entered, release) = stuck_watcher(scope, hub);
+        assert!(watcher.post(1));
+        entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the handler is stuck in the command");
+        // The queue limit of a thread is 10,000 messages.
+        let mut posted = 0;
+        while posted < 20_000 && watcher.post(2) {
+            posted += 1;
+        }
+        assert!(posted < 20_000, "the queue of a thread that does not read is limited");
+        assert!(watcher.stats.failed_posts.load(Ordering::Relaxed) >= 1, "the failed post is counted");
+        let started = std::time::Instant::now();
+        assert!(!watcher.stop_within(Duration::from_millis(100)), "the thread cannot end while its handler is stuck");
+        assert!(started.elapsed() < Duration::from_secs(2), "and stop did not wait for it");
+        // The handler returns: the thread sees the flag at its next message, though the queue is still full.
+        release.send(()).expect("release");
+        assert!(watcher.stop_within(Duration::from_secs(5)), "the thread ended by itself");
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_ever_on_a_stuck_hook_thread_with_a_full_queue() {
+        stop_with_a_stuck_handler_and_a_full_queue(Scope::All, None);
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_ever_on_a_stuck_shared_thread_with_a_full_queue() {
+        let hub = EventHub::start().expect("hub");
+        stop_with_a_stuck_handler_and_a_full_queue(Scope::Shared { skip_process: None }, Some(hub));
+    }
+
+    #[test]
+    fn a_stop_that_gave_up_can_be_finished_by_a_later_one() {
+        let (mut watcher, entered, release) = stuck_watcher(Scope::All, None);
+        watcher.post(1);
+        entered.recv_timeout(Duration::from_secs(5)).expect("stuck");
+        assert!(!watcher.stop_within(Duration::from_millis(50)));
+        // A second call can still join it once it ends.
+        release.send(()).expect("release");
+        assert!(watcher.stop_within(Duration::from_secs(5)));
+        assert!(watcher.stop_within(Duration::ZERO), "nothing left to stop");
     }
 
     #[test]
