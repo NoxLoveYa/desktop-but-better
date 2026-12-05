@@ -325,6 +325,7 @@ impl App {
     /// the top bar follows `front` from here (W7b).
     fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
         let delta = self.dock_ui.on_message(&mut self.docks, &self.monitors, &mut self.apps, msg, wp.0, lp.0);
+        self.sync_follow_after_slide();
         if delta.front {
             self.sync_fronts();
         }
@@ -342,7 +343,16 @@ impl App {
     /// `UISettings.AnimationsEnabled` for the dock's animations.
     fn sync_animations(&mut self) {
         let on = self._system.as_ref().is_none_or(|s| s.snapshot().animations);
-        self.dock_ui.set_animations(&mut self.docks, on);
+        self.dock_ui.set_animations(&mut self.docks, &self.monitors, on);
+        self.sync_follow_after_slide();
+    }
+
+    /// A slide that ended before its time (mode change, target gone) left the dock where it stood: follow's home is
+    /// read again.
+    fn sync_follow_after_slide(&mut self) {
+        if self.dock_ui.take_slide_cut() {
+            self.update_follow();
+        }
     }
 
     fn start_bars(&mut self) {
@@ -389,9 +399,15 @@ impl App {
 
         let (keep, gone): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.top_bars).into_iter().partition(|b| wanted.top_bars.contains(&b.device));
+        // The bars that retire stay listed (registered) until their turn: a `WM_ENDSESSION` inside an `ABM_REMOVE`
+        // must find the others too.
+        let n = keep.len();
         self.top_bars = keep;
-        for bar in gone {
-            self.retire(bar);
+        self.top_bars.extend(gone);
+        while self.top_bars.len() > n {
+            if let Some(bar) = self.top_bars.pop() {
+                self.retire(bar);
+            }
         }
         for device in &wanted.top_bars {
             if !self.top_bars.iter().any(|b| &b.device == device) {
@@ -438,11 +454,15 @@ impl App {
         }
         // What the plan left over (a move that found no monitor) goes too: no bar is dropped without `retire`.
         dead.extend(old);
-        // The kept docks are registered while the others retire (`WM_ENDSESSION` inside an `ABM_*` call).
+        // The dead docks stay listed (registered) until their turn (`WM_ENDSESSION` inside an `ABM_*` call).
+        let n = docks.len();
         self.docks = docks;
-        for gone in dead {
-            log::info!("dock on {} goes away", gone.device);
-            self.retire(gone);
+        self.docks.extend(dead);
+        while self.docks.len() > n {
+            if let Some(gone) = self.docks.pop() {
+                log::info!("dock on {} goes away", gone.device);
+                self.retire(gone);
+            }
         }
     }
 

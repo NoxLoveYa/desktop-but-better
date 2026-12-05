@@ -133,14 +133,50 @@ struct Slide {
     to: MonitorDesc,
 }
 
-/// Where a slide that is below the old monitor's edge goes on: the current description of monitor `device`. `None`
-/// when the dock is no longer in `follow` (the mode changed during the slide: the dock count is not the slide's to
-/// change) or the monitor is gone (unplugged): the slide ends and the dock stays where it is.
-fn slide_target(mode: DockMonitor, monitors: &[MonitorDesc], device: &str) -> Option<MonitorDesc> {
-    if mode != DockMonitor::Follow {
-        return None;
+/// Why a slide ends where the dock stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlideEnd {
+    /// The dock is no longer in `follow` (the dock count is not the slide's to change).
+    ModeChanged,
+    /// A layout came for another monitor than the one the slide expects.
+    MonitorChanged,
+    /// The target monitor is gone (unplugged).
+    TargetGone,
+}
+
+impl SlideEnd {
+    fn cause(self) -> &'static str {
+        match self {
+            Self::ModeChanged => "the dock monitor mode changed",
+            Self::MonitorChanged => "the layout is for another monitor",
+            Self::TargetGone => "the target monitor is gone",
+        }
     }
-    monitors.iter().find(|m| m.device == device).cloned()
+}
+
+/// What a slide is checked against.
+#[derive(Clone, Copy)]
+enum SlideCheck<'a> {
+    /// A layout for the monitor `device`: the slide expects the old one while it slides out, the new one after.
+    Layout(&'a str),
+    /// A step below the old monitor's edge: the current monitors; the target must still be among them.
+    Step(&'a [MonitorDesc]),
+}
+
+/// Whether a slide from `from` to `to` in `phase` ends now, and why. The mode is checked first.
+fn slide_end(mode: DockMonitor, phase: SlidePhase, from: &str, to: &str, check: SlideCheck) -> Option<SlideEnd> {
+    if mode != DockMonitor::Follow {
+        return Some(SlideEnd::ModeChanged);
+    }
+    match check {
+        SlideCheck::Layout(device) => {
+            let expected = if phase == SlidePhase::Out { from } else { to };
+            (device != expected).then_some(SlideEnd::MonitorChanged)
+        }
+        SlideCheck::Step(monitors) => {
+            (phase == SlidePhase::Out && !monitors.iter().any(|m| m.device == to)).then_some(SlideEnd::TargetGone)
+        }
+    }
 }
 
 /// Launches that succeeded and wait for the UI thread to tell the tracker.
@@ -185,6 +221,8 @@ struct Shared {
     slots: Vec<Slot>,
     /// A drag was dropped in a new order: the other docks have not seen it yet.
     reordered: bool,
+    /// A slide ended before its time (mode change, target gone): where follow thinks the dock is may be wrong.
+    slide_cut: bool,
 }
 
 impl Shared {
@@ -282,6 +320,7 @@ impl DockUi {
                 apps: Vec::new(),
                 slots: Vec::new(),
                 reordered: false,
+                slide_cut: false,
             },
             views: Vec::new(),
             animations: true,
@@ -357,11 +396,19 @@ impl DockUi {
         each(&mut self.views, bars, |v, b| v.cancel_drag(b));
     }
 
-    /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going (every dock).
-    pub fn set_animations(&mut self, bars: &mut [BarWindow], on: bool) {
+    /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going (every dock; a slide runs
+    /// through its phases at once).
+    pub fn set_animations(&mut self, bars: &mut [BarWindow], monitors: &[MonitorDesc], on: bool) {
         self.animations = on;
         let on = on && self.clock.0.is_some();
-        each(&mut self.views, bars, |v, b| v.set_animations(b, on));
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| v.set_animations(sh, b, monitors, on));
+    }
+
+    /// A slide ended before its time since the last call (see [`Shared::slide_cut`]): the caller tells follow where
+    /// the dock really is.
+    pub fn take_slide_cut(&mut self) -> bool {
+        std::mem::take(&mut self.shared.slide_cut)
     }
 
     /// The look (scheme, theme) changed: the text and indicator colours follow it.
@@ -527,9 +574,11 @@ impl View {
         }
         // A slide goes on only in `follow` and while the layout is for the monitor it expects: another mode or
         // monitor (settings, unplugged) ends it where the dock stands.
-        let expected = self.slide.as_ref().map(|s| if s.phase == SlidePhase::Out { s.from.as_str() } else { s.to.device.as_str() });
-        if self.slide.is_some() && (sh.settings.monitor != DockMonitor::Follow || expected.is_some_and(|d| d != monitor.device)) {
-            self.end_slide();
+        let cut = self.slide.as_ref().and_then(|s| {
+            slide_end(sh.settings.monitor, s.phase, &s.from, &s.to.device, SlideCheck::Layout(&monitor.device)).map(|why| (why, s.to.device.clone()))
+        });
+        if let Some((why, to)) = cut {
+            self.cut_slide(sh, &to, why);
         }
         self.monitor = monitor.rect;
         self.dpi = crate::bar::ui_dpi(monitor.dpi, self.settings.scale);
@@ -585,6 +634,13 @@ impl View {
         self.animator.cancel(SLIDE);
     }
 
+    /// Ends the slide to `to` before its time: logs the cause and tells the app that follow's home may be wrong.
+    fn cut_slide(&mut self, sh: &mut Shared, to: &str, why: SlideEnd) {
+        log::debug!("dock slide to {to} ends: {}", why.cause());
+        sh.slide_cut = true;
+        self.end_slide();
+    }
+
     /// One step of the slide after a frame (or after a start that had nothing to animate): follows the animated value
     /// with the window, and changes the phase when one ended. `monitors` are the current ones: the target is read from
     /// them when the dock is below the old monitor's edge.
@@ -601,9 +657,11 @@ impl View {
                 SlidePhase::Out => {
                     // The target as it is now: gone (unplugged) or no longer `follow` ends the slide here, the dock
                     // stays on its monitor.
-                    let Some(to) = slide_target(sh.settings.monitor, monitors, &to.device) else {
-                        log::debug!("dock slide to {} ends: the target is gone", to.device);
-                        self.end_slide();
+                    let from = self.slide.as_ref().map(|s| s.from.clone()).unwrap_or_default();
+                    let now = slide_end(sh.settings.monitor, phase, &from, &to.device, SlideCheck::Step(monitors));
+                    let target = monitors.iter().find(|m| m.device == to.device).cloned();
+                    let (Some(to), None) = (target, now) else {
+                        self.cut_slide(sh, &to.device, now.unwrap_or(SlideEnd::TargetGone));
                         self.apply_slide(bar);
                         return;
                     };
@@ -885,8 +943,12 @@ impl View {
     }
 
     /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going.
-    fn set_animations(&mut self, bar: &mut BarWindow, on: bool) {
+    fn set_animations(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], on: bool) {
         if self.animator.set_enabled(on) {
+            // A running slide is finished: its phases run through now (no frame will come for them).
+            if self.slide.is_some() {
+                self.step_slide(sh, bar, monitors);
+            }
             self.render(bar.glass());
         }
     }
@@ -1234,16 +1296,33 @@ mod tests {
 
     #[test]
     fn a_slide_goes_on_only_in_follow_and_to_a_monitor_that_is_still_there() {
+        use SlideCheck::{Layout, Step};
+        use SlidePhase::{In, Out};
         let two = [monitor("D1", 0, 96), monitor("D2", 2560, 96)];
-        assert_eq!(slide_target(DockMonitor::Follow, &two, "D2").map(|m| m.device), Some("D2".into()));
+        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two)), None);
         // The mode changed mid-slide (follow -> all / primary): the slide ends, the docks stay one per device.
-        assert!(slide_target(DockMonitor::All, &two, "D2").is_none());
-        assert!(slide_target(DockMonitor::Primary, &two, "D2").is_none());
+        for mode in [DockMonitor::All, DockMonitor::Primary] {
+            assert_eq!(slide_end(mode, Out, "D1", "D2", Step(&two)), Some(SlideEnd::ModeChanged));
+            assert_eq!(slide_end(mode, In, "D1", "D2", Layout("D2")), Some(SlideEnd::ModeChanged));
+        }
         // The target was unplugged: no stale rectangle is registered.
-        assert!(slide_target(DockMonitor::Follow, &two[..1], "D2").is_none());
-        // The target was rescaled while the dock slid out: the slide takes the new description.
-        let rescaled = [monitor("D1", 0, 96), monitor("D2", 2560, 144)];
-        assert_eq!(slide_target(DockMonitor::Follow, &rescaled, "D2").map(|m| m.dpi), Some(144));
+        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two[..1])), Some(SlideEnd::TargetGone));
+        // Mode first: both at once reports the mode.
+        assert_eq!(slide_end(DockMonitor::All, Out, "D1", "D2", Step(&two[..1])), Some(SlideEnd::ModeChanged));
+        // Sliding in, the target was already taken: a missing monitor list entry no longer matters.
+        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Step(&two[..1])), None);
+    }
+
+    #[test]
+    fn a_layout_for_another_monitor_ends_the_slide() {
+        use SlideCheck::Layout;
+        use SlidePhase::{In, Out};
+        // Out: the dock is still on the old monitor; In: it is on the new one.
+        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D1")), None);
+        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D2")), Some(SlideEnd::MonitorChanged));
+        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D2")), None);
+        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D1")), Some(SlideEnd::MonitorChanged));
+        assert_ne!(SlideEnd::ModeChanged.cause(), SlideEnd::TargetGone.cause());
     }
 
     #[test]
@@ -1263,6 +1342,7 @@ mod tests {
             apps: Vec::new(),
             slots: Vec::new(),
             reordered: false,
+            slide_cut: false,
         };
         sh.rebuild();
         sh
