@@ -858,11 +858,12 @@ impl GlassWindow {
         let o = std::sync::atomic::Ordering::Relaxed;
         let behind = source.tracker().and_then(|t| t.last_list.lock().ok().map(|list| list.len())).unwrap_or(0);
         format!(
-            "os frames {}, published {}, clean {} (same pixels {}), skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
+            "os frames {}, published {}, clean {} (same pixels {}, {} unchecked), skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
             c.os_frames.load(o),
             c.published.load(o),
             c.clean.load(o),
             c.unchanged.load(o),
+            c.recheck_skipped.load(o),
             c.skipped.load(o),
             c.size_mismatch.load(o),
             self.refraction.stats.drawn,

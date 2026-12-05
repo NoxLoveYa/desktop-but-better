@@ -8,7 +8,11 @@
 //!
 //! * a frame that reports no dirty rectangle is not read (counted as `clean`), except the first;
 //! * **GPU path**: a frame that reports dirty rectangles but looks like the one published last (the
-//!   [`ChangeGate`] reduces it on the GPU and compares) is dropped the same way (`clean` and `unchanged`);
+//!   [`ChangeGate`] reduces it on the GPU and compares) is dropped the same way (`clean` and `unchanged`); after such a
+//!   check, frames are dropped unchecked (`clean` and `recheck_skipped`) until `MirrorOptions::pixel_recheck` (100 ms)
+//!   of frame time has passed, and the first frame after that is checked again; a check that says "changed" publishes
+//!   at once and every frame is checked until the next "same pixels". A start, a resume, a region change, a dropped
+//!   frame (`forget_published`) and a tap's wish for pixels all end the quiet spell;
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
 //!   region that sticks out of the monitor, alpha is forced to 255 and the frame is parked in a
 //!   one-slot mailbox;
@@ -38,7 +42,7 @@ use super::{
     device_pool::{self, AdapterKey},
     error::{win32, Result},
     frame::BackdropFrame,
-    gate::{gate_drops, gateable, remember, ChangeGate, Event, Seen},
+    gate::{gate_drops, gateable, remember, skips_probe, ChangeGate, Event, Seen},
     geometry::{valid_rect, Region},
     share::{fill_off_monitor, plan_copies, CopyOp, GpuHandles, RingStats, SharedRing},
     source::{SourceCounters, Wake},
@@ -128,6 +132,9 @@ pub struct FeedParams {
     pub interval_100ns: i64,
     /// Drop frames whose pixels equal the last published ones ([`ChangeGate`]); GPU path only.
     pub pixel_gate: bool,
+    /// How long after a "same pixels" check the frames are dropped unchecked, in 100 ns units
+    /// (`MirrorOptions::pixel_recheck`); 0 checks every frame.
+    pub recheck_100ns: i64,
 }
 
 /// Whether the pool thread handles frames, and the ring it writes. Changed while the session lives: a parked session
@@ -200,6 +207,11 @@ struct Handler {
     gate_refused: Option<(u32, u32)>,
     /// What the frame last published looked like and for which region.
     last_seen: Option<Seen>,
+    /// When (frame timestamp) and for which region the last check said "same pixels", while no frame was published
+    /// since: frames inside `recheck_100ns` of it are dropped unchecked ([`skips_probe`]).
+    quiet: Option<(i64, Region)>,
+    /// `MirrorOptions::pixel_recheck` in 100 ns units.
+    recheck_100ns: i64,
     /// Set when the feed stops: ends the gate's wait for the GPU and the handling of frames still to come.
     stop: Arc<Event>,
 }
@@ -244,6 +256,7 @@ impl Handler {
         if self.shared.restart.swap(false, Ordering::Acquire) {
             self.published = 0;
             self.last_seen = None;
+            self.quiet = None;
         }
         self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
         self.counters
@@ -254,6 +267,7 @@ impl Handler {
         // The glass did not show the frame published last: it is not what the next frame is compared with.
         if self.shared.forget.swap(false, Ordering::Acquire) {
             self.last_seen = None;
+            self.quiet = None;
         }
         // Before the first-frame and gate logic: a frame of a window that has not taken its size yet is not "the first".
         let fit = frame_fit(frame.size, frame.content, region);
@@ -271,12 +285,21 @@ impl Handler {
             Some(ring) if fit == Fit::Fits => {
                 // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
                 // the pixels of the region before a frame is published and the glass redraws.
+                // A check said "same pixels" a moment ago: drop the frame unchecked until the recheck interval is over.
+                if skips_probe(self.quiet, frame.time, region, first, self.tapping(), self.recheck_100ns) {
+                    self.counters.clean.fetch_add(1, Ordering::Relaxed);
+                    self.counters.recheck_skipped.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
                 let seen = self.probe(d3d, frame, region);
                 if gate_drops(seen.as_ref(), self.last_seen.as_ref(), first, self.tapping()) {
                     self.counters.clean.fetch_add(1, Ordering::Relaxed);
                     self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
+                    self.quiet = Some((frame.time, region));
                     return;
                 }
+                // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
+                self.quiet = None;
                 let before = self.published;
                 self.on_frame_gpu(d3d, frame, &ring, epoch, region);
                 // Only a frame that was published is what the glass shows.
@@ -404,7 +427,7 @@ impl WindowFeed {
         keep: &mut FeedKeep,
         steps: &mut Steps,
     ) -> Result<Self> {
-        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate } = params;
+        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate, recheck_100ns } = params;
         let shared = Arc::new(Shared {
             region: tag,
             target: Mutex::new(Target { ring: None, epoch: 0, live: true }),
@@ -469,6 +492,8 @@ impl WindowFeed {
             gate: None,
             gate_refused: None,
             last_seen: None,
+            quiet: None,
+            recheck_100ns,
             stop: stop.clone(),
         };
         let item = steps.time("capture item", || item_for_window(hwnd))?;

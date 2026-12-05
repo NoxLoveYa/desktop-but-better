@@ -92,6 +92,10 @@ pub struct SourceCounters {
     /// Frames that reported dirty rectangles but whose reduced pixels equal the frame published last
     /// ([`ChangeGate`](super::gate::ChangeGate)): not published, counted in `clean` too.
     pub unchanged: AtomicU64,
+    /// Frames dropped without a pixel check because one said "same pixels" less than `MirrorOptions::pixel_recheck`
+    /// ago ([`skips_probe`](super::gate::skips_probe)): counted in `clean` too, not in `unchanged`. (`skipped` is
+    /// something else: frames the OS closed unread.)
+    pub recheck_skipped: AtomicU64,
     /// Frames whose texture was not the size of the region.
     pub size_mismatch: AtomicU64,
     /// Frames that reached the handler of a parked session (a mirror suspended for a fullscreen app): ignored. It must
@@ -121,6 +125,11 @@ impl SourceCounters {
     /// Frames dropped because their pixels equal the last published frame.
     pub fn unchanged(&self) -> u64 {
         self.unchanged.load(Ordering::Relaxed)
+    }
+
+    /// Frames dropped without a pixel check inside the recheck interval.
+    pub fn recheck_skipped(&self) -> u64 {
+        self.recheck_skipped.load(Ordering::Relaxed)
     }
 
     /// True once the capture item closed; cleared by [`reset_closed`](Self::reset_closed) when a new session starts.

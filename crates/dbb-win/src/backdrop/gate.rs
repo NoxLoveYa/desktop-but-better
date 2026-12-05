@@ -129,6 +129,17 @@ pub fn gate_drops(seen: Option<&Seen>, last: Option<&Seen>, first: bool, tap: bo
     !first && !tap && matches!((seen, last), (Some(now), Some(then)) if now.same_picture(then))
 }
 
+/// Whether a frame is dropped without a pixel check: a check said "same pixels" at `quiet.0` (a frame timestamp, 100 ns
+/// units) for `quiet.1`, and `now` is less than `interval` after it. Never for the first frame, while a tap wants every
+/// frame, for another region than the one that was quiet, with no interval (`<= 0`), or when the clock went backwards
+/// (those frames are checked). The first frame at or past the interval is checked again.
+pub fn skips_probe(quiet: Option<(i64, Region)>, now: i64, region: Region, first: bool, tap: bool, interval: i64) -> bool {
+    !first
+        && !tap
+        && interval > 0
+        && matches!(quiet, Some((at, quiet_region)) if quiet_region == region && now >= at && now - at < interval)
+}
+
 /// What the last published picture is after a frame was handled: the frame's own when it was published (what the
 /// glass shows now; unknown, `None`, when it was not reduced), the one before when it was not.
 pub fn remember(published: bool, seen: Option<Seen>, last: Option<Seen>) -> Option<Seen> {
@@ -364,6 +375,35 @@ mod tests {
         assert!(!gate_drops(Some(&elsewhere), Some(&a), false, false), "another region forces a publish");
         assert!(!gate_drops(None, Some(&a), false, false), "a frame that was not reduced is published");
         assert!(!gate_drops(Some(&a), None, false, false), "nothing published before: nothing to compare with");
+    }
+
+    #[test]
+    fn a_frame_inside_the_recheck_interval_after_a_quiet_check_is_not_checked() {
+        const MS: i64 = 10_000;
+        let r = region();
+        let quiet = Some((1_000 * MS, r));
+        let skips = |now_ms: i64| skips_probe(quiet, now_ms * MS, r, false, false, 100 * MS);
+        assert!(skips(1_000), "the same instant");
+        assert!(skips(1_001));
+        assert!(skips(1_099), "99 ms after");
+        assert!(!skips(1_100), "100 ms after: checked again");
+        assert!(!skips(5_000), "long after");
+        assert!(!skips(999), "the clock went backwards: checked");
+        assert!(!skips_probe(None, 1_001 * MS, r, false, false, 100 * MS), "no quiet check yet");
+    }
+
+    #[test]
+    fn the_recheck_never_delays_a_first_frame_a_new_region_a_tap_or_a_zero_interval() {
+        const MS: i64 = 10_000;
+        let r = region();
+        let quiet = Some((1_000 * MS, r));
+        let now = 1_010 * MS;
+        assert!(skips_probe(quiet, now, r, false, false, 100 * MS));
+        assert!(!skips_probe(quiet, now, r, true, false, 100 * MS), "the first frame after a start or a resume");
+        assert!(!skips_probe(quiet, now, r, false, true, 100 * MS), "a tap wants every frame");
+        assert!(!skips_probe(quiet, now, Region { x: 9, ..r }, false, false, 100 * MS), "a region change");
+        assert!(!skips_probe(quiet, now, r, false, false, 0), "interval 0: every frame is checked");
+        assert!(!skips_probe(quiet, now, r, false, false, -5));
     }
 
     #[test]

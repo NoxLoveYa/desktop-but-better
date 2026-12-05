@@ -4,7 +4,7 @@
 //! the product behaviour; the other values exist for measurements (a negative control that must
 //! fail, a desktop where another program renders continuously under the region).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use super::anim::settings::AnimOptions;
 
@@ -33,10 +33,25 @@ pub struct MirrorOptions {
     /// DWM reports the whole thumbnail as changed when a window behind the region redraws somewhere else. On by
     /// default; off for a before / after measurement.
     pub pixel_gate: bool,
+    /// After the pixel check said "same pixels", the next frames are dropped without a check until this long has passed
+    /// (frame timestamps, no timer); the first frame after that is checked again. A check that says "changed"
+    /// publishes at once and every frame is checked until the next "same pixels". Costs: a real change after a quiet
+    /// spell shows up to this much late. Zero checks every frame (owner, 2026-12-05: 100 ms; docs/qa/m2-results.md, finding 3).
+    pub pixel_recheck: Duration,
 }
 
 /// The default `MinUpdateInterval`: 1 ms in 100 ns units.
 pub const DEFAULT_CAPTURE_INTERVAL_100NS: i64 = 10_000;
+
+/// The default [`MirrorOptions::pixel_recheck`].
+pub const DEFAULT_PIXEL_RECHECK: Duration = Duration::from_millis(100);
+
+impl MirrorOptions {
+    /// [`pixel_recheck`](Self::pixel_recheck) in 100 ns units, the clock of the frame timestamps.
+    pub fn pixel_recheck_100ns(&self) -> i64 {
+        i64::try_from(self.pixel_recheck.as_nanos() / 100).unwrap_or(i64::MAX)
+    }
+}
 
 impl Default for MirrorOptions {
     fn default() -> Self {
@@ -47,6 +62,7 @@ impl Default for MirrorOptions {
             anim: AnimOptions::default(),
             capture_interval_100ns: DEFAULT_CAPTURE_INTERVAL_100NS,
             pixel_gate: true,
+            pixel_recheck: DEFAULT_PIXEL_RECHECK,
         }
     }
 }
@@ -60,6 +76,7 @@ impl std::fmt::Debug for MirrorOptions {
             .field("anim", &self.anim)
             .field("capture_interval_100ns", &self.capture_interval_100ns)
             .field("pixel_gate", &self.pixel_gate)
+            .field("pixel_recheck", &self.pixel_recheck)
             .finish()
     }
 }
@@ -73,5 +90,16 @@ mod tests {
         let o = MirrorOptions::default();
         assert!(o.shadows && o.occlusion_cull && o.window_filter.is_none());
         assert!(o.anim.enabled && o.pixel_gate);
+        assert_eq!(o.pixel_recheck, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn the_recheck_interval_is_in_frame_timestamp_units() {
+        let mut o = MirrorOptions::default();
+        assert_eq!(o.pixel_recheck_100ns(), 1_000_000, "100 ms in 100 ns units");
+        o.pixel_recheck = Duration::ZERO;
+        assert_eq!(o.pixel_recheck_100ns(), 0);
+        o.pixel_recheck = Duration::MAX;
+        assert_eq!(o.pixel_recheck_100ns(), i64::MAX, "never overflows");
     }
 }

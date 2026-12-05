@@ -36,6 +36,16 @@ pub struct LayerDevice {
     pub gpu: Gpu,
 }
 
+/// The adapter preference of the shell's windows ([`LayerDevice::from_visual`], [`LayerDevice::headless`]): the
+/// power-saving adapter (owner, 2026-12-05). On a laptop with two graphics cards that is the integrated one, so the
+/// shell never wakes the discrete card; with one adapter nothing changes. The capture device follows the wgpu device's
+/// adapter by LUID (`WindowFeed::start`), so both stay on the same card.
+pub const SHELL_POWER: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+
+/// The adapter preference of the tools that open a window through [`LayerDevice::new`] / [`LayerDevice::with_present`]
+/// (glass-preview, the live-backdrop spike): unchanged, the high-performance adapter.
+const TOOL_POWER: wgpu::PowerPreference = wgpu::PowerPreference::HighPerformance;
+
 /// The present mode a glass surface asks for.
 ///
 /// `AutoVsync` (wgpu's `Fifo` on DX12) queues every present behind the previous one: the refraction
@@ -121,7 +131,7 @@ impl LayerDevice {
         let surface = instance
             .create_surface(target)
             .map_err(|e| format!("create glass surface: {e}"))?;
-        Self::finish(instance, surface, size, label, request, None)
+        Self::finish(instance, surface, size, label, request, None, TOOL_POWER)
     }
 
     /// Like [`with_present`](Self::with_present), but the surface is made from the visual of an
@@ -133,7 +143,7 @@ impl LayerDevice {
     /// without a commit nothing shows. The returned [`WindowSurface`] commits `overlay`'s device
     /// itself after this first configure and after every `resize` and `reconfigure`.
     ///
-    /// `overlay` must stay alive as long as the surface.
+    /// `overlay` must stay alive as long as the surface. The adapter is the power-saving one ([`SHELL_POWER`]).
     pub fn from_visual(
         overlay: &OverlayTarget,
         size: [u32; 2],
@@ -144,17 +154,17 @@ impl LayerDevice {
         let instance = new_instance();
         let surface = visual_surface_of(&instance, overlay)?;
         log::info!("LayerDevice: instance + surface {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
-        Self::finish(instance, surface, size, label, request, Some(overlay.device()))
+        Self::finish(instance, surface, size, label, request, Some(overlay.device()), SHELL_POWER)
     }
 
     /// The instance, adapter and device with no surface yet, so it can be made on a worker thread while the windows
-    /// are still being created (the shell's start-up). The adapter is the high-performance one (the one
+    /// are still being created (the shell's start-up). The adapter is the power-saving one ([`SHELL_POWER`], the one
     /// [`from_visual`](Self::from_visual) would pick: DX12 presents to a visual on any adapter). Surfaces come later,
     /// from [`visual_surface`](Self::visual_surface).
     pub fn headless(label: &str) -> Result<Self, String> {
         let instance = new_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: SHELL_POWER,
             ..Default::default()
         }))
         .map_err(|e| format!("no adapter: {e}"))?;
@@ -206,10 +216,11 @@ impl LayerDevice {
         label: &str,
         request: PresentRequest,
         commit: Option<IDCompositionDevice>,
+        power: wgpu::PowerPreference,
     ) -> Result<(Self, WindowSurface, PresentChoice), String> {
         let t = std::time::Instant::now();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: power,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
@@ -459,6 +470,24 @@ mod tests {
             assert!(reserved > 0 && reserved <= 64 << 20, "the first blocks are small, got {reserved} bytes");
         }
         drop(buffer);
+    }
+
+    #[test]
+    fn the_shell_asks_for_the_power_saving_adapter_and_the_tools_keep_the_fast_one() {
+        assert_eq!(SHELL_POWER, wgpu::PowerPreference::LowPower);
+        assert_eq!(TOOL_POWER, wgpu::PowerPreference::HighPerformance);
+        // On a real machine: the headless device is on the adapter a low-power request picks.
+        let Ok(device) = LayerDevice::headless("dbb-win power test") else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let instance = new_instance();
+        let low = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        }))
+        .expect("adapter");
+        assert_eq!(device.gpu.info.name, low.get_info().name);
     }
 
     #[test]

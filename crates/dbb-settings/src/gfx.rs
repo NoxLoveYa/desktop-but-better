@@ -140,7 +140,7 @@ fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPositio
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: dbb_win::surface::SHELL_POWER,
         ..Default::default()
     }))
     .map_err(|e| format!("no adapter: {e}"))?;

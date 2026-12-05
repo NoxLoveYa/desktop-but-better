@@ -327,7 +327,11 @@ minimum.
    0.22; skipping `GenerateMips` saves nothing), the capture's own thread 0.33, the driver's fence thread 0.36. That is the 350 to
    435 Mcycles and 225 to 240 switches/s (about 4 times dwm) measured with the agent UI streaming behind the dock. Cutting it needs
    a design choice: probe at most once per N ms after an "unchanged" (adds up to N ms to the first change after a quiet spell, against
-   the A3 bar), or a cheaper gate than a GPU round trip per frame. Not done.
+   the A3 bar), or a cheaper gate than a GPU round trip per frame. **Decision (owner, 2026-12-05): option B, N = 100 ms.** Built:
+   `MirrorOptions::pixel_recheck` (default 100 ms); after an "unchanged" probe the capture thread drops frames unprobed (counter
+   `recheck_skipped`, also in `clean`) until 100 ms of frame time have passed, then probes again; a "changed" probe publishes at once
+   and every frame is probed until the next "unchanged"; a start, resume, region change or `frame_dropped` never waits. Unit tests
+   only (`gate::skips_probe`); the live before / after measurement on the desktop is pending.
 4. **A3 as worded cannot hold with the 60 fps cap** for a continuous change on a 280 Hz monitor (p95 2.8 to 4.5 frames); isolated
    changes are 1 frame. The doc bar (section 10, `live-backdrop.md` A3) was set for the uncapped glass. Decision for the owner or
    the design: state the bar in ms or in 60 Hz frames (p95 0.6 to 1.0 frames of 60 Hz here), or raise the cap while content moves.

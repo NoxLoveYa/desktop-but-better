@@ -1,8 +1,9 @@
 //! The power state for the top bar's battery item (`docs/visual-design.md` 4): whether the machine has a battery, its
 //! level, whether it charges, the time left, the energy saver and the effective power mode. Documented APIs only.
 //!
-//! * [`status`] reads `GetSystemPowerStatus` (a cheap call, made on demand: on an event, when a popover opens). Nothing
-//!   is cached here except the power mode.
+//! * [`status`] reads `GetSystemPowerStatus` and `CallNtPowerInformation(SystemPowerCapabilities)` (cheap calls, made on
+//!   demand: on an event, when a popover opens). The capabilities tell a UPS (short-term batteries, or no system
+//!   battery) from a laptop's battery: no battery item for a UPS. Nothing is cached here except the power mode.
 //! * What tells the app that the status changed is not here: the level, the power source and the energy saver arrive as
 //!   `WM_POWERBROADCAST` messages at the app window (`RegisterPowerSettingNotification`, registered by the shell).
 //! * The effective power mode (best power efficiency, balanced, best performance, ...) has no window message:
@@ -27,8 +28,9 @@ use std::{
 };
 
 use windows::Win32::System::Power::{
-    GetSystemPowerStatus, PowerRegisterForEffectivePowerModeNotifications, PowerUnregisterFromEffectivePowerModeNotifications,
-    EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2, SYSTEM_POWER_STATUS,
+    CallNtPowerInformation, GetSystemPowerStatus, PowerRegisterForEffectivePowerModeNotifications,
+    PowerUnregisterFromEffectivePowerModeNotifications, SystemPowerCapabilities, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
+    SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
 };
 
 /// `BatteryFlag` bit: no system battery.
@@ -74,7 +76,8 @@ impl Mode {
 /// What the system says about the battery and the power now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    /// The machine has a system battery (and the system could tell). `false` on a desktop: the item stays hidden.
+    /// The machine has a system battery (and the system could tell). `false` on a desktop and for a UPS: the item stays
+    /// hidden. ([`from_raw`](Self::from_raw) decodes `GetSystemPowerStatus` only; [`status`] adds the UPS check.)
     pub present: bool,
     /// The charge, 0 to 100; `None` when the system does not know.
     pub percent: Option<u8>,
@@ -110,7 +113,31 @@ impl Status {
     }
 }
 
-/// The status now: `GetSystemPowerStatus` and the power mode that [`start`] keeps. A call that fails says "no battery".
+/// Whether the battery the system reports is the machine's own, from `SYSTEM_POWER_CAPABILITIES`: `SystemBatteriesPresent`
+/// and not `BatteriesAreShortTerm`. A UPS on the serial or USB port shows up as a battery in `GetSystemPowerStatus`, but
+/// its capabilities say "short term" (and a desktop that only has the UPS has no system battery at all): the item stays
+/// hidden for it.
+pub fn system_battery(batteries_present: bool, batteries_are_short_term: bool) -> bool {
+    batteries_present && !batteries_are_short_term
+}
+
+/// Whether the machine has a battery of its own: [`system_battery`] over `CallNtPowerInformation(SystemPowerCapabilities)`.
+/// A call that fails says yes (the status of `GetSystemPowerStatus` decides alone).
+fn has_system_battery() -> bool {
+    let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: `caps` is a valid out structure of the size passed, alive for the call; there is no input buffer.
+    let result = unsafe {
+        CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some((&mut caps as *mut SYSTEM_POWER_CAPABILITIES).cast()), size_of::<SYSTEM_POWER_CAPABILITIES>() as u32)
+    };
+    if result.0 < 0 {
+        log::warn!("power: CallNtPowerInformation(SystemPowerCapabilities): {:#x}", result.0);
+        return true;
+    }
+    system_battery(caps.SystemBatteriesPresent, caps.BatteriesAreShortTerm)
+}
+
+/// The status now: `GetSystemPowerStatus`, the machine's power capabilities (read with it, a UPS is no battery item) and the
+/// power mode that [`start`] keeps. A call that fails says "no battery".
 pub fn status() -> Status {
     let mut raw = SYSTEM_POWER_STATUS::default();
     // SAFETY: `raw` is a valid out structure that lives for the call.
@@ -118,7 +145,9 @@ pub fn status() -> Status {
         log::warn!("power: GetSystemPowerStatus: {e}");
         return Status::default();
     }
-    Status { mode: mode(), ..Status::from_raw(raw.ACLineStatus, raw.BatteryFlag, raw.BatteryLifePercent, raw.SystemStatusFlag, raw.BatteryLifeTime) }
+    let mut status = Status { mode: mode(), ..Status::from_raw(raw.ACLineStatus, raw.BatteryFlag, raw.BatteryLifePercent, raw.SystemStatusFlag, raw.BatteryLifeTime) };
+    status.present = status.present && has_system_battery();
+    status
 }
 
 // --- the power mode notification ----------------------------------------------------------------------------------
@@ -224,6 +253,14 @@ mod tests {
         for flag in [1, 2, 4, 8, 9] {
             assert!(Status::from_raw(1, flag, 50, 0, LIFE_TIME_UNKNOWN).present, "{flag}");
         }
+    }
+
+    #[test]
+    fn a_ups_is_no_battery_item() {
+        assert!(system_battery(true, false), "a laptop battery");
+        assert!(!system_battery(false, false), "no system battery");
+        assert!(!system_battery(true, true), "short-term batteries are a UPS");
+        assert!(!system_battery(false, true));
     }
 
     #[test]
