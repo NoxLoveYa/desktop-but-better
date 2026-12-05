@@ -34,14 +34,36 @@ use crate::{
     window::{is_cloaked, is_visible},
 };
 
-/// Classes of windows that are the shell, not an app: the desktop and the taskbars.
-const SHELL_CLASSES: [&str; 5] = [
+/// Classes of windows that are the shell, not an app: the desktop, the taskbars and the hosts of Start, Search, the quick
+/// settings, the input switcher and the overflow. A top-level `Windows.UI.Core.CoreWindow` is a shell host too (a UWP
+/// app's one is a child of its `ApplicationFrameWindow`). Shared by the fullscreen rule and the dock's cover rule.
+/// Names come from observed windows, not from a documented list: a missing one is a missed shell surface, not a crash.
+const SHELL_CLASSES: [&str; 10] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
-    "XamlExplorerHostIslandWindow",
+    "Windows.UI.Core.CoreWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "NotifyIconOverflowWindow",
+    "ControlCenterWindow",
+    "Shell_InputSwitchTopLevelWindow",
+    "ForegroundStaging",
 ];
+
+/// Classes of the Alt+Tab and Task View hosts (shell windows too, see [`is_shell_class`]). Switching apps passes through
+/// them: the focus is on a shell surface for a moment, but nothing is uncovered.
+const TASK_SWITCHER_CLASSES: [&str; 3] = ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"];
+
+/// Is `class` a window of the shell, not of an app?
+pub fn is_shell_class(class: &str) -> bool {
+    SHELL_CLASSES.contains(&class) || is_task_switcher_class(class)
+}
+
+/// Is `class` the host of Alt+Tab or Task View?
+pub fn is_task_switcher_class(class: &str) -> bool {
+    TASK_SWITCHER_CLASSES.contains(&class)
+}
 
 /// The rule: a window is a fullscreen app on a monitor when its frame bounds cover the whole
 /// monitor and it has no caption and border (and is not a click-through overlay).
@@ -78,7 +100,7 @@ pub fn current(monitor: &MonitorInfo, ignore: &[isize]) -> Option<App> {
         return None;
     }
     let class = class_name(h);
-    if SHELL_CLASSES.contains(&class.as_str()) {
+    if is_shell_class(&class) {
         return None;
     }
     let frame = frame_bounds(h).or_else(|| window_rect(h))?;
@@ -197,6 +219,18 @@ mod tests {
         right: 2560,
         bottom: 1440,
     };
+
+    #[test]
+    fn shell_classes_are_told_from_apps_and_the_task_switcher_from_the_rest_of_the_shell() {
+        for c in ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow", "ControlCenterWindow", "Shell_InputSwitchTopLevelWindow", "ForegroundStaging", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"] {
+            assert!(is_shell_class(c), "{c}");
+        }
+        assert!(!is_shell_class("Chrome_WidgetWin_1") && !is_shell_class("ApplicationFrameWindow"));
+        for c in ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"] {
+            assert!(is_task_switcher_class(c), "{c}");
+        }
+        assert!(!is_task_switcher_class("Progman") && !is_task_switcher_class("ControlCenterWindow"));
+    }
 
     #[test]
     fn a_borderless_window_over_the_monitor_is_fullscreen() {

@@ -66,6 +66,10 @@ pub const TIMER_FOLLOW: usize = 4;
 pub const TIMER_SIM_CURSOR: usize = 5;
 /// The GPU warm-up's deadlines (`glass_window::WARM_SLOW_MS`, then `WARM_FATAL_MS`): a one-shot, killed when the warm-up ends.
 pub const TIMER_WARM_DEADLINE: usize = 6;
+/// The second foreground read after a maximise or snap (`post_foreground_settling`): a one-shot.
+pub const TIMER_FOREGROUND_SETTLE: usize = 7;
+/// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
+pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
@@ -76,6 +80,7 @@ static AUDIO_PENDING: AtomicBool = AtomicBool::new(false);
 static NETWORK_PENDING: AtomicBool = AtomicBool::new(false);
 static BATTERY_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_PENDING: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_SETTLE: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -169,6 +174,19 @@ pub fn post_foreground() {
 /// The handler calls this first, so a change during the handler queues the next message.
 pub fn take_foreground() {
     FOREGROUND_PENDING.store(false, Ordering::Release);
+}
+
+/// [`post_foreground`] for a window that was just maximised, snapped or moved to another monitor (the shell hook's
+/// `HSHELL_GETMINRECT` and `HSHELL_MONITORCHANGED`): the message may come before the window has its final rectangle, so
+/// the handler also reads again [`FOREGROUND_SETTLE_MS`] later ([`take_foreground_settle`]).
+pub fn post_foreground_settling() {
+    FOREGROUND_SETTLE.store(true, Ordering::Release);
+    post_foreground();
+}
+
+/// `true` once after [`post_foreground_settling`]: the handler arms the one-shot second read.
+pub fn take_foreground_settle() -> bool {
+    FOREGROUND_SETTLE.swap(false, Ordering::AcqRel)
 }
 
 /// A retry trigger for refraction sources (unlock, console reconnect).

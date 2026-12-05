@@ -244,6 +244,17 @@ impl Shared {
         self.slots = items::build(&self.settings.pinned, &self.apps, self.settings.show_running);
     }
 
+    /// A new reading of the foreground window: `true` when the docks have to judge it again. `Keep` says nothing (the
+    /// last real reading stays, and with it the verdict a dock switched into the mode later starts from), and the same
+    /// reading twice changes nothing.
+    fn take_front(&mut self, front: dodge::Front) -> bool {
+        if front == dodge::Front::Keep || front == self.front {
+            return false;
+        }
+        self.front = front;
+        true
+    }
+
     /// The drop of a drag: `pins` are the order that was saved.
     fn set_pins(&mut self, pins: Vec<Pin>) {
         self.settings.pinned = pins;
@@ -442,10 +453,9 @@ impl DockUi {
     /// The foreground window changed, moved, hid or showed (`dodge::read`): every auto-hiding dock judges whether it
     /// covers its glass on its own monitor and hides or comes back accordingly (after the leave time, see `autohide`).
     pub fn set_front(&mut self, bars: &mut [BarWindow], front: dodge::Front) {
-        if self.shared.front == front {
+        if !self.shared.take_front(front) {
             return;
         }
-        self.shared.front = front;
         each(&mut self.views, bars, |v, b| v.sync_cover(b, front));
         self.sync_timer();
     }
@@ -699,6 +709,11 @@ impl DockUi {
 impl View {
     /// The view of `bar`, a new bar window: nothing of any old content is in it.
     fn new(app_hwnd: isize, clock: Clock, animations: bool, bar: &BarWindow) -> Self {
+        Self::blank(app_hwnd, clock, animations, bar.hwnd(), bar.hwnds()[1] as u32)
+    }
+
+    /// [`View::new`] from the handles of the bar (a view that is not in a window is what the tests use).
+    fn blank(app_hwnd: isize, clock: Clock, animations: bool, bar: isize, input_hwnd: u32) -> Self {
         let mut animator = Animator::new(clock);
         if !animations || animator.clock().0.is_none() {
             animator.set_enabled(false);
@@ -712,8 +727,8 @@ impl View {
             geom: None,
             dpi: 96,
             strip: None,
-            bar: bar.hwnd(),
-            input_hwnd: bar.hwnds()[1] as u32,
+            bar,
+            input_hwnd,
             state: input::State::default(),
             cursor_dx: 0.0,
             frame: Frame::default(),
@@ -815,11 +830,29 @@ impl View {
 
     /// The foreground window is `front` (or this dock's glass is somewhere else): tells the rule whether it covers it.
     fn sync_cover(&mut self, bar: &mut BarWindow, front: dodge::Front) {
-        let Some(cover) = self.covered_by(front) else { return };
-        let out = self.ah.as_mut().map(|m| m.cover(cover));
-        if let Some(out) = out {
+        if let Some(out) = self.cover_out(front) {
             self.apply_out(bar, out);
         }
+    }
+
+    /// The rule's answer to `front`: `None` when the dock is not in the mode, is not placed or the front says nothing.
+    fn cover_out(&mut self, front: dodge::Front) -> Option<autohide::Out> {
+        let cover = self.covered_by(front)?;
+        self.ah.as_mut().map(|m| m.cover(cover))
+    }
+
+    /// The rule of a dock switched into the mode: new (no window placed yet) it starts hidden; one on the screen is shown
+    /// and hides when `front` covers it and the cursor is not on it. Nothing known of the foreground window or of the
+    /// glass counts as covered (the dock hides; it comes back at the first reading that says otherwise).
+    fn new_machine(&self, front: dodge::Front) -> (Machine, bool) {
+        let fresh = self.strip.is_none();
+        let cover = self.covered_by(front).unwrap_or(true);
+        let m = if fresh {
+            Machine::new(true)
+        } else {
+            Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held, cover)
+        };
+        (m, fresh)
     }
 
     /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden (it comes up when nothing covers
@@ -836,15 +869,9 @@ impl View {
                         return;
                     }
                 };
-                let fresh = self.strip.is_none();
                 // The inputs are set without stepping: the one `settle` decides on the timer (stepping them one by one
                 // arms it at the first call and the answer is lost).
-                let cover = self.covered_by(front).unwrap_or(true);
-                let mut m = if fresh {
-                    Machine::new(true)
-                } else {
-                    Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held, cover)
-                };
+                let (mut m, fresh) = self.new_machine(front);
                 let out = m.settle();
                 log::info!("dock autohide: on ({})", if fresh { "starts hidden" } else { "hides after the cursor leaves" });
                 self.ah = Some(m);
@@ -871,6 +898,7 @@ impl View {
     fn leave_after(&self, timer: autohide::Timer) -> Option<Instant> {
         match timer {
             autohide::Timer::Arm => Some(Instant::now() + Duration::from_millis(u64::from(autohide::LEAVE_MS))),
+            autohide::Timer::ArmReveal => Some(Instant::now() + Duration::from_millis(u64::from(autohide::REVEAL_MS))),
             autohide::Timer::Cancel => None,
             autohide::Timer::Keep => self.leave_at,
         }
@@ -1690,6 +1718,7 @@ impl View {
 mod tests {
     use super::*;
     use crate::apps::AppId;
+    use dbb_config::DockSpace;
 
     fn icons(n: usize) -> Vec<Kind> {
         vec![Kind::Icon; n]
@@ -1776,6 +1805,84 @@ mod tests {
         assert!(sh.reordered, "the other docks are told");
         assert_eq!(keys(&sh), [before[1].clone(), before[0].clone()]);
         assert_eq!(sh.settings.pinned[0].path.as_deref(), Some("c:\\b.exe"), "the pins the docks copy are the new order");
+    }
+
+    // --- the cover rule on a view without a window (a fake glass) ------------------------------------------------
+
+    /// A view that is placed in a strip at the bottom of a 2560x1440 monitor, with the dock in `autohide` mode.
+    fn placed_view(strip_left: i32) -> View {
+        let mut v = View::blank(0, Clock(Rc::new(None)), false, 1, 2);
+        v.settings = Dock { space: DockSpace::Autohide, ..Dock::default() };
+        v.geom = Some(geometry(&v.settings, 96, &icons(7), 2542.0));
+        v.strip = Some(Rect { left: strip_left, top: 1340, right: strip_left + 2560, bottom: 1440 });
+        v
+    }
+
+    fn arm() -> autohide::Out {
+        autohide::Out { slide: None, timer: autohide::Timer::Arm }
+    }
+
+    #[test]
+    fn the_same_reading_twice_and_a_keep_reading_change_nothing() {
+        let mut sh = shared(&[]);
+        let w = dodge::Front::window(Rect { left: 0, top: 0, right: 2560, bottom: 1440 });
+        assert!(sh.take_front(w), "the first real reading");
+        assert!(!sh.take_front(w), "the same again");
+        assert!(!sh.take_front(dodge::Front::Keep), "Keep says nothing");
+        assert_eq!(sh.front, w, "and does not replace what was read");
+        assert!(sh.take_front(dodge::Front::Clear));
+        assert!(!sh.take_front(dodge::Front::Keep));
+        assert_eq!(sh.front, dodge::Front::Clear, "a dock switched into the mode now starts from the last real reading");
+    }
+
+    #[test]
+    fn a_dock_switched_into_the_mode_is_covered_until_the_foreground_says_otherwise() {
+        let glass = |v: &View| v.rest_glass().unwrap();
+        let v = placed_view(0);
+        // Nothing read yet (Keep): covered, so it hides after the leave time (the first real reading corrects it).
+        let (mut m, fresh) = v.new_machine(dodge::Front::Keep);
+        assert!(!fresh);
+        assert_eq!(m.settle(), arm());
+        // A window over the glass: the same. A desktop or a window that misses the glass: it stays.
+        let (mut m, _) = v.new_machine(dodge::Front::window(glass(&v)));
+        assert_eq!(m.settle(), arm());
+        let (mut m, _) = v.new_machine(dodge::Front::Clear);
+        assert_eq!(m.settle(), autohide::Out { slide: None, timer: autohide::Timer::Keep });
+        let g = glass(&v);
+        let (mut m, _) = v.new_machine(dodge::Front::window(Rect { left: 0, top: 0, right: 100, bottom: g.top }));
+        assert_eq!(m.settle().timer, autohide::Timer::Keep);
+        // A dock that is not placed yet starts hidden, whatever is in front.
+        let mut unplaced = placed_view(0);
+        unplaced.strip = None;
+        let (m, fresh) = unplaced.new_machine(dodge::Front::Clear);
+        assert!(fresh && m.is_hidden());
+        // The cursor on the dock holds it open.
+        let mut on = placed_view(0);
+        on.state.inside = true;
+        let (mut m, _) = on.new_machine(dodge::Front::window(glass(&on)));
+        assert_eq!(m.settle().timer, autohide::Timer::Keep);
+    }
+
+    #[test]
+    fn the_cover_is_judged_again_after_the_glass_moved() {
+        let mut v = placed_view(0);
+        let front = dodge::Front::window(Rect { left: -2560, top: 0, right: 0, bottom: 1440 });
+        // The dock is on the monitor at the origin: the window maximised on the monitor left of it misses the glass.
+        let (m, _) = v.new_machine(dodge::Front::Clear);
+        v.ah = Some(m);
+        assert_eq!(v.cover_out(front), Some(autohide::Out { slide: None, timer: autohide::Timer::Keep }), "still not covered: nothing to do");
+        assert!(v.ah.unwrap().is_settled_shown());
+        // The dock moves to that monitor (a relayout puts the glass there): the same window now covers it.
+        v.strip = Some(Rect { left: -2560, top: 1340, right: 0, bottom: 1440 });
+        assert_eq!(v.cover_out(front), Some(arm()), "the leave time starts");
+        // And back: it ends, the leave time is cancelled.
+        v.strip = Some(Rect { left: 0, top: 1340, right: 2560, bottom: 1440 });
+        assert_eq!(v.cover_out(front), Some(autohide::Out { slide: None, timer: autohide::Timer::Cancel }));
+        // A dock that is not placed, or not in the mode, hears nothing.
+        v.strip = None;
+        assert_eq!(v.cover_out(front), None);
+        let mut off = placed_view(0);
+        assert_eq!(off.cover_out(front), None);
     }
 
     #[test]

@@ -39,6 +39,8 @@ const CLASS_NAME: PCWSTR = w!("DesktopButBetter.ShellHook");
 const HSHELL_WINDOWCREATED: u32 = 1;
 const HSHELL_WINDOWDESTROYED: u32 = 2;
 const HSHELL_WINDOWACTIVATED: u32 = 4;
+/// Sent when a window is minimised, maximised or restored (also by a snap). `lParam` is a `SHELLHOOKINFO*`, not a window.
+const HSHELL_GETMINRECT: u32 = 5;
 const HSHELL_REDRAW: u32 = 6;
 const HSHELL_WINDOWREPLACED: u32 = 13;
 const HSHELL_WINDOWREPLACING: u32 = 14;
@@ -156,11 +158,24 @@ fn take_queue() -> (Vec<Raw>, bool) {
     })
 }
 
+/// Does this shell hook code say a window changed its size or place without the move/size loop the dock's WinEvent
+/// hooks hear (maximise, snap, restore, another monitor)? The dock reads the foreground window again then.
+fn changes_placement(code: u32) -> bool {
+    matches!(code, HSHELL_GETMINRECT | HSHELL_MONITORCHANGED)
+}
+
 unsafe extern "system" fn hook_window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let shell = SHARED.with(|s| s.try_borrow().map_or(0, |s| s.shellhook_msg));
     if msg != 0 && msg == shell {
-        crate::trace::count("shellhook", wp.0 as u32);
-        push(Raw::Shell { code: wp.0 as u32, hwnd: lp.0 });
+        let code = wp.0 as u32;
+        crate::trace::count("shellhook", code);
+        if changes_placement(code) {
+            crate::msgs::post_foreground_settling();
+        }
+        // `lParam` of `HSHELL_GETMINRECT` is a pointer to a `SHELLHOOKINFO`, not a window: never queued as one.
+        if code != HSHELL_GETMINRECT {
+            push(Raw::Shell { code, hwnd: lp.0 });
+        }
         return LRESULT(0);
     }
     // SAFETY: forwarding the message this procedure was called with.
@@ -658,6 +673,14 @@ mod tests {
 
     fn win(event: u32) -> Action {
         classify(Raw::Win { event, hwnd: 5 })
+    }
+
+    #[test]
+    fn a_maximise_snap_or_monitor_change_asks_the_dock_for_a_foreground_read() {
+        assert!(changes_placement(HSHELL_GETMINRECT) && changes_placement(HSHELL_MONITORCHANGED));
+        for code in [HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HSHELL_WINDOWACTIVATED, HSHELL_REDRAW, HSHELL_FLASH, 7, 0x8010] {
+            assert!(!changes_placement(code), "{code}");
+        }
     }
 
     #[test]

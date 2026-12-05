@@ -5,7 +5,8 @@
 //!
 //! - it wants to hide only while the foreground window covers it (`cover`, judged by [`dodge`](super::dodge)): windows
 //!   behind it, the desktop, Start or a window on the other monitor in focus leave it shown, and a dock that is hidden
-//!   comes back when the cover ends;
+//!   comes back [`REVEAL_MS`] after the cover ends (a cover that returns within it, as when apps are switched, changes
+//!   nothing);
 //! - hidden, it is slid below the monitor's bottom edge ([`placement::slid`](super::placement::slid), the slide of
 //!   W13) and takes no input; a 1 px topmost [`trigger`](super::trigger) window along the bottom edge of the monitor
 //!   is the only window of ours there;
@@ -28,6 +29,10 @@ use crate::bar::Rect;
 
 /// The cursor left the trigger and the dock: the dock hides this long after (docs/shell-design.md 4).
 pub const LEAVE_MS: u32 = 400;
+
+/// A cover that ends brings a hidden dock back only after this long: switching apps or minimising one window with another
+/// maximised behind it passes through "nothing covers" for a moment, and the dock must not bounce up and down.
+pub const REVEAL_MS: u32 = 150;
 
 /// The slide value of a hidden dock (see `placement::slid`).
 pub const HIDDEN: f32 = 1.0;
@@ -58,6 +63,8 @@ pub enum Timer {
     Keep,
     /// (Re)start the one-shot: [`LEAVE_MS`].
     Arm,
+    /// (Re)start the one-shot: [`REVEAL_MS`] (the cover ended; the dock comes back then unless it returns).
+    ArmReveal,
     Cancel,
 }
 
@@ -85,13 +92,16 @@ pub struct Machine {
     armed: bool,
     /// The foreground window covers the dock ([`dodge::judge`](super::dodge::judge)): without it the dock does not hide.
     cover: bool,
+    /// The cover ended while the dock was hidden (or on its way there): `cover` still says covered, and the reveal timer
+    /// ([`REVEAL_MS`]) runs. Its end makes the cover end for good; a cover that comes back before cancels it.
+    uncovering: bool,
 }
 
 impl Machine {
     /// A dock that starts hidden (a new dock in this mode) or shown (the mode was switched on while it was there: it hides
     /// when something covers it and the cursor is not on it, see [`Machine::settle`]). Covered until told otherwise.
     pub fn new(hidden: bool) -> Self {
-        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false, cover: true }
+        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false, cover: true, uncovering: false }
     }
 
     /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.
@@ -119,6 +129,11 @@ impl Machine {
 
     /// The rule after any input has changed.
     fn step(&mut self) -> Out {
+        // The cursor or a hold brings the dock up now: the cover that was ending has ended.
+        if self.uncovering && (self.over || self.held) {
+            self.uncovering = false;
+            self.cover = false;
+        }
         let want = self.wants_shown();
         match self.phase {
             Phase::Hidden | Phase::Hiding if want => {
@@ -157,14 +172,31 @@ impl Machine {
     }
 
     /// The foreground window covers the dock (`true`) or no longer does. A cover that begins away from the dock starts the
-    /// leave time (the dock hides after it); a cover that ends brings a hidden dock back and cancels the time.
+    /// leave time (the dock hides after it). A cover that ends while the dock is shown cancels the leave time at once; one
+    /// that ends while it is hidden (or hiding) brings it back after [`REVEAL_MS`], and a cover that returns before
+    /// cancels that.
     pub fn cover(&mut self, cover: bool) -> Out {
-        self.cover = cover;
+        if cover {
+            let pending = std::mem::take(&mut self.uncovering);
+            self.cover = true;
+            let out = self.step();
+            return if pending && out.timer == Timer::Keep { Out { timer: Timer::Cancel, ..out } } else { out };
+        }
+        if self.cover && matches!(self.phase, Phase::Hidden | Phase::Hiding) && !self.over && !self.held {
+            // Already waiting: the timer runs, nothing restarts.
+            return if std::mem::replace(&mut self.uncovering, true) { Out::NONE } else { Out { slide: None, timer: Timer::ArmReveal } };
+        }
+        self.uncovering = false;
+        self.cover = false;
         self.step()
     }
 
-    /// The leave timer fired.
+    /// The timer fired: the reveal time of a cover that ended, or the leave time.
     pub fn timer(&mut self) -> Out {
+        if std::mem::take(&mut self.uncovering) {
+            self.cover = false;
+            return self.step();
+        }
         self.armed = false;
         if matches!(self.phase, Phase::Revealing | Phase::Shown) && !self.wants_shown() {
             self.phase = Phase::Hiding;
@@ -212,6 +244,7 @@ mod tests {
     const REVEAL: Out = Out { slide: Some(SHOWN), timer: Timer::Cancel };
     const ARM: Out = Out { slide: None, timer: Timer::Arm };
     const CANCEL: Out = Out { slide: None, timer: Timer::Cancel };
+    const ARM_REVEAL: Out = Out { slide: None, timer: Timer::ArmReveal };
 
     #[test]
     fn a_hidden_dock_stays_put_until_the_cursor_is_on_the_trigger() {
@@ -404,9 +437,12 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_that_ends_while_the_dock_is_hidden_brings_it_back() {
+    fn a_cover_that_ends_while_the_dock_is_hidden_brings_it_back_after_the_reveal_time() {
         let mut m = Machine::new(true);
-        assert_eq!(m.cover(false), REVEAL, "the focus moved to the desktop or to a window that misses the dock");
+        assert_eq!(m.cover(false), ARM_REVEAL, "the focus moved to the desktop or to a window that misses the dock");
+        assert!(m.is_hidden(), "not yet");
+        assert_eq!(m.cover(false), Out::NONE, "waiting once");
+        assert_eq!(m.timer(), REVEAL);
         assert_eq!(m.done(), Out::NONE);
         assert!(m.is_settled_shown());
         // And it stays when the cursor has nothing to do with it.
@@ -424,7 +460,71 @@ mod tests {
         hiding.settle();
         hiding.timer();
         assert_eq!(hiding.phase(), Phase::Hiding);
-        assert_eq!(hiding.cover(false), REVEAL);
+        assert_eq!(hiding.cover(false), ARM_REVEAL);
+        assert_eq!(hiding.timer(), REVEAL);
+    }
+
+    #[test]
+    fn switching_between_two_covering_apps_does_not_bring_the_dock_up() {
+        // Alt+Tab: the foreground goes app A -> (nothing for a moment) -> app B; both are maximised.
+        let mut m = Machine::new(true);
+        assert_eq!(m.cover(false), ARM_REVEAL);
+        assert_eq!(m.cover(true), CANCEL, "app B covers again before the reveal time: nothing happened");
+        assert!(m.is_hidden());
+        assert_eq!(m.timer(), Out::NONE, "a timer that was queued anyway finds the cover back");
+        assert!(m.is_hidden());
+        // Same while it is sliding down.
+        let mut hiding = Machine::with(false, false, false, true);
+        hiding.settle();
+        hiding.timer();
+        assert_eq!(hiding.cover(false), ARM_REVEAL);
+        assert_eq!(hiding.cover(true), CANCEL);
+        assert_eq!(hiding.done(), Out::NONE);
+        assert!(hiding.is_hidden());
+    }
+
+    #[test]
+    fn minimising_an_app_with_another_covering_one_behind_does_not_reveal_but_the_last_one_does() {
+        let mut m = Machine::new(true);
+        // A is minimised (Clear), B comes to the front (covers): no reveal.
+        assert_eq!(m.cover(false), ARM_REVEAL);
+        assert_eq!(m.cover(true), CANCEL);
+        assert!(m.is_hidden());
+        // B is minimised and nothing else is there: the dock comes back after the reveal time.
+        assert_eq!(m.cover(false), ARM_REVEAL);
+        assert_eq!(m.timer(), REVEAL);
+        assert_eq!(m.phase(), Phase::Revealing);
+        assert_eq!(m.done(), Out::NONE);
+        assert!(m.is_settled_shown());
+    }
+
+    #[test]
+    fn the_cursor_on_the_trigger_or_a_hold_does_not_wait_for_the_reveal_time() {
+        let mut m = Machine::new(true);
+        m.cover(false);
+        assert_eq!(m.over(true), REVEAL, "the cursor reveals at once and ends the wait");
+        m.done();
+        // The cover that ended meanwhile stays ended: leaving the dock arms nothing.
+        assert_eq!(m.over(false), Out::NONE);
+        assert_eq!(m.timer(), Out::NONE);
+        assert!(m.is_settled_shown());
+        // A cursor already on the trigger when the cover ends: no wait.
+        let mut on = Machine::new(true);
+        on.over(true);
+        on.done();
+        assert_eq!(on.cover(false), Out::NONE);
+        // A hold ends the wait too.
+        let mut held = Machine::new(true);
+        held.cover(false);
+        assert_eq!(held.hold(true), REVEAL);
+    }
+
+    #[test]
+    fn a_cover_that_ends_while_the_dock_is_shown_acts_at_once() {
+        let mut m = Machine::with(false, false, false, true);
+        assert_eq!(m.settle(), ARM);
+        assert_eq!(m.cover(false), CANCEL, "no reveal to wait for: the leave time just stops");
+        assert_eq!(m.cover(true), ARM, "and starts again when the cover returns");
     }
 
     #[test]

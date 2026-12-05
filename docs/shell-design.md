@@ -229,9 +229,17 @@ Only one autohide app bar per edge.
   `WM_APP_FOREGROUND`; the app reads the foreground window once per message (foreground change, the foreground window's
   show/hide/minimise/restore/cloak, and the **end** of its move or resize, `EVENT_SYSTEM_MOVESIZEEND`). No
   `EVENT_OBJECT_LOCATIONCHANGE` (idle cost): a window dragged over the dock hides it when dropped, not during the drag.
-  A maximise or snap that runs no move/size loop (caption button, Win+Up) of a window that is already focused sends none
-  of these events either, so the dock follows at the next foreground event [known gap; a `LOCATIONCHANGE` hook scoped to
-  the foreground window would close it at the cost of wake-ups from busy windows].
+  A maximise or snap that runs no move/size loop (caption button, Win+Up) sends none of these events, but the apps
+  tracker's shell hook window hears `HSHELL_GETMINRECT` / `HSHELL_MONITORCHANGED` and posts `WM_APP_FOREGROUND` (plus one
+  second read 50 ms later through a one-shot timer set only by these two messages, the rectangle may not be final yet).
+  Known gap: a window moved or resized by program alone (`SetWindowPos` from the app or a tool) says nothing, and the
+  dock follows at the next foreground event [a `LOCATIONCHANGE` hook scoped to the foreground window would close it at the
+  cost of wake-ups from busy windows]. The **root owner** of the focused window counts too (a Save As or Properties
+  dialog of a maximised app does not bring the dock up: covered when either frame overlaps the glass). The Alt+Tab and
+  Task View host (`XamlExplorerHostIslandWindow`, `MultitaskingViewFrame`, `TaskSwitcherWnd`) changes nothing (switching
+  apps is not "the desktop has the focus"). A cover that **ends** brings a hidden dock back only after 150 ms
+  (`autohide::REVEAL_MS`, one-shot through the dock's timer, cancelled when a cover returns): switching between two
+  maximised apps, or minimising one with another maximised behind it, does not bounce the dock.
 
 - `autohide` trigger (as built, `dock/autohide.rs`, `dock/trigger.rs`): the trigger is as wide as the glass at rest
   (`metrics.glass_w`, centred), not the window (magnification headroom). The bottom pixel row of the monitor under

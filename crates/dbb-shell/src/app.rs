@@ -311,6 +311,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| a.on_relayout_timer()),
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
+        WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => with_app(tag, |a| a.on_foreground_settle_timer()),
         WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
             log::info!("--run-secs elapsed: quitting");
             // SAFETY: our own window and timer id.
@@ -957,6 +958,23 @@ impl App {
     /// changed: the auto-hiding docks judge whether the foreground window covers them (`dock::dodge`).
     fn on_foreground(&mut self) {
         msgs::take_foreground();
+        self.read_foreground();
+        // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
+        // only by those messages.
+        if msgs::take_foreground_settle() {
+            // SAFETY: our own window and timer id; setting it again restarts it.
+            unsafe { SetTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE, FOREGROUND_SETTLE_MS, None) };
+        }
+    }
+
+    /// The second read of [`App::on_foreground`].
+    fn on_foreground_settle_timer(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE) };
+        self.read_foreground();
+    }
+
+    fn read_foreground(&mut self) {
         // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
         if !self.docks.is_empty() {
             self.dock_ui.set_front(&mut self.docks, dodge::read());
