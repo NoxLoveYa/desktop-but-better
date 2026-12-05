@@ -324,7 +324,7 @@ impl App {
     /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
     /// the top bar follows `front` from here (W7b).
     fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
-        let delta = self.dock_ui.on_message(&mut self.docks, &mut self.apps, msg, wp.0, lp.0);
+        let delta = self.dock_ui.on_message(&mut self.docks, &self.monitors, &mut self.apps, msg, wp.0, lp.0);
         if delta.front {
             self.sync_fronts();
         }
@@ -415,26 +415,35 @@ impl App {
         let plan = monitors::plan_docks(&have, wanted);
         let mut old = std::mem::take(&mut self.docks);
         let mut docks: Vec<BarWindow> = Vec::new();
+        let take = |old: &mut Vec<BarWindow>, from: &str| old.iter().position(|d| d.device == from).map(|i| old.remove(i));
+        let mut dead: Vec<BarWindow> = Vec::new();
         for device in wanted {
-            let take = |old: &mut Vec<BarWindow>, from: &str| old.iter().position(|d| d.device == from).map(|i| old.remove(i));
             if plan.keep.contains(device) {
                 docks.extend(take(&mut old, device));
             } else if let Some((from, _)) = plan.moves.iter().find(|(_, to)| to == device) {
-                let (Some(mut dock), Some(m)) = (take(&mut old, from), self.monitors.iter().find(|m| &m.device == device)) else { continue };
+                // The monitor first: without it the dock stays in `old` and retires below.
+                let Some(m) = self.monitors.iter().find(|m| &m.device == device) else { continue };
+                let Some(mut dock) = take(&mut old, from) else { continue };
                 log::info!("dock moves from {from} to {device}");
                 let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
                 placement::move_to(&mut dock, m, &self.settings.dock, dpi);
                 docks.push(dock);
-            } else {
+            } else if plan.create.contains(device) {
                 log::info!("dock on {device}");
                 docks.extend(self.create_bar(Kind::Dock, device));
             }
         }
-        for gone in old {
+        for device in &plan.retire {
+            dead.extend(take(&mut old, device));
+        }
+        // What the plan left over (a move that found no monitor) goes too: no bar is dropped without `retire`.
+        dead.extend(old);
+        // The kept docks are registered while the others retire (`WM_ENDSESSION` inside an `ABM_*` call).
+        self.docks = docks;
+        for gone in dead {
             log::info!("dock on {} goes away", gone.device);
             self.retire(gone);
         }
-        self.docks = docks;
     }
 
     fn create_bar(&mut self, kind: Kind, device: &str) -> Option<BarWindow> {
@@ -619,7 +628,7 @@ impl App {
         let want = follow::wanted(&self.settings.dock, self.monitors.len(), !self.docks.is_empty(), fullscreen);
         // Where the dock is, or is heading to while it slides.
         let home = self.docks.first().and_then(|d| {
-            let device = self.dock_ui.sliding_to().unwrap_or(&d.device);
+            let device = self.dock_ui.sliding_to(d).unwrap_or(&d.device);
             self.monitor(device).map(|m| m.handle)
         });
         let wake = self.follow.sync(want, home, msgs::post_cursor);

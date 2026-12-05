@@ -148,23 +148,39 @@ pub struct DockPlan {
     pub moves: Vec<(String, String)>,
     /// Wanted devices that get a new bar.
     pub create: Vec<String>,
-    /// Bars of devices that are not wanted and have nobody to take their place: `ABM_REMOVE`, destroyed.
+    /// Bars to `ABM_REMOVE` and destroy: the extra bars of a device that has several (the first one stays), then the
+    /// bars of devices that are not wanted and have nobody to take their place. One entry per bar.
     pub retire: Vec<String>,
 }
 
 /// Pairs the unwanted bars with the wanted devices that have none (a dock that changes monitor keeps its
-/// registration), creates the rest and retires what is left over. Order follows `have` and `wanted`.
+/// registration), creates the rest and retires what is left over, duplicates included. Order follows `have` and
+/// `wanted`.
 pub fn plan_docks(have: &[String], wanted: &[String]) -> DockPlan {
-    let keep: Vec<String> = wanted.iter().filter(|d| have.contains(d)).cloned().collect();
-    let mut orphans = have.iter().filter(|d| !wanted.contains(d));
-    let mut plan = DockPlan { keep, ..DockPlan::default() };
-    for to in wanted.iter().filter(|d| !have.contains(d)) {
-        match orphans.next() {
-            Some(from) => plan.moves.push((from.clone(), to.clone())),
-            None => plan.create.push(to.clone()),
+    let mut plan = DockPlan::default();
+    let mut seen: Vec<&String> = Vec::new();
+    let mut orphans: Vec<&String> = Vec::new();
+    for d in have {
+        if !wanted.contains(d) {
+            orphans.push(d);
+        } else if seen.contains(&d) {
+            plan.retire.push(d.clone());
+        } else {
+            seen.push(d);
         }
     }
-    plan.retire = orphans.cloned().collect();
+    let mut orphans = orphans.into_iter();
+    for to in wanted {
+        if seen.contains(&to) {
+            plan.keep.push(to.clone());
+        } else {
+            match orphans.next() {
+                Some(from) => plan.moves.push((from.clone(), to.clone())),
+                None => plan.create.push(to.clone()),
+            }
+        }
+    }
+    plan.retire.extend(orphans.cloned());
     plan
 }
 
@@ -347,6 +363,48 @@ mod tests {
         assert_eq!(plan(&["D1", "D2"], &["D1", "D2"]), DockPlan { keep: names(&["D1", "D2"]), ..Default::default() });
         assert_eq!(plan(&["D1", "D2"], &[]), DockPlan { retire: names(&["D1", "D2"]), ..Default::default() });
         assert_eq!(plan(&[], &["D1", "D2"]), DockPlan { create: names(&["D1", "D2"]), ..Default::default() });
+    }
+
+    #[test]
+    fn the_dock_plan_retires_duplicates_moves_several_and_mixes() {
+        let plan = |have: &[&str], want: &[&str]| plan_docks(&names(have), &names(want));
+        let moves = |list: &[(&str, &str)]| list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        // Two bars on one device: one stays, the other retires (no move: the device is wanted).
+        assert_eq!(plan(&["D1", "D1"], &["D1"]), DockPlan { keep: names(&["D1"]), retire: names(&["D1"]), ..Default::default() });
+        // A duplicate of a device that is not wanted: one takes the wanted device, one retires.
+        assert_eq!(
+            plan(&["D1", "D1"], &["D2"]),
+            DockPlan { moves: moves(&[("D1", "D2")]), retire: names(&["D1"]), ..Default::default() }
+        );
+        // Two moves at once.
+        assert_eq!(
+            plan(&["D1", "D2"], &["D3", "D4"]),
+            DockPlan { moves: moves(&[("D1", "D3"), ("D2", "D4")]), ..Default::default() }
+        );
+        // Mixed: D1 stays, D2 takes D4's place, D3 retires.
+        assert_eq!(
+            plan(&["D1", "D2", "D3"], &["D1", "D4"]),
+            DockPlan { keep: names(&["D1"]), moves: moves(&[("D2", "D4")]), retire: names(&["D3"]), ..Default::default() }
+        );
+        // Mixed with a creation: the one orphan D2 takes D4, D5 is created.
+        assert_eq!(
+            plan(&["D1", "D2"], &["D1", "D4", "D5"]),
+            DockPlan { keep: names(&["D1"]), moves: moves(&[("D2", "D4")]), create: names(&["D5"]), ..Default::default() }
+        );
+        // `wanted` in another order than `have`: keep follows `wanted`.
+        assert_eq!(plan(&["D1", "D2"], &["D2", "D1"]), DockPlan { keep: names(&["D2", "D1"]), ..Default::default() });
+        assert_eq!(
+            plan(&["D1", "D2", "D3"], &["D3", "D4", "D1"]),
+            DockPlan { keep: names(&["D3", "D1"]), moves: moves(&[("D2", "D4")]), ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn a_dock_that_slides_in_follow_and_switches_to_all_gets_one_dock_per_device() {
+        // Follow -> all while the one dock slides away from D1 toward D2: the bar is still on D1 (the slide ends
+        // there), so D1 stays and D2 gets a new bar; nothing moves, so nothing registers twice.
+        let plan = plan_docks(&names(&["D1"]), &names(&["D1", "D2"]));
+        assert_eq!(plan, DockPlan { keep: names(&["D1"]), create: names(&["D2"]), ..Default::default() });
     }
 
     #[test]

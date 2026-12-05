@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use dbb_config::{Dock, HoverEffect, Pin};
+use dbb_config::{Dock, DockMonitor, HoverEffect, Pin};
 use dbb_glass::{Alpha, RectF};
 use dbb_win::frame_clock::{Frame as ClockFrame, FrameClock, FrameClockOptions};
 use windows::Win32::{
@@ -131,6 +131,16 @@ struct Slide {
     /// The device the dock was on.
     from: String,
     to: MonitorDesc,
+}
+
+/// Where a slide that is below the old monitor's edge goes on: the current description of monitor `device`. `None`
+/// when the dock is no longer in `follow` (the mode changed during the slide: the dock count is not the slide's to
+/// change) or the monitor is gone (unplugged): the slide ends and the dock stays where it is.
+fn slide_target(mode: DockMonitor, monitors: &[MonitorDesc], device: &str) -> Option<MonitorDesc> {
+    if mode != DockMonitor::Follow {
+        return None;
+    }
+    monitors.iter().find(|m| m.device == device).cloned()
 }
 
 /// Launches that succeeded and wait for the UI thread to tell the tracker.
@@ -316,14 +326,16 @@ impl DockUi {
     /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
     fn retain_icons(&mut self) {
         let sizes: Vec<u32> = self.views.iter().map(|v| v.icon_px).filter(|&px| px != 0).collect();
-        if !sizes.is_empty() {
-            self.shared.icons.retain_px(&sizes);
+        // No view (dock disabled): nothing is drawn, so nothing stays cached.
+        if sizes.is_empty() && !self.views.is_empty() {
+            return;
         }
+        self.shared.icons.retain_px(&sizes);
     }
 
-    /// The device the dock is moving to while it slides, `None` at rest (`follow` has the one dock).
-    pub fn sliding_to(&self) -> Option<&str> {
-        self.views.first().and_then(View::sliding_to)
+    /// The device the dock `bar` is moving to while it slides, `None` at rest (`follow` has the one dock).
+    pub fn sliding_to(&self, bar: &BarWindow) -> Option<&str> {
+        self.views.iter().find(|v| v.bar == bar.hwnd()).and_then(View::sliding_to)
     }
 
     /// `follow`: moves the one dock to monitor `to` (see [`View::move_to`]).
@@ -376,10 +388,18 @@ impl DockUi {
 
     /// Everything the dock hears: `wm::*` messages. Returns what the tracker changed, so the top bar can follow
     /// `Delta::front` from the same turn.
-    pub fn on_message(&mut self, bars: &mut [BarWindow], tracker: &mut Option<Tracker>, msg: u32, wparam: usize, lparam: isize) -> Delta {
+    pub fn on_message(
+        &mut self,
+        bars: &mut [BarWindow],
+        monitors: &[MonitorDesc],
+        tracker: &mut Option<Tracker>,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> Delta {
         match msg {
             wm::FRAME => {
-                self.on_frame(bars, wparam, lparam);
+                self.on_frame(bars, monitors, wparam, lparam);
                 Delta::default()
             }
             wm::APPS => self.tracker_step(bars, tracker, Tracker::process),
@@ -409,13 +429,13 @@ impl DockUi {
 
     /// One frame of the shared clock: acknowledged once, then every dock that animates advances and draws; the others
     /// do nothing.
-    fn on_frame(&mut self, bars: &mut [BarWindow], wparam: usize, lparam: isize) {
+    fn on_frame(&mut self, bars: &mut [BarWindow], monitors: &[MonitorDesc], wparam: usize, lparam: isize) {
         self.clock.ack();
         let target = ClockFrame::from_message(WPARAM(wparam), LPARAM(lparam)).target;
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
             if v.animator.is_animating() {
-                v.on_frame(sh, b, target);
+                v.on_frame(sh, b, monitors, target);
             }
         });
     }
@@ -505,10 +525,10 @@ impl View {
         if self.settings != sh.settings {
             self.settings = sh.settings.clone();
         }
-        // A slide goes on only while the layout is for the monitor it expects: another one (settings, unplugged)
-        // ends it where the dock stands.
+        // A slide goes on only in `follow` and while the layout is for the monitor it expects: another mode or
+        // monitor (settings, unplugged) ends it where the dock stands.
         let expected = self.slide.as_ref().map(|s| if s.phase == SlidePhase::Out { s.from.as_str() } else { s.to.device.as_str() });
-        if expected.is_some_and(|d| d != monitor.device) {
+        if self.slide.is_some() && (sh.settings.monitor != DockMonitor::Follow || expected.is_some_and(|d| d != monitor.device)) {
             self.end_slide();
         }
         self.monitor = monitor.rect;
@@ -554,7 +574,7 @@ impl View {
         log::debug!("dock slides from {from} to {}", to.device);
         self.slide = Some(Slide { phase: SlidePhase::Out, from, to: to.clone() });
         if !self.animator.start(SLIDE, Anim::slide(self.slide_f, 1.0)) {
-            self.step_slide(sh, bar);
+            self.step_slide(sh, bar, std::slice::from_ref(to));
         }
     }
 
@@ -566,8 +586,9 @@ impl View {
     }
 
     /// One step of the slide after a frame (or after a start that had nothing to animate): follows the animated value
-    /// with the window, and changes the phase when one ended.
-    fn step_slide(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+    /// with the window, and changes the phase when one ended. `monitors` are the current ones: the target is read from
+    /// them when the dock is below the old monitor's edge.
+    fn step_slide(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc]) {
         while let Some((phase, to)) = self.slide.as_ref().map(|s| (s.phase, s.to.clone())) {
             if let Some(v) = self.animator.value(SLIDE) {
                 self.slide_f = v;
@@ -578,6 +599,14 @@ impl View {
             }
             match phase {
                 SlidePhase::Out => {
+                    // The target as it is now: gone (unplugged) or no longer `follow` ends the slide here, the dock
+                    // stays on its monitor.
+                    let Some(to) = slide_target(sh.settings.monitor, monitors, &to.device) else {
+                        log::debug!("dock slide to {} ends: the target is gone", to.device);
+                        self.end_slide();
+                        self.apply_slide(bar);
+                        return;
+                    };
                     // Below the old monitor's edge: the reservation and the window move, still out of sight.
                     if let Some(s) = self.slide.as_mut() {
                         s.phase = SlidePhase::In;
@@ -839,9 +868,9 @@ impl View {
     }
 
     /// One frame of the clock at `target` (the clock was acknowledged by `DockUi`): advance the animations and draw.
-    fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, target: i64) {
+    fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], target: i64) {
         let running = self.animator.on_frame(target);
-        self.step_slide(sh, bar);
+        self.step_slide(sh, bar, monitors);
         self.render(bar.glass());
         if !running && !self.state.inside {
             // Everything is at rest: forget the values (they equal the defaults).
@@ -1191,6 +1220,30 @@ mod tests {
 
     fn icons(n: usize) -> Vec<Kind> {
         vec![Kind::Icon; n]
+    }
+
+    fn monitor(device: &str, left: i32, dpi: u32) -> MonitorDesc {
+        MonitorDesc {
+            device: device.into(),
+            handle: left as isize,
+            rect: Rect { left, top: 0, right: left + 2560, bottom: 1440 },
+            dpi,
+            primary: left == 0,
+        }
+    }
+
+    #[test]
+    fn a_slide_goes_on_only_in_follow_and_to_a_monitor_that_is_still_there() {
+        let two = [monitor("D1", 0, 96), monitor("D2", 2560, 96)];
+        assert_eq!(slide_target(DockMonitor::Follow, &two, "D2").map(|m| m.device), Some("D2".into()));
+        // The mode changed mid-slide (follow -> all / primary): the slide ends, the docks stay one per device.
+        assert!(slide_target(DockMonitor::All, &two, "D2").is_none());
+        assert!(slide_target(DockMonitor::Primary, &two, "D2").is_none());
+        // The target was unplugged: no stale rectangle is registered.
+        assert!(slide_target(DockMonitor::Follow, &two[..1], "D2").is_none());
+        // The target was rescaled while the dock slid out: the slide takes the new description.
+        let rescaled = [monitor("D1", 0, 96), monitor("D2", 2560, 144)];
+        assert_eq!(slide_target(DockMonitor::Follow, &rescaled, "D2").map(|m| m.dpi), Some(144));
     }
 
     #[test]
