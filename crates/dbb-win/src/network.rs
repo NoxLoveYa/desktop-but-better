@@ -14,30 +14,38 @@
 //! between [`scan`] and [`scan_done`] (the popover is open); a scan is never requested otherwise.
 //!
 //! [`connect`] asks the worker to connect an interface to a network that has a saved profile; nothing here creates a
-//! profile or handles a password.
+//! profile or handles a password. While the popover is open the state says how that went ([`Attempt`]).
+//!
+//! # Recovery
+//!
+//! The worker never ends because the system's network service is gone. A second wake source that does not depend on
+//! that service (`NotifyNetworkConnectivityHintChange` of iphlpapi; its callback only sends a job) makes the worker
+//! bind the list manager again on every connectivity change, so a restarted `netprofm` (whose old object answers but
+//! sends no events) is picked up. While no list manager can be bound the state is the empty one (the item is hidden)
+//! and the next job tries again.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 
 use windows::{
     core::{implement, Interface, Result, GUID, PCWSTR},
     Win32::{
-        Foundation::HANDLE,
+        Foundation::{E_FAIL, HANDLE},
         NetworkManagement::{
             IpHelper::{
-                GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-                GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH,
+                CancelMibChangeNotify2, GetAdaptersAddresses, NotifyNetworkConnectivityHintChange, GAA_FLAG_SKIP_ANYCAST,
+                GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH,
             },
             WiFi::{
                 dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_connected,
                 wlan_intf_opcode_current_connection, WlanCloseHandle, WlanConnect, WlanEnumInterfaces, WlanFreeMemory,
                 WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification, WlanScan,
                 L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-                WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_PARAMETERS,
-                WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCES, WLAN_NOTIFICATION_SOURCE_ACM,
-                WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
+                WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_NOTIFICATION_DATA,
+                WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCES,
+                WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
             },
         },
         Networking::{
@@ -46,7 +54,7 @@ use windows::{
                 INetworkListManagerEvents, INetworkListManagerEvents_Impl, NetworkListManager, NLM_CONNECTION_PROPERTY_CHANGE,
                 NLM_CONNECTIVITY,
             },
-            WinSock::AF_UNSPEC,
+            WinSock::{AF_UNSPEC, NL_NETWORK_CONNECTIVITY_HINT},
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, IConnectionPoint, IConnectionPointContainer, CLSCTX_ALL,
@@ -93,6 +101,17 @@ pub struct WifiNetwork {
     pub interface: GUID,
 }
 
+/// How the last [`connect`] went; only set while the popover is open (between [`scan`] and [`scan_done`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Attempt {
+    #[default]
+    None,
+    /// The system was asked to connect and has not answered yet.
+    Connecting,
+    /// The system could not connect (the request was refused, or the attempt failed).
+    Failed,
+}
+
 /// What the top bar and the popover show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
@@ -111,6 +130,8 @@ pub struct State {
     pub listed: bool,
     /// The Wi-Fi networks in range, strongest first, at most [`MAX_NETWORKS`] ([`arrange`]).
     pub networks: Vec<WifiNetwork>,
+    /// How the last [`connect`] went (only while the list is wanted).
+    pub attempt: Attempt,
 }
 
 impl State {
@@ -124,6 +145,7 @@ impl State {
             bars: 0,
             listed: false,
             networks: Vec::new(),
+            attempt: Attempt::None,
         }
     }
 }
@@ -236,6 +258,12 @@ fn ssid_text(len: u32, bytes: &[u8; 32]) -> String {
 enum Wake {
     /// The connection or its signal changed: read the state.
     Link,
+    /// The signal quality changed (the new quality is in the notification): read only when the bars differ ([`resolve`]).
+    Signal,
+    /// A connection attempt completed (its reason code is in the notification: not 0 is a failure, [`resolve`]).
+    Done,
+    /// A connection attempt failed.
+    Failed,
     /// The list of networks changed: read the state when the popover is open.
     List,
     /// Nothing the item shows.
@@ -246,21 +274,49 @@ enum Wake {
 fn wake_for(source: u32, code: u32) -> Wake {
     if source == WLAN_NOTIFICATION_SOURCE_ACM.0 {
         match code {
-            // connection_complete, disconnected, interface_arrival, interface_removal
-            10 | 21 | 13 | 14 => Wake::Link,
+            // disconnected, interface_arrival, interface_removal
+            21 | 13 | 14 => Wake::Link,
+            // connection_complete
+            10 => Wake::Done,
+            // connection_attempt_fail
+            11 => Wake::Failed,
             // scan_complete, scan_fail, network_not_available, network_available
             7 | 8 | 18 | 19 => Wake::List,
             _ => Wake::No,
         }
     } else if source == WLAN_NOTIFICATION_SOURCE_MSM.0 {
         match code {
-            // connected, radio_state_change, signal_quality_change, disconnected
-            4 | 7 | 8 | 10 => Wake::Link,
+            // connected, radio_state_change, disconnected
+            4 | 7 | 10 => Wake::Link,
+            // signal_quality_change
+            8 => Wake::Signal,
             _ => Wake::No,
         }
     } else {
         Wake::No
     }
+}
+
+/// The wake once the notification's data is read: `payload` is the quality of a [`Wake::Signal`] and the reason code of
+/// a [`Wake::Done`] (`None`: no data). A signal change that keeps the bars wakes nothing; a completion with a reason
+/// code is a failure. `shown_bars` is what the last read showed.
+fn resolve(wake: Wake, payload: Option<u32>, shown_bars: u8) -> Wake {
+    match (wake, payload) {
+        (Wake::Signal, Some(quality)) if bars(quality) == shown_bars => Wake::No,
+        (Wake::Signal, _) => Wake::Link,
+        (Wake::Done, Some(reason)) if reason != 0 => Wake::Failed,
+        (w, _) => w,
+    }
+}
+
+/// `attempt` once the system said a connection attempt completed.
+fn attempt_done(attempt: Attempt) -> Attempt {
+    if attempt == Attempt::Connecting { Attempt::None } else { attempt }
+}
+
+/// `attempt` once the system said a connection attempt failed (an attempt nobody here asked for is not shown).
+fn attempt_failed(attempt: Attempt) -> Attempt {
+    if attempt == Attempt::Connecting { Attempt::Failed } else { attempt }
 }
 
 // --- the service --------------------------------------------------------------------------------------------------
@@ -272,13 +328,18 @@ enum Job {
     /// The popover closed.
     ScanDone,
     Connect { interface: GUID, profile: String },
+    /// The connectivity changed (a source that does not depend on the network list manager's service): bind its objects
+    /// again, then read.
+    Backup,
+    /// A connection attempt completed.
+    Done,
+    /// A connection attempt failed.
+    Failed,
     Stop,
 }
 
 struct Service {
     jobs: Sender<Job>,
-    /// The worker's generation (`GENERATION` when it started).
-    generation: u64,
 }
 
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
@@ -289,6 +350,8 @@ static STATE: Mutex<State> = Mutex::new(State::empty());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Between [`scan`] and [`scan_done`]: the callbacks of the list wake the worker only then.
 static LIST_WANTED: AtomicBool = AtomicBool::new(false);
+/// The bars the last published state showed (`u8::MAX`: none yet): a signal change that keeps them wakes nobody.
+static SHOWN_BARS: AtomicU8 = AtomicU8::new(u8::MAX);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -313,7 +376,7 @@ pub fn start(notify: impl Fn() + Send + 'static) -> std::result::Result<(), Stri
         .name("network".into())
         .spawn(move || worker(generation, queue, events, Box::new(notify)))
         .map_err(|e| format!("network worker: {e}"))?;
-    *service = Some(Service { jobs, generation });
+    *service = Some(Service { jobs });
     Ok(())
 }
 
@@ -325,31 +388,38 @@ pub fn stop() {
     if let Some(service) = service {
         let _ = service.jobs.send(Job::Stop);
     }
+    let mut shared = lock(&STATE);
     LIST_WANTED.store(false, Ordering::Release);
-    *lock(&STATE) = State::default();
+    *shared = State::default();
+    SHOWN_BARS.store(u8::MAX, Ordering::Release);
 }
 
-/// The worker of `generation` ends (its start failed or its service broke twice): the service is forgotten, so
-/// [`start`] can spawn another. Does nothing when a stop or a newer start came first.
-fn retire(generation: u64) {
-    let mut service = lock(&SERVICE);
-    if service.as_ref().is_some_and(|s| s.generation == generation) {
-        *service = None;
+/// Sets [`LIST_WANTED`] under the lock of the shared state, so that [`publish`] (which reads it under the same lock)
+/// cannot write a list after the flag went false. `false` also drops the list and the attempt at once.
+fn set_wanted(wanted: bool) {
+    let mut shared = lock(&STATE);
+    LIST_WANTED.store(wanted, Ordering::Release);
+    if !wanted {
+        shared.networks.clear();
+        shared.listed = false;
+        shared.attempt = Attempt::None;
     }
 }
 
 /// Publishes `state` for the worker of `generation` and returns what was written; `None` (nothing written) when the
-/// worker was stopped meanwhile. The list is dropped when nothing asks for it any more (the popover closed after the
-/// read began).
+/// worker was stopped meanwhile. The list and the attempt are dropped when nothing asks for them any more (the popover
+/// closed after the read began): the flag is read under the lock of the shared state, as [`set_wanted`] writes it.
 fn publish(generation: u64, mut state: State) -> Option<State> {
-    if !LIST_WANTED.load(Ordering::Acquire) {
-        state.networks.clear();
-        state.listed = false;
-    }
     let mut shared = lock(&STATE);
     if GENERATION.load(Ordering::Acquire) != generation {
         return None;
     }
+    if !LIST_WANTED.load(Ordering::Acquire) {
+        state.networks.clear();
+        state.listed = false;
+        state.attempt = Attempt::None;
+    }
+    SHOWN_BARS.store(state.bars, Ordering::Release);
     *shared = state.clone();
     Some(state)
 }
@@ -366,21 +436,16 @@ fn send(job: Job) -> bool {
 /// The popover opened: the worker reads the list of Wi-Fi networks and asks the adapters for a scan, and keeps the list
 /// up to date until [`scan_done`]. No effect while the worker does not run.
 pub fn scan() {
-    LIST_WANTED.store(true, Ordering::Release);
+    set_wanted(true);
     if !send(Job::Scan) {
-        LIST_WANTED.store(false, Ordering::Release);
+        set_wanted(false);
     }
 }
 
 /// The popover closed: the list is dropped and its notifications stop waking the worker.
 pub fn scan_done() {
-    LIST_WANTED.store(false, Ordering::Release);
     // At once, not when the worker gets to it: the next open must not show this list for a moment.
-    {
-        let mut shared = lock(&STATE);
-        shared.networks.clear();
-        shared.listed = false;
-    }
+    set_wanted(false);
     send(Job::ScanDone);
 }
 
@@ -427,14 +492,68 @@ unsafe extern "system" fn on_wlan(data: *mut L2_NOTIFICATION_DATA, context: *mut
     // SAFETY: the system hands out its notification for the duration of the call; `context` is the boxed sender that
     // `Wlan::open` registered and frees only after the handle is closed.
     let (n, jobs) = unsafe { (&*data, &*(context as *const Sender<Job>)) };
-    match wake_for(n.NotificationSource.0, n.NotificationCode) {
-        Wake::Link => {
-            let _ = jobs.send(Job::Refresh);
+    let wake = wake_for(n.NotificationSource.0, n.NotificationCode);
+    let has = |size: usize| !n.pData.is_null() && n.dwDataSize as usize >= size;
+    // SAFETY: `pData` holds `dwDataSize` bytes for the duration of the call; a signal change carries the quality (a
+    // `WLAN_SIGNAL_QUALITY`, a ULONG), a completion a `WLAN_CONNECTION_NOTIFICATION_DATA`.
+    let payload = match wake {
+        Wake::Signal if has(size_of::<u32>()) => Some(unsafe { (n.pData as *const u32).read_unaligned() }),
+        Wake::Done if has(size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>()) => {
+            Some(unsafe { std::ptr::addr_of!((*(n.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA)).wlanReasonCode).read_unaligned() })
         }
-        Wake::List if LIST_WANTED.load(Ordering::Acquire) => {
-            let _ = jobs.send(Job::Refresh);
+        _ => None,
+    };
+    let job = match resolve(wake, payload, SHOWN_BARS.load(Ordering::Acquire)) {
+        Wake::Link | Wake::Signal => Some(Job::Refresh),
+        Wake::Done => Some(Job::Done),
+        Wake::Failed => Some(Job::Failed),
+        Wake::List if LIST_WANTED.load(Ordering::Acquire) => Some(Job::Refresh),
+        Wake::List | Wake::No => None,
+    };
+    if let Some(job) = job {
+        let _ = jobs.send(job);
+    }
+}
+
+/// The backup wake source: the connectivity hint of the IP helper changes (a connection came or went), whatever state
+/// the network list manager's service is in. The callback only sends a job.
+struct Backup {
+    handle: HANDLE,
+    /// The sender the callback uses (freed by `Drop`, after the notification is cancelled).
+    context: *mut Sender<Job>,
+}
+
+unsafe extern "system" fn on_hint(context: *const c_void, _: NL_NETWORK_CONNECTIVITY_HINT) {
+    if !context.is_null() {
+        // SAFETY: `context` is the boxed sender that `Backup::new` registered, freed only after the cancel.
+        let _ = unsafe { &*(context as *const Sender<Job>) }.send(Job::Backup);
+    }
+}
+
+impl Backup {
+    /// `None` (logged) when the system refuses: the worker then relies on the list manager's events alone.
+    fn new(jobs: &Sender<Job>) -> Option<Self> {
+        let context = Box::into_raw(Box::new(jobs.clone()));
+        let mut handle = HANDLE::default();
+        // SAFETY: `context` stays valid until `Drop` cancels the notification; no initial notification is asked for.
+        let rc = unsafe { NotifyNetworkConnectivityHintChange(Some(on_hint), Some(context as *const c_void), false, &mut handle) };
+        if rc.0 != 0 {
+            log::warn!("network: NotifyNetworkConnectivityHintChange failed ({}); no backup wake", rc.0);
+            // SAFETY: nothing registered the pointer.
+            drop(unsafe { Box::from_raw(context) });
+            return None;
         }
-        _ => {}
+        Some(Self { handle, context })
+    }
+}
+
+impl Drop for Backup {
+    fn drop(&mut self) {
+        // SAFETY: the cancel returns after the last callback ran; only then is the sender freed.
+        unsafe {
+            let _ = CancelMibChangeNotify2(self.handle);
+            drop(Box::from_raw(self.context));
+        }
     }
 }
 
@@ -544,7 +663,8 @@ impl Wlan {
         }
     }
 
-    fn connect(&self, interface: &GUID, profile: &str) {
+    /// `true` when the system took the request (the result comes as a notification).
+    fn connect(&self, interface: &GUID, profile: &str) -> bool {
         let wide: Vec<u16> = profile.encode_utf16().chain([0]).collect();
         let params = WLAN_CONNECTION_PARAMETERS {
             wlanConnectionMode: wlan_connection_mode_profile,
@@ -557,8 +677,10 @@ impl Wlan {
         // SAFETY: `params` and the profile name outlive the call; the call only starts the connection.
         let rc = unsafe { WlanConnect(self.handle, interface, &params, None) };
         if rc != 0 {
-            log::warn!("network: WlanConnect to profile {profile:?} returned {rc}");
+            // The profile name is the network's name: only the code is logged.
+            log::warn!("network: WlanConnect returned {rc}");
         }
+        rc == 0
     }
 }
 
@@ -579,10 +701,13 @@ struct Core {
     subscriptions: Vec<(IConnectionPoint, u32)>,
     jobs: Sender<Job>,
     wlan: Option<Wlan>,
-    wanted: bool,
+    /// The Wi-Fi side was synced since the last read (a scan request does it): the read does not do it again.
+    synced: bool,
 }
 
 impl Core {
+    /// Binds the list manager and subscribes to its events. An error when it cannot be created or when no
+    /// subscription worked (it would answer reads but never wake the worker).
     fn new(jobs: Sender<Job>) -> Result<Self> {
         // SAFETY: plain COM calls on this MTA thread; the subscriptions are undone by `Drop`.
         let manager: INetworkListManager = unsafe { CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)? };
@@ -600,7 +725,10 @@ impl Core {
                 Err(e) => log::warn!("network: no connection point {iid:?}: {e}"),
             }
         }
-        Ok(Self { manager, subscriptions, jobs, wlan: None, wanted: false })
+        if subscriptions.is_empty() {
+            return Err(E_FAIL.into());
+        }
+        Ok(Self { manager, subscriptions, jobs, wlan: None, synced: false })
     }
 
     /// The Wi-Fi side: opened when it was not (a service that started late, an adapter plugged in), its adapters read.
@@ -645,9 +773,12 @@ impl Core {
         out
     }
 
-    /// `None` when the network list manager does not answer (its service restarted): the caller binds again.
-    fn read(&mut self) -> Option<State> {
-        self.sync_wlan();
+    /// `None` when the network list manager does not answer (its service restarted): the caller binds again. `wanted`:
+    /// the popover is open, the list is read too.
+    fn read(&mut self, wanted: bool) -> Option<State> {
+        if !std::mem::take(&mut self.synced) {
+            self.sync_wlan();
+        }
         // SAFETY: plain COM call.
         let flags = match unsafe { self.manager.GetConnectivity() } {
             Ok(c) => c.0,
@@ -674,23 +805,11 @@ impl Core {
                 }
             }
         }
-        if self.wanted {
+        if wanted {
             state.listed = true;
             state.networks = arrange(self.wlan.as_ref().map(Wlan::networks).unwrap_or_default());
         }
         Some(state)
-    }
-
-    /// [`read`](Self::read); when the list manager does not answer, its objects are made again once (the subscriptions
-    /// of the old ones went with the service) and read again.
-    fn read_or_rebind(&mut self) -> Option<State> {
-        if let Some(state) = self.read() {
-            return Some(state);
-        }
-        let mut fresh = Core::new(self.jobs.clone()).ok()?;
-        fresh.wanted = self.wanted;
-        *self = fresh;
-        self.read()
     }
 }
 
@@ -736,66 +855,148 @@ fn adapter_types() -> Vec<(String, u32)> {
     Vec::new()
 }
 
+/// What the worker's loop needs from the system (a fake in the tests).
+trait Backend {
+    /// Binds the system's objects again (the old ones are dropped first). `false`: not possible now.
+    fn bind(&mut self) -> bool;
+    /// The state; `wanted`: with the list. `None` when nothing is bound or the list manager does not answer.
+    fn read(&mut self, wanted: bool) -> Option<State>;
+    /// Asks the adapters for a scan (and reads the adapters once; the next [`read`](Self::read) does not).
+    fn scan(&mut self);
+    /// `true` when the system took the connect request.
+    fn connect(&mut self, interface: &GUID, profile: &str) -> bool;
+}
+
+/// The real system: the list manager and the WLAN handle, and the backup wake that outlives them.
+struct System {
+    jobs: Sender<Job>,
+    core: Option<Core>,
+    _backup: Option<Backup>,
+}
+
+impl System {
+    fn new(jobs: Sender<Job>) -> Self {
+        let backup = Backup::new(&jobs);
+        Self { jobs, core: None, _backup: backup }
+    }
+}
+
+impl Backend for System {
+    fn bind(&mut self) -> bool {
+        // The WLAN side survives (it has its own recovery); the list manager's objects and subscriptions do not.
+        let wlan = self.core.take().and_then(|mut c| c.wlan.take());
+        match Core::new(self.jobs.clone()) {
+            Ok(mut core) => {
+                core.wlan = wlan;
+                self.core = Some(core);
+                true
+            }
+            Err(e) => {
+                log::warn!("network: no network list manager: {e}; the network item is hidden until the next change");
+                false
+            }
+        }
+    }
+
+    fn read(&mut self, wanted: bool) -> Option<State> {
+        self.core.as_mut()?.read(wanted)
+    }
+
+    fn scan(&mut self) {
+        if let Some(core) = &mut self.core {
+            core.sync_wlan();
+            core.synced = true;
+            if let Some(w) = &core.wlan {
+                w.scan();
+            }
+        }
+    }
+
+    fn connect(&mut self, interface: &GUID, profile: &str) -> bool {
+        self.core.as_ref().and_then(|c| c.wlan.as_ref()).is_some_and(|w| w.connect(interface, profile))
+    }
+}
+
+/// The worker's loop: applies the queued jobs (a burst is one read), reads, publishes and blocks for the next job. Ends
+/// on [`Job::Stop`], when it was stopped meanwhile (`publish` refuses) or when the channel is gone. It never ends
+/// because the system is gone: it publishes the empty state and tries to bind again on the next job.
+fn run(generation: u64, queue: &Receiver<Job>, backend: &mut impl Backend, notify: &dyn Fn()) {
+    let mut published = State::default();
+    let mut wanted = false;
+    let mut attempt = Attempt::None;
+    let mut job = Job::Refresh;
+    loop {
+        let (mut rebind, mut scan) = (false, false);
+        // Every job that is waiting is applied before the one read.
+        loop {
+            match job {
+                Job::Stop => return,
+                Job::Refresh => {}
+                Job::Backup => rebind = true,
+                Job::Scan => {
+                    wanted = true;
+                    scan = true;
+                    attempt = Attempt::None;
+                }
+                Job::ScanDone => {
+                    wanted = false;
+                    attempt = Attempt::None;
+                    // The list is dropped without waking the UI: nothing shows it any more (`scan_done` cleared the
+                    // shared copy already).
+                    published.networks.clear();
+                    published.listed = false;
+                    published.attempt = Attempt::None;
+                }
+                Job::Connect { interface, profile } => {
+                    attempt = if backend.connect(&interface, &profile) { Attempt::Connecting } else { Attempt::Failed };
+                }
+                Job::Done => attempt = attempt_done(attempt),
+                Job::Failed => attempt = attempt_failed(attempt),
+            }
+            match queue.try_recv() {
+                Ok(next) => job = next,
+                Err(_) => break,
+            }
+        }
+        if rebind {
+            backend.bind();
+        }
+        if scan {
+            backend.scan();
+        }
+        let mut read = backend.read(wanted);
+        if read.is_none() && !rebind && backend.bind() {
+            read = backend.read(wanted);
+        }
+        let mut state = read.unwrap_or_default();
+        if !state.available || !wanted {
+            attempt = Attempt::None;
+        }
+        state.attempt = attempt;
+        match publish(generation, state) {
+            // Stopped meanwhile: nothing is written and nobody is told.
+            None => return,
+            Some(shown) if shown != published => {
+                published = shown;
+                notify();
+            }
+            Some(_) => {}
+        }
+        // Blocks until a callback or the UI sends a job: no timer, no polling.
+        job = match queue.recv() {
+            Ok(next) => next,
+            Err(_) => return,
+        };
+    }
+}
+
 fn worker(generation: u64, queue: Receiver<Job>, jobs: Sender<Job>, notify: Box<dyn Fn() + Send>) {
     // SAFETY: balanced by the `CoUninitialize` below.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    match Core::new(jobs) {
-        Ok(mut core) => {
-            let mut published = State::default();
-            let mut job = Job::Refresh;
-            loop {
-                match job {
-                    Job::Stop => break,
-                    Job::Refresh => {}
-                    Job::Scan => {
-                        core.wanted = true;
-                        core.sync_wlan();
-                        if let Some(w) = &core.wlan {
-                            w.scan();
-                        }
-                    }
-                    Job::ScanDone => {
-                        core.wanted = false;
-                        // The list is dropped without waking the UI: nothing shows it any more (`scan_done` cleared
-                        // the shared copy already).
-                        published.networks.clear();
-                        published.listed = false;
-                    }
-                    Job::Connect { interface, profile } => {
-                        if let Some(w) = &core.wlan {
-                            w.connect(&interface, &profile);
-                        }
-                    }
-                }
-                let Some(state) = core.read_or_rebind() else {
-                    // The system's network service does not come back: the item goes, and `start` can try again.
-                    log::warn!("network: the network list manager is gone; the network item is hidden");
-                    if published != State::default() && publish(generation, State::default()).is_some() {
-                        notify();
-                    }
-                    retire(generation);
-                    break;
-                };
-                match publish(generation, state) {
-                    // Stopped meanwhile: nothing is written and nobody is told.
-                    None => break,
-                    Some(shown) if shown != published => {
-                        published = shown;
-                        notify();
-                    }
-                    Some(_) => {}
-                }
-                // Blocks until a callback or the UI sends a job: no timer, no polling.
-                job = match queue.recv() {
-                    Ok(j) => j,
-                    Err(_) => break,
-                };
-            }
-        }
-        Err(e) => {
-            log::warn!("network: no network list manager: {e}; the network item stays hidden");
-            retire(generation);
-        }
+    {
+        let mut system = System::new(jobs);
+        // The first read binds (no list manager yet: `read` is `None`, then `bind`).
+        run(generation, &queue, &mut system, &*notify);
     }
     if com {
         // SAFETY: balances the successful `CoInitializeEx`; every COM object of the worker is gone.
@@ -924,15 +1125,17 @@ mod tests {
     fn the_notifications_that_matter_wake_the_worker() {
         let acm = WLAN_NOTIFICATION_SOURCE_ACM.0;
         let msm = WLAN_NOTIFICATION_SOURCE_MSM.0;
-        for code in [10, 21, 13, 14] {
+        for code in [21, 13, 14] {
             assert_eq!(wake_for(acm, code), Wake::Link, "acm {code}");
         }
+        assert_eq!((wake_for(acm, 10), wake_for(acm, 11)), (Wake::Done, Wake::Failed));
         for code in [7, 8, 18, 19] {
             assert_eq!(wake_for(acm, code), Wake::List, "acm {code}");
         }
-        for code in [4, 7, 8, 10] {
+        for code in [4, 7, 10] {
             assert_eq!(wake_for(msm, code), Wake::Link, "msm {code}");
         }
+        assert_eq!(wake_for(msm, 8), Wake::Signal);
         // Profile changes, connection start, other sources: nothing the item shows.
         assert_eq!(wake_for(acm, 15), Wake::No);
         assert_eq!(wake_for(acm, 9), Wake::No);
@@ -1000,7 +1203,14 @@ mod tests {
         }
         let s = state();
         println!("network state: {s:?}");
-        assert!(s.available, "the network list manager answers: {s:?}");
+        if !s.available {
+            // No network list manager here (a stripped system, a container): the worker waits, hidden, and stops.
+            eprintln!("skipped: the network list manager does not answer on this machine");
+            assert_eq!(s, State::default());
+            stop();
+            assert!(!running());
+            return;
+        }
         assert!(s.networks.is_empty() && !s.listed, "no list before a scan was asked for");
         assert!(s.bars <= 3);
         if s.connectivity == Connectivity::None {
@@ -1009,5 +1219,208 @@ mod tests {
         stop();
         assert!(!running());
         assert_eq!(state(), State::default());
+    }
+
+    // --- the state logic, without the system -------------------------------------------------------------------
+
+    #[test]
+    fn a_signal_change_wakes_only_when_the_bars_change() {
+        // Quality 50 is 2 bars; 60 is still 2.
+        assert_eq!(resolve(Wake::Signal, Some(60), 2), Wake::No);
+        assert_eq!(resolve(Wake::Signal, Some(80), 2), Wake::Link);
+        assert_eq!(resolve(Wake::Signal, Some(10), 2), Wake::Link);
+        assert_eq!(resolve(Wake::Signal, Some(60), u8::MAX), Wake::Link, "nothing shown yet");
+        assert_eq!(resolve(Wake::Signal, None, 2), Wake::Link, "no data: read to be safe");
+    }
+
+    #[test]
+    fn a_completion_with_a_reason_code_is_a_failure() {
+        assert_eq!(resolve(Wake::Done, Some(0), 0), Wake::Done);
+        assert_eq!(resolve(Wake::Done, None, 0), Wake::Done);
+        assert_eq!(resolve(Wake::Done, Some(0x0002_8001), 0), Wake::Failed);
+        assert_eq!(resolve(Wake::Failed, None, 0), Wake::Failed);
+        assert_eq!(resolve(Wake::Link, Some(5), 0), Wake::Link);
+    }
+
+    #[test]
+    fn an_attempt_only_follows_what_was_asked_for_here() {
+        use Attempt::{Connecting, Failed, None as Idle};
+        assert_eq!((attempt_done(Connecting), attempt_done(Idle), attempt_done(Failed)), (Idle, Idle, Failed));
+        assert_eq!((attempt_failed(Connecting), attempt_failed(Idle), attempt_failed(Failed)), (Failed, Idle, Failed));
+    }
+
+    fn up(bars: u8) -> State {
+        State { available: true, connectivity: Connectivity::Internet, kind: Some(Kind::WiFi), wifi_adapter: true, bars, ..State::default() }
+    }
+
+    fn listed(bars: u8) -> State {
+        State { listed: true, networks: vec![wifi("a", 50)], ..up(bars) }
+    }
+
+    /// The loop's system: scripted answers, and the jobs it sends itself after each read (so every job is a batch of
+    /// its own).
+    struct Fake {
+        jobs: Sender<Job>,
+        /// Sent one per read.
+        script: std::collections::VecDeque<Job>,
+        reads: std::collections::VecDeque<Option<State>>,
+        binds: std::collections::VecDeque<bool>,
+        connect_ok: bool,
+        log: Vec<&'static str>,
+    }
+
+    impl Backend for Fake {
+        fn bind(&mut self) -> bool {
+            self.log.push("bind");
+            self.binds.pop_front().unwrap_or(true)
+        }
+        fn read(&mut self, _: bool) -> Option<State> {
+            self.log.push("read");
+            if let Some(job) = self.script.pop_front() {
+                self.jobs.send(job).unwrap();
+            }
+            self.reads.pop_front().unwrap_or_else(|| Some(up(3)))
+        }
+        fn scan(&mut self) {
+            self.log.push("scan");
+        }
+        fn connect(&mut self, _: &GUID, _: &str) -> bool {
+            self.log.push("connect");
+            self.connect_ok
+        }
+    }
+
+    /// Runs the loop on a fake as generation `generation` (`None`: the current one); returns the fake and the states
+    /// that the loop announced (as the shared state read at each `notify`).
+    fn run_fake(script: Vec<Job>, reads: Vec<Option<State>>, binds: Vec<bool>, connect_ok: bool, generation: Option<u64>) -> (Fake, Vec<State>) {
+        let (jobs, queue) = channel();
+        let mut fake = Fake { jobs, script: script.into(), reads: reads.into(), binds: binds.into(), connect_ok, log: Vec::new() };
+        let announced = std::cell::RefCell::new(Vec::new());
+        let generation = generation.unwrap_or_else(|| GENERATION.load(Ordering::Acquire));
+        run(generation, &queue, &mut fake, &|| announced.borrow_mut().push(state()));
+        (fake, announced.into_inner())
+    }
+
+    /// Resets the globals the loop writes (the tests run one at a time).
+    fn fresh() {
+        stop();
+        set_wanted(false);
+    }
+
+    #[test]
+    fn a_burst_of_jobs_is_one_read() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        let (jobs, queue) = channel();
+        for _ in 0..5 {
+            jobs.send(Job::Refresh).unwrap();
+        }
+        jobs.send(Job::Backup).unwrap();
+        drop(jobs);
+        let (keep, _) = channel();
+        let mut fake = Fake { jobs: keep, script: Default::default(), reads: Default::default(), binds: Default::default(), connect_ok: true, log: Vec::new() };
+        run(GENERATION.load(Ordering::Acquire), &queue, &mut fake, &|| {});
+        assert_eq!(fake.log, ["bind", "read"], "one bind for the backup wake, one read for all");
+    }
+
+    #[test]
+    fn a_failed_read_binds_again_once_and_a_failed_bind_keeps_the_worker_waiting() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        // The first read answers; the backup wake finds the list manager gone and the bind fails: hidden, still alive;
+        // the next wake binds again and shows the item.
+        let script = vec![Job::Backup, Job::Refresh, Job::Stop];
+        let reads = vec![Some(up(3)), None, None, Some(up(2))];
+        let (fake, announced) = run_fake(script, reads, vec![false, true], true, None);
+        assert_eq!(fake.log, ["read", "bind", "read", "read", "bind", "read"]);
+        let shown: Vec<_> = announced.iter().map(|s| (s.available, s.bars)).collect();
+        assert_eq!(shown, [(true, 3), (false, 0), (true, 2)], "visible, hidden, visible again");
+        assert_eq!(announced[1], State::default());
+    }
+
+    #[test]
+    fn a_read_that_fails_gets_one_bind_and_one_new_read() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        let (fake, announced) = run_fake(vec![Job::Stop], vec![None, Some(up(1))], vec![true], true, None);
+        assert_eq!(fake.log, ["read", "bind", "read"]);
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].bars, 1);
+    }
+
+    #[test]
+    fn a_scan_request_scans_once_and_reads_the_list() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        set_wanted(true);
+        let reads = vec![Some(up(3)), Some(listed(3)), Some(up(3))];
+        let (fake, announced) = run_fake(vec![Job::Scan, Job::ScanDone, Job::Stop], reads, vec![], true, None);
+        assert_eq!(fake.log, ["read", "scan", "read", "read"], "one scan, and the close does not scan");
+        // The close drops the list without a wake: the read without it equals what was kept.
+        assert_eq!(announced.len(), 2);
+        assert!(announced[1].listed);
+        set_wanted(false);
+    }
+
+    #[test]
+    fn a_connect_shows_connecting_then_the_result_and_the_close_drops_it() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        set_wanted(true);
+        let connect = || Job::Connect { interface: GUID::zeroed(), profile: "p".into() };
+        let script = vec![Job::Scan, connect(), Job::Failed, connect(), Job::Done, connect(), Job::Failed, Job::Stop];
+        let (_, announced) = run_fake(script, vec![Some(listed(3)); 8], vec![], true, None);
+        let seen: Vec<_> = announced.iter().map(|s| s.attempt).collect();
+        assert_eq!(
+            seen,
+            [Attempt::None, Attempt::Connecting, Attempt::Failed, Attempt::Connecting, Attempt::None, Attempt::Connecting, Attempt::Failed]
+        );
+        set_wanted(false);
+    }
+
+    #[test]
+    fn a_refused_connect_fails_at_once() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        set_wanted(true);
+        let connect = Job::Connect { interface: GUID::zeroed(), profile: "p".into() };
+        let (_, announced) = run_fake(vec![Job::Scan, connect, Job::Stop], vec![Some(listed(3)); 3], vec![], false, None);
+        assert_eq!(announced.last().map(|s| s.attempt), Some(Attempt::Failed));
+        set_wanted(false);
+    }
+
+    #[test]
+    fn a_stopped_worker_publishes_and_announces_nothing() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        let old = GENERATION.load(Ordering::Acquire);
+        stop();
+        let (fake, announced) = run_fake(vec![Job::Refresh], vec![Some(up(3))], vec![], true, Some(old));
+        assert_eq!(fake.log, ["read"], "it read once, found itself stopped and left");
+        assert!(announced.is_empty());
+        assert_eq!(state(), State::default());
+    }
+
+    #[test]
+    fn the_list_flag_is_read_under_the_lock_so_a_late_publish_cannot_bring_the_list_back() {
+        let _one = lock(&ONE_AT_A_TIME);
+        fresh();
+        let generation = GENERATION.load(Ordering::Acquire);
+        set_wanted(true);
+        let shown = publish(generation, State { attempt: Attempt::Connecting, ..listed(2) }).unwrap();
+        assert!(shown.listed && shown.attempt == Attempt::Connecting);
+        assert_eq!(SHOWN_BARS.load(Ordering::Acquire), 2);
+        assert_eq!(state(), shown);
+        // The popover closes: the shared copy loses the list and the attempt at once ...
+        set_wanted(false);
+        assert!(state().networks.is_empty() && !state().listed && state().attempt == Attempt::None);
+        assert!(state().available, "the rest of the state stays");
+        // ... and a read that began before it cannot write them back.
+        let late = publish(generation, State { attempt: Attempt::Connecting, ..listed(2) }).unwrap();
+        assert!(late.networks.is_empty() && !late.listed && late.attempt == Attempt::None);
+        assert_eq!(state(), late);
+        // A worker of an older generation writes nothing.
+        assert!(publish(generation.wrapping_sub(1), up(0)).is_none());
+        assert_eq!(state(), late);
     }
 }

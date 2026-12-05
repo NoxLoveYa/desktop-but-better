@@ -2,9 +2,14 @@
 //! networks in range (strongest first, at most ten: a check on the connected one, a padlock on a secured one, the signal)
 //! and a "Network settings…" row. A PC without a Wi-Fi adapter shows the connection and the settings row only.
 //!
-//! A click on a network that has a saved profile connects with it (`WlanConnect`, documented); a network without a
-//! profile opens the Wi-Fi page of the Settings app (`ms-settings:network-wifi`), where the user enters the key: this
-//! popover has no password field. The connected network does nothing. "Network settings…" opens `ms-settings:network`.
+//! A click on a network that has a saved profile connects with it (`WlanConnect`, documented) and the popover stays
+//! open: the "Wi-Fi" header says "Connecting…" and then, after a failure, "Couldn't connect" (on success the list shows
+//! the new check). A network without a profile opens the Wi-Fi page of the Settings app (`ms-settings:network-wifi`),
+//! where the user enters the key: this popover has no password field. The connected network does nothing. "Network
+//! settings…" opens `ms-settings:network`.
+//!
+//! A press and the focus belong to a network (its SSID on its adapter), not to a row: a scan that finishes meanwhile
+//! can re-sort the list, and a release on a row that now holds another network does nothing.
 //!
 //! The list is asked for when the popover opens (`dbb_win::network::scan`: the first read and a scan request) and dropped
 //! when it closes (`scan_done`); nothing scans while the popover is closed. State changes arrive through
@@ -18,9 +23,10 @@ use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::{
     backdrop::Rect,
     glyph::{self, Glyph},
-    network::{self as sys, State, WifiNetwork, MAX_NETWORKS},
+    network::{self as sys, Attempt, State, WifiNetwork, MAX_NETWORKS},
     text::TextStyle,
 };
+use windows::core::GUID;
 
 use super::{
     measure, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_PLATE,
@@ -35,6 +41,9 @@ pub const NETWORK_SETTINGS: &str = "ms-settings:network";
 pub const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const SETTINGS_LABEL: &str = "Network settings…";
 const HEADER: &str = "Wi-Fi";
+/// Replace the header while a connect runs or after it failed.
+const CONNECTING: &str = "Connecting…";
+const CONNECT_FAILED: &str = "Couldn't connect";
 const SEARCHING: &str = "Searching for networks…";
 const NONE_FOUND: &str = "No networks in range";
 
@@ -134,6 +143,31 @@ fn pressable(n: &WifiNetwork) -> bool {
     !n.connected
 }
 
+/// Who a target is, independent of the row it is on: a scan can re-sort the list between a press and its release. A
+/// network is its SSID on its adapter; the settings row has no key.
+type Key = Option<(String, GUID)>;
+
+fn key_of(networks: &[WifiNetwork], t: Target) -> Key {
+    match t {
+        Target::Network(i) => networks.get(i).map(|n| (n.ssid.clone(), n.interface)),
+        Target::Settings => None,
+    }
+}
+
+/// Where the network with `key` is now (a pressable one); `None` when it is gone.
+fn find(networks: &[WifiNetwork], key: &(String, GUID)) -> Option<usize> {
+    networks.iter().position(|n| n.ssid == key.0 && n.interface == key.1 && pressable(n))
+}
+
+/// The text of the Wi-Fi header: the name of the section, or how the last connect went.
+fn header_text(state: &State) -> &'static str {
+    match state.attempt {
+        Attempt::None => HEADER,
+        Attempt::Connecting => CONNECTING,
+        Attempt::Failed => CONNECT_FAILED,
+    }
+}
+
 /// The controls in the order Tab and the arrows walk them: the pressable networks, then the settings row.
 fn order(networks: &[WifiNetwork]) -> Vec<Target> {
     let mut all: Vec<Target> = networks.iter().enumerate().filter(|(_, n)| pressable(n)).map(|(i, _)| Target::Network(i)).collect();
@@ -178,7 +212,8 @@ const TEXT_ROW: usize = 4; // MAX_NETWORKS slots
 #[derive(Clone, Copy)]
 struct Hooks {
     read: fn() -> State,
-    connect: fn(&WifiNetwork),
+    /// `false`: the request was not taken (the service does not run).
+    connect: fn(&WifiNetwork) -> bool,
     open_settings: fn(&'static str),
     /// The popover is on screen: read the list, scan.
     scan: fn(),
@@ -197,8 +232,8 @@ pub struct Network {
     hc: Hc,
     hover: Option<Target>,
     focus: Option<Target>,
-    /// The target a press went down on (a click needs the release on it).
-    pressed: Option<Target>,
+    /// The target a press went down on, and who it was (a click needs the release on the same one).
+    pressed: Option<(Target, Key)>,
     /// The glyph and size each image slot holds (the connection, the lock; the signal icons are per row).
     uploaded_connection: Option<(Glyph, u32)>,
     uploaded_signal: [Option<(Glyph, u32)>; MAX_NETWORKS],
@@ -212,9 +247,7 @@ impl Network {
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
         let hooks = Hooks {
             read: sys::state,
-            connect: |n| {
-                sys::connect(n);
-            },
+            connect: sys::connect,
             open_settings: crate::actions::open_target,
             scan: sys::scan,
             scan_done: sys::scan_done,
@@ -258,13 +291,17 @@ impl Network {
         Some(if self.state.listed { NONE_FOUND } else { SEARCHING })
     }
 
-    /// Presses `t`: connects, or opens the page of the Settings app that does. The popover closes.
+    /// Presses `t`. A known network connects and the popover stays open (the header shows how it goes; it closes when
+    /// the request was not taken); an unknown one opens the page of the Settings app where its key is entered, and the
+    /// settings row opens the network page: the popover closes.
     fn activate(&mut self, t: Target) -> Reply {
         match t {
             Target::Network(i) => match self.state.networks.get(i) {
                 Some(n) if n.connected => return Reply::IDLE,
-                Some(n) if n.profile.is_some() => (self.hooks.connect)(n),
-                // Not known: the key is entered in the Settings app.
+                Some(n) if n.profile.is_some() => {
+                    let taken = (self.hooks.connect)(n);
+                    return Reply { redraw: false, close: !taken, timer: TimerRequest::Keep };
+                }
                 Some(_) => (self.hooks.open_settings)(WIFI_SETTINGS),
                 None => return Reply::IDLE,
             },
@@ -283,6 +320,8 @@ impl Network {
         if new == self.state {
             return Reply::IDLE;
         }
+        // Who has the focus now, before the rows change: the list may be re-sorted.
+        let focus_key = self.focus.and_then(|f| key_of(&self.state.networks, f));
         self.state = new;
         let layout = layout_of(&self.state, self.dpi, self.measure);
         if layout != self.layout {
@@ -291,8 +330,16 @@ impl Network {
             self.hover = None;
             self.pressed = None;
         }
-        // The rows may be fewer or different: a focus on a row that is gone goes.
-        if let Some(Target::Network(i)) = self.focus {
+        // A press belongs to its network: when that one is gone, the press is too (a changed row is caught on release).
+        if let Some((Target::Network(_), Some(key))) = &self.pressed {
+            if find(&self.state.networks, key).is_none() {
+                self.pressed = None;
+            }
+        }
+        // The focus follows its network to its new row; one that is gone loses it.
+        if let (Some(Target::Network(_)), Some(key)) = (self.focus, focus_key) {
+            self.focus = find(&self.state.networks, &key).map(Target::Network);
+        } else if let Some(Target::Network(i)) = self.focus {
             if !self.state.networks.get(i).is_some_and(pressable) {
                 self.focus = None;
             }
@@ -351,7 +398,8 @@ fn layout_of(state: &State, dpi: u32, measure: Measurer) -> Layout {
     let widths = Widths {
         connection: measure(&title(state), &label).0.max(measure(&detail(state), &hint).0),
         network: state.networks.iter().map(|n| measure(&n.ssid, &label).0).chain(state.wifi_adapter.then_some(placeholder.min(px(MIN_W, dpi)))).max().unwrap_or(0),
-        action: measure(SETTINGS_LABEL, &label).0.max(measure(HEADER, &header).0),
+        // The header's three texts: the width does not jump when a connect starts or fails.
+        action: [HEADER, CONNECTING, CONNECT_FAILED].iter().map(|t| measure(t, &header).0).fold(measure(SETTINGS_LABEL, &label).0, i32::max),
     };
     Layout::new(dpi, widths, state.networks.len(), state.wifi_adapter)
 }
@@ -425,7 +473,7 @@ impl Content for Network {
         // The Wi-Fi section.
         let at = |r: IRect, h: i32, dx: f32| [origin[0] + r.x as f32 + inset + dx, origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0];
         match l.header {
-            Some(h) => put_text(win, TEXT_HEADER, HEADER, header, at(h, measure("0", &header).1, 0.0), pal.dim),
+            Some(h) => put_text(win, TEXT_HEADER, header_text(&self.state), header, at(h, measure("0", &header).1, 0.0), pal.dim),
             None => put_text(win, TEXT_HEADER, "", header, [0.0; 2], pal.dim),
         }
         let side = px(style::ICON, dpi) as f32;
@@ -483,10 +531,14 @@ impl Content for Network {
                     changed = true;
                 }
             }
-            Event::MouseDown { x, y, primary } => self.pressed = self.target_at(x, y).filter(|_| primary),
+            Event::MouseDown { x, y, primary } => {
+                self.pressed = self.target_at(x, y).filter(|_| primary).map(|t| (t, key_of(&self.state.networks, t)));
+            }
             Event::MouseUp { x, y, primary } => {
-                if let Some(pressed) = self.pressed.take().filter(|_| primary) {
-                    if self.target_at(x, y) == Some(pressed) {
+                if let Some((pressed, key)) = self.pressed.take().filter(|_| primary) {
+                    // The same row and the same network: a re-sort between the press and the release cancels the click.
+                    let up = self.target_at(x, y);
+                    if up == Some(pressed) && up.and_then(|t| key_of(&self.state.networks, t)) == key {
                         return self.activate(pressed);
                     }
                 }
@@ -565,6 +617,7 @@ mod tests {
             bars: 3,
             listed: true,
             networks,
+            attempt: Attempt::None,
         }
     }
 
@@ -580,8 +633,13 @@ mod tests {
         SYSTEM.with(|s| s.borrow().clone())
     }
 
-    fn connect(n: &WifiNetwork) {
+    fn connect(n: &WifiNetwork) -> bool {
         LOG.with(|l| l.borrow_mut().push(format!("connect {}", n.profile.clone().unwrap_or_default())));
+        true
+    }
+
+    fn connect_refused(_: &WifiNetwork) -> bool {
+        false
     }
 
     fn open_settings(page: &'static str) {
@@ -720,12 +778,83 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_known_network_connects_and_closes() {
+    fn a_click_on_a_known_network_connects_and_stays_open() {
         let mut v = popover(wifi_state(three()));
         let row = v.layout.rows[1];
         let r = click(&mut v, row);
-        assert!(r.close);
+        assert!(!r.close, "the popover shows how the connect goes");
         assert_eq!(calls(), ["connect Cafe-profile"]);
+    }
+
+    #[test]
+    fn a_connect_the_service_did_not_take_closes_and_does_nothing_more() {
+        let mut v = popover(wifi_state(three()));
+        v.hooks.connect = connect_refused;
+        let row = v.layout.rows[1];
+        assert!(click(&mut v, row).close);
+    }
+
+    #[test]
+    fn the_header_says_how_the_connect_goes_and_keeps_its_width() {
+        let mut s = wifi_state(three());
+        assert_eq!(header_text(&s), HEADER);
+        s.attempt = Attempt::Connecting;
+        assert_eq!(header_text(&s), CONNECTING);
+        s.attempt = Attempt::Failed;
+        assert_eq!(header_text(&s), CONNECT_FAILED);
+        // The popover follows the state through `external_changed` and does not resize for the longer text.
+        let mut v = popover(wifi_state(three()));
+        let (w, h) = (v.layout.w, v.layout.h);
+        system(s);
+        assert!(v.external_changed().redraw);
+        assert_eq!((v.layout.w, v.layout.h), (w, h));
+        assert_eq!(header_text(&v.state), CONNECT_FAILED);
+    }
+
+    /// `Cafe` and `Open` change places (a scan finished between the press and the release).
+    fn swapped() -> Vec<WifiNetwork> {
+        vec![net("Home", 90, true, true, true), net("Open", 70, false, false, false), net("Cafe", 60, true, false, true)]
+    }
+
+    #[test]
+    fn a_re_sort_between_press_and_release_never_connects_another_network() {
+        let mut v = popover(wifi_state(three()));
+        let down = screen(&v, v.layout.rows[1]);
+        v.event(Event::MouseDown { x: down.0, y: down.1, primary: true });
+        system(wifi_state(swapped()));
+        v.external_changed();
+        // Row 1 now holds "Open": releasing there is another network.
+        let r = v.event(Event::MouseUp { x: down.0, y: down.1, primary: true });
+        assert!(!r.close);
+        assert!(calls().is_empty(), "nothing connected, nothing opened");
+        // Releasing on the row where "Cafe" went is not the row that was pressed either.
+        v.event(Event::MouseDown { x: down.0, y: down.1, primary: true });
+        let to = screen(&v, v.layout.rows[2]);
+        v.event(Event::MouseUp { x: to.0, y: to.1, primary: true });
+        assert!(calls().is_empty());
+    }
+
+    #[test]
+    fn a_press_on_a_network_that_is_gone_is_dropped() {
+        let mut v = popover(wifi_state(three()));
+        let (x, y) = screen(&v, v.layout.rows[1]);
+        v.event(Event::MouseDown { x, y, primary: true });
+        assert!(v.pressed.is_some());
+        system(wifi_state(vec![net("Home", 90, true, true, true), net("Open", 70, false, false, false), net("Other", 60, true, false, true)]));
+        v.external_changed();
+        assert!(v.pressed.is_none());
+    }
+
+    #[test]
+    fn the_focus_follows_its_network_when_the_list_is_re_sorted() {
+        let mut v = popover(wifi_state(three()));
+        v.event(Event::Key(VK_DOWN));
+        assert_eq!(v.focus, Some(Target::Network(1)), "Cafe");
+        system(wifi_state(swapped()));
+        v.external_changed();
+        assert_eq!(v.focus, Some(Target::Network(2)), "Cafe moved down one row");
+        assert!(!v.event(Event::Key(VK_RETURN)).close);
+        assert_eq!(calls(), ["connect Cafe-profile"], "Enter connects the network that was focused, not the row");
     }
 
     #[test]
@@ -785,7 +914,7 @@ mod tests {
         assert_eq!(v.focus, Some(Target::Network(2)));
         v.event(Event::Key(VK_UP));
         assert_eq!(v.focus, Some(Target::Network(1)));
-        assert!(v.event(Event::Key(VK_SPACE)).close);
+        assert!(!v.event(Event::Key(VK_SPACE)).close, "a connect keeps the popover open");
         assert_eq!(calls(), ["connect Cafe-profile"]);
         v.event(Event::Key(VK_DOWN));
         v.event(Event::Key(VK_DOWN));
