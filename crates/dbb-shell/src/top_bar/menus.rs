@@ -7,6 +7,7 @@
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::menus::{self, Pending};
+use crate::popover;
 use crate::popup;
 
 /// The item a menu opens under.
@@ -50,6 +51,13 @@ pub fn open_app_menu(anchor: Anchor, target: AppTarget, owner: isize) {
     menus::submit(Pending::App { anchor: below(&anchor), target });
 }
 
+/// Click on the clock: the calendar popover, hung below the clock like a menu. Opens on the app's next turn of the loop
+/// (`crate::popover`).
+pub fn open_calendar(anchor: Anchor) {
+    log::debug!("calendar requested under {:?} on {}", anchor.rect, anchor.device);
+    popover::submit(popover::Request::Calendar { anchor: below(&anchor) });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's.
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
@@ -64,5 +72,12 @@ mod tests {
         let rect = Rect { left: 10, top: 4, right: 60, bottom: 28 };
         let a = Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 };
         assert_eq!(below(&a), popup::Anchor::Below(rect));
+    }
+
+    #[test]
+    fn the_calendar_is_asked_for_under_the_clock() {
+        let rect = Rect { left: 1700, top: 4, right: 1820, bottom: 28 };
+        open_calendar(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
+        assert_eq!(popover::take_pending(), Some(popover::Request::Calendar { anchor: popup::Anchor::Below(rect) }));
     }
 }

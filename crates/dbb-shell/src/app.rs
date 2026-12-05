@@ -92,6 +92,25 @@ pub struct DevOpts {
     pub sim_cursor: Vec<(u32, monitors::Only)>,
     /// `--show-label`: every dock shows the name label of this item without a hover (desktop checks of the label).
     pub show_label: Option<usize>,
+    /// `--open-popover`: a popover opens under the first top bar once the bars are up (desktop checks).
+    pub open_popover: Option<DevPopover>,
+}
+
+/// The popovers `--open-popover` can open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevPopover {
+    Calendar,
+    About,
+}
+
+impl DevPopover {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "calendar" => Some(Self::Calendar),
+            "about" => Some(Self::About),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +226,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
         crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
+        // The calendar and About popovers (W12): a request from the clock click or the dbb menu's About row.
+        crate::popover::WM_APP_POPOVER_OPEN => with_app(tag, |a| a.on_popover_open()),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -819,6 +840,38 @@ impl App {
         crate::menus::perform(crate::menus::resolve(id, &ctx, &self.settings));
     }
 
+    /// The clock or the dbb menu's About row asked for a popover: open it.
+    fn on_popover_open(&mut self) {
+        let Some(request) = crate::popover::take_pending() else { return };
+        self.open_popover(request);
+    }
+
+    fn open_popover(&mut self, request: crate::popover::Request) {
+        let ctx = crate::popover::Context { host: &self.host, look: self.look() };
+        if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
+            log::warn!("popover: {e}");
+        }
+    }
+
+    /// `--open-popover`: opens `kind` under where its bar item is, on the first top bar (desktop checks).
+    fn open_dev_popover(&mut self, kind: DevPopover) {
+        let Some(bar) = self.top_bars.first_mut() else {
+            log::warn!("--open-popover: no top bar");
+            return;
+        };
+        let strip = bar.glass().rect();
+        let (left, right) = match kind {
+            DevPopover::Calendar => (strip.right - 140, strip.right - 10),
+            DevPopover::About => (strip.left + 10, strip.left + 50),
+        };
+        let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
+        let anchor = crate::popup::Anchor::Below(item);
+        self.open_popover(match kind {
+            DevPopover::Calendar => crate::popover::Request::Calendar { anchor },
+            DevPopover::About => crate::popover::Request::About { anchor },
+        });
+    }
+
     /// The settings folder changed: re-read the file and apply the difference (7.1).
     fn on_settings_signal(&mut self) {
         crate::trace::count("settings-signal", 0);
@@ -1028,9 +1081,13 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         only_monitor: dev.only_monitor,
     };
     APP.with(|serial| serial.set(app));
-    with_app(LOOP_WAKE, |a| {
+    let open_popover = dev.open_popover;
+    with_app(LOOP_WAKE, move |a| {
         a.start_bars();
         a.arm_sim_cursor();
+        if let Some(kind) = open_popover {
+            a.open_dev_popover(kind);
+        }
     });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

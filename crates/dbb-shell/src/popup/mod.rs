@@ -154,6 +154,10 @@ pub trait Content {
     /// Called after every `redraw`; setters only mark what changed, so repeating is free.
     fn paint(&mut self, level: usize, window: &mut GlassWindow, glass: RectF, look: &Look);
     fn event(&mut self, event: Event) -> Reply;
+    /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
+    fn opened(&mut self) -> TimerRequest {
+        TimerRequest::Keep
+    }
     /// The popup is gone (windows destroyed, foreground returned). A pick is posted to the app from here.
     fn closed(&mut self, reason: CloseReason);
 }
@@ -266,6 +270,8 @@ impl Host {
             captured: false,
         };
         host.sync(plans);
+        let timer = host.content.opened();
+        host.apply_timer(timer);
         // SAFETY: our window; the capture is released by `close`.
         unsafe { SetCapture(hwnd(host.windows[0].input_hwnd())) };
         host.captured = true;
@@ -338,7 +344,12 @@ impl Host {
             }
             self.sync(plans);
         }
-        match reply.timer {
+        self.apply_timer(reply.timer);
+        None
+    }
+
+    fn apply_timer(&mut self, request: TimerRequest) {
+        match request {
             TimerRequest::Keep => {}
             TimerRequest::Cancel => self.kill_timer(),
             TimerRequest::Arm(ms) => {
@@ -347,7 +358,6 @@ impl Host {
                 self.timer = true;
             }
         }
-        None
     }
 
     fn kill_timer(&mut self) {

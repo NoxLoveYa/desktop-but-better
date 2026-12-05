@@ -21,6 +21,7 @@ mod menu;
 mod menus;
 mod monitors;
 mod msgs;
+mod popover;
 mod popup;
 mod reentry;
 mod settings_watch;
@@ -61,10 +62,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     };
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
-    // `--show-label <index>` (every dock shows the name label of its item `index` without a hover).
+    // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
+    // `--open-popover calendar|about` (that popover opens under the first top bar once the bars are up).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
-        if mode != Mode::Standalone || !matches!(arg.as_str(), "--only-monitor" | "--run-secs" | "--sim-cursor" | "--show-label") {
+        let known = ["--only-monitor", "--run-secs", "--sim-cursor", "--show-label", "--open-popover"];
+        if mode != Mode::Standalone || !known.contains(&arg.as_str()) {
             return Err(format!("unexpected argument {arg:?}"));
         }
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
@@ -72,6 +75,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             dev.only_monitor = Some(monitors::Only::parse(&value));
         } else if arg == "--show-label" {
             dev.show_label = Some(value.parse::<usize>().map_err(|_| format!("--show-label: {value:?} is not an item index"))?);
+        } else if arg == "--open-popover" {
+            dev.open_popover = Some(app::DevPopover::parse(&value).ok_or_else(|| format!("--open-popover: {value:?} is not calendar or about"))?);
         } else if arg == "--sim-cursor" {
             dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
         } else {
@@ -179,6 +184,10 @@ mod tests {
         let dev = DevOpts { show_label: Some(2), ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--show-label", "2"]), Ok(Command::Run(Mode::Standalone, dev)));
         assert!(args(&["--standalone", "--show-label", "x"]).is_err());
+        let dev = DevOpts { open_popover: Some(app::DevPopover::About), ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--open-popover", "about"]), Ok(Command::Run(Mode::Standalone, dev)));
+        assert!(args(&["--standalone", "--open-popover", "menu"]).is_err());
+        assert!(args(&["--guard", "1", "--open-popover", "about"]).is_err());
         assert!(args(&["--standalone", "--only-monitor"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "x"]).is_err());

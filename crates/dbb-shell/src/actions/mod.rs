@@ -22,7 +22,7 @@ mod taskband;
 
 use dbb_config::Pin;
 
-pub use exec::perform;
+pub use exec::{open_target, perform};
 pub use pins::{find_pin, pin_from_app, process_env, reorder_app};
 
 /// One window of an app, as the menus need it.

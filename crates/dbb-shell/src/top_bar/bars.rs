@@ -114,17 +114,19 @@ enum Action {
     Start,
     DbbMenu,
     AppMenu,
+    Calendar,
     Notifications,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
-/// clock and bell the notification centre (the clock gets the calendar popover in M1.5, W12).
+/// clock our calendar popover (W12); bell the notification centre.
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
-        (Button::Left, Item::Clock | Item::Bell) => Some(Action::Notifications),
+        (Button::Left, Item::Clock) => Some(Action::Calendar),
+        (Button::Left, Item::Bell) => Some(Action::Notifications),
         _ => None,
     }
 }
@@ -398,7 +400,7 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            Action::DbbMenu | Action::AppMenu => {
+            Action::DbbMenu | Action::AppMenu | Action::Calendar => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
                 let anchor = Anchor {
@@ -413,6 +415,7 @@ impl TopBars {
                 };
                 match (a, self.fronts.get(device)) {
                     (Action::DbbMenu, _) => menus::open_dbb_menu(anchor, owner),
+                    (Action::Calendar, _) => menus::open_calendar(anchor),
                     (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
                     _ => {}
                 }
@@ -587,7 +590,8 @@ mod tests {
         assert_eq!(action(Right, Item::Logo), Some(Action::DbbMenu));
         assert_eq!(action(Left, Item::AppName), Some(Action::AppMenu));
         assert_eq!(action(Right, Item::AppName), None);
-        assert_eq!(action(Left, Item::Clock), Some(Action::Notifications));
+        assert_eq!(action(Left, Item::Clock), Some(Action::Calendar));
+        assert_eq!(action(Right, Item::Clock), None);
         assert_eq!(action(Left, Item::Bell), Some(Action::Notifications));
         assert_eq!(action(Right, Item::Bell), None);
     }

@@ -32,7 +32,8 @@ mod model;
 mod nav;
 mod paint;
 mod session;
-mod style;
+/// The sizes and colours of the menus, shared with the popovers (`crate::popover`): one look.
+pub(crate) mod style;
 
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::WM_APP};
 

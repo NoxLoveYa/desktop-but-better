@@ -121,6 +121,17 @@ fn shell_execute(file: &str, args: Option<&str>, dir: Option<&str>) -> bool {
     result.0 as isize > 32
 }
 
+/// Opens a file or a URL with its default app, on a worker thread (the About popover's links).
+pub fn open_target(target: &str) {
+    let target = target.to_string();
+    spawn_worker("dbb-open", move || {
+        let _com = Apartment::enter();
+        if !shell_execute(&target, None, None) {
+            log::warn!("cannot open {target}");
+        }
+    });
+}
+
 fn launch(target: &Launch) {
     let _com = Apartment::enter();
     let ok = match target {

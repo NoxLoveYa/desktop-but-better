@@ -1,7 +1,7 @@
 //! The four menus of `docs/visual-design.md` 3 as models, and what a picked row does (docs/shell-design.md 9, W14).
 //!
 //! ```text
-//! dbb menu         right click on the monogram       About >, Appearance…, Settings…, Restart dbb, Quit dbb
+//! dbb menu         right click on the monogram       About, Appearance…, Settings…, Restart dbb, Quit dbb
 //! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app,
 //!                                                    Force quit
 //! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
@@ -21,7 +21,7 @@
 //! [`launch_settings`] is pure and unit-tested. Rows of later milestones (Hide automatically, Show Windows taskbar) are
 //! left out, not greyed (W14).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use dbb_config::{HoverEffect, Pin, Scheme, Settings};
@@ -36,6 +36,7 @@ use crate::apps::launch::Target;
 use crate::apps::{identity, AppId, AppInfo, Hwnd, Model, EXPLORER_AUMID};
 use crate::menu::{MenuModel, Row};
 use crate::msgs;
+use crate::popover;
 use crate::popup::Anchor;
 use crate::top_bar::menus::AppTarget;
 
@@ -137,6 +138,8 @@ enum Cmd {
     Magnification,
     Restart,
     Quit,
+    /// The About popover (not the settings window's About page).
+    About,
     App(AppCmd),
     /// The `i`-th row of the window list.
     Window(usize),
@@ -148,6 +151,7 @@ const ID_SCHEME: u32 = 0x120;
 const ID_MAGNIFICATION: u32 = 0x130;
 const ID_RESTART: u32 = 0x131;
 const ID_QUIT: u32 = 0x132;
+const ID_ABOUT: u32 = 0x133;
 const ID_APP: u32 = 0x140;
 const ID_WINDOW: u32 = 0x200;
 
@@ -160,6 +164,7 @@ impl Cmd {
             Cmd::Magnification => ID_MAGNIFICATION,
             Cmd::Restart => ID_RESTART,
             Cmd::Quit => ID_QUIT,
+            Cmd::About => ID_ABOUT,
             Cmd::App(c) => ID_APP + AppCmd::ALL.iter().position(|x| *x == c).unwrap_or(0) as u32,
             Cmd::Window(i) => ID_WINDOW + i as u32,
         }
@@ -182,6 +187,7 @@ impl Cmd {
                 ID_MAGNIFICATION => Some(Cmd::Magnification),
                 ID_RESTART => Some(Cmd::Restart),
                 ID_QUIT => Some(Cmd::Quit),
+                ID_ABOUT => Some(Cmd::About),
                 _ => None,
             }
         }
@@ -218,20 +224,10 @@ fn clip(s: &str, max: usize) -> String {
 
 // --- the models --------------------------------------------------------------------------------------------------------
 
-/// The dbb menu (right click on the monogram).
-pub fn dbb_menu(version: &str) -> MenuModel {
-    let about = Row::submenu(
-        "About",
-        vec![
-            Row::header(format!("desktop-but-better {version}")),
-            Row::header("Licence: GPL-3.0-only"),
-            Row::Separator,
-            row(Cmd::OpenSettings(Page::About), "About dbb…").with_glyph(Glyph::Info),
-        ],
-    )
-    .with_glyph(Glyph::Info);
+/// The dbb menu (right click on the monogram). `_version`: the About popover shows it now, the menu no longer does.
+pub fn dbb_menu(_version: &str) -> MenuModel {
     grouped(vec![
-        vec![about],
+        vec![row(Cmd::About, "About").with_glyph(Glyph::Info)],
         vec![
             row(Cmd::OpenSettings(Page::Appearance), "Appearance…").with_glyph(Glyph::Sun),
             row(Cmd::OpenSettings(Page::General), "Settings…").with_glyph(Glyph::Gear),
@@ -369,6 +365,8 @@ pub enum Outcome {
     Steps(Vec<Step>),
     Edit(Edit),
     OpenSettings(Page),
+    /// The About popover, under the monogram the dbb menu was opened from.
+    About,
     /// Exit code 3: the guard starts a new UI.
     Restart,
     /// Quit all through the guard link.
@@ -382,6 +380,7 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
     let pins = &settings.dock.pinned;
     match (cmd, ctx) {
         (Cmd::OpenSettings(p), _) => Outcome::OpenSettings(p),
+        (Cmd::About, Ctx::Dbb) => Outcome::About,
         (Cmd::Restart, Ctx::Dbb) => Outcome::Restart,
         (Cmd::Quit, Ctx::Dbb) => Outcome::Quit,
         (Cmd::Preset(i), _) => Outcome::Edit(Edit::Appearance(PRESETS[i].0)),
@@ -430,6 +429,10 @@ pub fn perform(outcome: Outcome) {
             None => log::warn!("menu: no settings file (LOCALAPPDATA is not set)"),
         },
         Outcome::OpenSettings(page) => launch_settings(page),
+        Outcome::About => match DBB_ANCHOR.with(Cell::get) {
+            Some(anchor) => popover::submit(popover::Request::About { anchor }),
+            None => log::warn!("menu: About without a dbb menu anchor"),
+        },
         Outcome::Restart => msgs::post_restart(),
         Outcome::Quit => msgs::post_quit(),
         Outcome::None => {}
@@ -472,10 +475,15 @@ pub enum Pending {
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     static ACTIVE: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+    /// Where the last dbb menu was asked for: the About popover opens there when its row is picked.
+    static DBB_ANCHOR: Cell<Option<Anchor>> = const { Cell::new(None) };
 }
 
 /// Keeps `pending` (the latest request wins) and wakes the app window. UI thread only.
 pub fn submit(pending: Pending) {
+    if let Pending::Dbb { anchor } = &pending {
+        DBB_ANCHOR.with(|a| a.set(Some(*anchor)));
+    }
     PENDING.with(|p| *p.borrow_mut() = Some(pending));
     let app = msgs::app_hwnd();
     if app != 0 {
@@ -505,8 +513,8 @@ pub struct Opened {
 }
 
 /// The menu for `pending`, from the settings and the window model (`None` when there is no tracker: the dock then
-/// shows pinned apps only and still gets its menu). `version`: the number the About submenu shows. `None` when the
-/// app of an app menu is gone.
+/// shows pinned apps only and still gets its menu). `version`: unused by the menus now (the About popover shows it).
+/// `None` when the app of an app menu is gone.
 pub fn build(pending: Pending, settings: &Settings, model: Option<&Model>, version: &str) -> Option<Opened> {
     let pins = &settings.dock.pinned;
     match pending {
@@ -675,7 +683,7 @@ mod tests {
 
     #[test]
     fn ids_round_trip_and_stay_apart() {
-        let mut all = vec![Cmd::Magnification, Cmd::Restart, Cmd::Quit];
+        let mut all = vec![Cmd::Magnification, Cmd::Restart, Cmd::Quit, Cmd::About];
         all.extend(Page::ALL.map(Cmd::OpenSettings));
         all.extend((0..PRESETS.len()).map(Cmd::Preset));
         all.extend((0..SCHEMES.len()).map(Cmd::Scheme));
@@ -716,8 +724,7 @@ mod tests {
     fn the_dbb_menu_has_the_rows_of_the_plan_and_none_of_later_milestones() {
         let m = dbb_menu("0.3.1");
         assert_eq!(labels(&m), ["About", "-", "Appearance…", "Settings…", "-", "Restart dbb", "Quit dbb"]);
-        let about = sub(&m, "About");
-        assert_eq!(labels(about)[..2], ["# desktop-but-better 0.3.1", "# Licence: GPL-3.0-only"]);
+        assert!(matches!(item(&m, "About"), Row::Item { submenu: None, enabled: true, .. }), "a plain row: the popover has the details");
         assert!(!labels(&m).iter().any(|l| l.contains("taskbar")));
     }
 
@@ -730,10 +737,22 @@ mod tests {
         assert_eq!(pick("Appearance…"), Outcome::OpenSettings(Page::Appearance));
         assert_eq!(pick("Restart dbb"), Outcome::Restart);
         assert_eq!(pick("Quit dbb"), Outcome::Quit);
-        let about = id_of(sub(&m, "About"), "About dbb…");
-        assert_eq!(resolve(about, &Ctx::Dbb, &s), Outcome::OpenSettings(Page::About));
-        // Restart and Quit mean nothing in another menu.
+        assert_eq!(pick("About"), Outcome::About, "the popover, not the settings window's About page");
+        // About, Restart and Quit mean nothing in another menu.
         assert_eq!(resolve(Cmd::Quit.id(), &Ctx::DockEmpty, &s), Outcome::None);
+        assert_eq!(resolve(Cmd::About.id(), &Ctx::DockEmpty, &s), Outcome::None);
+    }
+
+    #[test]
+    fn picking_about_asks_for_the_popover_under_the_monogram_the_menu_came_from() {
+        let item = crate::bar::Rect { left: 8, top: 4, right: 40, bottom: 30 };
+        let anchor = Anchor::Below(item);
+        // The request that opens the dbb menu keeps its anchor; the pick later uses it (no app window in a test: nothing is posted).
+        submit(Pending::Dbb { anchor });
+        assert!(matches!(take_pending(), Some(Pending::Dbb { .. })));
+        perform(Outcome::About);
+        assert_eq!(popover::take_pending(), Some(popover::Request::About { anchor }));
+        assert_eq!(popover::take_pending(), None);
     }
 
     #[test]

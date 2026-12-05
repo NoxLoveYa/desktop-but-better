@@ -1,0 +1,225 @@
+//! Popovers (docs/visual-design.md 4, docs/shell-design.md 9, W12): small glass popups that are not menus, on the same
+//! `popup::Host` as the menus (foreground while open, Esc and an outside click close, the foreground goes back). Same
+//! glass, font, scale and palette as the menus (`menu::style`).
+//!
+//! ```text
+//! calendar.rs   Calendar    the clock's popover: month grid in the locale's week, today in the accent, previous/next
+//! about.rs      About       name, version, licence, links to CREDITS.md and the source
+//! ```
+//!
+//! # Flow
+//!
+//! Like a menu, a popover is only **asked for**: [`submit`] keeps the [`Request`] and posts [`WM_APP_POPOVER_OPEN`] to the
+//! app window (the asker runs inside a handler that has `App` borrowed; the composition host and the look live in
+//! `App`). The app's turn of the loop calls [`take_pending`] and [`open`]. Nothing is posted or drawn while no popover is
+//! open: an open one only draws on input, and the calendar's one timer fires at midnight.
+
+pub mod about;
+pub mod calendar;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use dbb_glass::RectF;
+use dbb_win::{
+    backdrop::Rect,
+    text::{self, TextStyle},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+};
+
+use crate::glass_window::{GlassWindow, Look, Paint, TextSpec};
+use crate::menu::style::{self, Hc};
+use crate::msgs;
+use crate::popup::{self, screen, Plan};
+pub use crate::popup::{Anchor, Context};
+
+/// Posted to the app window by [`submit`]. Clear of `msgs` (1 to 10), `menu::WM_APP_MENU` (+40), the dock (+0x40 to
+/// +0x46), the clock (+0x60, +0x61) and the menu request (+0x70).
+pub const WM_APP_POPOVER_OPEN: u32 = WM_APP + 0x72;
+
+/// Virtual-key codes the popovers answer.
+pub(crate) const VK_RETURN: u32 = 0x0D;
+pub(crate) const VK_ESCAPE: u32 = 0x1B;
+pub(crate) const VK_SPACE: u32 = 0x20;
+pub(crate) const VK_PRIOR: u32 = 0x21;
+pub(crate) const VK_NEXT: u32 = 0x22;
+pub(crate) const VK_HOME: u32 = 0x24;
+pub(crate) const VK_LEFT: u32 = 0x25;
+pub(crate) const VK_UP: u32 = 0x26;
+pub(crate) const VK_RIGHT: u32 = 0x27;
+pub(crate) const VK_DOWN: u32 = 0x28;
+pub(crate) const VK_TAB: u32 = 0x09;
+
+/// Stacking above the glass (the glass sits at 0): plates under icons under text, as in the menus.
+pub(crate) const Z_PLATE: i32 = 100;
+pub(crate) const Z_MARK: i32 = 110;
+pub(crate) const Z_ICON: i32 = 120;
+pub(crate) const Z_TEXT: i32 = 130;
+
+/// The accent of the settings window (`dbb-settings` theme), straight RGBA, and the ink on it.
+const ACCENT: [f32; 4] = [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0, 1.0];
+const ON_ACCENT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+/// What a popover is asked to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The month calendar under the clock.
+    Calendar { anchor: Anchor },
+    /// Name, version, licence and links, under the dbb menu's item.
+    About { anchor: Anchor },
+}
+
+impl Request {
+    pub fn anchor(&self) -> Anchor {
+        match *self {
+            Request::Calendar { anchor } | Request::About { anchor } => anchor,
+        }
+    }
+}
+
+thread_local! {
+    static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
+}
+
+/// Keeps `request` (the latest wins) and wakes the app window. UI thread only.
+pub fn submit(request: Request) {
+    PENDING.with(|p| *p.borrow_mut() = Some(request));
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_POPOVER_OPEN, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+pub fn take_pending() -> Option<Request> {
+    PENDING.with(|p| p.borrow_mut().take())
+}
+
+/// Opens the popover `request` asks for, on the monitor its anchor is on; closes any popup that is open. `version`:
+/// what the About popover shows.
+pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
+    let anchor = request.anchor();
+    let (x, y) = screen::anchor_point(anchor);
+    let (work, dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
+    let content: Box<dyn popup::Content> = match request {
+        Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
+        Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, installed_credits())),
+    };
+    popup::open(ctx, content)
+}
+
+/// `CREDITS.md` next to the running exe, when the install has it.
+fn installed_credits() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|e| e.with_file_name("CREDITS.md")).filter(|p| p.is_file())
+}
+
+// --- shared pieces -----------------------------------------------------------------------------------------------
+
+/// An integer rectangle (x, y, width, height), relative to the glass's top-left corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl IRect {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// The same box moved into window pixels (`origin`: the glass's top-left in the window).
+    pub fn shifted(&self, origin: [f32; 2]) -> RectF {
+        RectF { x: origin[0] + self.x as f32, y: origin[1] + self.y as f32, w: self.w as f32, h: self.h as f32 }
+    }
+
+    pub fn centre(&self) -> [f32; 2] {
+        [self.x as f32 + self.w as f32 / 2.0, self.y as f32 + self.h as f32 / 2.0]
+    }
+}
+
+/// The padded size of `text` as an image, from GDI; a rough guess when GDI refuses.
+pub fn measure(s: &str, style: &TextStyle) -> (i32, i32) {
+    match text::measure(s, *style) {
+        Ok(m) => (m.size[0] as i32, m.size[1] as i32),
+        Err(_) => (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5),
+    }
+}
+
+/// Text slot `slot` with its image's top-left at `origin` (window pixels).
+pub fn put_text(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, origin: [f32; 2], colour: [f32; 4]) {
+    if s.is_empty() {
+        win.clear_text(slot);
+        return;
+    }
+    let spec = TextSpec { text: s, style, origin, colour, z: Z_TEXT, opacity: 1.0, shadow_colour: [0.0; 4] };
+    if win.set_text(slot, &spec).is_err() {
+        win.clear_text(slot);
+    }
+}
+
+/// Text slot `slot` centred on `centre` (window pixels).
+pub fn put_text_centred(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, centre: [f32; 2], colour: [f32; 4]) {
+    let (w, h) = measure(s, &style);
+    let origin = [(centre[0] - w as f32 / 2.0).round(), (centre[1] - h as f32 / 2.0).round()];
+    put_text(win, slot, s, style, origin, colour);
+}
+
+/// The fill of "today" and the ink on it: the accent, or the system's highlight colours in high contrast.
+pub fn accent(look: &Look, hc: &Hc) -> ([f32; 4], [f32; 4]) {
+    if let Paint::HighContrast(_) = look.paint {
+        (hc.highlight, hc.highlight_text)
+    } else {
+        (ACCENT, ON_ACCENT)
+    }
+}
+
+/// The plan of a popover's one window: `glass` with the menus' corner radius and film.
+pub fn plan(glass: Rect, dpi: u32) -> Plan {
+    Plan { glass, radius: style::px(style::RADIUS, dpi), margin: style::px(style::MARGIN, dpi) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_contains_its_top_left_and_not_its_far_edges() {
+        let r = IRect { x: 10, y: 20, w: 30, h: 40 };
+        assert!(r.contains(10, 20) && r.contains(39, 59));
+        assert!(!r.contains(40, 30) && !r.contains(20, 60) && !r.contains(9, 30));
+        assert_eq!(r.centre(), [25.0, 40.0]);
+        let s = r.shifted([12.0, 12.0]);
+        assert_eq!((s.x, s.y, s.w, s.h), (22.0, 32.0, 30.0, 40.0));
+    }
+
+    #[test]
+    fn a_request_hands_out_its_anchor() {
+        let a = Anchor::Below(Rect { left: 1, top: 2, right: 3, bottom: 4 });
+        assert_eq!(Request::Calendar { anchor: a }.anchor(), a);
+        assert_eq!(Request::About { anchor: a }.anchor(), a);
+    }
+
+    #[test]
+    fn the_latest_request_wins_and_is_taken_once() {
+        let a = Anchor::Point { x: 1, y: 1 };
+        let b = Anchor::Point { x: 2, y: 2 };
+        // No app window in a test: `submit` only keeps the request.
+        submit(Request::Calendar { anchor: a });
+        submit(Request::About { anchor: b });
+        assert_eq!(take_pending(), Some(Request::About { anchor: b }));
+        assert_eq!(take_pending(), None);
+    }
+
+    #[test]
+    fn today_takes_the_accent_and_high_contrast_the_system_highlight() {
+        let hc = Hc { text: [1.0; 4], highlight: [0.0, 1.0, 1.0, 1.0], highlight_text: [0.0, 0.0, 0.0, 1.0], gray: [0.5; 4] };
+        assert_eq!(accent(&Look::default(), &hc), (ACCENT, ON_ACCENT));
+        let look = Look { paint: Paint::HighContrast([0.0; 3]), ..Look::default() };
+        assert_eq!(accent(&look, &hc), (hc.highlight, hc.highlight_text));
+    }
+}
