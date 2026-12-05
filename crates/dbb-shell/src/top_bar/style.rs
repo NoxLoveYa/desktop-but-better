@@ -54,12 +54,15 @@ fn theme_wants_dark(look: &Look) -> bool {
     }
 }
 
-/// The ink to draw with: in high contrast always the theme's (no soft shadows, no guessing); otherwise the wallpaper's
-/// `sampled` ink, or the theme's when the wallpaper could not be read.
-pub fn resolve(look: &Look, sampled: Option<Ink>) -> Ink {
+/// The ink to draw with: in high contrast always the theme's (no soft shadows, no guessing); with a glass background
+/// (`top_bar.background`) the glass scheme's, which in refraction with `glass.scheme = auto` is the one the backdrop's
+/// luma chose (`look.scheme`); otherwise the wallpaper's `sampled` ink, or the theme's when the wallpaper could not be
+/// read.
+pub fn resolve(look: &Look, sampled: Option<Ink>, background: bool) -> Ink {
     let theme = if theme_wants_dark(look) { Ink::Dark } else { Ink::Light };
     match look.paint {
         Paint::HighContrast(_) => theme,
+        _ if background => theme,
         _ => sampled.unwrap_or(theme),
     }
 }
@@ -122,16 +125,29 @@ mod tests {
     fn the_wallpaper_beats_the_theme_and_the_theme_covers_for_a_wallpaper_that_cannot_be_read() {
         let light_theme = look(1.0, Paint::Glass);
         let dark_theme = look(0.0, Paint::Glass);
-        assert_eq!(resolve(&light_theme, Some(Ink::Light)), Ink::Light);
-        assert_eq!(resolve(&dark_theme, Some(Ink::Dark)), Ink::Dark);
-        assert_eq!(resolve(&light_theme, None), Ink::Dark);
-        assert_eq!(resolve(&dark_theme, None), Ink::Light);
+        assert_eq!(resolve(&light_theme, Some(Ink::Light), false), Ink::Light);
+        assert_eq!(resolve(&dark_theme, Some(Ink::Dark), false), Ink::Dark);
+        assert_eq!(resolve(&light_theme, None, false), Ink::Dark);
+        assert_eq!(resolve(&dark_theme, None, false), Ink::Light);
+    }
+
+    #[test]
+    fn a_glass_background_takes_the_glass_scheme_not_the_wallpaper() {
+        // Light glass over a dark wallpaper: dark text; dark glass over a light wallpaper: light text.
+        assert_eq!(resolve(&look(1.0, Paint::Glass), Some(Ink::Light), true), Ink::Dark);
+        assert_eq!(resolve(&look(0.0, Paint::Glass), Some(Ink::Dark), true), Ink::Light);
+        // In refraction `scheme` holds the value the backdrop's luma chose (a cross-fade crosses 0.5).
+        assert_eq!(resolve(&look(0.49, Paint::Glass), None, true), Ink::Light);
+        assert_eq!(resolve(&look(0.5, Paint::Glass), None, true), Ink::Dark);
+        // The tint of "transparency off" is a scheme too; high contrast still follows its window colour.
+        assert_eq!(resolve(&look(1.0, Paint::Tint), Some(Ink::Light), true), Ink::Dark);
+        assert_eq!(resolve(&look(0.0, Paint::HighContrast([1.0; 3])), Some(Ink::Light), true), Ink::Dark);
     }
 
     #[test]
     fn high_contrast_follows_the_window_colour_not_the_wallpaper() {
-        assert_eq!(resolve(&look(0.0, Paint::HighContrast([1.0, 1.0, 1.0])), Some(Ink::Light)), Ink::Dark);
-        assert_eq!(resolve(&look(1.0, Paint::HighContrast([0.0, 0.0, 0.0])), Some(Ink::Dark)), Ink::Light);
+        assert_eq!(resolve(&look(0.0, Paint::HighContrast([1.0, 1.0, 1.0])), Some(Ink::Light), false), Ink::Dark);
+        assert_eq!(resolve(&look(1.0, Paint::HighContrast([0.0, 0.0, 0.0])), Some(Ink::Dark), false), Ink::Light);
         assert_eq!(shadow_rgba(&look(0.0, Paint::HighContrast([0.0; 3])), Ink::Light)[3], 0.0);
     }
 

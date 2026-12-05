@@ -47,6 +47,9 @@ pub mod range {
     /// Size of the dock, the same way. The default gives a glass of about 47 px and icons of about 34 px at 100 %.
     pub const DOCK_SCALE: Num = Num::new(0.4, 1.5, 0.6);
     pub const TOP_BAR_HEIGHT_PX: Num = Num::new(24.0, 64.0, 37.0);
+    /// How opaque the glass strip behind the top bar is, in percent (`top_bar.background_opacity`): 0 shows nothing, 100
+    /// is the dock's glass.
+    pub const TOP_BAR_BACKGROUND_OPACITY: Num = Num::new(0.0, 100.0, 70.0);
     pub const DOCK_HEIGHT_PX: Num = Num::new(40.0, 128.0, 79.0);
     pub const DOCK_ICON_PX: Num = Num::new(24.0, 112.0, 56.0);
     /// Maximum scale of the hovered icon under `dock.hover_effect = "magnify"`. Default is [U: tune].
@@ -204,6 +207,11 @@ pub struct TopBar {
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
     /// Shown only on a machine that has a battery.
     pub battery: bool,
+    /// A full-width glass strip behind the bar's content, in the current `glass.mode` (window glass or refraction). Off:
+    /// the content sits on the wallpaper.
+    pub background: bool,
+    /// Opacity of that strip in percent (`range::TOP_BAR_BACKGROUND_OPACITY`), on top of `glass.opacity`.
+    pub background_opacity: u32,
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -296,6 +304,8 @@ impl Default for TopBar {
             volume: true,
             network: true,
             battery: true,
+            background: false,
+            background_opacity: range::TOP_BAR_BACKGROUND_OPACITY.default as u32,
         }
     }
 }

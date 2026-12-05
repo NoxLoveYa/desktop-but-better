@@ -156,6 +156,25 @@ pub const ROWS: &[Row] = &[
     // Top bar
     row(Page::TopBar, "Bar", "top_bar.enabled", "Show the top bar", "", Control::Toggle),
     row(Page::TopBar, "Bar", "top_bar.height_px", "Height", "", px(range::TOP_BAR_HEIGHT_PX)),
+    row(
+        Page::TopBar,
+        "Background",
+        "top_bar.background",
+        "Glass background",
+        "Put one glass strip behind the whole bar, made the way Appearance > Glass says (Windows glass or refraction). Off: the text sits on the wallpaper.",
+        Control::Toggle,
+    ),
+    Row {
+        gate: Some(Gate { key: "top_bar.background", name: "true" }),
+        ..row(
+            Page::TopBar,
+            "Background",
+            "top_bar.background_opacity",
+            "Opacity",
+            "How strong the strip is: 0 shows nothing, 100 is the look of the dock.",
+            Control::Slider { num: range::TOP_BAR_BACKGROUND_OPACITY, integer: true, unit: " %", decimals: 0, ends: None },
+        )
+    },
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
@@ -269,6 +288,8 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.volume" => Value::Bool(s.top_bar.volume),
         "top_bar.network" => Value::Bool(s.top_bar.network),
         "top_bar.battery" => Value::Bool(s.top_bar.battery),
+        "top_bar.background" => Value::Bool(s.top_bar.background),
+        "top_bar.background_opacity" => Value::Num(f64::from(s.top_bar.background_opacity)),
         "clock.format" => Value::Name(s.clock.format.clone()),
         "clock.seconds" => Value::Bool(s.clock.seconds),
         "dock.enabled" => Value::Bool(s.dock.enabled),
@@ -330,6 +351,8 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "top_bar.volume" => flag(v).map(|b| s.top_bar.volume = b).is_some(),
         "top_bar.network" => flag(v).map(|b| s.top_bar.network = b).is_some(),
         "top_bar.battery" => flag(v).map(|b| s.top_bar.battery = b).is_some(),
+        "top_bar.background" => flag(v).map(|b| s.top_bar.background = b).is_some(),
+        "top_bar.background_opacity" => num_of(key, v).map(|n| s.top_bar.background_opacity = n as u32).is_some(),
         "clock.format" => match v {
             Value::Name(n) if !n.trim().is_empty() => {
                 s.clock.format = n.trim().to_string();
@@ -508,6 +531,25 @@ mod tests {
         assert!(!s.top_bar.battery && s.top_bar.volume && s.top_bar.network);
         assert!(!set(&mut s, "top_bar.battery", &Value::Name("on".into())), "a wrong kind changes nothing");
         assert!(!s.top_bar.battery);
+    }
+
+    #[test]
+    fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_that_waits_for_it() {
+        let (toggle, slider) = (row_of("top_bar.background").unwrap(), row_of("top_bar.background_opacity").unwrap());
+        assert_eq!((toggle.page, toggle.card, slider.page, slider.card), (Page::TopBar, "Background", Page::TopBar, "Background"));
+        assert!(matches!(toggle.control, Control::Toggle));
+        let Control::Slider { num, integer, unit, .. } = slider.control else { panic!("a slider") };
+        assert_eq!((num.min, num.max, num.default, integer, unit), (0.0, 100.0, 70.0, true, " %"));
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "top_bar.background"), Some(Value::Bool(false)), "off by default");
+        assert!(is_enabled(toggle, &s) && !is_enabled(slider, &s), "the slider waits for the switch");
+        assert!(set(&mut s, "top_bar.background", &Value::Bool(true)));
+        assert!(is_enabled(slider, &s));
+        assert!(set(&mut s, "top_bar.background_opacity", &Value::Num(250.0)));
+        assert_eq!(s.top_bar.background_opacity, 100);
+        assert!(set(&mut s, "top_bar.background_opacity", &Value::Num(33.4)));
+        assert_eq!(get(&s, "top_bar.background_opacity"), Some(Value::Num(33.0)));
+        assert!(!set(&mut s, "top_bar.background_opacity", &Value::Bool(true)));
     }
 
     #[test]

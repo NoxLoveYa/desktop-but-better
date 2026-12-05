@@ -557,10 +557,12 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
     }
     let Some(frame) = st.frame.as_ref() else { return };
     let look = *bar.glass().look();
-    let ink = style::resolve(&look, st.ink);
+    let background = settings.top_bar.background;
+    let ink = style::resolve(&look, st.ink, background);
     paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, ink);
     let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
-    if let Err(e) = bar.place_flat(g.window, &areas) {
+    let piece = compose::background(background, g.window.width(), g.strip_h, g.dpi);
+    if let Err(e) = bar.place_flat(g.window, piece, &areas) {
         log::warn!("top bar on {}: {e}", bar.device);
     }
 }

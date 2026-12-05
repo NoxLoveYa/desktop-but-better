@@ -1,15 +1,17 @@
 //! The content of the top bar as pure layout (docs/shell-design.md 6.4 and 12a, `visual-design.md` §2).
 //!
-//! The bar is the macOS menu bar: no glass, no island backgrounds, only glyphs and text over the wallpaper, and a
-//! rounded translucent plate behind the item the pointer is on.
+//! The bar is the macOS menu bar: glyphs and text over the wallpaper (or over one glass strip, `top_bar.background`),
+//! and a rounded translucent plate behind the item the pointer is on.
 //!
 //! ```text
-//! [Windows] Finder  Documents - Projects…        [speaker] [network] [battery 83%]  Fri 4 Dec 21:42  [bell]
-//!   logo    name    title (70 %, ellipsis)         volume    network    battery          clock            notification icon
+//! [Windows] Finder  Documents - Projects…        Fri 4 Dec 21:42        [speaker] [network] [battery 83%] [bell]
+//!   logo    name    title (70 %, ellipsis)      clock, centred on the bar   volume    network    battery    notification icon
 //! ```
 //!
-//! The status items (M3: volume, network and battery now; the chevron later) sit left of the clock, in the order of
-//! `visual-design.md` 4 (chevron, volume, network, battery).
+//! The clock is centred on the bar. The status items (M3: volume, network and battery now; the chevron later) sit in the
+//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (chevron, volume, network, battery).
+//! On a narrow bar the left text is cut first; then the right group gives up items, from the one nearest the clock,
+//! so it never reaches the clock; a clock that would touch the logo is left out.
 //!
 //! [`compose`] turns the texts and the strip size into a [`Frame`]: the glyph boxes, one label per text and the click
 //! areas (which are also the plates), all in window pixels. Text widths come from a [`Measure`] (GDI in the shell, a
@@ -17,7 +19,7 @@
 
 use dbb_win::{glyph::Glyph, text::TextStyle};
 
-use crate::bar::{scale, Rect};
+use crate::bar::{scale, Piece, Rect};
 use crate::battery;
 
 /// Transparent pixels `dbb_win::text` adds on every side of a label image.
@@ -46,8 +48,11 @@ const NETWORK_PX: i32 = 18;
 const BATTERY_PX: i32 = 20;
 /// Between the battery glyph's box and the percentage.
 const BATTERY_GAP: i32 = 2;
-/// The smallest gap between the left group and the clock.
+/// The smallest gap between the clock and what is left of it (the logo, the left text) and right of it (the right group).
 const GROUP_GAP: i32 = 12;
+/// Space between the glass strip (`top_bar.background`) and the edges of the window, and the strip's corner radius.
+const BACKGROUND_INSET: i32 = 2;
+const BACKGROUND_RADIUS: i32 = 10;
 /// A title narrower than this is dropped instead of cut; the same for the app name.
 const MIN_TITLE: i32 = 48;
 const MIN_NAME: i32 = 40;
@@ -206,7 +211,23 @@ pub fn min_strip_h(dpi: u32, measure: &dyn Measure) -> i32 {
     ink + 2 * scale(TEXT_INSET_Y, dpi)
 }
 
-/// Lays out the strip: the left group (logo, name, title) and the right group (clock, bell).
+/// The glass strip behind the bar's content (`top_bar.background`): the whole window less an inset on every side. The
+/// glass window's overlay (hairlines, dark line, film) needs a few pixels of room around a piece (`look::overlay_params`
+/// refuses less than 2), so the strip stops that far short of the screen edge and of the bottom of the reserved strip.
+///
+/// `None` while `top_bar.background` is off: no piece means no glass window resources and no refraction source.
+pub fn background(on: bool, window_w: i32, strip_h: i32, dpi: u32) -> Option<Piece> {
+    on.then(|| strip_piece(window_w, strip_h, dpi))
+}
+
+fn strip_piece(window_w: i32, strip_h: i32, dpi: u32) -> Piece {
+    let inset = scale(BACKGROUND_INSET, dpi).max(2);
+    let rect = Rect { left: inset, top: inset, right: (window_w - inset).max(inset), bottom: (strip_h - inset).max(inset) };
+    let radius = scale(BACKGROUND_RADIUS, dpi).min(rect.height() / 2);
+    Piece { rect, radius }
+}
+
+/// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
 pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
     let Styles { name: name_style, text: text_style } = styles(i.dpi);
@@ -225,60 +246,77 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         opacity,
     };
     let mut areas = Vec::new();
+    let gap = s(GROUP_GAP);
 
-    // --- right group, from the edge: bell, then the clock to its left ---------------------------------------------
+    // --- the logo, the left anchor -----------------------------------------------------------------------------------
+    let logo_plate = plate(edge, edge + logo_px + 2 * pad);
+    let logo = glyph_box(edge + pad, logo_px);
+    areas.push(Area { item: Item::Logo, rect: logo_plate });
+
+    // --- the clock, centred on the bar; left out when the logo would crowd it ---------------------------------------
+    let clock_text = place(measure, &i.clock, text_style);
+    let clock_plate = clock_text.as_ref().and_then(|c| {
+        let w = c.ink_w + 2 * pad;
+        let left = (i.window_w - w) / 2;
+        (left >= logo_plate.right + gap && left + w <= i.window_w - edge).then(|| plate(left, left + w))
+    });
+    let clock_label = clock_text.as_ref().zip(clock_plate).map(|(c, r)| {
+        areas.push(Area { item: Item::Clock, rect: r });
+        label_at(r.left + pad, c, &i.clock, text_style, 1.0)
+    });
+
+    // --- the right group, from the edge inwards: bell, battery, network, volume -----------------------------------
+    // It never reaches the clock (or the logo when there is no clock): an item that does not fit, and every item after
+    // it, is left out.
+    let floor = clock_plate.map_or(logo_plate.right, |r| r.right) + gap;
     let mut right = i.window_w - edge;
-    let bell = i.bell.then(|| {
-        let left = right - bell_px - 2 * pad;
-        areas.push(Area { item: Item::Bell, rect: plate(left, right) });
-        right = left;
+    let mut open = true;
+    let mut take = |width: i32| -> Option<i32> {
+        if !open || right - width < floor {
+            open = false;
+            return None;
+        }
+        right -= width;
+        Some(right)
+    };
+    let bell = i.bell.then(|| take(bell_px + 2 * pad)).flatten().map(|left| {
+        areas.push(Area { item: Item::Bell, rect: plate(left, left + bell_px + 2 * pad) });
         glyph_box(left + pad, bell_px)
     });
-    let clock = place(measure, &i.clock, text_style);
-    let clock_label = clock.as_ref().map(|c| {
-        let left = right - c.ink_w - 2 * pad;
-        areas.push(Area { item: Item::Clock, rect: plate(left, right) });
-        right = left;
-        label_at(left + pad, c, &i.clock, text_style, 1.0)
-    });
-    // The status items left of the clock, from the clock outwards: battery, network, then volume (`visual-design.md` 4).
     let mut battery_text = None;
-    let battery = i.battery.as_ref().map(|b| {
+    let battery = i.battery.as_ref().and_then(|b| {
         // The percentage is part of the item: its plate wraps the glyph and the text. Without a measurable text the
         // item is the glyph alone.
         let text = place(measure, &b.text, text_style);
         let text_w = text.as_ref().map_or(0, |p| p.ink_w + s(BATTERY_GAP));
-        let left = right - battery_px - text_w - 2 * pad;
-        areas.push(Area { item: Item::Battery, rect: plate(left, right) });
-        right = left;
+        let width = battery_px + text_w + 2 * pad;
+        let left = take(width)?;
+        areas.push(Area { item: Item::Battery, rect: plate(left, left + width) });
         if let Some(p) = &text {
             battery_text = Some(label_at(left + pad + battery_px + s(BATTERY_GAP), p, &b.text, text_style, 1.0));
         }
-        (glyph_box(left + pad, battery_px), b.glyph)
+        Some((glyph_box(left + pad, battery_px), b.glyph))
     });
-    let network = i.network.map(|glyph| {
-        let left = right - network_px - 2 * pad;
-        areas.push(Area { item: Item::Network, rect: plate(left, right) });
-        right = left;
-        (glyph_box(left + pad, network_px), glyph)
+    let network = i.network.and_then(|glyph| {
+        let width = network_px + 2 * pad;
+        let left = take(width)?;
+        areas.push(Area { item: Item::Network, rect: plate(left, left + width) });
+        Some((glyph_box(left + pad, network_px), glyph))
     });
-    let volume = i.volume.map(|glyph| {
-        let left = right - volume_px - 2 * pad;
-        areas.push(Area { item: Item::Volume, rect: plate(left, right) });
-        right = left;
-        (glyph_box(left + pad, volume_px), glyph)
+    let volume = i.volume.and_then(|glyph| {
+        let width = volume_px + 2 * pad;
+        let left = take(width)?;
+        areas.push(Area { item: Item::Volume, rect: plate(left, left + width) });
+        Some((glyph_box(left + pad, volume_px), glyph))
     });
-    // `right` is now the left edge of the right group (the window's right edge minus the edge when it is empty).
-    let limit = if bell.is_some() || clock_label.is_some() || volume.is_some() || network.is_some() || battery.is_some() {
-        right - s(GROUP_GAP)
-    } else {
-        i.window_w - edge
-    };
+    let right_group = bell.is_some() || volume.is_some() || network.is_some() || battery.is_some();
 
-    // --- left group: logo, name, title ----------------------------------------------------------------------------
-    let logo_plate = plate(edge, edge + logo_px + 2 * pad);
-    let logo = glyph_box(edge + pad, logo_px);
-    areas.push(Area { item: Item::Logo, rect: logo_plate });
+    // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
+    let limit = match clock_plate {
+        Some(r) => r.left - gap,
+        None if right_group => right - gap,
+        None => i.window_w - edge,
+    };
 
     // Ink of the name starts one padding after the logo's plate; the text ends one padding before the limit.
     let name_x = logo_plate.right + pad;
@@ -418,8 +456,17 @@ mod tests {
         assert_eq!(n.origin[1], 8.0);
     }
 
+    /// Ink end of a label whose text is cut to its style's width.
+    fn ink_end(l: &Label) -> i32 {
+        l.origin[0] as i32 + Fake.image(&l.text, l.style).unwrap()[0] - TEXT_PAD
+    }
+
+    fn all_on() -> Inputs {
+        Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), battery: battery_item("83%"), ..inputs() }
+    }
+
     #[test]
-    fn the_right_group_is_clock_then_bell_at_the_far_edge() {
+    fn the_clock_is_centred_on_the_bar_and_the_bell_is_at_the_far_edge() {
         let f = frame(&inputs());
         let (bell_plate, clock_plate) = (f.area(Item::Bell).unwrap(), f.area(Item::Clock).unwrap());
         // Bell: 16 + 2 * 7 wide, its right edge 8 from the window's.
@@ -427,85 +474,93 @@ mod tests {
         let bell = f.bell.unwrap();
         assert_eq!((bell.width(), bell.height()), (16, 16));
         assert_eq!(bell.left, bell_plate.left + 7);
-        // Clock: 15 chars * 7 + 14, directly left of the bell's plate.
-        assert_eq!(clock_plate.right, bell_plate.left);
-        assert_eq!(clock_plate.width(), 105 + 14);
+        // Clock: 15 chars * 7 + 14 wide, centred: (1920 - 119) / 2.
+        assert_eq!(clock_plate, Rect { left: 900, top: 2, right: 1019, bottom: 35 });
         assert_eq!(f.clock.unwrap().origin[0], (clock_plate.left + 7 - 2) as f32);
+        // An odd window width rounds the plate down.
+        let odd = frame(&Inputs { window_w: 1921, ..inputs() });
+        assert_eq!(odd.area(Item::Clock).unwrap().left, 901);
     }
 
     #[test]
-    fn the_volume_item_sits_left_of_the_clock() {
-        let f = frame(&Inputs { volume: Some(Glyph::Speaker2), ..inputs() });
-        let (clock, volume) = (f.area(Item::Clock).unwrap(), f.area(Item::Volume).unwrap());
-        // 18 + 2 * 7 wide, directly left of the clock's plate; the bell and the clock keep their places.
-        assert_eq!(volume, Rect { left: clock.left - 32, top: 2, right: clock.left, bottom: 35 });
+    fn the_clock_stays_centred_whatever_is_on_the_right() {
+        for (window_w, dpi) in [(1920, 96), (1366, 96), (2560, 144), (3840, 192)] {
+            for mask in 0..16u8 {
+                let i = Inputs {
+                    window_w,
+                    dpi,
+                    strip_h: scale(37, dpi),
+                    bell: mask & 1 != 0,
+                    volume: (mask & 2 != 0).then_some(Glyph::Speaker1),
+                    network: (mask & 4 != 0).then_some(Glyph::Wifi2),
+                    battery: if mask & 8 != 0 { battery_item("5%") } else { None },
+                    ..inputs()
+                };
+                let f = frame(&i);
+                let c = f.area(Item::Clock).expect("room for the clock");
+                assert!((c.left + c.right - window_w).abs() <= 1, "{window_w}@{dpi} mask {mask}: {c:?}");
+                for item in [Item::Bell, Item::Volume, Item::Network, Item::Battery] {
+                    let wanted = match item {
+                        Item::Bell => i.bell,
+                        Item::Volume => i.volume.is_some(),
+                        Item::Network => i.network.is_some(),
+                        _ => i.battery.is_some(),
+                    };
+                    let a = f.area(item);
+                    assert_eq!(a.is_some(), wanted, "{window_w}@{dpi} mask {mask}: {item:?}");
+                    if let Some(a) = a {
+                        assert!(a.left >= c.right + scale(GROUP_GAP, dpi), "{item:?} is right of the clock");
+                    }
+                }
+                for w in f.areas.windows(2) {
+                    assert!(w[0].rect.right <= w[1].rect.left, "plates overlap: {w:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_items_and_the_bell_run_volume_network_battery_bell() {
+        let f = frame(&all_on());
+        let (bell, battery, network, volume) = (f.area(Item::Bell).unwrap(), f.area(Item::Battery).unwrap(), f.area(Item::Network).unwrap(), f.area(Item::Volume).unwrap());
+        // The bell at the far edge, then the battery (20 + 2 + 21 + 2 * 7), the network (18 + 14) and the speaker.
+        assert_eq!(bell.right, 1920 - 8);
+        assert_eq!(battery, Rect { left: bell.left - 57, top: 2, right: bell.left, bottom: 35 });
+        assert_eq!(network, Rect { left: battery.left - 32, top: 2, right: battery.left, bottom: 35 });
+        assert_eq!(volume, Rect { left: network.left - 32, top: 2, right: network.left, bottom: 35 });
+        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
+        assert_eq!(items, [Item::Logo, Item::AppName, Item::Clock, Item::Volume, Item::Network, Item::Battery, Item::Bell]);
         let (glyph_box, glyph) = f.volume.unwrap();
         assert_eq!(glyph, Glyph::Speaker2);
         assert_eq!((glyph_box.width(), glyph_box.height()), (18, 18));
         assert_eq!(glyph_box.left, volume.left + 7);
+        let (glyph_box, glyph) = f.network.unwrap();
+        assert_eq!((glyph, glyph_box.width(), glyph_box.left), (Glyph::Wifi3, 18, network.left + 7));
+        // The status items move neither the clock nor the bell.
         let without = frame(&inputs());
         assert_eq!(f.area(Item::Clock), without.area(Item::Clock));
         assert_eq!(f.area(Item::Bell), without.area(Item::Bell));
-        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
-        assert_eq!(items, [Item::Logo, Item::AppName, Item::Volume, Item::Clock, Item::Bell]);
-        assert!(without.volume.is_none() && without.area(Item::Volume).is_none());
-    }
-
-    #[test]
-    fn the_title_is_cut_before_the_volume_item() {
-        let long = "x".repeat(1000);
-        let f = frame(&Inputs { volume: Some(Glyph::Speaker3), title: Some(long), ..inputs() });
-        let title = f.title.as_ref().expect("a title with room is shown");
-        let width = Fake.image(&title.text, title.style).unwrap()[0];
-        let ink_end = title.origin[0] as i32 + width - TEXT_PAD;
-        assert!(ink_end + PAD_X + GROUP_GAP <= f.area(Item::Volume).unwrap().left, "{ink_end}");
-    }
-
-    #[test]
-    fn the_network_item_sits_between_the_volume_item_and_the_clock() {
-        let f = frame(&Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), ..inputs() });
-        let (clock, network, volume) = (f.area(Item::Clock).unwrap(), f.area(Item::Network).unwrap(), f.area(Item::Volume).unwrap());
-        // 18 + 2 * 7 wide each, directly left of the clock's plate, the speaker left of the network item.
-        assert_eq!(network, Rect { left: clock.left - 32, top: 2, right: clock.left, bottom: 35 });
-        assert_eq!(volume, Rect { left: network.left - 32, top: 2, right: network.left, bottom: 35 });
-        let (glyph_box, glyph) = f.network.unwrap();
-        assert_eq!(glyph, Glyph::Wifi3);
-        assert_eq!((glyph_box.width(), glyph_box.height()), (18, 18));
-        assert_eq!(glyph_box.left, network.left + 7);
-        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
-        assert_eq!(items, [Item::Logo, Item::AppName, Item::Volume, Item::Network, Item::Clock, Item::Bell]);
-        // The network item alone moves nothing else.
+        assert!(without.volume.is_none() && without.network.is_none() && without.area(Item::Volume).is_none());
+        // Each alone sits next to the bell.
         let alone = frame(&Inputs { network: Some(Glyph::Ethernet), ..inputs() });
-        assert_eq!(alone.area(Item::Clock), f.area(Item::Clock));
-        assert_eq!(alone.area(Item::Network), f.area(Item::Network));
-        assert!(alone.volume.is_none() && frame(&inputs()).network.is_none());
-        assert!(frame(&inputs()).area(Item::Network).is_none());
+        assert_eq!(alone.area(Item::Network).unwrap().right, alone.area(Item::Bell).unwrap().left);
     }
 
     #[test]
-    fn the_title_is_cut_before_the_leftmost_status_item() {
+    fn the_title_is_cut_before_the_clock_not_before_the_status_items() {
         let long = "x".repeat(1000);
-        let f = frame(&Inputs { volume: Some(Glyph::Speaker3), network: Some(Glyph::Wifi1), title: Some(long), ..inputs() });
+        let f = frame(&Inputs { title: Some(long), ..all_on() });
         let title = f.title.as_ref().expect("a title with room is shown");
-        let width = Fake.image(&title.text, title.style).unwrap()[0];
-        let ink_end = title.origin[0] as i32 + width - TEXT_PAD;
-        assert!(ink_end + PAD_X + GROUP_GAP <= f.area(Item::Volume).unwrap().left, "{ink_end}");
-        // Without the volume item the network item is the one it stays clear of.
-        let f = frame(&Inputs { network: Some(Glyph::Wifi1), title: Some("x".repeat(1000)), ..inputs() });
-        let title = f.title.as_ref().unwrap();
-        let width = Fake.image(&title.text, title.style).unwrap()[0];
-        assert!(title.origin[0] as i32 + width - TEXT_PAD + PAD_X + GROUP_GAP <= f.area(Item::Network).unwrap().left);
+        assert!(title.style.max_width.is_some());
+        assert!(ink_end(title) + PAD_X + GROUP_GAP <= f.area(Item::Clock).unwrap().left);
+        // The right group is not what it stays clear of: the text may not reach it either way.
+        assert!(ink_end(title) < f.area(Item::Volume).unwrap().left);
     }
 
     #[test]
-    fn the_battery_item_sits_between_the_network_item_and_the_clock() {
-        let f = frame(&Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), battery: battery_item("83%"), ..inputs() });
-        let (clock, battery, network, volume) = (f.area(Item::Clock).unwrap(), f.area(Item::Battery).unwrap(), f.area(Item::Network).unwrap(), f.area(Item::Volume).unwrap());
-        // 20 (glyph) + 2 (gap) + 21 (three characters) + 2 * 7 wide, directly left of the clock's plate; then the network
-        // item and the speaker (`visual-design.md` 4: volume, network, battery).
-        assert_eq!(battery, Rect { left: clock.left - 57, top: 2, right: clock.left, bottom: 35 });
-        assert_eq!(network.right, battery.left);
-        assert_eq!(volume.right, network.left);
+    fn the_battery_item_wraps_the_glyph_and_the_text() {
+        let f = frame(&all_on());
+        let battery = f.area(Item::Battery).unwrap();
         let (glyph_box, glyph) = f.battery.unwrap();
         assert_eq!(glyph, Glyph::Battery4);
         assert_eq!((glyph_box.width(), glyph_box.height()), (20, 20));
@@ -517,8 +572,6 @@ mod tests {
         assert_eq!(text.opacity, 1.0);
         // The ink of the text ends one padding before the plate's end.
         assert_eq!(text.origin[0] as i32 + TEXT_PAD + 21 + PAD_X, battery.right);
-        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
-        assert_eq!(items, [Item::Logo, Item::AppName, Item::Volume, Item::Network, Item::Battery, Item::Clock, Item::Bell]);
         // The battery item moves neither the clock nor the bell.
         let without = frame(&Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), ..inputs() });
         assert_eq!(f.area(Item::Clock), without.area(Item::Clock));
@@ -537,15 +590,6 @@ mod tests {
         let nine = frame(&Inputs { battery: battery_item("9%"), bell: false, clock: String::new(), ..inputs() });
         assert_eq!(nine.area(Item::Battery).unwrap().width(), 20 + 2 + 14 + 14);
         assert_eq!(nine.area(Item::Battery).unwrap().right, plate.right);
-    }
-
-    #[test]
-    fn the_title_is_cut_before_the_battery_item_when_it_is_the_leftmost() {
-        let long = "x".repeat(1000);
-        let f = frame(&Inputs { battery: battery_item("83%"), title: Some(long), ..inputs() });
-        let title = f.title.as_ref().expect("a title with room is shown");
-        let width = Fake.image(&title.text, title.style).unwrap()[0];
-        assert!(title.origin[0] as i32 + width - TEXT_PAD + PAD_X + GROUP_GAP <= f.area(Item::Battery).unwrap().left);
     }
 
     #[test]
@@ -587,10 +631,11 @@ mod tests {
     }
 
     #[test]
-    fn without_the_bell_the_clock_takes_the_far_edge() {
-        let f = frame(&Inputs { bell: false, ..inputs() });
+    fn without_the_bell_the_clock_stays_in_the_middle_and_the_status_items_take_the_far_edge() {
+        let f = frame(&Inputs { bell: false, ..all_on() });
         assert!(f.bell.is_none() && f.area(Item::Bell).is_none());
-        assert_eq!(f.area(Item::Clock).unwrap().right, 1920 - 8);
+        assert_eq!(f.area(Item::Clock), frame(&inputs()).area(Item::Clock));
+        assert_eq!(f.area(Item::Battery).unwrap().right, 1920 - 8);
     }
 
     #[test]
@@ -603,15 +648,14 @@ mod tests {
             assert!(title.style.max_width.is_some(), "the title is cut by an ellipsis");
             assert_eq!(title.text, long, "the text is untouched; the rasteriser cuts it");
             // The label reaches the group gap before the clock's plate and no further.
-            let width = Fake.image(&title.text, title.style).unwrap()[0];
-            let ink_end = title.origin[0] as i32 + width - TEXT_PAD;
+            let ink_end = ink_end(&title);
             assert!(ink_end + scale(PAD_X, dpi) + scale(GROUP_GAP, dpi) <= clock.left, "{window_w}@{dpi}: {ink_end} vs {clock:?}");
         }
     }
 
     #[test]
     fn a_title_that_would_be_a_stub_is_dropped_and_the_name_stays() {
-        let i = Inputs { window_w: 600, title: Some("x".repeat(100)), ..inputs() };
+        let i = Inputs { window_w: 600, title: Some("x".repeat(100)), ..all_on() };
         let mut saw_cut = false;
         let mut saw_dropped = false;
         for w in (200..=1200).step_by(2) {
@@ -620,11 +664,45 @@ mod tests {
                 saw_cut |= t.style.max_width.is_some();
             }
             saw_dropped |= f.name.is_some() && f.title.is_none();
-            if let Some(n) = f.area(Item::AppName) {
-                assert!(n.right + GROUP_GAP <= f.area(Item::Clock).unwrap().left, "w {w}: the name reaches the clock");
+            if let (Some(n), Some(c)) = (f.area(Item::AppName), f.area(Item::Clock)) {
+                assert!(n.right + GROUP_GAP <= c.left, "w {w}: the name reaches the clock");
             }
         }
         assert!(saw_cut && saw_dropped);
+    }
+
+    #[test]
+    fn on_a_narrow_bar_the_right_group_gives_up_items_but_never_touches_the_clock() {
+        let i = Inputs { title: Some("x".repeat(100)), ..all_on() };
+        let (mut saw_all, mut saw_partial, mut saw_no_clock) = (false, false, false);
+        for w in 100..=1400 {
+            let f = frame(&Inputs { window_w: w, ..i.clone() });
+            let group = [Item::Volume, Item::Network, Item::Battery, Item::Bell];
+            let shown: Vec<bool> = group.iter().map(|g| f.area(*g).is_some()).collect();
+            // Items drop from the clock outwards: what is shown is a run that ends at the bell.
+            for k in 0..3 {
+                assert!(!shown[k] || shown[k + 1], "w {w}: {shown:?}");
+            }
+            saw_all |= shown.iter().all(|s| *s);
+            saw_partial |= shown.iter().any(|s| *s) && !shown.iter().all(|s| *s);
+            for w2 in f.areas.windows(2) {
+                assert!(w2[0].rect.right <= w2[1].rect.left, "w {w}: plates overlap: {w2:?}");
+            }
+            match f.area(Item::Clock) {
+                Some(c) => {
+                    assert!((c.left + c.right - w).abs() <= 1, "w {w}: the clock is centred");
+                    for a in f.areas.iter().filter(|a| a.item != Item::Clock) {
+                        let apart = if a.rect.right <= c.left { c.left - a.rect.right } else { a.rect.left - c.right };
+                        assert!(apart >= GROUP_GAP, "w {w}: {:?} is {apart} px from the clock", a.item);
+                    }
+                    for l in [&f.name, &f.title].into_iter().flatten() {
+                        assert!(ink_end(l) + PAD_X + GROUP_GAP <= c.left, "w {w}: the left text reaches the clock");
+                    }
+                }
+                None => saw_no_clock = true,
+            }
+        }
+        assert!(saw_all && saw_partial && saw_no_clock);
     }
 
     #[test]
@@ -638,8 +716,10 @@ mod tests {
 
     #[test]
     fn a_very_narrow_bar_keeps_the_logo() {
-        let f = frame(&Inputs { window_w: 200, ..inputs() });
+        let f = frame(&Inputs { window_w: 120, ..inputs() });
         assert!(f.area(Item::Logo).is_some() && f.name.is_none() && f.title.is_none());
+        // The clock would touch the logo: it is left out, the bell stays.
+        assert!(f.clock.is_none() && f.area(Item::Clock).is_none() && f.area(Item::Bell).is_some());
     }
 
     #[test]
@@ -736,6 +816,21 @@ mod tests {
             }
         }
         assert_eq!(min_strip_h(96, &Nothing), 6);
+    }
+
+    #[test]
+    fn the_background_strip_spans_the_bar_less_the_inset_the_overlay_needs() {
+        let p = background(true, 1920, 37, 96).expect("a piece while the background is on");
+        assert_eq!(p.rect, Rect { left: 2, top: 2, right: 1918, bottom: 35 });
+        assert_eq!(p.radius, 10);
+        assert!(background(false, 1920, 37, 96).is_none(), "no piece while it is off: no glass, no source");
+        // Every scale keeps at least the 2 px the overlay's dark line needs, and a radius the strip can hold.
+        for dpi in [24, 48, 72, 96, 144, 192, 288] {
+            let strip_h = scale(37, dpi);
+            let p = background(true, 2560, strip_h, dpi).unwrap();
+            assert!(p.rect.left >= 2 && p.rect.top >= 2 && 2560 - p.rect.right >= 2 && strip_h - p.rect.bottom >= 2, "dpi {dpi}: {p:?}");
+            assert!(p.rect.width() > 0 && p.rect.height() > 0 && p.radius <= p.rect.height() / 2, "dpi {dpi}: {p:?}");
+        }
     }
 
     #[test]

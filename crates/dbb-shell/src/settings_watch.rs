@@ -50,6 +50,13 @@ pub fn plan(keys: &[String]) -> Apply {
             "dock.label_weight" | "dock.label_px" | "dock.label_shadow" | "dock.label_style" | "dock.label_offset_px" => {
                 a.layout = true
             }
+            // The glass strip behind the top bar: the piece appears or goes in the layout pass, its opacity is part of the
+            // top bar's look.
+            "top_bar.background" => {
+                a.layout = true;
+                a.look = true
+            }
+            "top_bar.background_opacity" => a.look = true,
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }
@@ -188,6 +195,12 @@ mod tests {
         let mut new = old.clone();
         new.glass.mode = dbb_config::GlassMode::Refraction;
         assert_eq!(changed_keys(&old, &new), keys(&["glass.mode"]));
+    }
+
+    #[test]
+    fn the_top_bar_background_places_its_glass_and_both_keys_restyle() {
+        assert_eq!(plan(&keys(&["top_bar.background"])), Apply { layout: true, look: true, ..Apply::default() });
+        assert_eq!(plan(&keys(&["top_bar.background_opacity"])), Apply { look: true, ..Apply::default() });
     }
 
     #[test]
