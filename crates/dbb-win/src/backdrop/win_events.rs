@@ -138,7 +138,7 @@ type Handler = Box<dyn FnMut(Event)>;
 pub enum Scope {
     /// Every window of the system (`EVENT_OBJECT_LOCATIONCHANGE` alone is hundreds of callbacks a second).
     All,
-    /// The foreground change from everywhere; everything else (show, hide, destroy, cloak, minimise, location) only
+    /// The foreground change from everywhere; everything else (show, hide, destroy, cloak, minimise, move/size end) only
     /// from the thread of the foreground window. The hooks for that thread are made again at every foreground
     /// change. For a watcher that cares about the foreground window alone (fullscreen detection).
     Foreground,
@@ -160,10 +160,14 @@ struct Follow {
 }
 
 /// Event ranges that only the foreground thread's windows report to a [`Scope::Foreground`] watcher.
+///
+/// No `EVENT_OBJECT_LOCATIONCHANGE` (owner decision 2026-12-05): a busy foreground window (a Chromium app) sends
+/// hundreds a second. Fullscreen changes come from `ABN_FULLSCREENAPP`, the foreground change, show/hide and the end
+/// of a move or resize instead.
 const FOREGROUND_RANGES: [(u32, u32); 4] = [
+    (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
     (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
     (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-    (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
     (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
 ];
 
