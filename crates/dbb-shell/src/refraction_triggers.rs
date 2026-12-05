@@ -25,8 +25,23 @@ use windows::{
 pub const WM_POWERBROADCAST: u32 = 0x0218;
 /// `wParam` of `WM_POWERBROADCAST` for a power setting that changed (`lParam` points at a `POWERBROADCAST_SETTING`).
 pub const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+/// `wParam` of `WM_POWERBROADCAST`: the machine is about to sleep.
+pub const PBT_APMSUSPEND: usize = 0x0004;
+/// `wParam` of `WM_POWERBROADCAST`: it woke after a user action (`PBT_APMRESUMEAUTOMATIC` comes first for every wake).
+pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
+/// `wParam` of `WM_POWERBROADCAST`: it woke up.
+pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 /// `WM_WTSSESSION_CHANGE`.
 pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+
+/// A sleep (`Some(false)`) or a wake-up (`Some(true)`) from the `wParam` of `WM_POWERBROADCAST`; `None` for the rest.
+pub fn sleep_change(wparam: usize) -> Option<bool> {
+    match wparam {
+        PBT_APMSUSPEND => Some(false),
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Some(true),
+        _ => None,
+    }
+}
 
 /// `GUID_POWER_SAVING_STATUS`: energy saver on or off (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
 const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
@@ -124,6 +139,15 @@ mod tests {
         assert_eq!(energy_saver_from(&GUID::from_u128(7), &1u32.to_le_bytes()), None, "another setting");
         // SAFETY: a null pointer is allowed by the contract.
         assert_eq!(unsafe { energy_saver_of(0) }, None);
+    }
+
+    #[test]
+    fn sleep_and_wake_are_told_apart_from_the_other_power_events() {
+        assert_eq!(sleep_change(PBT_APMSUSPEND), Some(false));
+        assert_eq!(sleep_change(PBT_APMRESUMEAUTOMATIC), Some(true));
+        assert_eq!(sleep_change(PBT_APMRESUMESUSPEND), Some(true));
+        assert_eq!(sleep_change(PBT_POWERSETTINGCHANGE), None);
+        assert_eq!(sleep_change(0x000A), None, "PBT_APMPOWERSTATUSCHANGE");
     }
 
     #[test]

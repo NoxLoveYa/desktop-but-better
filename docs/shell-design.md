@@ -156,6 +156,19 @@ that time, and a UI that makes the device on its own thread would block for it.
   (`WARM_SLOW_MS`) the UI logs it once; at 60 s (`WARM_FATAL_MS`) it leaves with exit code 1, the guard counts a crash
   and respawns or gives up and restores. A hung UI thread is covered by the guard: no `DBB_UI_READY` within 90 s
   (`UI_READY_TIMEOUT_MS`) terminates the UI the same way.
+- "A bar is visible" is checked at the end of every layout (`finish_layout`: the first one, the retry after explorer's
+  tray hung, `TaskbarCreated`, a monitor change) and at the end of the GPU warm-up, so a bar shown late still reports.
+  "No bar to wait for" is decided from what the settings ask for (`monitors::none_wanted`), never from how many bars
+  exist: bars wanted but none made (every `create_bar` failed, no monitor) send nothing, and the guard's 90 s timeout
+  restarts the UI or gives up and restores.
+- The guard's 90 s and the UI's 4 s / 60 s warm-up deadlines start over at a resume from sleep (`UiWait::resumed`,
+  `WM_POWERBROADCAST`), because the tick count includes the time asleep.
+- A GPU warm-up that fails (error, panic, no thread) is started again once on the worker; the second failure ends the
+  UI with exit code 1. No device is ever made on the UI thread during start-up. Left as it was: a device lost after
+  start-up is rebuilt on the UI thread (the bars are visible by then), and a warm device that cannot present to the
+  first window is replaced by one made on that thread (its driver is warm by then).
+- Known gap: after a UI crash the Windows taskbar is shown again (`ui_down`), but the auto-hide setting the guard wrote
+  before the crash stays until the next hide sweep (`sweep.rs`), so the taskbar can be auto-hidden during the wait. Left as is.
 - Not done: the bars register their app-bar strips as before, so during a slow GPU start the top and bottom strips are
   reserved and empty next to the visible Windows taskbar.
 

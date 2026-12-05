@@ -176,7 +176,12 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
                 self.request_check(&mut fx);
                 self.request_sweep(&mut fx);
             }
-            Event::Resume => self.request_sweep(&mut fx),
+            Event::Resume => {
+                // The time asleep is not the UI's start-up time (`GetTickCount64` counts it). The sent power message comes
+                // before the OS timer's `WM_TIMER`, so the deadline is moved before it can be checked.
+                self.ui_wait.resumed(now);
+                self.request_sweep(&mut fx);
+            }
             Event::Show if self.reveal.is_active() => self.focus_for_reveal(now),
             // 3.7: nothing is hidden while the UI shows no bar, so a show is nobody's fight with us.
             Event::Show if self.ui_wait.is_waiting() => {}
@@ -1316,6 +1321,20 @@ mod tests {
         assert!(w.borrow().visible[0], "the Windows taskbar was never hidden");
         assert_eq!(r.next_deadline(), None);
         assert!(!r.handle(Event::Timer, deadline + 1).kill_ui, "once");
+    }
+
+    #[test]
+    fn a_resume_during_the_start_gives_the_ui_a_new_deadline() {
+        let w = world(false, 1);
+        let mut r = waiting_guard(&w);
+        // The machine slept through the first deadline (100 + 90 s) and wakes at 500 s.
+        let woke = 500_000;
+        assert!(!r.handle(Event::Resume, woke).kill_ui);
+        let deadline = woke + crate::supervise::UI_READY_TIMEOUT_MS;
+        assert_eq!(r.next_deadline(), Some(deadline));
+        assert!(!r.handle(Event::Timer, deadline - 1).kill_ui, "a healthy UI is not killed at the resume");
+        assert!(r.handle(Event::Timer, deadline).kill_ui, "a UI still without a bar after the full wait is");
+        assert!(w.borrow().visible[0], "the Windows taskbar stayed all along");
     }
 
     #[test]

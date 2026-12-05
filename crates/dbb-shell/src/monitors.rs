@@ -159,6 +159,14 @@ pub fn wanted(monitors: &[MonitorDesc], policy: &Policy, dock_now: Option<&str>)
     Wanted { top_bars, docks }
 }
 
+/// The settings ask for no bar at all (both disabled) while there are monitors: the guard has nothing to wait for. With no
+/// monitor (none attached, `--only-monitor` matching nothing) the answer is `false`: no bar could show, which is not the
+/// user's choice, so the Windows taskbar stays.
+pub fn none_wanted(monitors: &[MonitorDesc], policy: &Policy, dock_now: Option<&str>) -> bool {
+    let w = wanted(monitors, policy, dock_now);
+    !monitors.is_empty() && w.top_bars.is_empty() && w.docks.is_empty()
+}
+
 /// What to do with the dock bars that exist (`have`, by device) to reach the ones wanted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DockPlan {
@@ -304,6 +312,16 @@ mod tests {
 
     const ALL: Policy =
         Policy { top_bar_enabled: true, monitors: Monitors::All, dock_enabled: true, dock_monitor: DockMonitor::Primary };
+
+    #[test]
+    fn the_guard_waits_for_a_bar_unless_the_settings_ask_for_none() {
+        let off = Policy { top_bar_enabled: false, dock_enabled: false, ..ALL };
+        assert!(none_wanted(&two(), &off, None), "both bars disabled: nothing to wait for");
+        assert!(!none_wanted(&two(), &Policy { top_bar_enabled: true, ..off }, None));
+        assert!(!none_wanted(&two(), &Policy { dock_enabled: true, ..off }, None));
+        assert!(!none_wanted(&[], &off, None), "no monitor (none attached, --only-monitor matched nothing): not the user's choice");
+        assert!(!none_wanted(&[], &ALL, None));
+    }
 
     #[test]
     fn nothing_changed_means_no_changes_even_when_the_handles_did() {

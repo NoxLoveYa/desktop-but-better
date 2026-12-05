@@ -18,7 +18,8 @@ pub const MSG_APPBAR_CHANGED: &str = "DBB_APPBAR_CHANGED";
 pub const MSG_QUIT_ALL: &str = "DBB_QUIT_ALL";
 pub const MSG_REVEAL_TASKBAR: &str = "DBB_REVEAL_TASKBAR";
 /// Posted by the UI once at least one of its bars is visible (or it has none to show). Until then the guard keeps the
-/// Windows taskbar shown (3.7). `wParam` = the HWND of a bar of the UI (the guard checks its process).
+/// Windows taskbar shown (3.7). `wParam` = the HWND of the UI's hidden app window (`App::hwnd`, not a bar; the guard
+/// checks its process).
 pub const MSG_UI_READY: &str = "DBB_UI_READY";
 
 /// File name of the UI, looked up next to `dbb.exe`.
@@ -124,7 +125,8 @@ pub enum UiMsg {
     /// the focus), [`REVEAL_ON_POINT`] = show it and focus the taskbar on the monitor of the point in `lParam`
     /// ([`pack_point`]).
     RevealTaskbar { on: bool, point: Option<Point> },
-    /// `DBB_UI_READY`: `wParam` = HWND of a bar of the UI; the UI shows something now, so the Windows taskbar may go.
+    /// `DBB_UI_READY`: `wParam` = HWND of the UI's hidden app window (not a bar); the UI shows something now, so the
+    /// Windows taskbar may go.
     UiReady(isize),
     /// Not a message of the UI: the foreground hook (installed only during a reveal) saw this window take the
     /// foreground. Posted by the hook callback, so it never touches the guard's state itself.
@@ -231,6 +233,14 @@ impl UiWait {
     /// The UI process started at `now`.
     pub fn started(&mut self, now: u64) {
         *self = Self::Starting { deadline: now.saturating_add(UI_READY_TIMEOUT_MS) };
+    }
+
+    /// The machine woke up at `now`. `GetTickCount64` counts the time asleep, so a sleep during the UI's start would end
+    /// the 90 s at the resume and kill a healthy UI: the wait starts over. Nothing changes without a UI that is starting.
+    pub fn resumed(&mut self, now: u64) {
+        if matches!(self, Self::Starting { .. }) {
+            self.started(now);
+        }
     }
 
     /// The UI process is gone (exit, crash, kill): the taskbar is needed until the next one shows a bar.
@@ -448,6 +458,29 @@ mod tests {
         assert!(w.is_waiting());
         w.started(5_000);
         assert!(w.ready(), "the next UI ends it");
+    }
+
+    #[test]
+    fn a_sleep_during_the_start_does_not_count_against_the_ui() {
+        let mut w = UiWait::default();
+        w.resumed(5_000);
+        assert!(!w.is_waiting(), "no UI: nothing to restart");
+        w.started(1_000);
+        // Slept from 2 s to 600 s: without the restart the deadline (91 s) would have passed.
+        w.resumed(600_000);
+        assert_eq!(w.deadline(), Some(600_000 + UI_READY_TIMEOUT_MS));
+        assert!(!w.expire(600_000 + UI_READY_TIMEOUT_MS - 1));
+        // A UI that is down or ready is not touched.
+        let mut down = UiWait::default();
+        down.started(0);
+        down.down();
+        down.resumed(10);
+        assert_eq!(down.deadline(), None);
+        let mut ready = UiWait::default();
+        ready.started(0);
+        ready.ready();
+        ready.resumed(10);
+        assert!(!ready.is_waiting());
     }
 
     #[test]
