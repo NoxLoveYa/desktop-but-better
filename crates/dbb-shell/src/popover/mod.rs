@@ -5,6 +5,7 @@
 //! ```text
 //! calendar.rs   Calendar    the clock's popover: month grid in the locale's week, today in the accent, previous/next
 //! about.rs      About       name, version, licence, links to CREDITS.md and the source
+//! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! ```
 //!
 //! # Flow
@@ -16,6 +17,7 @@
 
 pub mod about;
 pub mod calendar;
+pub mod volume;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -48,6 +50,7 @@ pub(crate) const VK_ESCAPE: u32 = 0x1B;
 pub(crate) const VK_SPACE: u32 = 0x20;
 pub(crate) const VK_PRIOR: u32 = 0x21;
 pub(crate) const VK_NEXT: u32 = 0x22;
+pub(crate) const VK_END: u32 = 0x23;
 pub(crate) const VK_HOME: u32 = 0x24;
 pub(crate) const VK_LEFT: u32 = 0x25;
 pub(crate) const VK_UP: u32 = 0x26;
@@ -72,12 +75,14 @@ pub enum Request {
     Calendar { anchor: Anchor },
     /// Name, version, licence and links, under the dbb menu's item.
     About { anchor: Anchor },
+    /// Mute, slider and output devices, under the volume item.
+    Volume { anchor: Anchor },
 }
 
 impl Request {
     pub fn anchor(&self) -> Anchor {
         match *self {
-            Request::Calendar { anchor } | Request::About { anchor } => anchor,
+            Request::Calendar { anchor } | Request::About { anchor } | Request::Volume { anchor } => anchor,
         }
     }
 }
@@ -122,6 +127,7 @@ pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), St
         let mut content: Box<dyn popup::Content> = match request {
             Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
             Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, credits.clone())),
+            Request::Volume { .. } => Box::new(volume::Volume::new(anchor, work, dpi)),
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
@@ -261,6 +267,7 @@ mod tests {
         let a = Anchor::Below(Rect { left: 1, top: 2, right: 3, bottom: 4 });
         assert_eq!(Request::Calendar { anchor: a }.anchor(), a);
         assert_eq!(Request::About { anchor: a }.anchor(), a);
+        assert_eq!(Request::Volume { anchor: a }.anchor(), a);
     }
 
     #[test]

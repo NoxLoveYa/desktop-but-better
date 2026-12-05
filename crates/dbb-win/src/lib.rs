@@ -5,6 +5,7 @@
 //! `dbb-glass` draws the glass and knows no operating system. This crate is everything around
 //! it that does:
 //!
+//! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
 //! * [`dpi`]: per-monitor DPI awareness v2, so every rectangle is in physical pixels.
 //! * [`window`]: window rectangles, cloak and hide, visibility, display affinity (read only),
 //!   the window under a point. Functions take an `HWND`, not a winit window; [`window::hwnd_of`]
@@ -34,6 +35,7 @@
 
 #![cfg(windows)]
 
+pub mod audio;
 pub mod backdrop;
 pub mod clock;
 pub mod comp;

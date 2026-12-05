@@ -13,6 +13,9 @@ pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+/// `WM_MOUSEWHEEL`: the input window forwards it with the wheel delta (a signed 16-bit value) in `lParam`, not the
+/// position the system sends: the item is the one the pointer is hovering.
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -27,6 +30,8 @@ pub enum Pointer {
     Leave,
     Down(Button, i32, i32),
     Up(Button, i32, i32),
+    /// The wheel turned by this delta (120 per notch; positive: away from the user).
+    Wheel(i32),
 }
 
 /// The pointer event of mouse message `msg` whose client position is packed in `lparam` (two signed 16-bit words, as
@@ -34,6 +39,7 @@ pub enum Pointer {
 pub fn decode(msg: u32, lparam: isize) -> Option<Pointer> {
     let (x, y) = (i32::from(lparam as i16), i32::from((lparam >> 16) as i16));
     Some(match msg {
+        WM_MOUSEWHEEL => Pointer::Wheel(x),
         WM_MOUSEMOVE => Pointer::Move(x, y),
         WM_MOUSELEAVE => Pointer::Leave,
         WM_LBUTTONDOWN => Pointer::Down(Button::Left, x, y),
@@ -51,6 +57,8 @@ pub struct Outcome {
     pub redraw: bool,
     /// A click: the button went down and up on this item.
     pub click: Option<(Button, Item)>,
+    /// The wheel turned over this item (the one under the pointer): the item and the delta.
+    pub wheel: Option<(Item, i32)>,
 }
 
 /// Hover and press state of one bar.
@@ -69,6 +77,8 @@ impl State {
             Pointer::Move(x, y) => self.hover = item_at(x, y),
             // Leaving the window cancels a press: its button-up would not reach us (no capture).
             Pointer::Leave => *self = State::default(),
+            // The wheel changes neither hover nor press; the hover is where the pointer was last seen on an item.
+            Pointer::Wheel(delta) => out.wheel = self.hover.map(|item| (item, delta)),
             Pointer::Down(button, x, y) => {
                 self.hover = item_at(x, y);
                 self.pressed = self.hover.map(|item| (button, item));
@@ -111,7 +121,7 @@ mod tests {
     #[test]
     fn moving_over_an_item_hovers_it_and_leaving_clears_it() {
         let mut s = State::default();
-        assert_eq!(s.apply(Pointer::Move(10, 5), at), Outcome { redraw: true, click: None });
+        assert_eq!(s.apply(Pointer::Move(10, 5), at), Outcome { redraw: true, ..Outcome::default() });
         assert_eq!(s.hover, Some(Item::Logo));
         assert!(!s.apply(Pointer::Move(20, 5), at).redraw, "still the same item: nothing to draw");
         assert!(s.apply(Pointer::Move(70, 5), at).redraw);
@@ -193,5 +203,29 @@ mod tests {
         assert_eq!(decode(WM_RBUTTONUP, lp(1, 2)), Some(Pointer::Up(Button::Right, 1, 2)));
         assert_eq!(decode(WM_MOUSELEAVE, 0), Some(Pointer::Leave));
         assert_eq!(decode(0x0100, 0), None);
+    }
+
+    #[test]
+    fn a_wheel_message_carries_its_delta_not_a_position() {
+        assert_eq!(decode(WM_MOUSEWHEEL, 120), Some(Pointer::Wheel(120)));
+        assert_eq!(decode(WM_MOUSEWHEEL, -120), Some(Pointer::Wheel(-120)));
+        assert_eq!(decode(WM_MOUSEWHEEL, 30), Some(Pointer::Wheel(30)));
+        // The forwarder sign-extends a 16-bit delta into the pointer-sized `lParam`.
+        assert_eq!(decode(WM_MOUSEWHEEL, -240_isize), Some(Pointer::Wheel(-240)));
+    }
+
+    #[test]
+    fn the_wheel_acts_on_the_hovered_item_and_changes_no_state() {
+        let mut s = State::default();
+        assert_eq!(s.apply(Pointer::Wheel(120), at), Outcome::default(), "over nothing");
+        s.apply(Pointer::Move(10, 5), at);
+        let before = s;
+        let out = s.apply(Pointer::Wheel(-120), at);
+        assert_eq!(out, Outcome { redraw: false, click: None, wheel: Some((Item::Logo, -120)) });
+        assert_eq!(s, before);
+        // A wheel turned during a press does not click.
+        s.apply(Pointer::Down(Button::Left, 10, 5), at);
+        assert_eq!(s.apply(Pointer::Wheel(120), at).click, None);
+        assert_eq!(s.pressed_item(), Some(Item::Logo));
     }
 }

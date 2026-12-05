@@ -502,7 +502,7 @@ applies the difference. No polling.
 | `dock.pins_imported` | false | bool (set by the first taskbar pin sync; the sync runs every start, `docs/taskbar-pins.md`) | no |
 | `dock.windows_pins` | `[]` | `[string]` keys of the Windows pins the last sync put in `dock.pinned` (record, not a preference) | no |
 | `dock.unpinned` | `[]` | `[string]` keys of Windows pins the user removed from the dock (the sync does not re-add them) | no |
-| `top_bar.window_title`, `top_bar.notification_icon` | true, true | bool | no |
+| `top_bar.window_title`, `top_bar.notification_icon`, `top_bar.volume` | true, true, true | bool | no |
 | `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |

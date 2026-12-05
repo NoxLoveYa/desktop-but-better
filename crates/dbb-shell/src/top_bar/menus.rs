@@ -58,6 +58,12 @@ pub fn open_calendar(anchor: Anchor) {
     popover::submit(popover::Request::Calendar { anchor: below(&anchor) });
 }
 
+/// Click on the volume item: the volume popover, hung below the speaker. Opens on the app's next turn of the loop.
+pub fn open_volume(anchor: Anchor) {
+    log::debug!("volume popover requested under {:?} on {}", anchor.rect, anchor.device);
+    popover::submit(popover::Request::Volume { anchor: below(&anchor) });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's.
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
@@ -72,6 +78,13 @@ mod tests {
         let rect = Rect { left: 10, top: 4, right: 60, bottom: 28 };
         let a = Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 };
         assert_eq!(below(&a), popup::Anchor::Below(rect));
+    }
+
+    #[test]
+    fn the_volume_popover_is_asked_for_under_the_speaker() {
+        let rect = Rect { left: 1640, top: 4, right: 1672, bottom: 28 };
+        open_volume(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
+        assert_eq!(popover::take_pending(), Some(popover::Request::Volume { anchor: popup::Anchor::Below(rect) }));
     }
 
     #[test]

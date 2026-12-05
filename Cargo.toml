@@ -69,6 +69,8 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     # dbb-shell DBB_TRACE memory report (private bytes, working set, the process's committed regions and heaps).
     "Win32_System_ProcessStatus", "Win32_System_Memory",
+    # dbb-win audio (top bar volume: IMMDeviceEnumerator, IAudioEndpointVolume, the endpoints' friendly names).
+    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_Devices_FunctionDiscovery",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

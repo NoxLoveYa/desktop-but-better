@@ -75,11 +75,21 @@ pub enum Glyph {
     Hammer,
     /// A ring with a cross inside (Force quit).
     ForceQuit,
+    /// A loudspeaker without waves (the volume item at 0 %).
+    Speaker0,
+    /// A loudspeaker with one wave.
+    Speaker1,
+    /// A loudspeaker with two waves.
+    Speaker2,
+    /// A loudspeaker with three waves.
+    Speaker3,
+    /// A loudspeaker with a cross (muted).
+    SpeakerMuted,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 29] = [
+    pub const ALL: [Glyph; 34] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -109,6 +119,11 @@ impl Glyph {
         Self::DockBar,
         Self::Hammer,
         Self::ForceQuit,
+        Self::Speaker0,
+        Self::Speaker1,
+        Self::Speaker2,
+        Self::Speaker3,
+        Self::SpeakerMuted,
     ];
 }
 

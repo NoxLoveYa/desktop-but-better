@@ -26,7 +26,7 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW, RegisterClassExW,
                 SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
@@ -122,6 +122,14 @@ pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_MOUSELEAVE => {
             TRACKED.with(|t| t.borrow_mut().retain(|h| *h != hwnd.0 as isize));
             post_input(((window << 32) | u64::from(msg)) as usize, 0);
+            LRESULT(0)
+        }
+        // The wheel: the delta (the high word of `wParam`, signed) goes in `lParam`; the receiver knows the pointer's
+        // item from the moves. The system delivers it to the window under the pointer (the "scroll inactive windows"
+        // setting, on by default), also to a window that never has the focus.
+        WM_MOUSEWHEEL => {
+            let delta = (wp.0 >> 16) as u16 as i16;
+            post_input(((window << 32) | u64::from(msg)) as usize, isize::from(delta));
             LRESULT(0)
         }
         // SAFETY: forwarding the message this procedure was called with.

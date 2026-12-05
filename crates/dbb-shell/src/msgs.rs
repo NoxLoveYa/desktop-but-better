@@ -39,6 +39,9 @@ pub const WM_APP_BOOT: u32 = WM_APP + 12;
 pub const WM_APP_BACKDROP: u32 = WM_APP + 13;
 /// The session was unlocked or a user came back (`WM_WTSSESSION_CHANGE`): a refraction source that failed tries again.
 pub const WM_APP_RETRY_REFRACTION: u32 = WM_APP + 14;
+/// The default output device's volume, mute or the device list changed (`dbb_win::audio`'s worker posts it): the volume
+/// item and an open volume popover read the state again.
+pub const WM_APP_AUDIO: u32 = WM_APP + 15;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -59,6 +62,7 @@ static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static BACKDROP_PENDING: AtomicBool = AtomicBool::new(false);
+static AUDIO_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -112,6 +116,16 @@ pub fn post_backdrop() {
 /// The handler calls this first, so a frame that arrives during the handler queues the next message.
 pub fn take_backdrop() {
     BACKDROP_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_AUDIO`] unless one is already queued. Callable from any thread (the audio worker's).
+pub fn post_audio() {
+    post_once(&AUDIO_PENDING, WM_APP_AUDIO);
+}
+
+/// The handler calls this first, so a change during the handler queues the next message.
+pub fn take_audio() {
+    AUDIO_PENDING.store(false, Ordering::Release);
 }
 
 /// A retry trigger for refraction sources (unlock, console reconnect).
@@ -264,6 +278,7 @@ mod tests {
             WM_APP_BOOT,
             WM_APP_BACKDROP,
             WM_APP_RETRY_REFRACTION,
+            WM_APP_AUDIO,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

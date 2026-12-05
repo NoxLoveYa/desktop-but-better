@@ -36,6 +36,7 @@ use crate::clock::{self, Locale};
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
 use crate::monitors::MonitorDesc;
 use crate::msgs;
+use crate::volume;
 
 /// The time or the locale changed (`WM_TIMECHANGE`, `WM_SETTINGCHANGE` "intl"): the app posts it. Well above the
 /// `msgs` block (1 to 8) and the dock's block (`dock::wm`, 0x40 to 0x46).
@@ -57,20 +58,23 @@ const WALLPAPER_RETRY_MS: u32 = 1500;
 const TEXT_NAME: usize = 0;
 const TEXT_TITLE: usize = 1;
 const TEXT_CLOCK: usize = 2;
-/// Quad slots 0 to 3 are the plates, in [`ITEMS`] order.
-const QUAD_LOGO: usize = 4;
-const QUAD_BELL: usize = 5;
-const QUAD_LOGO_SHADOW: usize = 6;
-const QUAD_BELL_SHADOW: usize = 7;
+/// Quad slots 0 to 4 are the plates, in [`ITEMS`] order.
+const QUAD_LOGO: usize = 5;
+const QUAD_BELL: usize = 6;
+const QUAD_LOGO_SHADOW: usize = 7;
+const QUAD_BELL_SHADOW: usize = 8;
+const QUAD_VOLUME: usize = 9;
+const QUAD_VOLUME_SHADOW: usize = 10;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
+const IMAGE_VOLUME: usize = 2;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
 /// The soft shadow of the text; the glyphs get the same shift as a hard copy.
 const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
 
-const ITEMS: [Item; 4] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell];
+const ITEMS: [Item; 5] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
@@ -116,12 +120,14 @@ enum Action {
     AppMenu,
     Calendar,
     Notifications,
+    VolumePopover,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
-/// clock our calendar popover (W12); bell the notification centre.
+/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover (M3).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
+        (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
@@ -147,6 +153,9 @@ struct Geometry {
 struct GlyphPx {
     logo: u32,
     bell: u32,
+    volume: u32,
+    /// The speaker the volume image holds (its size is `volume`): another variant is rasterised again.
+    volume_glyph: Option<Glyph>,
 }
 
 struct BarState {
@@ -172,6 +181,10 @@ pub struct TopBars {
     fronts: HashMap<String, FrontView>,
     names: super::names::Names,
     clock_text: String,
+    /// The speaker the volume item shows; `None`: no item (the setting is off, or there is no output device).
+    volume: Option<Glyph>,
+    /// The wheel's leftover over the volume item (a high-precision wheel sends parts of a notch).
+    wheel: volume::Wheel,
     /// A wallpaper worker is running.
     sampling: bool,
     /// Another read was asked for while the worker ran.
@@ -212,7 +225,7 @@ impl TopBars {
         }
         st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
-        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
+        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
         arm_clock(settings);
         placed
     }
@@ -231,7 +244,7 @@ impl TopBars {
     pub fn refresh(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         for bar in bars {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
             }
         }
     }
@@ -241,7 +254,7 @@ impl TopBars {
     pub fn refresh_of(&mut self, bars: &mut [BarWindow], settings: &Settings, only: &[isize]) {
         for bar in bars.iter_mut().filter(|b| only.contains(&b.hwnd())) {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
             }
         }
     }
@@ -385,11 +398,18 @@ impl TopBars {
         let Some(event) = input::decode(msg, lparam) else { return true };
         let Some(frame) = st.frame.as_ref() else { return true };
         let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
+        if st.pointer.hover != Some(Item::Volume) {
+            // A notch is not added up across two visits of the item.
+            self.wheel.reset();
+        }
         let device = device.clone();
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&device));
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), self.volume);
             }
+        }
+        if let Some((Item::Volume, delta)) = outcome.wheel {
+            self.wheel_volume(delta, bars, settings);
         }
         if let Some((button, item)) = outcome.click {
             if let Some(a) = action(button, item) {
@@ -397,6 +417,32 @@ impl TopBars {
             }
         }
         true
+    }
+
+    /// The wheel turned over the volume item: whole notches move the volume by [`volume::WHEEL_STEP_PERCENT`] each. The
+    /// new value is set at once (`dbb_win::audio::set_volume` keeps it for the next notch) and drawn from there.
+    fn wheel_volume(&mut self, delta: i32, bars: &mut [BarWindow], settings: &Settings) {
+        let notches = self.wheel.push(delta);
+        let state = dbb_win::audio::state();
+        if notches == 0 || !state.available {
+            return;
+        }
+        let target = volume::stepped(state.percent(), notches);
+        if target != state.percent() || state.muted {
+            dbb_win::audio::set_volume(target as f32 / 100.0);
+            self.on_audio(bars, settings);
+        }
+    }
+
+    /// The volume, the mute or the devices changed (or the setting did): the speaker is chosen again, and the bars are
+    /// drawn again only when it differs from the one shown.
+    pub fn on_audio(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let state = dbb_win::audio::state();
+        let view = (settings.top_bar.volume && state.available).then(|| volume::glyph_for(state.percent(), state.muted));
+        if view != self.volume {
+            self.volume = view;
+            self.refresh(bars, settings);
+        }
     }
 
     fn run(&mut self, a: Action, device: &str, item: Item) {
@@ -410,7 +456,7 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            Action::DbbMenu | Action::AppMenu | Action::Calendar => {
+            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
                 let anchor = Anchor {
@@ -426,6 +472,7 @@ impl TopBars {
                 match (a, self.fronts.get(device)) {
                     (Action::DbbMenu, _) => menus::open_dbb_menu(anchor, owner),
                     (Action::Calendar, _) => menus::open_calendar(anchor),
+                    (Action::VolumePopover, _) => menus::open_volume(anchor),
                     (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
                     _ => {}
                 }
@@ -438,7 +485,7 @@ impl TopBars {
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
 /// the window with the mouse areas of the items.
-fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>) {
+fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, volume: Option<Glyph>) {
     let Some(g) = st.geometry else { return };
     let (name, title) = compose::left_text(front.map(|f| f.name.as_str()), front.map(|f| f.title.as_str()), settings.top_bar.window_title);
     let inputs = Inputs {
@@ -449,6 +496,7 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         title,
         clock: clock_text.to_string(),
         bell: settings.top_bar.notification_icon,
+        volume,
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -555,6 +603,14 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let glyph_shadow = [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6];
     glyph_quads(glass, Glyph::Windows, Some(frame.logo), (IMAGE_LOGO, QUAD_LOGO, QUAD_LOGO_SHADOW), &mut glyphs.logo, colour, glyph_shadow);
     glyph_quads(glass, Glyph::Bell, frame.bell, (IMAGE_BELL, QUAD_BELL, QUAD_BELL_SHADOW), &mut glyphs.bell, colour, glyph_shadow);
+    // The speaker has a drawing per level: another one is rasterised again even at the same size.
+    let speaker = frame.volume.map(|(_, g)| g);
+    if glyphs.volume_glyph != speaker {
+        glyphs.volume = 0;
+        glyphs.volume_glyph = speaker;
+    }
+    let (which, rect) = frame.volume.map_or((Glyph::Speaker0, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(glass, which, rect, (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW), &mut glyphs.volume, colour, glyph_shadow);
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------
@@ -604,6 +660,21 @@ mod tests {
         assert_eq!(action(Right, Item::Clock), None);
         assert_eq!(action(Left, Item::Bell), Some(Action::Notifications));
         assert_eq!(action(Right, Item::Bell), None);
+        assert_eq!(action(Left, Item::Volume), Some(Action::VolumePopover));
+        assert_eq!(action(Right, Item::Volume), None);
+    }
+
+    #[test]
+    fn every_item_has_its_own_plate_and_the_slots_do_not_overlap() {
+        // The plates take the quad slots 0.. in the order of ITEMS; the glyphs and their shadows come after them.
+        let glyph_slots = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_VOLUME_SHADOW];
+        assert!(glyph_slots.iter().all(|s| *s >= ITEMS.len()));
+        for (i, a) in glyph_slots.iter().enumerate() {
+            assert!(glyph_slots[i + 1..].iter().all(|b| a != b));
+        }
+        assert!(ITEMS.contains(&Item::Volume));
+        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME];
+        assert!(images[0] != images[1] && images[1] != images[2] && images[0] != images[2]);
     }
 
     #[test]

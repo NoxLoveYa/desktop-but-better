@@ -67,7 +67,9 @@ Windows glyph box 14, bell 12); dock glass 48 tall (the layout DPI 57.6 rounds t
 | Popovers | **One small glass popover per item**, not a combined control centre | Volume: slider + output device; network: Wi-Fi list + settings link; battery: time left + power mode |
 | Battery | **Icon + percentage** | |
 | Tray icons | **Behind a chevron**: a glass popover with the background apps' icons | Only if the tray-host spike passes (`shell-design.md` §6.5); otherwise the chevron opens the "show Windows taskbar" fallback |
-| Mouse wheel on the volume icon | **Changes the volume** | |
+| Mouse wheel on the volume icon | **Changes the volume** | 2 % per notch; a high-precision wheel adds up its deltas to whole notches. The wheel goes to the item under the pointer (the system's "scroll inactive windows" setting, on by default) |
+| Volume item (built) | **Speaker icon with 0, 1, 2 or 3 waves** by level (up to 33 %, 66 %, 100 %), crossed when muted; left of the clock. Setting `top_bar.volume` (default on); hidden when there is no output device | Our own glyphs (`Glyph::Speaker0` to `Speaker3`, `SpeakerMuted`). `dbb_win::audio`: one worker thread (MTA) that blocks until `IMMNotificationClient` (default device, devices added or removed) or `IAudioEndpointVolumeCallback` (volume, mute) reports a change; no timer, no polling; the worker only runs while the setting is on |
+| Volume popover (built) | **Mute button, slider with the level in percent, list of output devices, "Sound settings…"** | Slider: press or drag (the popup captures the mouse), arrows 2 %, Page Up/Down 10 %, Home/End 0/100 %; M mutes; Tab moves between slider, mute and settings; raising the volume of a muted device unmutes it. **The device list is read-only**: the default device is checked, but switching it needs the undocumented `IPolicyConfig`, which we do not use. "Sound settings…" opens `ms-settings:sound`, where the user switches. At most 8 devices are listed. The popover follows changes made elsewhere (keyboard keys, other programs, a device plugged in) while it is open |
 | Notification icon | Right of the clock, at the far right edge (page 2) | |
 
 ## 5. Settings window
