@@ -61,7 +61,7 @@ use dbb_win::{
 
 pub use content::{QuadSpec, TextSpec};
 pub use gpu::{
-    abandon_warm_up, device_lost, release, settle_warm_failure, warm_restart, warm_step, warm_up, warming, WarmFailure, WarmStep,
+    abandon_warm_up, device_lost, display_changed, release, settle_warm_failure, warm_restart, warm_step, warm_up, warming, WarmFailure, WarmStep,
     WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};

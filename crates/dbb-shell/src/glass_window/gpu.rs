@@ -20,7 +20,7 @@ use std::sync::{
 
 use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, PrepareStats, Quad, RectF, Scene, SceneOutput};
 use dbb_win::{
-    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles},
+    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles, OneShot},
     comp::OverlayTarget,
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
@@ -34,6 +34,79 @@ pub struct Shared {
     device: LayerDevice,
     pipelines: LayerPipelines,
     lost: Arc<AtomicBool>,
+    /// The LUID of the device's adapter (`None` when it cannot be read).
+    luid: Option<i64>,
+}
+
+/// What the display-change check needs to know about the device the windows draw on.
+struct Active {
+    luid: Option<i64>,
+    lost: Arc<AtomicBool>,
+    /// The adapter the check last switched to: when the device is still not on it after the rebuild (wgpu cannot use that
+    /// adapter) the same pick is not tried again.
+    tried: Option<i64>,
+}
+
+impl Active {
+    /// The display now picks `picked`: flags the device lost so that the windows build a new one, when that is another
+    /// adapter than the device's and one not tried yet. `true` when it did.
+    fn on_pick(&mut self, picked: Option<i64>) -> bool {
+        if !dbb_win::gpu_pick::should_switch(self.luid, picked) || self.tried == picked {
+            return false;
+        }
+        self.tried = picked;
+        self.lost.store(true, Ordering::Release);
+        true
+    }
+}
+
+/// The device of the windows, for the check that runs on a pool thread (`CURRENT` is the UI thread's).
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+/// The one-shot timer that debounces `WM_DISPLAYCHANGE` bursts; made at the first display change.
+static DISPLAY_CHECK: Mutex<Option<OneShot>> = Mutex::new(None);
+/// The quiet time after the last display change before the adapter is picked again.
+const DISPLAY_CHECK_DELAY_100NS: i64 = 10_000_000;
+
+/// Tells the check which device the windows now use (keeping what it already tried).
+fn track(shared: &Shared) {
+    if let Ok(mut a) = ACTIVE.lock() {
+        let tried = a.take().and_then(|a| a.tried);
+        *a = Some(Active { luid: shared.luid, lost: shared.lost.clone(), tried });
+    }
+}
+
+/// `WM_DISPLAYCHANGE` (the UI thread): monitors came or went, so another adapter may drive them now. After a quiet second
+/// a pool thread picks the adapter again ([`dbb_win::gpu_pick::display_adapter_luid`]; DXGI enumeration may wake a
+/// discrete card, so never here), and a pick that is not the device's adapter makes the device be built again like after
+/// a lost device. Nothing runs while the display stays as it is; a change before the first device exists changes nothing.
+pub fn display_changed() {
+    if !ACTIVE.lock().is_ok_and(|a| a.is_some()) {
+        return;
+    }
+    let Ok(mut check) = DISPLAY_CHECK.lock() else { return };
+    if check.is_none() {
+        match OneShot::new(recheck_adapter) {
+            Ok(timer) => *check = Some(timer),
+            Err(e) => {
+                log::warn!("display change: no timer for the adapter check: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(timer) = check.as_ref() {
+        timer.handle().arm(DISPLAY_CHECK_DELAY_100NS);
+    }
+}
+
+/// The timer's callback (a pool thread).
+fn recheck_adapter() {
+    let picked = dbb_win::gpu_pick::display_adapter_luid();
+    let switch = ACTIVE.lock().ok().and_then(|mut a| a.as_mut().map(|a| (a.luid, a.on_pick(picked))));
+    if let Some((current, true)) = switch {
+        log::warn!("display change: the monitors are now on adapter {picked:?}, the device is on {current:?}: building the device again");
+        crate::memtrace::clear_device();
+        crate::msgs::post_system();
+    }
 }
 
 impl Shared {
@@ -59,6 +132,14 @@ thread_local! {
 /// Drops the shared device (at shutdown, after the windows are gone).
 pub fn release() {
     CURRENT.with(|c| c.borrow_mut().take());
+    // A pick still to come finds no device and does nothing (the timer stays: waiting for a callback here could take as
+    // long as a DXGI enumeration).
+    if let Ok(mut a) = ACTIVE.lock() {
+        *a = None;
+    }
+    if let Some(timer) = DISPLAY_CHECK.lock().ok().as_ref().and_then(|c| c.as_ref().map(OneShot::handle)) {
+        timer.disarm();
+    }
     // A worker still running (or a result nobody took) must not outlive the shutdown holding a device.
     if let Ok(mut w) = WARM.lock() {
         *w = Warm::Abandoned;
@@ -101,7 +182,8 @@ fn build_shared(device: LayerDevice) -> Shared {
     log::info!("glass GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
     let pipelines = crate::trace::timed("LayerPipelines::new", || LayerPipelines::new(&gpu.device, &gpu.queue));
     crate::memtrace::snap("after the pipelines");
-    Shared { device, pipelines, lost }
+    let luid = dbb_win::gpu_pick::wgpu_luid(&device.adapter);
+    Shared { device, pipelines, lost, luid }
 }
 
 /// The device made from the first window's visual, on the calling thread: the way after a lost device, and when the
@@ -384,6 +466,7 @@ fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Windo
         Some(made) => made,
         None => new_shared(overlay, size)?,
     };
+    track(&shared);
     CURRENT.with(|c| *c.borrow_mut() = Some(shared.clone()));
     Ok((shared, surface))
 }
@@ -1322,6 +1405,26 @@ mod tests {
         assert!(abandon(&slot));
         drop(Finisher::new(&slot, notify));
         assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned));
+    }
+
+    #[test]
+    fn a_display_change_flags_the_device_lost_only_for_another_known_adapter_not_tried_before() {
+        let lost = Arc::new(AtomicBool::new(false));
+        let mut active = Active { luid: Some(1), lost: lost.clone(), tried: None };
+        assert!(!active.on_pick(Some(1)), "the monitors are on the device's adapter");
+        assert!(!active.on_pick(None), "nothing drives the monitors: keep the device");
+        assert!(!lost.load(Ordering::Acquire));
+        assert!(active.on_pick(Some(2)), "the monitors moved to another card");
+        assert!(lost.load(Ordering::Acquire), "the windows build a new device");
+        // The rebuilt device (tracked again with what was tried) is still on adapter 1: wgpu cannot use adapter 2.
+        let lost = Arc::new(AtomicBool::new(false));
+        let mut again = Active { luid: Some(1), lost: lost.clone(), tried: active.tried };
+        assert!(!again.on_pick(Some(2)), "the same pick is not tried twice");
+        assert!(again.on_pick(Some(3)), "a different pick is");
+        assert!(lost.load(Ordering::Acquire));
+        // A device whose adapter is unknown is never replaced.
+        let mut unknown = Active { luid: None, lost: Arc::new(AtomicBool::new(false)), tried: None };
+        assert!(!unknown.on_pick(Some(2)));
     }
 
     #[test]

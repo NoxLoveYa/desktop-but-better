@@ -65,4 +65,5 @@ pub use options::{MirrorOptions, WindowFilter};
 pub use pacing::{Decision, FrameCap};
 pub use share::{GpuFrame, GpuHandles};
 pub use source::{BackdropSource, HideMode, SourceContext, SourceCounters, Wake};
+pub use timer::{OneShot, TimerHandle};
 pub use tap::{FrameTap, TapFrame};

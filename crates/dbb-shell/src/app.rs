@@ -223,6 +223,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_DISPLAYCHANGE => {
             msgs::post_monitors();
+            crate::glass_window::display_changed();
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
