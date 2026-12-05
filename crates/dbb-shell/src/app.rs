@@ -1650,6 +1650,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.tray") {
             self.sync_tray();
+        } else if keys.iter().any(|k| k == "top_bar.tray_expanded") {
+            // The chevron wrote it (the bars show it already) or the file was edited: the row shows or hides its icons.
+            self.top.on_tray(&mut self.top_bars, &self.settings);
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {

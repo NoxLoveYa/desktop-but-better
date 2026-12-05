@@ -212,6 +212,12 @@ pub trait Content {
     fn hands_over(&self) -> bool {
         false
     }
+    /// The pick that closed the popup lets another program take the foreground (a tray icon's app opens its menu from the
+    /// message the pick posted, and the menu needs the foreground): the host does not give it back to the user's window,
+    /// which would race the app's `SetForegroundWindow`. Asked when the content closed it. Nothing by default.
+    fn gives_foreground(&self) -> bool {
+        false
+    }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
     fn opened(&mut self) -> TimerRequest {
         TimerRequest::Keep
@@ -906,7 +912,7 @@ impl Host {
         self.windows[0].set_activatable(false);
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if pin::should_restore(self.previous, false, self.foreground_is_ours(), nobody_in_front) {
+        if pin::should_restore(self.previous, false, false, self.foreground_is_ours(), nobody_in_front) {
             restore_foreground(self.previous);
         }
         self.previous = 0;
@@ -1219,7 +1225,10 @@ impl Host {
         // program is the user's choice and stays). A pinned popup that was not clicked never took it.
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if pin::should_restore(self.previous, handed_over, self.foreground_is_ours(), nobody_in_front) {
+        // A pick that hands the foreground to an app (its tray menu) is not given back: the app takes it itself, and a
+        // restore here would run between its grant and its `SetForegroundWindow`, or after it.
+        let to_app = reason == CloseReason::Content && self.content.gives_foreground();
+        if pin::should_restore(self.previous, handed_over, to_app, self.foreground_is_ours(), nobody_in_front) {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));

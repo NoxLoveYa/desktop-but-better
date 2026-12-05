@@ -68,8 +68,13 @@ impl Mode {
 /// Whether a closing or pinning popup gives the foreground back to the window the user had (`previous`): not when a pick
 /// opens another popup at once (`handed_over`), and only when nobody else took the foreground since (a click on another
 /// program is the user's choice and stays).
-pub fn should_restore(previous: isize, handed_over: bool, foreground_is_ours: bool, nobody_in_front: bool) -> bool {
-    previous != 0 && !handed_over && (foreground_is_ours || nobody_in_front)
+///
+/// Never when the pick gave the foreground to the program it acts on (`to_app`: a click on a tray icon, whose app opens its
+/// menu from a message posted in the same turn and takes the foreground for it): the restore would run between the grant and
+/// the app's `SetForegroundWindow`, or after it, and the menu opens behind the user's window or closes at once because its
+/// owner lost the activation.
+pub fn should_restore(previous: isize, handed_over: bool, to_app: bool, foreground_is_ours: bool, nobody_in_front: bool) -> bool {
+    previous != 0 && !handed_over && !to_app && (foreground_is_ours || nobody_in_front)
 }
 
 /// What names a host in the list: the pin id of its content (the widget it shows).
@@ -257,14 +262,24 @@ mod tests {
     #[test]
     fn pinning_gives_the_foreground_back_only_when_the_popup_still_holds_it_or_nobody_does() {
         // The window the user had is known and the popup is in front: back to it.
-        assert!(should_restore(0x1234, false, true, false));
+        assert!(should_restore(0x1234, false, false, true, false));
         // Nobody is in front (the popup's window went away): back too.
-        assert!(should_restore(0x1234, false, false, true));
+        assert!(should_restore(0x1234, false, false, false, true));
         // The user already went to another program: it stays there.
-        assert!(!should_restore(0x1234, false, false, false));
+        assert!(!should_restore(0x1234, false, false, false, false));
         // There was no window to go back to, or a pick opens another popup at once.
-        assert!(!should_restore(0, false, true, false));
-        assert!(!should_restore(0x1234, true, true, false));
+        assert!(!should_restore(0, false, false, true, false));
+        assert!(!should_restore(0x1234, true, false, true, false));
+    }
+
+    #[test]
+    fn a_pick_that_hands_the_foreground_to_a_tray_app_is_never_given_back_to_the_window_before() {
+        // The right-click bug: the popover closed and gave the foreground back while the app was about to take it for its menu.
+        for (ours, nobody) in [(true, false), (false, true), (true, true), (false, false)] {
+            assert!(!should_restore(0x1234, false, true, ours, nobody), "ours {ours}, nobody in front {nobody}");
+        }
+        // The same close without the hand-over still restores.
+        assert!(should_restore(0x1234, false, false, true, false));
     }
 
     #[test]

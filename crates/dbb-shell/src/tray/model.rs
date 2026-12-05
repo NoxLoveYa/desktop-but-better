@@ -70,6 +70,8 @@ impl PartialEq for IconView {
     }
 }
 
+impl Eq for IconView {}
+
 /// What one `NIM_*` call did to the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -82,13 +84,32 @@ pub struct Applied {
     pub idle_pid: Option<u32>,
 }
 
+/// The `uID` of explorer's own volume icon, as observed live (2026-12-06): `pid=explorer hwnd=0x50408 id=100
+/// tip="Speakers (USB): 100%"`. It is an observation, not documented: explorer's other icons (microphone, Bluetooth, Safely
+/// Remove Hardware) have other ids and stay.
+pub const EXPLORER_VOLUME_UID: u32 = 100;
+
+/// Whether an icon is explorer's own volume icon: owned by the shell's process (`explorer_pid`, 0: unknown, nothing is
+/// hidden) with the id above. Our own speaker item is the volume control, so this one would be a duplicate (owner decision
+/// 2026-12-06: hide only the volume).
+pub fn is_explorer_volume(owner_pid: u32, explorer_pid: u32, uid: u32) -> bool {
+    explorer_pid != 0 && owner_pid == explorer_pid && uid == EXPLORER_VOLUME_UID
+}
+
 #[derive(Default)]
 pub struct Model {
     table: IconTable,
     images: HashMap<IconKey, Arc<Image>>,
+    /// The process of the shell window (explorer), for [`is_explorer_volume`]; the UI sets it before it reads (0: unknown).
+    explorer_pid: u32,
 }
 
 impl Model {
+    /// Names the shell's process, whose volume icon is not listed ([`is_explorer_volume`]).
+    pub fn set_explorer_pid(&mut self, pid: u32) {
+        self.explorer_pid = pid;
+    }
+
     /// Applies one parsed call. `image`: the picture extracted from `p`'s `hIcon` (only given when the call carries
     /// `NIF_ICON`); `pid`: the process of the call's window (0: unknown); `alive`: whether a process still runs (asked only
     /// when another process than an icon's owner calls, see `IconTable::apply_from`).
@@ -132,6 +153,7 @@ impl Model {
         self.table
             .visible()
             .into_iter()
+            .filter(|i| !is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid))
             .map(|i| IconView {
                 key: i.key.clone(),
                 hwnd: i.hwnd,
@@ -146,9 +168,10 @@ impl Model {
             .collect()
     }
 
-    /// How many icons are visible and have a window (`alive`): what the chevron needs on every draw, with nothing removed.
+    /// How many icons are visible and have a window (`alive`), with nothing removed.
+    #[cfg(test)]
     pub fn visible_count(&self, alive: impl Fn(isize) -> bool) -> usize {
-        self.table.visible().into_iter().filter(|i| alive(i.hwnd)).count()
+        self.table.visible().into_iter().filter(|i| alive(i.hwnd) && !is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid)).count()
     }
 
     /// Every icon, hidden ones too.
@@ -262,6 +285,32 @@ mod tests {
         assert_eq!((v[0].tip.as_str(), v[0].pid, v[0].hwnd, v[0].image.as_ref().unwrap().rgba[0]), ("again", 300, 0x30, 2));
         assert_eq!(m.pids(), [300], "the dead process is not listed any more");
         assert!(!m.owns(100) && m.owns(300));
+    }
+
+    #[test]
+    fn only_explorers_own_volume_icon_is_left_out_of_the_list_and_the_count() {
+        // The rule: the shell's process and the id seen live; no known shell process hides nothing.
+        assert!(is_explorer_volume(900, 900, 100));
+        assert!(!is_explorer_volume(900, 900, 101), "explorer's microphone, Bluetooth, Safely Remove keep other ids");
+        assert!(!is_explorer_volume(901, 900, 100), "another program's icon with the same id is not explorer's");
+        assert!(!is_explorer_volume(0, 0, 100) && !is_explorer_volume(900, 0, 100), "an unknown shell process hides nothing");
+
+        let mut m = Model::default();
+        m.set_explorer_pid(900);
+        m.put(&packet(NIM_ADD, |s| s.uid = 100), Some(img(1)), 900); // the volume icon
+        m.put(&packet(NIM_ADD, |s| s.uid = 101), Some(img(2)), 900); // another explorer icon
+        m.put(
+            &packet(NIM_ADD, |s| {
+                s.uid = 100;
+                s.hwnd = 0x99;
+            }),
+            Some(img(3)),
+            777,
+        ); // an app's id 100, a window of its own
+        let uids: Vec<(u32, u32)> = m.views().iter().map(|v| (v.pid, v.uid)).collect();
+        assert_eq!(uids, [(900, 101), (777, 100)], "the volume icon is not listed");
+        assert_eq!(m.visible_count(|_| true), 2, "the chevron's count and the list agree");
+        assert_eq!(m.len(), 3, "the host still holds all of them: only the list leaves it out");
     }
 
     #[test]

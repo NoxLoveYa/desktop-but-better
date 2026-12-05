@@ -33,7 +33,8 @@ use super::compose::{self, Area, Frame, Inputs, Item, Measure};
 use super::input::{self, Button};
 use super::menus::{self, Anchor, AppTarget};
 use super::style::Ink;
-use super::{style, system};
+use super::tray_row::{self, Dwell, Gestures, TrayRow, MAX_INLINE};
+use super::{style, system, tip};
 use crate::appbar::Placed;
 use crate::apps::{AppId, Hwnd, Model};
 use crate::bar::window::BarWindow;
@@ -42,6 +43,7 @@ use crate::clock::{self, Locale};
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
 use crate::monitors::MonitorDesc;
 use crate::msgs;
+use crate::tray::{Delivery, IconView};
 use crate::volume;
 
 /// The time or the locale changed (`WM_TIMECHANGE`, `WM_SETTINGCHANGE` "intl"): the app posts it. Well above the
@@ -53,6 +55,8 @@ pub const TIMER_CLOCK: usize = 0x60;
 pub const TIMER_START: usize = 0x61;
 /// A wallpaper read that failed is tried once more after this timer (a picture that was being written).
 pub const TIMER_WALLPAPER: usize = 0x62;
+/// The pointer rested on a tray icon in the bar: its tip (or `NIN_POPUPOPEN`) comes now.
+pub const TIMER_TRAY_DWELL: usize = 0x63;
 /// The wallpaper changed (`wParam` = [`WALLPAPER_CHANGED`], posted by the app on `SPI_SETDESKWALLPAPER`) or the worker
 /// is done (`wParam` = [`WALLPAPER_READ`]).
 pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x61;
@@ -78,14 +82,24 @@ const QUAD_BATTERY: usize = 16;
 const QUAD_BATTERY_SHADOW: usize = 17;
 const QUAD_TRAY: usize = 18;
 const QUAD_TRAY_SHADOW: usize = 19;
+/// The tray row's "more" item: its hover plate and its glyph.
+const QUAD_MORE_PLATE: usize = 20;
+const QUAD_MORE: usize = 21;
+const QUAD_MORE_SHADOW: usize = 22;
 /// The hairline along the bottom of the full-width strip.
-const QUAD_STRIP_LINE: usize = 20;
+const QUAD_STRIP_LINE: usize = 23;
+/// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
+/// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
+const QUAD_TRAY_PLATE: usize = 100;
+const QUAD_TRAY_ICON: usize = 200;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
 const IMAGE_VOLUME: usize = 2;
 const IMAGE_NETWORK: usize = 3;
 const IMAGE_BATTERY: usize = 4;
 const IMAGE_TRAY: usize = 5;
+const IMAGE_MORE: usize = 6;
+const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
@@ -97,7 +111,9 @@ const ITEMS: [Item; 8] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, It
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
 pub fn owns_message(msg: u32, wp: usize) -> bool {
-    msg == WM_APP_CLOCK || msg == WM_APP_WALLPAPER || (msg == WM_TIMER && (wp == TIMER_CLOCK || wp == TIMER_START || wp == TIMER_WALLPAPER))
+    msg == WM_APP_CLOCK
+        || msg == WM_APP_WALLPAPER
+        || (msg == WM_TIMER && (wp == TIMER_CLOCK || wp == TIMER_START || wp == TIMER_WALLPAPER || wp == TIMER_TRAY_DWELL))
 }
 
 /// What a worker read of the wallpaper under one bar's strip, and what it was asked.
@@ -173,18 +189,23 @@ enum Action {
     VolumePopover,
     NetworkPopover,
     BatteryPopover,
+    /// The tray popover with every icon (the "more" item, and a right click on the chevron).
     TrayPopover,
+    /// The chevron: the tray icons are shown or hidden.
+    TrayToggle,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
 /// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the network glyph
-/// the network popover, the battery the battery popover and the tray chevron the tray popover (M3).
+/// the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
+/// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table.
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
-        (Button::Left, Item::Tray) => Some(Action::TrayPopover),
+        (Button::Left, Item::Tray) => Some(Action::TrayToggle),
+        (Button::Right, Item::Tray) | (Button::Left, Item::TrayMore) => Some(Action::TrayPopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
@@ -220,6 +241,18 @@ struct GlyphPx {
     /// The glyph the battery image holds (its size is `battery`): another one is rasterised again.
     battery_glyph: Option<Glyph>,
     tray: u32,
+    /// The direction the chevron image holds (its size is `tray`): it turns when the icons are shown or hidden.
+    tray_glyph: Option<Glyph>,
+    /// The "more" item's glyph.
+    more: u32,
+}
+
+/// The tray row as the bars show it: the icons (the model's visible ones, in the order apps added them) and whether they are
+/// shown in the bar or only the chevron.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayView {
+    expanded: bool,
+    icons: Vec<IconView>,
 }
 
 /// What the status items show: the glyphs and texts the settings and the system chose (`None`: no such item).
@@ -231,8 +264,8 @@ struct Status {
     network: Option<Glyph>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
     battery: Option<crate::battery::Item>,
-    /// The tray chevron is shown (`top_bar.tray` is on and a tray icon is visible).
-    tray: bool,
+    /// The tray row (`top_bar.tray` is on and a tray icon is visible); `None`: no chevron.
+    tray: Option<TrayView>,
 }
 
 struct BarState {
@@ -247,6 +280,8 @@ struct BarState {
     /// The ink the wallpaper under the strip asks for; `None` until it was read, or when it cannot be (the Windows
     /// theme decides then).
     ink: Option<Ink>,
+    /// The hash of the picture each tray icon's image slot holds (0: none).
+    tray_uploaded: Vec<u64>,
 }
 
 /// All top bars.
@@ -268,6 +303,16 @@ pub struct TopBars {
     resample: bool,
     /// Failed reads tried again since the last change of the wallpaper (at most one).
     retries: u8,
+    /// What the pointer did on the tray icons in the bars (hover, popup, double click).
+    gestures: Gestures,
+    /// The bar whose tray icon the pointer is on (for the anchor and the tip).
+    tray_device: Option<String>,
+    /// Whether the tray icons are shown in the bars: the chevron flips it at once, the settings file follows. A value of the
+    /// file that is not the one last seen ([`TopBars::tray_setting`]) replaces it, so an edit of the file wins and a toggle
+    /// that has not been read back yet is not undone by an icon that comes in between.
+    tray_expanded: bool,
+    /// `top_bar.tray_expanded` as of the last [`TopBars::on_tray`].
+    tray_setting: bool,
 }
 
 impl TopBars {
@@ -292,6 +337,7 @@ impl TopBars {
             frame: None,
             glyphs: GlyphPx::default(),
             ink: None,
+            tray_uploaded: Vec::new(),
         });
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
@@ -299,6 +345,7 @@ impl TopBars {
             st.input = input_hwnd;
             st.pointer = input::State::default();
             st.glyphs = GlyphPx::default();
+            st.tray_uploaded.clear();
         }
         st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
@@ -391,6 +438,10 @@ impl TopBars {
             WM_TIMER if wp == TIMER_WALLPAPER => {
                 kill_timer(TIMER_WALLPAPER);
                 self.request_wallpaper();
+            }
+            WM_TIMER if wp == TIMER_TRAY_DWELL => {
+                kill_timer(TIMER_TRAY_DWELL);
+                self.on_tray_dwell();
             }
             _ => {}
         }
@@ -495,12 +546,17 @@ impl TopBars {
         let Some((device, st)) = self.states.iter_mut().find(|(_, s)| s.input as usize as u32 == window) else { return false };
         let Some(event) = input::decode(msg, lparam) else { return true };
         let Some(frame) = st.frame.as_ref() else { return true };
+        let before = st.pointer.hover;
         let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
-        if st.pointer.hover != Some(Item::Volume) {
+        let after = st.pointer.hover;
+        if after != Some(Item::Volume) {
             // A notch is not added up across two visits of the item.
             self.wheel.reset();
         }
         let device = device.clone();
+        if before != after && (matches!(before, Some(Item::TrayIcon(_))) || matches!(after, Some(Item::TrayIcon(_)))) {
+            self.tray_hover(&device, after);
+        }
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
                 present(st, bar, settings, &self.clock_text, self.fronts.get(&device), &self.status);
@@ -510,11 +566,109 @@ impl TopBars {
             self.wheel_volume(delta, bars, settings);
         }
         if let Some((button, item)) = outcome.click {
-            if let Some(a) = action(button, item) {
-                self.run(a, &device, item);
+            match (item, action(button, item)) {
+                (Item::TrayIcon(n), _) => self.tray_click(&device, button, usize::from(n)),
+                (_, Some(Action::TrayToggle)) => self.toggle_tray(bars, settings),
+                (_, Some(a)) => self.run(a, &device, item),
+                (_, None) => {}
             }
         }
         true
+    }
+
+    // --- the tray icons in the bar ------------------------------------------------------------------------------------
+
+    /// The screen rectangle of an item's plate on bar `device`, with that bar's monitor.
+    fn plate_on_screen(&self, device: &str, item: Item) -> Option<(Rect, Rect)> {
+        let st = self.states.get(device)?;
+        let (g, area) = (st.geometry?, st.frame.as_ref()?.area(item)?);
+        let rect = Rect { left: g.window.left + area.left, top: g.window.top + area.top, right: g.window.left + area.right, bottom: g.window.top + area.bottom };
+        Some((rect, g.monitor))
+    }
+
+    /// Posts `events` to tray icon `i` of the list, with the icon's place in the bar as the anchor (`(0, 0)` when the icon is
+    /// not drawn any more: only a `NIN_POPUPCLOSE` can come to one). Returns `true` when something was posted.
+    fn tray_send(&self, device: &str, i: usize, events: Vec<u32>) -> bool {
+        let Some(v) = self.status.tray.as_ref().and_then(|t| t.icons.get(i)) else { return false };
+        let anchor = self.plate_on_screen(device, Item::TrayIcon(i as u16)).map_or((0, 0), |(r, _)| tray_row::anchor_of(r));
+        let d = Delivery { hwnd: v.hwnd, pid: v.pid, callback_msg: v.callback_msg, uid: v.uid, version: v.version, events, anchor };
+        crate::tray::deliver(&d) > 0
+    }
+
+    /// The pointer moved onto tray icon `to` of bar `device`, or off the icons (`to` is any other item or none): the icon is
+    /// told (`WM_MOUSEMOVE`, `NIN_POPUPCLOSE`), its tip waits for the dwell, and a tip that is up goes.
+    fn tray_hover(&mut self, device: &str, to: Option<Item>) {
+        let Some(view) = self.status.tray.as_ref() else { return };
+        let on = match to {
+            Some(Item::TrayIcon(n)) => Some(usize::from(n)),
+            _ => None,
+        };
+        let hover = self.gestures.hover_to(&view.icons, on);
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        for (i, events) in hover.send {
+            self.tray_send(device, i, events);
+        }
+        self.tray_device = on.map(|_| device.to_string());
+        if hover.dwell {
+            set_timer(TIMER_TRAY_DWELL, crate::popover::tray::HOVER_DWELL_MS);
+        } else {
+            kill_timer(TIMER_TRAY_DWELL);
+        }
+    }
+
+    /// The pointer rested on its tray icon: a version 4 icon that draws its own pop-up is sent `NIN_POPUPOPEN`; any other with a
+    /// tip gets the tip in a label under it.
+    fn on_tray_dwell(&mut self) {
+        let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) else { return };
+        match self.gestures.dwell(&view.icons) {
+            Dwell::None => {}
+            Dwell::Popup(i, events) => {
+                self.tray_send(&device, i, events);
+            }
+            Dwell::Tip(i) => {
+                let Some(((plate, monitor), v)) = self.plate_on_screen(&device, Item::TrayIcon(i as u16)).zip(view.icons.get(i)) else { return };
+                let gap = crate::bar::scale(TIP_GAP, self.states.get(&device).and_then(|s| s.geometry).map_or(96, |g| g.dpi));
+                let (cx, y) = tray_row::anchor_of(plate);
+                tip::show(HWND(msgs::app_hwnd() as *mut _), &crate::popover::tray::tip_line(&v.tip), cx, y + gap, monitor.left, monitor.right);
+            }
+        }
+    }
+
+    /// A click on tray icon `n` of bar `device`: the app is told, synchronously in this turn (it is allowed to take the
+    /// foreground first, `tray::deliver`), and the tip goes.
+    fn tray_click(&mut self, device: &str, button: Button, n: usize) {
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        kill_timer(TIMER_TRAY_DWELL);
+        let Some(view) = self.status.tray.as_ref() else { return };
+        let (now, double) = (tick_ms(), double_click_ms());
+        let Some(events) = self.gestures.click(&view.icons, n, button == Button::Left, now, double) else { return };
+        self.tray_send(device, n, events);
+    }
+
+    /// A click on the chevron: the icons are shown or hidden. The state is drawn at once and written to the settings file
+    /// (`top_bar.tray_expanded`; the settings watch applies it again, which changes nothing).
+    fn toggle_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let Some(view) = self.status.tray.as_mut() else { return };
+        view.expanded = !view.expanded;
+        let expanded = view.expanded;
+        self.tray_expanded = expanded;
+        // The icons are going or coming: whatever the pointer was on is forgotten (an open pop-up is closed).
+        if let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
+            for (i, events) in self.gestures.leave(&view.icons).send {
+                self.tray_send(&device, i, events);
+            }
+        }
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        kill_timer(TIMER_TRAY_DWELL);
+        match dbb_config::settings_path() {
+            Some(path) => {
+                if let Err(e) = dbb_config::update(&path, |s| s.top_bar.tray_expanded = expanded) {
+                    log::warn!("top bar: cannot write top_bar.tray_expanded: {e}");
+                }
+            }
+            None => log::warn!("top bar: no settings file (LOCALAPPDATA is not set)"),
+        }
+        self.refresh(bars, settings);
     }
 
     /// The wheel turned over the volume item: whole notches move the volume by [`volume::WHEEL_STEP_PERCENT`] each. The
@@ -563,11 +717,29 @@ impl TopBars {
         }
     }
 
-    /// A tray icon appeared, went away or changed, or `top_bar.tray` did: the chevron is shown while the host is on and at
-    /// least one icon is visible, and the bars are drawn again only when that differs from what they show.
+    /// A tray icon appeared, went away or changed, or `top_bar.tray` or `top_bar.tray_expanded` did: the chevron is shown
+    /// while the host is on and at least one icon is visible (with the icons after it when expanded), and the bars are drawn
+    /// again only when that differs from what they show.
     pub fn on_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let view = settings.top_bar.tray && crate::tray::visible_count() > 0;
+        self.tray_expanded = follow_setting(settings.top_bar.tray_expanded, &mut self.tray_setting, self.tray_expanded);
+        let view = if settings.top_bar.tray {
+            let icons = crate::tray::snapshot();
+            (!icons.is_empty()).then_some(TrayView { expanded: self.tray_expanded, icons })
+        } else {
+            None
+        };
         if view != self.status.tray {
+            // The icons the pointer was on may be gone: what it had open is closed first, against the old list.
+            if let (Some(old), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
+                let still = view.as_ref().map(|v| v.icons.as_slice());
+                if still.is_none_or(|s| self.gestures.hovered(s).is_none()) {
+                    let hover = self.gestures.leave(&old.icons);
+                    for (i, events) in hover.send {
+                        self.tray_send(&device, i, events);
+                    }
+                    tip::hide(HWND(msgs::app_hwnd() as *mut _));
+                }
+            }
             self.status.tray = view;
             self.refresh(bars, settings);
         }
@@ -580,6 +752,8 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
+            // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs.
+            Action::TrayToggle => {}
             Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover | Action::BatteryPopover | Action::TrayPopover => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
@@ -608,6 +782,17 @@ impl TopBars {
     }
 }
 
+/// Whether the tray icons are shown: the settings file's value when it differs from the one seen last (`seen`: an edit of
+/// the file, or the chevron's own write read back), else `current`, which the chevron may have flipped before the file was
+/// read back.
+fn follow_setting(setting: bool, seen: &mut bool, current: bool) -> bool {
+    if setting == *seen {
+        return current;
+    }
+    *seen = setting;
+    setting
+}
+
 // --- drawing ----------------------------------------------------------------------------------------------------------
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
@@ -626,7 +811,7 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         volume: status.volume,
         network: status.network,
         battery: status.battery.clone(),
-        tray: status.tray,
+        tray: status.tray.as_ref().map(|t| TrayRow { expanded: t.expanded, icons: t.icons.len() }),
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -638,7 +823,8 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
     let background = compose::background_shown(settings.top_bar.background, pct);
     let plated = settings.top_bar.item_background;
     let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
-    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, &ink);
+    let tray = TrayPaint { icons: status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice()), uploaded: &mut st.tray_uploaded };
+    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, &ink, tray);
     let line = background.then(|| (compose::strip_line(g.window.width(), g.strip_h, g.dpi), style::resolve(&look, st.ink, true)));
     strip_line(bar.glass(), line, &look);
     let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
@@ -709,10 +895,65 @@ fn glyph_quads(
     glass.set_quad(quad, quad_at(Z_CONTENT, at, colour));
 }
 
+/// What `paint` needs of the tray icons: the list the frame's icon boxes are of, and the hash of the picture each of the
+/// window's image slots holds.
+struct TrayPaint<'a> {
+    icons: &'a [IconView],
+    uploaded: &'a mut Vec<u64>,
+}
+
+/// Puts the tray icons' pictures in their quads (an icon without a picture is a dim disc) and takes the quads and images of
+/// the icons that are not drawn any more away. A picture is uploaded again only when its hash changed.
+fn tray_icon_quads(glass: &mut GlassWindow, frame: &Frame, tray: TrayPaint<'_>, colour: [f32; 4]) {
+    let TrayPaint { icons, uploaded } = tray;
+    uploaded.resize(MAX_INLINE, 0);
+    for (n, held) in uploaded.iter_mut().enumerate() {
+        let (image, quad) = (IMAGE_TRAY_ICON + n, QUAD_TRAY_ICON + n);
+        let Some(rect) = frame.tray_icons.get(n).copied() else {
+            glass.clear_quad(quad);
+            if *held != 0 {
+                glass.clear_image(image);
+                *held = 0;
+            }
+            continue;
+        };
+        match icons.get(n).and_then(|v| v.image.as_ref()) {
+            Some(img) => {
+                if *held != img.hash {
+                    match glass.set_image(image, &img.rgba, img.w, img.h, Alpha::Straight) {
+                        Ok(()) => *held = img.hash,
+                        Err(e) => log::warn!("top bar tray icon {n}: {e}"),
+                    }
+                }
+                // White fill: the picture's own colours (the quad's fill tints the texel).
+                let spec = QuadSpec { z: Z_CONTENT, rect: rect_f(rect), radius: 0.0, fill: Fill::Solid([1.0; 4]), image: Some(image), opacity: 1.0 };
+                glass.set_quad(quad, spec);
+            }
+            None => {
+                let fill = [colour[0], colour[1], colour[2], 0.35];
+                let spec = QuadSpec { z: Z_CONTENT, rect: rect_f(rect), radius: rect.width() as f32 / 2.0, fill: Fill::Solid(fill), image: None, opacity: 1.0 };
+                glass.set_quad(quad, spec);
+            }
+        }
+    }
+}
+
+/// The hover plate of an item: a pill the height of the plate, stronger while pressed.
+fn plate_quad(rect: Rect, pressed: bool, ink: Ink) -> QuadSpec {
+    QuadSpec {
+        z: Z_PLATE,
+        rect: rect_f(rect),
+        radius: rect.height() as f32 / 2.0,
+        fill: Fill::Solid(style::plate_rgba(ink, pressed)),
+        image: None,
+        opacity: 1.0,
+    }
+}
+
 /// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, each in the colours of its
 /// element's ink (`ink_of`: the glass behind an element can decide its colour while the wallpaper decides the others').
 /// Labels are rasterised again only when their text or style changed.
-fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink_of: &dyn Fn(Item) -> Ink) {
+fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink_of: &dyn Fn(Item) -> Ink, tray: TrayPaint<'_>) {
     // Text colour and its soft shadow (straight RGBA) of one element.
     let colours = |item: Item| {
         let ink = ink_of(item);
@@ -752,18 +993,24 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     for (slot, item) in ITEMS.into_iter().enumerate() {
         let lit = pointer.hover == Some(item) || pressed == Some(item);
         match frame.areas.iter().find(|a: &&Area| a.item == item) {
-            Some(a) if lit => glass.set_quad(
-                slot,
-                QuadSpec {
-                    z: Z_PLATE,
-                    rect: rect_f(a.rect),
-                    radius: a.rect.height() as f32 / 2.0,
-                    fill: Fill::Solid(style::plate_rgba(ink_of(item), pressed == Some(item))),
-                    image: None,
-                    opacity: 1.0,
-                },
-            ),
+            Some(a) if lit => glass.set_quad(slot, plate_quad(a.rect, pressed == Some(item), ink_of(item))),
             _ => glass.clear_quad(slot),
+        }
+    }
+    // The plates of the tray icons and of the "more" item: they come and go with the row.
+    let plate_of = |item: Item| frame.areas.iter().find(|a: &&Area| a.item == item);
+    let more = Item::TrayMore;
+    match plate_of(more) {
+        Some(a) if pointer.hover == Some(more) || pressed == Some(more) => glass.set_quad(QUAD_MORE_PLATE, plate_quad(a.rect, pressed == Some(more), ink_of(more))),
+        _ => glass.clear_quad(QUAD_MORE_PLATE),
+    }
+    for n in 0..MAX_INLINE {
+        let item = Item::TrayIcon(n as u16);
+        match plate_of(item) {
+            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => {
+                glass.set_quad(QUAD_TRAY_PLATE + n, plate_quad(a.rect, pressed == Some(item), ink_of(item)))
+            }
+            _ => glass.clear_quad(QUAD_TRAY_PLATE + n),
         }
     }
 
@@ -803,9 +1050,33 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
     let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
-    // The tray chevron points up (our own drawing), whatever the icons are.
+    // The tray chevron points left while the icons are hidden ("show") and right while they are shown ("hide"): another
+    // direction is rasterised again at the same size. The "more" item is a chevron pointing down (the popover opens under it).
     let (colour, glyph_shadow) = glyph_colours(Item::Tray);
-    glyph_quads(glass, Glyph::ChevronUp, frame.tray, (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW), &mut glyphs.tray, colour, glyph_shadow);
+    let chevron = if frame.tray_open { Glyph::ChevronRight } else { Glyph::ChevronLeft };
+    if glyphs.tray_glyph != Some(chevron) {
+        glyphs.tray = 0;
+        glyphs.tray_glyph = Some(chevron);
+    }
+    glyph_quads(glass, chevron, frame.tray, (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW), &mut glyphs.tray, colour, glyph_shadow);
+    // The "more" item and the icons have no glass plate: they take the ink the bar's own backdrop asks for.
+    let (more_colour, more_shadow) = glyph_colours(Item::TrayMore);
+    glyph_quads(glass, Glyph::ChevronDown, frame.tray_more, (IMAGE_MORE, QUAD_MORE, QUAD_MORE_SHADOW), &mut glyphs.more, more_colour, more_shadow);
+    tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
+}
+
+/// The tip's distance under the bar, at 100 %.
+const TIP_GAP: i32 = 3;
+
+/// The system's tick count, wrapping (the double-click clock).
+fn tick_ms() -> u32 {
+    // SAFETY: a plain call.
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount() }
+}
+
+fn double_click_ms() -> u32 {
+    // SAFETY: a plain call.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
 }
 
 // --- Start ------------------------------------------------------------------------------------------------------------
@@ -934,8 +1205,46 @@ mod tests {
         assert_eq!(action(Right, Item::Network), None);
         assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
         assert_eq!(action(Right, Item::Battery), None);
-        assert_eq!(action(Left, Item::Tray), Some(Action::TrayPopover));
-        assert_eq!(action(Right, Item::Tray), None);
+        // The chevron shows or hides the icons; the popover with all of them is behind a right click and the "more" item.
+        assert_eq!(action(Left, Item::Tray), Some(Action::TrayToggle));
+        assert_eq!(action(Right, Item::Tray), Some(Action::TrayPopover));
+        assert_eq!(action(Left, Item::TrayMore), Some(Action::TrayPopover));
+        assert_eq!(action(Right, Item::TrayMore), None);
+        // An icon's clicks are the app's: they are not in the table.
+        assert_eq!(action(Left, Item::TrayIcon(0)), None);
+        assert_eq!(action(Right, Item::TrayIcon(0)), None);
+    }
+
+    #[test]
+    fn the_chevrons_state_survives_until_the_file_is_read_back_and_a_file_edit_wins() {
+        let mut seen = false;
+        // Start: the file says collapsed.
+        assert!(!follow_setting(false, &mut seen, false));
+        // The chevron flipped it to expanded; an icon came in before the file was read back: the file still says collapsed.
+        assert!(follow_setting(false, &mut seen, true), "not undone");
+        // The write is read back.
+        assert!(follow_setting(true, &mut seen, true));
+        assert!(seen);
+        // Another icon later: still expanded.
+        assert!(follow_setting(true, &mut seen, true));
+        // The user edits the file to collapsed: the file wins over the bar's state.
+        assert!(!follow_setting(false, &mut seen, true));
+        // The file says expanded at start (a saved state): the first read adopts it.
+        let mut fresh = false;
+        assert!(follow_setting(true, &mut fresh, false));
+    }
+
+    #[test]
+    fn the_tray_slots_are_clear_of_the_fixed_ones_and_of_each_other() {
+        let fixed_quads = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_NETWORK, QUAD_BATTERY, QUAD_TRAY, QUAD_TRAY_SHADOW, QUAD_MORE_PLATE, QUAD_MORE, QUAD_MORE_SHADOW, QUAD_STRIP_LINE];
+        let ranges = [(QUAD_TRAY_PLATE, QUAD_TRAY_PLATE + MAX_INLINE), (QUAD_TRAY_ICON, QUAD_TRAY_ICON + MAX_INLINE)];
+        for s in fixed_quads {
+            assert!(ranges.iter().all(|(a, b)| s < *a || s >= *b), "quad {s}");
+        }
+        assert!(ranges[0].1 <= ranges[1].0, "the plates and the pictures do not overlap");
+        const { assert!(IMAGE_MORE != IMAGE_TRAY && IMAGE_TRAY_ICON > IMAGE_MORE, "the images of the icons come after the fixed ones") };
+        // The popover's pin button numbers its slots from 900: clear of ours too.
+        const { assert!(QUAD_TRAY_ICON + MAX_INLINE < 900) };
     }
 
     #[test]
@@ -1007,7 +1316,7 @@ mod tests {
     #[test]
     fn the_status_items_start_hidden() {
         let s = Status::default();
-        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && !s.tray);
+        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
         assert!(TopBars::new().status == s);
     }
 
@@ -1015,6 +1324,7 @@ mod tests {
     fn the_messages_of_the_top_bar_are_recognised() {
         assert!(owns_message(WM_APP_CLOCK, 0) && owns_message(WM_APP_WALLPAPER, WALLPAPER_READ));
         assert!(owns_message(WM_TIMER, TIMER_CLOCK) && owns_message(WM_TIMER, TIMER_START) && owns_message(WM_TIMER, TIMER_WALLPAPER));
+        assert!(owns_message(WM_TIMER, TIMER_TRAY_DWELL));
         assert!(!owns_message(WM_TIMER, 1) && !owns_message(WM_TIMER, 2));
         assert!(!owns_message(msgs::WM_APP_SYSTEM, TIMER_CLOCK));
     }
@@ -1028,7 +1338,7 @@ mod tests {
         assert_ne!(own[0], own[1]);
         assert!(!crate::dock::wm::owns(WM_APP_CLOCK) && !crate::dock::wm::owns(WM_APP_WALLPAPER));
         for taken in [msgs::TIMER_RELAYOUT, msgs::TIMER_FULLSCREEN_RESTORE, crate::dock::wm::TIMER_STARTING] {
-            assert!(![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER].contains(&taken));
+            assert!(![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER, TIMER_TRAY_DWELL].contains(&taken));
         }
     }
 

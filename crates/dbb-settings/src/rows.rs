@@ -190,7 +190,7 @@ pub const ROWS: &[Row] = &[
         "Items",
         "top_bar.tray",
         "Tray icons",
-        "Experimental: dbb hosts the tray; turn off if tray icons misbehave. A chevron opens the icons of the background apps.",
+        "Experimental: dbb hosts the tray; turn off if tray icons misbehave. A chevron left of the speaker shows or hides the icons of the background apps in the bar.",
         Control::Toggle,
     ),
     row(

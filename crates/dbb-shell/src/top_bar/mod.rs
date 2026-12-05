@@ -8,6 +8,7 @@
 //!   forwards its messages here.
 //! * `input`: the mouse (hover, press, click) of the input windows; `system`: Start and the notification centre;
 //!   `menus`: the menu requests (W14 fills them); `names`: app display names; `style`: colours.
+//! * `tray_row`: the tray icons in the bar (fit, pointer gestures); `tip`: the label under an icon.
 //!
 //! The window is exactly the reserved strip, `top_bar.height_px` (37) times `top_bar.scale` high. Only the plates of
 //! the items take the mouse; everywhere else it goes through to what is under the bar.
@@ -19,6 +20,8 @@ pub mod menus;
 pub(crate) mod names;
 pub(crate) mod style;
 mod system;
+mod tip;
+pub(crate) mod tray_row;
 
 pub use bars::{close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};
 

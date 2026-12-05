@@ -31,6 +31,24 @@ pub const NIN_KEYSELECT: u32 = WM_USER + 1;
 pub const NIN_POPUPOPEN: u32 = WM_USER + 6;
 pub const NIN_POPUPCLOSE: u32 = WM_USER + 7;
 
+/// The name of a callback event for the log (`?` for one this table does not know).
+pub fn event_name(event: u32) -> &'static str {
+    match event {
+        WM_MOUSEMOVE => "WM_MOUSEMOVE",
+        WM_LBUTTONDOWN => "WM_LBUTTONDOWN",
+        WM_LBUTTONUP => "WM_LBUTTONUP",
+        WM_LBUTTONDBLCLK => "WM_LBUTTONDBLCLK",
+        WM_RBUTTONDOWN => "WM_RBUTTONDOWN",
+        WM_RBUTTONUP => "WM_RBUTTONUP",
+        WM_CONTEXTMENU => "WM_CONTEXTMENU",
+        NIN_SELECT => "NIN_SELECT",
+        NIN_KEYSELECT => "NIN_KEYSELECT",
+        NIN_POPUPOPEN => "NIN_POPUPOPEN",
+        NIN_POPUPCLOSE => "NIN_POPUPCLOSE",
+        _ => "?",
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum IconKey {
     Id { hwnd: isize, uid: u32 },
@@ -685,6 +703,15 @@ mod tests {
         let taken = u.get(&key).unwrap();
         assert_eq!((taken.hwnd, taken.owner_pid), (0x50, 400));
         assert!(!u.owned_by(100));
+    }
+
+    #[test]
+    fn every_event_a_click_or_a_hover_posts_has_a_name_for_the_log() {
+        for e in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU, NIN_SELECT, NIN_KEYSELECT, NIN_POPUPOPEN, NIN_POPUPCLOSE] {
+            assert_ne!(event_name(e), "?", "{e:#x}");
+        }
+        assert_eq!(event_name(WM_CONTEXTMENU), "WM_CONTEXTMENU");
+        assert_eq!(event_name(0x1234), "?");
     }
 
     #[test]
