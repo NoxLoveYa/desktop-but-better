@@ -13,15 +13,16 @@
 //! **What an app is sent** (`dbb_win::tray::table`, [`crate::tray::Delivery`]): a hover sends `WM_MOUSEMOVE` once when the
 //! pointer enters the icon, and a version 4 icon without `NIF_SHOWTIP` also `NIN_POPUPOPEN` after [`HOVER_DWELL_MS`] and
 //! `NIN_POPUPCLOSE` when the pointer leaves (or the popover closes); a left click (release on the icon the press went down
-//! on) sends the version's click events (`WM_LBUTTONDOWN`, `WM_LBUTTONUP`, or `NIN_SELECT` for version 4; the second click on
-//! the same icon within the double-click time sends `WM_LBUTTONDBLCLK` instead of the down), a right click `WM_RBUTTONDOWN`,
-//! `WM_RBUTTONUP` or `WM_CONTEXTMENU`. Enter and Space select (`NIN_KEYSELECT` for version 4), the menu key opens the icon's menu.
+//! on) sends the version's click events (`WM_LBUTTONDOWN`, `WM_LBUTTONUP`, and `NIN_SELECT` after them for version 4; the second
+//! click on the same icon within the double-click time sends `WM_LBUTTONDBLCLK` instead of the down), a right click
+//! `WM_RBUTTONDOWN`, `WM_RBUTTONUP` and, for version 4, `WM_CONTEXTMENU`. Enter and Space select (`NIN_KEYSELECT` for version 4),
+//! the menu key opens the icon's menu (`WM_CONTEXTMENU` for version 4: a key is no mouse).
 //!
 //! **Who closes first.** A click that sends something closes the popover in the same turn (a pinned one stays, as with every
 //! pick): the callbacks are posted before it closes, but an app handles them on its own thread, after this turn, so its
 //! menu or window opens with our glass already gone and is not hidden behind it, and the foreground goes back to the
-//! window it came from unless the app already took it. Before every delivery the app's process is allowed to take the
-//! foreground (`AllowSetForegroundWindow`), or its menu would not get the focus.
+//! window it came from unless the app already took it. Before a click or a key (not a hover) the app's process is allowed to
+//! take the foreground (`AllowSetForegroundWindow`), or its menu would not get the focus.
 //!
 //! The icons are read when the popover opens and again on every `external_changed` (the host posted a change). Nothing
 //! here polls. The boxes ([`Layout`]) and the answers to input are pure and unit-tested; the icons, the delivery and the
@@ -792,7 +793,11 @@ mod tests {
         assert_eq!(d[0].messages(), [(0x401, 1, WM_LBUTTONDOWN as isize), (0x401, 1, WM_LBUTTONUP as isize)]);
         let mut t = popover(three());
         click(&mut t, 1, true);
-        assert_eq!(sent()[0].events, [NIN_SELECT]);
+        // Version 4: the mouse messages (version 4 encoding), then the documented event.
+        let d = sent();
+        assert_eq!(d[0].events, [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
+        let ids: Vec<(isize, isize)> = d[0].messages().iter().map(|(_, _, lp)| (lp & 0xFFFF, (lp >> 16) & 0xFFFF)).collect();
+        assert_eq!(ids, [(WM_LBUTTONDOWN as isize, 2), (WM_LBUTTONUP as isize, 2), (NIN_SELECT as isize, 2)], "every event carries the id");
     }
 
     #[test]
@@ -803,8 +808,8 @@ mod tests {
         let mut t = popover(three());
         click(&mut t, 2, false);
         let d = sent();
-        assert_eq!(d[0].events, [WM_CONTEXTMENU]);
-        let (_, wp, lp) = d[0].messages()[0];
+        assert_eq!(d[0].events, [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        let (_, wp, lp) = d[0].messages()[2];
         assert_eq!((lp & 0xFFFF, (lp >> 16) & 0xFFFF), (WM_CONTEXTMENU as isize, 3), "event and id");
         assert_eq!((wp & 0xFFFF) as u16 as i16 as i32, d[0].anchor.0, "the anchor is negative on this monitor and survives the packing");
     }
@@ -823,11 +828,11 @@ mod tests {
         assert_eq!(sent()[0].events, [WM_LBUTTONDOWN, WM_LBUTTONUP]);
         CLOCK.with(|c| c.set(10_900 + 100));
         click(&mut t, 1, true);
-        assert_eq!(sent()[0].events, [NIN_SELECT]);
-        // A version 4 icon has no double click event.
+        assert_eq!(sent()[0].events, [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
+        // A version 4 icon gets the double click message too, before `NIN_SELECT`.
         CLOCK.with(|c| c.set(11_000 + 100));
         click(&mut t, 1, true);
-        assert_eq!(sent()[0].events, [NIN_SELECT]);
+        assert_eq!(sent()[0].events, [WM_LBUTTONDBLCLK, WM_LBUTTONUP, NIN_SELECT]);
         // The clock wrapping around is no double click.
         let mut w = popover(three());
         CLOCK.with(|c| c.set(u32::MAX - 100));
@@ -895,7 +900,7 @@ mod tests {
         assert_eq!(sent()[0].events, [WM_RBUTTONDOWN, WM_RBUTTONUP]);
         t.event(Event::Key(VK_END));
         t.event(Event::Key(VK_APPS));
-        assert_eq!(sent()[0].events, [WM_CONTEXTMENU]);
+        assert_eq!(sent()[0].events, [WM_CONTEXTMENU], "a key is no mouse: no button messages for a version 4 icon");
         assert!(t.event(Event::Key(VK_ESCAPE)).close);
         let other = t.event(Event::Key(0x41));
         assert!(!other.close && !other.redraw);

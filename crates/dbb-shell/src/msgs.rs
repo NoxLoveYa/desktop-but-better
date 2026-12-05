@@ -55,6 +55,9 @@ pub const WM_APP_FOREGROUND: u32 = WM_APP + 18;
 /// The tray host (`crate::tray`) changed what it holds: an icon came, went or changed, or its app died (the host's thread
 /// posts it): the chevron on the bars and an open tray popover read the icons again.
 pub const WM_APP_TRAY: u32 = WM_APP + 19;
+/// The tray host's thread made its window or ended (`tray::host::EV_READY`, `EV_ENDED`): `wParam` = the host's generation,
+/// `lParam` = the event. Never coalesced: each one moves the lifecycle on.
+pub const WM_APP_TRAY_HOST: u32 = WM_APP + 20;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -180,6 +183,12 @@ pub fn post_tray() {
 /// The handler calls this first, so a change during the handler queues the next message.
 pub fn take_tray() {
     TRAY_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_TRAY_HOST`]: host `gen` has `event`. Callable from any thread (the tray host's). `false` when nothing was
+/// posted (no app window: the process is ending and waits for the thread itself).
+pub fn post_tray_host(gen: u64, event: u32) -> bool {
+    post(WM_APP_TRAY_HOST, gen as usize, event as isize)
 }
 
 /// Posts [`WM_APP_FOREGROUND`] unless one is already queued. Callable from any thread (the fullscreen watcher's).
@@ -365,6 +374,7 @@ mod tests {
             WM_APP_BATTERY,
             WM_APP_FOREGROUND,
             WM_APP_TRAY,
+            WM_APP_TRAY_HOST,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

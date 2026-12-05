@@ -62,6 +62,9 @@ pub struct Icon {
     pub show_tip: bool,
     /// Order of the first add: icons show in the order apps added them.
     pub seq: u64,
+    /// The process of the window that owns the icon (0: unknown). A call from another process is refused while this one
+    /// lives ([`IconTable::apply_from`]); a call from another process takes the icon over once it is gone.
+    pub owner_pid: u32,
 }
 
 impl Icon {
@@ -85,6 +88,9 @@ pub enum Outcome {
     /// `NIM_SETVERSION` with a version other than 0, 3, 4.
     BadVersion(u32),
     TableFull,
+    /// `NIM_MODIFY`, `NIM_DELETE` or `NIM_SETVERSION` of an icon that belongs to a process that lives, from a window of another
+    /// process (a GUID taken from another app's icon): nothing changed.
+    Refused,
 }
 
 #[derive(Default)]
@@ -93,10 +99,14 @@ pub struct IconTable {
     next_seq: u64,
 }
 
-/// Apply the fields the call's flags select to `icon` (`NIM_ADD` and `NIM_MODIFY` share this).
-fn merge(icon: &mut Icon, nid: &Nid) {
+/// Apply the fields the call's flags select to `icon` (`NIM_ADD` and `NIM_MODIFY` share this). `caller`: the process of the
+/// call's window (0: unknown); it becomes the owner when known.
+fn merge(icon: &mut Icon, nid: &Nid, caller: u32) {
     icon.hwnd = nid.hwnd;
     icon.uid = nid.uid;
+    if caller != 0 {
+        icon.owner_pid = caller;
+    }
     if nid.flags & NIF_MESSAGE != 0 {
         icon.callback_msg = nid.callback_msg;
     }
@@ -115,13 +125,34 @@ fn merge(icon: &mut Icon, nid: &Nid) {
     }
 }
 
+/// A call from a window of another process than the icon's owner, while the owner lives: the icon is not the caller's. (The
+/// same window, or an owner we do not know, is never foreign: the key already names the window.)
+fn foreign(icon: &Icon, nid: &Nid, caller: u32, alive: &dyn Fn(u32) -> bool) -> bool {
+    icon.owner_pid != 0 && caller != icon.owner_pid && nid.hwnd != icon.hwnd && alive(icon.owner_pid)
+}
+
 impl IconTable {
+    /// [`apply_from`](Self::apply_from) with a caller we cannot tell apart (no process is checked).
     pub fn apply(&mut self, p: &Packet) -> Outcome {
+        self.apply_from(p, 0, &|_| true)
+    }
+
+    /// Applies one call. `caller`: the process of the call's window (0: unknown). `alive`: whether a process still runs; it is
+    /// asked only when the call comes from another process than the icon's owner.
+    ///
+    /// The GUID of an icon is a key any process can send, so a call that names an icon of a process that lives, from a window
+    /// of another process, is [`Outcome::Refused`]. An owner that is gone gives the icon up: a `NIM_ADD` of its key replaces it
+    /// (the app started again), and a `NIM_MODIFY` of it from another process takes it over.
+    pub fn apply_from(&mut self, p: &Packet, caller: u32, alive: &dyn Fn(u32) -> bool) -> Outcome {
         let key = key_of(&p.nid);
         match p.message {
             NIM_ADD => {
-                if self.icons.contains_key(&key) {
-                    return Outcome::DuplicateAdd;
+                if let Some(old) = self.icons.get(&key) {
+                    if old.owner_pid != 0 && caller != old.owner_pid && !alive(old.owner_pid) {
+                        self.icons.remove(&key);
+                    } else {
+                        return Outcome::DuplicateAdd;
+                    }
                 }
                 if self.icons.len() >= MAX_ICONS {
                     return Outcome::TableFull;
@@ -138,20 +169,26 @@ impl IconTable {
                     state: 0,
                     show_tip: false,
                     seq: self.next_seq,
+                    owner_pid: 0,
                 };
-                merge(&mut icon, &p.nid);
+                merge(&mut icon, &p.nid, caller);
                 self.icons.insert(key, icon);
                 Outcome::Added
             }
             NIM_MODIFY => match self.icons.get_mut(&key) {
+                Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
                 Some(icon) => {
-                    merge(icon, &p.nid);
+                    merge(icon, &p.nid, caller);
                     Outcome::Modified
                 }
                 None => Outcome::UnknownIcon,
             },
-            NIM_DELETE => match self.icons.remove(&key) {
-                Some(_) => Outcome::Deleted,
+            NIM_DELETE => match self.icons.get(&key) {
+                Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
+                Some(_) => {
+                    self.icons.remove(&key);
+                    Outcome::Deleted
+                }
                 None => Outcome::UnknownIcon,
             },
             NIM_SETFOCUS => {
@@ -165,6 +202,7 @@ impl IconTable {
                 let v = p.nid.version_or_timeout;
                 match self.icons.get_mut(&key) {
                     None => Outcome::UnknownIcon,
+                    Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
                     Some(_) if !matches!(v, 0 | NOTIFYICON_VERSION | NOTIFYICON_VERSION_4) => Outcome::BadVersion(v),
                     Some(icon) => {
                         icon.version = v;
@@ -174,6 +212,11 @@ impl IconTable {
             }
             _ => Outcome::UnknownIcon,
         }
+    }
+
+    /// Whether an icon is owned by process `pid`.
+    pub fn owned_by(&self, pid: u32) -> bool {
+        self.icons.values().any(|i| i.owner_pid == pid)
     }
 
     pub fn get(&self, key: &IconKey) -> Option<&Icon> {
@@ -254,24 +297,32 @@ pub enum Button {
 ///
 /// Version 0 to 3 (the mouse messages themselves): left = `WM_LBUTTONDOWN`, `WM_LBUTTONUP`; the second click of a double
 /// click = `WM_LBUTTONDBLCLK`, `WM_LBUTTONUP`; right = `WM_RBUTTONDOWN`, `WM_RBUTTONUP`. Version 4 [documented,
-/// NOTIFYICONDATA `uVersion`]: left = `NIN_SELECT`, right = `WM_CONTEXTMENU`, and no double click event [U: whether the
-/// shell also sends the raw mouse messages to a version 4 icon is not documented; we send only what the page lists].
+/// NOTIFYICONDATA `uVersion`] adds `NIN_SELECT` after a left click and `WM_CONTEXTMENU` after a right click. The shell also
+/// sends the plain mouse messages to a version 4 icon (apps such as Qt's and Electron's react to `WM_LBUTTONUP`, others
+/// only to `NIN_SELECT`), so a version 4 click sends both, the mouse messages first, all in the version 4 encoding.
 pub fn click_events(version: u32, button: Button, double: bool) -> Vec<u32> {
-    match (version >= NOTIFYICON_VERSION_4, button, double) {
-        (true, Button::Left, _) => vec![NIN_SELECT],
-        (true, Button::Right, _) => vec![WM_CONTEXTMENU],
-        (false, Button::Left, false) => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
-        (false, Button::Left, true) => vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP],
-        (false, Button::Right, _) => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
+    let mut events = match (button, double) {
+        (Button::Left, false) => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
+        (Button::Left, true) => vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP],
+        (Button::Right, _) => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
+    };
+    if version >= NOTIFYICON_VERSION_4 {
+        events.push(match button {
+            Button::Left => NIN_SELECT,
+            Button::Right => WM_CONTEXTMENU,
+        });
     }
+    events
 }
 
 /// The events of a key on the focused icon: Enter or Space selects (`NIN_KEYSELECT` for version 4, a left click before),
-/// the menu key opens the icon's menu (`WM_CONTEXTMENU` for version 4, a right click before).
+/// the menu key opens the icon's menu (`WM_CONTEXTMENU` for version 4, a right click before). A key is no mouse: a version 4
+/// icon gets no mouse messages.
 pub fn key_events(version: u32, button: Button) -> Vec<u32> {
     match (version >= NOTIFYICON_VERSION_4, button) {
         (true, Button::Left) => vec![NIN_KEYSELECT],
-        (_, b) => click_events(version, b, false),
+        (true, Button::Right) => vec![WM_CONTEXTMENU],
+        (false, b) => click_events(version, b, false),
     }
 }
 
@@ -511,13 +562,101 @@ mod tests {
             assert_eq!(click_events(v, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
             assert_eq!(click_events(v, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP]);
         }
-        assert_eq!(click_events(4, Button::Left, false), [NIN_SELECT]);
-        assert_eq!(click_events(4, Button::Left, true), [NIN_SELECT], "version 4 has no double click event");
-        assert_eq!(click_events(4, Button::Right, false), [WM_CONTEXTMENU]);
+        // Version 4: the plain mouse messages (in the version 4 encoding), then the documented event.
+        assert_eq!(click_events(4, Button::Left, false), [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
+        assert_eq!(click_events(4, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP, NIN_SELECT]);
+        assert_eq!(click_events(4, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert_eq!(click_events(4, Button::Right, true), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        // A key is no mouse.
         assert_eq!(key_events(4, Button::Left), [NIN_KEYSELECT]);
         assert_eq!(key_events(4, Button::Right), [WM_CONTEXTMENU]);
         assert_eq!(key_events(0, Button::Left), [WM_LBUTTONDOWN, WM_LBUTTONUP]);
         assert_eq!(key_events(3, Button::Right), [WM_RBUTTONDOWN, WM_RBUTTONUP]);
+    }
+
+    /// `guid` icon of `hwnd`, as a call from a window of process `pid` (the table is told the process by the caller).
+    fn guid_call(message: u32, hwnd: isize, f: impl FnOnce(&mut Spec)) -> Packet {
+        packet(message, |s| {
+            s.flags = NIF_GUID | NIF_ICON | NIF_MESSAGE;
+            s.guid = [9; 16];
+            s.hwnd = hwnd;
+            f(s);
+        })
+    }
+
+    #[test]
+    fn a_guid_of_another_apps_icon_cannot_change_delete_or_version_it_while_the_owner_lives() {
+        let mut t = IconTable::default();
+        let (owner, spoofer) = (100u32, 200u32);
+        let alive = |_: u32| true;
+        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), owner, &alive), Outcome::Added);
+        let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
+
+        // The spoofer's own window (another hwnd, another process) names the owner's GUID.
+        let modify = guid_call(NIM_MODIFY, 0x20, |s| {
+            s.flags |= NIF_TIP;
+            s.tip = "pwned".into();
+        });
+        assert_eq!(t.apply_from(&modify, spoofer, &alive), Outcome::Refused);
+        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0x20, |s| s.version_or_timeout = 4), spoofer, &alive), Outcome::Refused);
+        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), spoofer, &alive), Outcome::Refused);
+        // A window the process does not own is just as foreign when its process could not be told (0).
+        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), 0, &alive), Outcome::Refused);
+        let icon = t.get(&key).unwrap();
+        assert_eq!((icon.hwnd, icon.owner_pid, icon.version, icon.tip.as_str()), (0x10, owner, 0, ""));
+        // An add of the same GUID is a duplicate, as before.
+        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x20, |_| {}), spoofer, &alive), Outcome::DuplicateAdd);
+
+        // The owner itself (and its other windows) still can.
+        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0x10, |s| s.version_or_timeout = 4), owner, &alive), Outcome::VersionSet(4));
+        assert_eq!(t.apply_from(&guid_call(NIM_MODIFY, 0x11, |_| {}), owner, &alive), Outcome::Modified);
+        assert_eq!(t.get(&key).unwrap().hwnd, 0x11, "the owner moved the icon to another of its windows");
+        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x11, |_| {}), owner, &alive), Outcome::Deleted);
+    }
+
+    #[test]
+    fn the_owner_is_only_asked_when_another_process_calls() {
+        let mut t = IconTable::default();
+        t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
+        let asked = std::cell::Cell::new(0);
+        let counting = |_: u32| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        t.apply_from(&guid_call(NIM_MODIFY, 0x10, |_| {}), 100, &counting);
+        t.apply_from(&guid_call(NIM_DELETE, 0x10, |_| {}), 100, &counting);
+        assert_eq!(asked.get(), 0, "the owner's own calls cost no process query");
+        // An owner we never knew (0) does not make a call foreign, and `apply` checks nothing.
+        let mut u = IconTable::default();
+        u.apply(&guid_call(NIM_ADD, 0x10, |_| {}));
+        assert_eq!(u.apply_from(&guid_call(NIM_MODIFY, 0x20, |_| {}), 300, &|_| panic!("no owner to ask")), Outcome::Modified);
+        assert_eq!(u.apply(&guid_call(NIM_DELETE, 0x20, |_| {})), Outcome::Deleted, "the window the icon moved to");
+    }
+
+    #[test]
+    fn an_owner_that_is_gone_gives_its_icon_up() {
+        let mut t = IconTable::default();
+        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true), Outcome::Added);
+        t.apply_from(&packet(NIM_ADD, |s| s.uid = 5), 100, &|_| true);
+        let dead = |pid: u32| pid != 100;
+        let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
+        let first_seq = t.get(&key).unwrap().seq;
+
+        // The app started again (another process, the same GUID): its add replaces the dead one's entry, at the end.
+        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x40, |_| {}), 300, &dead), Outcome::Added);
+        let icon = t.get(&key).unwrap();
+        assert_eq!((icon.hwnd, icon.owner_pid, icon.version), (0x40, 300, 0));
+        assert!(icon.seq > first_seq);
+        assert_eq!(t.len(), 2, "replaced, not duplicated");
+        assert!(t.owned_by(300) && t.owned_by(100), "the other icon of the dead process is still its own until the process end is seen");
+
+        // A modify from another process takes a dead owner's icon over.
+        let mut u = IconTable::default();
+        u.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
+        assert_eq!(u.apply_from(&guid_call(NIM_MODIFY, 0x50, |_| {}), 400, &dead), Outcome::Modified);
+        let taken = u.get(&key).unwrap();
+        assert_eq!((taken.hwnd, taken.owner_pid), (0x50, 400));
+        assert!(!u.owned_by(100));
     }
 
     #[test]

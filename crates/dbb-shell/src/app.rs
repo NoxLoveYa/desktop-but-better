@@ -280,6 +280,11 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
         // A tray icon came, went or changed (the tray host's thread posts it).
         msgs::WM_APP_TRAY => with_app(tag, |a| a.on_tray()),
+        // The tray host's thread made its window or ended (`wParam` = its generation, `lParam` = which).
+        msgs::WM_APP_TRAY_HOST => {
+            let (gen, event) = (wp.0 as u64, lp.0 as u32);
+            with_app(tag, move |a| a.on_tray_host(gen, event))
+        }
         // The effective power mode changed (`dbb_win::power`'s callback).
         msgs::WM_APP_BATTERY => with_app(tag, |a| {
             msgs::take_battery();
@@ -1576,11 +1581,22 @@ impl App {
 
     /// `top_bar.tray` decides whether dbb hosts the notification area: on, the host window exists and apps are told to add
     /// their icons again; off, the window goes and apps add them to explorer again (`tray::sync`). Nothing runs while it is off.
+    /// `sync` only asks: the host's thread makes or destroys its window and tells us ([`Self::on_tray_host`]).
     fn sync_tray(&mut self) {
         let skip: Vec<u32> = self.guard.as_ref().map(GuardLink::pid).filter(|p| *p != 0).into_iter().collect();
         crate::tray::sync(self.settings.top_bar.tray, &skip);
-        if let Some(g) = &self.guard {
-            g.tray_hosting(crate::tray::hosting());
+        self.top.on_tray(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// The tray host's thread made its window (`DBB_TRAY_HOSTING` 1: if this process dies now, the guard tells the apps to go
+    /// back to explorer) or is gone (0; also when it ended on its own). The lifecycle moves on, and a host that was closed
+    /// while it was wanted again is started now.
+    fn on_tray_host(&mut self, gen: u64, event: u32) {
+        if let Some(on) = crate::tray::on_host_event(gen, event) {
+            if let Some(g) = &self.guard {
+                g.tray_hosting(on);
+            }
         }
         self.top.on_tray(&mut self.top_bars, &self.settings);
         crate::popup::content_changed();
@@ -1676,10 +1692,12 @@ impl App {
         crate::volume::stop();
         crate::network::stop();
         crate::battery::stop();
-        // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo.
-        crate::tray::shutdown();
-        if let Some(g) = &self.guard {
-            g.tray_hosting(false);
+        // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo. A host that
+        // did not end in time leaves the guard at 1, so the guard tells the apps when this process is gone.
+        if crate::tray::shutdown() {
+            if let Some(g) = &self.guard {
+                g.tray_hosting(false);
+            }
         }
         self.watch = None;
         self._system = None;

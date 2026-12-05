@@ -14,6 +14,9 @@
 //!
 //! The UI never waits for explorer or for an app: it reads copies of the model ([`snapshot`]) and posts the callbacks
 //! ([`deliver`], `PostMessage`). The host's thread posts [`crate::msgs::WM_APP_TRAY`] when what the popover shows changed.
+//! Starting and stopping the host do not wait either: [`sync`] only asks, the thread posts [`crate::msgs::WM_APP_TRAY_HOST`]
+//! when its window exists and when it is gone, and [`on_host_event`] (the UI's handler of it) moves the lifecycle on. Only the
+//! end of the process waits, bounded ([`shutdown`]).
 
 pub mod host;
 mod icons;
@@ -22,7 +25,8 @@ pub mod model;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use dbb_win::tray::{payload::Packet, table::callback_params};
+use dbb_win::tray::table::{callback_params, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
+use dbb_win::tray::payload::Packet;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, IsWindow, PostMessageW};
 
@@ -30,8 +34,8 @@ pub use model::IconView;
 use model::{Applied, Image, Model};
 
 static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| Mutex::new(Model::default()));
-static HOST: Mutex<Backend> = Mutex::new(Backend { running: None, closing: None });
-/// The host's window exists (what [`hosting`] answers without a lock).
+static CTRL: Mutex<Controller> = Mutex::new(Controller { life: Lifecycle::new(), handle: None });
+/// The host's window exists and it is not being closed (what [`hosting`] answers without a lock).
 static HOSTING: AtomicBool = AtomicBool::new(false);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -40,8 +44,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // --- the model, for the host's thread ------------------------------------------------------------------------------------
 
+/// One parsed call, from a window of process `pid`. Another process than an icon's owner is asked about only when it calls
+/// (the owner may be gone: then it gives the icon up).
 pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    lock(&MODEL).apply(p, image, pid)
+    lock(&MODEL).apply(p, image, pid, &host::process_alive)
 }
 
 /// The process `pid` ended. `true` when the visible list changed.
@@ -57,120 +63,195 @@ pub(crate) fn clear_model() {
 
 // --- the model, for the UI thread ---------------------------------------------------------------------------------------
 
-/// How many icons are visible now (no window is asked: the bar item uses it on every draw).
+fn window_alive(h: isize) -> bool {
+    // SAFETY: `IsWindow` accepts any handle value.
+    unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()
+}
+
+/// How many icons are visible now and have a window (one `IsWindow` each; nothing else is asked, the bar item uses it on
+/// every draw, and an icon whose window is gone must not keep the chevron on).
 pub fn visible_count() -> usize {
-    lock(&MODEL).visible_count()
+    lock(&MODEL).visible_count(window_alive)
 }
 
 /// The visible icons, in the order apps added them, after the ones whose window is gone were removed (`IsWindow`).
 pub fn snapshot() -> Vec<IconView> {
     let mut m = lock(&MODEL);
-    // SAFETY: `IsWindow` accepts any handle value.
-    if m.prune(|h| unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()) {
+    if m.prune(window_alive) {
         crate::msgs::post_tray();
     }
     m.views()
 }
 
-/// The host's window exists.
+/// The host's window exists and is not being closed.
 pub fn hosting() -> bool {
     HOSTING.load(Ordering::Acquire)
 }
 
 // --- the lifecycle ---------------------------------------------------------------------------------------------------------
 
-/// What starts and stops the host: the real one is a thread ([`Backend`]), a test gives a recording one.
-pub trait Host {
-    /// Makes the window and tells the apps. `Err`: nothing exists.
-    fn start(&mut self, skip: &[u32]) -> Result<(), String>;
-    /// Destroys the window and tells the apps to go back to explorer. `wait`: until it is done (the process is ending).
-    fn stop(&mut self, wait: bool);
+/// What the controller must do with the host's thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    /// Start the thread of host `gen` (it makes the window itself and tells the UI).
+    Start { gen: u64, skip: Vec<u32> },
+    /// Ask the thread of host `gen` to end (it tells the UI when it has).
+    Close { gen: u64 },
 }
 
-/// `top_bar.tray` as the lifecycle sees it: a host is wanted, and one is running.
-#[derive(Debug, Default)]
+/// What a step of the lifecycle asks for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    pub cmds: Vec<Cmd>,
+    /// `Some(on)`: tell the guard (`DBB_TRAY_HOSTING`) that this process owns (`true`) or no longer owns (`false`) a
+    /// `Shell_TrayWnd`. It follows the window, not the setting: on from the moment the window exists, off once it is gone.
+    pub guard: Option<bool>,
+}
+
+/// The one host thread there is: its generation, whether its window exists, whether it was asked to close.
+#[derive(Debug)]
+struct Cur {
+    gen: u64,
+    ready: bool,
+    closing: bool,
+}
+
+/// `top_bar.tray` as the lifecycle sees it (pure: the events come in, the commands go out). At most one thread exists: the
+/// window class cannot be registered twice. A start while the old one is closing waits for its end; a stop while one starts
+/// closes it as soon as it can.
+#[derive(Debug)]
 pub struct Lifecycle {
-    on: bool,
+    want: bool,
+    skip: Vec<u32>,
+    next_gen: u64,
+    cur: Option<Cur>,
 }
 
 impl Lifecycle {
-    #[cfg(test)]
-    pub fn on(&self) -> bool {
-        self.on
+    pub const fn new() -> Self {
+        Self { want: false, skip: Vec::new(), next_gen: 0, cur: None }
     }
 
-    /// Makes the host match `want`: starts it when it should run and does not, stops it (without waiting) when it runs and
-    /// should not, does nothing otherwise. A host that cannot start leaves the lifecycle off, and says why.
-    pub fn sync(&mut self, want: bool, skip: &[u32], host: &mut impl Host) -> Result<(), String> {
-        match (want, self.on) {
-            (true, false) => {
-                host.start(skip)?;
-                self.on = true;
-            }
-            (false, true) => {
-                host.stop(false);
-                self.on = false;
+    /// A host that runs and is not being closed: apps hear us and the popover has something to show.
+    pub fn hosting(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.ready && !c.closing)
+    }
+
+    /// A host's thread exists (starting, running or closing).
+    #[cfg(test)]
+    fn running(&self) -> bool {
+        self.cur.is_some()
+    }
+
+    fn start(&mut self) -> Cmd {
+        self.next_gen += 1;
+        self.cur = Some(Cur { gen: self.next_gen, ready: false, closing: false });
+        Cmd::Start { gen: self.next_gen, skip: self.skip.clone() }
+    }
+
+    /// Makes the host match `want`: starts a thread when one should run and none does, asks the one that runs to close when it
+    /// should not, does nothing otherwise. A thread that is closing and wanted again is started anew when it has ended.
+    /// Nothing waits.
+    pub fn sync(&mut self, want: bool, skip: &[u32]) -> Step {
+        self.want = want;
+        self.skip = skip.to_vec();
+        let mut step = Step::default();
+        match self.cur.as_mut() {
+            None if want => step.cmds.push(self.start()),
+            Some(c) if !want && !c.closing => {
+                c.closing = true;
+                step.cmds.push(Cmd::Close { gen: c.gen });
             }
             _ => {}
         }
-        Ok(())
+        step
     }
 
-    /// The process is ending: a host that runs is stopped and waited for (bounded), so the apps hear `TaskbarCreated` before
-    /// the process is gone.
-    pub fn shutdown(&mut self, host: &mut impl Host) {
-        if std::mem::take(&mut self.on) {
-            host.stop(true);
+    /// The window of host `gen` exists. The guard is told even when the host is being closed: the window is there until the
+    /// thread ends.
+    pub fn on_ready(&mut self, gen: u64) -> Step {
+        match self.cur.as_mut() {
+            Some(c) if c.gen == gen && !c.ready => {
+                c.ready = true;
+                Step { cmds: Vec::new(), guard: Some(true) }
+            }
+            _ => Step::default(),
         }
+    }
+
+    /// The thread of host `gen` is done (also a thread that could not make its window). A host that ended without being asked
+    /// is not started again by itself (a host that cannot start would loop): the lifecycle is off until the next `sync`; one
+    /// that was closed and is wanted again is started now.
+    pub fn on_ended(&mut self, gen: u64) -> Step {
+        let Some(c) = self.cur.take_if(|c| c.gen == gen) else { return Step::default() };
+        let mut step = Step { cmds: Vec::new(), guard: c.ready.then_some(false) };
+        if !c.closing {
+            log::warn!("tray host: the thread ended without being asked ({})", if c.ready { "after its window existed" } else { "no window was made" });
+        } else if self.want {
+            step.cmds.push(self.start());
+        }
+        step
+    }
+
+    /// The process is ending: the host that runs is asked to close, and nothing is started again.
+    pub fn shutdown(&mut self) -> Step {
+        self.sync(false, &[])
     }
 }
 
-static LIFECYCLE: Mutex<Lifecycle> = Mutex::new(Lifecycle { on: false });
-
-/// The real host: a thread with a window, and the thread of one that was asked to close.
-struct Backend {
-    running: Option<host::HostHandle>,
-    /// A host that was asked to close without waiting: the next start waits for it (a class cannot be registered twice).
-    closing: Option<host::HostHandle>,
+impl Default for Lifecycle {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-impl Host for Backend {
-    fn start(&mut self, skip: &[u32]) -> Result<(), String> {
-        if let Some(mut old) = self.closing.take() {
-            if !old.wait(host::STOP_WAIT) {
-                self.closing = Some(old);
-                return Err("the previous tray host is still closing".into());
+/// The lifecycle and the handle of the thread it names.
+struct Controller {
+    life: Lifecycle,
+    handle: Option<(u64, host::HostHandle)>,
+}
+
+impl Controller {
+    /// Carries out what the lifecycle asked for. Starting a thread does not wait for its window.
+    fn run(&mut self, cmds: Vec<Cmd>) {
+        for cmd in cmds {
+            match cmd {
+                Cmd::Start { gen, skip } => match host::spawn(gen, host::Options { skip_pids: skip, ..host::Options::default() }) {
+                    Ok(h) => self.handle = Some((gen, h)),
+                    Err(e) => {
+                        log::warn!("tray host: {e}");
+                        let step = self.life.on_ended(gen);
+                        self.run(step.cmds);
+                    }
+                },
+                Cmd::Close { gen } => {
+                    if let Some((g, h)) = &self.handle {
+                        if *g == gen {
+                            h.close();
+                        }
+                    }
+                }
             }
         }
-        let handle = host::spawn(host::Options { skip_pids: skip.to_vec(), isolated_class: None })?;
-        self.running = Some(handle);
-        HOSTING.store(true, Ordering::Release);
-        Ok(())
+        HOSTING.store(self.life.hosting(), Ordering::Release);
     }
 
-    fn stop(&mut self, wait: bool) {
-        HOSTING.store(false, Ordering::Release);
-        let Some(mut h) = self.running.take() else { return };
-        h.close();
-        if wait {
-            if !h.wait(host::STOP_WAIT) {
-                log::warn!("tray host: its thread did not end in {:?}; the guard tells the apps if this process dies", host::STOP_WAIT);
-            }
-        } else {
-            self.closing = Some(h);
+    /// Lets go of the handle of host `gen` (its thread has ended or is about to).
+    fn forget(&mut self, gen: u64) {
+        if self.handle.as_ref().is_some_and(|(g, _)| *g == gen) {
+            self.handle = None;
         }
     }
 }
 
 /// Starts or stops the host to match `top_bar.tray` (`want`). `skip_pids`: processes the `TaskbarCreated` broadcast leaves
-/// out besides this one (the guard). Called from the UI thread; the thread start waits for the window (a registration and
-/// a window: milliseconds), the stop does not wait.
+/// out besides this one (the guard). Called from the UI thread; it only asks: the thread makes its window, and the UI hears
+/// of it through [`on_host_event`]. Turning the setting off hides the icons at once.
 pub fn sync(want: bool, skip_pids: &[u32]) {
-    let mut life = lock(&LIFECYCLE);
-    let mut backend = lock(&HOST);
-    if let Err(e) = life.sync(want, skip_pids, &mut *backend) {
-        log::warn!("tray host: {e}");
-        HOSTING.store(false, Ordering::Release);
+    {
+        let mut c = lock(&CTRL);
+        let step = c.life.sync(want, skip_pids);
+        c.run(step.cmds);
     }
     if !want {
         // The icons are gone from the UI now, whatever the thread is still doing.
@@ -178,16 +259,45 @@ pub fn sync(want: bool, skip_pids: &[u32]) {
     }
 }
 
-/// The UI ends: a running host is stopped, and its thread waited for (at most [`host::STOP_WAIT`]).
-pub fn shutdown() {
-    let mut life = lock(&LIFECYCLE);
-    let mut backend = lock(&HOST);
-    life.shutdown(&mut *backend);
-    // A host that was asked to close earlier gets the same wait.
-    if let Some(mut h) = backend.closing.take() {
-        let _ = h.wait(host::STOP_WAIT);
-    }
+/// The host's thread said something ([`crate::msgs::WM_APP_TRAY_HOST`]): `ev` is [`host::EV_READY`] or [`host::EV_ENDED`] of
+/// host `gen`. `Some(on)`: tell the guard `DBB_TRAY_HOSTING`.
+pub fn on_host_event(gen: u64, ev: u32) -> Option<bool> {
+    let mut c = lock(&CTRL);
+    let step = match ev {
+        host::EV_READY => c.life.on_ready(gen),
+        host::EV_ENDED => {
+            c.forget(gen);
+            c.life.on_ended(gen)
+        }
+        _ => return None,
+    };
+    c.run(step.cmds);
+    step.guard
+}
+
+/// The UI ends: a running host is asked to close and its thread waited for, at most [`host::STOP_WAIT`] (the process is going
+/// away: the apps must hear `TaskbarCreated` before it is gone). `true` when no host thread is left, so the guard may be told
+/// `DBB_TRAY_HOSTING` 0; `false` when it did not end in time: the guard keeps 1 and tells the apps if this process goes.
+pub fn shutdown() -> bool {
+    let mut c = lock(&CTRL);
+    let step = c.life.shutdown();
+    c.run(step.cmds);
+    let gone = match c.handle.as_mut() {
+        None => true,
+        Some((gen, h)) => {
+            let gen = *gen;
+            if h.wait(host::STOP_WAIT) {
+                c.forget(gen);
+                c.life.on_ended(gen);
+                true
+            } else {
+                log::warn!("tray host: its thread did not end in {:?}; the guard tells the apps if this process dies", host::STOP_WAIT);
+                false
+            }
+        }
+    };
     HOSTING.store(false, Ordering::Release);
+    gone
 }
 
 // --- what an app is told ---------------------------------------------------------------------------------------------------
@@ -218,15 +328,21 @@ impl Delivery {
             })
             .collect()
     }
+
+    /// The app may be about to open a menu or a window: a click or a key, not a hover (`WM_MOUSEMOVE`, `NIN_POPUPOPEN`,
+    /// `NIN_POPUPCLOSE`), which must not hand the foreground to an app that only draws a pop-up.
+    pub fn wants_foreground(&self) -> bool {
+        self.events.iter().any(|e| !matches!(*e, WM_MOUSEMOVE | NIN_POPUPOPEN | NIN_POPUPCLOSE))
+    }
 }
 
-/// Posts the callbacks to the app, after letting its process take the foreground. Returns how many were posted. A window
-/// that is gone is dropped from the model (the chevron follows).
+/// Posts the callbacks to the app, after letting its process take the foreground (for a click or a key). Returns how many
+/// were posted. A window that is gone is dropped from the model (the chevron follows).
 pub fn deliver(d: &Delivery) -> usize {
     if d.callback_msg == 0 || d.hwnd == 0 {
         return 0;
     }
-    if d.pid != 0 {
+    if d.pid != 0 && d.wants_foreground() {
         // SAFETY: a plain call with a process id; a failure only means the app's menu may open behind other windows.
         if let Err(e) = unsafe { AllowSetForegroundWindow(d.pid) } {
             log::debug!("AllowSetForegroundWindow({}): {e}", d.pid);
@@ -241,11 +357,8 @@ pub fn deliver(d: &Delivery) -> usize {
             Err(e) => log::debug!("tray callback {msg:#x} to {:#x}: {e}", d.hwnd),
         }
     }
-    if posted == 0 {
-        // SAFETY: `IsWindow` accepts any handle value.
-        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-            let _ = snapshot();
-        }
+    if posted == 0 && !window_alive(d.hwnd) {
+        let _ = snapshot();
     }
     posted
 }
@@ -253,70 +366,117 @@ pub fn deliver(d: &Delivery) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbb_win::tray::table::{Button, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
+    use dbb_win::tray::table::{click_events, key_events, Button, NIN_KEYSELECT, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP};
 
-    #[derive(Default)]
-    struct Recording {
-        calls: Vec<String>,
-        fail_start: bool,
-    }
-
-    impl Host for Recording {
-        fn start(&mut self, skip: &[u32]) -> Result<(), String> {
-            if self.fail_start {
-                self.calls.push("start failed".into());
-                return Err("no window".into());
-            }
-            // The real host makes the window, then posts TaskbarCreated (`host::run_steps`).
-            self.calls.push(format!("start skip={skip:?}"));
-            Ok(())
-        }
-
-        fn stop(&mut self, wait: bool) {
-            // The real host destroys the window, then posts TaskbarCreated again.
-            self.calls.push(format!("stop wait={wait}"));
-        }
+    fn start(gen: u64, skip: &[u32]) -> Cmd {
+        Cmd::Start { gen, skip: skip.to_vec() }
     }
 
     #[test]
-    fn turning_the_setting_on_starts_the_host_once_and_off_stops_it_once() {
-        let (mut life, mut host) = (Lifecycle::default(), Recording::default());
-        life.sync(false, &[], &mut host).unwrap();
-        assert!(host.calls.is_empty() && !life.on(), "off stays off: no window, no broadcast");
-        life.sync(true, &[77], &mut host).unwrap();
-        life.sync(true, &[77], &mut host).unwrap();
-        assert_eq!(host.calls, ["start skip=[77]"], "on twice is one start");
-        assert!(life.on());
-        life.sync(false, &[], &mut host).unwrap();
-        life.sync(false, &[], &mut host).unwrap();
-        assert_eq!(host.calls, ["start skip=[77]", "stop wait=false"], "the settings app is not made to wait for the thread");
-        assert!(!life.on());
-        life.sync(true, &[], &mut host).unwrap();
-        assert_eq!(host.calls.len(), 3, "on again: a new start (a new broadcast)");
+    fn turning_the_setting_on_starts_the_host_once_and_off_closes_it_once_and_nothing_waits() {
+        let mut life = Lifecycle::new();
+        assert_eq!(life.sync(false, &[]), Step::default(), "off stays off: no thread, no broadcast");
+        assert_eq!(life.sync(true, &[77]).cmds, [start(1, &[77])]);
+        assert_eq!(life.sync(true, &[77]), Step::default(), "on twice is one start");
+        assert!(life.running() && !life.hosting(), "the thread exists, its window not yet");
+        assert_eq!(life.on_ready(1), Step { cmds: vec![], guard: Some(true) });
+        assert!(life.hosting());
+        assert_eq!(life.on_ready(1), Step::default(), "a second ready says nothing new");
+        assert_eq!(life.sync(false, &[]).cmds, [Cmd::Close { gen: 1 }]);
+        assert!(!life.hosting(), "a host that is closing is not one the UI offers");
+        assert_eq!(life.sync(false, &[]), Step::default(), "off twice is one close");
+        // The guard hears about the window going when it is gone, not when it was asked to.
+        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) });
+        assert!(!life.running());
+        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])], "on again: a new thread, a new broadcast");
     }
 
     #[test]
-    fn a_host_that_cannot_start_leaves_the_lifecycle_off_and_a_later_try_may_work() {
-        let (mut life, mut host) = (Lifecycle::default(), Recording { fail_start: true, ..Recording::default() });
-        assert_eq!(life.sync(true, &[], &mut host), Err("no window".into()));
-        assert!(!life.on());
-        life.sync(false, &[], &mut host).unwrap();
-        assert_eq!(host.calls, ["start failed"], "nothing was started, so nothing is stopped");
-        host.fail_start = false;
-        life.sync(true, &[], &mut host).unwrap();
-        assert!(life.on());
+    fn off_and_on_again_while_the_old_thread_closes_starts_the_new_one_when_the_old_one_ended() {
+        let mut life = Lifecycle::new();
+        life.sync(true, &[5]);
+        life.on_ready(1);
+        life.sync(false, &[5]);
+        // On again before the old thread is gone: nothing starts (the class is taken), the wish is kept.
+        assert_eq!(life.sync(true, &[6]), Step::default());
+        assert!(!life.hosting());
+        // Off, on, off, on: still one thread and one wish.
+        life.sync(false, &[6]);
+        assert_eq!(life.sync(true, &[7]), Step::default());
+        let ended = life.on_ended(1);
+        assert_eq!(ended.guard, Some(false));
+        assert_eq!(ended.cmds, [start(2, &[7])], "the newest wish and its skip list");
+        life.on_ready(2);
+        assert!(life.hosting());
+        // The old thread's late events are not the new one's.
+        assert_eq!(life.on_ended(1), Step::default());
+        assert_eq!(life.on_ready(1), Step::default());
+        assert!(life.hosting());
     }
 
     #[test]
-    fn the_end_of_the_process_stops_a_running_host_and_waits_for_it() {
-        let (mut life, mut host) = (Lifecycle::default(), Recording::default());
-        life.shutdown(&mut host);
-        assert!(host.calls.is_empty(), "no host: nothing to wait for");
-        life.sync(true, &[], &mut host).unwrap();
-        life.shutdown(&mut host);
-        life.shutdown(&mut host);
-        assert_eq!(host.calls, ["start skip=[]", "stop wait=true"], "once, and the broadcast is done before the process ends");
-        assert!(!life.on());
+    fn a_wish_that_went_away_again_while_the_old_thread_closes_starts_nothing() {
+        let mut life = Lifecycle::new();
+        life.sync(true, &[]);
+        life.on_ready(1);
+        life.sync(false, &[]);
+        life.sync(true, &[]);
+        life.sync(false, &[]);
+        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) });
+        assert!(!life.running());
+    }
+
+    #[test]
+    fn a_host_stopped_while_it_starts_is_closed_and_the_guard_hears_of_a_window_that_came_and_went() {
+        let mut life = Lifecycle::new();
+        life.sync(true, &[]);
+        assert_eq!(life.sync(false, &[]).cmds, [Cmd::Close { gen: 1 }], "asked before the window exists: the thread carries it out");
+        // The thread may announce its window before it sees the stop: the guard knows it, then that it is gone.
+        assert_eq!(life.on_ready(1).guard, Some(true));
+        assert!(!life.hosting());
+        assert_eq!(life.on_ended(1).guard, Some(false));
+        // Or it ends without ever announcing: the guard was never told of a window.
+        life.sync(true, &[]);
+        life.sync(false, &[]);
+        assert_eq!(life.on_ended(2), Step::default());
+    }
+
+    #[test]
+    fn a_thread_that_ends_on_its_own_clears_the_lifecycle_without_starting_again() {
+        let mut life = Lifecycle::new();
+        life.sync(true, &[]);
+        life.on_ready(1);
+        assert!(life.hosting());
+        // A foreign WM_QUIT, a panic, whatever: nobody asked.
+        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) }, "the guard is told the window is gone");
+        assert!(!life.hosting() && !life.running(), "the UI stops offering it");
+        // The setting is still on, but nothing restarts by itself (a host that cannot start would spin).
+        assert_eq!(life.on_ended(1), Step::default());
+        // The next sync with the setting on starts a new one.
+        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])]);
+    }
+
+    #[test]
+    fn a_thread_that_could_not_be_made_or_made_no_window_leaves_the_lifecycle_off() {
+        let mut life = Lifecycle::new();
+        life.sync(true, &[]);
+        // The window class or the window failed: the thread ended before it announced anything.
+        assert_eq!(life.on_ended(1), Step::default(), "the guard was never told of a window, so there is nothing to take back");
+        assert!(!life.running());
+        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])], "a later try may work");
+    }
+
+    #[test]
+    fn the_end_of_the_process_closes_the_host_once_and_starts_nothing() {
+        let mut life = Lifecycle::new();
+        assert_eq!(life.shutdown(), Step::default(), "no host: nothing to wait for");
+        life.sync(true, &[]);
+        life.on_ready(1);
+        assert_eq!(life.shutdown().cmds, [Cmd::Close { gen: 1 }]);
+        assert_eq!(life.shutdown(), Step::default());
+        // Even a wish that came back (a setting event in the same turn) does not restart it afterwards.
+        assert_eq!(life.on_ended(1).cmds, []);
+        assert!(!life.running());
     }
 
     fn delivery(version: u32, events: Vec<u32>, anchor: (i32, i32)) -> Delivery {
@@ -343,7 +503,24 @@ mod tests {
         let (_, wp, _) = neg.messages()[0];
         assert_eq!(wp & 0xFFFF, (-1920i16) as u16 as usize);
         assert_eq!(wp >> 16, (-30i16) as u16 as usize);
-        assert_eq!(dbb_win::tray::table::click_events(4, Button::Right, false), [WM_CONTEXTMENU]);
+    }
+
+    #[test]
+    fn a_version_4_click_sends_the_mouse_messages_in_the_version_4_encoding_then_the_documented_event() {
+        let left = delivery(4, click_events(4, Button::Left, false), (1500, 40));
+        let m = left.messages();
+        assert_eq!(m.len(), 3);
+        for (msg, wp, _) in &m {
+            assert_eq!((*msg, wp & 0xFFFF, wp >> 16), (0x401, 1500, 40), "every message carries the anchor");
+        }
+        let events: Vec<(isize, isize)> = m.iter().map(|(_, _, lp)| (lp & 0xFFFF, (lp >> 16) & 0xFFFF)).collect();
+        assert_eq!(events, [(WM_LBUTTONDOWN as isize, 7), (WM_LBUTTONUP as isize, 7), (NIN_SELECT as isize, 7)]);
+        let right = delivery(4, click_events(4, Button::Right, false), (10, 20));
+        let ev: Vec<isize> = right.messages().iter().map(|(_, _, lp)| lp & 0xFFFF).collect();
+        assert_eq!(ev, [WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize, WM_CONTEXTMENU as isize]);
+        // A key sends no mouse message.
+        assert_eq!(key_events(4, Button::Right), [WM_CONTEXTMENU]);
+        assert_eq!(key_events(4, Button::Left), [NIN_KEYSELECT]);
     }
 
     #[test]
@@ -352,6 +529,18 @@ mod tests {
         assert_eq!(d.messages()[0].2 & 0xFFFF, WM_MOUSEMOVE as isize);
         let old = delivery(0, vec![WM_MOUSEMOVE], (10, 10));
         assert_eq!(old.messages(), [(0x401, 7, WM_MOUSEMOVE as isize)]);
+    }
+
+    #[test]
+    fn only_a_click_or_a_key_lets_the_app_take_the_foreground_never_a_hover() {
+        assert!(!delivery(4, vec![WM_MOUSEMOVE], (0, 0)).wants_foreground());
+        assert!(!delivery(4, vec![NIN_POPUPOPEN], (0, 0)).wants_foreground());
+        assert!(!delivery(4, vec![NIN_POPUPCLOSE], (0, 0)).wants_foreground());
+        assert!(!delivery(0, vec![], (0, 0)).wants_foreground());
+        assert!(delivery(0, click_events(0, Button::Left, false), (0, 0)).wants_foreground());
+        assert!(delivery(4, click_events(4, Button::Right, false), (0, 0)).wants_foreground());
+        assert!(delivery(4, key_events(4, Button::Left), (0, 0)).wants_foreground());
+        assert!(delivery(4, key_events(4, Button::Right), (0, 0)).wants_foreground());
     }
 
     #[test]
