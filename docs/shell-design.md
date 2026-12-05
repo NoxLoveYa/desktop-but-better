@@ -309,15 +309,22 @@ bar window (HWND)
   surface reconfigured to `PresentMode::Mailbox` (`dbb_win::surface::choose_present_mode` already offers it, with a
   fallback to `AutoVsync`); frames paced to 60 fps by a one-shot timer that exists only while a frame waits (LB4
   `pacing.rs` semantics).
-- Scheme auto uses the backdrop luma on the CPU, as decided (`dbb_glass::scheme`).
+- Scheme auto uses the backdrop luma on the CPU, as decided (`dbb_glass::scheme`). The read-back never blocks the UI
+  thread: one copy of every piece's rectangle into one reused buffer, `map_async`, looked at with `PollType::Poll` a few
+  milliseconds later or at the next frame; a result for an older canvas is dropped.
 - The DWM glass sprite stays in the tree, hidden.
+- The UI thread only makes the mirror window. The tracker thread, the capture device, the ring, the capture session and
+  both `DwmFlush`es run on a worker (`ThumbnailMirror::start_async`, adopted with `poll_start` when the worker wakes the
+  app); a suspension keeps the capture device and the ring, a move needs no wait for the tracker (frames carry the
+  tracker's `laid_out` region), and a dock slide pauses the source. The capture delivers at most one frame per cap
+  interval (`MirrorOptions::capture_interval_100ns`).
 
 ### 5.4 Switching modes at runtime
 
 | From -> to | Steps |
 |---|---|
-| B -> refraction (setting on, or fullscreen ended) | Start the source. Keep B showing. On the first source frame: replace the overlay-only glass items with full glass items, draw, present, then hide the glass sprite and commit. At most one compositor frame shows both or neither [U: the two trees commit separately]; accepted. |
-| refraction -> B (setting off, fullscreen, source failure, transparency off, energy saver) | Show the glass sprite, swap the scene to overlay-only items, draw, present (`AutoVsync`), pause or stop the source (`CMD_PAUSE`, which also cancels animations and parks the clock). |
+| B -> refraction (setting on, or fullscreen ended) | Start the source. Keep B showing. On the first source frame: replace the overlay-only glass items with full glass items, draw, present, and hide the glass sprite one compositor frame later (commit). The worst case is both visible for one frame, never neither (the two trees commit separately). |
+| refraction -> B (setting off, fullscreen, dock slide, source failure, transparency off, energy saver) | Show the glass sprite and commit; one compositor frame later swap the scene to overlay-only items, draw, present (`AutoVsync`); pause or stop the source (`CMD_PAUSE`, which also cancels animations and parks the clock). Both visible for one frame at worst. |
 | Source failure detection | No frame within 2 s of a start, device lost, capture closed (secure desktop, UAC): B, then retry on the next trigger (unlock, display change, setting toggle). |
 
 ### 5.5 GPU device sharing and idle cost

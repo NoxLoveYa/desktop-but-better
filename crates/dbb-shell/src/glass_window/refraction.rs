@@ -41,6 +41,7 @@ use dbb_win::{
 
 use super::{
     content::PieceData,
+    gpu::ReadState,
     look::{base_params, glass_params, Look},
     mode::{Action, Failure, Inputs, Machine, Phase},
     GlassWindow,
@@ -48,10 +49,20 @@ use super::{
 
 /// The glass redraws at most this often over busy content (owner decision, `docs/live-backdrop.md`).
 pub const FPS_CAP: u32 = 60;
+/// The capture delivers at most this often: one frame per cap interval, in 100 ns units, so the UI thread is not woken
+/// for frames the cap would not draw.
+const CAPTURE_INTERVAL_100NS: i64 = (10_000_000 + FPS_CAP as i64 - 1) / FPS_CAP as i64;
 /// The scheme follows the backdrop at most this often (`dbb_glass::scheme`: "when the backdrop changes, never per frame").
 pub const LUMA_FPS: u32 = 4;
 /// One step of a scheme cross-fade.
 const FADE_STEP: Duration = Duration::from_millis(16);
+/// A dock animation frame is expected within this long of the last one (three 60 Hz frames).
+const ANIMATION_FRAME_GRACE: Duration = Duration::from_millis(50);
+/// A luma read that is not done yet is looked at again after this long (a few copies of a few pixels: it is done in
+/// well under a millisecond of GPU time).
+const READ_POLL: Duration = Duration::from_millis(3);
+/// A luma read still not done after this many looks is given up (the next luma deadline asks again).
+const READ_POLLS_MAX: u32 = 40;
 /// The region grows in steps of this many pixels, so a tiny change of the look does not change its size.
 const GROW_STEP: u32 = 8;
 /// A frame whose timer fired this much before its deadline is still due (timers round).
@@ -204,6 +215,13 @@ pub fn region_of(window: Rect, grow: u32) -> Region {
     }
 }
 
+/// One compositor frame of a display with `refresh_hz` (60 when it is not known, never slower than 30), plus 2 ms: how
+/// long the DWM sprites and the overlay wait for each other at a hand-over (docs/shell-design.md 5.4).
+pub fn frame_delay_for(refresh_hz: u32) -> Duration {
+    let hz = if refresh_hz == 0 { 60 } else { refresh_hz.max(30) };
+    Duration::from_micros(1_000_000 / u64::from(hz) + 2_000)
+}
+
 /// The mean luma of several pieces, each weighted by its area. `None` without a sample.
 pub fn combine_luma(samples: &[(f32, f32)]) -> Option<f32> {
     let weight: f32 = samples.iter().map(|(_, w)| *w).sum();
@@ -248,8 +266,24 @@ pub struct Refraction {
     fade_due: Option<Instant>,
     /// The first frame, taken and waiting for its hand-over.
     first: Option<BackdropFrame>,
-    /// Refraction has been presented since the hand-over: the DWM sprites may go.
+    /// The DWM sprites are hidden (refraction has been on screen for a compositor frame).
     shown: bool,
+    /// The first refraction frame was presented: the sprites go at this instant, one compositor frame later, so a frame
+    /// that DWM composes late never shows neither of the two.
+    hide_due: Option<Instant>,
+    /// Back to option B: the sprites are visible again; the scene goes overlay-only at this instant, one compositor
+    /// frame later, for the same reason.
+    leave_due: Option<Instant>,
+    /// The next look at the luma read in flight (the polls so far in `read_polls`).
+    read_due: Option<Instant>,
+    read_polls: u32,
+    /// What the luma read in flight covers: the size and shape of each piece's rectangle.
+    read_shapes: Vec<([u32; 2], Shape)>,
+    /// The hand-over waits for the first luma, so the first refraction frame has the right scheme.
+    first_waits: bool,
+    /// A dock animation draws every compositor frame until this instant: a backdrop frame is only uploaded then, the
+    /// animation's own frame presents it.
+    animating_until: Option<Instant>,
     /// The scheme in use changed since the app last asked ([`GlassWindow::take_look_changed`]).
     look_changed: bool,
     stats: Stats,
@@ -273,6 +307,13 @@ impl Default for Refraction {
             fade_due: None,
             first: None,
             shown: false,
+            hide_due: None,
+            leave_due: None,
+            read_due: None,
+            read_polls: 0,
+            read_shapes: Vec::new(),
+            first_waits: false,
+            animating_until: None,
             look_changed: false,
             stats: Stats::default(),
         }
@@ -316,6 +357,16 @@ impl Refraction {
         self.shown = shown;
     }
 
+    /// The first refraction frame was presented at `now`: the sprites are hidden one compositor frame later (once).
+    /// Returns whether a deadline was made.
+    pub(super) fn schedule_hide(&mut self, now: Instant, after: Duration) -> bool {
+        if !self.machine.is_live() || self.shown || self.hide_due.is_some() {
+            return false;
+        }
+        self.hide_due = Some(now + after);
+        true
+    }
+
     pub(super) fn look_changed(&self) -> bool {
         self.look_changed
     }
@@ -332,7 +383,18 @@ impl Refraction {
     /// The earliest instant something here needs the thread: the next capped frame, the first-frame deadline, the next
     /// fade step or luma measurement. `None` when nothing waits: the window sleeps.
     pub fn deadline(&self) -> Option<Instant> {
-        [self.pace.deadline(), self.machine.deadline(), self.fade_due, self.luma_gate.deadline()].into_iter().flatten().min()
+        [
+            self.pace.deadline(),
+            self.machine.deadline(),
+            self.fade_due,
+            self.luma_gate.deadline(),
+            self.hide_due,
+            self.leave_due,
+            self.read_due,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
@@ -364,15 +426,21 @@ impl GlassWindow {
         }
         self.refraction.monitor = monitor;
         let moved = self.refraction.source.is_some() && self.refraction.source_monitor != monitor;
-        if moved {
+        // Without a monitor there is nothing to start for: `refraction_sync` stops the source (`ready` goes false).
+        // With one, the source is made again for it: stopped without a failure, started at once when still wanted.
+        if moved && monitor.is_some() {
             log::info!("refraction {:#x}: the monitor changed, the source starts again", self.hwnd());
             let now = Instant::now();
-            let stop = self.refraction.machine.fail(Failure::SourceError);
-            self.run(stop, now);
-            let retry = self.refraction.machine.retry(now);
-            self.run(retry, now);
+            let actions = self.refraction.machine.restart(now);
+            self.run(actions, now);
         }
         self.refraction_sync();
+    }
+
+    /// A dock animation draws a frame at every compositor frame while it runs (`on`): a backdrop frame that arrives
+    /// then is only uploaded, and the animation's frame presents it. `false` when it ended.
+    pub fn set_animating(&mut self, on: bool) {
+        self.refraction.animating_until = on.then(|| Instant::now() + ANIMATION_FRAME_GRACE);
     }
 
     /// A retry trigger (unlock, display change, a system change): a failed source starts again.
@@ -409,10 +477,19 @@ impl GlassWindow {
     /// deadline of the 60 fps cap.
     pub fn on_backdrop_wake(&mut self) {
         let now = Instant::now();
-        if self.refraction.source.as_ref().is_some_and(|s| s.counters().is_closed()) {
+        if !self.poll_source_start(now) {
+            return;
+        }
+        let Some(source) = self.refraction.source.as_ref() else { return };
+        if source.counters().is_closed() {
             log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
             let actions = self.refraction.machine.fail(Failure::CaptureClosed);
             self.run(actions, now);
+            return;
+        }
+        // The wake-up is the process's, not this window's: a window whose source has no frame waiting has nothing to do
+        // (and must not start a frame-cap deadline for one).
+        if !source.has_frame() {
             return;
         }
         match self.refraction.machine.phase() {
@@ -427,9 +504,26 @@ impl GlassWindow {
         }
     }
 
+    /// Adopts what the source's start worker made. `false` when the start failed (the source is stopped, option B stays).
+    fn poll_source_start(&mut self, now: Instant) -> bool {
+        let Some(source) = self.refraction.source.as_mut() else { return true };
+        match source.poll_start() {
+            Some(Err(e)) => {
+                log::warn!("refraction {:#x}: the source did not start: {e}; option B stays until the next trigger", self.hwnd());
+                let actions = self.refraction.machine.fail(Failure::SourceError);
+                self.run(actions, now);
+                false
+            }
+            Some(Ok(())) | None => true,
+        }
+    }
+
     /// A deadline of [`backdrop_deadline`](Self::backdrop_deadline) passed.
     pub fn on_backdrop_deadline(&mut self) {
         let now = Instant::now();
+        if !self.poll_source_start(now) {
+            return;
+        }
         let actions = self.refraction.machine.tick(now);
         if !actions.is_empty() {
             log::warn!("refraction {:#x}: no frame from the source in time; option B stays", self.hwnd());
@@ -444,6 +538,15 @@ impl GlassWindow {
         if self.refraction.luma_gate.take_due(now) {
             self.refraction.luma_gate.done(now);
             self.measure_scheme(now);
+        }
+        if self.refraction.read_due.is_some_and(|d| now + SLACK >= d) {
+            self.poll_luma(now);
+        }
+        if self.refraction.hide_due.is_some_and(|d| now + SLACK >= d) {
+            self.hide_sprites();
+        }
+        if self.refraction.leave_due.is_some_and(|d| now + SLACK >= d) {
+            self.leave_overlay();
         }
     }
 
@@ -480,6 +583,10 @@ impl GlassWindow {
 
     /// Keeps the source's region on the window: a move retargets it, a new size makes refraction hand over again.
     fn follow_region(&mut self, now: Instant) {
+        // A paused source (a fullscreen app, a dock slide) is not moved: it follows the window when it resumes.
+        if matches!(self.refraction.machine.phase(), Phase::Paused) {
+            return;
+        }
         let Some((region, grow)) = self.wanted_region() else { return };
         let Some(old) = self.refraction.region else { return };
         if old == region {
@@ -510,6 +617,11 @@ impl GlassWindow {
             self.stop_source();
         }
         self.refraction.shown = false;
+        self.refraction.hide_due = None;
+        self.refraction.leave_due = None;
+        self.refraction.read_due = None;
+        self.refraction.read_shapes.clear();
+        self.refraction.first_waits = false;
         self.sprites_stale = true;
     }
 
@@ -520,13 +632,14 @@ impl GlassWindow {
                 Action::StartSource => self.start_source(now),
                 Action::ResumeSource => self.resume_source(now),
                 Action::HandOver => self.hand_over(now),
-                Action::ShowDwm => self.show_dwm(),
+                Action::ShowDwm => self.show_dwm(now),
                 Action::SuspendSource => {
                     if let Some(s) = self.refraction.source.as_mut() {
                         s.suspend();
                     }
                     self.refraction.pace.cancel();
                     self.refraction.first = None;
+                    self.abandon_luma();
                 }
                 Action::StopSource => self.stop_source(),
             }
@@ -554,13 +667,18 @@ impl GlassWindow {
             hide: HideMode::Cloak,
             wake: Wake::new(crate::msgs::post_backdrop),
             gpu: Some(render.gpu_handles()),
-            options: MirrorOptions::default(),
+            options: MirrorOptions { capture_interval_100ns: CAPTURE_INTERVAL_100NS, ..MirrorOptions::default() },
             tap: None,
         };
         let mut mirror = ThumbnailMirror::new();
-        match mirror.start(&ctx, region) {
+        // Only the mirror window is made here; the tracker, the capture device, the ring and the session are made on a
+        // worker, which wakes the app when it is done (`poll_source_start`). The first-frame deadline covers a worker
+        // that never answers.
+        let hwnd = self.hwnd();
+        let started = crate::trace::timed_with(|| format!("refraction {hwnd:#x}: source start (UI thread)"), || mirror.start_async(&ctx, region));
+        match started {
             Ok(()) => {
-                log::info!("refraction {:#x}: source started, region {}x{} (grow {grow})", self.hwnd(), region.w, region.h);
+                log::info!("refraction {:#x}: source starting, region {}x{} (grow {grow})", self.hwnd(), region.w, region.h);
                 self.refraction.source = Some(mirror);
                 self.refraction.source_monitor = Some(monitor);
                 self.refraction.region = Some(region);
@@ -577,11 +695,22 @@ impl GlassWindow {
     }
 
     fn resume_source(&mut self, now: Instant) {
+        // The window may have moved or changed size while the source was suspended (a fullscreen app, a dock slide): the
+        // session starts for the region it has now, not for the old one and then again.
+        let wanted = self.wanted_region();
         let Some(source) = self.refraction.source.as_mut() else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
         };
+        if let Some((region, grow)) = wanted {
+            if let Err(e) = source.set_region(region) {
+                log::warn!("refraction {:#x}: the source cannot follow the window: {e}", self.hwnd());
+            }
+            self.refraction.region = Some(region);
+            self.refraction.grow = grow;
+        }
+        let Some(source) = self.refraction.source.as_mut() else { return };
         if let Err(e) = source.resume() {
             log::warn!("refraction {:#x}: the source did not resume: {e}", self.hwnd());
             let actions = self.refraction.machine.fail(Failure::SourceError);
@@ -589,25 +718,15 @@ impl GlassWindow {
         }
     }
 
-    /// What the source counted and which windows it shows behind the glass, for the log when it ends.
+    /// What the source counted, for the log when it ends. Which windows were behind the glass is not logged at info
+    /// (class names and rectangles say what the user was doing): [`describe_windows`](Self::describe_windows) at debug.
     fn describe_source(&self) -> String {
-        use dbb_win::backdrop::windows_set::class_name;
         let Some(source) = self.refraction.source.as_ref() else { return String::new() };
         let c = source.counters();
         let o = std::sync::atomic::Ordering::Relaxed;
-        let windows = source
-            .tracker()
-            .and_then(|t| {
-                t.last_list.lock().ok().map(|list| {
-                    list.iter()
-                        .map(|w| format!("{:#x} {} {}x{} at {},{}", w.hwnd, class_name(w.hwnd), w.rect.width(), w.rect.height(), w.rect.left, w.rect.top))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
-            })
-            .unwrap_or_default();
+        let behind = source.tracker().and_then(|t| t.last_list.lock().ok().map(|list| list.len())).unwrap_or(0);
         format!(
-            "os frames {}, published {}, clean {}, skipped {}, size mismatches {}; drawn {}, stale {}; windows behind: [{windows}]",
+            "os frames {}, published {}, clean {}, skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
             c.os_frames.load(o),
             c.published.load(o),
             c.clean.load(o),
@@ -618,10 +737,31 @@ impl GlassWindow {
         )
     }
 
+    /// The windows the source shows behind the glass (class, size, place): debug level only, for a developer who asks.
+    fn describe_windows(&self) -> String {
+        use dbb_win::backdrop::windows_set::class_name;
+        self.refraction
+            .source
+            .as_ref()
+            .and_then(ThumbnailMirror::tracker)
+            .and_then(|t| {
+                t.last_list.lock().ok().map(|list| {
+                    list.iter()
+                        .map(|w| format!("{:#x} {} {}x{} at {},{}", w.hwnd, class_name(w.hwnd), w.rect.width(), w.rect.height(), w.rect.left, w.rect.top))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+            })
+            .unwrap_or_default()
+    }
+
     /// Destroys the source: its windows, its threads, its sessions. The window is already option B (or never left it).
     pub(super) fn stop_source(&mut self) {
         if self.refraction.source.is_some() {
             log::info!("refraction {:#x}: source stops: {}", self.hwnd(), self.describe_source());
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("refraction {:#x}: windows behind: [{}]", self.hwnd(), self.describe_windows());
+            }
         }
         if let Some(mut source) = self.refraction.source.take() {
             source.stop();
@@ -633,6 +773,7 @@ impl GlassWindow {
         self.refraction.pace.cancel();
         self.refraction.luma_gate.cancel();
         self.refraction.fade_due = None;
+        self.abandon_luma();
         self.apply_scheme();
     }
 
@@ -653,11 +794,19 @@ impl GlassWindow {
                 self.run(actions, now);
             }
             Phase::Live => {
+                // The luma read of an earlier frame, if one is in flight: looked at with every frame, never waited for.
+                if self.refraction.read_due.is_some() {
+                    self.poll_luma(now);
+                }
                 let uploaded = self.render.as_mut().is_some_and(|r| r.upload(frame));
                 if uploaded {
                     self.refraction.pace.done(now);
                     self.backdrop_new = true;
-                    self.draw_frame();
+                    // A dock animation presents a frame at every compositor frame: this one rides on the next of them
+                    // instead of presenting twice in one.
+                    if !self.refraction.animating_until.is_some_and(|t| now < t) {
+                        self.draw_frame();
+                    }
                     self.refraction.stats.drawn += 1;
                     self.note_backdrop_changed(now);
                 }
@@ -666,7 +815,14 @@ impl GlassWindow {
         }
     }
 
-    /// The first frame is here: full glass items over the new backdrop texture, draw and present, then the sprites go.
+    /// One compositor frame of the monitor this window is on, plus a little: what the two modes' sprites wait for.
+    pub(super) fn frame_delay(&self) -> Duration {
+        frame_delay_for(self.refraction.monitor.map_or(0, |m| m.refresh_hz))
+    }
+
+    /// The first frame is here: full glass items over the new backdrop texture, then the first frame is drawn and
+    /// presented. With an automatic scheme the first luma is read first (a few milliseconds, never waited for), so the
+    /// frame has the right scheme at once. The sprites go one compositor frame after that frame ([`hide_sprites`]).
     fn hand_over(&mut self, now: Instant) {
         let Some(frame) = self.refraction.first.take() else { return };
         let grow = self.refraction.grow;
@@ -678,28 +834,60 @@ impl GlassWindow {
             return;
         }
         self.refraction.shown = false;
+        self.refraction.hide_due = None;
+        self.refraction.leave_due = None;
         self.refraction.stats.hand_overs += 1;
         self.refraction.pace.done(now);
-        // The scheme for the first frame, measured now: nothing to cross-fade from.
         self.refraction.luma_gate.done(now);
-        self.measure_scheme(now);
         self.backdrop_new = true;
         self.dirty = true;
+        self.refraction.first_waits = self.start_measure(now);
+        if !self.refraction.first_waits {
+            self.present_first();
+        }
+    }
+
+    /// Presents the first refraction frame.
+    fn present_first(&mut self) {
         self.draw_frame();
         log::info!("refraction {:#x}: live", self.hwnd());
     }
 
-    /// Back to option B: the sprites show again, the scene gets overlay-only glass, `AutoVsync`.
-    fn show_dwm(&mut self) {
+    /// The first refraction frame is on screen: the DWM sprites go now (see `draw_frame`). They are left for one
+    /// compositor frame so a frame DWM composes late still shows glass; for that frame both are visible.
+    fn hide_sprites(&mut self) {
+        self.refraction.hide_due = None;
+        if !self.refraction.live() {
+            return;
+        }
+        self.refraction.set_shown(true);
+        self.sprites_stale = true;
+        self.draw_frame();
+    }
+
+    /// Back to option B: the sprites show again, committed at once; the scene gets overlay-only glass, `AutoVsync`, one
+    /// compositor frame later ([`leave_overlay`](Self::leave_overlay)). Until then the refraction frame stays under the
+    /// returning sprites, the one frame where both are visible.
+    fn show_dwm(&mut self, now: Instant) {
         self.refraction.shown = false;
+        self.refraction.hide_due = None;
         self.refraction.fade_due = None;
+        self.abandon_luma();
+        // The scheme in use goes back to the app's: the content follows it.
+        self.apply_scheme();
+        self.sprites_stale = true;
+        self.commit_sprites();
+        self.refraction.leave_due = Some(now + self.frame_delay());
+        crate::msgs::post_backdrop();
+    }
+
+    /// The second half of [`show_dwm`](Self::show_dwm).
+    fn leave_overlay(&mut self) {
+        self.refraction.leave_due = None;
         if let Some(render) = self.render.as_mut() {
             render.leave_refraction();
         }
-        // The scheme in use goes back to the app's: the content follows it.
-        self.apply_scheme();
         self.dirty = true;
-        self.sprites_stale = true;
         self.draw_frame();
     }
 
@@ -717,31 +905,96 @@ impl GlassWindow {
         }
     }
 
-    /// Reads the backdrop under the pieces back (small rectangles, at most `LUMA_FPS` times a second) and gives the scheme
-    /// state the mean luma.
+    /// Starts a luma measurement (at most `LUMA_FPS` times a second, by the callers).
     fn measure_scheme(&mut self, now: Instant) {
+        self.start_measure(now);
+    }
+
+    /// Starts reading the backdrop under the pieces back: one copy of every piece's rectangle into one buffer, no wait.
+    /// The result is collected by [`poll_luma`](Self::poll_luma) at the next look (a few milliseconds on, or the next
+    /// frame). `false` when nothing was started (scheme not automatic, not live, a read in flight, no rectangles).
+    fn start_measure(&mut self, now: Instant) -> bool {
         if !self.look.scheme_auto || !self.refraction.machine.is_live() {
-            return;
+            return false;
         }
-        let Some(render) = self.render.as_ref() else { return };
+        let Some(render) = self.render.as_mut() else { return false };
         let grow = self.refraction.grow as i32;
-        let mut samples = Vec::new();
+        let (mut rects, mut shapes) = (Vec::new(), Vec::new());
         for p in &self.content.pieces {
             let s = super::look::Snapped::of(p.rect);
             if s.w < 1 || s.h < 1 {
                 continue;
             }
-            let Some(bgra) = render.read_backdrop_rect([s.left + grow, s.top + grow, s.w, s.h]) else { continue };
-            let shape = Shape { half_w: s.w as f32 / 2.0, half_h: s.h as f32 / 2.0, radius: p.radius };
-            if let Some(l) = mean_luma(&bgra, [s.w as u32, s.h as u32], shape) {
-                samples.push((l, (s.w * s.h) as f32));
-            }
+            rects.push([s.left + grow, s.top + grow, s.w, s.h]);
+            shapes.push(([s.w as u32, s.h as u32], Shape { half_w: s.w as f32 / 2.0, half_h: s.h as f32 / 2.0, radius: p.radius }));
         }
-        let Some(luma) = combine_luma(&samples) else { return };
-        self.refraction.scheme.measure(luma);
-        if self.refraction.scheme.retarget(SchemeMode::Auto, now) {
-            self.refraction.fade_due = self.refraction.scheme.animating().then_some(now + FADE_STEP);
-            self.apply_scheme();
+        if !render.start_readback(&rects) {
+            return false;
+        }
+        self.refraction.read_shapes = shapes;
+        self.refraction.read_polls = 0;
+        self.refraction.read_due = Some(now + READ_POLL);
+        crate::msgs::post_backdrop();
+        true
+    }
+
+    /// Looks at the luma read in flight, without blocking: done, it gives the scheme state the mean luma; not yet done,
+    /// it is looked at again shortly (a bounded number of times); stale or failed, it is dropped. A hand-over that waited
+    /// for it presents its first frame whatever came of it.
+    fn poll_luma(&mut self, now: Instant) {
+        self.refraction.read_due = None;
+        let hwnd = self.hwnd();
+        let Some(render) = self.render.as_mut() else {
+            self.finish_first();
+            return;
+        };
+        match render.poll_readback() {
+            ReadState::Waiting => {
+                self.refraction.read_polls += 1;
+                if self.refraction.read_polls >= READ_POLLS_MAX {
+                    log::debug!("refraction {hwnd:#x}: a luma read did not finish in time; dropped");
+                    render.abandon_readback();
+                    self.finish_first();
+                } else {
+                    self.refraction.read_due = Some(now + READ_POLL);
+                    crate::msgs::post_backdrop();
+                }
+            }
+            ReadState::Done(bgra) => {
+                let shapes = std::mem::take(&mut self.refraction.read_shapes);
+                let samples: Vec<(f32, f32)> = bgra
+                    .iter()
+                    .zip(&shapes)
+                    .filter_map(|(px, (size, shape))| mean_luma(px, *size, *shape).map(|l| (l, (size[0] * size[1]) as f32)))
+                    .collect();
+                if let Some(luma) = combine_luma(&samples) {
+                    self.refraction.scheme.measure(luma);
+                    if self.refraction.scheme.retarget(SchemeMode::Auto, now) {
+                        self.refraction.fade_due = self.refraction.scheme.animating().then_some(now + FADE_STEP);
+                        self.apply_scheme();
+                    }
+                }
+                self.finish_first();
+            }
+            ReadState::Idle => self.finish_first(),
+        }
+    }
+
+    /// The hand-over was waiting for the first luma: its frame is presented now.
+    fn finish_first(&mut self) {
+        if std::mem::take(&mut self.refraction.first_waits) {
+            self.present_first();
+        }
+    }
+
+    /// Gives up the luma read in flight (the source stops, the window is suspended or leaves refraction). A hand-over
+    /// that waited for it never happens.
+    fn abandon_luma(&mut self) {
+        self.refraction.read_due = None;
+        self.refraction.read_shapes.clear();
+        self.refraction.first_waits = false;
+        if let Some(render) = self.render.as_mut() {
+            render.abandon_readback();
         }
     }
 
@@ -916,6 +1169,59 @@ mod tests {
         assert_eq!(r.deadline(), Some(t0 + super::super::mode::FIRST_FRAME_DEADLINE));
         r.machine.first_frame();
         assert_eq!(r.deadline(), None, "a live window with nothing changing behind it sleeps: 0 frames, 0 wake-ups");
+    }
+
+    #[test]
+    fn every_deadline_the_window_waits_for_is_one_the_timer_is_armed_for() {
+        let t0 = Instant::now();
+        let mut r = Refraction::default();
+        let ms = |n| t0 + Duration::from_millis(n);
+        r.hide_due = Some(ms(30));
+        assert_eq!(r.deadline(), Some(ms(30)));
+        r.leave_due = Some(ms(20));
+        assert_eq!(r.deadline(), Some(ms(20)));
+        r.read_due = Some(ms(5));
+        assert_eq!(r.deadline(), Some(ms(5)), "the luma read is looked at first");
+        r.read_due = None;
+        r.leave_due = None;
+        r.hide_due = None;
+        assert_eq!(r.deadline(), None, "nothing waits: the thread sleeps");
+    }
+
+    #[test]
+    fn the_sprites_are_hidden_once_one_compositor_frame_after_the_first_refraction_frame() {
+        let t0 = Instant::now();
+        let mut r = Refraction::default();
+        let frame = frame_delay_for(120);
+        assert!(!r.schedule_hide(t0, frame), "option B: nothing to hide");
+        let on = Inputs { setting: true, has_glass: true, env_ok: true, fullscreen: false, ready: true };
+        r.machine.set_inputs(on, t0);
+        assert!(!r.schedule_hide(t0, frame), "starting: option B still shows");
+        r.machine.first_frame();
+        assert!(r.schedule_hide(t0, frame));
+        assert_eq!(r.deadline(), Some(t0 + frame));
+        assert!(!r.hides_sprites(), "not before the deadline: the sprites stay for the frame");
+        assert!(!r.schedule_hide(t0 + Duration::from_millis(3), frame), "once");
+        assert_eq!(r.deadline(), Some(t0 + frame), "the later frames do not push it back");
+        r.hide_due = None;
+        r.set_shown(true);
+        assert!(r.hides_sprites());
+        assert!(!r.schedule_hide(t0, frame), "already hidden");
+    }
+
+    #[test]
+    fn the_wait_for_the_sprites_is_one_compositor_frame_of_the_display() {
+        assert_eq!(frame_delay_for(60), Duration::from_micros(16_666 + 2_000));
+        assert_eq!(frame_delay_for(240), Duration::from_micros(4_166 + 2_000));
+        assert_eq!(frame_delay_for(0), frame_delay_for(60), "unknown: 60 Hz");
+        assert_eq!(frame_delay_for(10), frame_delay_for(30), "never longer than a 30 Hz frame");
+    }
+
+    #[test]
+    fn the_capture_delivers_one_frame_per_cap_interval() {
+        assert_eq!(CAPTURE_INTERVAL_100NS, 166_667, "1/60 s in 100 ns units, rounded up");
+        let cap = Duration::from_secs_f64(1.0 / f64::from(FPS_CAP));
+        assert!(Duration::from_nanos(CAPTURE_INTERVAL_100NS as u64 * 100) >= cap);
     }
 
     // pinning

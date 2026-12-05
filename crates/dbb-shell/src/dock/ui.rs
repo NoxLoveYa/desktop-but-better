@@ -303,6 +303,8 @@ struct View {
     /// Where the window is on its way off the monitor (see `placement::slid`); 0 at rest.
     slide_f: f32,
     slide: Option<Slide>,
+    /// A slide started or ended since the app last asked ([`DockUi::take_slide_changed`]).
+    slide_changed: bool,
     /// `--show-label`: the item whose label shows without a hover.
     dev_label: Option<usize>,
 }
@@ -425,9 +427,30 @@ impl DockUi {
         std::mem::take(&mut self.shared.slide_cut)
     }
 
+    /// The dock `bar` is sliding to another monitor: its refraction source is paused until the slide ends.
+    pub fn is_sliding(&self, bar: &BarWindow) -> bool {
+        self.sliding_to(bar).is_some()
+    }
+
+    /// A slide started or ended (for any reason) since the last call: the app brings the refraction of the docks up to
+    /// date (the source is paused for the slide and made again for the monitor the dock ended on).
+    pub fn take_slide_changed(&mut self) -> bool {
+        self.views.iter_mut().fold(false, |any, v| std::mem::take(&mut v.slide_changed) | any)
+    }
+
     /// The look (scheme, theme) changed: the text and indicator colours follow it.
     pub fn on_look(&mut self, bars: &mut [BarWindow]) {
         each(&mut self.views, bars, |v, b| v.render(b.glass()));
+    }
+
+    /// [`on_look`](Self::on_look) for the docks whose window is in `only` (the scheme that follows the backdrop is per
+    /// window).
+    pub fn on_look_of(&mut self, bars: &mut [BarWindow], only: &[isize]) {
+        each(&mut self.views, bars, |v, b| {
+            if only.contains(&b.hwnd()) {
+                v.render(b.glass());
+            }
+        });
     }
 
     /// A mouse message of an input window that the top bars did not take (`app.rs` resolves the coalesced move):
@@ -570,6 +593,7 @@ impl View {
             monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
             slide_f: 0.0,
             slide: None,
+            slide_changed: false,
             dev_label: None,
         }
     }
@@ -640,6 +664,7 @@ impl View {
         }
         log::debug!("dock slides from {from} to {}", to.device);
         self.slide = Some(Slide { phase: SlidePhase::Out, from, to: to.clone() });
+        self.slide_changed = true;
         if !self.animator.start(SLIDE, Anim::slide(self.slide_f, 1.0)) {
             self.step_slide(sh, bar, std::slice::from_ref(to));
         }
@@ -647,6 +672,7 @@ impl View {
 
     /// Ends the slide where it stands: the window goes back to rest on the next placement.
     fn end_slide(&mut self) {
+        self.slide_changed |= self.slide.is_some();
         self.slide = None;
         self.slide_f = 0.0;
         self.animator.cancel(SLIDE);
@@ -950,6 +976,8 @@ impl View {
     fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], target: i64) {
         let running = self.animator.on_frame(target);
         self.step_slide(sh, bar, monitors);
+        // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
+        bar.glass().set_animating(running || self.slide.is_some());
         self.render(bar.glass());
         if !running && !self.state.inside {
             // Everything is at rest: forget the values (they equal the defaults).

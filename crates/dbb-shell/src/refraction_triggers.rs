@@ -12,7 +12,9 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND},
         System::{
-            Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY},
+            Power::{
+                RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+            },
             RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
         },
         UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
@@ -28,6 +30,35 @@ pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 
 /// `GUID_POWER_SAVING_STATUS`: energy saver on or off (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
 const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
+
+/// The energy-saver state a `WM_POWERBROADCAST` / `PBT_POWERSETTINGCHANGE` message carries, from its `lParam`
+/// (a `POWERBROADCAST_SETTING`). `None` for another setting or an unreadable payload.
+///
+/// # Safety
+/// `lparam` must be the `lParam` of such a message: null, or a pointer to a `POWERBROADCAST_SETTING` that stays valid
+/// for the call.
+pub unsafe fn energy_saver_of(lparam: isize) -> Option<bool> {
+    let setting = lparam as *const POWERBROADCAST_SETTING;
+    if setting.is_null() {
+        return None;
+    }
+    // SAFETY: per the contract; `Data` is `DataLength` bytes that follow the header, which the slice below covers.
+    let (guid, data) = unsafe {
+        let s = &*setting;
+        let data = std::slice::from_raw_parts(std::ptr::addr_of!(s.Data).cast::<u8>(), s.DataLength as usize);
+        (s.PowerSetting, data)
+    };
+    energy_saver_from(&guid, data)
+}
+
+/// The value of the power setting `guid` with payload `data`, when it is the energy saver: a DWORD, 0 off and 1 on.
+fn energy_saver_from(guid: &GUID, data: &[u8]) -> Option<bool> {
+    if *guid != GUID_POWER_SAVING_STATUS {
+        return None;
+    }
+    let bytes: [u8; 4] = data.get(..4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes) != 0)
+}
 
 /// Session events after which a failed source tries again: console connect (1), remote connect (3), logon (5), unlock (8).
 pub fn is_retry_event(wparam: usize) -> bool {
@@ -83,6 +114,16 @@ mod tests {
         for event in [0, 2, 4, 6, 7, 9] {
             assert!(!is_retry_event(event), "{event}");
         }
+    }
+
+    #[test]
+    fn the_energy_saver_value_comes_from_the_notification_data() {
+        assert_eq!(energy_saver_from(&GUID_POWER_SAVING_STATUS, &1u32.to_le_bytes()), Some(true));
+        assert_eq!(energy_saver_from(&GUID_POWER_SAVING_STATUS, &0u32.to_le_bytes()), Some(false));
+        assert_eq!(energy_saver_from(&GUID_POWER_SAVING_STATUS, &[1]), None, "a payload that is too short says nothing");
+        assert_eq!(energy_saver_from(&GUID::from_u128(7), &1u32.to_le_bytes()), None, "another setting");
+        // SAFETY: a null pointer is allowed by the contract.
+        assert_eq!(unsafe { energy_saver_of(0) }, None);
     }
 
     #[test]

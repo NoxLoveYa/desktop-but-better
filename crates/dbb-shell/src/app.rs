@@ -134,6 +134,8 @@ struct App {
     _system: Option<SystemWatch>,
     /// Theme, transparency and high contrast as the glass sees them (`on_system` reads them again).
     glass_env: render::Env,
+    /// The energy-saver value of the last power notification; `None` before one (the status is asked then).
+    energy_saver: Option<bool>,
     monitors: Vec<MonitorDesc>,
     top_bars: Vec<BarWindow>,
     /// What the top bars show and do (W7b): front app, clock, hover, clicks.
@@ -219,7 +221,10 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // Energy saver changed: the glass reads the system again (`Env::read`).
         refraction_triggers::WM_POWERBROADCAST => {
             if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
-                msgs::post_system();
+                // SAFETY: `lp` is the `lParam` of this very message.
+                if let Some(on) = unsafe { refraction_triggers::energy_saver_of(lp.0) } {
+                    with_app(tag, move |a| a.on_energy_saver(on));
+                }
             }
             // SAFETY: forwarding the message this procedure was called with (the default result is TRUE).
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -440,6 +445,11 @@ impl App {
     fn sync_follow_after_slide(&mut self) {
         if self.dock_ui.take_slide_cut() {
             self.update_follow();
+        }
+        // A slide pauses the dock's refraction source (it would follow a window that moves every frame, and the dock's
+        // monitor changes half way); its end makes the source again for the monitor the dock is on.
+        if self.dock_ui.take_slide_changed() {
+            self.sync_refraction();
         }
     }
 
@@ -746,7 +756,8 @@ impl App {
         let on = self.settings.glass.mode == dbb_config::GlassMode::Refraction;
         let env_ok = self.glass_env.refraction_ok();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
+            // A dock that slides to another monitor is paused like under a fullscreen app (option B shows).
+            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden) || self.dock_ui.is_sliding(bar);
             let monitor = self.monitors.iter().find(|m| m.device == bar.device).map(MonitorDesc::info);
             let glass = bar.glass();
             glass.set_monitor(monitor);
@@ -787,13 +798,18 @@ impl App {
     /// After anything that may have changed what a refraction window waits for: what depends on a scheme that followed
     /// the backdrop is drawn again, and the one deadline timer is set for the earliest deadline (or cancelled).
     fn after_backdrop(&mut self) {
-        let mut look_changed = false;
+        // The scheme that follows the backdrop is per window (and a cross-fade steps every 16 ms): only the bars whose
+        // look changed draw their content again.
+        let mut changed: Vec<isize> = Vec::new();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            look_changed |= bar.glass().take_look_changed();
+            if bar.glass().take_look_changed() {
+                changed.push(bar.hwnd());
+            }
         }
-        if look_changed {
-            self.top.refresh(&mut self.top_bars, &self.settings);
-            self.dock_ui.on_look(&mut self.docks);
+        if !changed.is_empty() {
+            // Timed under `DBB_TRACE`: what a fade step costs the UI thread (16 ms apart for 250 ms).
+            crate::trace::timed("scheme step: top bars", || self.top.refresh_of(&mut self.top_bars, &self.settings, &changed));
+            crate::trace::timed("scheme step: docks", || self.dock_ui.on_look_of(&mut self.docks, &changed));
         }
         let deadline = self.top_bars.iter_mut().chain(self.docks.iter_mut()).filter_map(|b| b.glass().backdrop_deadline()).min();
         if let Some(t) = self.backdrop_timer.as_mut() {
@@ -962,8 +978,17 @@ impl App {
 
     /// A system setting changed (transparency, theme, high contrast, animations) or the GPU device was lost: every bar
     /// takes the new look and draws again, and a GPU side that failed or was lost is built again.
+    /// The power notification brought the energy-saver value. The registration's own first notification (and any repeat)
+    /// carries what the app already knows: only a change reads the system again.
+    fn on_energy_saver(&mut self, on: bool) {
+        if self.glass_env.energy_saver != on {
+            msgs::post_system();
+        }
+        self.energy_saver = Some(on);
+    }
+
     fn on_system(&mut self) {
-        self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot));
+        self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot), self.energy_saver);
         log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
         if !crate::glass_window::warming() {
             // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
@@ -1310,7 +1335,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         guard,
         settings: crate::trace::timed("settings load", settings_watch::load_initial),
         watch: SettingsWatch::new(),
-        glass_env: render::Env::read(system.as_ref().map(SystemWatch::snapshot)),
+        glass_env: render::Env::read(system.as_ref().map(SystemWatch::snapshot), None),
+        energy_saver: None,
         _system: system,
         monitors: Vec::new(),
         top_bars: Vec::new(),

@@ -236,6 +236,16 @@ impl TopBars {
         }
     }
 
+    /// [`refresh`](Self::refresh) for the bars whose window is in `only` (a scheme that follows the backdrop changes
+    /// per window: a cross-fade of one bar draws that bar only).
+    pub fn refresh_of(&mut self, bars: &mut [BarWindow], settings: &Settings, only: &[isize]) {
+        for bar in bars.iter_mut().filter(|b| only.contains(&b.hwnd())) {
+            if let Some(st) = self.states.get_mut(&bar.device) {
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
+            }
+        }
+    }
+
     /// `top_bar.*` or `clock.*` changed: new clock text and timer, then every bar again.
     pub fn on_settings(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
