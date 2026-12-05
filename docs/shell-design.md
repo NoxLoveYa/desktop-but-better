@@ -217,17 +217,26 @@ Only one autohide app bar per edge.
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
 | Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own rule instead | — | hides **only while the foreground window covers the dock's glass on the same monitor** (below); while hidden, revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden again on `WM_MOUSELEAVE` + 400 ms if the rule still says hide |
 
-- `autohide` rule (as built, `dock/dodge.rs`, `dock/autohide.rs`): the dock hides only while the **foreground (focused)
-  window** overlaps its glass at rest (shown position, not magnified) on the dock's own monitor. It stays visible when
-  other, inactive windows are behind it, when the desktop, Start/Search or another shell surface has the focus, when the
-  focused window is minimised, hidden or cloaked, and when the focused window is on the other monitor (each dock is
-  judged on its own glass, so with `dock.monitor = all` a window maximised on one monitor hides only that monitor's
-  dock). Overlap uses `DWMWA_EXTENDED_FRAME_BOUNDS` (no invisible resize border). A focused window of ours (a menu, a
+- `autohide` rule (as built, `dock/dodge.rs`, `dock/autohide.rs`): each dock is judged against the **front window of its
+  own monitor**, and hides only while that window overlaps its glass at rest (shown position, not magnified). The front
+  window of a monitor is the foreground (focused) window when it is on that monitor (it touches the monitor's rectangle;
+  a window that spans two counts for both); for a monitor the focus is not on, it is the top-most app window there in
+  z-order (the window last active on it; the same "counts as a taskbar window" rule as the apps tracker, on the screen,
+  not the Alt+Tab or shell hosts). So a hidden dock stays hidden while its app is still maximised there, whichever
+  monitor has the focus; with `dock.monitor = all` a window maximised on one monitor hides only that monitor's dock.
+  The dock stays visible when other windows are behind its front one, when its monitor has no window (the front window
+  was minimised, closed, hidden or cloaked: it comes back after the reveal delay below), and when the desktop, Start/
+  Search or another shell surface has the focus **on its monitor** (the Start flyout or a taskbar: its frame says
+  where; the desktop windows span every monitor and say nothing, the monitor's own front window decides, which is none
+  while the desktop is in view). A shell focus on monitor A leaves the dock of monitor B judged by B's front window.
+  Overlap uses `DWMWA_EXTENDED_FRAME_BOUNDS` (no invisible resize border). A focused window of ours (a menu, a
   popover) changes nothing: the docks keep their state. Holds (cursor on the dock or trigger, a drag, an open dock menu)
   keep the dock up as before; a dock revealed by the edge under a cover hides 400 ms after the cursor leaves only if the
   cover still holds. No new hook: the fullscreen watcher's foreground-scoped hooks (`Scope::Foreground`) also post
-  `WM_APP_FOREGROUND`; the app reads the foreground window once per message (foreground change, the foreground window's
-  show/hide/minimise/restore/cloak, and the **end** of its move or resize, `EVENT_SYSTEM_MOVESIZEEND`). No
+  `WM_APP_FOREGROUND`; the app reads the foreground window and walks the z-order once per message (foreground change,
+  the foreground window's show/hide/minimise/restore/cloak, and the **end** of its move or resize,
+  `EVENT_SYSTEM_MOVESIZEEND`). The apps tracker posts it too when a tracked window of **any** monitor is minimised,
+  restored, destroyed, hidden, cloaked, shown or ends a move (the front window of an unfocused monitor goes away). No
   `EVENT_OBJECT_LOCATIONCHANGE` (idle cost): a window dragged over the dock hides it when dropped, not during the drag.
   A maximise or snap that runs no move/size loop (caption button, Win+Up) sends none of these events, but the apps
   tracker's shell hook window hears `HSHELL_GETMINRECT` / `HSHELL_MONITORCHANGED` and posts `WM_APP_FOREGROUND` (plus one

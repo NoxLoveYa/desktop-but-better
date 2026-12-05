@@ -425,10 +425,24 @@ impl Tracker {
     fn run(&mut self, action: Action, now: Ms) -> Delta {
         match action {
             Action::Ignore => Delta::default(),
-            Action::Refresh(h) => self.refresh(h, now),
+            Action::Refresh(h) => {
+                let was = self.model.contains(h);
+                let delta = self.refresh(h, now);
+                // A window of any monitor appeared, or went (hidden, cloaked): the auto-hiding docks read the front
+                // window of each monitor again (`dock::dodge`).
+                if was != self.model.contains(h) {
+                    crate::msgs::post_foreground();
+                }
+                delta
+            }
             Action::Destroyed(h) => {
                 identity::forget(h);
-                self.model.apply(Event::Destroyed(h), now)
+                let was = self.model.contains(h);
+                let delta = self.model.apply(Event::Destroyed(h), now);
+                if was {
+                    crate::msgs::post_foreground();
+                }
+                delta
             }
             Action::Activated(h) => {
                 let mut delta = Delta::default();
@@ -469,10 +483,15 @@ impl Tracker {
                 self.model.apply(Event::Title { hwnd: h, title: identity::title(h) }, now)
             }
             Action::Monitor(h) if self.model.contains(h) => match identity::monitor_device(h) {
-                Some(monitor) => self.model.apply(Event::Monitor { hwnd: h, monitor }, now),
+                Some(monitor) => {
+                    // The front window of a monitor that does not have the focus moved or was resized.
+                    crate::msgs::post_foreground();
+                    self.model.apply(Event::Monitor { hwnd: h, monitor }, now)
+                }
                 None => Delta::default(),
             },
             Action::Minimized(h, minimized) if self.model.contains(h) => {
+                crate::msgs::post_foreground();
                 self.model.apply(Event::Minimized { hwnd: h, minimized }, now)
             }
             Action::Title(_) | Action::Monitor(_) | Action::Minimized(..) => Delta::default(),

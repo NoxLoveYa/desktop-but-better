@@ -980,7 +980,8 @@ impl App {
     fn read_foreground(&mut self) {
         // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
         if !self.docks.is_empty() {
-            self.dock_ui.set_front(&mut self.docks, dodge::read());
+            let monitors: Vec<Rect> = self.monitors.iter().map(|m| m.rect).collect();
+            self.dock_ui.set_front(&mut self.docks, dodge::read(&monitors));
         }
     }
 
