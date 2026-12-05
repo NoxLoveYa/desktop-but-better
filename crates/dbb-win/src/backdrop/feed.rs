@@ -2,8 +2,9 @@
 //! the capture half of the thumbnail mirror.
 //!
 //! One session, region-sized, no cursor, no border, dirty regions reported, `MinUpdateInterval`
-//! 1 ms (LB2 found that a cap equal to the refresh period drops about one frame in five: a frame
-//! that arrives a little early is skipped). The pool thread handles each frame:
+//! as the owner asks (1 ms by default; LB2 found that a cap equal to the refresh period drops about
+//! one frame in five: a frame that arrives a little early is skipped). The pool thread handles each
+//! frame:
 //!
 //! * a frame that reports no dirty rectangle is not read (counted as `clean`), except the first;
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
@@ -41,15 +42,68 @@ use super::{
 };
 use crate::monitor::MonitorInfo;
 
-/// `MinUpdateInterval` of the session: 1 ms, in 100 ns units.
-const MIN_UPDATE_100NS: i64 = 10_000;
-
 /// Frames in the capture pool.
 const POOL_BUFFERS: i32 = 3;
 
+/// How long the steps of a start took, in milliseconds, in order (for the log: where a start spends its time).
+#[derive(Clone, Debug, Default)]
+pub struct Steps(pub Vec<(&'static str, f64)>);
+
+impl Steps {
+    /// Runs `f` and records how long it took under `name`.
+    pub fn time<T>(&mut self, name: &'static str, f: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let out = f();
+        self.0.push((name, started.elapsed().as_secs_f64() * 1000.0));
+        out
+    }
+
+    /// `name 1.2 ms, other 3.4 ms`.
+    pub fn describe(&self) -> String {
+        self.0.iter().map(|(n, ms)| format!("{n} {ms:.1} ms")).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// What a capture session of one mirror leaves for the next one: the capture device (per adapter) and the shared ring
+/// (per region size). Making them is most of what a start costs, and a suspension or a move that keeps the size needs
+/// neither again.
+///
+/// Never shared between mirrors: two rings on one D3D11 immediate context would order each other's `Wait` / `Signal`
+/// on one GPU queue, and the glass queue waits for both (a cycle is possible).
+#[derive(Default)]
+pub struct FeedKeep {
+    d3d: Option<((u32, i32), D3d)>,
+    ring: Option<Arc<SharedRing>>,
+}
+
+// SAFETY: the device is created multithread protected and its context is only used under that lock; the ring is
+// already shared with the capture pool's threads. A mirror hands this from the worker that made it to the UI thread
+// and back, never using it on two threads at once.
+unsafe impl Send for FeedKeep {}
+
+/// What [`WindowFeed::start`] needs.
+pub struct FeedParams {
+    /// The window to capture (`HWND` as an integer).
+    pub hwnd: isize,
+    /// What the window covers now: the size of the session's ring.
+    pub region: Region,
+    /// The region the frames are tagged with: the tracker's `laid_out`, which moves with the layout.
+    pub tag: Arc<Mutex<Region>>,
+    /// The monitor the glass is on.
+    pub monitor: MonitorInfo,
+    /// Wakes the owner at every published frame and at the closing of the item.
+    pub wake: Wake,
+    /// The glass's device for the GPU path, `None` for the CPU path.
+    pub gpu: Option<GpuHandles>,
+    /// A look at every frame (tests).
+    pub tap: Option<Arc<dyn FrameTap>>,
+    /// `MinUpdateInterval` of the session in 100 ns units.
+    pub interval_100ns: i64,
+}
+
 /// What the pool thread and the UI thread share.
 struct Shared {
-    region: Mutex<Region>,
+    region: Arc<Mutex<Region>>,
     slot: Mutex<Option<BackdropFrame>>,
     spare: Mutex<Vec<u8>>,
     seq: AtomicU64,
@@ -187,33 +241,55 @@ pub struct WindowFeed {
 }
 
 impl WindowFeed {
-    /// Starts a session on `hwnd` (the mirror window, `HWND` as an integer); `region` is what the
-    /// window covers and `monitor` the monitor the glass is on. With `gpu`, frames stay on the GPU
-    /// ([`SharedRing`]); without it they are read back.
+    /// Starts a session on the mirror window of `params`. With a `gpu`, frames stay on the GPU
+    /// ([`SharedRing`]); without it they are read back. The capture device and the ring of `keep` are used again when
+    /// they fit (same adapter, same size) and made otherwise; `keep` holds what this session uses afterwards. Each
+    /// step is timed into `steps`.
     pub fn start(
-        hwnd: isize,
-        region: Region,
-        monitor: MonitorInfo,
-        wake: Wake,
+        params: FeedParams,
         counters: Arc<SourceCounters>,
-        gpu: Option<GpuHandles>,
-        tap: Option<Arc<dyn FrameTap>>,
+        keep: &mut FeedKeep,
+        steps: &mut Steps,
     ) -> Result<Self> {
+        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns } = params;
         let shared = Arc::new(Shared {
-            region: Mutex::new(region),
+            region: tag,
             slot: Mutex::new(None),
             spare: Mutex::new(Vec::new()),
             seq: AtomicU64::new(0),
         });
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
         // made on it before the session starts.
+        let size = (region.w, region.h);
         let (d3d, ring) = match &gpu {
             Some(handles) => {
-                let d3d = D3d::on_adapter(handles.adapter_luid()?)?;
-                let ring = SharedRing::new(handles, &d3d, (region.w, region.h))?;
+                let luid = handles.adapter_luid()?;
+                let key = (luid.LowPart, luid.HighPart);
+                let d3d = match keep.d3d.as_ref().filter(|(k, _)| *k == key) {
+                    Some((_, d3d)) => d3d.clone(),
+                    None => {
+                        // A ring belongs to its device.
+                        keep.ring = None;
+                        let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
+                        keep.d3d = Some((key, d3d.clone()));
+                        d3d
+                    }
+                };
+                let ring = match keep.ring.as_ref().filter(|r| r.size() == size) {
+                    Some(ring) => {
+                        ring.discard_pending();
+                        ring.clone()
+                    }
+                    None => {
+                        keep.ring = None;
+                        let ring = steps.time("shared ring", || SharedRing::new(handles, &d3d, size))?;
+                        keep.ring = Some(ring.clone());
+                        ring
+                    }
+                };
                 (d3d, Some(ring))
             }
-            None => (D3d::new()?, None),
+            None => (steps.time("capture device", D3d::new)?, None),
         };
         counters.reset_closed();
         let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
@@ -228,7 +304,7 @@ impl WindowFeed {
             plan: None,
             tap,
         };
-        let item = item_for_window(hwnd)?;
+        let item = steps.time("capture item", || item_for_window(hwnd))?;
         // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session
         // then delivers nothing more, and the owner needs to hear of it (it cannot tell that from an idle desktop).
         let closed_hook = item
@@ -239,23 +315,33 @@ impl WindowFeed {
             }))
             .ok()
             .map(|token| (item.clone(), token));
-        let session = CaptureSession::start(
-            d3d,
-            item,
-            SessionOptions {
-                min_update_100ns: Some(MIN_UPDATE_100NS),
-                buffers: POOL_BUFFERS,
-                every_frame: false,
-                dirty_report: true,
-            },
-            move |d3d, frame| handler.on_frame(d3d, frame),
-        )?;
+        let session = steps.time("capture session", || {
+            CaptureSession::start(
+                d3d,
+                item,
+                SessionOptions {
+                    min_update_100ns: Some(interval_100ns),
+                    buffers: POOL_BUFFERS,
+                    every_frame: false,
+                    dirty_report: true,
+                },
+                move |d3d, frame| handler.on_frame(d3d, frame),
+            )
+        })?;
         Ok(Self {
             shared,
             session: Some(session),
             ring,
             closed_hook,
         })
+    }
+
+    /// A frame waits for [`take`](Self::take). Never blocks.
+    pub fn has_frame(&self) -> bool {
+        match &self.ring {
+            Some(ring) => ring.has_pending(),
+            None => lock(&self.shared.slot).is_some(),
+        }
     }
 
     /// The newest frame not yet taken.
@@ -266,12 +352,6 @@ impl WindowFeed {
             return Some(BackdropFrame::gpu(region, frame, time));
         }
         lock(&self.shared.slot).take()
-    }
-
-    /// Tags the frames captured from now on with `region`, a move of the same size: the session
-    /// and the ring stay. A frame already captured keeps the region it was captured for.
-    pub fn set_region(&self, region: Region) {
-        *lock(&self.shared.region) = region;
     }
 
     /// Gives a CPU buffer back for the next frame.
@@ -297,5 +377,32 @@ impl WindowFeed {
 impl Drop for WindowFeed {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::dwm_flush;
+
+    /// A measurement, not a check (`cargo test -p dbb-win -- --ignored --nocapture start_steps`): what the parts of a
+    /// capture start cost that need no window, and what a [`FeedKeep`] saves on the next start of the same size.
+    #[test]
+    #[ignore = "measurement; needs a DX12 adapter and the desktop compositor"]
+    fn start_steps_without_a_window() {
+        let Ok(gpu) = dbb_glass::Gpu::new(wgpu::Backends::DX12) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let handles = GpuHandles { device: gpu.device.clone() };
+        let mut steps = Steps::default();
+        let luid = handles.adapter_luid().expect("luid");
+        let d3d = steps.time("capture device", || D3d::on_adapter(luid)).expect("device");
+        let first = steps.time("shared ring (first)", || SharedRing::new(&handles, &d3d, (1920, 100))).expect("ring");
+        let second = steps.time("shared ring (second)", || SharedRing::new(&handles, &d3d, (1920, 100))).expect("ring");
+        assert_eq!(first.size(), second.size());
+        steps.time("dwm flush", dwm_flush);
+        steps.time("dwm flush", dwm_flush);
+        eprintln!("start steps: {}", steps.describe());
     }
 }

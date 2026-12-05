@@ -129,6 +129,8 @@ pub struct RingStats {
 /// never touches a slot the glass is reading (fence B), and a newer frame replaces an unread one, so
 /// the glass always gets the newest.
 pub struct SharedRing {
+    /// The size of every slot.
+    size: (u32, u32),
     slots: Vec<Slot>,
     state: Mutex<SlotTable>,
     writer: Writer,
@@ -271,6 +273,7 @@ impl SharedRing {
             .cast()
             .map_err(win32("cast to ID3D11DeviceContext4 (needs Windows 10 1703)"))?;
         Ok(Arc::new(Self {
+            size,
             slots,
             state: Mutex::new(SlotTable::new()),
             writer: Writer {
@@ -288,6 +291,25 @@ impl SharedRing {
                 .collect(),
             counters: RingCounters::default(),
         }))
+    }
+
+    /// The size of every slot: a ring is reused by a new capture session only when the region has this size.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// A frame waits for [`take`](Self::take).
+    pub fn has_pending(&self) -> bool {
+        lock(&self.state).has_pending()
+    }
+
+    /// Drops the unread frame, if one waits: a capture session that reuses the ring (after a suspension) must not
+    /// show what was captured before it. The frame was never read, so its slot owes no fence.
+    pub fn discard_pending(&self) {
+        let mut table = lock(&self.state);
+        if let Some(p) = table.take() {
+            table.release(p.slot, 0);
+        }
     }
 
     /// The capture-device texture of `slot`, for the frame tap's read-back (tests only: the

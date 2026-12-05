@@ -58,6 +58,10 @@ pub struct TrackerStats {
 pub struct TrackerShared {
     /// The region to lay out for; read by the tracker on [`Command::Region`](super::Command).
     pub region: Mutex<Region>,
+    /// The region the thumbnails are laid out for now: what the tracker built its list for, set by it before it
+    /// acknowledges a [`Command::Region`](super::Command). The capture session tags its frames with it, so the
+    /// source never waits for the tracker to move a region (a frame captured before the layout keeps the old one).
+    pub laid_out: Arc<Mutex<Region>>,
     /// Counters.
     pub stats: TrackerStats,
     /// The window list of the last rebuild.
@@ -85,6 +89,7 @@ impl TrackerShared {
     pub fn new(region: Region) -> Self {
         Self {
             region: Mutex::new(region),
+            laid_out: Arc::new(Mutex::new(region)),
             stats: TrackerStats::default(),
             last_list: Mutex::new(Vec::new()),
             ack: (Mutex::new(0), Condvar::new()),
