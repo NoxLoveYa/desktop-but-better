@@ -6,15 +6,17 @@ use super::super::{Rect, TaskbarInfo};
 use crate::reveal;
 use ::windows::core::{PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use ::windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use ::windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
     GetWindowTextW,
-    GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, GA_PARENT,
+    GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, GA_PARENT, GA_ROOTOWNER,
 };
 use std::ffi::c_void;
+use std::mem::size_of;
 
 pub const PRIMARY_CLASS: &str = "Shell_TrayWnd";
 pub const SECONDARY_CLASS: &str = "Shell_SecondaryTrayWnd";
@@ -125,19 +127,52 @@ fn is_explorer_process(pid: u32) -> bool {
     image_file_name(pid).is_some_and(|f| f.eq_ignore_ascii_case("explorer.exe"))
 }
 
-/// 3.6: is the window `h` part of the taskbar's surface (a taskbar, its tray flyouts, Start, search, the notification
-/// and calendar flyouts)? Two cheap reads; the process image only for a UWP `CoreWindow`.
-pub fn is_taskbar_surface(h: isize) -> bool {
-    let class = class_name(h);
-    let exe = if reveal::needs_exe(&class) { image_file_name(pid_tid(h).0).unwrap_or_default() } else { String::new() };
-    reveal::is_taskbar_surface(&class, &exe)
+/// `DWMWA_CLOAKED` is not zero (a window of another virtual desktop, or one that an app cloaks while it is hidden).
+fn is_cloaked(h: isize) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` outlives the call and the size is its own.
+    let r = unsafe {
+        DwmGetWindowAttribute(hwnd(h), DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), size_of::<u32>() as u32)
+    };
+    r.is_ok() && cloaked != 0
 }
 
-/// 3.6: the foreground window is part of the taskbar's surface.
-pub fn foreground_is_taskbar_surface() -> bool {
+/// The process of the primary taskbar window: the shell process. `None` while explorer has no taskbar.
+fn shell_tray_pid() -> Option<u32> {
+    let class = wide(PRIMARY_CLASS);
+    // SAFETY: `class` is NUL-terminated and outlives the call.
+    let tray = unsafe { FindWindowExW(None, None, PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
+    Some(pid_tid(raw(tray)).0).filter(|p| *p != 0)
+}
+
+/// 3.6: how the guard sees the window `h` (docs/shell-design.md 3.6, [`reveal::classify`]), read now. The reads that
+/// decide an [`reveal::Surface::Ignored`] window come first; the process image only for a UWP `CoreWindow`.
+pub fn surface(h: isize) -> reveal::Surface {
+    if !is_window(h) || !is_visible(h) || is_cloaked(h) {
+        return reveal::Surface::Ignored;
+    }
+    let class = class_name(h);
+    let pid = pid_tid(h).0;
+    let exe = if reveal::needs_exe(&class) { image_file_name(pid).unwrap_or_default() } else { String::new() };
+    // SAFETY: GetAncestor accepts any handle value.
+    let root = raw(unsafe { GetAncestor(hwnd(h), GA_ROOTOWNER) });
+    let owner_is_taskbar = root != 0 && root != h && reveal::is_taskbar_window_class(&class_name(root));
+    reveal::classify(&reveal::Window {
+        exists: true,
+        visible: true,
+        cloaked: false,
+        class: &class,
+        exe: &exe,
+        in_shell_process: pid != 0 && shell_tray_pid() == Some(pid),
+        owner_is_taskbar,
+    })
+}
+
+/// 3.6: how the guard sees the foreground window; nothing in the foreground is [`reveal::Surface::Ignored`].
+pub fn foreground_surface() -> reveal::Surface {
     // SAFETY: no arguments.
     let fg = raw(unsafe { GetForegroundWindow() });
-    fg != 0 && is_taskbar_surface(fg)
+    if fg == 0 { reveal::Surface::Ignored } else { surface(fg) }
 }
 
 fn eq_ascii(units: &[u16], s: &str) -> bool {

@@ -10,7 +10,7 @@
 use crate::events::{Event, TimerKind, Timers};
 use crate::os::Shell;
 use crate::policy::ReassertTimer;
-use crate::reveal::{Foreground, Reveal};
+use crate::reveal::{Foreground, Point, Reveal, Surface};
 use crate::sweep::{Guard, RestoreReport, StateStore, SweepOutcome, SweepReport};
 use crate::Result;
 
@@ -64,12 +64,12 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
     /// the taskbar already. The focus goes to the taskbar when its windows are shown (the first show event), or at once
     /// when they were visible already. The auto-hide setting, the state file and the app-bar reservations stay as they
     /// are: explorer's taskbar simply shows on top of our dock while it is revealed.
-    pub fn reveal_start(&mut self, now: u64, fg_on_taskbar: bool) -> Effects {
-        self.reveal.start(now, fg_on_taskbar);
+    pub fn reveal_start(&mut self, now: u64, fg_on_taskbar: bool, point: Option<Point>) -> Effects {
+        self.reveal.start(now, fg_on_taskbar, point);
         self.show_seen = false; // the shows that follow are ours, not explorer's
         let all_visible = self.guard.show_taskbars();
         if all_visible {
-            self.focus_for_reveal();
+            self.focus_for_reveal(now);
         }
         log::info!("reveal: Windows taskbar shown, hiding paused (all visible already: {all_visible})");
         Effects::default()
@@ -85,20 +85,26 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
         fx
     }
 
-    /// 3.6: the foreground moved to a window; `on_taskbar` says whether it belongs to the taskbar. Leaving the taskbar
-    /// (after it had the focus) ends the reveal.
-    pub fn foreground_changed(&mut self, on_taskbar: bool) -> Effects {
+    /// 3.6: the foreground moved to a window; `surface` says whether it belongs to the taskbar (or is no real change).
+    /// Leaving the taskbar (after it had the focus) ends the reveal.
+    pub fn foreground_changed(&mut self, now: u64, surface: Surface) -> Effects {
         let mut fx = Effects::default();
-        if self.reveal.foreground(on_taskbar) == Foreground::Leave {
+        if self.reveal.foreground(now, surface) == Foreground::Leave {
             log::info!("reveal: the foreground left the taskbar");
             self.end_reveal(&mut fx);
         }
         fx
     }
 
-    fn focus_for_reveal(&mut self) {
+    /// The focus request of the reveal goes out once per start, and at most once per focus interval over all starts.
+    fn focus_for_reveal(&mut self, now: u64) {
         if self.reveal.take_focus_request() {
-            self.guard.focus_taskbar();
+            if self.guard.policy_mut().try_reveal_focus(now) {
+                let point = self.reveal.point();
+                self.guard.focus_taskbar(point);
+            } else {
+                log::debug!("reveal: focus request skipped (rate limit)");
+            }
         }
     }
 
@@ -138,13 +144,18 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
                 self.guard.invalidate_taskbars();
                 fx.resync = true;
                 self.request_sweep(&mut fx);
+                // Explorer's new taskbar windows come as a rediscovery, not as a show event: the focus request that is
+                // still owed goes out here.
+                if self.reveal.is_active() {
+                    self.focus_for_reveal(now);
+                }
             }
             Event::SettingChange => {
                 self.request_check(&mut fx);
                 self.request_sweep(&mut fx);
             }
             Event::Resume => self.request_sweep(&mut fx),
-            Event::Show if self.reveal.is_active() => self.focus_for_reveal(),
+            Event::Show if self.reveal.is_active() => self.focus_for_reveal(now),
             Event::Show => {
                 self.show_seen = true;
                 self.request_sweep(&mut fx);
@@ -310,6 +321,8 @@ mod tests {
         queued: Vec<usize>,
         /// `focus_taskbar` calls.
         focused: u32,
+        /// The monitor point of each `focus_taskbar` call.
+        focus_points: Vec<Option<Point>>,
     }
 
     type W = Rc<RefCell<World>>;
@@ -375,8 +388,10 @@ mod tests {
         fn move_focus_to_desktop(&self) -> Result<()> {
             Ok(())
         }
-        fn focus_taskbar(&self) -> Result<()> {
-            self.w.borrow_mut().focused += 1;
+        fn focus_taskbar(&self, point: Option<Point>) -> Result<()> {
+            let mut w = self.w.borrow_mut();
+            w.focused += 1;
+            w.focus_points.push(point);
             Ok(())
         }
     }
@@ -409,6 +424,7 @@ mod tests {
             lag: false,
             queued: vec![],
             focused: 0,
+            focus_points: Vec::new(),
         }))
     }
 
@@ -828,7 +844,7 @@ mod tests {
     fn reveal_shows_the_taskbars_and_the_sweeps_leave_them_alone() {
         let w = world(true, 2);
         let mut r = hidden_guard(&w);
-        let fx = r.reveal_start(5_000, false);
+        let fx = r.reveal_start(5_000, false, None);
         assert_eq!(fx, Effects::default());
         assert!(w.borrow().visible.iter().all(|v| *v), "SW_SHOWNA on every taskbar");
         assert!(r.reveal_active());
@@ -851,12 +867,12 @@ mod tests {
         r.handle(Event::Timer, 1300);
         r.handle(Event::Timer, 3300);
         let (sets, file) = (w.borrow().sets, w.borrow().file.clone());
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         r.handle(Event::SettingChange, 5_100);
         r.handle(Event::Check, 5_100);
         r.handle(Event::Sweep, 5_100);
-        r.foreground_changed(true);
-        r.foreground_changed(false);
+        r.foreground_changed(5_150, Surface::Taskbar);
+        r.foreground_changed(5_200, Surface::Other);
         assert_eq!(w.borrow().sets, sets, "no ABM_SETSTATE");
         assert_eq!(w.borrow().file, file, "the state file keeps the original value");
     }
@@ -865,7 +881,7 @@ mod tests {
     fn the_focus_goes_to_the_taskbar_on_its_first_show_event_once() {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         assert_eq!(w.borrow().focused, 0, "the windows were hidden: wait until explorer has shown them");
         r.handle(Event::Show, 5_010);
         r.handle(Event::Show, 5_020);
@@ -876,9 +892,74 @@ mod tests {
     fn the_focus_goes_at_once_when_the_taskbars_are_visible_already() {
         let w = world(false, 1); // a guard that has not hidden anything yet
         let mut r = reactor(&w);
-        r.reveal_start(0, false);
+        r.reveal_start(0, false, None);
         assert_eq!(w.borrow().focused, 1);
         r.handle(Event::Show, 10);
+        assert_eq!(w.borrow().focused, 1);
+    }
+
+    #[test]
+    fn the_focus_request_goes_to_the_monitor_of_the_request() {
+        let w = world(false, 2);
+        let mut r = reactor(&w);
+        r.reveal_start(0, false, Some((2_500, 300)));
+        assert_eq!(w.borrow().focus_points, [Some((2_500, 300))]);
+        r.reveal_start(2_000, false, None);
+        assert_eq!(w.borrow().focus_points, [Some((2_500, 300)), None]);
+    }
+
+    #[test]
+    fn repeated_reveal_starts_cannot_take_the_focus_in_a_loop() {
+        let w = world(false, 1);
+        let mut r = reactor(&w);
+        r.reveal_start(0, false, None);
+        r.reveal_start(300, false, None);
+        r.reveal_start(999, false, None);
+        assert_eq!(w.borrow().focused, 1, "one request per focus interval");
+        r.reveal_start(1_000, false, None);
+        assert_eq!(w.borrow().focused, 2);
+        // The skipped request is gone, not postponed: a show event later does not take the focus either.
+        r.reveal_start(1_200, false, None);
+        r.handle(Event::Show, 1_300);
+        assert_eq!(w.borrow().focused, 2);
+    }
+
+    #[test]
+    fn a_rediscovery_or_display_change_sends_the_focus_request_that_is_still_owed() {
+        for ev in [Event::Rediscover, Event::DisplayChange] {
+            let w = world(true, 1);
+            let mut r = hidden_guard(&w);
+            r.reveal_start(5_000, false, None);
+            assert_eq!(w.borrow().focused, 0, "{ev:?}: the taskbar is not shown yet");
+            r.handle(ev, 5_020);
+            assert_eq!(w.borrow().focused, 1, "{ev:?}");
+            r.handle(ev, 5_030);
+            r.handle(Event::Show, 5_040);
+            assert_eq!(w.borrow().focused, 1, "{ev:?}: once");
+        }
+        // Without a reveal nothing is focused.
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.handle(Event::Rediscover, 5_000);
+        assert_eq!(w.borrow().focused, 0);
+    }
+
+    #[test]
+    fn a_late_foreground_of_another_window_drops_the_focus_request() {
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, false, None);
+        // An app took the focus 300 ms after the click: the taskbar's show event must not steal it back.
+        r.foreground_changed(5_300, Surface::Other);
+        r.handle(Event::Show, 5_310);
+        assert_eq!(w.borrow().focused, 0);
+        assert!(r.reveal_active(), "the timeout still ends the reveal");
+        // The closing menu giving the focus back right away does not.
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, false, None);
+        r.foreground_changed(5_050, Surface::Other);
+        r.handle(Event::Show, 5_060);
         assert_eq!(w.borrow().focused, 1);
     }
 
@@ -886,15 +967,17 @@ mod tests {
     fn the_foreground_leaving_the_taskbar_hides_again_with_a_sweep() {
         let w = world(true, 2);
         let mut r = hidden_guard(&w);
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         // The closing menu gives the focus back to the app first: still revealed.
-        assert_eq!(r.foreground_changed(false), Effects::default());
+        assert_eq!(r.foreground_changed(5_010, Surface::Other), Effects::default());
         assert!(r.reveal_active());
-        // The taskbar, then its flyout, keep it.
-        assert_eq!(r.foreground_changed(true), Effects::default());
-        assert_eq!(r.foreground_changed(true), Effects::default());
+        // The taskbar, then its flyout, keep it; so does a hidden window (an app before its tray menu).
+        assert_eq!(r.foreground_changed(5_020, Surface::Taskbar), Effects::default());
+        assert_eq!(r.foreground_changed(5_030, Surface::Taskbar), Effects::default());
+        assert_eq!(r.foreground_changed(5_040, Surface::Ignored), Effects::default());
+        assert!(r.reveal_active());
         // An app takes the focus: the reveal ends and one sweep is posted.
-        let fx = r.foreground_changed(false);
+        let fx = r.foreground_changed(5_050, Surface::Other);
         assert!(fx.post_sweep && !r.reveal_active());
         r.handle(Event::Sweep, 9_000);
         assert!(all_hidden(&w));
@@ -906,12 +989,12 @@ mod tests {
         let mut r = hidden_guard(&w);
         // Many shows during the reveal (ours, and explorer's slide-in) must not push the breaker towards back-off.
         for round in 0..6u64 {
-            r.reveal_start(5_000 + round * 1_000, false);
+            r.reveal_start(5_000 + round * 1_000, false, None);
             for _ in 0..4 {
                 r.handle(Event::Show, 5_000 + round * 1_000 + 1);
             }
-            r.foreground_changed(true);
-            r.foreground_changed(false);
+            r.foreground_changed(5_000 + round * 1_000 + 2, Surface::Taskbar);
+            r.foreground_changed(5_000 + round * 1_000 + 3, Surface::Other);
             r.handle(Event::Sweep, 5_500 + round * 1_000);
             assert!(all_hidden(&w), "round {round}");
         }
@@ -922,7 +1005,7 @@ mod tests {
     fn the_timeout_ends_a_reveal_the_taskbar_never_got_the_focus_in() {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         assert_eq!(r.next_deadline(), Some(5_000 + crate::reveal::REVEAL_TIMEOUT_MS));
         let fx = r.handle(Event::Timer, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS);
         assert!(fx.post_sweep && !r.reveal_active());
@@ -935,8 +1018,8 @@ mod tests {
     fn no_timeout_while_the_taskbar_has_the_focus() {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
-        r.reveal_start(5_000, false);
-        r.foreground_changed(true);
+        r.reveal_start(5_000, false, None);
+        r.foreground_changed(5_001, Surface::Taskbar);
         assert_eq!(r.next_deadline(), None, "no OS timer needed");
         r.handle(Event::Timer, 600_000);
         assert!(r.reveal_active());
@@ -947,7 +1030,7 @@ mod tests {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
         assert_eq!(r.reveal_stop(), Effects::default());
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         let fx = r.reveal_stop();
         assert!(fx.post_sweep && !r.reveal_active());
         r.handle(Event::Sweep, 5_100);
@@ -959,8 +1042,8 @@ mod tests {
     fn a_second_reveal_start_renews_the_timeout() {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
-        r.reveal_start(5_000, false);
-        r.reveal_start(9_000, false);
+        r.reveal_start(5_000, false, None);
+        r.reveal_start(9_000, false, None);
         assert_eq!(r.next_deadline(), Some(9_000 + crate::reveal::REVEAL_TIMEOUT_MS));
         assert!(!r.handle(Event::Timer, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS).post_sweep);
         assert!(r.reveal_active());
@@ -972,7 +1055,7 @@ mod tests {
         let mut r = reactor(&w);
         r.start();
         r.handle(Event::Sweep, 1000);
-        r.reveal_start(5_000, false);
+        r.reveal_start(5_000, false, None);
         let report = r.shutdown().unwrap();
         assert!(report.complete());
         assert!(!r.reveal_active());
@@ -987,7 +1070,7 @@ mod tests {
         for ev in [Event::TaskbarCreated, Event::ShellExited] {
             let w = world(true, 1);
             let mut r = hidden_guard(&w);
-            r.reveal_start(5_000, false);
+            r.reveal_start(5_000, false, None);
             r.handle(ev, 5_100);
             assert!(!r.reveal_active(), "{ev:?}");
             assert_eq!(r.reveal.deadline(), None, "{ev:?}");

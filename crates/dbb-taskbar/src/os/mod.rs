@@ -27,8 +27,9 @@ pub trait Shell {
     fn show_async(&self, t: &Taskbar) -> Result<()>;
     fn taskbar_is_foreground(&self) -> bool;
     fn move_focus_to_desktop(&self) -> Result<()>;
-    /// Give the focus to the primary taskbar (3.6): explorer then keeps an auto-hidden taskbar slid in.
-    fn focus_taskbar(&self) -> Result<()>;
+    /// Give the focus to the taskbar on the monitor of `point`, or the primary taskbar (3.6): explorer then keeps an
+    /// auto-hidden taskbar slid in.
+    fn focus_taskbar(&self, point: Option<crate::reveal::Point>) -> Result<()>;
 }
 
 /// Pixel rectangle (`RECT` without the OS type).

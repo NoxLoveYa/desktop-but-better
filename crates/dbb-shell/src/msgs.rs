@@ -115,9 +115,18 @@ pub fn post_restart() {
     post(WM_APP_RESTART, 0, 0);
 }
 
-/// The dbb menu's "Show Windows taskbar" (T4).
+/// The dbb menu's "Show Windows taskbar" (T4). The cursor is on the menu row that was picked, so its monitor is the
+/// top bar's: the guard focuses the taskbar of that monitor. `wParam` 1 = the point is in `lParam`.
 pub fn post_reveal() {
-    post(WM_APP_REVEAL, 0, 0);
+    match dbb_win::input::cursor_pos() {
+        Some(p) => post(WM_APP_REVEAL, 1, dbb_taskbar::supervise::pack_point(p)),
+        None => post(WM_APP_REVEAL, 0, 0),
+    };
+}
+
+/// The point of a [`WM_APP_REVEAL`] (`None`: the primary monitor).
+pub fn decode_reveal(w: usize, l: isize) -> Option<(i32, i32)> {
+    (w == 1).then(|| dbb_taskbar::supervise::unpack_point(l))
 }
 
 /// The cursor source's check is due (`dock::follow`).
@@ -172,6 +181,15 @@ mod tests {
         post_once(&flag, WM_APP_MONITORS);
         assert!(flag.load(Ordering::Acquire));
         assert!(!post_wake());
+    }
+
+    #[test]
+    fn a_reveal_request_carries_the_monitor_point_or_none() {
+        for p in [(0, 0), (2_560, 40), (-1_920, 1_000)] {
+            assert_eq!(decode_reveal(1, dbb_taskbar::supervise::pack_point(p)), Some(p));
+        }
+        assert_eq!(decode_reveal(0, 0), None, "no cursor position: the primary monitor");
+        assert_eq!(decode_reveal(0, 123), None);
     }
 
     #[test]

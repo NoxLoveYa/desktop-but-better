@@ -17,14 +17,16 @@ pub mod wait;
 mod wnd;
 
 use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVersion};
+use crate::reveal::{pick_target, Point};
 use crate::{Error, Result};
 use ::windows::core::{w, PCWSTR};
 use ::windows::Wdk::System::SystemServices::RtlGetVersion;
 use ::windows::Win32::Foundation::{
-    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, RECT, STILL_ACTIVE,
+    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, STILL_ACTIVE,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use ::windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_WRITE, OPEN_EXISTING};
 use ::windows::Win32::System::Console::{
@@ -157,14 +159,24 @@ impl Shell for WinShell {
         focus_window(target, "SetForegroundWindow (the focus did not move)")
     }
 
-    /// 3.6: the primary taskbar takes the focus, which makes explorer slide an auto-hidden taskbar in (like Win+T).
-    fn focus_taskbar(&self) -> Result<()> {
-        let primary = self
+    /// 3.6: the taskbar on the monitor of `point` (else the primary one) takes the focus, which makes explorer slide an
+    /// auto-hidden taskbar in (like Win+T). A hung taskbar is skipped: the call would wait for it.
+    fn focus_taskbar(&self, point: Option<Point>) -> Result<()> {
+        let wanted = point.map(|(x, y)| {
+            // SAFETY: a plain call; the nearest monitor is used when the point is on none.
+            unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) }.0 as isize
+        });
+        let bars: Vec<(isize, bool, isize)> = self
             .cache
             .iter()
-            .find(|t| t.is_primary)
-            .ok_or(Error::Os { code: 0, op: "SetForegroundWindow (no primary taskbar)" })?;
-        focus_window(primary.hwnd, "SetForegroundWindow (the taskbar did not take the focus)")
+            // SAFETY: a plain call; a window that is gone gives the nearest monitor, never an error.
+            .map(|t| (t.hwnd, t.is_primary, unsafe { MonitorFromWindow(wnd::hwnd(t.hwnd), MONITOR_DEFAULTTONEAREST) }.0 as isize))
+            .collect();
+        let target = pick_target(&bars, wanted).ok_or(Error::Os { code: 0, op: "SetForegroundWindow (no taskbar)" })?;
+        if wnd::is_hung(target) {
+            return Err(Error::Os { code: 0, op: "SetForegroundWindow (the taskbar is hung; no focus request)" });
+        }
+        focus_window(target, "SetForegroundWindow (the taskbar did not take the focus)")
     }
 }
 
