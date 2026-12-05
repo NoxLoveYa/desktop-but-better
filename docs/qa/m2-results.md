@@ -33,7 +33,7 @@ Caveats that apply to every number:
 | `cargo clippy --workspace --all-targets` | pass: 0 warnings, 0 errors |
 | glass-lab PNG hash check (DX12 default) | pass: 52 of 52 equal `png.sha256`, 3 runs exit 0 |
 | A1 affinity (product) | pass: 10 of 10 windows `WDA_NONE`, the mirror window included |
-| A3 latency (product) | **partly**: a single change reaches the glass in the next desktop frame (1.3 to 2.1 ms); under a change every 16.7 ms or faster p95 is 2.8 to 4.5 frames at 280 Hz (the 60 fps cap), so "p95 <= 2, max <= 3 frames" is **not met** for continuous change |
+| A3 latency (product) | **pass under the restated bar** (owner 2026-12-05: p95 ≤ 2 frames at 60 Hz, ≤ 33 ms; worst p95 here 4.5 × 3.57 ms = 16 ms). Original reading, **partly**: a single change reaches the glass in the next desktop frame (1.3 to 2.1 ms); under a change every 16.7 ms or faster p95 is 2.8 to 4.5 frames at 280 Hz (the 60 fps cap), so "p95 <= 2, max <= 3 frames" is **not met** for continuous change |
 | A4 idle (product) | **presents: pass** (10 in 10 min, the clock). **CPU: target not met**: 2.3 ms/s, 212 context switches/s (dwm mode 0.5 ms/s, 102/s) |
 | A5 GPU (product) | pass: shell 1.24 to 1.26 % with a 60 Hz animation behind the dock (target <= 3 %), 0.05 to 0.07 % idle; `dwm.exe` +0.40 points |
 | A6 purity | pass on the library at HEAD (spike gate, 0 of 1650 frames); not observable from outside on the product |

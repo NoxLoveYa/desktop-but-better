@@ -761,7 +761,7 @@ Automation for bars and menus, keyboard mode; a notification badge if a source e
 | Cursor source (`follow`) | 0 wake-ups while the mouse is still; UI CPU while the mouse moves continuously: under 1 % of one core [U: target from S1c] | S1c, W16 |
 | UI private memory | set from the W8 measurement (the DX12 device dominates) [U] | W8 |
 | Start to first bar (warm) | set from W8 [U] | W8 |
-| Refraction | LB4 numbers hold in the product (`drag` p95 ≤ 2 frames; app ≤ 3 % GPU with content behind at 200 %) | R2 |
+| Refraction | LB4 numbers hold in the product (`drag` p95 ≤ 2 frames **of the 60 Hz cap** (≤ 33 ms; owner decision 2026-12-05, the glass presents at ≤ 60 fps); app ≤ 3 % GPU with content behind at 200 %) | R2 |
 
 ---
 
