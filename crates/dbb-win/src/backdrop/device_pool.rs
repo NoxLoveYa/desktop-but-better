@@ -5,17 +5,33 @@
 //! them back when the device is released (measured with a device per mirror: +2 handles and +0.28 MB per start of the
 //! refraction mode, linear over 60 mode switches; a single device that makes any number of shared textures leaks them
 //! once). A mirror that is stopped and started again, as a switch of the glass mode does, takes the device of the one
-//! before from here, so the devices made are as many as the mirrors that ran at the same time.
+//! before from here, so the devices made are as many as the mirrors that ran at the same time. A very fast toggle
+//! while a start still runs finds the pool empty and makes a new device (+2 handles); that is rare and bounded.
 //!
 //! One mirror holds a device at a time: two rings on one immediate context would order each other's `Wait` / `Signal`
 //! on one GPU queue. A parked device is flushed first (Direct3D 11 destroys a released resource only when its context
 //! runs again) and costs its driver thread's wake-ups while it waits, so it is released when [`KEEP`] has passed without
 //! a mirror taking it.
+//!
+//! A parked device is handed out only when it is alive and its queue is idle: the context may hold a `Wait` of the old
+//! ring for a fence value that the glass device never signals (after a glass device loss and rebuild), and a mirror on
+//! such a device would freeze every bar that uses it. [`park`] ends an event query after the flush; [`take`] asks it
+//! without waiting and releases a device whose query is not done, as it does a removed one.
 
 use std::{
+    ffi::c_void,
+    ptr,
     sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
+};
+
+use windows::{
+    core::Interface,
+    Win32::{
+        Foundation::S_OK,
+        Graphics::Direct3D11::{ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT},
+    },
 };
 
 use super::capture::{lock, D3d};
@@ -81,65 +97,154 @@ impl<T> Pool<T> {
     }
 }
 
-/// A parked device. SAFETY of `Send`: the device is created multithread protected and nobody uses a parked one.
-struct Parked(D3d);
+/// What the pool asks of a device before it hands it out.
+trait Device {
+    /// The driver removed or reset it.
+    fn removed(&self) -> bool;
+    /// Its queue has run everything submitted up to the park (no `Wait` stuck in it). Never waits.
+    fn idle(&self) -> bool;
+}
+
+/// A device that a mirror can start on.
+fn usable<T: Device>(device: &T) -> bool {
+    !device.removed() && device.idle()
+}
+
+/// A parked device and the event query that ended its queue when it was parked. SAFETY of `Send`: the device is created
+/// multithread protected and nobody uses a parked one.
+struct Parked {
+    d3d: D3d,
+    done: ID3D11Query,
+}
 
 // SAFETY: see above.
 unsafe impl Send for Parked {}
 
+impl Device for Parked {
+    fn removed(&self) -> bool {
+        // SAFETY: a plain call on a live device; a removed device reports why.
+        unsafe { self.d3d.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    fn idle(&self) -> bool {
+        let ctx = &self.d3d.context;
+        // SAFETY: the raw call keeps `S_FALSE` (not done yet), which the wrapper turns into `Ok` like `S_OK`; an event
+        // query has no data (size 0, null pointer), and the flag makes the call return at once without a flush.
+        let hr = unsafe {
+            (Interface::vtable(ctx).GetData)(
+                Interface::as_raw(ctx),
+                self.done.as_raw(),
+                ptr::null_mut::<c_void>(),
+                0,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+            )
+        };
+        hr == S_OK
+    }
+}
+
 /// The pool and whether the thread that releases its devices runs.
-struct State {
-    pool: Pool<Parked>,
+struct State<T> {
+    pool: Pool<T>,
     reaper: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pool: Pool::new(), reaper: false });
-static REAPER_WAIT: Condvar = Condvar::new();
+/// The state and the condition the release thread sleeps on.
+struct Shared<T> {
+    state: Mutex<State<T>>,
+    wake: Condvar,
+}
 
-/// A parked device of the adapter `key`, if a live one is parked. A device that the driver removed (a reset) is released.
+impl<T> Shared<T> {
+    const fn new() -> Self {
+        Self { state: Mutex::new(State { pool: Pool::new(), reaper: false }), wake: Condvar::new() }
+    }
+}
+
+static SHARED: Shared<Parked> = Shared::new();
+
+/// A parked device of the adapter `key`, if a live one with an idle queue is parked. A device that the driver removed
+/// (a reset) or whose queue is stuck is released.
 pub fn take(key: AdapterKey) -> Option<D3d> {
-    let (found, rejected) = lock(&STATE).pool.take(key, |p| {
-        // SAFETY: a plain call on a live device; a removed device reports why.
-        unsafe { p.0.device.GetDeviceRemovedReason() }.is_ok()
-    });
+    take_from(&SHARED, key).map(|p| p.d3d)
+}
+
+fn take_from<T: Device>(shared: &Shared<T>, key: AdapterKey) -> Option<T> {
+    let (found, rejected) = lock(&shared.state).pool.take(key, usable);
+    // Releasing a device takes the driver a moment: not under the lock.
     drop(rejected);
-    found.map(|p| p.0)
+    found
 }
 
 /// Parks `d3d` for the next mirror and releases it after [`KEEP`] if none took it. The caller dropped the ring made on
-/// it first.
+/// it first; a frame that the glass still holds may keep that ring alive after the park, which is harmless (nothing
+/// writes it again).
 pub fn park(key: AdapterKey, d3d: D3d) {
-    // SAFETY: plain calls on a live, multithread protected context.
+    let Some(done) = end_queue(&d3d) else {
+        // Without the query the queue cannot be checked: release the device.
+        log::warn!("device pool: cannot make an event query; the capture device is released");
+        return;
+    };
+    park_into(&SHARED, KEEP, key, Parked { d3d, done }, Instant::now());
+}
+
+/// Clears the context, ends an event query on it and flushes, so the flush submits the query (`take` asks without
+/// flushing). Direct3D 11 destroys a released resource only when its context runs again.
+fn end_queue(d3d: &D3d) -> Option<ID3D11Query> {
+    let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+    let mut query = None;
+    // SAFETY: plain calls on a live, multithread protected device and context.
     unsafe {
         d3d.context.ClearState();
+        d3d.device.CreateQuery(&desc, Some(&mut query)).ok()?;
+        let query = query?;
+        d3d.context.End(&query);
         d3d.context.Flush();
+        Some(query)
     }
-    let mut state = lock(&STATE);
-    if state.pool.park(key, Parked(d3d), Instant::now()).is_some() || state.reaper {
+}
+
+fn park_into<T: Device + Send + 'static>(
+    shared: &'static Shared<T>,
+    keep: Duration,
+    key: AdapterKey,
+    value: T,
+    now: Instant,
+) {
+    if value.removed() {
+        return;
+    }
+    let mut state = lock(&shared.state);
+    if let Some(extra) = state.pool.park(key, value, now) {
+        drop(state);
+        drop(extra);
+        return;
+    }
+    if state.reaper {
         return;
     }
     // One thread for all parked devices, asleep until the oldest one is due, ended when none is parked: no timer.
     state.reaper = true;
-    if let Err(e) = thread::Builder::new().name("dbb-device-pool".into()).spawn(reap) {
+    if let Err(e) = thread::Builder::new().name("dbb-device-pool".into()).spawn(move || reap(shared, keep)) {
         // Nothing would ever release them: release them now.
         log::warn!("device pool: cannot start the release thread ({e}); the capture devices are released at once");
         state.reaper = false;
-        let gone = state.pool.expire(Instant::now() + KEEP, KEEP);
+        let gone = state.pool.expire(now + keep, keep);
         drop(state);
         drop(gone);
     }
 }
 
-/// The release thread: sleeps until the oldest parked device is [`KEEP`] old, releases what is, ends when none is left.
-fn reap() {
-    let mut state = lock(&STATE);
+/// The release thread: sleeps until the oldest parked device is `keep` old, releases what is, ends when none is left.
+fn reap<T>(shared: &Shared<T>, keep: Duration) {
+    let mut state = lock(&shared.state);
     loop {
-        let gone = state.pool.expire(Instant::now(), KEEP);
+        let gone = state.pool.expire(Instant::now(), keep);
         if !gone.is_empty() {
             // Releasing a device takes the driver a moment: not under the lock.
             drop(state);
             drop(gone);
-            state = lock(&STATE);
+            state = lock(&shared.state);
         }
         match state.pool.oldest() {
             None => {
@@ -147,14 +252,20 @@ fn reap() {
                 return;
             }
             Some(since) => {
-                let wait = (since + KEEP).saturating_duration_since(Instant::now());
-                state = REAPER_WAIT.wait_timeout(state, wait).unwrap_or_else(|p| p.into_inner()).0;
+                let wait = (since + keep).saturating_duration_since(Instant::now());
+                state = shared.wake.wait_timeout(state, wait).unwrap_or_else(|p| p.into_inner()).0;
             }
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
     use super::*;
 
     const A: AdapterKey = (1, 0);
@@ -206,5 +317,75 @@ mod tests {
         pool.park(A, 3, t0 + Duration::from_secs(5));
         pool.park(A, 4, t0 + Duration::from_secs(2));
         assert_eq!(pool.oldest(), Some(t0 + Duration::from_secs(2)));
+    }
+
+    /// A device that counts its releases.
+    struct Fake {
+        removed: bool,
+        idle: bool,
+        released: Arc<AtomicUsize>,
+    }
+
+    impl Fake {
+        fn new(removed: bool, idle: bool, released: &Arc<AtomicUsize>) -> Self {
+            Self { removed, idle, released: released.clone() }
+        }
+    }
+
+    impl Device for Fake {
+        fn removed(&self) -> bool {
+            self.removed
+        }
+        fn idle(&self) -> bool {
+            self.idle
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.released.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn a_removed_or_unfinished_device_is_released_instead_of_handed_out() {
+        static SHARED: Shared<Fake> = Shared::new();
+        let released = Arc::new(AtomicUsize::new(0));
+        let now = Instant::now();
+        // Parked while removed: released at once, never pooled.
+        park_into(&SHARED, LONG, A, Fake::new(true, true, &released), now);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert!(lock(&SHARED.state).pool.parked.is_empty());
+        // A stuck queue is refused by `take` and released; the idle one parked after it is handed out.
+        park_into(&SHARED, LONG, A, Fake::new(false, false, &released), now);
+        park_into(&SHARED, LONG, A, Fake::new(false, true, &released), now);
+        park_into(&SHARED, LONG, A, Fake::new(true, true, &released), now);
+        assert_eq!(released.load(Ordering::SeqCst), 2, "the removed one was refused at the park");
+        let got = take_from(&SHARED, A).expect("the idle live device is found");
+        assert!(got.idle && !got.removed);
+        assert_eq!(released.load(Ordering::SeqCst), 3, "the stuck one was released by the take");
+        assert!(take_from(&SHARED, A).is_none());
+        drop(got);
+    }
+
+    #[test]
+    fn the_release_thread_empties_the_pool_ends_and_may_start_again() {
+        static SHARED: Shared<Fake> = Shared::new();
+        let released = Arc::new(AtomicUsize::new(0));
+        let keep = Duration::from_millis(20);
+        for round in 1..=2 {
+            park_into(&SHARED, keep, A, Fake::new(false, true, &released), Instant::now());
+            park_into(&SHARED, keep, B, Fake::new(false, true, &released), Instant::now());
+            assert_eq!(released.load(Ordering::SeqCst), (round - 1) * 2);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while lock(&SHARED.state).reaper {
+                assert!(Instant::now() < deadline, "the release thread did not end");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(released.load(Ordering::SeqCst), round * 2, "both devices were released");
+            assert!(lock(&SHARED.state).pool.parked.is_empty());
+        }
     }
 }
