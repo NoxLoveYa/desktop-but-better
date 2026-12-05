@@ -308,9 +308,9 @@ pub struct DockUi {
 
 /// Does what a click on the Start button asks: the top bar's own paths (the post of `SC_TASKLIST` with the Win key as
 /// the fallback; Win+X as input). Only called from the user's click on the button.
-fn run_start(action: items::StartAction) {
+fn run_start(action: items::StartAction, monitor: Rect) {
     match action {
-        items::StartAction::OpenStart => crate::top_bar::open_start(),
+        items::StartAction::OpenStart => crate::top_bar::open_start(Some(monitor)),
         items::StartAction::PowerMenu => crate::top_bar::open_power_menu(),
     }
 }
@@ -1210,7 +1210,9 @@ impl View {
         self.ensure_images(sh, bar.glass());
         self.retarget();
         if let (Some(i), None) = (self.dev_label, &self.label) {
-            self.set_hover(bar.glass(), Some(i));
+            // `--show-label` counts the icons without the Start tile, so the same number names the same app with the button on or off.
+            let start_tile = usize::from(self.slots.first().and_then(Slot::item).is_some_and(|it| it.start));
+            self.set_hover(bar.glass(), Some(i + start_tile));
         }
         self.render(bar.glass());
         self.update_input(bar);
@@ -1751,7 +1753,7 @@ impl View {
     fn click(&mut self, i: usize) {
         let Some(item) = self.slots.get(i).and_then(Slot::item) else { return };
         if let Some(action) = item.start_action(false) {
-            run_start(action);
+            run_start(action, self.monitor);
             return;
         }
         let (windows, foreground, starting) = match &item.app {
@@ -1769,7 +1771,7 @@ impl View {
     fn context(&mut self, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
         // The Start button has no menu of ours: the real taskbar's right click is the power user menu.
         if let Some(action) = i.and_then(|i| self.slots.get(i)).and_then(Slot::item).and_then(|it| it.start_action(true)) {
-            run_start(action);
+            run_start(action, self.monitor);
             return;
         }
         let window = bar.glass().rect();

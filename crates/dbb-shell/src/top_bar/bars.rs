@@ -497,7 +497,7 @@ impl TopBars {
     fn run(&mut self, a: Action, device: &str, item: Item) {
         let owner = msgs::app_hwnd();
         match a {
-            Action::Start => open_start(),
+            Action::Start => open_start(None),
             Action::Notifications => {
                 system::open_notification_centre();
             }
@@ -685,10 +685,20 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
 /// Opens Start for a click of the user (the top bar's Windows glyph, the dock's Start button): the post, and the check
 /// after [`system::START_CHECK_MS`] that taps the Win key when it did not come up (`WM_TIMER` of [`TIMER_START`], which
 /// [`owns_message`] routes to [`TopBars::on_message`] whether or not a top bar exists).
-pub fn open_start() {
-    if system::open_start() == system::StartOutcome::Posted {
+///
+/// Every call first cancels the check of an earlier click (a double click, or a click after a right click), whatever
+/// this one does; `monitor` is the dock's monitor (`None`: the primary taskbar).
+pub fn open_start(monitor: Option<Rect>) {
+    kill_timer(TIMER_START);
+    if system::open_start_on(monitor) == system::StartOutcome::Posted {
         set_timer(TIMER_START, system::START_CHECK_MS);
     }
+}
+
+/// The dock Start button's right click: Win+X, after cancelling a pending Start check.
+pub fn open_power_menu() {
+    kill_timer(TIMER_START);
+    system::open_power_menu();
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------

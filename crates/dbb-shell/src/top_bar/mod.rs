@@ -20,8 +20,7 @@ pub(crate) mod names;
 pub(crate) mod style;
 mod system;
 
-pub use bars::{open_start, owns_message, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};
-pub use system::open_power_menu;
+pub use bars::{open_power_menu, open_start, owns_message, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};
 
 use crate::bar::scale;
 
