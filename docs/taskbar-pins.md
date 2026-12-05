@@ -33,3 +33,12 @@ State in `settings.json`: `dock.windows_pins` (keys the last sync put in) and `d
 - Order: first sync (`windows_pins` empty) = Windows' order, dock-only pins after. Later: the dock's order is kept; a new pin goes to its Windows position while the dock still has the synced pins in Windows' order, else at the end.
 - Same app = same AUMID, same path, or a shared dock identity (Explorer by AUMID and by `explorer.exe`).
 - If the taskbar pins cannot be read, `dock.pinned` is left alone. `dock.pins_imported` is set (kept for old files).
+
+## Direction (owner decision, 2026-12-05)
+
+One-way: the dock follows the Windows taskbar pins on every start; pins, unpins and reorders made in the dock stay in
+dbb and are not written back. Reasons: Windows has no API for another app to pin, unpin or reorder taskbar pins (the
+"Pin to taskbar" verb is gone, `TaskbarManager` only pins the calling packaged app, other apps need a Limited Access
+Feature token); the only route is writing the undocumented `Taskband` value while explorer is stopped, which needs an
+explorer restart and risks losing the user's pins. Pins the dock adopted from Windows follow Windows (an unpin in
+Windows removes them from the dock).
