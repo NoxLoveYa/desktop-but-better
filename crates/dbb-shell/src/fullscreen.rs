@@ -86,7 +86,8 @@ pub fn is_fullscreen_now(monitor: &MonitorDesc, ignore: &[isize]) -> bool {
 
 /// One `FullscreenWatcher` (a WinEvent hook thread, asleep while idle) for all monitors: it hears the foreground
 /// window only (`dbb_win::backdrop::win_events::Scope::Foreground`). Each change only posts `WM_APP_FULLSCREEN`;
-/// the UI thread re-evaluates every monitor.
+/// the UI thread re-evaluates every monitor. The same hooks post `WM_APP_FOREGROUND` for the auto-hiding dock
+/// (`dock::dodge`): no hook of its own.
 #[derive(Default)]
 pub struct Watchers {
     watcher: Option<FullscreenWatcher>,
@@ -100,7 +101,7 @@ impl Watchers {
             return;
         }
         let infos = monitors.iter().map(MonitorDesc::info).collect();
-        match FullscreenWatcher::start_many(infos, ours.to_vec(), |_| msgs::post_fullscreen()) {
+        match FullscreenWatcher::start_many(infos, ours.to_vec(), |_| msgs::post_fullscreen(), msgs::post_foreground) {
             Ok(w) => self.watcher = Some(w),
             Err(e) => log::warn!("fullscreen watcher: {e} (only ABN_FULLSCREENAPP will tell)"),
         }

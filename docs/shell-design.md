@@ -215,7 +215,23 @@ Only one autohide app bar per edge.
 | Top bar | `ABE_TOP` | full monitor width × 37 px (scaled) | the strip + film margin below (overlaps windows, click-through) |
 | Dock, M1 mode `reserve` | `ABE_BOTTOM` of the dock's current monitor only | full width × (79 + bottom gap 6) px (scaled) [U: gap is a starting value] | centred, as wide as its content at full magnification, + margin; as tall as the strip + magnification headroom + label (the part above the strip overlaps windows, click-through at rest) |
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
-| Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own reveal instead | — | hidden; revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden on `WM_MOUSELEAVE` + 400 ms |
+| Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own rule instead | — | hides **only while the foreground window covers the dock's glass on the same monitor** (below); while hidden, revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden again on `WM_MOUSELEAVE` + 400 ms if the rule still says hide |
+
+- `autohide` rule (as built, `dock/dodge.rs`, `dock/autohide.rs`): the dock hides only while the **foreground (focused)
+  window** overlaps its glass at rest (shown position, not magnified) on the dock's own monitor. It stays visible when
+  other, inactive windows are behind it, when the desktop, Start/Search or another shell surface has the focus, when the
+  focused window is minimised, hidden or cloaked, and when the focused window is on the other monitor (each dock is
+  judged on its own glass, so with `dock.monitor = all` a window maximised on one monitor hides only that monitor's
+  dock). Overlap uses `DWMWA_EXTENDED_FRAME_BOUNDS` (no invisible resize border). A focused window of ours (a menu, a
+  popover) changes nothing: the docks keep their state. Holds (cursor on the dock or trigger, a drag, an open dock menu)
+  keep the dock up as before; a dock revealed by the edge under a cover hides 400 ms after the cursor leaves only if the
+  cover still holds. No new hook: the fullscreen watcher's foreground-scoped hooks (`Scope::Foreground`) also post
+  `WM_APP_FOREGROUND`; the app reads the foreground window once per message (foreground change, the foreground window's
+  show/hide/minimise/restore/cloak, and the **end** of its move or resize, `EVENT_SYSTEM_MOVESIZEEND`). No
+  `EVENT_OBJECT_LOCATIONCHANGE` (idle cost): a window dragged over the dock hides it when dropped, not during the drag.
+  A maximise or snap that runs no move/size loop (caption button, Win+Up) of a window that is already focused sends none
+  of these events either, so the dock follows at the next foreground event [known gap; a `LOCATIONCHANGE` hook scoped to
+  the foreground window would close it at the cost of wake-ups from busy windows].
 
 - `autohide` trigger (as built, `dock/autohide.rs`, `dock/trigger.rs`): the trigger is as wide as the glass at rest
   (`metrics.glass_w`, centred), not the window (magnification headroom). The bottom pixel row of the monitor under
