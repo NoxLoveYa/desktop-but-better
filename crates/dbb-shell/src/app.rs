@@ -1584,7 +1584,11 @@ impl App {
     /// `sync` only asks: the host's thread makes or destroys its window and tells us ([`Self::on_tray_host`]).
     fn sync_tray(&mut self) {
         let skip: Vec<u32> = self.guard.as_ref().map(GuardLink::pid).filter(|p| *p != 0).into_iter().collect();
-        crate::tray::sync(self.settings.top_bar.tray, &skip);
+        if let Some(on) = crate::tray::sync(self.settings.top_bar.tray, &skip) {
+            if let Some(g) = &self.guard {
+                g.tray_hosting(on);
+            }
+        }
         self.top.on_tray(&mut self.top_bars, &self.settings);
         crate::popup::content_changed();
     }

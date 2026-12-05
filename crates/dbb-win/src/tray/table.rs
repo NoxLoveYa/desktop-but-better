@@ -102,7 +102,10 @@ pub struct IconTable {
 /// Apply the fields the call's flags select to `icon` (`NIM_ADD` and `NIM_MODIFY` share this). `caller`: the process of the
 /// call's window (0: unknown); it becomes the owner when known.
 fn merge(icon: &mut Icon, nid: &Nid, caller: u32) {
-    icon.hwnd = nid.hwnd;
+    // A call without a window (a GUID call with a null `hWnd`) leaves the icon's window alone: the callbacks go there.
+    if nid.hwnd != 0 {
+        icon.hwnd = nid.hwnd;
+    }
     icon.uid = nid.uid;
     if caller != 0 {
         icon.owner_pid = caller;
@@ -126,9 +129,10 @@ fn merge(icon: &mut Icon, nid: &Nid, caller: u32) {
 }
 
 /// A call from a window of another process than the icon's owner, while the owner lives: the icon is not the caller's. (The
-/// same window, or an owner we do not know, is never foreign: the key already names the window.)
+/// same window, an owner we do not know, or a caller we do not know is never foreign: the key already names the window, and
+/// a call whose window has no process we can read, such as a GUID call with a null `hWnd`, is not evidence of another one.)
 fn foreign(icon: &Icon, nid: &Nid, caller: u32, alive: &dyn Fn(u32) -> bool) -> bool {
-    icon.owner_pid != 0 && caller != icon.owner_pid && nid.hwnd != icon.hwnd && alive(icon.owner_pid)
+    caller != 0 && icon.owner_pid != 0 && caller != icon.owner_pid && nid.hwnd != icon.hwnd && alive(icon.owner_pid)
 }
 
 impl IconTable {
@@ -299,7 +303,8 @@ pub enum Button {
 /// click = `WM_LBUTTONDBLCLK`, `WM_LBUTTONUP`; right = `WM_RBUTTONDOWN`, `WM_RBUTTONUP`. Version 4 [documented,
 /// NOTIFYICONDATA `uVersion`] adds `NIN_SELECT` after a left click and `WM_CONTEXTMENU` after a right click. The shell also
 /// sends the plain mouse messages to a version 4 icon (apps such as Qt's and Electron's react to `WM_LBUTTONUP`, others
-/// only to `NIN_SELECT`), so a version 4 click sends both, the mouse messages first, all in the version 4 encoding.
+/// only to `NIN_SELECT`), so a version 4 click sends both, the mouse messages first, all in the version 4 encoding. The second
+/// click of a version 4 double click sends no `NIN_SELECT` (the first click's was the selection).
 pub fn click_events(version: u32, button: Button, double: bool) -> Vec<u32> {
     let mut events = match (button, double) {
         (Button::Left, false) => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
@@ -307,10 +312,13 @@ pub fn click_events(version: u32, button: Button, double: bool) -> Vec<u32> {
         (Button::Right, _) => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
     };
     if version >= NOTIFYICON_VERSION_4 {
-        events.push(match button {
-            Button::Left => NIN_SELECT,
-            Button::Right => WM_CONTEXTMENU,
-        });
+        match button {
+            // The first click of a double click already sent `NIN_SELECT`: the second one (`WM_LBUTTONDBLCLK`) sends none, or an
+            // app that toggles on `NIN_SELECT` would see the double click as two selections.
+            Button::Left if double => {}
+            Button::Left => events.push(NIN_SELECT),
+            Button::Right => events.push(WM_CONTEXTMENU),
+        }
     }
     events
 }
@@ -564,7 +572,8 @@ mod tests {
         }
         // Version 4: the plain mouse messages (in the version 4 encoding), then the documented event.
         assert_eq!(click_events(4, Button::Left, false), [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
-        assert_eq!(click_events(4, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP, NIN_SELECT]);
+        // A double click is the first click (down, up, `NIN_SELECT`) and then this one: `NIN_SELECT` once, not twice.
+        assert_eq!(click_events(4, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
         assert_eq!(click_events(4, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
         assert_eq!(click_events(4, Button::Right, true), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
         // A key is no mouse.
@@ -600,8 +609,6 @@ mod tests {
         assert_eq!(t.apply_from(&modify, spoofer, &alive), Outcome::Refused);
         assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0x20, |s| s.version_or_timeout = 4), spoofer, &alive), Outcome::Refused);
         assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), spoofer, &alive), Outcome::Refused);
-        // A window the process does not own is just as foreign when its process could not be told (0).
-        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), 0, &alive), Outcome::Refused);
         let icon = t.get(&key).unwrap();
         assert_eq!((icon.hwnd, icon.owner_pid, icon.version, icon.tip.as_str()), (0x10, owner, 0, ""));
         // An add of the same GUID is a duplicate, as before.
@@ -612,6 +619,27 @@ mod tests {
         assert_eq!(t.apply_from(&guid_call(NIM_MODIFY, 0x11, |_| {}), owner, &alive), Outcome::Modified);
         assert_eq!(t.get(&key).unwrap().hwnd, 0x11, "the owner moved the icon to another of its windows");
         assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x11, |_| {}), owner, &alive), Outcome::Deleted);
+    }
+
+    #[test]
+    fn a_call_whose_process_is_unknown_is_not_counted_as_another_apps() {
+        // A GUID call with a null or dead `hWnd` has no process to name: the key is a guard against two apps picking the same
+        // GUID, not against spoofing, so the call is the owner's as far as we can tell and the owner is not even asked.
+        let mut t = IconTable::default();
+        let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
+        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true), Outcome::Added);
+        let modify = guid_call(NIM_MODIFY, 0, |s| {
+            s.flags |= NIF_TIP;
+            s.tip = "from nowhere".into();
+        });
+        assert_eq!(t.apply_from(&modify, 0, &|_| panic!("an unknown caller asks nothing")), Outcome::Modified);
+        let icon = t.get(&key).unwrap();
+        assert_eq!((icon.owner_pid, icon.hwnd, icon.tip.as_str()), (100, 0x10, "from nowhere"), "the owner and its window are kept");
+        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0, |s| s.version_or_timeout = 4), 0, &|_| true), Outcome::VersionSet(4));
+        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0, |_| {}), 0, &|_| true), Outcome::Deleted);
+        // A known other process is still refused.
+        t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
+        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), 200, &|_| true), Outcome::Refused);
     }
 
     #[test]

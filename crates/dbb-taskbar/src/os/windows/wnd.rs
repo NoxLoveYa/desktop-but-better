@@ -222,9 +222,16 @@ pub fn explorer_primary_taskbar() -> Option<isize> {
         .map(|h| (h, pid_tid(h).0))
         .collect();
     let shell_hwnd = shell_window();
-    let shell_pid = if shell_hwnd != 0 { Some(pid_tid(shell_hwnd).0).filter(|p| *p != 0) } else { None }
-        .or_else(|| pick_explorer_pid(windows.iter().map(|w| w.1), is_explorer_process))?;
-    pick_owned(windows, shell_pid)
+    let shell_pid = if shell_hwnd != 0 { Some(pid_tid(shell_hwnd).0).filter(|p| *p != 0) } else { None };
+    pick_primary(windows, shell_pid, is_explorer_process)
+}
+
+/// The window of `windows` (z-order, `(hwnd, pid)`) that explorer owns: the first of the shell process `shell_pid`; with no
+/// shell window (explorer restarting) the first whose process image is explorer's (`is_explorer`), so a taskbar-class
+/// window of another process in front of it (our tray host's) is never taken.
+fn pick_primary(windows: Vec<(isize, u32)>, shell_pid: Option<u32>, is_explorer: impl Fn(u32) -> bool) -> Option<isize> {
+    let pid = shell_pid.or_else(|| pick_explorer_pid(windows.iter().map(|w| w.1), is_explorer))?;
+    pick_owned(windows, pid)
 }
 
 /// Result of one discovery pass.
@@ -296,5 +303,19 @@ mod tests {
         assert_eq!(pick_owned([(0x10, 42), (0x20, 42)], 42), Some(0x10));
         assert_eq!(pick_owned([(0x10, 7)], 42), None);
         assert_eq!(pick_owned([], 42), None);
+    }
+
+    #[test]
+    fn with_no_shell_window_the_first_taskbar_whose_image_is_explorer_is_picked_never_the_one_in_front_of_it() {
+        // 0x10 is our tray host's window in front (pid 7), 0x20 a dead one (0), 0x30 explorer's (pid 42).
+        let windows = vec![(0x10, 7), (0x20, 0), (0x30, 42)];
+        // The shell window is gone (explorer restarting): by image.
+        assert_eq!(pick_primary(windows.clone(), None, |p| p == 42), Some(0x30));
+        // The shell window is there: by its process, whatever the image check says.
+        assert_eq!(pick_primary(windows.clone(), Some(42), |_| false), Some(0x30));
+        assert_eq!(pick_primary(windows.clone(), Some(7), |_| false), Some(0x10));
+        // No explorer window at all (it is starting): nothing, not the foreign one.
+        assert_eq!(pick_primary(windows, None, |p| p == 99), None);
+        assert_eq!(pick_primary(vec![], None, |_| true), None);
     }
 }

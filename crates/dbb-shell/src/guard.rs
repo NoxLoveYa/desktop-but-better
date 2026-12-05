@@ -47,6 +47,23 @@ pub fn appbar_changing(bar: isize) {
     let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(bar as usize), LPARAM(0)) };
 }
 
+/// The guard window and the id of `DBB_TRAY_HOSTING`, for [`tray_hosting_from_host`]: the tray host's thread tells the guard
+/// by itself, as soon as its window exists (the UI's message may be late or lost, and a UI that dies in between would leave
+/// apps with icons in a window nobody serves). Set once by [`GuardLink::connect`].
+static TRAY_HOSTING: OnceLock<(isize, u32)> = OnceLock::new();
+
+/// `DBB_TRAY_HOSTING` from the host's thread (idempotent with the UI's own post of the same value). A no-op without a guard.
+pub fn tray_hosting_from_host(on: bool) {
+    let Some(&(hwnd, msg)) = TRAY_HOSTING.get() else { return };
+    if msg == 0 {
+        return;
+    }
+    // SAFETY: a plain call with values only; a dead guard window makes it fail harmlessly.
+    if let Err(e) = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(usize::from(on)), LPARAM(0)) } {
+        log::debug!("guard post DBB_TRAY_HOSTING {on}: {e}");
+    }
+}
+
 /// The guard's mailbox. All posts are fire and forget; a guard that is gone makes them fail harmlessly.
 pub struct GuardLink {
     hwnd: HWND,
@@ -82,6 +99,8 @@ impl GuardLink {
             }
         };
         let _ = CHANGED.set((guard_hwnd, register(MSG_APPBAR_CHANGED)));
+        let tray_hosting = register(MSG_TRAY_HOSTING);
+        let _ = TRAY_HOSTING.set((guard_hwnd, tray_hosting));
         Self {
             hwnd,
             add: register(MSG_APPBAR_ADD),
@@ -89,7 +108,7 @@ impl GuardLink {
             quit_all: register(MSG_QUIT_ALL),
             reveal: register(MSG_REVEAL_TASKBAR),
             ready: register(MSG_UI_READY),
-            tray_hosting: register(MSG_TRAY_HOSTING),
+            tray_hosting,
             pid,
             process,
         }

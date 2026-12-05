@@ -829,10 +829,10 @@ mod tests {
         CLOCK.with(|c| c.set(10_900 + 100));
         click(&mut t, 1, true);
         assert_eq!(sent()[0].events, [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
-        // A version 4 icon gets the double click message too, before `NIN_SELECT`.
+        // A version 4 icon gets the double click message too, and `NIN_SELECT` once per double click (the first click sent it).
         CLOCK.with(|c| c.set(11_000 + 100));
         click(&mut t, 1, true);
-        assert_eq!(sent()[0].events, [WM_LBUTTONDBLCLK, WM_LBUTTONUP, NIN_SELECT]);
+        assert_eq!(sent()[0].events, [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
         // The clock wrapping around is no double click.
         let mut w = popover(three());
         CLOCK.with(|c| c.set(u32::MAX - 100));

@@ -186,9 +186,14 @@ pub fn take_tray() {
 }
 
 /// Posts [`WM_APP_TRAY_HOST`]: host `gen` has `event`. Callable from any thread (the tray host's). `false` when nothing was
-/// posted (no app window: the process is ending and waits for the thread itself).
+/// posted (no app window: the process is ending and waits for the thread itself). A lost event is logged: the UI finds a
+/// thread that ended without its `EV_ENDED` at its next `tray::sync` (`JoinHandle::is_finished`).
 pub fn post_tray_host(gen: u64, event: u32) -> bool {
-    post(WM_APP_TRAY_HOST, gen as usize, event as isize)
+    let posted = post(WM_APP_TRAY_HOST, gen as usize, event as isize);
+    if !posted {
+        log::warn!("tray host {gen}: event {event} could not be posted to the UI");
+    }
+    posted
 }
 
 /// Posts [`WM_APP_FOREGROUND`] unless one is already queued. Callable from any thread (the fullscreen watcher's).

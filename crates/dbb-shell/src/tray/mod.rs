@@ -242,37 +242,60 @@ impl Controller {
             self.handle = None;
         }
     }
+
+    /// The thread's `EV_ENDED` post may be lost (the UI's queue was full, the post failed): a thread that is finished while
+    /// the lifecycle still counts it is taken as ended, so the setting can start a new one and the guard is told. A late
+    /// `EV_ENDED` of it finds nothing to do ([`Lifecycle::on_ended`] knows the generation).
+    fn reap(&mut self) -> Step {
+        let Some(gen) = unseen_end(self.handle.as_ref().map(|(g, h)| (*g, h.finished()))) else { return Step::default() };
+        log::warn!("tray host {gen}: its thread is finished and the UI was not told; taking it as ended");
+        self.forget(gen);
+        self.life.on_ended(gen)
+    }
+}
+
+/// The generation whose thread has ended without the lifecycle hearing of it: `handle` is the handle's generation and whether
+/// its thread is finished (pure: the decision of [`Controller::reap`]).
+fn unseen_end(handle: Option<(u64, bool)>) -> Option<u64> {
+    handle.and_then(|(gen, finished)| finished.then_some(gen))
 }
 
 /// Starts or stops the host to match `top_bar.tray` (`want`). `skip_pids`: processes the `TaskbarCreated` broadcast leaves
 /// out besides this one (the guard). Called from the UI thread; it only asks: the thread makes its window, and the UI hears
-/// of it through [`on_host_event`]. Turning the setting off hides the icons at once.
-pub fn sync(want: bool, skip_pids: &[u32]) {
-    {
+/// of it through [`on_host_event`]. Turning the setting off hides the icons at once. `Some(on)`: tell the guard
+/// `DBB_TRAY_HOSTING` (a host whose end was never announced was found, and a new one may have been started).
+pub fn sync(want: bool, skip_pids: &[u32]) -> Option<bool> {
+    let guard = {
         let mut c = lock(&CTRL);
+        let reaped = c.reap();
+        c.run(reaped.cmds);
         let step = c.life.sync(want, skip_pids);
         c.run(step.cmds);
-    }
+        step.guard.or(reaped.guard)
+    };
     if !want {
         // The icons are gone from the UI now, whatever the thread is still doing.
         lock(&MODEL).clear();
     }
+    guard
 }
 
 /// The host's thread said something ([`crate::msgs::WM_APP_TRAY_HOST`]): `ev` is [`host::EV_READY`] or [`host::EV_ENDED`] of
 /// host `gen`. `Some(on)`: tell the guard `DBB_TRAY_HOSTING`.
 pub fn on_host_event(gen: u64, ev: u32) -> Option<bool> {
     let mut c = lock(&CTRL);
+    let reaped = c.reap();
+    c.run(reaped.cmds);
     let step = match ev {
         host::EV_READY => c.life.on_ready(gen),
         host::EV_ENDED => {
             c.forget(gen);
             c.life.on_ended(gen)
         }
-        _ => return None,
+        _ => return reaped.guard,
     };
     c.run(step.cmds);
-    step.guard
+    step.guard.or(reaped.guard)
 }
 
 /// The UI ends: a running host is asked to close and its thread waited for, at most [`host::STOP_WAIT`] (the process is going
@@ -477,6 +500,33 @@ mod tests {
         // Even a wish that came back (a setting event in the same turn) does not restart it afterwards.
         assert_eq!(life.on_ended(1).cmds, []);
         assert!(!life.running());
+    }
+
+    #[test]
+    fn a_finished_thread_whose_end_was_never_posted_is_taken_as_ended_so_the_setting_can_start_a_new_one() {
+        assert_eq!(unseen_end(None), None, "no thread");
+        assert_eq!(unseen_end(Some((3, false))), None, "it still runs: its end is announced when it comes");
+        assert_eq!(unseen_end(Some((3, true))), Some(3), "it is over and nobody heard");
+
+        let mut life = Lifecycle::new();
+        life.sync(true, &[]);
+        life.on_ready(1);
+        // The thread ended on its own and its EV_ENDED post was lost: the next sync reaps it, tells the guard the window is
+        // gone and starts a new host (the setting is still on).
+        let gen = unseen_end(Some((1, true))).unwrap();
+        assert_eq!(life.on_ended(gen), Step { cmds: vec![], guard: Some(false) });
+        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])]);
+        // The late EV_ENDED of the first one, if it comes after all, changes nothing.
+        assert_eq!(life.on_ended(1), Step::default());
+        assert!(life.running());
+
+        // The same while it was being closed and wanted again: the new one starts as the end is seen.
+        let mut closing = Lifecycle::new();
+        closing.sync(true, &[]);
+        closing.on_ready(1);
+        closing.sync(false, &[]);
+        closing.sync(true, &[]);
+        assert_eq!(closing.on_ended(1).cmds, [start(2, &[])]);
     }
 
     fn delivery(version: u32, events: Vec<u32>, anchor: (i32, i32)) -> Delivery {

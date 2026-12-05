@@ -15,8 +15,9 @@
 //!   shell window. (`FindWindow` would return ours.)
 //! * **Forwarding is bounded.** `SendMessageTimeout` lets the thread dispatch messages sent to it while it waits, so a call
 //!   forwarded from inside a wait would nest. The first forward waits [`FORWARD_TIMEOUT_MS`]; one made while another is in
-//!   progress is sent with `SMTO_BLOCK` (nothing more is dispatched meanwhile) and a shorter timeout, and a pathological
-//!   depth is answered by us ([`forward_plan`]).
+//!   progress is sent with `SMTO_BLOCK` (nothing more is dispatched meanwhile), with a shorter timeout for a tray call (the
+//!   app repeats it) and the full one for an app bar call (nobody does), and a pathological depth is answered by us
+//!   ([`forward_plan`]).
 //! * **Order of the windows.** Apps look the taskbar up with `FindWindow`, which returns the first match in z-order. Our
 //!   window is topmost like explorer's and is put above it when the host starts, and again whenever the desktop reports a
 //!   z-order change (`EVENT_OBJECT_REORDER`, one hook on this thread, handled a few milliseconds later by one timer and
@@ -60,8 +61,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW, GetDesktopWindow,
-    GetMessageW, GetShellWindow, GetWindowThreadProcessId, InSendMessageEx, IsWindow, KillTimer, PostMessageW, PostQuitMessage,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GetDesktopWindow,
+    GetMessageW, GetWindowThreadProcessId, InSendMessageEx, IsWindow, KillTimer, PostMessageW, PostQuitMessage,
     PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage,
     UnregisterClassW, HWND_MESSAGE, HWND_TOPMOST, MSG, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_APP,
     WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -76,12 +77,15 @@ pub const CLASS: &str = "Shell_TrayWnd";
 const DW_DATA_TRAY: usize = 1;
 /// Timeout of one forwarded message. Our thread waits meanwhile (the app that called waits for us), so it is short.
 const FORWARD_TIMEOUT_MS: u32 = 2000;
-/// Timeout of a forward made while another one is in progress (the thread cannot do anything else meanwhile).
+/// Timeout of a *tray* forward made while another one is in progress (the thread cannot do anything else meanwhile; a lost
+/// icon update is repaired by the app's next call). Other payloads (app bar calls) keep the full timeout even then: a
+/// `ABM_NEW` or `ABM_SETPOS` that times out is a bar that silently does not reserve its strip.
 const NESTED_TIMEOUT_MS: u32 = 500;
-/// Longest the end of the process waits for the thread to end. More than [`FORWARD_TIMEOUT_MS`]: a thread that waits for a
-/// stalled explorer ends right after its wait is over.
-pub const STOP_WAIT: Duration = Duration::from_millis(2500);
-const _: () = assert!(STOP_WAIT.as_millis() > FORWARD_TIMEOUT_MS as u128);
+/// Longest the end of the process waits for the thread to end: the worst case is a forward that waits
+/// [`FORWARD_TIMEOUT_MS`] with another one nested in it (an app bar call, full timeout too), and a margin. A thread that
+/// waits for a stalled explorer ends right after its waits are over.
+pub const STOP_WAIT: Duration = Duration::from_millis(4500);
+const _: () = assert!(STOP_WAIT.as_millis() > (FORWARD_TIMEOUT_MS * MAX_FORWARD_DEPTH) as u128);
 const _: () = assert!(NESTED_TIMEOUT_MS < FORWARD_TIMEOUT_MS);
 /// A z-order event is handled this long after the first of a burst.
 const RAISE_DEBOUNCE_MS: u32 = 25;
@@ -115,6 +119,35 @@ static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 static RAISE_ARMED: AtomicBool = AtomicBool::new(false);
 /// The id of the registered message `TaskbarCreated` (0 until the first host is made).
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+/// The host's thread (0 when none), for a panic caught on another thread (the process wait's callback): it ends the loop.
+static HOST_TID: AtomicU32 = AtomicU32::new(0);
+
+/// Runs `f`, a body of a callback the system calls (a panic must not unwind into it: that aborts the process). A panic is
+/// logged and ends the host's loop (`WM_QUIT` to its thread: the window is destroyed and the apps told, as for any end); the
+/// callback answers `on_panic`.
+fn guarded<R>(what: &str, on_panic: R, f: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => {
+            log::error!("tray host: panic in {what}; the host ends");
+            let tid = HOST_TID.load(Ordering::SeqCst);
+            if tid != 0 {
+                // SAFETY: a plain post to a thread id; a thread that is gone fails harmlessly.
+                let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            }
+            on_panic
+        }
+    }
+}
+
+/// Whether a `WM_ENDSESSION` (`ending`: its `wParam`) destroys the window, given whether the system asked first
+/// (`asked`, the state set by `WM_QUERYENDSESSION`). A cancelled end (`wParam` 0) forgets the question, so a later bare
+/// `WM_ENDSESSION(1)` from another program does not count; an end that is real consumes it.
+fn end_session(asked: &mut bool, ending: bool) -> bool {
+    let end = ending && *asked;
+    *asked = false;
+    end
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -277,13 +310,35 @@ pub enum ForwardPlan {
 /// Forwards in progress on the thread at most (the first, and one made inside its wait).
 const MAX_FORWARD_DEPTH: u32 = 2;
 
+/// What a forwarded message carries, as far as the timeout is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Payload {
+    /// A `Shell_NotifyIcon` call (`dwData` 1): a lost one is an icon update the app repeats on its next call.
+    Tray,
+    /// Anything else (an app bar call, another message): it is not repeated by anyone, so it gets the full time.
+    Other,
+}
+
+impl Payload {
+    /// The kind of a `WM_COPYDATA` with this `dwData`.
+    pub fn of_copydata(dw_data: usize) -> Self {
+        if dw_data == DW_DATA_TRAY {
+            Self::Tray
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// How to forward a call when `depth` forwards are in progress on this thread. The first waits normally (and dispatches what
 /// is sent to us meanwhile, or explorer, which may be sending to us, would deadlock with us); one made from inside that wait
-/// blocks everything else for a shorter time, so waits do not stack.
-pub fn forward_plan(depth: u32) -> ForwardPlan {
-    match depth {
-        0 => ForwardPlan::Send(SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }),
-        d if d < MAX_FORWARD_DEPTH => ForwardPlan::Send(SendMode { block: true, timeout_ms: NESTED_TIMEOUT_MS }),
+/// blocks everything else, so waits do not stack: a tray call for a shorter time, any other payload (app bar calls, our own
+/// bars registering again after `TaskbarCreated`) for the full time.
+pub fn forward_plan(depth: u32, payload: Payload) -> ForwardPlan {
+    match (depth, payload) {
+        (0, _) => ForwardPlan::Send(SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }),
+        (d, Payload::Tray) if d < MAX_FORWARD_DEPTH => ForwardPlan::Send(SendMode { block: true, timeout_ms: NESTED_TIMEOUT_MS }),
+        (d, Payload::Other) if d < MAX_FORWARD_DEPTH => ForwardPlan::Send(SendMode { block: true, timeout_ms: FORWARD_TIMEOUT_MS }),
         _ => ForwardPlan::Answer,
     }
 }
@@ -390,6 +445,12 @@ impl HostHandle {
             }
         }
         ended
+    }
+
+    /// The thread has run to its end. The UI normally hears of it through [`EV_ENDED`]; when that post was lost, this is how it
+    /// finds out.
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.is_finished())
     }
 
     /// What the thread counted (the thread logs it at debug when it ends).
@@ -594,7 +655,9 @@ impl Steps for Win32Steps {
         // seen by `cancelled`.
         self.shared.hwnd.store(raw(hwnd), Ordering::SeqCst);
         // SAFETY: no arguments.
-        self.shared.tid.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+        let tid = unsafe { GetCurrentThreadId() };
+        HOST_TID.store(tid, Ordering::SeqCst);
+        self.shared.tid.store(tid, Ordering::SeqCst);
         Ok(())
     }
 
@@ -603,6 +666,11 @@ impl Steps for Win32Steps {
     }
 
     fn ready(&mut self) {
+        // The guard hears of the window from this thread, before the broadcast sends any app to it: if the UI dies right after,
+        // the guard already knows it must tell the apps to go back. (The UI posts the same value when it hears `EV_READY`.)
+        if !self.isolated {
+            crate::guard::tray_hosting_from_host(true);
+        }
         crate::msgs::post_tray_host(self.gen, EV_READY);
     }
 
@@ -637,6 +705,7 @@ impl Steps for Win32Steps {
 
     fn destroy(&mut self) {
         HOST_HWND.store(0, Ordering::Release);
+        HOST_TID.store(0, Ordering::SeqCst);
         let state = STATE.with(|s| s.borrow_mut().take());
         if let Some(mut s) = state {
             if let Some(h) = s.reorder_hook.take() {
@@ -668,32 +737,15 @@ impl Steps for Win32Steps {
 
 // --- explorer, z-order ----------------------------------------------------------------------------------------------
 
-/// Explorer's own `Shell_TrayWnd`: the one owned by the process of the shell (desktop) window, never `skip` (ours).
+/// Explorer's own `Shell_TrayWnd` (`dbb_taskbar`'s lookup: the one owned by the process of the shell window; while there is
+/// no shell window, explorer restarting, the first whose process image is explorer's), never `skip` (ours).
 pub fn find_explorer_tray(skip: isize) -> Option<(isize, u32)> {
-    // SAFETY: no arguments.
-    let shell = raw(unsafe { GetShellWindow() });
-    if shell == 0 {
-        return None;
-    }
-    let shell_pid = pid_of(shell);
-    if shell_pid == 0 {
-        return None;
-    }
-    let class = wide(CLASS);
-    let mut prev: Option<HWND> = None;
-    for _ in 0..64 {
-        // SAFETY: `class` is NUL-terminated and outlives the call.
-        match unsafe { FindWindowExW(None, prev, PCWSTR(class.as_ptr()), PCWSTR::null()) } {
-            Ok(h) if !h.0.is_null() => {
-                if raw(h) != skip && pid_of(raw(h)) == shell_pid {
-                    return Some((raw(h), shell_pid));
-                }
-                prev = Some(h);
-            }
-            _ => break,
-        }
-    }
-    None
+    explorer_tray_not(dbb_taskbar::os::windows::explorer_primary_taskbar(), skip).map(|h| (h, pid_of(h)))
+}
+
+/// `found` unless it is `skip`: our own window must never be taken for explorer's (it would forward every call to itself).
+fn explorer_tray_not(found: Option<isize>, skip: isize) -> Option<isize> {
+    found.filter(|h| *h != skip)
 }
 
 /// What `FindWindow("Shell_TrayWnd")` returns now: the window an app that looks the taskbar up reaches first.
@@ -736,6 +788,10 @@ const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 /// The desktop announced a z-order change of its windows: one timer checks the order shortly after the first of a burst.
 /// Every call is a wake-up of the thread: it is counted (`Counters::reorder_events`, `DBB_TRACE`'s `tray-reorder`).
 unsafe extern "system" fn on_reorder(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, _object: i32, _child: i32, _thread: u32, _time: u32) {
+    guarded("the z-order hook", (), || reorder_event(hwnd));
+}
+
+fn reorder_event(hwnd: HWND) {
     bump(|c| &c.reorder_events);
     crate::trace::count("tray-reorder", 0);
     // SAFETY: a plain call.
@@ -787,14 +843,19 @@ pub fn broadcast_taskbar_created(skip: &[u32]) -> bool {
 /// once more (apps first re-added their icons to explorer's new taskbar).
 fn on_taskbar_created(h: HWND) -> LRESULT {
     bump(|c| &c.restarts);
-    let real = with_state(|s| {
+    let (real, allowed) = with_state(|s| {
         s.explorer = 0;
-        s.real
+        (s.real, s.limiter.allow(s.start.elapsed().as_millis() as u64))
     })
-    .unwrap_or(false);
+    .unwrap_or((false, false));
     if real {
         log::info!("tray host: explorer restarted (TaskbarCreated): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms");
-        raise_to_top(raw(h));
+        // Through the same limiter as every raise: a program that sends `TaskbarCreated` in a loop cannot make us raise in one.
+        if allowed {
+            raise_to_top(raw(h));
+        } else {
+            log::warn!("tray host: too many raises just now; the window is not raised for this TaskbarCreated");
+        }
         // SAFETY: a one-shot timer on our own window; a second `TaskbarCreated` in the meantime moves it.
         unsafe { SetTimer(Some(h), TIMER_RESTART, REBROADCAST_AFTER_RESTART_MS, None) };
     }
@@ -803,13 +864,15 @@ fn on_taskbar_created(h: HWND) -> LRESULT {
 
 /// The timer after a restart: raise again, tell the apps again (at most once per [`RebroadcastGate::MIN_GAP_MS`]).
 fn on_restart_timer() {
-    let Some((ours, allowed, skip)) = with_state(|s| {
+    let Some((ours, raise, allowed, skip)) = with_state(|s| {
         let now = s.start.elapsed().as_millis() as u64;
-        (s.ours, s.gate.allow(now), s.skip.clone())
+        (s.ours, s.limiter.allow(now), s.gate.allow(now), s.skip.clone())
     }) else {
         return;
     };
-    raise_to_top(ours);
+    if raise {
+        raise_to_top(ours);
+    }
     if allowed {
         let ok = broadcast_taskbar_created(&skip);
         log::info!("tray host: TaskbarCreated broadcast after the restart {}", if ok { "posted" } else { "failed" });
@@ -824,7 +887,7 @@ fn on_restart_timer() {
 static FORWARD_LOG: std::sync::Mutex<Vec<(u32, SendMode)>> = std::sync::Mutex::new(Vec::new());
 
 /// Send `msg` to explorer's tray with a timeout and return its result. `None`: no explorer window, no answer, or too deep.
-fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Option<LRESULT> {
     let target = with_state(|s| {
         if !s.forward {
             return 0;
@@ -848,7 +911,7 @@ fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         return unsafe { PostMessageW(Some(target), msg, wp, lp) }.is_ok().then_some(LRESULT(0));
     }
     let depth = DepthGuard::depth();
-    let mode = match forward_plan(depth) {
+    let mode = match forward_plan(depth, payload) {
         ForwardPlan::Send(m) => m,
         ForwardPlan::Answer => {
             bump(|c| &c.forwards_answered);
@@ -872,6 +935,7 @@ fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
 fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
     let cds = lp.0 as *const COPYDATASTRUCT;
     let mut handled = false;
+    let mut kind = Payload::Other;
     if !cds.is_null() {
         // SAFETY: for `WM_COPYDATA` the system passes a valid `COPYDATASTRUCT` whose `lpData` addresses `cbData` readable bytes
         // for the duration of this call. The kind is read first; the size is capped before the slice is made, and only a tray
@@ -885,7 +949,8 @@ fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
                 (c.dwData, std::slice::from_raw_parts(c.lpData as *const u8, len).to_vec())
             }
         };
-        if dw == DW_DATA_TRAY {
+        kind = Payload::of_copydata(dw);
+        if kind == Payload::Tray {
             match payload::parse(&bytes) {
                 Ok(p) => handled = handle_packet(&p),
                 Err(e) => note_parse_error(&e.to_string(), bytes.len()),
@@ -893,7 +958,7 @@ fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
     }
     // Explorer gets the original call whatever we made of it: an unknown layout never breaks an app's icon.
-    match forward(policy::WM_COPYDATA, wp, lp) {
+    match forward(policy::WM_COPYDATA, wp, lp, kind) {
         Some(r) => r,
         // No explorer to ask (it is starting, or gone): the answer is ours.
         None => LRESULT(isize::from(handled)),
@@ -976,11 +1041,14 @@ fn unwatch_process(pid: u32) {
 
 /// Runs on a thread-pool thread when a watched process ended.
 unsafe extern "system" fn on_process_exit(ctx: *mut c_void, _timed_out: bool) {
-    let ours = HOST_HWND.load(Ordering::Acquire);
-    if ours != 0 {
-        // SAFETY: a plain post; a window that is gone fails harmlessly.
-        let _ = unsafe { PostMessageW(Some(hwnd_of(ours)), WM_APP_PROCESS_EXIT, WPARAM(ctx as usize), LPARAM(0)) };
-    }
+    let pid = ctx as usize;
+    guarded("a process wait", (), || {
+        let ours = HOST_HWND.load(Ordering::Acquire);
+        if ours != 0 {
+            // SAFETY: a plain post; a window that is gone fails harmlessly.
+            let _ = unsafe { PostMessageW(Some(hwnd_of(ours)), WM_APP_PROCESS_EXIT, WPARAM(pid), LPARAM(0)) };
+        }
+    });
 }
 
 /// Releases a wait and the process handle. `blocking`: wait for a callback that may be running (the host ends).
@@ -1017,11 +1085,22 @@ fn on_other(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // SAFETY: default handling of a message of our own window.
         return unsafe { DefWindowProcW(h, msg, wp, lp) };
     }
-    forward(msg, wp, lp).unwrap_or(LRESULT(0))
+    forward(msg, wp, lp, Payload::Other).unwrap_or(LRESULT(0))
 }
 
+/// Tests: a message that makes the procedure panic (the host must end cleanly, not abort the process).
+#[cfg(test)]
+const WM_APP_TEST_PANIC: u32 = WM_APP + 99;
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // A panic must not unwind out of a window procedure. The message gets 0 and the host ends (`guarded`).
+    guarded("the window procedure", LRESULT(0), || handle_message(h, msg, wp, lp))
+}
+
+fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        #[cfg(test)]
+        WM_APP_TEST_PANIC => panic!("a test panic in the window procedure"),
         policy::WM_COPYDATA => on_copydata(wp, lp),
         WM_APP_PROCESS_EXIT => {
             on_process_ended(wp.0 as u32);
@@ -1045,7 +1124,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // not for us: a host that obeyed it would be gone while the setting is on. Only our own stop ends the loop.
         WM_CLOSE => {
             bump(|c| &c.foreign_close);
-            forward(msg, wp, lp).unwrap_or(LRESULT(0))
+            forward(msg, wp, lp, Payload::Other).unwrap_or(LRESULT(0))
         }
         WM_DESTROY => {
             // SAFETY: ends the message loop of this thread.
@@ -1057,8 +1136,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(1)
         }
         WM_ENDSESSION => {
-            // The system asks first (`WM_QUERYENDSESSION`); a bare `WM_ENDSESSION` from another program is not the session ending.
-            if wp.0 != 0 && with_state(|s| s.ending) == Some(true) {
+            // The system asks first (`WM_QUERYENDSESSION`); a bare `WM_ENDSESSION` from another program is not the session ending,
+            // and a cancelled end (`wParam` 0) takes the question back.
+            if with_state(|s| end_session(&mut s.ending, wp.0 != 0)) == Some(true) {
                 // SAFETY: closes our own window on its own thread.
                 unsafe { DestroyWindow(h).ok() };
             }
@@ -1193,14 +1273,27 @@ mod tests {
     }
 
     #[test]
-    fn a_forward_inside_a_wait_blocks_and_is_shorter_and_a_deep_one_is_answered_here() {
-        assert_eq!(forward_plan(0), ForwardPlan::Send(SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }));
-        let nested = ForwardPlan::Send(SendMode { block: true, timeout_ms: NESTED_TIMEOUT_MS });
-        assert_eq!(forward_plan(1), nested, "from inside the first wait: nothing else is dispatched, and not for long");
-        for depth in [MAX_FORWARD_DEPTH, 3, 100, u32::MAX] {
-            assert_eq!(forward_plan(depth), ForwardPlan::Answer, "{depth}");
+    fn a_tray_forward_inside_a_wait_blocks_and_is_shorter_an_app_bar_one_keeps_the_full_time_and_a_deep_one_is_answered_here() {
+        for p in [Payload::Tray, Payload::Other] {
+            assert_eq!(forward_plan(0, p), ForwardPlan::Send(SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }), "{p:?}");
+            for depth in [MAX_FORWARD_DEPTH, 3, 100, u32::MAX] {
+                assert_eq!(forward_plan(depth, p), ForwardPlan::Answer, "{p:?} {depth}");
+            }
         }
-        // (`NESTED_TIMEOUT_MS < FORWARD_TIMEOUT_MS` and `STOP_WAIT > FORWARD_TIMEOUT_MS` are compile-time asserts.)
+        let tray = ForwardPlan::Send(SendMode { block: true, timeout_ms: NESTED_TIMEOUT_MS });
+        assert_eq!(forward_plan(1, Payload::Tray), tray, "from inside the first wait: nothing else is dispatched, and not for long");
+        // ABM_NEW / QUERYPOS / SETPOS / GETTASKBARPOS (`dwData` != 1) are not repeated by anyone: no early timeout.
+        let bar = ForwardPlan::Send(SendMode { block: true, timeout_ms: FORWARD_TIMEOUT_MS });
+        assert_eq!(forward_plan(1, Payload::Other), bar);
+        // (`NESTED_TIMEOUT_MS < FORWARD_TIMEOUT_MS` and `STOP_WAIT` above every wait in a chain are compile-time asserts.)
+    }
+
+    #[test]
+    fn only_a_shell_notify_icon_call_is_a_tray_payload() {
+        assert_eq!(Payload::of_copydata(DW_DATA_TRAY), Payload::Tray);
+        for dw in [0, 2, 3, usize::MAX] {
+            assert_eq!(Payload::of_copydata(dw), Payload::Other, "{dw}");
+        }
     }
 
     #[test]
@@ -1449,8 +1542,8 @@ mod tests {
         let log = FORWARD_LOG.lock().unwrap_or_else(|p| p.into_inner()).clone();
         assert_eq!(
             log,
-            [(0, SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }), (1, SendMode { block: true, timeout_ms: NESTED_TIMEOUT_MS })],
-            "one wait that dispatches, one nested wait that does not"
+            [(0, SendMode { block: false, timeout_ms: FORWARD_TIMEOUT_MS }), (1, SendMode { block: true, timeout_ms: FORWARD_TIMEOUT_MS })],
+            "one wait that dispatches, one nested wait that does not (an app bar payload: still the full time)"
         );
         assert_eq!(fake_explorer::COPYDATA.load(Ordering::SeqCst), 2);
         let c = host.counters();
@@ -1474,11 +1567,16 @@ mod tests {
         assert_eq!(host.counters().foreign_close.load(Ordering::Relaxed), 1);
         assert_eq!(crate::tray::snapshot().len(), 1);
 
-        // 4. A bare WM_ENDSESSION is not the session ending; one after WM_QUERYENDSESSION is, and then the thread ends.
+        // 4. A bare WM_ENDSESSION is not the session ending; one after WM_QUERYENDSESSION is, and then the thread ends. A
+        // cancelled end (wParam 0) takes the question back.
         // SAFETY: plain sends to a window of another thread.
         unsafe {
             SendMessageW(ours, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
             assert!(IsWindow(Some(ours)).as_bool(), "no WM_QUERYENDSESSION came before");
+            assert_eq!(SendMessageW(ours, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))).0, 1);
+            SendMessageW(ours, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(ours, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
+            assert!(IsWindow(Some(ours)).as_bool(), "the end was cancelled: a later bare WM_ENDSESSION is not the system's");
         }
 
         // 5. A message that says a process ended is believed only for a process that did: this one lives on.
@@ -1508,6 +1606,52 @@ mod tests {
         // SAFETY: a plain query.
         assert!(!unsafe { IsWindow(Some(ours)) }.as_bool());
         assert_eq!(crate::tray::visible_count(), 0);
+    }
+
+    #[test]
+    fn explorers_window_is_never_ours() {
+        assert_eq!(explorer_tray_not(Some(0x20), 0x10), Some(0x20));
+        assert_eq!(explorer_tray_not(Some(0x10), 0x10), None, "our own window is not the one to forward to");
+        assert_eq!(explorer_tray_not(None, 0x10), None, "explorer is restarting: nothing to forward to yet");
+    }
+
+    #[test]
+    fn a_session_ends_the_host_only_after_the_systems_question_and_a_cancelled_end_takes_the_question_back() {
+        let mut asked = false;
+        assert!(!end_session(&mut asked, true), "a bare WM_ENDSESSION(1) from another program");
+        asked = true;
+        assert!(!end_session(&mut asked, false), "the session end was cancelled");
+        assert!(!asked, "...and so was the question");
+        assert!(!end_session(&mut asked, true), "a later bare WM_ENDSESSION(1) is still nobody's end of session");
+        asked = true;
+        assert!(end_session(&mut asked, true), "asked, then ended");
+        assert!(!asked);
+    }
+
+    #[test]
+    fn a_panic_in_a_callback_is_caught_answered_and_does_not_unwind_into_the_system() {
+        assert_eq!(guarded("test", 7, || 3), 3);
+        // (no host runs here: `HOST_TID` is 0 or another test's, which is not touched while this runs)
+        let _one = one_host();
+        assert_eq!(guarded("test", 7, || -> i32 { panic!("inside a callback") }), 7);
+    }
+
+    #[test]
+    fn a_panic_in_the_window_procedure_ends_the_host_cleanly_and_the_class_is_free_again() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let _one = one_host();
+        let mut host = spawn(7, isolated("panic")).expect("a thread");
+        let ours = window_of(&host);
+        // SAFETY: a plain send to a window of another thread; the procedure answers 0 for the panic.
+        let r = unsafe { SendMessageW(ours, WM_APP_TEST_PANIC, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(r.0, 0);
+        assert!(host.wait(Duration::from_secs(5)), "the thread ended on its own: the loop got a WM_QUIT");
+        // SAFETY: a plain query.
+        assert!(!unsafe { IsWindow(Some(ours)) }.as_bool(), "the window was destroyed on the way out");
+        let mut again = spawn(8, isolated("panic")).expect("a thread");
+        window_of(&again);
+        again.close();
+        assert!(again.wait(Duration::from_secs(5)), "the class was unregistered");
     }
 
     #[test]

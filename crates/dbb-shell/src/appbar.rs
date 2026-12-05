@@ -51,10 +51,22 @@ pub fn needs_setpos(committed: Option<Rect>, strip: Rect) -> bool {
     committed != Some(strip)
 }
 
+/// What counts as committed after `ABM_SETPOS` for `strip` answered `answer`. Explorer always answers TRUE; 0 means the call
+/// never reached it (our own tray host's forward timed out, explorer hung): nothing was reserved, so the strip is not
+/// remembered as committed and the next layout sends `SETPOS` again.
+pub fn committed_after(before: Option<Rect>, strip: Rect, answer: usize) -> Option<Rect> {
+    if answer != 0 {
+        Some(strip)
+    } else {
+        before
+    }
+}
+
 /// Result of [`AppBar::place`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placed {
-    /// The reserved strip, and whether `SETPOS` was sent for it (false: it was already committed).
+    /// The reserved strip, and whether `SETPOS` was delivered for it (false: it was already committed, or explorer did not
+    /// get the call and the next layout sends it again).
     Strip { rect: Rect, committed_now: bool },
     /// Explorer's tray window is hung; nothing was called. Try again on the next `ABN_POSCHANGED` or
     /// `TaskbarCreated`.
@@ -131,13 +143,17 @@ impl AppBar {
         unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) };
         let queried = Rect { left: d.rc.left, top: d.rc.top, right: d.rc.right, bottom: d.rc.bottom };
         let strip = cut(self.edge, queried, thickness);
-        let committed_now = needs_setpos(self.committed, strip);
-        if committed_now {
+        let mut committed_now = false;
+        if needs_setpos(self.committed, strip) {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, strip);
             // SAFETY: as above.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
-            self.committed = Some(strip);
+            let answer = unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            self.committed = committed_after(self.committed, strip, answer);
+            committed_now = self.committed == Some(strip);
+            if !committed_now {
+                log::warn!("app bar {:#x}: ABM_SETPOS was not delivered (explorer or the tray host did not answer); retried at the next layout", self.hwnd.0 as isize);
+            }
         }
         Placed::Strip { rect: strip, committed_now }
     }
@@ -230,6 +246,22 @@ mod tests {
         assert!(needs_setpos(None, s));
         assert!(!needs_setpos(Some(s), s));
         assert!(needs_setpos(Some(s), r(0, 1308, 2560, 1392)));
+    }
+
+    #[test]
+    fn a_setpos_that_did_not_reach_explorer_is_not_committed_and_is_sent_again() {
+        let s = r(0, 0, 2560, 37);
+        // Delivered: explorer answers TRUE.
+        assert_eq!(committed_after(None, s, 1), Some(s));
+        // Not delivered (0): still nothing committed, so the next layout needs SETPOS again.
+        let after = committed_after(None, s, 0);
+        assert_eq!(after, None);
+        assert!(needs_setpos(after, s));
+        // A failed move keeps the older strip (which is what explorer holds), and the new one is still due.
+        let old = r(0, 0, 2560, 30);
+        let kept = committed_after(Some(old), s, 0);
+        assert_eq!(kept, Some(old));
+        assert!(needs_setpos(kept, s));
     }
 
     #[test]
