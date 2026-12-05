@@ -18,9 +18,21 @@
 //!   sent during `SetWindowPos`/`ShowWindow` cannot re-enter a handler (the rule of `msgs`).
 //!
 //! The content decides what is where ([`Plan`]: one glass rectangle per level) and what is drawn ([`Content::paint`]).
+//!
+//! # Pinned popups
+//!
+//! A popover can be **pinned** (`Content::take_pin_request`): it moves out of the one active slot into a list of pinned
+//! hosts, each with its own windows and content, so opening a menu or another popover leaves it open. A pinned popup
+//! holds neither the foreground nor the mouse capture (its input window is `WS_EX_NOACTIVATE`: clicks reach it through
+//! `MA_NOACTIVATE`), so an outside click, a focus loss or a display change does not close it. The first press on it
+//! makes it take the foreground (`Mode::Pinned { engaged }`) so the keyboard works; it lets go when the user goes
+//! elsewhere. Its mouse-leave comes from `TrackMouseEvent`, a press holds the capture until the button goes up. The app
+//! hides pinned popups while a fullscreen app runs on their monitor and closes them with the monitor (`sync_pinned`).
+//! The rules are in `pin` (pure); this file does the windows.
 
 #![allow(dead_code)] // first callers: the menu wiring (W14) and the popovers (M3)
 
+pub mod pin;
 pub mod place;
 pub mod screen;
 
@@ -40,18 +52,19 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::ClientToScreen,
         UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
                 DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, KillTimer,
                 SetForegroundWindow, SetTimer, GWL_EXSTYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE,
                 WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-                WS_EX_NOACTIVATE,
+                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+                WM_TIMER, WS_EX_NOACTIVATE,
             },
         },
     },
 };
 
+use pin::{Hosts, Lost, Mode};
 pub use place::Anchor;
 
 use crate::glass_window::{GlassWindow, Look, PopupSpec};
@@ -62,6 +75,8 @@ const TIMER_ID: usize = 0x5050;
 /// `SPI_SETWORKAREA` and `SPI_SETHIGHCONTRAST`: the `WM_SETTINGCHANGE` values that move or repaint the world under us.
 const SPI_SETWORKAREA: usize = 0x2F;
 const SPI_SETHIGHCONTRAST: usize = 0x43;
+/// `WM_MOUSELEAVE` (the `TrackMouseEvent` notification; the constant lives in a feature we do not use).
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// What opening a popup needs from the app.
 pub struct Context<'a> {
@@ -181,6 +196,15 @@ pub trait Content {
     }
     /// The popup is gone (windows destroyed, foreground returned). A pick is posted to the app from here.
     fn closed(&mut self, reason: CloseReason);
+    /// The widget this popup shows when it can be pinned: the pinned list holds one popup per widget, and asking for the
+    /// widget again while it is pinned closes it. `None` (a menu) cannot be pinned.
+    fn pin_id(&self) -> Option<&'static str> {
+        None
+    }
+    /// The user asked to pin (`Some(true)`) or unpin (`Some(false)`) the popup. Asked after every event and taken.
+    fn take_pin_request(&mut self) -> Option<bool> {
+        None
+    }
 }
 
 // --- the host ---------------------------------------------------------------------------------------------------
@@ -191,8 +215,14 @@ enum Raw {
     Event(Event),
     /// Activation, focus or capture was lost.
     Lost,
-    /// Something that makes an open popup wrong: a display change, a close request, a bar clicked.
+    /// A close request of a window (Alt+F4) or the end of the app: the popup is over, pinned or not.
     Dismiss,
+    /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
+    DismissActive,
+    /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app.
+    System,
+    /// The pointer left a pinned popup's input window (`TrackMouseEvent`).
+    Leave,
     /// The system time or time zone changed.
     TimeChanged,
     /// The GPU warm-up ended: windows that opened while it ran draw their overlay now.
@@ -203,17 +233,50 @@ enum Raw {
     Look(Look),
 }
 
+/// A raw message and the input window it came from (0: for every popup, the app's broadcasts).
+#[derive(Clone, Copy, Debug)]
+struct Msg {
+    win: isize,
+    raw: Raw,
+}
+
 struct Host {
     content: Box<dyn Content>,
     windows: Vec<GlassWindow>,
     visible: Vec<bool>,
     plans: Vec<Plan>,
     look: Look,
-    /// The foreground window when the popup opened (0: none).
+    /// The foreground window when the popup opened, or when a pinned popup was clicked (0: none).
     previous: isize,
     timer: Timer,
+    /// The popup has the mouse capture: all its life when active, the length of a press when pinned.
     captured: bool,
+    mode: Mode,
+    /// A pinned popup is off the screen while a fullscreen app runs on its monitor.
+    hidden: bool,
+    /// `TrackMouseEvent` is armed on the first window (a pinned popup learns that the pointer left).
+    tracking: bool,
 }
+
+impl pin::Tagged for Host {
+    fn tag(&self) -> Option<&'static str> {
+        self.content.pin_id()
+    }
+}
+
+/// What a host asks the list for after a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Stay,
+    Close(CloseReason),
+    /// The active popup becomes pinned.
+    Pin,
+    /// The pinned popup becomes the active one.
+    Unpin,
+}
+
+/// Where the pointer is reported to be after it left a pinned popup: far from every control.
+const FAR: i32 = -100_000;
 
 /// The popup's one timer, on its first input window. `SetTimer` repeats until it is killed, so a timer that fired
 /// must be killed (the content arms it again if it wants another tick): an open menu would wake every
@@ -251,8 +314,9 @@ const HANDOVER_MS: u128 = 1000;
 thread_local! {
     /// The window to return the foreground to, left by a popup whose pick opens another one (`Content::hands_over`).
     static HANDOVER: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
-    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
-    static QUEUE: RefCell<VecDeque<Raw>> = const { RefCell::new(VecDeque::new()) };
+    /// The popups of the thread: the active one and the pinned ones.
+    static HOSTS: RefCell<Hosts<Host>> = const { RefCell::new(Hosts::new()) };
+    static QUEUE: RefCell<VecDeque<Msg>> = const { RefCell::new(VecDeque::new()) };
     static PUMPING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -260,20 +324,11 @@ fn hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
 }
 
-/// Opens `content` as a popup: windows made, shown, the foreground and the mouse taken. Closes a popup that is open.
-pub fn open(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> {
-    // First, before anything can fail: the handover is used once, by this open, whatever comes of it.
-    let handover = take_handover();
-    dismiss();
-    // Messages the windows get while they are built wait until the host is in place.
+/// Runs `f` with the messages of the popup windows held back, then handles them: windows made or destroyed inside `f`
+/// send messages (activation, focus, capture) that must not reach a handler while the host list is half changed.
+fn held<R>(f: impl FnOnce() -> R) -> R {
     let outer = PUMPING.replace(true);
-    let result = Host::build(ctx, content, handover).map(|host| HOST.with(|h| *h.borrow_mut() = Some(host)));
-    if result.is_err() {
-        // No popup will give the foreground back: do it here.
-        if let Some(window) = handover {
-            restore_foreground(window);
-        }
-    }
+    let result = f();
     if !outer {
         PUMPING.set(false);
         pump();
@@ -281,42 +336,146 @@ pub fn open(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> 
     result
 }
 
-/// Closes the open popup, if any, without a pick (a bar was clicked, the system changed).
+/// Opens `content` as the active popup: windows made, shown, the foreground and the mouse taken. Closes the active popup
+/// that is open; pinned popups stay.
+pub fn open(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> {
+    // First, before anything can fail: the handover is used once, by this open, whatever comes of it.
+    let handover = take_handover();
+    dismiss();
+    // The foreground may be a pinned popup the user clicked: what to go back to is the window it took it from.
+    let handover = handover.or_else(|| pinned_previous(foreground_now()));
+    let result = held(|| {
+        Host::build(ctx, content, handover, Mode::Active).map(|host| {
+            let displaced = HOSTS.with(|h| h.borrow_mut().open_active(host));
+            debug_assert!(displaced.is_none(), "dismiss left an active popup");
+        })
+    });
+    if result.is_err() {
+        // No popup will give the foreground back: do it here.
+        if let Some(window) = handover {
+            restore_foreground(window);
+        }
+    }
+    result
+}
+
+/// Opens `content` already pinned: shown where it is, never activated. Nothing happens when its widget is pinned already.
+pub fn open_pinned(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> {
+    held(|| {
+        let host = Host::build(ctx, content, None, Mode::Pinned { engaged: false })?;
+        if let Some(duplicate) = HOSTS.with(|h| h.borrow_mut().add_pinned(host)) {
+            duplicate.close(CloseReason::Dismissed);
+        }
+        Ok(())
+    })
+}
+
+/// Closes the active popup, if any, without a pick (a bar was clicked, another popup is asked for). Pinned popups stay.
 pub fn dismiss() {
     if is_open() {
+        dispatch(Raw::DismissActive);
+    }
+}
+
+/// Closes every popup, pinned ones too: the app ends.
+pub fn dismiss_all() {
+    if any_open() {
         dispatch(Raw::Dismiss);
     }
 }
 
-/// Tells the open popup, if any, that the system time or time zone changed. Not from inside the message that reports it
+/// Closes the pinned popup of widget `id`, if there is one (asking for a pinned widget again closes it). `true` when
+/// one was closed.
+pub fn close_pinned(id: &str) -> bool {
+    let host = HOSTS.try_with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.take_pinned(id))).ok().flatten();
+    match host {
+        Some(host) => {
+            held(|| host.close(CloseReason::Dismissed));
+            true
+        }
+        None => false,
+    }
+}
+
+/// The widgets that are pinned now.
+pub fn pinned_ids() -> Vec<&'static str> {
+    HOSTS.try_with(|h| h.try_borrow().map(|h| h.pinned.iter().filter_map(|p| p.content.pin_id()).collect()).unwrap_or_default()).unwrap_or_default()
+}
+
+/// The monitors changed or a fullscreen app came or went. `present`: the devices that exist now; `fullscreen`: the ones
+/// with a fullscreen app. A pinned popup on a monitor that is gone closes; one on a monitor with a fullscreen app is
+/// hidden (bars drop out of topmost there, a popup would stay over the app) and comes back with it.
+pub fn sync_pinned(present: &[String], fullscreen: &[String]) {
+    let gone: Vec<Host> = HOSTS
+        .try_with(|h| {
+            let Ok(mut hosts) = h.try_borrow_mut() else { return Vec::new() };
+            let mut gone = Vec::new();
+            let mut i = 0;
+            while i < hosts.pinned.len() {
+                match hosts.pinned[i].device() {
+                    Some(device) if !present.contains(&device) => gone.push(hosts.pinned.remove(i)),
+                    device => {
+                        let hide = device.is_some_and(|d| fullscreen.contains(&d));
+                        hosts.pinned[i].set_hidden(hide);
+                        i += 1;
+                    }
+                }
+            }
+            gone
+        })
+        .unwrap_or_default();
+    held(|| {
+        for host in gone {
+            host.close(CloseReason::Dismissed);
+        }
+    });
+}
+
+/// Tells the open popups, if any, that the system time or time zone changed. Not from inside the message that reports it
 /// (the sender may be waiting): post it to the app and call this from there.
 pub fn time_changed() {
-    if is_open() {
+    if any_open() {
         dispatch(Raw::TimeChanged);
     }
 }
 
-/// Tells the open popup, if any, that what it shows changed outside it (the volume, from the audio worker's message).
+/// Tells the open popups, if any, that what they show changed outside them (the volume, from the audio worker's message).
 pub fn content_changed() {
-    if is_open() {
+    if any_open() {
         dispatch(Raw::External);
     }
 }
 
-/// The look the open popup, if any, is drawn with changed (a system setting, the scheme its dock follows from the
+/// The look the open popups, if any, are drawn with changed (a system setting, the scheme their dock follows from the
 /// backdrop). Drawn again only when it differs from the one in use.
 pub fn set_look(look: Look) {
-    if is_open() {
+    if any_open() {
         dispatch(Raw::Look(look));
     }
 }
 
-/// The GPU became ready (or the wait for it was given up): an open popup that was drawn without its overlay draws it
+/// The GPU became ready (or the wait for it was given up): open popups that were drawn without their overlay draw it
 /// now. Called from the app's `WM_APP_SYSTEM` handler, not from a window procedure.
 pub fn redraw() {
-    if is_open() {
+    if any_open() {
         dispatch(Raw::Redraw);
     }
+}
+
+fn foreground_now() -> isize {
+    // SAFETY: a plain call.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// The window a pinned popup took the foreground from, when `foreground` is one of its windows.
+fn pinned_previous(foreground: isize) -> Option<isize> {
+    if foreground == 0 {
+        return None;
+    }
+    HOSTS
+        .try_with(|h| h.try_borrow().ok()?.pinned.iter().find(|p| p.owns(foreground)).map(|p| p.previous).filter(|p| *p != 0))
+        .ok()
+        .flatten()
 }
 
 /// The window a closed popup left for the next one to return the foreground to, once.
@@ -349,58 +508,112 @@ fn restore_foreground(window: isize) {
     }
 }
 
-/// A popup is open (or being handled right now).
+/// An active popup is open (or being handled right now). Pinned popups do not count: the dock's auto-hide and the
+/// menus ask whether something holds the foreground.
 pub fn is_open() -> bool {
     // An error means the thread-local is being destroyed (the host's windows send messages while it drops): no popup.
-    HOST.try_with(|h| h.try_borrow().map_or(true, |slot| slot.is_some())).unwrap_or(false)
+    HOSTS.try_with(|h| h.try_borrow().map_or(true, |hosts| hosts.active.is_some())).unwrap_or(false)
+}
+
+/// A popup is open, active or pinned (or being handled right now).
+pub fn any_open() -> bool {
+    HOSTS.try_with(|h| h.try_borrow().map_or(true, |hosts| hosts.active.is_some() || !hosts.pinned.is_empty())).unwrap_or(false)
 }
 
 fn dispatch(raw: Raw) {
+    dispatch_from(0, raw);
+}
+
+fn dispatch_from(win: isize, raw: Raw) {
     // The queue is gone during thread-local destruction: the message has nobody to handle it.
-    if QUEUE.try_with(|q| q.borrow_mut().push_back(raw)).is_err() {
+    if QUEUE.try_with(|q| q.borrow_mut().push_back(Msg { win, raw })).is_err() {
         return;
     }
     pump();
 }
 
-/// Handles the queued messages one at a time, outside any borrow of the host. Not re-entered: a message that arrives
+/// Handles the queued messages one at a time, outside any borrow of the hosts. Not re-entered: a message that arrives
 /// while a handler runs (sent by `SetWindowPos`, `ShowWindow`...) is picked up by the loop already running.
 fn pump() {
     if PUMPING.replace(true) {
         return;
     }
-    while let Some(raw) = QUEUE.try_with(|q| q.borrow_mut().pop_front()).ok().flatten() {
-        let reason = HOST
+    while let Some(msg) = QUEUE.try_with(|q| q.borrow_mut().pop_front()).ok().flatten() {
+        let closed = HOSTS
             .try_with(|h| {
-                let mut slot = h.try_borrow_mut().ok()?;
-                slot.as_mut()?.handle(raw)
+                let mut hosts = h.try_borrow_mut().ok()?;
+                Some(step(&mut hosts, msg))
             })
             .ok()
-            .flatten();
-        if let Some(reason) = reason {
-            let host = HOST.try_with(|h| h.borrow_mut().take()).ok().flatten();
-            if let Some(host) = host {
-                host.close(reason);
-            }
+            .flatten()
+            .unwrap_or_default();
+        for (host, reason) in closed {
+            host.close(reason);
         }
     }
     PUMPING.set(false);
 }
 
+/// Gives `msg` to the popups it is for (the one window's, or every popup's) and applies what they ask the list for. The
+/// popups that are over are returned, out of the list, to be closed outside the borrow.
+fn step(hosts: &mut Hosts<Host>, msg: Msg) -> Vec<(Host, CloseReason)> {
+    let mut closed = Vec::new();
+    let for_it = |host: &Host| msg.win == 0 || host.owns(msg.win);
+    // A pin request comes from an event of one window, so the active popup and the pinned ones are never both asking
+    // to move in one message.
+    let active = match hosts.active.as_mut() {
+        Some(host) if for_it(host) => host.handle(msg.raw),
+        _ => Outcome::Stay,
+    };
+    let mut pinned = Vec::new();
+    for (i, host) in hosts.pinned.iter_mut().enumerate() {
+        if for_it(host) {
+            let outcome = host.handle(msg.raw);
+            if outcome != Outcome::Stay {
+                pinned.push((i, outcome));
+            }
+        }
+    }
+    // Last to first, so the indexes of the ones still to do stay right.
+    for (i, outcome) in pinned.into_iter().rev() {
+        match outcome {
+            Outcome::Close(reason) => closed.push((hosts.pinned.remove(i), reason)),
+            Outcome::Unpin => {
+                hosts.pinned[i].unpin();
+                closed.extend(hosts.unpin(i).map(|displaced| (displaced, CloseReason::Dismissed)));
+            }
+            Outcome::Stay | Outcome::Pin => {}
+        }
+    }
+    match active {
+        Outcome::Close(reason) => closed.extend(hosts.active.take().map(|host| (host, reason))),
+        Outcome::Pin => {
+            if let Some(host) = hosts.active.as_mut() {
+                host.pin();
+            }
+            hosts.pin_active();
+        }
+        Outcome::Stay | Outcome::Unpin => {}
+    }
+    closed
+}
+
 impl Host {
     /// `handover`: the window the previous popup left to return to (its pick opened this one), taken by `open`.
-    fn build(ctx: &Context<'_>, mut content: Box<dyn Content>, handover: Option<isize>) -> Result<Self, String> {
+    fn build(ctx: &Context<'_>, mut content: Box<dyn Content>, handover: Option<isize>, mode: Mode) -> Result<Self, String> {
         let plans = content.plan();
         let first = plans.first().ok_or("popup: the content has no window")?.outer();
         let n = content.max_levels().max(plans.len()).max(1);
+        let active = !mode.is_pinned();
         let mut windows = Vec::with_capacity(n);
         for i in 0..n {
-            let spec = PopupSpec { input_class: CLASS_INPUT, input_proc, activatable: i == 0 };
+            // A pinned popup never activates until it is clicked (`engage`).
+            let spec = PopupSpec { input_class: CLASS_INPUT, input_proc, activatable: i == 0 && active };
             windows.push(GlassWindow::new_popup(ctx.host, &spec, first)?);
         }
-        // The window the previous popup left to return to (its pick opened this one), else the foreground now.
-        // SAFETY: a plain call.
-        let previous = handover.unwrap_or_else(|| unsafe { GetForegroundWindow() }.0 as isize);
+        // The window the previous popup left to return to (its pick opened this one), else the foreground now. A pinned
+        // popup takes nothing, so has nothing to return.
+        let previous = if active { handover.unwrap_or_else(foreground_now) } else { 0 };
         let mut host = Host {
             content,
             visible: vec![false; n],
@@ -410,14 +623,143 @@ impl Host {
             previous,
             timer: Timer::default(),
             captured: false,
+            mode,
+            hidden: false,
+            tracking: false,
         };
         host.sync(plans);
         let timer = host.content.opened();
         host.apply_timer(timer);
-        // SAFETY: our window; the capture is released by `close`.
-        unsafe { SetCapture(hwnd(host.windows[0].input_hwnd())) };
-        host.captured = true;
+        if active {
+            host.capture();
+        }
         Ok(host)
+    }
+
+    /// The first window owns the mouse; released by `release` or `close`.
+    fn capture(&mut self) {
+        // SAFETY: our window.
+        unsafe { SetCapture(hwnd(self.windows[0].input_hwnd())) };
+        self.captured = true;
+    }
+
+    fn release(&mut self) {
+        if self.captured {
+            // SAFETY: a plain call; also fine when the capture is gone already.
+            let _ = unsafe { ReleaseCapture() };
+            self.captured = false;
+        }
+    }
+
+    /// One of the popup's windows is `window` (an input window or a visible one).
+    fn owns(&self, window: isize) -> bool {
+        window != 0 && self.windows.iter().any(|w| w.hwnd() == window || w.input_hwnd() == window)
+    }
+
+    /// The monitor (`\\.\DISPLAY1`) the popup is on, by the middle of its first glass.
+    fn device(&self) -> Option<String> {
+        let glass = self.plans.first()?.glass;
+        screen::device_at((glass.left + glass.right) / 2, (glass.top + glass.bottom) / 2)
+    }
+
+    /// A pinned popup goes off the screen (a fullscreen app on its monitor) or comes back.
+    fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if hidden {
+            for (window, visible) in self.windows.iter_mut().zip(&mut self.visible) {
+                if *visible {
+                    window.hide_popup();
+                    *visible = false;
+                }
+            }
+            self.release();
+            self.tracking = false;
+        } else {
+            // Back where it is, in the plans it had.
+            let plans = std::mem::take(&mut self.plans);
+            self.sync(plans);
+        }
+    }
+
+    /// The active popup becomes pinned: the mouse and the foreground go back, nothing is held.
+    fn pin(&mut self) {
+        self.release();
+        self.windows[0].set_activatable(false);
+        // SAFETY: a plain call.
+        let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
+        if pin::should_restore(self.previous, false, self.foreground_is_ours(), nobody_in_front) {
+            restore_foreground(self.previous);
+        }
+        self.previous = 0;
+        self.mode = self.mode.pin();
+    }
+
+    /// The pinned popup becomes the active one: it takes the foreground and the mouse like a popup just opened.
+    fn unpin(&mut self) {
+        self.mode = self.mode.unpin();
+        self.windows[0].set_activatable(true);
+        if !self.foreground_is_ours() {
+            let front = foreground_now();
+            if front != 0 {
+                self.previous = front;
+            }
+            if !self.windows[0].activate() {
+                log::warn!("popup: the foreground was not given to the unpinned popup; keyboard input will not reach it");
+            }
+        }
+        self.release();
+        self.capture();
+    }
+
+    /// A press on a pinned popup: it takes the foreground so the keyboard reaches it, remembering the window it took it
+    /// from. It lets go when the user goes elsewhere (`disengage`).
+    fn engage(&mut self) {
+        if !self.foreground_is_ours() {
+            let front = foreground_now();
+            if front != 0 {
+                self.previous = front;
+            }
+        }
+        self.windows[0].set_activatable(true);
+        if !self.windows[0].activate() {
+            log::warn!("popup: the foreground was not given to the pinned popup; keyboard input will not reach it");
+        }
+        self.mode = Mode::Pinned { engaged: true };
+    }
+
+    fn disengage(&mut self) {
+        self.windows[0].set_activatable(false);
+        self.mode = Mode::Pinned { engaged: false };
+    }
+
+    /// What a pinned popup does with the pointer: it learns that the pointer left, and a press holds the capture until the
+    /// button goes up (a slider drag goes on outside the popup).
+    fn pinned_pointer(&mut self, event: Event) {
+        match event {
+            Event::MouseMove { .. } if !self.tracking => {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd(self.windows[0].input_hwnd()),
+                    dwHoverTime: 0,
+                };
+                // SAFETY: a live local and our window; the message `WM_MOUSELEAVE` comes once.
+                self.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+            }
+            Event::MouseDown { .. } => {
+                if self.mode.press_engages() {
+                    self.engage();
+                }
+                if !self.captured {
+                    self.capture();
+                }
+            }
+            Event::MouseUp { .. } => self.release(),
+            _ => {}
+        }
     }
 
     /// Puts the windows where `plans` says, paints them and shows the ones that are new. Hides the ones past the end.
@@ -436,8 +778,8 @@ impl Host {
             }
             self.content.paint(i, window, plan.glass_in_window(), &self.look);
             window.draw();
-            if !self.visible[i] {
-                if !window.show_popup(i == 0) {
+            if !self.visible[i] && !self.hidden {
+                if !window.show_popup(i == 0 && !self.mode.is_pinned()) {
                     log::warn!("popup: the foreground was not given to the popup, not even by joining the foreground thread; keyboard input will not reach it");
                 }
                 self.visible[i] = true;
@@ -463,23 +805,41 @@ impl Host {
         fg != 0 && self.windows.iter().any(|w| w.hwnd() == fg || w.input_hwnd() == fg)
     }
 
-    /// `Some` when the popup is over.
-    fn handle(&mut self, raw: Raw) -> Option<CloseReason> {
+    /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
+    fn handle(&mut self, raw: Raw) -> Outcome {
         let reply = match raw {
-            Raw::Dismiss => return Some(CloseReason::Dismissed),
-            Raw::Lost => {
-                if !self.foreground_is_ours() {
-                    return Some(CloseReason::Dismissed);
+            Raw::Dismiss => return Outcome::Close(CloseReason::Dismissed),
+            Raw::DismissActive => {
+                return if self.mode.is_pinned() { Outcome::Stay } else { Outcome::Close(CloseReason::Dismissed) };
+            }
+            Raw::System => {
+                return if self.mode.system_change_closes() { Outcome::Close(CloseReason::Dismissed) } else { Outcome::Stay };
+            }
+            Raw::Lost => match self.mode.on_lost(self.foreground_is_ours()) {
+                Lost::Close => return Outcome::Close(CloseReason::Dismissed),
+                // The user went to another program: a pinned popup lets the foreground go and stays.
+                Lost::Disengage => {
+                    self.disengage();
+                    self.content.event(Event::CaptureLost)
                 }
                 // The popup keeps the foreground but lost the mouse capture (or focus): the button-up that would end a
                 // press or a drag may never arrive.
-                self.content.event(Event::CaptureLost)
+                Lost::Stay => self.content.event(Event::CaptureLost),
+            },
+            Raw::Leave => {
+                self.tracking = false;
+                self.content.event(Event::MouseMove { x: FAR, y: FAR })
             }
-            Raw::Event(Event::MouseDown { x, y, .. }) if !self.over_glass(x, y) => return Some(CloseReason::Dismissed),
+            Raw::Event(Event::MouseDown { x, y, .. }) if self.mode.outside_press_closes() && !self.over_glass(x, y) => {
+                return Outcome::Close(CloseReason::Dismissed);
+            }
             Raw::Event(event) => {
                 if event == Event::Timer {
                     let window = self.timer_window();
                     self.timer.fired(window);
+                }
+                if self.mode.is_pinned() {
+                    self.pinned_pointer(event);
                 }
                 self.content.event(event)
             }
@@ -490,29 +850,33 @@ impl Host {
                 for window in &mut self.windows {
                     window.draw();
                 }
-                return None;
+                return Outcome::Stay;
             }
             Raw::Look(look) => {
                 if look != self.look {
                     self.look = look;
                     Reply { redraw: true, ..Reply::IDLE }
                 } else {
-                    return None;
+                    return Outcome::Stay;
                 }
             }
         };
         if reply.close {
-            return Some(CloseReason::Content);
+            return Outcome::Close(CloseReason::Content);
         }
         if reply.redraw {
             let plans = self.content.plan();
             if plans.is_empty() {
-                return Some(CloseReason::Content);
+                return Outcome::Close(CloseReason::Content);
             }
             self.sync(plans);
         }
         self.apply_timer(reply.timer);
-        None
+        match self.content.take_pin_request() {
+            Some(true) if !self.mode.is_pinned() => Outcome::Pin,
+            Some(false) if self.mode.is_pinned() => Outcome::Unpin,
+            _ => Outcome::Stay,
+        }
     }
 
     /// The window the timer runs on.
@@ -533,10 +897,7 @@ impl Host {
     fn close(mut self, reason: CloseReason) {
         let window = self.timer_window();
         self.timer.kill(window);
-        if self.captured {
-            // SAFETY: a plain call; also fine when the capture is gone already.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        self.release();
         // A pick that opens another popup at once keeps the foreground away from the user's window (it would flip
         // there and straight back): the next popup takes over the window to return to.
         let handed_over = reason == CloseReason::Content && self.content.hands_over();
@@ -544,10 +905,10 @@ impl Host {
             HANDOVER.with(|h| h.set(Some((self.previous, Instant::now()))));
         }
         // Back to the window the user had, but only if nobody else took the foreground since (a click on another
-        // program is the user's choice and stays).
+        // program is the user's choice and stays). A pinned popup that was not clicked never took it.
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if self.previous != 0 && !handed_over && (self.foreground_is_ours() || nobody_in_front) {
+        if pin::should_restore(self.previous, handed_over, self.foreground_is_ours(), nobody_in_front) {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
@@ -600,15 +961,21 @@ fn point(hwnd: HWND, lp: LPARAM) -> (i32, i32) {
 
 /// Turns the messages of the popup's input windows into [`Raw`] and queues them; nothing is handled here.
 unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Every message is tagged with its window: a pinned popup's messages go to that popup only.
+    let from = window.0 as isize;
     let button = |down: bool, primary: bool| {
         let (x, y) = point(window, lp);
-        dispatch(Raw::Event(if down { Event::MouseDown { x, y, primary } } else { Event::MouseUp { x, y, primary } }));
+        dispatch_from(from, Raw::Event(if down { Event::MouseDown { x, y, primary } } else { Event::MouseUp { x, y, primary } }));
         LRESULT(0)
     };
     match msg {
         WM_MOUSEMOVE => {
             let (x, y) = point(window, lp);
-            dispatch(Raw::Event(Event::MouseMove { x, y }));
+            dispatch_from(from, Raw::Event(Event::MouseMove { x, y }));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            dispatch_from(from, Raw::Leave);
             LRESULT(0)
         }
         // The wheel message carries the pointer in screen coordinates and the delta in the high word of `wParam`.
@@ -616,7 +983,7 @@ unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPA
             let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
             let y = ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
             let delta = i32::from((wp.0 >> 16) as u16 as i16);
-            dispatch(Raw::Event(Event::Wheel { x, y, delta }));
+            dispatch_from(from, Raw::Event(Event::Wheel { x, y, delta }));
             LRESULT(0)
         }
         WM_LBUTTONDOWN => button(true, true),
@@ -624,35 +991,45 @@ unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_RBUTTONDOWN | WM_MBUTTONDOWN => button(true, false),
         WM_RBUTTONUP | WM_MBUTTONUP => button(false, false),
         WM_KEYDOWN => {
-            dispatch(Raw::Event(Event::Key(wp.0 as u32)));
+            dispatch_from(from, Raw::Event(Event::Key(wp.0 as u32)));
             LRESULT(0)
         }
         WM_CHAR => {
             if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
-                dispatch(Raw::Event(Event::Char(c)));
+                dispatch_from(from, Raw::Event(Event::Char(c)));
             }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_ID => {
-            dispatch(Raw::Event(Event::Timer));
+            dispatch_from(from, Raw::Event(Event::Timer));
             LRESULT(0)
         }
         // WA_INACTIVE is 0 in the low word.
         WM_ACTIVATE if wp.0 & 0xFFFF == 0 => {
-            dispatch(Raw::Lost);
+            dispatch_from(from, Raw::Lost);
             LRESULT(0)
         }
         WM_KILLFOCUS | WM_CAPTURECHANGED => {
-            dispatch(Raw::Lost);
+            dispatch_from(from, Raw::Lost);
             LRESULT(0)
         }
-        WM_CLOSE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            dispatch(Raw::Dismiss);
+        WM_CLOSE => {
+            dispatch_from(from, Raw::Dismiss);
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            dispatch_from(from, Raw::System);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            dispatch_from(from, Raw::System);
+            // A pinned popup stays: the app reads the monitors again (a scale change is one) and lays it out again.
+            crate::msgs::post_monitors();
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
             if wp.0 == SPI_SETWORKAREA || wp.0 == SPI_SETHIGHCONTRAST {
-                dispatch(Raw::Dismiss);
+                dispatch_from(from, Raw::System);
             }
             LRESULT(0)
         }

@@ -8,7 +8,16 @@
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
+//! pin.rs        Pin<C>      the pin button of every popover and the `P` key: pinned, a popover stays open (see below)
 //! ```
+//!
+//! # Pinning
+//!
+//! Every popover is opened as a [`pin::Pin`] around its content: a small button at the right end of its first row (each
+//! layout leaves the room, `pin_box`) and the `P` key pin it. A pinned popover leaves the popup host's active slot for the
+//! list of pinned popups (`popup`): it stays on screen, live, without taking the foreground, over menus and other
+//! popovers; its bar item (or Esc after a click on it, or the pin again) closes it. Asking for a widget that is pinned
+//! closes it ([`open`]). Not saved: a restart starts with none, except `--pin-popover` (`app::DevOpts`).
 //!
 //! # Flow
 //!
@@ -21,6 +30,7 @@ pub mod about;
 pub mod battery;
 pub mod calendar;
 pub mod network;
+pub mod pin;
 pub mod volume;
 
 use std::cell::RefCell;
@@ -97,10 +107,23 @@ impl Request {
             | Request::Battery { anchor } => anchor,
         }
     }
+
+    /// The widget's name in the pinned list (and on the `--pin-popover` command line).
+    pub fn id(&self) -> &'static str {
+        match self {
+            Request::Calendar { .. } => "calendar",
+            Request::About { .. } => "about",
+            Request::Volume { .. } => "volume",
+            Request::Network { .. } => "network",
+            Request::Battery { .. } => "battery",
+        }
+    }
 }
 
 thread_local! {
     static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
+    /// The latest request of each widget (its anchor), to make a pinned popover again when its monitor changed scale.
+    static LAST: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Keeps `request` (the latest wins) and wakes the app window. UI thread only.
@@ -117,7 +140,7 @@ pub fn submit(request: Request) {
 /// may be waiting for us). Nothing happens when no popup is open.
 pub fn post_time_changed() {
     let app = msgs::app_hwnd();
-    if app != 0 && popup::is_open() {
+    if app != 0 && popup::any_open() {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
         let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_POPOVER_TIME, WPARAM(0), LPARAM(0)) };
     }
@@ -132,26 +155,57 @@ pub fn take_pending() -> Option<Request> {
     PENDING.with(|p| p.borrow_mut().take())
 }
 
-/// Opens the popover `request` asks for, on the monitor its anchor is on; closes any popup that is open. `version`:
-/// what the About popover shows.
+/// Opens the popover `request` asks for, on the monitor its anchor is on; closes the active popup that is open (pinned
+/// popups stay). Asking for a widget that is pinned closes it instead. `version`: what the About popover shows.
 pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
+    if popup::close_pinned(request.id()) {
+        return Ok(());
+    }
+    open_as(ctx, request, version, false)
+}
+
+/// Opens the popover pinned at once (`--pin-popover`). Nothing happens when its widget is pinned already.
+pub fn open_pinned(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
+    open_as(ctx, request, version, true)
+}
+
+/// The pinned popovers are made again where their monitors are now (a scale change moves every size): each one from its
+/// latest request, pinned. Call after `popup::sync_pinned` has closed the ones whose monitor is gone.
+pub fn relayout_pinned(ctx: &Context<'_>, version: &str) {
+    for id in popup::pinned_ids() {
+        let request = LAST.with(|l| l.borrow().iter().find(|r| r.id() == id).copied());
+        if let Some(request) = request {
+            popup::close_pinned(id);
+            if let Err(e) = open_as(ctx, request, version, true) {
+                log::warn!("popover: {id} could not be laid out again: {e}");
+            }
+        }
+    }
+}
+
+fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool) -> Result<(), String> {
     let anchor = request.anchor();
     let (x, y) = screen::anchor_point(anchor);
     let (work, mut dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
     let credits = installed_credits();
+    LAST.with(|l| {
+        let mut last = l.borrow_mut();
+        last.retain(|r| r.id() != request.id());
+        last.push(request);
+    });
     let mut tries = 0;
     loop {
         let mut content: Box<dyn popup::Content> = match request {
-            Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
-            Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, credits.clone())),
-            Request::Volume { .. } => Box::new(volume::Volume::new(anchor, work, dpi)),
-            Request::Network { .. } => Box::new(network::Network::new(anchor, work, dpi)),
-            Request::Battery { .. } => Box::new(battery::Battery::new(anchor, work, dpi)),
+            Request::Calendar { .. } => Box::new(pin::Pin::new(calendar::Calendar::new(anchor, work, dpi), pinned)),
+            Request::About { .. } => Box::new(pin::Pin::new(about::About::new(anchor, work, dpi, version, credits.clone()), pinned)),
+            Request::Volume { .. } => Box::new(pin::Pin::new(volume::Volume::new(anchor, work, dpi), pinned)),
+            Request::Network { .. } => Box::new(pin::Pin::new(network::Network::new(anchor, work, dpi), pinned)),
+            Request::Battery { .. } => Box::new(pin::Pin::new(battery::Battery::new(anchor, work, dpi), pinned)),
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
         if fit >= dpi || tries == FIT_TRIES {
-            return popup::open(ctx, content);
+            return if pinned { popup::open_pinned(ctx, content) } else { popup::open(ctx, content) };
         }
         (dpi, tries) = (fit, tries + 1);
     }
@@ -246,6 +300,22 @@ pub fn accent(look: &Look, hc: &Hc) -> ([f32; 4], [f32; 4]) {
     }
 }
 
+/// The pin button's side, the room between it and the control left of it, and its distance from the row's right end, at
+/// 100 % scale [U: taste]. The button's glyph is two thirds of its side.
+pub(crate) const PIN_BTN: i32 = 24;
+pub(crate) const PIN_GAP: i32 = 4;
+
+/// The pin button at the right end of `row` (glass pixels), centred on the row's height.
+pub(crate) fn pin_box(row: IRect, dpi: u32) -> IRect {
+    let side = style::px(PIN_BTN, dpi);
+    IRect { x: row.x + row.w - side, y: row.y + (row.h - side) / 2, w: side, h: side }
+}
+
+/// The width the first row of a layout leaves for the pin button: the button and its gap.
+pub(crate) fn pin_room(dpi: u32) -> i32 {
+    style::px(PIN_BTN, dpi) + style::px(PIN_GAP, dpi)
+}
+
 /// The plan of a popover's one window: `glass` with the menus' corner radius and film.
 pub fn plan(glass: Rect, dpi: u32) -> Plan {
     Plan { glass, radius: style::px(style::RADIUS, dpi), margin: style::px(style::MARGIN, dpi) }
@@ -289,6 +359,33 @@ mod tests {
         assert_eq!(Request::Volume { anchor: a }.anchor(), a);
         assert_eq!(Request::Network { anchor: a }.anchor(), a);
         assert_eq!(Request::Battery { anchor: a }.anchor(), a);
+    }
+
+    #[test]
+    fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
+        let a = Anchor::Point { x: 1, y: 1 };
+        let ids = [
+            Request::Calendar { anchor: a }.id(),
+            Request::About { anchor: a }.id(),
+            Request::Volume { anchor: a }.id(),
+            Request::Network { anchor: a }.id(),
+            Request::Battery { anchor: a }.id(),
+        ];
+        assert_eq!(ids, ["calendar", "about", "volume", "network", "battery"]);
+        for id in ids {
+            assert!(crate::app::DevPopover::parse(id).is_some(), "--pin-popover {id}");
+        }
+    }
+
+    #[test]
+    fn the_pin_box_ends_a_row_centred_on_its_height_and_scales() {
+        let row = IRect { x: 6, y: 6, w: 268, h: 44 };
+        let pin = pin_box(row, 96);
+        assert_eq!(pin, IRect { x: 6 + 268 - 24, y: 6 + (44 - 24) / 2, w: 24, h: 24 });
+        assert_eq!(pin_room(96), 28);
+        let big = pin_box(row, 192);
+        assert_eq!((big.w, big.x + big.w), (48, row.x + row.w));
+        assert_eq!(pin_room(192), 56);
     }
 
     #[test]

@@ -100,15 +100,19 @@ pub struct DevOpts {
     pub show_label: Option<usize>,
     /// `--open-popover`: a popover opens under the first top bar once the bars are up (desktop checks).
     pub open_popover: Option<DevPopover>,
+    /// `--pin-popover` (repeatable, standalone and guard): these popovers open pinned once the bars are up, so they stay
+    /// on screen for debugging.
+    pub pin_popovers: Vec<DevPopover>,
 }
 
-/// The popovers `--open-popover` can open.
+/// The popovers `--open-popover` and `--pin-popover` can open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DevPopover {
     Calendar,
     About,
     Volume,
     Network,
+    Battery,
 }
 
 impl DevPopover {
@@ -118,6 +122,7 @@ impl DevPopover {
             "about" => Some(Self::About),
             "volume" => Some(Self::Volume),
             "network" => Some(Self::Network),
+            "battery" => Some(Self::Battery),
             _ => None,
         }
     }
@@ -171,6 +176,8 @@ struct App {
     boot: Option<Boot>,
     /// `--open-popover`: opens when the first layout is done.
     boot_popover: Option<DevPopover>,
+    /// `--pin-popover`: open pinned when the first layout is done.
+    boot_pins: Vec<DevPopover>,
     /// The first warm-up deadline (`WARM_SLOW_MS`) passed with the GPU still not ready.
     warm_slow_seen: bool,
     /// Whether the guard was told that a bar is visible (`DBB_UI_READY`, once).
@@ -773,8 +780,12 @@ impl App {
     /// `--open-popover`: once the first layout is done and the GPU is ready (a popup draws its overlay on first show).
     fn open_boot_popover(&mut self) {
         if self.boot.is_none() && !crate::glass_window::warming() {
+            // The pinned ones first: the popover `--open-popover` opens is a normal one and takes the foreground.
+            for kind in std::mem::take(&mut self.boot_pins) {
+                self.open_dev_popover(kind, true);
+            }
             if let Some(kind) = self.boot_popover.take() {
-                self.open_dev_popover(kind);
+                self.open_dev_popover(kind, false);
             }
         }
     }
@@ -832,6 +843,8 @@ impl App {
         }
         // A fullscreen app on a monitor sends its bars back to option B (refraction paused), and its end resumes it.
         self.sync_refraction();
+        // Pinned popovers stay above windows like the bars, and go off the screen with a fullscreen app on their monitor.
+        self.sync_pinned();
     }
 
     // --- refraction (M2) ----------------------------------------------------------------------------------------
@@ -929,6 +942,8 @@ impl App {
         self.restart_watchers();
         self.on_fullscreen();
         self.on_foreground();
+        // Pinned popovers: closed with their monitor, laid out again for a new scale or arrangement.
+        self.refresh_pinned();
         // A display change is a retry trigger for a refraction source that failed.
         self.retry_refraction();
     }
@@ -1139,7 +1154,7 @@ impl App {
     /// An open popup takes the look it should have now (it draws again only if that differs from the one it has). Only
     /// where the look may have changed: after a system or settings change, and when the scheme of its dock moved.
     fn sync_popup_look(&self) {
-        if crate::popup::is_open() {
+        if crate::popup::any_open() {
             crate::popup::set_look(self.popup_look_now());
         }
     }
@@ -1337,9 +1352,20 @@ impl App {
     }
 
     fn open_popover(&mut self, request: crate::popover::Request) {
+        self.open_popover_as(request, false);
+    }
+
+    /// `pinned`: opens pinned at once (`--pin-popover`).
+    fn open_popover_as(&mut self, request: crate::popover::Request, pinned: bool) {
         let look = self.popup_look(request.anchor());
         let ctx = crate::popover::Context { host: &self.host, look };
-        if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
+        let version = env!("CARGO_PKG_VERSION");
+        let result = if pinned { crate::popover::open_pinned(&ctx, request, version) } else { crate::popover::open(&ctx, request, version) };
+        if pinned {
+            // A pinned popover on a monitor with a fullscreen app starts hidden.
+            self.sync_pinned();
+        }
+        if let Err(e) = result {
             log::warn!("popover: {e}");
             // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
             crate::popup::return_handover();
@@ -1348,10 +1374,33 @@ impl App {
         }
     }
 
-    /// `--open-popover`: opens `kind` under where its bar item is, on the first top bar (desktop checks).
-    fn open_dev_popover(&mut self, kind: DevPopover) {
+    /// The pinned popovers follow the monitors and fullscreen apps (`popup::sync_pinned`): one on a monitor that is gone
+    /// closes, one on a monitor with a fullscreen app is hidden until it ends.
+    fn sync_pinned(&self) {
+        let present: Vec<String> = self.monitors.iter().map(|m| m.device.clone()).collect();
+        let fullscreen: Vec<String> =
+            self.fullscreen.iter().filter(|(_, s)| s.hidden()).map(|(device, _)| device.clone()).collect();
+        crate::popup::sync_pinned(&present, &fullscreen);
+    }
+
+    /// The monitors changed (resolution, scale, arrangement): pinned popovers on a monitor that is gone close, the others
+    /// are made again at the scale and in the work area of their monitor.
+    fn refresh_pinned(&mut self) {
+        if crate::popup::pinned_ids().is_empty() {
+            return;
+        }
+        self.sync_pinned();
+        let look = self.popup_look_now();
+        let ctx = crate::popover::Context { host: &self.host, look };
+        crate::popover::relayout_pinned(&ctx, env!("CARGO_PKG_VERSION"));
+        self.sync_pinned();
+    }
+
+    /// `--open-popover` and `--pin-popover`: opens `kind` under where its bar item is, on the first top bar (desktop
+    /// checks), `pinned` or as a normal popover.
+    fn open_dev_popover(&mut self, kind: DevPopover, pinned: bool) {
         let Some(bar) = self.top_bars.first_mut() else {
-            log::warn!("--open-popover: no top bar");
+            log::warn!("--open-popover/--pin-popover: no top bar");
             return;
         };
         let strip = bar.glass().rect();
@@ -1361,15 +1410,20 @@ impl App {
             // The network glyph sits left of the clock ("Sat 5 Dec 12:05" is about 120 px) and the bell, the speaker left of it.
             DevPopover::Network => (strip.right - 200, strip.right - 168),
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
+            DevPopover::Battery => (strip.right - 264, strip.right - 232),
         };
         let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
         let (below, centred) = (crate::popup::Anchor::Below(item), crate::popup::Anchor::BelowCentred(item));
-        self.open_popover(match kind {
-            DevPopover::Calendar => crate::popover::Request::Calendar { anchor: centred },
-            DevPopover::About => crate::popover::Request::About { anchor: below },
-            DevPopover::Volume => crate::popover::Request::Volume { anchor: centred },
-            DevPopover::Network => crate::popover::Request::Network { anchor: centred },
-        });
+        self.open_popover_as(
+            match kind {
+                DevPopover::Calendar => crate::popover::Request::Calendar { anchor: centred },
+                DevPopover::About => crate::popover::Request::About { anchor: below },
+                DevPopover::Volume => crate::popover::Request::Volume { anchor: centred },
+                DevPopover::Network => crate::popover::Request::Network { anchor: centred },
+                DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
+            },
+            pinned,
+        );
     }
 
     // --- volume (M3) ---------------------------------------------------------------------------------------------
@@ -1517,8 +1571,8 @@ impl App {
 
     /// Everything that must end before the process does: watchers, bars (each takes its reservation back), windows.
     fn shutdown(&mut self) {
-        // First: the popup's windows must go while the thread's state is alive, not in its destructor.
-        crate::popup::dismiss();
+        // First: the popups' windows (pinned ones too) must go while the thread's state is alive, not in its destructor.
+        crate::popup::dismiss_all();
         self.watchers.stop();
         self.follow = Follow::default();
         self.apps = None;
@@ -1698,6 +1752,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         triggers: Some(Triggers::register(hwnd)),
         boot: None,
         boot_popover: dev.open_popover,
+        boot_pins: dev.pin_popovers.clone(),
         warm_slow_seen: false,
         ready: ReadyGate::default(),
         popup_dock: None,
