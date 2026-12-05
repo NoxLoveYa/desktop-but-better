@@ -12,7 +12,7 @@
 //! * The frame never contains our own glass.
 
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -91,6 +91,9 @@ pub struct SourceCounters {
     pub clean: AtomicU64,
     /// Frames whose texture was not the size of the region.
     pub size_mismatch: AtomicU64,
+    /// The capture item closed (the secure desktop, a UAC prompt, the mirror window gone): the session delivers
+    /// nothing more. The glass owner shows option B and tries again on its next trigger.
+    pub closed: AtomicBool,
 }
 
 impl SourceCounters {
@@ -102,6 +105,16 @@ impl SourceCounters {
     /// Frames published.
     pub fn published(&self) -> u64 {
         self.published.load(Ordering::Relaxed)
+    }
+
+    /// True once the capture item closed; cleared by [`reset_closed`](Self::reset_closed) when a new session starts.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// A new session starts: forget the closure of the one before.
+    pub fn reset_closed(&self) {
+        self.closed.store(false, Ordering::Release);
     }
 }
 
@@ -172,6 +185,16 @@ mod tests {
         c.os_frames.fetch_add(3, Ordering::Relaxed);
         c.published.fetch_add(2, Ordering::Relaxed);
         assert_eq!((c.os_frames(), c.published()), (3, 2));
+    }
+
+    #[test]
+    fn a_closed_capture_is_remembered_until_the_next_session() {
+        let c = SourceCounters::default();
+        assert!(!c.is_closed());
+        c.closed.store(true, Ordering::Release);
+        assert!(c.is_closed());
+        c.reset_closed();
+        assert!(!c.is_closed());
     }
 
     #[test]

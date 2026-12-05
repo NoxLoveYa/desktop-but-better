@@ -186,6 +186,19 @@ impl LayerDevice {
         )
     }
 
+    /// Switches `surface` to the present mode `request` asks for ([`PresentRequest::Mailbox`] while a live backdrop
+    /// refracts, [`PresentRequest::AutoVsync`] for the rare frames of option B), reconfiguring the swap chain only when
+    /// the mode actually changes. The returned choice says which mode the surface has now.
+    pub fn set_present_mode(&self, surface: &mut WindowSurface, request: PresentRequest) -> PresentChoice {
+        let caps = surface.surface.get_capabilities(&self.adapter);
+        let choice = choose_present_mode(request, &caps.present_modes);
+        if surface.config.present_mode != choice.used {
+            surface.config.present_mode = choice.used;
+            surface.reconfigure(&self.gpu.device);
+        }
+        choice
+    }
+
     fn finish(
         instance: wgpu::Instance,
         surface: wgpu::Surface<'static>,
