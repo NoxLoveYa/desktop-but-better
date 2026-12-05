@@ -202,6 +202,8 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
+        background: r.flag("background", d.background),
+        background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
     };
 
     let d = Dock::default();
@@ -282,6 +284,8 @@ pub fn to_value(s: &Settings) -> Value {
             "volume": s.top_bar.volume,
             "network": s.top_bar.network,
             "battery": s.top_bar.battery,
+            "background": s.top_bar.background,
+            "background_opacity": s.top_bar.background_opacity,
         },
         "dock": {
             "enabled": s.dock.enabled,
@@ -422,6 +426,22 @@ mod tests {
     }
 
     #[test]
+    fn the_top_bar_background_is_off_at_70_percent_and_a_file_can_set_both() {
+        let d = parse("{}").unwrap().settings.top_bar;
+        assert!(!d.background && d.background_opacity == 70);
+        let on = parse(r#"{"top_bar": {"background": true, "background_opacity": 40}}"#).unwrap();
+        assert!(on.settings.top_bar.background && on.settings.top_bar.background_opacity == 40 && on.warnings.is_empty());
+        assert_eq!(parse(&to_json(&on.settings)).unwrap().settings, on.settings, "round trip");
+        let text = to_json(&on.settings);
+        assert!(text.contains("\"background\": true") && text.contains("\"background_opacity\": 40"), "{text}");
+        assert_eq!(changed_keys(&Settings::default(), &on.settings), ["top_bar.background", "top_bar.background_opacity"]);
+        // Out of range is clamped with a warning; a wrong kind keeps the default.
+        let wild = parse(r#"{"top_bar": {"background_opacity": 250, "background": "yes"}}"#).unwrap();
+        assert_eq!((wild.settings.top_bar.background, wild.settings.top_bar.background_opacity), (false, 100));
+        assert_eq!(wild.warnings.len(), 2);
+    }
+
+    #[test]
     fn dock_monitor_names_are_primary_follow_and_all() {
         for (name, want) in [("primary", DockMonitor::Primary), ("follow", DockMonitor::Follow), ("all", DockMonitor::All)] {
             let p = parse(&format!(r#"{{"dock": {{"monitor": "{name}"}}}}"#)).unwrap();
@@ -449,7 +469,18 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.glass.opacity = 0.8;
         s.glass.edge_dark = 0.3;
-        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false, volume: false, network: false, battery: false };
+        s.top_bar = TopBar {
+            enabled: false,
+            scale: 1.25,
+            height_px: 40,
+            window_title: false,
+            notification_icon: false,
+            volume: false,
+            network: false,
+            battery: false,
+            background: true,
+            background_opacity: 35,
+        };
         s.dock = Dock {
             enabled: false,
             scale: 0.9,

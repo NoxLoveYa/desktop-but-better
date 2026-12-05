@@ -449,9 +449,10 @@ windows and states out; unit-tested with event scripts.
 | Item | M | How |
 |---|---|---|
 | Windows glyph | M1 | Our own vector drawing of four flat squares (12a, `Glyph::Windows`); no "dbb" text on the bar. Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). |
-| App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the clock. Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
-| Clock | M1 | Right group, `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
-| Notification icon | M1 | Right of the clock, at the far right edge. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
+| App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the centred clock (`top_bar/compose.rs`: 12 px gap at scale 1.0). Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
+| Clock | M1 | Centred on the bar's width (owner, 2026-12-05; on a narrow bar the right group gives up items first, from the one nearest the clock; a clock that would touch the logo is left out), `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
+| Notification icon | M1 | At the far right edge, right of the status items. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
+| Background (optional) | 2026-12-05 | `top_bar.background` (default off) adds one full-width glass piece to the bar window (`bar::window::place_flat`, `top_bar::compose::background_piece`: 2 px in from the window edges, radius 10 px at scale 1.0), made in the current `glass.mode`: option B (DWM sprite + overlay, as the dock) or refraction (the bar's own R1 source, started by the piece, so a bar without the background has no source). `top_bar.background_opacity` (0..100 %, default 70) multiplies `glass.opacity` for the top bars only (`bar::render::top_bar_look`). Text and glyph colour follow the glass scheme (`top_bar::style::resolve`: `look.scheme`, which refraction's auto scheme drives from the backdrop luma) instead of the wallpaper luma. The input window takes the mouse on the item plates only, never on the glass. Off: nothing of this exists. |
 | Tray | M3 | 6.5 |
 | Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
 
@@ -511,6 +512,8 @@ applies the difference. No polling.
 | `dock.windows_pins` | `[]` | `[string]` keys of the Windows pins the last sync put in `dock.pinned` (record, not a preference) | no |
 | `dock.unpinned` | `[]` | `[string]` keys of Windows pins the user removed from the dock (the sync does not re-add them) | no |
 | `top_bar.window_title`, `top_bar.notification_icon`, `top_bar.volume`, `top_bar.network`, `top_bar.battery` | true, true, true, true, true | bool | no |
+| `top_bar.background` | false | bool | Settings window, Top bar > Background ("Glass background") |
+| `top_bar.background_opacity` | 70 | 0..100 (percent, whole) | Settings window, Top bar > Background ("Opacity"; usable only while the background is on) |
 | `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
@@ -760,14 +763,16 @@ Automation for bars and menus, keyboard mode; a notification badge if a source e
 
 ## 12a. Visual direction (owner, 2026-12-04, from the mockup)
 
-- **Top bar: macOS style, no backgrounds** (changed by the owner, 2026-12-05; was three floating islands). A full-width
+- **Top bar: macOS style, no backgrounds** (changed by the owner, 2026-12-05; was three floating islands; the glass
+  background is an option, `top_bar.background`, 6.4). A full-width
   strip with no glass: monochrome glyphs and text directly over the wallpaper, a translucent rounded plate behind the
   hovered item (plate padding 7 px at scale 1.0, 8 px from the screen edge). The strip is `top_bar.height_px` times
   `top_bar.scale`; the window is exactly the strip and only the item plates take the mouse.
   - Left: Windows glyph + foreground app name (semibold) + window title (regular, `visual-design.md` §2).
-  - Right: clock, "Sat 5 Dec 12:05" style (`GetDateFormatEx` short day + day + short month, then the system time
-    format), regular weight, then the notification bell at the far edge; status items (volume, network, battery; M3)
-    and later the "show the Windows taskbar" button join this group.
+  - Middle: the clock, centred on the bar, "Sat 5 Dec 12:05" style (`GetDateFormatEx` short day + day + short month,
+    then the system time format), regular weight (owner, 2026-12-05).
+  - Right: status items (volume, network, battery; M3), then the notification bell at the far edge; later the "show the
+    Windows taskbar" button joins this group.
   - Text colour follows the wallpaper under the strip (`dbb_win::wallpaper`, `visual-design.md` §2).
 - **Start glyph: the Windows logo as our own drawing** (four flat squares, `dbb_win::glyph::Glyph::Windows`; not a
   Microsoft asset), no "dbb" text.

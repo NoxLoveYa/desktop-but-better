@@ -118,6 +118,13 @@ pub fn look(glass: &Glass, env: &Env) -> Look {
     }
 }
 
+/// The look of a top bar: the bars' look with the opacity of `top_bar.background_opacity` (percent) on top of
+/// `glass.opacity`, so 0 % shows no glass and 100 % is the glass the dock has. Without a background the opacity is
+/// not used (no piece), and the look is the bars' own.
+pub fn top_bar_look(look: Look, background_opacity: u32) -> Look {
+    Look { opacity: look.opacity * background_opacity.min(100) as f32 / 100.0, ..look }
+}
+
 /// A piece as the float rectangle the glass window takes.
 pub fn piece_rect(p: &Piece) -> RectF {
     RectF { x: p.rect.left as f32, y: p.rect.top as f32, w: p.rect.width() as f32, h: p.rect.height() as f32 }
@@ -182,6 +189,17 @@ mod tests {
         let hc = Env { high_contrast: Some([1.0, 1.0, 1.0]), ..off };
         assert_eq!(look(&g, &hc).paint, Paint::HighContrast([1.0, 1.0, 1.0]));
         assert_eq!(look(&g, &Env { high_contrast: Some([0.0; 3]), ..Env::default() }).paint, Paint::HighContrast([0.0; 3]));
+    }
+
+    #[test]
+    fn the_top_bar_opacity_is_a_percent_of_the_glass_opacity() {
+        let l = look(&Glass { opacity: 0.8, ..glass(Scheme::Dark) }, &Env::default());
+        assert_eq!(top_bar_look(l, 100), l, "100 % is the dock's look");
+        assert!((top_bar_look(l, 50).opacity - 0.4).abs() < 1e-6);
+        assert_eq!(top_bar_look(l, 0).opacity, 0.0);
+        assert_eq!(top_bar_look(l, 500), l, "a value past 100 counts as 100");
+        let faded = top_bar_look(l, 25);
+        assert_eq!((faded.scheme, faded.appearance, faded.paint, faded.scheme_auto), (l.scheme, l.appearance, l.paint, l.scheme_auto));
     }
 
     #[test]

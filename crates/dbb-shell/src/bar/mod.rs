@@ -52,8 +52,8 @@ pub fn reserve(bar: &mut window::BarWindow, monitor: Rect, thickness: i32, reser
     }
 }
 
-/// One piece of glass of a bar window: a rounded rectangle in window pixels. The dock has one; the top bar has none
-/// (it draws no glass, `BarWindow::place_flat`).
+/// One piece of glass of a bar window: a rounded rectangle in window pixels. The dock has one; the top bar has none, or
+/// one full-width strip while `top_bar.background` is on (`BarWindow::place_flat`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub rect: Rect,

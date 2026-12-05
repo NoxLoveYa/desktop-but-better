@@ -648,7 +648,7 @@ impl App {
         let corner = Rect { left: m.rect.left, top: m.rect.top, right: m.rect.left + 1, bottom: m.rect.top + 1 };
         match crate::trace::timed_with(|| format!("create {kind:?} on {device}"), || BarWindow::create(kind, device, &self.host, corner)) {
             Ok(mut bar) => {
-                bar.set_look(self.look());
+                bar.set_look(self.look_of(kind));
                 Some(bar)
             }
             Err(e) => {
@@ -1054,6 +1054,14 @@ impl App {
         render::look(&self.settings.glass, &self.glass_env)
     }
 
+    /// The look of a bar of `kind`: the same for all, except that a top bar's glass strip has its own opacity.
+    fn look_of(&self, kind: Kind) -> crate::glass_window::Look {
+        match kind {
+            Kind::TopBar => render::top_bar_look(self.look(), self.settings.top_bar.background_opacity),
+            Kind::Dock => self.look(),
+        }
+    }
+
     /// A system setting changed (transparency, theme, high contrast, animations) or the GPU device was lost: every bar
     /// takes the new look and draws again, and a GPU side that failed or was lost is built again.
     /// The power notification brought the energy-saver value. The registration's own first notification (and any repeat)
@@ -1088,11 +1096,12 @@ impl App {
             // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
         }
-        let look = self.look();
+        let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
         // The environment first (transparency, high contrast, energy saver may end refraction), then each bar's refresh,
         // which also retries a source that failed.
         self.sync_refraction();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            let look = if bar.kind() == Kind::TopBar { top_look } else { dock_look };
             let what = crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
         }
@@ -1372,9 +1381,9 @@ impl App {
             }
         }
         if plan.look {
-            let look = self.look();
+            let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
             for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-                bar.set_look(look);
+                bar.set_look(if bar.kind() == Kind::TopBar { top_look } else { dock_look });
             }
             // `glass.mode` is one of the keys: refraction starts or stops here.
             self.sync_refraction();
