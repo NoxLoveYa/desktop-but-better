@@ -58,6 +58,8 @@ pub struct App {
     secondary: bool,
     /// Dev switch (`--scroll-to`): scroll the page this far and keep the scroll bar shown.
     scroll_to: Option<u32>,
+    /// Dev switch (`--open-dropdown`): the row key whose dropdown opens at start.
+    open_dropdown: Option<String>,
     proxy: EventLoopProxy<UserEvent>,
     run: Option<Running>,
     /// Why the window could not be opened.
@@ -65,8 +67,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(page: Option<Page>, secondary: bool, scroll_to: Option<u32>, proxy: EventLoopProxy<UserEvent>) -> Self {
-        Self { page, secondary, scroll_to, proxy, run: None, failure: None }
+    pub fn new(
+        page: Option<Page>,
+        secondary: bool,
+        scroll_to: Option<u32>,
+        open_dropdown: Option<String>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Self {
+        Self { page, secondary, scroll_to, open_dropdown, proxy, run: None, failure: None }
     }
 }
 
@@ -81,6 +89,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(y) = self.scroll_to {
                     run.ui.scroll.dev_scroll_to(y as f32);
                 }
+                run.ui.dev_open = self.open_dropdown.take();
                 self.run = Some(run);
             }
             Err(e) => {

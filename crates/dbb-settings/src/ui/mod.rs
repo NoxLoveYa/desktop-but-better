@@ -1,6 +1,7 @@
 //! The window's content: a sidebar of pages and a scrolling page of cards of rows, drawn with egui over the glass. Nothing
 //! here writes a file or talks to Windows: a frame returns [`Action`]s and `app.rs` carries them out.
 
+pub mod dropdown;
 pub mod icons;
 pub mod pages;
 pub mod scrollbar;
@@ -66,11 +67,20 @@ pub struct UiState {
     pub clock_text: String,
     /// The page's overlay scroll bar.
     pub scroll: scrollbar::ScrollBar,
+    /// Dev switch (`--open-dropdown <key>`): the dropdown of this row opens by itself, once.
+    pub dev_open: Option<String>,
 }
 
 impl UiState {
     pub fn new(page: Page) -> Self {
-        Self { page, confirm_reset: false, clock_custom: false, clock_text: String::new(), scroll: scrollbar::ScrollBar::default() }
+        Self {
+            page,
+            confirm_reset: false,
+            clock_custom: false,
+            clock_text: String::new(),
+            scroll: scrollbar::ScrollBar::default(),
+            dev_open: None,
+        }
     }
 }
 
@@ -330,6 +340,8 @@ mod tests {
         for dark in [true, false] {
             for glass in [true, false] {
                 let ctx = egui::Context::default();
+                // One clock for all pages: egui's animations assume time never runs backwards.
+                let mut clock = 0.0;
                 theme::install(&ctx);
                 ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
                 let mut variants = vec![busy_settings(), Settings::default()];
@@ -344,8 +356,9 @@ mod tests {
                     for page in Page::ALL {
                         let mut state = UiState::new(page);
                         let mut last = (Vec::new(), Duration::MAX);
-                        for frame in 0..8 {
-                            last = run_frame(&ctx, &mut state, &view, f64::from(frame) * 0.5);
+                        for _ in 0..8 {
+                            clock += 0.5;
+                            last = run_frame(&ctx, &mut state, &view, clock);
                         }
                         assert!(last.0.is_empty(), "{page:?} dark={dark} glass={glass}: idle frame gave {:?}", last.0);
                         assert!(!last.1.is_zero(), "{page:?} dark={dark} glass={glass}: wants to repaint at once, idle");

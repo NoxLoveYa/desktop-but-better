@@ -3,9 +3,10 @@
 //! they are made; the shell reloads the file.
 //!
 //! Usage: `dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary]
-//! [--scroll-to <points>]`. A second launch brings the open window to the front (on that page). `--monitor secondary`
-//! opens the window on the second monitor and `--scroll-to` scrolls the page and keeps its scroll bar shown (dev switches
-//! for desktop checks that must stay off the main monitor and need no input).
+//! [--scroll-to <points>] [--open-dropdown <row key>]`. A second launch brings the open window to the front (on that
+//! page). `--monitor secondary` opens the window on the second monitor, `--scroll-to` scrolls the page and keeps its
+//! scroll bar shown and `--open-dropdown dock.hover_effect` opens that row's list (dev switches for desktop checks that
+//! must stay off the main monitor and need no input).
 //!
 //! Release builds have no console window; debug builds keep it for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -39,7 +40,7 @@ fn main() -> std::process::ExitCode {
     let parsed = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("dbb-settings: {e}\nusage: dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary] [--scroll-to <points>]");
+            eprintln!("dbb-settings: {e}\nusage: dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary] [--scroll-to <points>] [--open-dropdown <key>]");
             return ExitCode::from(2);
         }
     };
@@ -81,7 +82,7 @@ fn main() -> std::process::ExitCode {
     let proxy = event_loop.create_proxy();
     let _ = proxy_cell.set(proxy.clone());
 
-    let mut app = app::App::new(parsed.page, parsed.secondary_monitor, parsed.scroll_to, proxy);
+    let mut app = app::App::new(parsed.page, parsed.secondary_monitor, parsed.scroll_to, parsed.open_dropdown.clone(), proxy);
     let result = event_loop.run_app(&mut app);
     if let Err(e) = &result {
         log::error!("event loop: {e}");

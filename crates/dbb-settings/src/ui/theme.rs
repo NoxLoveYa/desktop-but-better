@@ -69,6 +69,11 @@ pub struct Palette {
     pub page: Color32,
     /// Popups (the open list of a dropdown) are opaque so the text stays readable over any backdrop.
     pub popup: Color32,
+    /// The list of a dropdown: a dark glass veil (about 85 %) so text stays readable over busy content, its hairline,
+    /// and the pill under the hovered row.
+    pub menu_fill: Color32,
+    pub menu_border: Color32,
+    pub menu_hover: Color32,
 }
 
 /// The toggle's "on" colour and the selection colour: #3d7bff.
@@ -101,6 +106,9 @@ pub fn palette(dark: bool) -> Palette {
             scroll_hot: Color32::from_white_alpha(128),
             page: Color32::from_rgb(30, 30, 35),
             popup: Color32::from_rgb(52, 52, 60),
+            menu_fill: Color32::from_rgba_unmultiplied(14, 14, 18, 217),
+            menu_border: Color32::from_white_alpha(26),
+            menu_hover: Color32::from_white_alpha(26),
         }
     } else {
         Palette {
@@ -126,6 +134,9 @@ pub fn palette(dark: bool) -> Palette {
             scroll_hot: Color32::from_black_alpha(128),
             page: Color32::from_rgb(238, 238, 243),
             popup: Color32::from_rgb(250, 250, 252),
+            menu_fill: Color32::from_rgba_unmultiplied(248, 248, 251, 224),
+            menu_border: Color32::from_black_alpha(36),
+            menu_hover: Color32::from_black_alpha(20),
         }
     }
 }

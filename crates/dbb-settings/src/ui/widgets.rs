@@ -2,13 +2,13 @@
 
 use dbb_config::Settings;
 use dbb_settings::rows::{get, is_enabled, ChoiceOpt, Control, Row, Value};
-use dbb_win::glyph::Glyph;
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
 
 use super::theme::{self, Palette};
-use super::{icons, Action, UiState};
+use super::dropdown::{self, Item};
+use super::{Action, UiState};
 
 /// Space between the two columns of a row.
 const GAP: f32 = 16.0;
@@ -140,10 +140,25 @@ fn control(ui: &mut Ui, pal: &Palette, state: &mut UiState, settings: &Settings,
         (Control::Slider { num, integer, decimals, ends, .. }, Value::Num(n)) => {
             slider(ui, pal, r, num.min..=num.max, *integer, *decimals, *ends, n, out);
         }
-        (Control::Choice(opts), Value::Name(name)) => choice(ui, pal, r.key, opts, &name, out),
-        (Control::Text { presets }, Value::Name(text)) => clock_text(ui, pal, state, r.key, presets, &text, out),
+        (Control::Choice(opts), Value::Name(name)) => {
+            let force = take_dev_open(state, r.key);
+            choice(ui, pal, r.key, opts, &name, force, out);
+        }
+        (Control::Text { presets }, Value::Name(text)) => {
+            let force = take_dev_open(state, r.key);
+            clock_text(ui, pal, state, r.key, presets, &text, force, out);
+        }
         _ => {}
     }
+}
+
+/// The `--open-dropdown <key>` dev switch: true once, for the dropdown of that row.
+fn take_dev_open(state: &mut UiState, key: &str) -> bool {
+    let hit = state.dev_open.as_deref() == Some(key);
+    if hit {
+        state.dev_open = None;
+    }
+    hit
 }
 
 /// A switch: a 34 by 18 pill with a knob that slides, the accent colour when on.
@@ -253,57 +268,54 @@ fn pill_scope<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// The chevron of a dropdown pill, one of our glyphs.
-fn chevron(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
-    icons::paint(ui, Glyph::ChevronDown, rect.center(), 12.0, visuals.fg_stroke.color.gamma_multiply(0.75));
-}
-
-fn choice(ui: &mut Ui, _pal: &Palette, key: &'static str, opts: &[ChoiceOpt], now: &str, out: &mut Vec<Action>) {
+fn choice(ui: &mut Ui, pal: &Palette, key: &'static str, opts: &[ChoiceOpt], now: &str, force_open: bool, out: &mut Vec<Action>) {
     let current = opts.iter().find(|o| o.name == now).map_or(now, |o| o.label);
-    let mut picked: &str = now;
-    pill_scope(ui, |ui| {
-        egui::ComboBox::from_id_salt(key).selected_text(current).width(146.0).icon(chevron).show_ui(ui, |ui| {
-            for o in opts {
-                let text = match o.note {
-                    Some(note) => format!("{} (in {note})", o.label),
-                    None => o.label.to_string(),
-                };
-                ui.add_enabled_ui(o.note.is_none(), |ui| ui.selectable_value(&mut picked, o.name, text));
-            }
-        });
-    });
-    if picked != now {
-        out.push(Action::Change { key, value: Value::Name(picked.to_string()), urgent: true });
+    let items: Vec<Item> = opts
+        .iter()
+        .map(|o| Item {
+            label: match o.note {
+                Some(note) => format!("{} (in {note})", o.label),
+                None => o.label.to_string(),
+            },
+            selected: o.name == now,
+            enabled: o.note.is_none(),
+        })
+        .collect();
+    if let Some(i) = dropdown::show(ui, pal, key, 146.0, current, &items, force_open) {
+        if opts[i].name != now {
+            out.push(Action::Change { key, value: Value::Name(opts[i].name.to_string()), urgent: true });
+        }
     }
 }
 
 /// The clock format: a list of ready-made formats and "Custom", which shows a field for a `GetTimeFormatEx` picture. The
 /// field is applied on Enter or when it loses focus, not on every key (a half-typed picture would show on the bar).
+#[allow(clippy::too_many_arguments)]
 fn clock_text(
     ui: &mut Ui,
-    _pal: &Palette,
+    pal: &Palette,
     state: &mut UiState,
     key: &'static str,
     presets: &[(&'static str, &'static str)],
     now: &str,
+    force_open: bool,
     out: &mut Vec<Action>,
 ) {
     let preset = presets.iter().find(|(v, _)| *v == now);
     let custom = preset.is_none() || state.clock_custom;
     let shown = if custom { "Custom" } else { preset.map_or("Custom", |(_, l)| *l) };
-    pill_scope(ui, |ui| {
-        egui::ComboBox::from_id_salt(key).selected_text(shown).width(130.0).icon(chevron).show_ui(ui, |ui| {
-            for (value, label) in presets {
-                if ui.selectable_label(!custom && now == *value, *label).clicked() {
-                    state.clock_custom = false;
-                    out.push(Action::Change { key, value: Value::Name((*value).to_string()), urgent: true });
-                }
+    let mut items: Vec<Item> =
+        presets.iter().map(|(value, label)| Item { label: (*label).to_string(), selected: !custom && now == *value, enabled: true }).collect();
+    items.push(Item { label: "Custom".to_string(), selected: custom, enabled: true });
+    if let Some(i) = dropdown::show(ui, pal, key, 130.0, shown, &items, force_open) {
+        match presets.get(i) {
+            Some((value, _)) => {
+                state.clock_custom = false;
+                out.push(Action::Change { key, value: Value::Name((*value).to_string()), urgent: true });
             }
-            if ui.selectable_label(custom, "Custom").clicked() {
-                state.clock_custom = true;
-            }
-        });
-    });
+            None => state.clock_custom = true,
+        }
+    }
     if custom {
         let edit = egui::TextEdit::singleline(&mut state.clock_text)
             .desired_width(110.0)

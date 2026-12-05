@@ -73,14 +73,16 @@ impl Page {
     }
 }
 
-/// The command line: `dbb-settings [--page <name>] [--monitor secondary] [--scroll-to <points>]`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The command line: `dbb-settings [--page <name>] [--monitor secondary] [--scroll-to <points>] [--open-dropdown <key>]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub page: Option<Page>,
     /// `--monitor secondary`: open on the second monitor (a dev switch).
     pub secondary_monitor: bool,
     /// `--scroll-to <points>`: scroll the page this far down and keep the scroll bar shown (a dev switch for captures).
     pub scroll_to: Option<u32>,
+    /// `--open-dropdown <row key>`: open that row's dropdown at start (a dev switch for captures).
+    pub open_dropdown: Option<String>,
 }
 
 /// Parses the arguments after the program name. `--page general` and `--page=general` both work; anything else is an
@@ -108,6 +110,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         };
         if let Some(v) = scroll {
             out.scroll_to = Some(v.parse().map_err(|_| format!("--scroll-to needs a whole number of points, not \"{v}\""))?);
+            continue;
+        }
+        let dropdown = if a == "--open-dropdown" {
+            Some(it.next().map(String::as_str).ok_or("--open-dropdown needs a row key (for example dock.hover_effect)")?)
+        } else {
+            a.strip_prefix("--open-dropdown=")
+        };
+        if let Some(k) = dropdown {
+            out.open_dropdown = Some(k.to_string());
             continue;
         }
         let value = if a == "--page" {
@@ -150,7 +161,9 @@ mod tests {
 
     #[test]
     fn page_argument_forms() {
-        assert_eq!(parse_args(&[]).unwrap(), Args { page: None, secondary_monitor: false, scroll_to: None });
+        assert_eq!(parse_args(&[]).unwrap(), Args::default());
+        assert_eq!(parse_args(&args(&["--open-dropdown", "dock.hover_effect"])).unwrap().open_dropdown.as_deref(), Some("dock.hover_effect"));
+        assert!(parse_args(&args(&["--open-dropdown"])).is_err());
         assert_eq!(parse_args(&args(&["--scroll-to", "300"])).unwrap().scroll_to, Some(300));
         assert_eq!(parse_args(&args(&["--scroll-to=0"])).unwrap().scroll_to, Some(0));
         assert!(parse_args(&args(&["--scroll-to"])).is_err());
