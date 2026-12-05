@@ -51,7 +51,7 @@ pub const TIMER_RUN_END: usize = 3;
 pub const TIMER_FOLLOW: usize = 4;
 /// `--sim-cursor`: the next step of the development cursor script.
 pub const TIMER_SIM_CURSOR: usize = 5;
-/// The GPU warm-up's deadline (`glass_window::WARM_DEADLINE_MS`): a one-shot, killed when the warm-up ends.
+/// The GPU warm-up's deadlines (`glass_window::WARM_SLOW_MS`, then `WARM_FATAL_MS`): a one-shot, killed when the warm-up ends.
 pub const TIMER_WARM_DEADLINE: usize = 6;
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);

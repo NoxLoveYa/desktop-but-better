@@ -47,6 +47,9 @@ use crate::dock::placement;
 use crate::dock::{wm as dock_wm, DockUi};
 use crate::fullscreen::{self, FullscreenState, Step, Watchers, RESTORE_DELAY_MS};
 use crate::guard::{GuardLink, EXIT_RESTART};
+
+/// The UI's exit code for "I cannot start": the guard counts a crash (`supervise::Supervisor`).
+const EXIT_FATAL: u32 = 1;
 use crate::monitors::{self, MonitorDesc, Policy};
 use crate::msgs::{self, *};
 use crate::reentry::{Serial, Tag};
@@ -123,6 +126,9 @@ enum Quit {
     Restart,
     /// The guard is gone; just leave.
     GuardGone,
+    /// The UI cannot start (the GPU warm-up is stuck): leave with exit code 1, the guard counts a crash, starts a new UI
+    /// or gives up and restores the taskbar.
+    Fatal,
 }
 
 struct App {
@@ -160,6 +166,30 @@ struct App {
     boot: Option<Boot>,
     /// `--open-popover`: opens when the first layout is done.
     boot_popover: Option<DevPopover>,
+    /// The first warm-up deadline (`WARM_SLOW_MS`) passed with the GPU still not ready.
+    warm_slow_seen: bool,
+    /// Whether the guard was told that a bar is visible (`DBB_UI_READY`, once).
+    ready: ReadyGate,
+}
+
+/// When the guard may hide the Windows taskbar, and that it is told once.
+#[derive(Default)]
+struct ReadyGate {
+    sent: bool,
+}
+
+impl ReadyGate {
+    /// `true` once: the first layout is over (`booting` false) and at least one bar is on the screen (`shown`), or no bar
+    /// is wanted at all (`nothing_to_show`: both disabled by the settings). Bars wanted but none made or shown (every
+    /// `create_bar` failed, explorer's tray hung) is not ready: the guard keeps the Windows taskbar, and its 90 s timeout
+    /// restarts the UI or gives up and restores.
+    fn poll(&mut self, booting: bool, nothing_to_show: bool, shown: usize) -> bool {
+        if self.sent || booting || !(nothing_to_show || shown > 0) {
+            return false;
+        }
+        self.sent = true;
+        true
+    }
 }
 
 /// Where the first layout of the bars stands.
@@ -225,6 +255,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if let Some(on) = unsafe { refraction_triggers::energy_saver_of(lp.0) } {
                     with_app(tag, move |a| a.on_energy_saver(on));
                 }
+            } else if let Some(resumed) = refraction_triggers::sleep_change(wp.0) {
+                // The GPU warm-up's deadlines do not count the time asleep.
+                with_app(tag, move |a| a.on_power_change(resumed));
             }
             // SAFETY: forwarding the message this procedure was called with (the default result is TRUE).
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -478,7 +511,7 @@ impl App {
         crate::trace::timed("create the bars", || self.reconcile_bars());
         if crate::glass_window::warming() {
             // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends (`on_system`) or fires.
-            unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_DEADLINE_MS, None) };
+            unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_SLOW_MS, None) };
         }
         self.boot = Some(Boot { next: 0, hung: false });
         msgs::post_boot();
@@ -648,6 +681,9 @@ impl App {
         }
         self.sync_guard();
         self.apply_z_order();
+        // A bar may show only now: after the hung retry, `TaskbarCreated`, a monitor change, or at the end of the first
+        // layout (`on_boot`). Nothing happens when the guard was told already.
+        self.report_ready();
     }
 
     /// One step of the first layout (`start_bars`): one bar per turn of the message loop, so the UI thread never holds
@@ -991,6 +1027,22 @@ impl App {
     }
 
     fn on_system(&mut self) {
+        use crate::glass_window::WarmFailure;
+        // A warm-up that failed is started again once; the second failure ends the UI (never a device made on this thread).
+        match crate::glass_window::settle_warm_failure() {
+            WarmFailure::None => {}
+            WarmFailure::Retried => {
+                self.warm_slow_seen = false;
+                // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
+                unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_SLOW_MS, None) };
+            }
+            WarmFailure::Failed => {
+                // SAFETY: our own window and timer id.
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+                self.quit(Quit::Fatal);
+                return;
+            }
+        }
         self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot), self.energy_saver);
         log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
         if !crate::glass_window::warming() {
@@ -1011,17 +1063,72 @@ impl App {
         self.sync_animations();
         // The end of the GPU warm-up lands here too: a popup opened meanwhile draws its overlay now.
         crate::popup::redraw();
+        self.report_ready();
         self.open_boot_popover();
     }
 
-    /// The GPU warm-up did not end in time: the windows stop waiting and make their own device on this thread (a driver
-    /// that really hangs then hangs where the guard's `WM_NULL` check sees it).
+    /// The GPU warm-up is still running at a deadline. A slow one (a cold driver cache took 17.5 s) is waited for off the
+    /// UI thread, never replaced by a device made here: the UI thread must keep answering the guard's `WM_NULL` check
+    /// and explorer's messages. Meanwhile the guard keeps the Windows taskbar, because it hides it only when a bar is
+    /// visible (`report_ready`). One that is stuck ends the UI with an error: the guard starts a new one or gives up.
     fn on_warm_deadline(&mut self) {
+        use crate::glass_window::WarmStep;
         // SAFETY: our own window and timer id.
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
-        if crate::glass_window::abandon_warm_up() {
-            log::warn!("GPU warm-up still running after {} ms: the windows make their own device", crate::glass_window::WARM_DEADLINE_MS);
-            self.on_system();
+        match crate::glass_window::warm_step(crate::glass_window::warming(), self.warm_slow_seen) {
+            WarmStep::Over => {}
+            WarmStep::Slow { rearm_ms } => {
+                self.warm_slow_seen = true;
+                log::warn!(
+                    "GPU warm-up still running after {} ms: waiting for it off the UI thread; the Windows taskbar stays until a bar shows",
+                    crate::glass_window::WARM_SLOW_MS
+                );
+                // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends (`on_system`) or fires.
+                unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, rearm_ms, None) };
+            }
+            WarmStep::Fatal => {
+                log::error!("GPU warm-up still running after {} ms: it is stuck; the UI leaves", crate::glass_window::WARM_FATAL_MS);
+                crate::glass_window::abandon_warm_up();
+                self.quit(Quit::Fatal);
+            }
+        }
+    }
+
+    /// The machine goes to sleep or wakes up. The time spent asleep is not the warm-up's: the deadlines start over
+    /// (`warm_restart`), at the suspend (no timer fires on the way down) and again at the resume.
+    fn on_power_change(&mut self, resumed: bool) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+        if !resumed {
+            return;
+        }
+        if let Some(ms) = crate::glass_window::warm_restart(crate::glass_window::warming()) {
+            self.warm_slow_seen = false;
+            // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
+            unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, ms, None) };
+        }
+    }
+
+    /// `DBB_UI_READY`, once: a bar is on the screen (or there is none to show), so the guard may hide the Windows
+    /// taskbar. Until then it keeps it: a cold GPU start can take 20 s without any bar.
+    ///
+    /// Called wherever a bar can appear: the end of every layout (`finish_layout`: the first one, a retry after explorer
+    /// hung, `TaskbarCreated`, a monitor change) and the end of the GPU warm-up (`on_system`). "None to show" is what the
+    /// settings and monitors ask for (`monitors::wanted`), not how many bars exist: a bar that could not be made is not
+    /// "none wanted". Without any monitor nothing can show either, so that is not ready.
+    fn report_ready(&mut self) {
+        if self.ready.sent {
+            return;
+        }
+        let dock_now = self.docks.first().map(|d| d.device.as_str());
+        let nothing_to_show = monitors::none_wanted(&self.monitors, &self.policy(), dock_now);
+        let shown = self.top_bars.iter().chain(self.docks.iter()).filter(|b| b.is_shown()).count();
+        if !self.ready.poll(self.boot.is_some(), nothing_to_show, shown) {
+            return;
+        }
+        crate::trace::mark("a bar is visible: the guard may hide the Windows taskbar");
+        if let Some(g) = &self.guard {
+            g.ui_ready(self.hwnd.0 as isize);
         }
     }
 
@@ -1173,6 +1280,7 @@ impl App {
             }
             Quit::Restart => self.exit_code = EXIT_RESTART,
             Quit::GuardGone => log::warn!("the guard exited; the UI leaves"),
+            Quit::Fatal => self.exit_code = EXIT_FATAL,
         }
         // SAFETY: a plain call; ends the message loop of this thread.
         unsafe { PostQuitMessage(0) };
@@ -1356,6 +1464,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         _triggers: Some(Triggers::register(hwnd)),
         boot: None,
         boot_popover: dev.open_popover,
+        warm_slow_seen: false,
+        ready: ReadyGate::default(),
     };
     APP.with(|serial| serial.set(app));
     with_app(LOOP_WAKE, move |a| {
@@ -1381,4 +1491,53 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     // SAFETY: our window, destroyed once, after the bars are gone.
     let _ = unsafe { DestroyWindow(hwnd) };
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_taskbar_goes_only_when_a_bar_is_visible_or_there_is_none_to_wait_for() {
+        // A slow GPU start: bars are wanted, none is shown (strips reserved, nothing drawn): the Windows taskbar stays.
+        assert!(!ReadyGate::default().poll(false, false, 0));
+        // The first bar showed: the guard may hide it (one monitor ready is enough).
+        assert!(ReadyGate::default().poll(false, false, 1));
+        assert!(ReadyGate::default().poll(false, false, 2));
+        // `top_bar.enabled` and `dock.enabled` both off: nothing will ever show.
+        assert!(ReadyGate::default().poll(false, true, 0));
+        // The first layout is not over.
+        assert!(!ReadyGate::default().poll(true, false, 1));
+        assert!(!ReadyGate::default().poll(true, true, 0));
+    }
+
+    #[test]
+    fn bars_wanted_but_none_made_are_not_ready() {
+        // Every `create_bar` failed (or the monitors are gone): 0 bars exist, but the settings want some. Not "both
+        // disabled": the Windows taskbar stays, the guard's 90 s timeout restarts the UI or restores for good.
+        let mut gate = ReadyGate::default();
+        assert!(!gate.poll(false, false, 0));
+        assert!(!gate.sent);
+    }
+
+    #[test]
+    fn a_bar_shown_by_a_later_layout_sends_ready_once() {
+        let mut gate = ReadyGate::default();
+        // The end of the first layout: explorer hung, no bar is placed or shown.
+        assert!(!gate.poll(false, false, 0));
+        // The 1 s retry (or TaskbarCreated, a monitor change, the end of the warm-up) shows one.
+        assert!(gate.poll(false, false, 1));
+        // Every later layout asks again: nothing more goes out.
+        assert!(!gate.poll(false, false, 1));
+        assert!(!gate.poll(false, false, 2));
+    }
+
+
+    #[test]
+    fn a_fatal_exit_is_an_abnormal_one_for_the_guard() {
+        use dbb_taskbar::supervise::{Action, Supervisor};
+        assert_ne!(EXIT_FATAL, 0);
+        assert_ne!(EXIT_FATAL, EXIT_RESTART, "a restart request is not counted; a stuck start must be");
+        assert!(matches!(Supervisor::new().on_exit(0, EXIT_FATAL, 60_000), Action::Respawn { counted: true, .. }));
+    }
 }

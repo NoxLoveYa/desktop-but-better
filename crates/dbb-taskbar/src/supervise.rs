@@ -17,6 +17,10 @@ pub const MSG_APPBAR_DEL: &str = "DBB_APPBAR_DEL";
 pub const MSG_APPBAR_CHANGED: &str = "DBB_APPBAR_CHANGED";
 pub const MSG_QUIT_ALL: &str = "DBB_QUIT_ALL";
 pub const MSG_REVEAL_TASKBAR: &str = "DBB_REVEAL_TASKBAR";
+/// Posted by the UI once at least one of its bars is visible (or it has none to show). Until then the guard keeps the
+/// Windows taskbar shown (3.7). `wParam` = the HWND of the UI's hidden app window (`App::hwnd`, not a bar; the guard
+/// checks its process).
+pub const MSG_UI_READY: &str = "DBB_UI_READY";
 
 /// File name of the UI, looked up next to `dbb.exe`.
 pub const SHELL_EXE: &str = "dbb-shell.exe";
@@ -80,6 +84,7 @@ pub struct UiMessageIds {
     pub appbar_changed: u32,
     pub quit_all: u32,
     pub reveal_taskbar: u32,
+    pub ui_ready: u32,
 }
 
 /// `wParam` of `DBB_REVEAL_TASKBAR` for "show, and focus the taskbar on the monitor of the point in `lParam`". 1 is
@@ -120,6 +125,9 @@ pub enum UiMsg {
     /// the focus), [`REVEAL_ON_POINT`] = show it and focus the taskbar on the monitor of the point in `lParam`
     /// ([`pack_point`]).
     RevealTaskbar { on: bool, point: Option<Point> },
+    /// `DBB_UI_READY`: `wParam` = HWND of the UI's hidden app window (not a bar); the UI shows something now, so the
+    /// Windows taskbar may go.
+    UiReady(isize),
     /// Not a message of the UI: the foreground hook (installed only during a reveal) saw this window take the
     /// foreground. Posted by the hook callback, so it never touches the guard's state itself.
     Foreground(isize),
@@ -143,6 +151,8 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
     } else if is(ids.reveal_taskbar) {
         let point = (wparam == REVEAL_ON_POINT).then(|| unpack_point(lparam));
         Some(UiMsg::RevealTaskbar { on: wparam != 0, point })
+    } else if is(ids.ui_ready) {
+        Some(UiMsg::UiReady(wparam as isize))
     } else if msg == WM_APP_FOREGROUND {
         Some(UiMsg::Foreground(wparam as isize))
     } else if msg == WM_APP_UI_HANG_RESULT {
@@ -200,6 +210,79 @@ impl BarSet {
     }
 }
 
+/// A UI that was started has this long to show its first bar (`DBB_UI_READY`) before the guard terminates it (3.7). The
+/// UI gives up on its own earlier (60 s, `dbb-shell`'s `WARM_FATAL_MS`); this is the backstop for one that cannot, a
+/// thread stuck in a driver call. A cold GPU driver cache was measured at 17.5 s.
+pub const UI_READY_TIMEOUT_MS: u64 = 90_000;
+
+/// Whether the guard waits for the UI to show something before it hides the Windows taskbar (3.7). The taskbar is the
+/// user's only taskbar until a dbb bar is visible, so hide sweeps are paused meanwhile: a slow GPU start, a UI that
+/// crashed and waits for its respawn, or one that never shows anything all leave the Windows taskbar usable.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum UiWait {
+    /// No UI (guard only), or it said it is ready: the guard hides.
+    #[default]
+    Off,
+    /// The UI exited, or its start did not show anything in time: no UI runs, or it is being terminated.
+    Down,
+    /// The UI process started at `deadline - UI_READY_TIMEOUT_MS` and has not shown a bar yet.
+    Starting { deadline: u64 },
+}
+
+impl UiWait {
+    /// The UI process started at `now`.
+    pub fn started(&mut self, now: u64) {
+        *self = Self::Starting { deadline: now.saturating_add(UI_READY_TIMEOUT_MS) };
+    }
+
+    /// The machine woke up at `now`. `GetTickCount64` counts the time asleep, so a sleep during the UI's start would end
+    /// the 90 s at the resume and kill a healthy UI: the wait starts over. Nothing changes without a UI that is starting.
+    pub fn resumed(&mut self, now: u64) {
+        if matches!(self, Self::Starting { .. }) {
+            self.started(now);
+        }
+    }
+
+    /// The UI process is gone (exit, crash, kill): the taskbar is needed until the next one shows a bar.
+    pub fn down(&mut self) {
+        *self = Self::Down;
+    }
+
+    /// `DBB_UI_READY`: `true` when a started UI was awaited (the guard may hide now). Without a running, unready UI it
+    /// changes nothing (a late message of a UI that is being terminated).
+    pub fn ready(&mut self) -> bool {
+        if matches!(self, Self::Starting { .. }) {
+            *self = Self::Off;
+            return true;
+        }
+        false
+    }
+
+    /// Hide sweeps are paused.
+    pub fn is_waiting(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// When the UI must have shown a bar by; `None` without a running, unready UI.
+    pub fn deadline(&self) -> Option<u64> {
+        match self {
+            Self::Starting { deadline } => Some(*deadline),
+            _ => None,
+        }
+    }
+
+    /// `true` once, when the deadline passed: terminate the UI (its exit makes the respawn policy decide).
+    pub fn expire(&mut self, now: u64) -> bool {
+        match *self {
+            Self::Starting { deadline } if now >= deadline => {
+                *self = Self::Down;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Minimum time between two hang checks. User-intent events come in bursts (a taskbar re-show fires several).
 pub const HANG_CHECK_MIN_INTERVAL_MS: u64 = 5_000;
 /// `SendMessageTimeoutW` timeout of the hang check (3.4).
@@ -243,7 +326,7 @@ mod tests {
     use super::*;
 
     const IDS: UiMessageIds =
-        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005 };
+        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005, ui_ready: 0xC006 };
 
     fn respawn(delay_ms: u64) -> Action {
         Action::Respawn { delay_ms, counted: true }
@@ -345,8 +428,75 @@ mod tests {
         assert_eq!(decode_ui_message(IDS, 0xC004, 9, l), Some(UiMsg::RevealTaskbar { on: true, point: None }));
         assert_eq!(decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0), Some(UiMsg::Foreground(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC006, 1, 0), None);
+        assert_eq!(decode_ui_message(IDS, 0xC006, 0x1234, 0), Some(UiMsg::UiReady(0x1234)));
+        assert_eq!(decode_ui_message(IDS, 0xC007, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
+    }
+
+    #[test]
+    fn a_started_ui_is_awaited_until_it_says_ready() {
+        let mut w = UiWait::default();
+        assert!(!w.is_waiting(), "no UI (guard only): the guard hides at once");
+        assert!(!w.ready());
+        w.started(1_000);
+        assert!(w.is_waiting());
+        assert_eq!(w.deadline(), Some(1_000 + UI_READY_TIMEOUT_MS));
+        assert!(w.ready());
+        assert!(!w.is_waiting());
+        assert_eq!(w.deadline(), None);
+        assert!(!w.ready(), "a second message changes nothing");
+    }
+
+    #[test]
+    fn a_ui_that_is_gone_is_awaited_without_a_deadline_and_its_late_message_is_ignored() {
+        let mut w = UiWait::default();
+        w.started(0);
+        w.down();
+        assert!(w.is_waiting());
+        assert_eq!(w.deadline(), None);
+        assert!(!w.ready(), "no UI runs: a message in flight from the dead one does not end the wait");
+        assert!(w.is_waiting());
+        w.started(5_000);
+        assert!(w.ready(), "the next UI ends it");
+    }
+
+    #[test]
+    fn a_sleep_during_the_start_does_not_count_against_the_ui() {
+        let mut w = UiWait::default();
+        w.resumed(5_000);
+        assert!(!w.is_waiting(), "no UI: nothing to restart");
+        w.started(1_000);
+        // Slept from 2 s to 600 s: without the restart the deadline (91 s) would have passed.
+        w.resumed(600_000);
+        assert_eq!(w.deadline(), Some(600_000 + UI_READY_TIMEOUT_MS));
+        assert!(!w.expire(600_000 + UI_READY_TIMEOUT_MS - 1));
+        // A UI that is down or ready is not touched.
+        let mut down = UiWait::default();
+        down.started(0);
+        down.down();
+        down.resumed(10);
+        assert_eq!(down.deadline(), None);
+        let mut ready = UiWait::default();
+        ready.started(0);
+        ready.ready();
+        ready.resumed(10);
+        assert!(!ready.is_waiting());
+    }
+
+    #[test]
+    fn a_ui_that_never_shows_a_bar_expires_once() {
+        let mut w = UiWait::default();
+        w.started(100);
+        assert!(!w.expire(100 + UI_READY_TIMEOUT_MS - 1));
+        assert!(w.expire(100 + UI_READY_TIMEOUT_MS));
+        assert!(w.is_waiting(), "the taskbar stays until a UI shows something");
+        assert!(!w.expire(u64::MAX), "once");
+        assert_eq!(w.deadline(), None);
+        // A UI that was ready is never terminated by this.
+        let mut w = UiWait::default();
+        w.started(0);
+        w.ready();
+        assert!(!w.expire(u64::MAX));
     }
 
     #[test]

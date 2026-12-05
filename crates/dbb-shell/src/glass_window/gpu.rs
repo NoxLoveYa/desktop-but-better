@@ -142,16 +142,55 @@ enum Warm<T> {
     Idle,
     Running,
     Ready(Result<T, String>),
-    /// The UI thread stopped waiting (the deadline passed, or the app is shutting down): windows make their own device,
-    /// and a worker that finishes later drops what it made.
+    /// The UI is leaving (the warm-up was stuck, or the app is shutting down): a worker that finishes later drops what it
+    /// made.
     Abandoned,
+    /// The warm-up failed and its retries are used up: no device is made on the UI thread, the app leaves
+    /// ([`warm_failed`]).
+    Failed,
 }
 
 static WARM: Mutex<Warm<Box<Shared>>> = Mutex::new(Warm::Idle);
 
-/// How long the windows wait for the warm-up before they stop waiting (`App::on_warm_deadline`). A healthy warm-up takes
-/// about 0.3 s; the deadline only matters when a driver call hangs or the worker died.
-pub const WARM_DEADLINE_MS: u32 = 4000;
+/// How many times a failed warm-up is started again on the worker thread before the UI gives up.
+const WARM_RETRIES: u8 = 1;
+static WARM_RETRIES_LEFT: AtomicU8 = AtomicU8::new(WARM_RETRIES);
+
+/// A warm-up that runs this long is slow (`App::on_warm_deadline`): it is logged once and the windows keep waiting off
+/// the UI thread. A healthy warm-up takes about 0.3 s; a cold driver cache took 17.5 s once. The guard keeps the Windows
+/// taskbar meanwhile: it hides it only when a bar is visible (docs/shell-design.md 3.7).
+pub const WARM_SLOW_MS: u32 = 4000;
+
+/// A warm-up that runs this long is stuck, not slow: the UI leaves with an error exit and the guard starts a new one or
+/// gives up and restores the taskbar.
+pub const WARM_FATAL_MS: u32 = 60_000;
+const _: () = assert!(WARM_SLOW_MS < WARM_FATAL_MS);
+
+/// What the warm-up's deadline timer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmStep {
+    /// The warm-up ended: nothing to do.
+    Over,
+    /// Still running at [`WARM_SLOW_MS`]: log it, check again in `rearm_ms`.
+    Slow { rearm_ms: u32 },
+    /// Still running at [`WARM_FATAL_MS`]: leave with an error.
+    Fatal,
+}
+
+/// The deadline timer fired. `slow_seen`: the first deadline passed already.
+pub fn warm_step(running: bool, slow_seen: bool) -> WarmStep {
+    match (running, slow_seen) {
+        (false, _) => WarmStep::Over,
+        (true, false) => WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS },
+        (true, true) => WarmStep::Fatal,
+    }
+}
+
+/// The machine slept or woke while the warm-up ran: the time it slept is not the warm-up's, so the deadlines start over
+/// (`Some(first deadline)` while it runs). Without it a sleep during a slow start ends the UI at the resume.
+pub fn warm_restart(running: bool) -> Option<u32> {
+    running.then_some(WARM_SLOW_MS)
+}
 
 /// The worker's result goes into the slot; `false` when the slot was abandoned (the caller drops `made`).
 fn store<T>(slot: &Mutex<Warm<T>>, made: Result<T, String>) -> bool {
@@ -178,19 +217,50 @@ fn abandon<T>(slot: &Mutex<Warm<T>>) -> bool {
     false
 }
 
-/// The finished device, once. A failed warm-up gives nothing; a running, idle or abandoned slot is left as it is.
+/// The finished device, once. A failed warm-up gives nothing and stays in the slot for [`failure`]; a running, idle,
+/// abandoned or failed slot is left as it is.
 fn take<T>(slot: &Mutex<Warm<T>>) -> Option<T> {
     let mut w = slot.lock().ok()?;
     match std::mem::replace(&mut *w, Warm::Idle) {
         Warm::Ready(Ok(made)) => Some(made),
-        Warm::Ready(Err(e)) => {
-            log::warn!("GPU warm-up failed: {e}; making the device on the first draw");
-            None
-        }
         other => {
             *w = other;
             None
         }
+    }
+}
+
+/// What a failed warm-up asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmFailure {
+    /// No failure to handle.
+    None,
+    /// The slot is `Running` again: the caller starts the worker once more.
+    Retried,
+    /// Retries used up: the slot stays `Failed`.
+    Failed,
+}
+
+/// Handles a failed result (`Ready(Err)`, a worker that errored, panicked or never started): a retry while `retries`
+/// lasts, else `Failed`. A UI thread never builds the device itself: that is the very call that can block for 20 s.
+fn failure<T>(slot: &Mutex<Warm<T>>, retries: &AtomicU8) -> WarmFailure {
+    let Ok(mut w) = slot.lock() else { return WarmFailure::None };
+    match &*w {
+        Warm::Ready(Err(e)) => {
+            let left = retries.load(Ordering::SeqCst);
+            if left > 0 {
+                retries.store(left - 1, Ordering::SeqCst);
+                log::warn!("GPU warm-up failed: {e}; starting it again");
+                *w = Warm::Running;
+                WarmFailure::Retried
+            } else {
+                log::error!("GPU warm-up failed again: {e}; the UI leaves");
+                *w = Warm::Failed;
+                WarmFailure::Failed
+            }
+        }
+        Warm::Failed => WarmFailure::Failed,
+        _ => WarmFailure::None,
     }
 }
 
@@ -210,7 +280,7 @@ impl<'a, T> Finisher<'a, T> {
     fn finish(mut self, made: Result<T, String>) {
         self.done = true;
         if !store(self.slot, made) {
-            log::warn!("GPU warm-up finished after the windows stopped waiting: its device is dropped");
+            log::warn!("GPU warm-up finished after the UI stopped waiting: its device is dropped");
         }
         (self.notify)();
     }
@@ -228,11 +298,18 @@ impl<T> Drop for Finisher<'_, T> {
 /// Starts making the instance, adapter, device and pipelines on a worker thread (about 0.3 s, most of it in the driver).
 /// The windows are created and laid out meanwhile; their first draw takes the result (`acquire`), and a window that
 /// asks before it is ready waits ([`warming`]) and is redrawn by the `WM_APP_SYSTEM` the worker posts when it is done.
-/// A warm-up that does not end in [`WARM_DEADLINE_MS`] is abandoned ([`abandon_warm_up`]).
+/// A warm-up never makes the UI thread call the driver: it is waited for off-thread ([`warm_step`]) and abandoned
+/// ([`abandon_warm_up`]) only when the UI leaves because it is stuck. One that fails (an error, a panic, no thread) is
+/// started once more ([`failure`]); the second failure ends the UI too ([`warm_failed`]).
 pub fn warm_up() {
     if let Ok(mut w) = WARM.lock() {
         *w = Warm::Running;
     }
+    start_worker();
+}
+
+/// The worker thread of a warm-up whose slot is `Running`. A thread that cannot start is a failed warm-up.
+fn start_worker() {
     let started = std::thread::Builder::new().name("gpu-warm".into()).spawn(|| {
         let finisher = Finisher::new(&WARM, crate::msgs::post_system);
         let made = crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
@@ -241,10 +318,8 @@ pub fn warm_up() {
         finisher.finish(made);
     });
     if let Err(e) = started {
-        log::warn!("GPU warm-up thread: {e}; the device is made on the first draw");
-        if let Ok(mut w) = WARM.lock() {
-            *w = Warm::Idle;
-        }
+        store(&WARM, Err(format!("thread: {e}")));
+        crate::msgs::post_system();
     }
 }
 
@@ -253,8 +328,23 @@ pub fn warming() -> bool {
     is_running(&WARM)
 }
 
-/// The warm-up did not end in time: windows stop waiting and make their device on the UI thread (a driver that really
-/// hangs then hangs where the guard's `WM_NULL` check sees it). `true` when it was still running.
+/// A failed warm-up not handled yet, or one handled without a retry left.
+fn has_failed<T>(slot: &Mutex<Warm<T>>) -> bool {
+    slot.lock().is_ok_and(|w| matches!(*w, Warm::Ready(Err(_)) | Warm::Failed))
+}
+
+/// `App::on_system`: a failed warm-up is started again once on the worker ([`WarmFailure::Retried`]); the second failure
+/// is [`WarmFailure::Failed`], and the app leaves.
+pub fn settle_warm_failure() -> WarmFailure {
+    let outcome = failure(&WARM, &WARM_RETRIES_LEFT);
+    if outcome == WarmFailure::Retried {
+        start_worker();
+    }
+    outcome
+}
+
+/// The warm-up is stuck and the UI is leaving: a worker that finishes later drops what it made. `true` when it was still
+/// running.
 pub fn abandon_warm_up() -> bool {
     abandon(&WARM)
 }
@@ -268,6 +358,11 @@ fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Windo
     }
     if warming() {
         return Err("the GPU is still warming up".into());
+    }
+    // A failed warm-up is never replaced by a device made on this thread (that call can block for 20 s): the app starts
+    // it again, or leaves (`settle_warm_failure`, from the `WM_APP_SYSTEM` the worker posts).
+    if has_failed(&WARM) {
+        return Err("the GPU warm-up failed".into());
     }
     // The warm device was made without a surface: this is the first time it meets one. A surface it cannot make
     // (format, alpha mode, adapter that cannot present) sends the window to the old path with a device of its own.
@@ -1068,12 +1163,63 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_warm_up_hands_over_nothing() {
+    fn a_failed_warm_up_is_retried_once_then_fails_and_never_hands_over_a_device() {
         let slot = running();
+        let retries = AtomicU8::new(1);
+        assert_eq!(failure(&slot, &retries), WarmFailure::None, "running: nothing failed");
         assert!(store(&slot, Err("no adapter".into())));
         assert!(!is_running(&slot), "failed or not, the wait is over");
-        assert_eq!(take(&slot), None, "no device: the window makes its own");
-        assert!(matches!(*slot.lock().unwrap(), Warm::Idle));
+        assert!(has_failed(&slot), "windows do not build a device of their own meanwhile");
+        assert_eq!(take(&slot), None, "no device handed over");
+        assert!(has_failed(&slot), "take leaves the failure for the app");
+
+        assert_eq!(failure(&slot, &retries), WarmFailure::Retried);
+        assert!(is_running(&slot), "the worker runs again: windows wait");
+        assert_eq!(failure(&slot, &retries), WarmFailure::None, "one retry per failure");
+
+        assert!(store(&slot, Err("no adapter".into())));
+        assert_eq!(failure(&slot, &retries), WarmFailure::Failed, "the second failure ends the UI");
+        assert!(has_failed(&slot) && !is_running(&slot));
+        assert_eq!(failure(&slot, &retries), WarmFailure::Failed, "and stays failed");
+        assert_eq!(take(&slot), None);
+    }
+
+    #[test]
+    fn a_retried_warm_up_that_succeeds_hands_over_its_device() {
+        let slot = running();
+        let retries = AtomicU8::new(1);
+        assert!(store(&slot, Err("driver".into())));
+        assert_eq!(failure(&slot, &retries), WarmFailure::Retried);
+        assert!(store(&slot, Ok(4)));
+        assert!(!has_failed(&slot));
+        assert_eq!(take(&slot), Some(4));
+    }
+
+    #[test]
+    fn the_deadlines_start_over_when_the_machine_sleeps_or_wakes_during_a_warm_up() {
+        assert_eq!(warm_restart(true), Some(WARM_SLOW_MS));
+        assert_eq!(warm_restart(false), None, "nothing to restart once it ended");
+    }
+
+    #[test]
+    fn a_slow_warm_up_is_waited_for_then_stuck_ends_the_ui_and_a_finished_one_is_left_alone() {
+        // The first deadline of a start with a cold driver cache: log it, keep waiting for the rest of the 60 s.
+        assert_eq!(warm_step(true, false), WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS });
+        // The second: stuck. Never "build the device on the UI thread": the only ways out are the result or the exit.
+        assert_eq!(warm_step(true, true), WarmStep::Fatal);
+        // Finished at any point (even right before the timer fired): nothing happens.
+        assert_eq!(warm_step(false, false), WarmStep::Over);
+        assert_eq!(warm_step(false, true), WarmStep::Over);
+    }
+
+    #[test]
+    fn a_slow_result_is_still_taken_after_the_slow_deadline() {
+        // 17.5 s on the worker: the wait is not abandoned at the first deadline, so the device is used.
+        let slot = running();
+        assert!(is_running(&slot), "still waiting after the slow deadline");
+        assert!(store(&slot, Ok(7)));
+        assert!(!is_running(&slot));
+        assert_eq!(take(&slot), Some(7));
     }
 
     #[test]
@@ -1123,6 +1269,7 @@ mod tests {
         assert!(matches!(&*slot.lock().unwrap(), Warm::Ready(Err(e)) if e == "panicked"));
         assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1, "and the UI was told");
         assert_eq!(take(&slot), None);
+        assert!(has_failed(&slot), "a panic is a failed warm-up");
     }
 
     #[test]
