@@ -100,6 +100,11 @@ impl SlotTable {
         self.slots[slot].phase = Phase::Free;
     }
 
+    /// A published frame waits for the reader.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The reader takes the newest frame.
     pub fn take(&mut self) -> Option<Pending> {
         let p = self.pending.take()?;

@@ -346,37 +346,42 @@ impl GlassWindow {
     /// through this). Draws when the model changed or a new backdrop frame arrived.
     fn draw_frame(&mut self) -> bool {
         self.check_device();
-        if !self.dirty && !self.backdrop_new {
+        if !self.dirty && !self.backdrop_new && !self.sprites_stale {
             return false;
         }
         let model_changed = self.dirty || self.sprites_stale;
         self.dirty = false;
         self.backdrop_new = false;
         let presented = self.draw_overlay();
-        // The first refraction frame is on screen: the DWM sprites can go.
-        let first_shown = presented && self.refraction.live() && !self.refraction.shown();
-        if first_shown {
-            self.refraction.set_shown(true);
+        // The first refraction frame is on screen: the DWM sprites go one compositor frame later, not in this commit
+        // (`hide_sprites`), so a frame DWM composes before the overlay's one is not left without glass.
+        if presented && self.refraction.schedule_hide(std::time::Instant::now(), self.frame_delay()) {
+            crate::msgs::post_backdrop();
         }
         // Hidden sprites need nothing while refraction runs: no composition work per frame.
-        let sprites_matter = !self.refraction.hides_sprites() || first_shown || self.sprites_stale;
-        if (model_changed || first_shown) && sprites_matter {
-            self.sprites_stale = false;
-            let result = self.sync_sprites();
-            if let Some(t) = &self.target {
-                if let Err(e) = t.commit() {
-                    self.report(format!("glass commit: {e}"));
-                }
-            }
-            if let Some(r) = &self.render {
-                r.commit_visual();
-            }
-            if let Err(e) = result {
-                self.report(e);
-            }
+        let sprites_matter = !self.refraction.hides_sprites() || self.sprites_stale;
+        if model_changed && sprites_matter {
+            self.commit_sprites();
         }
         self.show_when_ready();
         presented
+    }
+
+    /// Steps 2 and 3 of the tick: the sprites follow the model, and the glass tree and the overlay's visual are committed.
+    fn commit_sprites(&mut self) {
+        self.sprites_stale = false;
+        let result = self.sync_sprites();
+        if let Some(t) = &self.target {
+            if let Err(e) = t.commit() {
+                self.report(format!("glass commit: {e}"));
+            }
+        }
+        if let Some(r) = &self.render {
+            r.commit_visual();
+        }
+        if let Err(e) = result {
+            self.report(e);
+        }
     }
 
     /// A system change (theme, transparency, high contrast, a lost device): redraw everything, and try the GPU side

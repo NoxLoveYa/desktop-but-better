@@ -166,6 +166,7 @@ impl ThumbTracker {
         };
         t.seed();
         t.rebuild();
+        *t.shared.laid_out.lock().unwrap_or_else(|p| p.into_inner()) = region;
         t
     }
 
@@ -330,6 +331,7 @@ impl ThumbTracker {
                 if !self.paused {
                     self.rebuild();
                 }
+                *self.shared.laid_out.lock().unwrap_or_else(|p| p.into_inner()) = region;
                 self.shared.acknowledge();
             }
             Some(Command::Pause) => {
@@ -402,6 +404,7 @@ mod tests {
         *shared.region.lock().unwrap() = moved;
         tracker.handle(Event::Command(Command::Region.code()));
         assert_eq!(tracker.set.region(), moved);
+        assert_eq!(*shared.laid_out.lock().unwrap(), moved, "the capture tags its frames with the new region");
         assert!(shared.wait_ack(1, std::time::Duration::from_millis(5)));
     }
 

@@ -149,6 +149,19 @@ impl Machine {
         self.settle(now)
     }
 
+    /// The source must be made again (it runs for another monitor): it is stopped, with no failure latched (a
+    /// failure that was latched stays), and starts again at once when the inputs still ask for it. B shows meanwhile.
+    pub fn restart(&mut self, now: Instant) -> Vec<Action> {
+        let mut actions = match self.phase {
+            Phase::Dwm => Vec::new(),
+            Phase::Live => vec![Action::ShowDwm, Action::StopSource],
+            Phase::Starting { .. } | Phase::Paused => vec![Action::StopSource],
+        };
+        self.phase = Phase::Dwm;
+        actions.extend(self.settle(now));
+        actions
+    }
+
     /// The first frame of the source arrived.
     pub fn first_frame(&mut self) -> Vec<Action> {
         match self.phase {
@@ -388,6 +401,30 @@ mod tests {
         assert_eq!(m.retry(t1), vec![StartSource]);
         assert_eq!(m.deadline(), Some(t1 + FIRST_FRAME_DEADLINE));
         assert_eq!(m.failure(), None);
+    }
+
+    #[test]
+    fn a_restart_stops_the_source_without_a_failure_and_starts_it_again_at_once() {
+        let t0 = Instant::now();
+        let mut m = live(t0);
+        assert_eq!(m.restart(t0), vec![ShowDwm, StopSource, StartSource]);
+        assert_eq!(m.failure(), None, "another monitor is not a failure");
+        assert_eq!(m.phase(), Phase::Starting { deadline: t0 + FIRST_FRAME_DEADLINE });
+
+        // From a start, a pause and no source at all.
+        assert_eq!(m.restart(t0), vec![StopSource, StartSource]);
+        let mut paused = live(t0);
+        paused.set_inputs(Inputs { fullscreen: true, ..on() }, t0);
+        assert_eq!(paused.restart(t0), vec![StopSource], "paused: nothing starts under a fullscreen app");
+        assert_eq!(paused.phase(), Phase::Dwm);
+        assert_eq!(paused.set_inputs(on(), t0), vec![StartSource], "and its end starts it for the new monitor");
+        assert_eq!(Machine::default().restart(t0), vec![]);
+
+        // A failure that was latched stays latched.
+        let mut failed = live(t0);
+        failed.fail(Failure::SourceError);
+        assert_eq!(failed.restart(t0), vec![]);
+        assert_eq!(failed.failure(), Some(Failure::SourceError));
     }
 
     #[test]

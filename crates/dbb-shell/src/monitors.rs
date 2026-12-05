@@ -36,16 +36,29 @@ impl MonitorDesc {
         self.rect == other.rect && self.dpi == other.dpi && self.primary == other.primary
     }
 
-    /// For `dbb_win::backdrop::fullscreen` and friends.
+    /// For `dbb_win::backdrop::fullscreen` and friends. `refresh_hz` is the display's current rate, never 0: the
+    /// backdrop's window animation counts in compositor frames of `1000 / refresh_hz` ms.
     pub fn info(&self) -> dbb_win::monitor::MonitorInfo {
+        let refresh_hz = dbb_win::monitor::monitor_info(HMONITOR(self.handle as *mut c_void)).map_or(0, |m| m.refresh_hz);
         dbb_win::monitor::MonitorInfo {
             handle: self.handle,
             x: self.rect.left,
             y: self.rect.top,
             w: self.rect.width().max(0) as u32,
             h: self.rect.height().max(0) as u32,
-            refresh_hz: 0,
+            refresh_hz: refresh_or_default(refresh_hz),
         }
+    }
+}
+
+/// The refresh rate assumed when the system does not say (0).
+const DEFAULT_REFRESH_HZ: u32 = 60;
+
+fn refresh_or_default(hz: u32) -> u32 {
+    if hz == 0 {
+        DEFAULT_REFRESH_HZ
+    } else {
+        hz
     }
 }
 
@@ -315,6 +328,19 @@ mod tests {
         new[0].rect.right = 1920;
         new[0].dpi = 120;
         assert_eq!(diff(&two(), &new), [Change::Moved("D1".into()), Change::Rescaled("D1".into())]);
+    }
+
+    #[test]
+    fn the_info_for_a_source_always_has_a_refresh_rate() {
+        // A handle the system does not know: the default, never 0 (a 0 makes a compositor frame 1000 ms).
+        let unknown = m("D9", 0, 100, 96, false).info();
+        assert_eq!(unknown.refresh_hz, DEFAULT_REFRESH_HZ);
+        assert_eq!(refresh_or_default(0), 60);
+        assert_eq!(refresh_or_default(144), 144);
+        // A real monitor reports its own rate.
+        for desc in enumerate() {
+            assert!(desc.info().refresh_hz > 0, "{desc:?}");
+        }
     }
 
     #[test]

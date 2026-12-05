@@ -261,6 +261,7 @@ pub fn options(args: &Args) -> MirrorOptions {
             fps_cap: args.effective_fps_cap(),
             ..AnimOptions::default()
         },
+        ..MirrorOptions::default()
     }
 }
 

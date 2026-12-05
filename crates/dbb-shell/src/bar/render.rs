@@ -41,14 +41,15 @@ impl Default for Env {
 
 impl Env {
     /// The system as it is now. `snapshot` is `SystemWatch::snapshot`; `None` (no watch could start) counts as the
-    /// defaults: light theme, effects on.
-    pub fn read(snapshot: Option<SystemSnapshot>) -> Self {
+    /// defaults: light theme, effects on. `energy_saver` is the value the power notification carried
+    /// (`refraction_triggers::energy_saver_of`) when the app has heard one; without it the status is asked.
+    pub fn read(snapshot: Option<SystemSnapshot>, energy_saver: Option<bool>) -> Self {
         let s = snapshot.unwrap_or(SystemSnapshot { advanced_effects: true, animations: true, dark_theme: false });
         Self {
             dark_theme: s.dark_theme,
             advanced_effects: s.advanced_effects,
             high_contrast: high_contrast_colour(),
-            energy_saver: energy_saver_on(),
+            energy_saver: energy_saver.unwrap_or_else(energy_saver_on),
         }
     }
 

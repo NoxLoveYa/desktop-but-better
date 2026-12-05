@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
 };
 
@@ -467,6 +467,145 @@ pub struct Render {
     id: usize,
     /// Refraction: the canvas is the live backdrop texture (the window grown by `grow`), not the overlay's empty one.
     refraction: Option<Refracting>,
+    /// Counts the canvas textures made: a read of an older one is stale.
+    epoch: u64,
+    /// The luma read in flight (one at a time) and the buffer of the last one, kept for the next.
+    readback: Option<Readback>,
+    read_buffer: Option<wgpu::Buffer>,
+}
+
+const READ_WAITING: u8 = 0;
+const READ_MAPPED: u8 = 1;
+const READ_FAILED: u8 = 2;
+
+/// One rectangle of a read: where it is in the canvas and in the buffer.
+struct ReadPart {
+    origin: [u32; 2],
+    w: u32,
+    h: u32,
+    /// Byte offset in the buffer.
+    offset: u64,
+    /// Bytes per row in the buffer (a multiple of 256).
+    padded: u32,
+}
+
+impl ReadPart {
+    /// The rectangle's pixels, BGRA, tightly packed.
+    fn pixels(&self, mapped: &[u8]) -> Vec<u8> {
+        let row = (self.w * 4) as usize;
+        let start = self.offset as usize;
+        let mut out = Vec::with_capacity(row * self.h as usize);
+        for r in 0..self.h as usize {
+            let at = start + r * self.padded as usize;
+            out.extend_from_slice(&mapped[at..at + row]);
+        }
+        out
+    }
+}
+
+/// A read of canvas rectangles into a buffer, mapped asynchronously.
+struct Readback {
+    buffer: wgpu::Buffer,
+    parts: Vec<ReadPart>,
+    state: Arc<AtomicU8>,
+    epoch: u64,
+}
+
+/// Copies `rects` (`[x, y, w, h]`, all inside `texture`) into one buffer in one submit and asks for it to be mapped,
+/// without waiting. `spare` is a buffer of an earlier read to use again when it is big enough (taken only then).
+/// `None` for no rectangle or one outside the texture.
+fn begin_read(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    rects: &[[i32; 4]],
+    spare: &mut Option<wgpu::Buffer>,
+    epoch: u64,
+) -> Option<Readback> {
+    if rects.is_empty() {
+        return None;
+    }
+    let (cw, ch) = (texture.width() as i32, texture.height() as i32);
+    let mut parts = Vec::with_capacity(rects.len());
+    let mut total = 0u64;
+    for &[x, y, w, h] in rects {
+        if x < 0 || y < 0 || w < 1 || h < 1 || x + w > cw || y + h > ch {
+            return None;
+        }
+        let padded = (w as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // Rows are padded to 256 bytes, so every part starts on the alignment the copy needs.
+        parts.push(ReadPart { origin: [x as u32, y as u32], w: w as u32, h: h as u32, offset: total, padded });
+        total += u64::from(padded) * h as u64;
+    }
+    let buffer = match spare.take() {
+        Some(b) if b.size() >= total => b,
+        _ => gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("luma readback"),
+            size: total,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }),
+    };
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for p in &parts {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: p.origin[0], y: p.origin[1], z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: p.offset, bytes_per_row: Some(p.padded), rows_per_image: Some(p.h) },
+            },
+            wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
+        );
+    }
+    gpu.queue.submit([encoder.finish()]);
+    let state = Arc::new(AtomicU8::new(READ_WAITING));
+    let done = state.clone();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        done.store(if r.is_ok() { READ_MAPPED } else { READ_FAILED }, Ordering::Release);
+    });
+    Some(Readback { buffer, parts, state, epoch })
+}
+
+/// What a look at a read found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadLook {
+    Waiting,
+    Ready,
+    Failed,
+}
+
+/// Lets wgpu run the callbacks that are due (`PollType::Poll`: it never waits) and says how the read stands.
+fn look_at_read(gpu: &Gpu, rb: &Readback) -> ReadLook {
+    let _ = gpu.device.poll(wgpu::PollType::Poll);
+    match rb.state.load(Ordering::Acquire) {
+        READ_WAITING => ReadLook::Waiting,
+        READ_MAPPED => ReadLook::Ready,
+        _ => ReadLook::Failed,
+    }
+}
+
+/// The pixels of a mapped read, and its buffer, unmapped, for the next read.
+fn finish_read(rb: Readback) -> Option<(Vec<Vec<u8>>, wgpu::Buffer)> {
+    let mapped = rb.buffer.slice(..).get_mapped_range().ok()?;
+    let out = rb.parts.iter().map(|p| p.pixels(&mapped)).collect();
+    drop(mapped);
+    rb.buffer.unmap();
+    Some((out, rb.buffer))
+}
+
+/// What [`Render::poll_readback`] found.
+#[derive(Debug)]
+pub enum ReadState {
+    /// No read in flight (or it went stale or failed).
+    Idle,
+    /// The GPU has not finished it yet.
+    Waiting,
+    /// The pixels of every rectangle, in the order asked.
+    Done(Vec<Vec<u8>>),
 }
 
 /// What a render in refraction mode adds to the overlay one.
@@ -488,7 +627,19 @@ impl Render {
         let scene = Scene::new(gpu, &shared.pipelines, &backdrop, SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         crate::memtrace::note_window(id, size, 0);
-        Ok(Self { shared, surface, scene, backdrop, size, items: Items::default(), id, refraction: None })
+        Ok(Self {
+            shared,
+            surface,
+            scene,
+            backdrop,
+            size,
+            items: Items::default(),
+            id,
+            refraction: None,
+            epoch: 0,
+            readback: None,
+            read_buffer: None,
+        })
     }
 
     pub fn is_lost(&self) -> bool {
@@ -527,6 +678,7 @@ impl Render {
         let shared = self.shared.clone();
         let canvas = Self::canvas_of(self.size, grow);
         self.backdrop = shared.device.gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
+        self.epoch += 1;
         self.scene.set_backdrop(&self.backdrop);
         let origin = [grow as i32; 2];
         self.scene.set_output(SceneOutput::Layer { origin, size: self.size, clear: clear() });
@@ -546,6 +698,8 @@ impl Render {
         }
         let shared = self.shared.clone();
         self.backdrop = shared.device.gpu.target("dbb-shell overlay canvas", self.size[0], self.size[1]);
+        self.epoch += 1;
+        self.readback = None;
         self.scene.set_backdrop(&self.backdrop);
         self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size: self.size, clear: clear() });
         self.items.reset_glass(&mut self.scene);
@@ -592,50 +746,50 @@ impl Render {
         true
     }
 
-    /// The pixels of canvas rectangle `[x, y, w, h]` (BGRA, tightly packed), read back to the CPU: a few small
-    /// rectangles, a few times a second, for the scheme's luma. `None` when the rectangle is not inside the texture or
-    /// nothing was uploaded yet.
-    pub fn read_backdrop_rect(&self, rect: [i32; 4]) -> Option<Vec<u8>> {
-        self.refraction.as_ref().filter(|r| r.has_frame)?;
-        let [x, y, w, h] = rect;
-        let (cw, ch) = (self.backdrop.width() as i32, self.backdrop.height() as i32);
-        if x < 0 || y < 0 || w < 1 || h < 1 || x + w > cw || y + h > ch {
-            return None;
+    /// Starts reading canvas rectangles `[x, y, w, h]` back to the CPU (for the scheme's luma): one encoder copies
+    /// every rectangle into one buffer (kept for the next read), the submit is followed by `map_async`, and nothing
+    /// waits. [`poll_readback`](Self::poll_readback) collects the pixels later. `false` when a read is in flight,
+    /// nothing was uploaded yet, there is no rectangle or one is not inside the texture.
+    pub fn start_readback(&mut self, rects: &[[i32; 4]]) -> bool {
+        if self.readback.is_some() || !self.refraction.as_ref().is_some_and(|r| r.has_frame) {
+            return false;
         }
-        let (w, h) = (w as u32, h as u32);
         let gpu = &self.shared.device.gpu;
-        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("luma readback"),
-            size: u64::from(padded) * u64::from(h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.backdrop,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        gpu.queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        gpu.wait();
-        let mapped = buffer.slice(..).get_mapped_range().ok()?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(padded as usize).take(h as usize) {
-            out.extend_from_slice(&row[..(w * 4) as usize]);
+        self.readback = begin_read(gpu, &self.backdrop, rects, &mut self.read_buffer, self.epoch);
+        self.readback.is_some()
+    }
+
+    /// Checks the read [`start_readback`](Self::start_readback) started, without blocking (`PollType::Poll`).
+    pub fn poll_readback(&mut self) -> ReadState {
+        let Some(rb) = self.readback.as_ref() else { return ReadState::Idle };
+        // The canvas the rectangles were copied from is gone (another mode, another size): the result is stale.
+        if rb.epoch != self.epoch {
+            self.readback = None;
+            return ReadState::Idle;
         }
-        drop(mapped);
-        buffer.unmap();
-        Some(out)
+        let state = look_at_read(&self.shared.device.gpu, rb);
+        match state {
+            ReadLook::Waiting => ReadState::Waiting,
+            ReadLook::Failed => {
+                self.readback = None;
+                ReadState::Idle
+            }
+            ReadLook::Ready => {
+                let Some(rb) = self.readback.take() else { return ReadState::Idle };
+                match finish_read(rb) {
+                    Some((pixels, buffer)) => {
+                        self.read_buffer = Some(buffer);
+                        ReadState::Done(pixels)
+                    }
+                    None => ReadState::Idle,
+                }
+            }
+        }
+    }
+
+    /// Gives up the read in flight (it took too long): its result is dropped.
+    pub fn abandon_readback(&mut self) {
+        self.readback = None;
     }
 
     pub fn commit_visual(&self) {
@@ -653,6 +807,8 @@ impl Render {
         let gpu = &self.shared.device.gpu;
         self.surface.resize(&gpu.device, size[0], size[1]);
         self.size = size;
+        self.epoch += 1;
+        self.readback = None;
         match &mut self.refraction {
             // The window changed size under a live backdrop: the texture must be the source's new region, which the
             // owner sends the frames of after it handed over again. Until then nothing is drawn.
@@ -811,6 +967,83 @@ mod tests {
 
         fn alpha(px: &[u8], x: u32, y: u32) -> u8 {
             px[((y * WINDOW[0] + x) * 4 + 3) as usize]
+        }
+    }
+
+    // The luma read: no waiting, every rectangle in one buffer.
+
+    /// A texture whose texel `(x, y)` is `[x, y, 7, 255]`.
+    fn gradient(gpu: &Gpu, w: u32, h: u32) -> wgpu::Texture {
+        let texture = gpu.backdrop_texture("test backdrop", w, h, BACKDROP_FORMAT);
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                data.extend_from_slice(&[x as u8, y as u8, 7, 255]);
+            }
+        }
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        texture
+    }
+
+    /// Looks (never waits) until the read is ready; the bound only keeps a broken driver from hanging the test.
+    fn collect(gpu: &Gpu, rb: Readback) -> Option<(Vec<Vec<u8>>, wgpu::Buffer)> {
+        for _ in 0..200_000 {
+            match look_at_read(gpu, &rb) {
+                ReadLook::Waiting => std::thread::yield_now(),
+                ReadLook::Ready => return finish_read(rb),
+                ReadLook::Failed => return None,
+            }
+        }
+        panic!("the read never finished");
+    }
+
+    #[test]
+    fn one_read_copies_every_rectangle_and_is_collected_without_waiting() {
+        let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let texture = gradient(&gpu, 80, 60);
+        let mut spare = None;
+        // Two rectangles of different widths (different padded rows) in one buffer.
+        let rb = begin_read(&gpu, &texture, &[[2, 3, 5, 4], [10, 20, 40, 2]], &mut spare, 7).expect("inside the texture");
+        assert_eq!(rb.epoch, 7);
+        let (pixels, buffer) = collect(&gpu, rb).expect("mapped");
+        assert_eq!(pixels.len(), 2);
+        assert_eq!(pixels[0].len(), 5 * 4 * 4);
+        assert_eq!(&pixels[0][..4], &[2, 3, 7, 255], "the first texel of the first rectangle");
+        assert_eq!(&pixels[0][(5 + 4) * 4..][..4], &[6, 4, 7, 255], "row 1, column 4");
+        assert_eq!(pixels[1].len(), 40 * 2 * 4);
+        assert_eq!(&pixels[1][..4], &[10, 20, 7, 255], "the second rectangle starts where its own rows do");
+        assert_eq!(&pixels[1][(40 + 39) * 4..][..4], &[49, 21, 7, 255], "its last texel");
+
+        // The buffer is used again by the next read of the same size or smaller, and not by a bigger one.
+        let size = buffer.size();
+        spare = Some(buffer);
+        let again = begin_read(&gpu, &texture, &[[0, 0, 3, 3]], &mut spare, 8).expect("inside");
+        assert!(spare.is_none() && again.buffer.size() == size, "the spare buffer was reused");
+        let (_, buffer) = collect(&gpu, again).expect("mapped");
+        spare = Some(buffer);
+        let bigger = begin_read(&gpu, &texture, &[[0, 0, 80, 60]], &mut spare, 9).expect("inside");
+        assert!(bigger.buffer.size() > size, "a bigger read makes a bigger buffer");
+    }
+
+    #[test]
+    fn a_read_outside_the_texture_or_without_rectangles_starts_nothing() {
+        let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let texture = gradient(&gpu, 80, 60);
+        let mut spare = None;
+        assert!(begin_read(&gpu, &texture, &[], &mut spare, 0).is_none());
+        for bad in [[-1, 0, 5, 5], [0, 0, 0, 5], [76, 0, 5, 5], [0, 58, 5, 5]] {
+            assert!(begin_read(&gpu, &texture, &[[0, 0, 5, 5], bad], &mut spare, 0).is_none(), "{bad:?}");
         }
     }
 
