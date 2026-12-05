@@ -310,8 +310,8 @@ impl Tracker {
         }
         let now = self.now();
         // Windows that were slow to say who they are have answered: they are seen again.
-        for h in identity::take_ready() {
-            delta.merge(self.refresh(h, now));
+        for (h, recheck) in identity::take_ready() {
+            delta.merge(self.refresh_with(h, now, recheck));
         }
         let mut titles: HashSet<Hwnd> = HashSet::new();
         for raw in raws {
@@ -420,6 +420,12 @@ impl Tracker {
     }
 
     fn refresh(&mut self, h: Hwnd, now: Ms) -> Delta {
+        self.refresh_with(h, now, false)
+    }
+
+    /// `recheck`: the window joined under the identity of the slow-answer fallback and its real answer is here; the
+    /// identity the model has is not kept, so the answer is read and the window moves to its app if that differs.
+    fn refresh_with(&mut self, h: Hwnd, now: Ms, recheck: bool) -> Delta {
         if h == 0 {
             return Delta::default();
         }
@@ -427,7 +433,7 @@ impl Tracker {
         if !tracked && !is_top_level(h) {
             return Delta::default();
         }
-        let known: Option<AppId> = self.model.app_of(h).cloned();
+        let known: Option<AppId> = if recheck { None } else { self.model.app_of(h).cloned() };
         let facts: Option<Facts> = identity::read(h, self.our_pid, known.as_ref());
         self.model.apply(Event::Seen { hwnd: h, facts }, now)
     }

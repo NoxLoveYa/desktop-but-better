@@ -4,7 +4,9 @@
 //! The shadow window is a layered, click-through (`WS_EX_TRANSPARENT`), never-activated tool window without an owner:
 //! an owned window is always above its owner, and the shadow must lie just below the glass window. A subclass of the glass
 //! window's procedure puts it there again on every `WM_WINDOWPOSCHANGED` (move, size, z-order, show and hide), so it
-//! follows a drag in step and is hidden while the glass window is minimised. Its picture is the same ring of
+//! follows a drag in step and is hidden while the glass window is minimised, maximised or touches an edge of its work
+//! area (snapped: the shadow would spill onto the next monitor). It stays unowned on purpose: an owner that is hidden
+//! hides its owned windows, so the shadow could not be hidden while the glass window stays. Its picture is the same ring of
 //! vertex-coloured triangles that `ui::shadow` builds, rasterised once on the CPU into a premultiplied bitmap and handed
 //! over with `UpdateLayeredWindow`; it is drawn again only when the size, the scale or the strength changes. Nothing runs
 //! while the window is still.
@@ -19,8 +21,9 @@ use windows::{
         Graphics::{
             Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND},
             Gdi::{
-                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
-                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject,
+                AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
+                MONITOR_DEFAULTTONEAREST,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -28,8 +31,8 @@ use windows::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
                 CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-                IsWindowVisible, RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-                GWLP_WNDPROC, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW,
+                IsWindowVisible, IsZoomed, RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                UpdateLayeredWindow, GWLP_WNDPROC, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW,
                 WM_WINDOWPOSCHANGED, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -47,6 +50,25 @@ fn pad_px(scale: f32) -> i32 {
 /// The shadow window's rectangle (`x`, `y`, width, height) for a glass window at `(x, y)` of `w` by `h` pixels.
 fn outer_rect(x: i32, y: i32, w: i32, h: i32, pad: i32) -> (i32, i32, i32, i32) {
     (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+}
+
+/// Whether a window at `r` touches an edge of the work area `work`: maximised or snapped to a side or a corner. The shadow
+/// would spill onto the next monitor there, and a window that fills its place has no use for one.
+fn touches_work_area(r: &RECT, work: &RECT) -> bool {
+    r.left <= work.left || r.top <= work.top || r.right >= work.right || r.bottom >= work.bottom
+}
+
+/// The work area of the monitor `main` is mostly on.
+fn work_area(main: HWND) -> Option<RECT> {
+    // SAFETY: plain calls; `info` is a live local whose `cbSize` is set, as the call requires.
+    unsafe {
+        let m = MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST);
+        if m.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(m, &mut info).as_bool().then_some(info.rcWork)
+    }
 }
 
 /// The shadow of a `w` by `h` pixel glass window with `pad` pixels round it, as a bitmap of `(w + 2 pad) * (h + 2 pad)`
@@ -99,19 +121,28 @@ struct Inner {
     strength: f32,
     /// What the bitmap shows: the glass window's size in pixels, its DPI and the strength (as bits).
     drawn: Option<(i32, i32, u32, u32)>,
+    /// The last draw failed (and was logged): the next failure of a row is not logged again.
+    draw_failed: bool,
 }
 
 impl Inner {
-    /// Puts the shadow window where the glass window is: hidden while that is hidden or minimised, else just below it,
-    /// redrawn when its size, scale or strength differs from what the bitmap shows.
+    /// Puts the shadow window where the glass window is: hidden while that is hidden, minimised, maximised or snapped
+    /// to an edge of its work area, else just below it, redrawn when its size, scale or strength differs from what the
+    /// bitmap shows.
     fn sync(&mut self) {
+        if self.shadow.0.is_null() {
+            return;
+        }
         let mut r = RECT::default();
         // SAFETY: both handles are windows of this thread; `r` outlives the call.
         let placed = unsafe {
-            IsWindowVisible(self.main).as_bool() && !IsIconic(self.main).as_bool() && GetWindowRect(self.main, &mut r).is_ok()
+            IsWindowVisible(self.main).as_bool()
+                && !IsIconic(self.main).as_bool()
+                && !IsZoomed(self.main).as_bool()
+                && GetWindowRect(self.main, &mut r).is_ok()
         };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if !placed || w <= 0 || h <= 0 {
+        if !placed || w <= 0 || h <= 0 || work_area(self.main).is_some_and(|work| touches_work_area(&r, &work)) {
             // SAFETY: `shadow` is our window.
             unsafe {
                 let _ = ShowWindow(self.shadow, SW_HIDE);
@@ -129,8 +160,17 @@ impl Inner {
         let key = (w, h, dpi, self.strength.to_bits());
         if self.drawn != Some(key) {
             match self.draw(x, y, ow, oh, [w as u32, h as u32], pad as u32, scale) {
-                Ok(()) => self.drawn = Some(key),
-                Err(e) => log::warn!("shadow window: {e}"),
+                Ok(()) => {
+                    self.drawn = Some(key);
+                    self.draw_failed = false;
+                }
+                Err(e) => {
+                    // A failing draw is tried again with every move: one line, not one per message.
+                    if !self.draw_failed {
+                        log::warn!("shadow window: {e}");
+                    }
+                    self.draw_failed = true;
+                }
             }
         }
         // SAFETY: both are windows of this thread. Just below the glass window; shown without taking the focus.
@@ -187,12 +227,22 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// Destroys the shadow window; from now on [`Inner::sync`] does nothing.
+    fn close_shadow(&mut self) {
+        if !self.shadow.0.is_null() {
+            // SAFETY: `shadow` is our window, destroyed on the thread that made it, once.
+            unsafe {
+                let _ = DestroyWindow(self.shadow);
+            }
+            self.shadow = HWND::default();
+        }
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
-        // SAFETY: `shadow` is our window, destroyed on the thread that made it.
-        unsafe {
-            let _ = DestroyWindow(self.shadow);
-        }
+        self.close_shadow();
     }
 }
 
@@ -203,17 +253,24 @@ const PROP_INNER: PCWSTR = w!("DesktopButBetter.Settings.Shadow.Inner");
 
 /// The subclass of the glass window: after the window has handled a message, the shadow follows.
 unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: the properties are set by `attach` before this procedure is installed and removed after it is.
-    let (old, inner) = unsafe { (GetPropW(hwnd, PROP_PROC), GetPropW(hwnd, PROP_INNER)) };
+    // SAFETY: the property is set by `attach` before this procedure is installed and removed after it is.
+    let old = unsafe { GetPropW(hwnd, PROP_PROC) };
     // SAFETY: `old` is the procedure `SetWindowLongPtrW` returned, called with the message as received.
     let result = unsafe {
         let proc: WNDPROC = std::mem::transmute::<*mut c_void, WNDPROC>(old.0);
         CallWindowProcW(proc, hwnd, msg, wparam, lparam)
     };
     match msg {
-        // SAFETY: `inner` is the `Box<Inner>` of `attach`, alive while the subclass is installed, and only used on this
-        // thread, outside any other borrow of it.
-        WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_DPICHANGED if !inner.0.is_null() => unsafe { (*inner.0.cast::<Inner>()).sync() },
+        // The data is looked up again after the call: the window's own handling of the message may have dropped the
+        // `ShadowWindow` (which frees it), so a pointer read before the call could dangle.
+        // SAFETY: a non-null `PROP_INNER` is the `Box<Inner>` of `attach`, alive while the property is set, and only
+        // used on this thread, outside any other borrow of it.
+        WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_DPICHANGED => unsafe {
+            let inner = GetPropW(hwnd, PROP_INNER);
+            if !inner.0.is_null() {
+                (*inner.0.cast::<Inner>()).sync();
+            }
+        },
         WM_NCDESTROY => {
             // SAFETY: the window is gone: the data is ours to free, once (`Drop` finds the property removed).
             unsafe {
@@ -290,7 +347,8 @@ impl ShadowWindow {
     /// Makes the shadow of `main` and keeps it in place from now on. Call on the thread of `main`.
     pub fn attach(main: HWND, dark: bool) -> Result<Self, String> {
         let shadow = create_window()?;
-        let inner = Box::into_raw(Box::new(Inner { main, shadow, strength: window_shadow_strength(dark), drawn: None }));
+        let inner =
+            Box::into_raw(Box::new(Inner { main, shadow, strength: window_shadow_strength(dark), drawn: None, draw_failed: false }));
         // SAFETY: `inner` stays valid until the properties are removed (`subclass_proc`, `Drop`); the properties are set
         // before the procedure is swapped in, so it always finds them.
         unsafe {
@@ -327,8 +385,14 @@ impl Drop for ShadowWindow {
         // A window that is already gone had its properties removed (and the data freed) at `WM_NCDESTROY`, so nothing
         // is found then. Otherwise the old procedure goes back and the data is freed here.
         let Some(inner) = inner_of(self.main) else { return };
-        // SAFETY: both properties were set by `attach`; nothing else swaps this window's procedure.
+        // SAFETY: both properties were set by `attach`.
         unsafe {
+            if GetWindowLongPtrW(self.main, GWLP_WNDPROC) != subclass_proc as *const () as isize {
+                // Another subclass was installed over ours: it calls our procedure, which needs both properties, so the
+                // procedure stays. The shadow goes now; the data is freed at `WM_NCDESTROY`.
+                (*inner).close_shadow();
+                return;
+            }
             if let Ok(old) = RemovePropW(self.main, PROP_PROC) {
                 SetWindowLongPtrW(self.main, GWLP_WNDPROC, old.0 as isize);
             }
@@ -366,6 +430,25 @@ mod tests {
         assert_eq!(pad_px(2.0), 48);
         assert_eq!(outer_rect(100, 50, 880, 640, 24), (76, 26, 928, 688));
         assert_eq!(outer_rect(-2500, 40, 880, 640, 36), (-2536, 4, 952, 712));
+    }
+
+    #[test]
+    fn a_window_that_touches_the_work_area_has_no_shadow() {
+        let work = RECT { left: 0, top: 0, right: 2560, bottom: 1400 };
+        let at = |left, top, right, bottom| touches_work_area(&RECT { left, top, right, bottom }, &work);
+        // Floating: clear of every edge.
+        assert!(!at(200, 100, 1080, 740));
+        // Snapped to a half, a quarter, or the top; maximised; flush with the bottom.
+        assert!(at(0, 0, 1280, 1400));
+        assert!(at(1280, 700, 2560, 1400));
+        assert!(at(100, 0, 900, 600));
+        assert!(at(0, 0, 2560, 1400));
+        assert!(at(100, 700, 900, 1400));
+        // One pixel off an edge still has its shadow; a work area that does not start at the origin counts from its own.
+        assert!(!at(1, 1, 2559, 1399));
+        let second = RECT { left: -2560, top: 0, right: 0, bottom: 1400 };
+        assert!(touches_work_area(&RECT { left: -2560, top: 100, right: -1700, bottom: 700 }, &second));
+        assert!(!touches_work_area(&RECT { left: -2000, top: 100, right: -1200, bottom: 700 }, &second));
     }
 
     #[test]

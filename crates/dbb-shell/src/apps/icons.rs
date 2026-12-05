@@ -13,12 +13,13 @@
 //! 4. On a DPI change ask for the new size and `icons.retain_px(&[new_px])`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     panic::AssertUnwindSafe,
     sync::{
-        mpsc::{self, Sender},
+        mpsc::{self, RecvTimeoutError, Sender},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -175,6 +176,8 @@ struct Job {
     key: IconKey,
     /// Parsing names to try in order.
     names: Vec<String>,
+    /// A failed render was already put off once ([`RETRY_AFTER`]): a second failure is final.
+    retried: bool,
 }
 
 struct Done {
@@ -211,7 +214,7 @@ impl Worker {
                 }
                 self.tx = Some(tx);
             }
-            match self.tx.as_ref().map(|tx| tx.send(Job { key: job.key.clone(), names: job.names.clone() })) {
+            match self.tx.as_ref().map(|tx| tx.send(Job { key: job.key.clone(), names: job.names.clone(), retried: false })) {
                 Some(Ok(())) => return,
                 _ => self.tx = None,
             }
@@ -223,16 +226,41 @@ impl Worker {
 fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
     // SAFETY: balanced with `CoUninitialize` at the end; the shell's image factory wants an STA.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    // `recv` parks the thread until a job arrives; it ends when the cache (the sender) is dropped.
+    // The thread parks on the channel until a job arrives (or, with a retry waiting, until it is due); it ends when the
+    // cache (the sender) is dropped.
     // The last post failed: the UI was not told that results wait, so the next job posts again whatever the outbox holds.
     let mut unposted = false;
-    while let Ok(job) = rx.recv() {
+    let mut deferred: Deferred<Job> = Deferred::default();
+    loop {
+        let now = Instant::now();
+        let job = match deferred.pop_due(now) {
+            Some(job) => job,
+            None => {
+                let got = match deferred.wait(now) {
+                    Some(d) => rx.recv_timeout(d),
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match got {
+                    Ok(job) => job,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
         let px = job.key.px;
-        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render_with_retry(&job.names, px, render, std::thread::sleep))).unwrap_or(None);
+        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render(&job.names, px))).unwrap_or(None);
+        let done = match settle(job, image) {
+            Settled::Retry(job) => {
+                // The other icons go on meanwhile; this one is asked again when its time is due.
+                deferred.push(Instant::now() + RETRY_AFTER, job);
+                continue;
+            }
+            Settled::Done(done) => done,
+        };
         let first = {
             let mut o = outbox.lock().unwrap_or_else(|e| e.into_inner());
             let first = o.is_empty();
-            o.push(Done { key: job.key, image });
+            o.push(done);
             first
         };
         crate::trace::count("icon-job", 0);
@@ -247,22 +275,58 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
     }
 }
 
-/// How long the worker waits before it asks the shell for a failed icon once more.
-const RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long the worker leaves a failed icon before it asks the shell for it once more.
+const RETRY_AFTER: Duration = Duration::from_millis(500);
 
-/// [`render`], and once more after [`RETRY_AFTER`] when it failed: a failure is kept for good ([`State::Failed`]), and
-/// the shell fails transiently while it is busy (start-up, a hung app), which left a pin with an empty square for the
-/// whole run.
-fn render_with_retry(
-    names: &[String],
-    px: u32,
-    mut render: impl FnMut(&[String], u32) -> Option<IconImage>,
-    mut sleep: impl FnMut(std::time::Duration),
-) -> Option<IconImage> {
-    render(names, px).or_else(|| {
-        sleep(RETRY_AFTER);
-        render(names, px)
-    })
+/// What a render's outcome means for its job.
+enum Settled {
+    Done(Done),
+    /// Failed for the first time: ask again after [`RETRY_AFTER`].
+    Retry(Job),
+}
+
+/// A failure is kept for good ([`State::Failed`]), and the shell fails transiently while it is busy (start-up, a hung
+/// app), which left a pin with an empty square for the whole run: a first failure is asked again once, later, without
+/// holding up the icons behind it (a dead pin or a URL pin always fails).
+fn settle(mut job: Job, image: Option<IconImage>) -> Settled {
+    if image.is_none() && !job.retried {
+        job.retried = true;
+        Settled::Retry(job)
+    } else {
+        Settled::Done(Done { key: job.key, image })
+    }
+}
+
+/// Items with a due time, earliest first among equal pushes in order.
+struct Deferred<T> {
+    items: VecDeque<(Instant, T)>,
+}
+
+impl<T> Default for Deferred<T> {
+    fn default() -> Self {
+        Self { items: VecDeque::new() }
+    }
+}
+
+impl<T> Deferred<T> {
+    fn push(&mut self, due: Instant, item: T) {
+        let at = self.items.partition_point(|(d, _)| *d <= due);
+        self.items.insert(at, (due, item));
+    }
+
+    /// The earliest item whose time is up at `now`.
+    fn pop_due(&mut self, now: Instant) -> Option<T> {
+        if self.items.front().is_some_and(|(d, _)| *d <= now) {
+            self.items.pop_front().map(|(_, item)| item)
+        } else {
+            None
+        }
+    }
+
+    /// How long until the earliest item is due; `None` when nothing waits.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.items.front().map(|(d, _)| d.saturating_duration_since(now))
+    }
 }
 
 fn render(names: &[String], px: u32) -> Option<IconImage> {
@@ -346,7 +410,7 @@ impl IconCache {
             Lookup::Pending | Lookup::Failed => None,
             Lookup::Request => {
                 let names = target.attempts().into_iter().map(|a| a.file).collect();
-                self.worker.submit(Job { key, names });
+                self.worker.submit(Job { key, names, retried: false });
                 None
             }
         }
@@ -434,21 +498,40 @@ mod tests {
         assert!(matches!(c.lookup(&k), Lookup::Request));
     }
 
+    fn job(retried: bool) -> Job {
+        Job { key: key("a.exe", 56), names: vec!["a.exe".into()], retried }
+    }
+
     #[test]
-    fn a_failed_render_is_asked_for_once_more_after_a_pause() {
-        let names = vec!["x".to_string()];
-        let (mut calls, mut slept) = (0, Vec::new());
-        // The shell is busy for the first call only.
-        let got = render_with_retry(&names, 56, |_, _| { calls += 1; (calls > 1).then(|| img(7)) }, |d| slept.push(d));
-        assert_eq!(got, Some(img(7)));
-        assert_eq!((calls, slept), (2, vec![RETRY_AFTER]));
-        // An icon that is not there is asked for twice, not forever, and a good one is not asked for twice.
-        let (mut calls, mut slept) = (0, 0);
-        assert!(render_with_retry(&names, 56, |_, _| { calls += 1; None }, |_| slept += 1).is_none());
-        assert_eq!((calls, slept), (2, 1));
-        let mut calls = 0;
-        assert!(render_with_retry(&names, 56, |_, _| { calls += 1; Some(img(1)) }, |_| panic!("no pause")).is_some());
-        assert_eq!(calls, 1);
+    fn a_failed_render_is_asked_for_once_more_and_then_it_is_final() {
+        // The first failure is put off, not reported; the second is final; a success is never asked twice.
+        let Settled::Retry(j) = settle(job(false), None) else { panic!("first failure: retry") };
+        assert!(j.retried);
+        let Settled::Done(d) = settle(j, None) else { panic!("second failure: final") };
+        assert!(d.image.is_none());
+        let Settled::Done(d) = settle(job(false), Some(img(7))) else { panic!("success: done") };
+        assert_eq!(d.image, Some(img(7)));
+        let Settled::Done(d) = settle(job(true), Some(img(8))) else { panic!("retry success: done") };
+        assert_eq!(d.image, Some(img(8)));
+    }
+
+    #[test]
+    fn a_retry_waits_for_its_time_and_holds_nobody_up() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut q: Deferred<&str> = Deferred::default();
+        assert_eq!((q.wait(at(0)), q.pop_due(at(0))), (None, None), "nothing waits: the worker parks on the channel");
+        q.push(at(500), "a");
+        q.push(at(700), "b");
+        // The worker would wait for a new job at most until the first retry is due.
+        assert_eq!(q.wait(at(100)), Some(Duration::from_millis(400)));
+        assert_eq!(q.pop_due(at(499)), None);
+        assert_eq!(q.pop_due(at(500)), Some("a"));
+        assert_eq!(q.wait(at(600)), Some(Duration::from_millis(100)));
+        // Late is not negative; due items come out in order.
+        assert_eq!(q.wait(at(900)), Some(Duration::ZERO));
+        q.push(at(600), "c");
+        assert_eq!((q.pop_due(at(900)), q.pop_due(at(900)), q.pop_due(at(900))), (Some("c"), Some("b"), None));
     }
 
     #[test]

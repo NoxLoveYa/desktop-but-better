@@ -245,6 +245,9 @@ struct Late {
     ready: Vec<Key>,
     /// Windows that were answered `Slow` and not yet resolved.
     slow: Vec<SlowSince>,
+    /// Windows resolved by [`Begin::Fallback`] (with their process's AUMID or image): when their real answer arrives
+    /// the tracker reads them again ([`Late::take_ready`]), so the window does not stay a second dock icon.
+    fallbacks: Vec<Key>,
     /// The window and message that tell the tracker.
     notify: Option<(isize, u32)>,
     /// The watcher thread (it wakes the tracker when a slow window's time is up) is running.
@@ -260,6 +263,7 @@ impl Late {
             answers: Vec::new(),
             ready: Vec::new(),
             slow: Vec::new(),
+            fallbacks: Vec::new(),
             notify: None,
             watching: false,
         }
@@ -274,11 +278,13 @@ impl Late {
             }
             self.slow.retain(|s| s.key != key);
             self.ready.retain(|k| *k != key);
+            self.fallbacks.retain(|k| *k != key);
             return Begin::Answer(self.answers.remove(i).1);
         }
         if self.slow.iter().any(|s| s.key == key && now.saturating_duration_since(s.since) >= SLOW_FALLBACK) {
             if consume {
                 self.slow.retain(|s| s.key != key);
+                self.mark_fallback(key);
             }
             return Begin::Fallback;
         }
@@ -315,6 +321,16 @@ impl Late {
         self.slow.push(SlowSince { key, since: now, fired: false });
     }
 
+    fn mark_fallback(&mut self, key: Key) {
+        if self.fallbacks.contains(&key) {
+            return;
+        }
+        if self.fallbacks.len() >= SLOW_KEEP {
+            self.fallbacks.remove(0);
+        }
+        self.fallbacks.push(key);
+    }
+
     /// `true` when the watcher must be started (and is then counted as running).
     fn want_watcher(&mut self) -> bool {
         let wanted = !self.watching && self.slow.iter().any(|s| !s.fired);
@@ -349,7 +365,16 @@ impl Late {
         self.in_flight.retain(|k| *k != key);
         let mut grew = false;
         match delivered {
-            Ok(()) => self.slow.retain(|s| s.key != key),
+            Ok(()) => {
+                // A look (names, menus) read a window the tracker had been turned away from: the look used the answer up,
+                // so the tracker is still owed a turn for it.
+                let was_slow = self.slow.iter().any(|s| s.key == key);
+                self.slow.retain(|s| s.key != key);
+                if was_slow && !self.ready.contains(&key) {
+                    self.ready.push(key);
+                    grew = true;
+                }
+            }
             Err(answer) => {
                 self.answers.retain(|(k, _)| *k != key);
                 self.answers.push((key, answer));
@@ -370,8 +395,27 @@ impl Late {
             .filter(|k| k.1 == key.1 && *k != key && !self.in_flight.contains(k) && !self.ready.contains(k))
             .collect();
         grew |= !siblings.is_empty();
+        // Their wait ends here: a read that times out again starts a new one (an old entry would end it early).
+        self.slow.retain(|s| !siblings.contains(&s.key));
         self.ready.extend(siblings);
         grew
+    }
+
+    /// The windows the tracker is owed a turn for, each once; `true` for a window that was resolved by the fallback and
+    /// whose real answer is kept now: the tracker reads it again, without the identity it has.
+    fn take_ready(&mut self) -> Vec<(Hwnd, bool)> {
+        let mut out: Vec<(Hwnd, bool)> = Vec::new();
+        for key in std::mem::take(&mut self.ready) {
+            let recheck = self.fallbacks.contains(&key) && self.answers.iter().any(|(k, _)| *k == key);
+            if recheck {
+                self.fallbacks.retain(|k| *k != key);
+            }
+            match out.iter_mut().find(|(h, _)| *h == key.0) {
+                Some(e) => e.1 |= recheck,
+                None => out.push((key.0, recheck)),
+            }
+        }
+        out
     }
 
     /// A worker finished a read: the next queued request, or `None` (the worker ends and is no longer counted).
@@ -388,6 +432,7 @@ impl Late {
         self.answers.retain(|(k, _)| k.0 != hwnd);
         self.ready.retain(|k| k.0 != hwnd);
         self.slow.retain(|s| s.key.0 != hwnd);
+        self.fallbacks.retain(|k| k.0 != hwnd);
         let dropped: Vec<Key> = self.queue.iter().copied().filter(|k| k.0 == hwnd).collect();
         self.queue.retain(|k| k.0 != hwnd);
         self.in_flight.retain(|k| !dropped.contains(k));
@@ -406,11 +451,10 @@ pub(crate) fn set_notify(hwnd: isize, msg: u32) {
 }
 
 /// The windows that answered after their asker stopped waiting, or whose slow time ran out; the tracker asks again
-/// ([`window_aumid_probe`] has the answer or the fallback).
-pub(crate) fn take_ready() -> Vec<Hwnd> {
-    let mut hwnds: Vec<Hwnd> = std::mem::take(&mut late().ready).into_iter().map(|k| k.0).collect();
-    hwnds.dedup();
-    hwnds
+/// ([`window_aumid_probe`] has the answer or the fallback). The flag is `true` for a window it already tracks under the
+/// fallback identity: its real answer is kept now and must be read again even though the tracker knows the window.
+pub(crate) fn take_ready() -> Vec<(Hwnd, bool)> {
+    late().take_ready()
 }
 
 /// A window is gone: its kept answer and its wait are dropped.
@@ -429,9 +473,17 @@ fn tell(notify: Option<(isize, u32)>) {
 /// The worker's end: hand the answer over, or keep it for the next ask and tell the tracker.
 fn finish(key: Key, meeting: &Meeting, answer: Option<String>) {
     let delivered = meeting.deliver(answer);
+    // A window that closed while it was read has no use for the answer (and its destroy event may have been handled
+    // already, so nothing else would drop it).
+    // SAFETY: a plain call with a handle by value.
+    let gone = !unsafe { IsWindow(Some(HWND(key.0 as *mut _))) }.as_bool();
     let notify = {
         let mut l = late();
-        l.finished(key, delivered).then_some(l.notify).flatten()
+        let grew = l.finished(key, delivered);
+        if gone {
+            l.forget(key.0);
+        }
+        (grew && !gone).then_some(l.notify).flatten()
     };
     tell(notify);
 }
@@ -440,15 +492,25 @@ fn finish(key: Key, meeting: &Meeting, answer: Option<String>) {
 fn worker(first: (Key, Arc<Meeting>)) {
     // SAFETY: balanced below; the shell's property handlers expect an STA.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let mut job = Some(first);
-    while let Some((key, meeting)) = job {
-        let answer = aumid(HWND(key.0 as *mut _));
-        finish(key, &meeting, answer);
-        job = late().next_job().map(|k| (k, Arc::new(Meeting::abandoned())));
-    }
+    worker_loop(first, |key| aumid(HWND(key.0 as *mut _)));
     if com {
         // SAFETY: pairs with the successful `CoInitializeEx` above.
         unsafe { CoUninitialize() };
+    }
+}
+
+/// The worker's loop with the read passed in. A read that panics counts as "no answer": the request is settled, the
+/// worker goes on, and the counts in [`Late`] stay right (a lost worker would hold a slot and its process's reads for
+/// good).
+fn worker_loop(first: (Key, Arc<Meeting>), read: impl Fn(Key) -> Option<String>) {
+    let mut job = Some(first);
+    while let Some((key, meeting)) = job {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(key))).unwrap_or_else(|_| {
+            log::error!("reading the AppUserModelID of window {:#x} panicked", key.0);
+            None
+        });
+        finish(key, &meeting, answer);
+        job = late().next_job().map(|k| (k, Arc::new(Meeting::abandoned())));
     }
 }
 
@@ -885,6 +947,106 @@ mod tests {
         // The first answered in time (its asker was still waiting): the others ask for themselves now.
         assert!(l.finished(k(1, 10), Ok(())));
         assert_eq!(l.ready, [k(2, 10), k(3, 10)]);
+    }
+
+    #[test]
+    fn the_real_answer_of_a_window_resolved_by_the_fallback_is_read_again() {
+        let mut l = Late::new();
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Spawn);
+        let w = k(2, 10);
+        assert_eq!(l.begin(w, true, at(0)), Begin::Slow);
+        assert_eq!(l.begin(w, true, at(2000)), Begin::Fallback);
+        assert_eq!(l.fallbacks, [w]);
+        // The hung read ends with its answer for its own window; the fallback window was never read itself.
+        assert!(l.finished(k(1, 10), Err(Some("Real!App".into()))));
+        assert_eq!(l.take_ready(), [(1, false)], "no fallback in play for window 1");
+        // A fallback window whose own read ends: its answer is kept, and the tracker is told to read it without
+        // the identity it has.
+        let mut l = Late::new();
+        l.in_flight.push(w);
+        l.fallbacks.push(w);
+        assert!(l.finished(w, Err(Some("Real!App".into()))));
+        assert_eq!(l.take_ready(), [(2, true)]);
+        assert!(l.fallbacks.is_empty(), "corrected once");
+        // The next ask finds the answer.
+        assert_eq!(l.begin(w, true, at(1)), Begin::Answer(Some("Real!App".into())));
+        // A destroyed window is forgotten with its flag.
+        l.mark_fallback(w);
+        l.forget(2);
+        assert!(l.fallbacks.is_empty());
+    }
+
+    #[test]
+    fn a_look_that_reads_a_window_the_tracker_was_turned_away_from_leaves_it_owed_a_turn() {
+        let mut l = Late::new();
+        for pid in 0..MAX_WORKERS as u32 {
+            assert_eq!(l.begin(k(1, pid), true, at(0)), Begin::Spawn);
+        }
+        for i in 0..MAX_QUEUED as u32 {
+            assert_eq!(l.begin(k(2, 100 + i), true, at(0)), Begin::Queued);
+        }
+        let x = k(3, 999);
+        assert_eq!(l.begin(x, true, at(0)), Begin::Slow, "queue full: turned away, marked slow");
+        assert!(l.slow.iter().any(|s| s.key == x) && !l.in_flight.contains(&x));
+        // A worker is free later; a look (top bar, menu) takes it for the window.
+        l.queue.clear();
+        assert_eq!(l.next_job(), None);
+        assert_eq!(l.begin(x, false, at(10)), Begin::Spawn);
+        // The look waited and got the answer (`Ok`): the slow entry is gone, the tracker must still be woken.
+        assert!(l.finished(x, Ok(())));
+        assert_eq!(l.ready, [x]);
+        assert!(l.slow.iter().all(|s| s.key != x));
+        // A look that was not waiting for a window the tracker never saw does not add one.
+        let mut l = Late::new();
+        l.in_flight.push(k(5, 1));
+        assert!(!l.finished(k(5, 1), Ok(())));
+        assert!(l.ready.is_empty());
+    }
+
+    #[test]
+    fn a_sibling_that_is_woken_starts_its_wait_again() {
+        let mut l = Late::new();
+        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Spawn);
+        let w = k(2, 10);
+        assert_eq!(l.begin(w, true, at(0)), Begin::Slow);
+        // The first read ends at 1.9 s: the sibling asks for itself, and its old time is not kept.
+        assert!(l.finished(k(1, 10), Ok(())));
+        assert_eq!(l.ready, [w]);
+        assert!(l.slow.is_empty());
+        // Its re-read times out: the wait starts now (at 1.9 s), so the fallback is not due at 2 s.
+        l.in_flight.push(w);
+        assert_eq!(l.begin(w, true, at(1900)), Begin::Slow);
+        assert_eq!(l.begin(w, true, at(2000)), Begin::Slow);
+        assert_eq!(l.begin(w, true, at(3900)), Begin::Fallback);
+    }
+
+    #[test]
+    fn a_worker_whose_read_panics_settles_the_request_and_keeps_its_slot() {
+        let key = k(0x7E57_0010, 4_000_001);
+        let meeting = Arc::new(Meeting::new());
+        {
+            let mut l = late();
+            l.in_flight.push(key);
+            l.workers += 1;
+        }
+        let before = late().workers;
+        worker_loop((key, meeting.clone()), |_| panic!("a handler that blew up"));
+        // The asker gets "no answer", the request is not in flight, the worker ended and is not counted.
+        assert_eq!(meeting.wait(Duration::from_millis(10)), Some(None));
+        let l = late();
+        assert!(!l.in_flight.contains(&key));
+        assert!(l.workers < before);
+    }
+
+    #[test]
+    fn the_answer_for_a_window_that_closed_is_not_kept() {
+        // Not a window: `IsWindow` fails, so nothing is kept and nobody is told.
+        let key = k(0x7E57_0020, 4_000_002);
+        late().in_flight.push(key);
+        finish(key, &Meeting::abandoned(), Some("A!B".into()));
+        let l = late();
+        assert!(!l.in_flight.contains(&key));
+        assert!(l.answers.iter().all(|(k, _)| *k != key) && !l.ready.contains(&key));
     }
 
     #[test]

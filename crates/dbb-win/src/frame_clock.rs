@@ -114,6 +114,9 @@ pub struct Frame {
     pub from_timeout: bool,
 }
 
+// The generation is the high half of a 64-bit `LPARAM`.
+const _: () = assert!(size_of::<isize>() == 8);
+
 impl Frame {
     /// The `(WPARAM, LPARAM)` of the message, generation 0.
     pub fn to_message(self) -> (WPARAM, LPARAM) {

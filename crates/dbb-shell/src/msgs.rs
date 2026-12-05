@@ -47,6 +47,7 @@ pub const TIMER_SIM_CURSOR: usize = 5;
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -117,10 +118,22 @@ pub fn post_cursor() {
     post(WM_APP_CURSOR, 0, 0);
 }
 
-/// Handlers are waiting after a bounded replay (see [`WM_APP_WAKE`]). `false` when it could not be posted: the next
-/// message that arrives runs them.
+/// Handlers are waiting after a bounded replay (see [`WM_APP_WAKE`]). One message at most is in flight (a wake that is
+/// already queued runs the rest); `false` when it could not be posted: the next message that arrives runs them.
 pub fn post_wake() -> bool {
-    post(WM_APP_WAKE, 0, 0)
+    if WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let posted = post(WM_APP_WAKE, 0, 0);
+    if !posted {
+        WAKE_PENDING.store(false, Ordering::Release);
+    }
+    posted
+}
+
+/// The wake message's handler calls this first, so a wake needed during the handler is posted again.
+pub fn take_wake() {
+    WAKE_PENDING.store(false, Ordering::Release);
 }
 
 /// Splits the `wParam` of [`WM_APP_APPBAR`] into the `ABN_*` code and its value.

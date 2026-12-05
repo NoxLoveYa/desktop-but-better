@@ -236,6 +236,7 @@ fn with_app(tag: Tag, f: impl FnOnce(&mut App) + 'static) -> LRESULT {
 /// [`WM_APP_WAKE`]: the replay of waiting handlers stopped at its budget; this turn runs the next part (the message loop
 /// got its turn in between).
 fn wake_app() -> LRESULT {
+    msgs::take_wake();
     if APP.with(|serial| serial.drain()) {
         wake_later();
     }
