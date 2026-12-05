@@ -609,6 +609,12 @@ struct Readback {
     epoch: u64,
 }
 
+/// At least one rectangle `[x, y, w, h]`, every one non-empty and inside a texture of `size`.
+fn rects_fit(rects: &[[i32; 4]], size: [u32; 2]) -> bool {
+    let (cw, ch) = (size[0] as i32, size[1] as i32);
+    !rects.is_empty() && rects.iter().all(|&[x, y, w, h]| x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= cw && y + h <= ch)
+}
+
 /// Copies `rects` (`[x, y, w, h]`, all inside `texture`) into one buffer in one submit and asks for it to be mapped,
 /// without waiting. `spare` is a buffer of an earlier read to use again when it is big enough (taken only then).
 /// `None` for no rectangle or one outside the texture.
@@ -619,16 +625,12 @@ fn begin_read(
     spare: &mut Option<wgpu::Buffer>,
     epoch: u64,
 ) -> Option<Readback> {
-    if rects.is_empty() {
+    if !rects_fit(rects, [texture.width(), texture.height()]) {
         return None;
     }
-    let (cw, ch) = (texture.width() as i32, texture.height() as i32);
     let mut parts = Vec::with_capacity(rects.len());
     let mut total = 0u64;
     for &[x, y, w, h] in rects {
-        if x < 0 || y < 0 || w < 1 || h < 1 || x + w > cw || y + h > ch {
-            return None;
-        }
         let padded = (w as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         // Rows are padded to 256 bytes, so every part starts on the alignment the copy needs.
         parts.push(ReadPart { origin: [x as u32, y as u32], w: w as u32, h: h as u32, offset: total, padded });
@@ -837,14 +839,16 @@ impl Render {
         true
     }
 
-    /// Records the copy of the pending ring frame into `encoder`, whose submit must come next; returns the frame, which
-    /// goes back to the ring when it is dropped after that submit.
-    fn record_pending(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<GpuFrame> {
+    /// Records the copy of the pending ring frame into a command buffer of its own (a validation error in the draw's
+    /// encoder then cannot take the copy, and the fence wait and signal queued for it, with it). The next submit must
+    /// contain the buffer; the frame goes back to the ring when it is dropped after that submit.
+    fn record_pending(&mut self) -> Option<(wgpu::CommandBuffer, GpuFrame)> {
         let mut slot = self.pending.take()?;
-        let queue = &self.shared.device.gpu.queue;
+        let gpu = &self.shared.device.gpu;
         let extent = wgpu::Extent3d { width: self.backdrop.width(), height: self.backdrop.height(), depth_or_array_layers: 1 };
-        match slot.copy_to(queue, encoder, self.backdrop.as_image_copy(), extent) {
-            Ok(()) => Some(slot),
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
+        match slot.copy_to(&gpu.queue, &mut encoder, self.backdrop.as_image_copy(), extent) {
+            Ok(()) => Some((encoder.finish(), slot)),
             Err(e) => {
                 log::warn!("refraction: {e}");
                 None
@@ -855,14 +859,8 @@ impl Render {
     /// Copies the pending ring frame into the backdrop texture now, in a submit of its own: for what reads the texture
     /// before the next frame is drawn.
     fn flush_pending(&mut self) {
-        if self.pending.is_none() {
-            return;
-        }
-        let shared = self.shared.clone();
-        let gpu = &shared.device.gpu;
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
-        let held = self.record_pending(&mut encoder);
-        gpu.queue.submit([encoder.finish()]);
+        let Some((copy, held)) = self.record_pending() else { return };
+        self.shared.device.gpu.queue.submit([copy]);
         drop(held);
     }
 
@@ -874,7 +872,11 @@ impl Render {
         if self.readback.is_some() || !self.refraction.as_ref().is_some_and(|r| r.has_frame) {
             return false;
         }
-        // The read must see the frame the glass shows, not the one before it.
+        // The read must see the frame the glass shows, not the one before it. Rectangles first: a refused read costs
+        // no submit.
+        if !rects_fit(rects, [self.backdrop.width(), self.backdrop.height()]) {
+            return false;
+        }
         self.flush_pending();
         let gpu = &self.shared.device.gpu;
         self.readback = begin_read(gpu, &self.backdrop, rects, &mut self.read_buffer, self.epoch);
@@ -1000,10 +1002,14 @@ impl Render {
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        // The backdrop copy first, in the same submit as the draw that reads it.
-        let held = self.record_pending(&mut encoder);
         self.scene.encode_layer(&mut encoder, &view, None);
-        gpu.queue.submit([encoder.finish()]);
+        // The backdrop copy first, in the same submit as the draw that reads it, but in its own command buffer.
+        let (mut buffers, held) = match self.record_pending() {
+            Some((copy, held)) => (vec![copy], Some(held)),
+            None => (Vec::new(), None),
+        };
+        buffers.push(encoder.finish());
+        gpu.queue.submit(buffers);
         drop(held);
         gpu.queue.present(frame);
         Ok(Outcome::Drawn)
