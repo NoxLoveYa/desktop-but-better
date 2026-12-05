@@ -9,7 +9,7 @@ use dbb_win::backdrop::{
     anim::{curves::Event, settings::{AnimOptions, KindSwitches}, Kind},
     tracker::TrackerShared,
     windows_set::class_name,
-    BackdropError, BackdropFrame, BackdropSource, MirrorOptions, Region, SourceContext,
+    BackdropError, BackdropFrame, BackdropSource, Lead, MirrorOptions, Region, SourceContext,
     SourceCounters, ThumbnailMirror, WindowFilter,
 };
 use windows::Win32::{
@@ -61,13 +61,13 @@ impl MirrorSource {
         };
         let a = &ctx.options.anim;
         println!(
-            "mirror hwnd 0x{:X}; window animations: {} (settings: {}), kinds {}, ticks at most {} per second, lead {} frame(s)",
+            "mirror hwnd 0x{:X}; window animations: {} (settings: {}), kinds {}, ticks at most {} per second, lead {}",
             self.inner.window().unwrap_or(0),
             if a.active() { "played" } else { "off" },
             dbb_win::backdrop::anim::settings::AnimationSettings::read().describe(),
             kinds_text(&a.kinds),
             if a.fps_cap == 0 { "one per compositor frame".to_string() } else { a.fps_cap.to_string() },
-            a.lead_frames
+            lead_text(a.lead)
         );
         if let Some(e) = lock(&shared.clock_error).as_ref() {
             println!("animation clock not started, no window animations: {e}");
@@ -117,12 +117,29 @@ impl MirrorSource {
             s.tick_ns.load(Relaxed) / 1_000_000,
             s.thumbs.load(Relaxed),
         );
+        println!(
+            "landing probe: armed {} times, {} samples taken, {} rejected as out of range, estimate {}",
+            s.probe_arms.load(Relaxed),
+            s.landing_samples.load(Relaxed),
+            s.landing_rejected.load(Relaxed),
+            s.landing_estimate().map_or("none".to_string(), |e| format!("{:.2} ms", e as f64 / 1e4)),
+        );
         if let Some(ring) = self.inner.ring_stats() {
             println!(
                 "GPU ring: {} frames written, {} unread frames replaced by a newer one, {} dropped (no free slot), {} failed (fence call)",
                 ring.written, ring.replaced, ring.dropped, ring.failed
             );
         }
+    }
+}
+
+/// The lead for the log lines: `1.5 frame(s) (fixed)` or the measured rule.
+pub fn lead_text(lead: Lead) -> String {
+    match lead {
+        Lead::Fixed { frames } => format!("{frames} frame(s) (fixed)"),
+        Lead::Measured { offset_ms, seed_frames } => format!(
+            "measured (landing estimate {offset_ms:+} ms; {seed_frames} frame(s) until the first animation has given an estimate)"
+        ),
     }
 }
 
@@ -263,7 +280,7 @@ pub fn options(args: &Args) -> MirrorOptions {
             enabled: args.mirror.anim,
             kinds: kinds_for(args),
             fps_cap: args.effective_fps_cap(),
-            ..AnimOptions::default()
+            lead: args.mirror.lead(),
         },
         pixel_gate: args.mirror.pixel_gate,
         ..MirrorOptions::default()
@@ -288,6 +305,16 @@ mod tests {
         assert_eq!(o.anim.fps_cap, 60);
         // The latency tests run uncapped.
         assert_eq!(options(&args("--test drag")).anim.fps_cap, 0);
+        // The lead is the product's unless asked for.
+        assert_eq!(o.anim.lead, dbb_win::backdrop::anim::settings::DEFAULT_LEAD);
+        assert_eq!(options(&args("--anim-lead -1")).anim.lead, Lead::Fixed { frames: -1.0 });
+        assert!(matches!(options(&args("--anim-lead measured")).anim.lead, Lead::Measured { .. }));
+    }
+
+    #[test]
+    fn the_lead_reads_in_the_log() {
+        assert_eq!(lead_text(Lead::Fixed { frames: 1.5 }), "1.5 frame(s) (fixed)");
+        assert!(lead_text(Lead::Measured { offset_ms: -9.0, seed_frames: -1.0 }).starts_with("measured"));
     }
 
     #[test]

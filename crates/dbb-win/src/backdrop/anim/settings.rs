@@ -40,6 +40,21 @@ pub const SPI_SETCLIENTAREAANIMATION: usize = 0x1043;
 /// spike's `--test anim` (280 Hz uncapped, then the 60 fps cap on a 240 Hz monitor).
 pub const DEFAULT_LEAD_FRAMES: f64 = 1.5;
 
+/// How far ahead of the tick the poses are evaluated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lead {
+    /// A constant in compositor frames (the product today; the spike's lead sweep, `--anim-lead F`).
+    Fixed { frames: f64 },
+    /// The landing latency measured on this mirror ([`super::latency::LatencyEstimate`]) plus `offset_ms`,
+    /// the constant between the mirror frame's capture time and the curves' time base, fitted by the anim
+    /// gate. `seed_frames` until the first burst has given an estimate. Implemented, not selected by
+    /// default (LC4).
+    Measured { offset_ms: f64, seed_frames: f64 },
+}
+
+/// The lead the product uses: the fixed one.
+pub const DEFAULT_LEAD: Lead = Lead::Fixed { frames: DEFAULT_LEAD_FRAMES };
+
 /// Which animation kinds play.
 ///
 /// Every kind is on by default. Minimise, restore, maximise and restore-down miss their numeric
@@ -140,19 +155,14 @@ pub struct AnimOptions {
     /// At most this many ticks per second: the glass's frame cap, since the bar never shows more
     /// and every tick makes DWM produce a mirror frame. 0: one tick per compositor frame.
     pub fps_cap: u32,
-    /// How far ahead of the tick the poses are evaluated, in compositor frames: an update made at a
-    /// tick reaches the screen in a later frame.
-    pub lead_frames: f64,
+    /// How far ahead of the tick the poses are evaluated: an update made at a tick reaches the screen
+    /// in a later frame.
+    pub lead: Lead,
 }
 
 impl Default for AnimOptions {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            kinds: KindSwitches::default(),
-            fps_cap: 60,
-            lead_frames: DEFAULT_LEAD_FRAMES,
-        }
+        Self { enabled: true, kinds: KindSwitches::default(), fps_cap: 60, lead: DEFAULT_LEAD }
     }
 }
 
@@ -167,9 +177,17 @@ impl AnimOptions {
         self.active() && self.kinds.allows(kind)
     }
 
-    /// The lead in 100 ns units for a compositor frame of `frame_ms`.
-    pub fn lead_100ns(&self, frame_ms: f64) -> i64 {
-        (self.lead_frames * frame_ms * 10_000.0).round() as i64
+    /// The lead in 100 ns units for a compositor frame of `frame_ms` and the current landing estimate
+    /// (100 ns), if any. A fixed lead ignores the estimate.
+    pub fn lead_100ns(&self, frame_ms: f64, landing: Option<i64>) -> i64 {
+        let frames = |f: f64| (f * frame_ms * 10_000.0).round() as i64;
+        match self.lead {
+            Lead::Fixed { frames: f } => frames(f),
+            Lead::Measured { offset_ms, seed_frames } => match landing {
+                Some(l) => l + (offset_ms * 10_000.0).round() as i64,
+                None => frames(seed_frames),
+            },
+        }
     }
 }
 
@@ -330,10 +348,36 @@ mod tests {
 
     #[test]
     fn the_lead_is_in_compositor_frames() {
-        let options = AnimOptions { lead_frames: 1.0, ..AnimOptions::default() };
-        assert_eq!(options.lead_100ns(1000.0 / 280.0), 35_714);
+        let options = AnimOptions { lead: Lead::Fixed { frames: 1.0 }, ..AnimOptions::default() };
+        assert_eq!(options.lead_100ns(1000.0 / 280.0, None), 35_714);
         assert!((frame_ms(144) - 6.944).abs() < 1e-3);
         // A display that reports no refresh rate is not a division by zero.
         assert!(frame_ms(0).is_finite());
+    }
+
+    #[test]
+    fn the_product_lead_is_the_fixed_constant_and_ignores_an_estimate() {
+        let options = AnimOptions::default();
+        assert_eq!(options.lead, Lead::Fixed { frames: DEFAULT_LEAD_FRAMES });
+        assert_eq!(DEFAULT_LEAD_FRAMES, 1.5);
+        let frame = 1000.0 / 240.0;
+        let fixed = options.lead_100ns(frame, None);
+        assert_eq!(fixed, 62_500);
+        assert_eq!(options.lead_100ns(frame, Some(123_456)), fixed);
+        // A refresh rate of 0 counts as 1 Hz through `frame_ms`: finite, no division by zero.
+        assert!(options.lead_100ns(frame_ms(0), None) > 0);
+    }
+
+    #[test]
+    fn a_measured_lead_is_the_seed_until_an_estimate_exists_and_then_the_estimate_plus_the_offset() {
+        let options = AnimOptions {
+            lead: Lead::Measured { offset_ms: -9.0, seed_frames: -1.0 },
+            ..AnimOptions::default()
+        };
+        let frame = 4.0;
+        assert_eq!(options.lead_100ns(frame, None), -40_000);
+        // 12 ms estimated landing, minus 9 ms of offset.
+        assert_eq!(options.lead_100ns(frame, Some(120_000)), 30_000);
+        assert!(options.lead_100ns(frame_ms(0), None) < 0, "a zero refresh rate is the 1 Hz frame, not a division by zero");
     }
 }

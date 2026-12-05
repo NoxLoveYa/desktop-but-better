@@ -125,6 +125,11 @@ pub(super) fn judge(rep: &mut Report, rig: &Rig, kind: WindowKind, event: Event,
             range_text(&pooled.phase_half.iter().map(|p| p.1).collect::<Vec<_>>(), false),
         ));
     }
+    if animated && plays(rig.env) {
+        for line in landing::lines(&pooled.landing, rig.env.period_ms()) {
+            rep.line(line);
+        }
+    }
     write_csv(rig, event, kind, pooled);
 
     rep.check(

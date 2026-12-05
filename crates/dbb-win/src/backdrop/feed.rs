@@ -41,6 +41,7 @@ use super::{
     },
     device_pool::{self, AdapterKey},
     error::{win32, Result},
+    anim::probe::LandingProbe,
     frame::BackdropFrame,
     gate::{gate_drops, gateable, remember, skips_probe, ChangeGate, Event, Seen},
     geometry::{valid_rect, Region},
@@ -135,6 +136,8 @@ pub struct FeedParams {
     /// How long after a "same pixels" check the frames are dropped unchecked, in 100 ns units
     /// (`MirrorOptions::pixel_recheck`); 0 checks every frame.
     pub recheck_100ns: i64,
+    /// The tracker's landing probe: told the time of every frame (`LandingProbe::on_frame`).
+    pub probe: Option<Arc<LandingProbe>>,
 }
 
 /// Whether the pool thread handles frames, and the ring it writes. Changed while the session lives: a parked session
@@ -212,6 +215,8 @@ struct Handler {
     quiet: Option<(i64, Region)>,
     /// `MirrorOptions::pixel_recheck` in 100 ns units.
     recheck_100ns: i64,
+    /// The tracker's landing probe, fed the time of every frame.
+    probe: Option<Arc<LandingProbe>>,
     /// Set when the feed stops: ends the gate's wait for the GPU and the handling of frames still to come.
     stop: Arc<Event>,
 }
@@ -262,6 +267,10 @@ impl Handler {
         self.counters
             .skipped
             .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
+        // Before the dirty, fit and change checks: a frame dropped below still has a valid time.
+        if let Some(probe) = &self.probe {
+            probe.on_frame(frame.time, frame.skipped_before);
+        }
         let region = *lock(&self.shared.region);
         let first = self.published == 0;
         // The glass did not show the frame published last: it is not what the next frame is compared with.
@@ -427,7 +436,8 @@ impl WindowFeed {
         keep: &mut FeedKeep,
         steps: &mut Steps,
     ) -> Result<Self> {
-        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate, recheck_100ns } = params;
+        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate, recheck_100ns, probe } =
+            params;
         let shared = Arc::new(Shared {
             region: tag,
             target: Mutex::new(Target { ring: None, epoch: 0, live: true }),
@@ -494,6 +504,7 @@ impl WindowFeed {
             last_seen: None,
             quiet: None,
             recheck_100ns,
+            probe,
             stop: stop.clone(),
         };
         let item = steps.time("capture item", || item_for_window(hwnd))?;
