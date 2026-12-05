@@ -153,32 +153,48 @@ impl Shell for WinShell {
         if target == 0 {
             return Err(Error::Os { code: 0, op: "SetForegroundWindow (no desktop window)" });
         }
-        if try_set_foreground(target) {
-            return Ok(());
-        }
         // The window that has the focus now is the taskbar (the caller checked `taskbar_is_foreground`).
+        focus_window(target, "SetForegroundWindow (the focus did not move)")
+    }
+
+    /// 3.6: the primary taskbar takes the focus, which makes explorer slide an auto-hidden taskbar in (like Win+T).
+    fn focus_taskbar(&self) -> Result<()> {
+        let primary = self
+            .cache
+            .iter()
+            .find(|t| t.is_primary)
+            .ok_or(Error::Os { code: 0, op: "SetForegroundWindow (no primary taskbar)" })?;
+        focus_window(primary.hwnd, "SetForegroundWindow (the taskbar did not take the focus)")
+    }
+}
+
+/// `SetForegroundWindow(target)`; when Windows refuses, once more with our thread attached to the thread of the window
+/// that has the focus now (5.3 step 3). Nothing is synthesized and nothing sleeps.
+fn focus_window(target: isize, failed: &'static str) -> Result<()> {
+    if try_set_foreground(target) {
+        return Ok(());
+    }
+    // SAFETY: no arguments.
+    let fg = wnd::raw(unsafe { GetForegroundWindow() });
+    if fg != 0 && !wnd::is_hung(fg) {
+        let (_, fg_tid) = wnd::pid_tid(fg);
         // SAFETY: no arguments.
-        let fg = wnd::raw(unsafe { GetForegroundWindow() });
-        if fg != 0 && !wnd::is_hung(fg) {
-            let (_, taskbar_tid) = wnd::pid_tid(fg);
-            // SAFETY: no arguments.
-            let our_tid = unsafe { GetCurrentThreadId() };
-            if taskbar_tid != 0 && taskbar_tid != our_tid {
-                // SAFETY: both ids are thread ids; the attached section is these two calls only (5.3 step 3).
-                unsafe {
-                    let attached = AttachThreadInput(our_tid, taskbar_tid, true).as_bool();
-                    let ok = try_set_foreground(target);
-                    if attached {
-                        let _ = AttachThreadInput(our_tid, taskbar_tid, false);
-                    }
-                    if ok {
-                        return Ok(());
-                    }
+        let our_tid = unsafe { GetCurrentThreadId() };
+        if fg_tid != 0 && fg_tid != our_tid {
+            // SAFETY: both ids are thread ids; the attached section is these two calls only (5.3 step 3).
+            unsafe {
+                let attached = AttachThreadInput(our_tid, fg_tid, true).as_bool();
+                let ok = try_set_foreground(target);
+                if attached {
+                    let _ = AttachThreadInput(our_tid, fg_tid, false);
+                }
+                if ok {
+                    return Ok(());
                 }
             }
         }
-        Err(Error::Os { code: 0, op: "SetForegroundWindow (the focus did not move)" })
     }
+    Err(Error::Os { code: 0, op: failed })
 }
 
 /// `SetForegroundWindow(target)`, then trust only `GetForegroundWindow() == target` (the return value can mislead).

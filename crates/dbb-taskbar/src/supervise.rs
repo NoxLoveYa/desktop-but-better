@@ -6,7 +6,7 @@
 //! - [`BarSet`]: the UI's app-bar windows, kept so the guard can `ABM_REMOVE` them when the UI dies or hangs.
 //! - [`HangGate`]: at most one hang check at a time, and not more often than every few seconds (3.4).
 
-use crate::events::{Event, WM_APP_UI_HANG_RESULT, WM_HOTKEY};
+use crate::events::{Event, WM_APP_FOREGROUND, WM_APP_UI_HANG_RESULT, WM_HOTKEY};
 
 /// Registered window message names (`RegisterWindowMessageW`), posted by the UI to the guard's hidden window (3.3).
 pub const MSG_APPBAR_ADD: &str = "DBB_APPBAR_ADD";
@@ -101,8 +101,11 @@ pub enum UiMsg {
     WorkAreaChanged,
     /// `DBB_QUIT_ALL`: restore, stop the UI, exit.
     QuitAll,
-    /// `DBB_REVEAL_TASKBAR` (M3): `wParam` 1 = show the Windows taskbar, 0 = hide it again.
+    /// `DBB_REVEAL_TASKBAR` (T4, 3.6): `wParam` 1 = show the Windows taskbar, 0 = hide it again.
     RevealTaskbar(bool),
+    /// Not a message of the UI: the foreground hook (installed only during a reveal) saw this window take the
+    /// foreground. Posted by the hook callback, so it never touches the guard's state itself.
+    Foreground(isize),
     /// The hang check worker finished: the UI process `pid` did (`hung`) or did not answer `WM_NULL`.
     HangResult { pid: u32, hung: bool },
     /// Ctrl+Shift+Win+F5: restart the UI now.
@@ -122,6 +125,8 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
         Some(UiMsg::QuitAll)
     } else if is(ids.reveal_taskbar) {
         Some(UiMsg::RevealTaskbar(wparam != 0))
+    } else if msg == WM_APP_FOREGROUND {
+        Some(UiMsg::Foreground(wparam as isize))
     } else if msg == WM_APP_UI_HANG_RESULT {
         Some(UiMsg::HangResult { pid: wparam as u32, hung: lparam != 0 })
     } else if msg == WM_HOTKEY && wparam == HOTKEY_ID {
@@ -307,6 +312,7 @@ mod tests {
         assert_eq!(decode_ui_message(IDS, 0xC003, 0, 0), Some(UiMsg::QuitAll));
         assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar(true)));
         assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar(false)));
+        assert_eq!(decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0), Some(UiMsg::Foreground(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC006, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);

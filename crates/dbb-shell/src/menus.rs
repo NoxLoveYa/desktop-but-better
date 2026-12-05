@@ -1,7 +1,7 @@
 //! The four menus of `docs/visual-design.md` 3 as models, and what a picked row does (docs/shell-design.md 9, W14).
 //!
 //! ```text
-//! dbb menu         right click on the monogram       About, Appearance…, Settings…, Restart dbb, Quit dbb
+//! dbb menu         right click on the monogram       About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb
 //! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app,
 //!                                                    Force quit
 //! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
@@ -18,8 +18,8 @@
 //! is picked, `menu::WM_APP_MENU` arrives with its id: [`resolve`] turns it into an [`Outcome`] and [`perform`] does it.
 //!
 //! Everything but [`build`] (which reads the window model and asks the OS who the app is), [`perform`] and
-//! [`launch_settings`] is pure and unit-tested. Rows of later milestones (Hide automatically, Show Windows taskbar) are
-//! left out, not greyed (W14).
+//! [`launch_settings`] is pure and unit-tested. Rows of later milestones (Hide automatically) are left out, not greyed
+//! (W14); so is "Show Windows taskbar" when there is no guard to ask (`--standalone`).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -140,6 +140,8 @@ enum Cmd {
     Quit,
     /// The About popover (not the settings window's About page).
     About,
+    /// Ask the guard to show explorer's taskbar for a moment (3.6); only with a guard.
+    RevealTaskbar,
     App(AppCmd),
     /// The `i`-th row of the window list.
     Window(usize),
@@ -152,6 +154,7 @@ const ID_MAGNIFICATION: u32 = 0x130;
 const ID_RESTART: u32 = 0x131;
 const ID_QUIT: u32 = 0x132;
 const ID_ABOUT: u32 = 0x133;
+const ID_REVEAL: u32 = 0x134;
 const ID_APP: u32 = 0x140;
 const ID_WINDOW: u32 = 0x200;
 
@@ -165,6 +168,7 @@ impl Cmd {
             Cmd::Restart => ID_RESTART,
             Cmd::Quit => ID_QUIT,
             Cmd::About => ID_ABOUT,
+            Cmd::RevealTaskbar => ID_REVEAL,
             Cmd::App(c) => ID_APP + AppCmd::ALL.iter().position(|x| *x == c).unwrap_or(0) as u32,
             Cmd::Window(i) => ID_WINDOW + i as u32,
         }
@@ -188,6 +192,7 @@ impl Cmd {
                 ID_RESTART => Some(Cmd::Restart),
                 ID_QUIT => Some(Cmd::Quit),
                 ID_ABOUT => Some(Cmd::About),
+                ID_REVEAL => Some(Cmd::RevealTaskbar),
                 _ => None,
             }
         }
@@ -231,6 +236,7 @@ pub fn dbb_menu(_version: &str) -> MenuModel {
         vec![
             row(Cmd::OpenSettings(Page::Appearance), "Appearance…").with_glyph(Glyph::Sun),
             row(Cmd::OpenSettings(Page::General), "Settings…").with_glyph(Glyph::Gear),
+            row(Cmd::RevealTaskbar, "Show Windows taskbar").with_glyph(Glyph::Window),
         ],
         vec![
             row(Cmd::Restart, "Restart dbb").with_glyph(Glyph::Restart),
@@ -371,6 +377,8 @@ pub enum Outcome {
     Restart,
     /// Quit all through the guard link.
     Quit,
+    /// `DBB_REVEAL_TASKBAR` through the guard link.
+    RevealTaskbar,
     None,
 }
 
@@ -383,6 +391,7 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
         (Cmd::About, Ctx::Dbb) => Outcome::About,
         (Cmd::Restart, Ctx::Dbb) => Outcome::Restart,
         (Cmd::Quit, Ctx::Dbb) => Outcome::Quit,
+        (Cmd::RevealTaskbar, Ctx::Dbb) => Outcome::RevealTaskbar,
         (Cmd::Preset(i), _) => Outcome::Edit(Edit::Appearance(PRESETS[i].0)),
         (Cmd::Scheme(i), _) => Outcome::Edit(Edit::Scheme(SCHEMES[i].0)),
         (Cmd::Magnification, _) => {
@@ -435,6 +444,7 @@ pub fn perform(outcome: Outcome) {
         },
         Outcome::Restart => msgs::post_restart(),
         Outcome::Quit => msgs::post_quit(),
+        Outcome::RevealTaskbar => msgs::post_reveal(),
         Outcome::None => {}
     }
 }
@@ -514,11 +524,18 @@ pub struct Opened {
 
 /// The menu for `pending`, from the settings and the window model (`None` when there is no tracker: the dock then
 /// shows pinned apps only and still gets its menu). `version`: unused by the menus now (the About popover shows it).
-/// `None` when the app of an app menu is gone.
-pub fn build(pending: Pending, settings: &Settings, model: Option<&Model>, version: &str) -> Option<Opened> {
+/// `None` when the app of an app menu is gone. `guarded`: a guard runs (not `--standalone`); without one "Show Windows
+/// taskbar" has nobody to ask, so the row is left out.
+pub fn build(pending: Pending, settings: &Settings, model: Option<&Model>, version: &str, guarded: bool) -> Option<Opened> {
     let pins = &settings.dock.pinned;
     match pending {
-        Pending::Dbb { anchor } => Some(Opened { model: dbb_menu(version), ctx: Ctx::Dbb, anchor }),
+        Pending::Dbb { anchor } => {
+            let mut menu = dbb_menu(version);
+            if !guarded {
+                menu.rows.retain(|r| !matches!(r, Row::Item { id, .. } if *id == Cmd::RevealTaskbar.id()));
+            }
+            Some(Opened { model: menu, ctx: Ctx::Dbb, anchor })
+        }
         Pending::DockEmpty { anchor } => Some(Opened { model: dock_empty_menu(settings), ctx: Ctx::DockEmpty, anchor }),
         Pending::App { anchor, target } => {
             let info = model?.app(&target.app)?;
@@ -683,7 +700,7 @@ mod tests {
 
     #[test]
     fn ids_round_trip_and_stay_apart() {
-        let mut all = vec![Cmd::Magnification, Cmd::Restart, Cmd::Quit, Cmd::About];
+        let mut all = vec![Cmd::Magnification, Cmd::Restart, Cmd::Quit, Cmd::About, Cmd::RevealTaskbar];
         all.extend(Page::ALL.map(Cmd::OpenSettings));
         all.extend((0..PRESETS.len()).map(Cmd::Preset));
         all.extend((0..SCHEMES.len()).map(Cmd::Scheme));
@@ -723,9 +740,34 @@ mod tests {
     #[test]
     fn the_dbb_menu_has_the_rows_of_the_plan_and_none_of_later_milestones() {
         let m = dbb_menu("0.3.1");
-        assert_eq!(labels(&m), ["About", "-", "Appearance…", "Settings…", "-", "Restart dbb", "Quit dbb"]);
+        assert_eq!(
+            labels(&m),
+            ["About", "-", "Appearance…", "Settings…", "Show Windows taskbar", "-", "Restart dbb", "Quit dbb"]
+        );
         assert!(matches!(item(&m, "About"), Row::Item { submenu: None, enabled: true, .. }), "a plain row: the popover has the details");
-        assert!(!labels(&m).iter().any(|l| l.contains("taskbar")));
+    }
+
+    fn built_dbb_menu(guarded: bool) -> MenuModel {
+        let anchor = Anchor::Below(crate::bar::Rect { left: 0, top: 0, right: 10, bottom: 10 });
+        build(Pending::Dbb { anchor }, &Settings::default(), None, "1", guarded).expect("the dbb menu always builds").model
+    }
+
+    #[test]
+    fn show_windows_taskbar_is_in_the_menu_with_a_guard_and_gone_without_one() {
+        let with = built_dbb_menu(true);
+        assert_eq!(labels(&with), labels(&dbb_menu("1")));
+        assert!(labels(&with).contains(&"Show Windows taskbar".to_string()));
+        // Standalone: no row, and no stray separator where it was (it shares the Settings group).
+        let without = built_dbb_menu(false);
+        assert_eq!(labels(&without), ["About", "-", "Appearance…", "Settings…", "-", "Restart dbb", "Quit dbb"]);
+    }
+
+    #[test]
+    fn picking_show_windows_taskbar_asks_the_guard_and_only_in_the_dbb_menu() {
+        let m = dbb_menu("1");
+        let s = Settings::default();
+        assert_eq!(resolve(id_of(&m, "Show Windows taskbar"), &Ctx::Dbb, &s), Outcome::RevealTaskbar);
+        assert_eq!(resolve(Cmd::RevealTaskbar.id(), &Ctx::DockEmpty, &s), Outcome::None);
     }
 
     #[test]

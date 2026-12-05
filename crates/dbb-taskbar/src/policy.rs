@@ -144,6 +144,12 @@ impl Policy {
         }
     }
 
+    /// A posted sweep arrived and was dropped without running (the Windows taskbar is revealed, 3.6): the next trigger
+    /// posts again.
+    pub fn cancel_pending(&mut self) {
+        self.pending = false;
+    }
+
     /// The posted sweep message arrived (5.2). Clears `pending`.
     pub fn begin_sweep(&mut self, now: u64) -> SweepGate {
         if self.in_sweep {

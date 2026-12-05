@@ -31,6 +31,8 @@ pub const WM_APP_RESTART: u32 = WM_APP + 8;
 pub const WM_APP_CURSOR: u32 = WM_APP + 9;
 /// Handlers are still waiting (`reentry::Serial` stopped replaying them to let the message loop turn): run the rest.
 pub const WM_APP_WAKE: u32 = WM_APP + 10;
+/// The dbb menu's "Show Windows taskbar": ask the guard to reveal explorer's taskbar (docs/shell-design.md 3.6).
+pub const WM_APP_REVEAL: u32 = WM_APP + 11;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -113,6 +115,11 @@ pub fn post_restart() {
     post(WM_APP_RESTART, 0, 0);
 }
 
+/// The dbb menu's "Show Windows taskbar" (T4).
+pub fn post_reveal() {
+    post(WM_APP_REVEAL, 0, 0);
+}
+
 /// The cursor source's check is due (`dock::follow`).
 pub fn post_cursor() {
     post(WM_APP_CURSOR, 0, 0);
@@ -180,6 +187,7 @@ mod tests {
             WM_APP_RESTART,
             WM_APP_CURSOR,
             WM_APP_WAKE,
+            WM_APP_REVEAL,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

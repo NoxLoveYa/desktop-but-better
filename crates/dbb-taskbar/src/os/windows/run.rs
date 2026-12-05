@@ -14,7 +14,8 @@ use super::proc::{self, Acquire};
 use super::{now_ms, process_created, session, ui, version, wnd, WinShell};
 use crate::events::{
     classify_wake, decode, session_message, show_is_stale, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd,
-    TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_FOREGROUND, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE,
 };
 #[cfg(debug_assertions)]
 use crate::events::{FAULT_TIMER_ID, WM_TIMER};
@@ -34,7 +35,7 @@ use ::windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINE
 use ::windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, KillTimer,
     MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetTimer, CHILDID_SELF, EVENT_OBJECT_SHOW, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, OBJID_WINDOW, PM_REMOVE, QS_ALLINPUT,
+    SetTimer, CHILDID_SELF, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, OBJID_WINDOW, PM_REMOVE, QS_ALLINPUT,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -97,6 +98,8 @@ struct Ctx {
     reactor: Option<Reactor<WinShell, FileStore>>,
     timer: TimerSync,
     hook: Option<(HWINEVENTHOOK, HookMode)>,
+    /// The foreground hook of a reveal (3.6): installed while one runs, never otherwise (no idle cost).
+    fg_hook: Option<HWINEVENTHOOK>,
     /// The shell process and a `SYNCHRONIZE` handle to it (5.4 C); signaled when explorer dies.
     shell_proc: Option<(u32, HANDLE)>,
     /// The pid whose handle was signaled: never wait on it again (the handle would stay signaled).
@@ -139,6 +142,7 @@ impl Ctx {
             reactor: None,
             timer: TimerSync::default(),
             hook: None,
+            fg_hook: None,
             shell_proc: None,
             dead_pid: None,
             watchdog: None,
@@ -335,7 +339,8 @@ impl Ctx {
                 self.shutdown(true);
                 return Flow::Quit;
             }
-            UiMsg::RevealTaskbar(on) => log::info!("DBB_REVEAL_TASKBAR({on}): not implemented before M3; ignored"),
+            UiMsg::RevealTaskbar(on) => self.reveal_taskbar(on),
+            UiMsg::Foreground(h) => self.foreground_changed(h),
             UiMsg::HangResult { pid, hung } => {
                 self.hang.finish();
                 if hung && self.ui.as_ref().is_some_and(|u| u.pid() == pid) {
@@ -347,8 +352,79 @@ impl Ctx {
         Flow::Continue
     }
 
+    /// `DBB_REVEAL_TASKBAR` (3.6). Ignored once the guard gave up (the taskbar is restored and stays so), while it
+    /// shuts down, and while explorer has no taskbar.
+    fn reveal_taskbar(&mut self, on: bool) {
+        if self.retired || self.closed {
+            log::info!("DBB_REVEAL_TASKBAR({on}): ignored (the guard is not hiding)");
+            return;
+        }
+        if self.reactor.is_none() {
+            log::info!("DBB_REVEAL_TASKBAR({on}): ignored (explorer has no taskbar yet)");
+            return;
+        }
+        let now = now_ms();
+        if on {
+            // Hooked before the taskbar is shown and focused, so the focus change is not missed. A failed hook leaves
+            // the safety timeout to end the reveal.
+            self.set_fg_hook(true);
+        }
+        let on_taskbar = on && wnd::foreground_is_taskbar_surface();
+        let fx = match self.reactor.as_mut() {
+            Some(r) if on => r.reveal_start(now, on_taskbar),
+            Some(r) => r.reveal_stop(),
+            None => return,
+        };
+        self.apply(fx, now);
+    }
+
+    /// The foreground hook saw `hwnd` take the foreground (3.6). Ignored without a reveal.
+    fn foreground_changed(&mut self, hwnd: isize) {
+        if hwnd == 0 || !self.reactor.as_ref().is_some_and(Reactor::reveal_active) {
+            return;
+        }
+        let on_taskbar = wnd::is_taskbar_surface(hwnd);
+        log::debug!("reveal: foreground {hwnd:#x} ({}) is on the taskbar: {on_taskbar}", wnd::class_name(hwnd));
+        let now = now_ms();
+        let fx = self.reactor.as_mut().map(|r| r.foreground_changed(on_taskbar)).unwrap_or_default();
+        self.apply(fx, now);
+    }
+
+    /// Install or remove the foreground hook: it exists exactly as long as a reveal runs.
+    fn set_fg_hook(&mut self, want: bool) {
+        match (want, self.fg_hook) {
+            (true, None) => {
+                // SAFETY: the callback is an `extern "system"` function with the WINEVENTPROC signature that never
+                // unwinds; out-of-context, so it runs on this thread, from `PeekMessageW`.
+                let h = unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(foreground_event_proc),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                if h.is_invalid() {
+                    log::warn!("foreground hook failed ({}): the reveal ends by its timeout", ::windows::core::Error::from_thread());
+                } else {
+                    self.fg_hook = Some(h);
+                }
+            }
+            (false, Some(h)) => {
+                self.fg_hook = None;
+                // SAFETY: from `SetWinEventHook` on this thread.
+                let _ = unsafe { UnhookWinEvent(h) };
+            }
+            _ => {}
+        }
+    }
+
     /// Unhook, kill the timer, drop the shell wait: the loop reacts to nothing about the taskbar any more.
     fn quiesce(&mut self) {
+        self.set_fg_hook(false);
         if let Some((h, _)) = self.hook.take() {
             // SAFETY: from `SetWinEventHook` on this thread.
             let _ = unsafe { UnhookWinEvent(h) };
@@ -531,6 +607,10 @@ impl Ctx {
     }
 
     fn apply(&mut self, fx: Effects, now: u64) {
+        // The foreground hook follows the reveal (it ended by a foreground change, a timeout or a restart of explorer).
+        if self.fg_hook.is_some() && !self.reactor.as_ref().is_some_and(Reactor::reveal_active) {
+            self.set_fg_hook(false);
+        }
         if fx.hid {
             // A fresh clock read: `now` was taken before the sweep, which may have waited in `ABM_SETSTATE`.
             LAST_HIDE.set(Some(now_ms() as u32));
@@ -661,8 +741,12 @@ fn kill_timer(hwnd: isize) {
 
 /// `PostMessageW` to the hidden window; `false` when the queue is full or the window is gone.
 fn post(msg: u32) -> bool {
+    post_with(msg, 0)
+}
+
+fn post_with(msg: u32, wparam: usize) -> bool {
     // SAFETY: plain call; any handle value is accepted.
-    unsafe { PostMessageW(Some(wnd::hwnd(HIDDEN_HWND.get())), msg, WPARAM(0), LPARAM(0)) }.is_ok()
+    unsafe { PostMessageW(Some(wnd::hwnd(HIDDEN_HWND.get())), msg, WPARAM(wparam), LPARAM(0)) }.is_ok()
 }
 
 fn defer(ev: Event) {
@@ -850,6 +934,23 @@ unsafe extern "system" fn win_event_proc(
     HOOK_BITS.set(before | bit);
     if before == 0 && !post(WM_APP_SHOW) {
         HOOK_BITS.set(0); // not posted: let the next event try again
+    }
+}
+
+/// The foreground hook's callback (3.6), installed only during a reveal: it posts the new foreground window to the
+/// hidden window and touches nothing else, like the callback above (the context may be busy in a call into explorer).
+unsafe extern "system" fn foreground_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _event_time: u32,
+) {
+    let h = wnd::raw(hwnd);
+    if h != 0 {
+        post_with(WM_APP_FOREGROUND, h as usize);
     }
 }
 

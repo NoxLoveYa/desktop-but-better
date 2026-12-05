@@ -199,6 +199,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
+        WM_APP_REVEAL => with_app(tag, |a| a.reveal_taskbar()),
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| a.on_relayout_timer()),
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
         WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
@@ -823,7 +824,10 @@ impl App {
             }
         }
         let model = self.apps.as_ref().map(Tracker::model);
-        let Some(opened) = crate::menus::build(pending, &self.settings, model, env!("CARGO_PKG_VERSION")) else { return };
+        let guarded = self.guard.is_some();
+        let Some(opened) = crate::menus::build(pending, &self.settings, model, env!("CARGO_PKG_VERSION"), guarded) else {
+            return;
+        };
         let ctx = crate::menu::Context { host: &self.host, look: self.look() };
         match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd) {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
@@ -904,6 +908,13 @@ impl App {
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
             self.top.on_settings(&mut self.top_bars, &self.settings);
+        }
+    }
+
+    /// The dbb menu's "Show Windows taskbar": the guard owns the taskbar, so it is asked. Nothing without a guard.
+    fn reveal_taskbar(&self) {
+        if let Some(g) = &self.guard {
+            g.reveal_taskbar(true);
         }
     }
 

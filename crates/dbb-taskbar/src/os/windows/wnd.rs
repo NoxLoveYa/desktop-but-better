@@ -3,13 +3,15 @@
 //! Inside `crate::os` the module name `windows` shadows the crate: the crate is written `::windows`.
 
 use super::super::{Rect, TaskbarInfo};
+use crate::reveal;
 use ::windows::core::{PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use ::windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindowRect, GetWindowTextW,
+    FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
+    GetWindowTextW,
     GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, GA_PARENT,
 };
 use std::ffi::c_void;
@@ -101,21 +103,41 @@ fn find_all(class: &str) -> Vec<isize> {
     found
 }
 
-/// File name of the image of process `pid` is `explorer.exe` (5.1 step 1, when there is no shell window).
-fn is_explorer_process(pid: u32) -> bool {
+/// File name of the image of process `pid` (`explorer.exe`); `None` when the process cannot be queried.
+fn image_file_name(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed below; the buffer outlives the call and `len` is its size in characters.
     unsafe {
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
         let _ = CloseHandle(process);
         if !ok {
-            return false;
+            return None;
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("explorer.exe"))
+        path.rsplit(['\\', '/']).next().map(str::to_owned)
     }
+}
+
+/// The image of process `pid` is `explorer.exe` (5.1 step 1, when there is no shell window).
+fn is_explorer_process(pid: u32) -> bool {
+    image_file_name(pid).is_some_and(|f| f.eq_ignore_ascii_case("explorer.exe"))
+}
+
+/// 3.6: is the window `h` part of the taskbar's surface (a taskbar, its tray flyouts, Start, search, the notification
+/// and calendar flyouts)? Two cheap reads; the process image only for a UWP `CoreWindow`.
+pub fn is_taskbar_surface(h: isize) -> bool {
+    let class = class_name(h);
+    let exe = if reveal::needs_exe(&class) { image_file_name(pid_tid(h).0).unwrap_or_default() } else { String::new() };
+    reveal::is_taskbar_surface(&class, &exe)
+}
+
+/// 3.6: the foreground window is part of the taskbar's surface.
+pub fn foreground_is_taskbar_surface() -> bool {
+    // SAFETY: no arguments.
+    let fg = raw(unsafe { GetForegroundWindow() });
+    fg != 0 && is_taskbar_surface(fg)
 }
 
 fn eq_ascii(units: &[u16], s: &str) -> bool {
