@@ -123,6 +123,11 @@ pub fn post_time_changed() {
     }
 }
 
+/// A request is waiting for the app window to open it (a menu row asked for a popover that is not open yet).
+pub fn has_pending() -> bool {
+    PENDING.with(|p| p.borrow().is_some())
+}
+
 pub fn take_pending() -> Option<Request> {
     PENDING.with(|p| p.borrow_mut().take())
 }

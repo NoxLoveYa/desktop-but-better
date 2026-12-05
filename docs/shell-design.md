@@ -18,7 +18,7 @@ behaviour only, and `CREDITS.md` gets a line when the technique is built.
 | # | Topic | Decision |
 |---|---|---|
 | 1 | Process model | **Two binaries.** `dbb.exe` (phase 1, small) is the long-lived **guard**: it hides the taskbar, owns the watchdog, and **supervises** the UI. `dbb-shell.exe` is the **UI**: all bars on all monitors, one process, one UI thread. A UI crash never shows the taskbar; the guard respawns the UI. |
-| 2 | Windows | Per monitor: one **top bar** (app bar, reserves the top strip). **One dock** for all monitors (app bar, reserves the bottom strip of the monitor it sits on; it follows the cursor from M1.5, `visual-design.md` §6; overlay and autohide later). Each bar is a visible click-through `WS_EX_NOREDIRECTIONBITMAP` tool window plus an invisible shaped input window (`dbb_win::hit_test`, as built). Topmost, never activated. Glass menus and popovers are separate popup windows that take the foreground while open (9, W11). |
+| 2 | Windows | Per monitor: one **top bar** (app bar, reserves the top strip). **One dock** for all monitors (app bar, reserves the bottom strip of the monitor it sits on; it follows the cursor from M1.5, `visual-design.md` §6; the `overlay` and `autohide` modes float instead of reserving, §4). Each bar is a visible click-through `WS_EX_NOREDIRECTIONBITMAP` tool window plus an invisible shaped input window (`dbb_win::hit_test`, as built). Topmost, never activated. Glass menus and popovers are separate popup windows that take the foreground while open (9, W11). |
 | 3 | Rendering | Per bar window, **two composition layers on one HWND**: a Windows.UI.Composition tree (non-topmost target) holds the DWM glass of option B; a DirectComposition visual (topmost target) holds one wgpu swap chain drawn by `dbb_glass::Scene`. Option B: the swap chain draws the static overlay (film, dark edge, hairlines) and the content. Refraction: the same swap chain draws the full glass over the mirror backdrop, and the DWM glass sprite is hidden. Switching is a scene change plus one sprite visibility flag. Spike S1a proves the two-target setup; fallback: our own composition swap chain inside the Windows.UI.Composition tree. |
 | 4 | Content | As decided in `visual-design.md`. Dock: pinned apps + running apps grouped by AppUserModelID, icons from the shell per DPI, bar indicators, magnification, bounce, press, plain-text labels, click to launch / activate / minimise, glass context menus. Top bar: three islands ("dbb" monogram + app name + window title; clock + notification icon; status items from M3), glass app menu and dbb menu. Text through `dbb_win::text`. No tray in M1/M2; M1.5 adds "show the Windows taskbar"; a tray host only if its spike passes (M3). |
 | 5 | Settings | One JSON file, `%LOCALAPPDATA%\desktop-but-better\settings.json`, hand-mapped with `serde_json` (same pattern as glass-preview) in a small pure crate `dbb-config`, watched with a change-notification handle. M1 exposes the common toggles in the glass menus; the glass settings window (separate `dbb-settings.exe`) comes in M1.5. |
@@ -217,6 +217,14 @@ Only one autohide app bar per edge.
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
 | Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own reveal instead | — | hidden; revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden on `WM_MOUSELEAVE` + 400 ms |
 
+- `autohide` trigger (as built, `dock/autohide.rs`, `dock/trigger.rs`): the trigger is as wide as the glass at rest
+  (`metrics.glass_w`, centred), not the window (magnification headroom). The bottom pixel row of the monitor under
+  that span takes no clicks of the windows below it (scrollbars, status bars, resize borders of maximised windows).
+  When another monitor lies right under the span (`autohide::monitor_below`) the row is an edge the cursor passes
+  through on its way there: the reveal then waits for the cursor to rest `DWELL_MS` (150 ms, `TME_HOVER`,
+  event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden
+  dock that follows the cursor to another monitor jumps (no slide) and is not drawn while hidden; the reveal draws it
+  once.
 - All `SHAppBarMessage` calls are synchronous calls into explorer. Rule (as phase 1 5.7.6): skip them while
   explorer's `Shell_TrayWnd` is hung (`IsHungAppWindow`), retry on the next `ABN_POSCHANGED` or `TaskbarCreated`.
 - `APPBARDATA.rc` is in physical pixels for a per-monitor-aware process [U: S1b at 100 % and 150 %].
@@ -680,7 +688,7 @@ WP-L already lifted capture, mirror, tracker and animator into `dbb_win::backdro
 
 Status items in the right island (volume with the mouse wheel, network, battery with percentage; `visual-design.md`
 §4), one glass popover each on `popup::Host`; S3 tray-host spike (T1) and, if it passes, the tray behind a chevron
-popover (else the chevron runs T4); dock `overlay` and `autohide` modes (then "Hide automatically" joins the dock
+popover (else the chevron runs T4); dock `overlay` and `autohide` modes (built: "Hide automatically" is in the dock
 menu); minimise target spike (answer `HSHELL_GETMINRECT` with the dock icon rect and check whether DWM's real
 animation follows it [U: which shell hook window's answer wins when explorer also answers]); drag-reorder; UI
 Automation for bars and menus, keyboard mode; a notification badge if a source exists [U].

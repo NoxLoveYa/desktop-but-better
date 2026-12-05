@@ -1248,6 +1248,8 @@ impl App {
             log::warn!("popover: {e}");
             // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
             crate::popup::return_handover();
+            // No popup will close later: an auto-hiding dock that the menu held open lets go.
+            self.dock_ui.menu_closed(&mut self.docks);
         }
     }
 

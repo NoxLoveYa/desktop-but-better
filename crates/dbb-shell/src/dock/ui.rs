@@ -445,14 +445,26 @@ impl DockUi {
                 v.trigger_over &= !on;
                 v.sync_over(bar);
             }
+            // Next to `bar.set_topmost`: the trigger goes back on top of the topmost windows too.
+            if !on {
+                if let Some(t) = &v.trigger {
+                    t.raise();
+                }
+            }
         }
         self.sync_timer();
     }
 
     /// The menu the dock asked for did not open: no popup will tell when it closes.
     pub fn menu_closed(&mut self, bars: &mut [BarWindow]) {
+        // Read once: the menu had the mouse, so a dock may not have heard the cursor leave (no input is sent).
+        let cursor = dbb_win::input::cursor_pos();
+        let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
             v.menu_held = false;
+            if v.state.inside && !v.cursor_on_glass(b, cursor) {
+                v.on_mouse(sh, b, input::Mouse { kind: input::Kind::Leave, x: 0.0, y: 0.0 });
+            }
             v.sync_hold(b);
         });
         self.sync_timer();
@@ -485,6 +497,8 @@ impl DockUi {
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| v.apps_changed(sh, b));
         self.retain_icons();
+        // A hold that ended with the items changes the leave timer.
+        self.sync_timer();
     }
 
     /// Esc during a drag (or any other cancel from outside): the dragged icon slides back.
@@ -589,8 +603,9 @@ impl DockUi {
                 Delta::default()
             }
             wm::POPUP_CLOSED => {
-                // A popup that follows another one at once (a pick that opens a popover) keeps the hold.
-                if !crate::popup::is_open() {
+                // A popup that follows another one at once (a pick that opens a popover; its request is still on the
+                // way to the app window) keeps the hold.
+                if !crate::popup::is_open() && !crate::popover::has_pending() {
                     self.menu_closed(bars);
                 }
                 Delta::default()
@@ -783,11 +798,9 @@ impl View {
                     }
                 };
                 let fresh = self.strip.is_none();
-                let mut m = Machine::new(fresh);
-                if !fresh {
-                    m.over(self.state.inside);
-                    m.hold(self.drag.is_some() || self.menu_held);
-                }
+                // The inputs are set without stepping: the one `settle` decides on the timer (stepping them one by one
+                // arms it at the first call and the answer is lost).
+                let mut m = if fresh { Machine::new(true) } else { Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held) };
                 let out = m.settle();
                 log::info!("dock autohide: on ({})", if fresh { "starts hidden" } else { "hides after the cursor leaves" });
                 self.ah = Some(m);
@@ -820,16 +833,21 @@ impl View {
     }
 
     /// The trigger window along the bottom edge of the monitor, or hidden (a fullscreen app runs there).
+    ///
+    /// As wide as the glass at rest. With another monitor under that span the bottom row is a pass-through edge: the
+    /// reveal waits for a dwell there (`autohide::monitor_below`).
     fn sync_trigger(&mut self) {
         let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
         let monitor = self.monitor;
         let fullscreen = self.fullscreen;
-        if let Some(t) = self.trigger.as_mut() {
-            if fullscreen {
-                t.hide();
-            } else {
-                t.place(autohide::trigger_rect(window_rect(strip, &g.metrics), monitor));
-            }
+        let Some(t) = self.trigger.as_mut() else { return };
+        if fullscreen {
+            t.hide();
+        } else {
+            let rect = autohide::trigger_rect(window_rect(strip, &g.metrics), g.metrics.glass_w, monitor);
+            let others: Vec<Rect> = crate::monitors::enumerate().into_iter().map(|m| m.rect).collect();
+            t.set_dwell(autohide::monitor_below(rect, &others));
+            t.place(rect);
         }
     }
 
@@ -839,6 +857,10 @@ impl View {
         if let Some(to) = out.slide {
             self.slide_changed = true;
             log::debug!("dock autohide: {}", if to == autohide::SHOWN { "reveals" } else { "hides" });
+            if to == autohide::SHOWN {
+                // What changed while it was hidden (items, look, size) is drawn once, before it comes up.
+                self.render(bar.glass());
+            }
             // The input region is the glass again while it comes up.
             self.update_input(bar);
             if !self.animator.start(HIDE, Anim::slide(self.hide_f, to)) {
@@ -872,6 +894,13 @@ impl View {
         } else if matches!(phase, autohide::Phase::Revealing | autohide::Phase::Hiding) {
             self.finish_hide(bar);
         }
+    }
+
+    /// The screen point `cursor` is on the glass of this dock at rest (unknown: yes, nothing is changed).
+    fn cursor_on_glass(&self, bar: &mut BarWindow, cursor: Option<(i32, i32)>) -> bool {
+        let (Some((x, y)), Some(g)) = (cursor, self.geom) else { return true };
+        let (w, p) = (bar.glass().rect(), super::piece(&g.metrics).rect);
+        (w.left + p.left..w.left + p.right).contains(&x) && (w.top + p.top..w.top + p.bottom).contains(&y)
     }
 
     /// The cursor is on the trigger or the dock, or it is not.
@@ -916,7 +945,8 @@ impl View {
     /// before the dock was placed, it jumps. Called again during a slide it turns toward the new monitor from where
     /// the window is.
     fn move_to(&mut self, sh: &mut Shared, bar: &mut BarWindow, to: &MonitorDesc) {
-        if self.strip.is_none() || !self.animator.is_enabled() {
+        // A hidden dock is not on the screen: nothing to slide, it is there when it is revealed.
+        if self.strip.is_none() || !self.animator.is_enabled() || self.is_hidden() {
             self.end_slide();
             bar.device = to.device.clone();
             self.layout(sh, bar, to);
@@ -1039,6 +1069,8 @@ impl View {
             log::warn!("dock: {e}");
         }
         self.after_place(sh, bar);
+        // The glass has another width: so has the trigger.
+        self.sync_trigger();
     }
 
     /// After the window is placed: its sprite bounds, icons, content, input region.
@@ -1134,6 +1166,8 @@ impl View {
         if !self.sync_items(sh) {
             return;
         }
+        // A drag the new items ended no longer holds the dock.
+        self.sync_hold(bar);
         let Some(strip) = self.strip else { return };
         // The item count decides the width: a new window size is a new placement; anything else (foreground,
         // attention, a window more) only redraws.
@@ -1212,7 +1246,13 @@ impl View {
     }
 
     /// Computes the frame, sets the model of `glass` and draws it (one present when something changed).
+    ///
+    /// A hidden dock (`dock.space = autohide`) is not on the screen: nothing is drawn; the reveal draws once
+    /// ([`View::apply_out`]).
     fn render(&mut self, glass: &mut GlassWindow) {
+        if self.is_hidden() {
+            return;
+        }
         self.compute_frame();
         let Some(g) = self.geom else { return };
         let scheme = glass.look().scheme;

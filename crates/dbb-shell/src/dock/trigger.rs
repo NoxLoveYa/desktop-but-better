@@ -5,6 +5,11 @@
 //! The procedure never touches the app state (see `msgs`): the first `WM_MOUSEMOVE` of an entry arms
 //! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = 1); the `WM_MOUSELEAVE`
 //! posts it again with 0. Two messages per visit of the cursor, none while it is elsewhere.
+//!
+//! A trigger with another monitor below it ([`Trigger::set_dwell`]) is a pass-through edge: the entry also arms
+//! `TME_HOVER` and posts the 1 only at `WM_MOUSEHOVER`, after [`DWELL_MS`](super::autohide::DWELL_MS) at rest.
+//!
+//! The user data of the window: bit 0 = a leave is tracked, bit 1 = the dwell mode.
 
 use windows::{
     core::{w, PCWSTR},
@@ -12,11 +17,12 @@ use windows::{
         Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+            Input::KeyboardAndMouse::{TrackMouseEvent, TME_CANCEL, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
                 SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW,
-                LWA_ALPHA, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE,
                 WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
@@ -29,24 +35,43 @@ use crate::bar::Rect;
 const CLASS: PCWSTR = w!("DesktopButBetter.DockTrigger");
 /// `WM_MOUSELEAVE` (in `Win32::UI::Controls`, which the crate does not enable).
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// `WM_MOUSEHOVER` (same module).
+const WM_MOUSEHOVER: u32 = 0x02A1;
+/// User data bit: a leave is tracked.
+const TRACKING: isize = 1;
+/// User data bit: the reveal waits for a dwell.
+const DWELL: isize = 2;
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
-            // SAFETY: plain calls on our own window; the user data holds 1 while a leave is being tracked.
+            // SAFETY: plain calls on our own window; bit 0 of the user data is set while a leave is being tracked.
             unsafe {
-                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
-                    let mut e = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let flags = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                if flags & TRACKING == 0 {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, flags | TRACKING);
+                    let dwell = flags & DWELL != 0;
+                    let mut e = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: if dwell { TME_LEAVE | TME_HOVER } else { TME_LEAVE },
+                        hwndTrack: hwnd,
+                        dwHoverTime: if dwell { super::autohide::DWELL_MS } else { 0 },
+                    };
                     let _ = TrackMouseEvent(&mut e);
-                    post(hwnd, 1);
+                    if !dwell {
+                        post(hwnd, 1);
+                    }
                 }
             }
             LRESULT(0)
         }
+        WM_MOUSEHOVER => {
+            post(hwnd, 1);
+            LRESULT(0)
+        }
         WM_MOUSELEAVE => {
             // SAFETY: as above.
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, GetWindowLongPtrW(hwnd, GWLP_USERDATA) & !TRACKING) };
             post(hwnd, 0);
             LRESULT(0)
         }
@@ -129,11 +154,41 @@ impl Trigger {
         self.at = Some(rect);
     }
 
-    /// Hides the window (a fullscreen app runs on the monitor).
+    /// Puts the window on top of the topmost windows again (a window that went topmost after it covers it), without
+    /// moving or activating it. Nothing when it is hidden.
+    pub fn raise(&self) {
+        if self.at.is_some() {
+            // SAFETY: a plain call on our own window.
+            let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+    }
+
+    /// The reveal waits for a dwell ([`DWELL_MS`](super::autohide::DWELL_MS)) instead of the first move: another monitor
+    /// lies under the trigger.
+    pub fn set_dwell(&self, dwell: bool) {
+        // SAFETY: plain calls on our own window.
+        unsafe {
+            let flags = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, if dwell { flags | DWELL } else { flags & !DWELL });
+        }
+    }
+
+    /// Hides the window (a fullscreen app runs on the monitor). A leave that was tracked will not come (the window is
+    /// hidden): the tracking and the flag are reset, so the next entry arms again.
     pub fn hide(&mut self) {
         if self.at.take().is_some() {
-            // SAFETY: a plain call on our own window.
-            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            // SAFETY: plain calls on our own window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                let mut e = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_CANCEL | TME_LEAVE | TME_HOVER,
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut e);
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !TRACKING);
+            }
         }
     }
 }

@@ -88,6 +88,11 @@ impl Machine {
         Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false }
     }
 
+    /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.
+    pub fn with(hidden: bool, over: bool, held: bool) -> Self {
+        Self { over, held, ..Self::new(hidden) }
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }
@@ -166,10 +171,21 @@ impl Machine {
     }
 }
 
-/// The trigger: 1 px high along the bottom edge of `monitor`, as wide as the dock window `window` (at rest), clamped to
-/// the monitor.
-pub fn trigger_rect(window: Rect, monitor: Rect) -> Rect {
-    Rect { left: window.left.max(monitor.left), top: monitor.bottom - 1, right: window.right.min(monitor.right), bottom: monitor.bottom }
+/// The trigger: 1 px high along the bottom edge of `monitor`, as wide as the glass at rest (`glass_w`) and centred on
+/// the dock window `window` (at rest; the window is wider: magnification headroom and film), clamped to the monitor.
+/// The bottom row under the glass takes no clicks of the windows below it.
+pub fn trigger_rect(window: Rect, glass_w: i32, monitor: Rect) -> Rect {
+    let left = (window.left + window.right - glass_w).div_euclid(2);
+    Rect { left: left.max(monitor.left), top: monitor.bottom - 1, right: (left + glass_w).min(monitor.right), bottom: monitor.bottom }
+}
+
+/// The cursor must rest this long on a trigger that has a monitor below it ([`monitor_below`]) before the dock reveals.
+pub const DWELL_MS: u32 = 150;
+
+/// Another monitor lies right under the `trigger` span: the cursor passes through the bottom row on its way there, so
+/// the reveal waits for a [`DWELL_MS`] dwell instead of the first move.
+pub fn monitor_below(trigger: Rect, monitors: &[Rect]) -> bool {
+    monitors.iter().any(|m| m.top <= trigger.bottom && m.bottom > trigger.bottom && m.left < trigger.right && m.right > trigger.left)
 }
 
 #[cfg(test)]
@@ -299,10 +315,42 @@ mod tests {
     }
 
     #[test]
-    fn the_trigger_is_one_pixel_along_the_monitor_bottom_as_wide_as_the_dock() {
+    fn the_trigger_is_one_pixel_along_the_monitor_bottom_as_wide_as_the_glass_at_rest() {
         let monitor = r(-2560, 0, 0, 1440);
-        assert_eq!(trigger_rect(r(-1500, 1300, -900, 1440), monitor), r(-1500, 1439, -900, 1440));
-        // A dock window wider than the monitor is clamped to it.
-        assert_eq!(trigger_rect(r(-3000, 1300, 100, 1440), monitor), r(-2560, 1439, 0, 1440));
+        // The window (600 wide) is wider than the glass (400): the trigger is the glass, centred.
+        assert_eq!(trigger_rect(r(-1500, 1300, -900, 1440), 400, monitor), r(-1400, 1439, -1000, 1440));
+        // A glass wider than the monitor is clamped to it.
+        assert_eq!(trigger_rect(r(-3000, 1300, 100, 1440), 3000, monitor), r(-2560, 1439, 0, 1440));
+    }
+
+    #[test]
+    fn a_monitor_under_the_trigger_makes_the_reveal_wait_for_a_dwell() {
+        let own = r(0, 0, 2560, 1440);
+        let trigger = r(1000, 1439, 1400, 1440);
+        // Alone, or with neighbours beside or above: first move reveals.
+        assert!(!monitor_below(trigger, &[own]));
+        assert!(!monitor_below(trigger, &[own, r(2560, 0, 5120, 1440), r(-2560, 0, 0, 1440), r(0, -1080, 2560, 0)]));
+        // A monitor under the span (touching the edge, wider or offset) makes it a pass-through edge.
+        assert!(monitor_below(trigger, &[own, r(0, 1440, 2560, 2520)]));
+        assert!(monitor_below(trigger, &[own, r(1300, 1440, 3860, 2520)]));
+        // Below the span only: the cursor cannot slip into it from here.
+        assert!(!monitor_below(trigger, &[own, r(1400, 1440, 3960, 2520)]));
+        assert!(!monitor_below(trigger, &[own, r(0, 1500, 2560, 2520)]), "a gap: not reachable");
+    }
+
+    #[test]
+    fn a_dock_switched_to_autohide_with_the_cursor_away_gets_the_leave_timer() {
+        // Replaying the inputs (what `sync_autohide` did before) drops the `Arm` of the first call.
+        let mut m = Machine::new(false);
+        assert_eq!(m.over(false), ARM);
+        assert_eq!(m.hold(false), Out::NONE);
+        assert_eq!(m.settle(), Out::NONE, "the machine thinks the timer runs");
+        // Setting the inputs without stepping and settling asks for it once.
+        let mut m = Machine::with(false, false, false);
+        assert_eq!(m.settle(), ARM);
+        let mut over = Machine::with(false, true, false);
+        assert_eq!(over.settle(), Out::NONE);
+        let mut held = Machine::with(false, false, true);
+        assert_eq!(held.settle(), Out::NONE);
     }
 }
