@@ -216,6 +216,33 @@ pub struct TopBar {
     pub background: bool,
     /// Opacity of that strip in percent (`range::TOP_BAR_BACKGROUND_OPACITY`), on top of `glass.opacity`.
     pub background_opacity: u32,
+    /// A glass plate behind each element of the bar on its own, whatever `background` says (`top_bar.item_background.*`).
+    pub item_background: ItemBackground,
+}
+
+/// `top_bar.item_background.*`: which elements of the top bar get their own rounded glass plate (all off by default). The
+/// plates are made in the current `glass.mode` and share `top_bar.background_opacity` with the full-width strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemBackground {
+    /// The Windows glyph.
+    pub windows: bool,
+    /// The app name and the window title, as one plate.
+    pub app: bool,
+    pub clock: bool,
+    /// The tray chevron.
+    pub tray: bool,
+    pub volume: bool,
+    pub network: bool,
+    /// The battery glyph and its percentage.
+    pub battery: bool,
+    pub bell: bool,
+}
+
+impl ItemBackground {
+    /// At least one element has a plate.
+    pub fn any(&self) -> bool {
+        self.windows || self.app || self.clock || self.tray || self.volume || self.network || self.battery || self.bell
+    }
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -313,6 +340,7 @@ impl Default for TopBar {
             tray: false,
             background: false,
             background_opacity: range::TOP_BAR_BACKGROUND_OPACITY.default as u32,
+            item_background: ItemBackground::default(),
         }
     }
 }

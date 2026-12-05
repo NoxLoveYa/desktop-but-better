@@ -59,6 +59,9 @@ pub(super) struct PieceData {
     pub radius: f32,
     /// `Some`: the sprite stays at these bounds and only its clip follows `rect` (the magnifying dock).
     pub bounds: Option<RectF>,
+    /// A flat panel (the top bar's full-width strip): the body of the glass without its edge. No rim, no glow, no dark
+    /// line, no shadow, no lens; in option B no overlay at all, so the piece may touch the window's edges.
+    pub flat: bool,
 }
 
 /// A line of text above the glass.
@@ -109,13 +112,25 @@ impl Content {
     /// end. Returns `true` when something changed.
     pub fn set_piece(&mut self, i: usize, rect: RectF, radius: f32) -> bool {
         if self.pieces.len() <= i {
-            let empty = PieceData { rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, radius: 0.0, bounds: None };
+            let empty = PieceData { rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, radius: 0.0, bounds: None, flat: false };
             self.pieces.resize(i + 1, empty);
         }
-        let new = PieceData { rect, radius, bounds: self.pieces[i].bounds };
+        let new = PieceData { rect, radius, ..self.pieces[i] };
         let changed = self.pieces[i] != new;
         self.pieces[i] = new;
         changed
+    }
+
+    /// Makes piece `i` a flat panel (see [`PieceData::flat`]) or a normal glass again. Returns `true` when something
+    /// changed; a piece that does not exist yet is left alone.
+    pub fn set_piece_flat(&mut self, i: usize, flat: bool) -> bool {
+        match self.pieces.get_mut(i) {
+            Some(p) if p.flat != flat => {
+                p.flat = flat;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Fixes the largest rectangle piece `i` will have: its sprite then stays still and only its clip follows

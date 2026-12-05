@@ -17,6 +17,7 @@
 //! areas (which are also the plates), all in window pixels. Text widths come from a [`Measure`] (GDI in the shell, a
 //! fake in the tests), so the title is cut by an ellipsis before it reaches the clock.
 
+use dbb_config::ItemBackground;
 use dbb_win::{glyph::Glyph, text::TextStyle};
 
 use crate::bar::{scale, Piece, Rect};
@@ -52,9 +53,9 @@ const BATTERY_GAP: i32 = 2;
 const TRAY_PX: i32 = 16;
 /// The smallest gap between the clock and what is left of it (the logo, the left text) and right of it (the right group).
 const GROUP_GAP: i32 = 12;
-/// Space between the glass strip (`top_bar.background`) and the edges of the window, and the strip's corner radius.
-const BACKGROUND_INSET: i32 = 2;
-const BACKGROUND_RADIUS: i32 = 10;
+/// The room a glass plate behind one element keeps to the top and bottom of the window: the overlay's dark line needs
+/// 2 px around a normal glass piece (`look::overlay_params` refuses less).
+const PLATE_GLASS_ROOM: i32 = 2;
 /// A title narrower than this is dropped instead of cut; the same for the app name.
 const MIN_TITLE: i32 = 48;
 const MIN_NAME: i32 = 40;
@@ -147,6 +148,9 @@ pub struct Frame {
     pub battery_text: Option<Label>,
     /// The tray chevron's box (a square), window pixels.
     pub tray: Option<Rect>,
+    /// The plate of the app name widened to the window title, when one is shown (`top_bar.item_background.app`); the
+    /// click area stays the name's.
+    pub app_island: Option<Rect>,
     /// Click and hover areas, left to right.
     pub areas: Vec<Area>,
 }
@@ -231,28 +235,58 @@ pub fn min_strip_h(dpi: u32, measure: &dyn Measure) -> i32 {
     ink + 2 * scale(TEXT_INSET_Y, dpi)
 }
 
-/// The glass strip behind the bar's content (`top_bar.background`): the whole window less an inset on every side. The
-/// glass window's overlay (hairlines, dark line, film) needs a few pixels of room around a piece (`look::overlay_params`
-/// refuses less than 2), so the strip stops that far short of the screen edge and of the bottom of the reserved strip.
+/// The glass strip behind the bar's content (`top_bar.background`): the whole window, edge to edge, square. It is a flat
+/// piece (`GlassWindow::set_glass_flat`): the body of the glass with no rim, glow, dark line or shadow, so it needs no
+/// room around it; the one line at its bottom is a quad the bar draws itself ([`strip_line`]).
 ///
 /// `None` while `on` is false (see [`background_shown`]): no piece means no glass window resources and no refraction
 /// source.
-pub fn background(on: bool, window_w: i32, strip_h: i32, dpi: u32) -> Option<Piece> {
-    on.then(|| strip_piece(window_w, strip_h, dpi))
+pub fn background(on: bool, window_w: i32, strip_h: i32) -> Option<Piece> {
+    on.then(|| Piece { rect: Rect { left: 0, top: 0, right: window_w.max(0), bottom: strip_h.max(0) }, radius: 0 })
 }
 
-/// Whether the glass strip exists: `top_bar.background` is on and its opacity is above 0 %. At 0 % there is nothing to
+/// The bottom outline of the strip: a hairline of `line_px` along the window's bottom edge, full width.
+pub fn strip_line(window_w: i32, strip_h: i32, dpi: u32) -> Rect {
+    let h = scale(1, dpi).max(1).min(strip_h.max(1));
+    Rect { left: 0, top: (strip_h - h).max(0), right: window_w.max(0), bottom: strip_h.max(0) }
+}
+
+/// Whether the glass of the bar's pieces exists: the setting `on` and the opacity above 0 %. At 0 % there is nothing to
 /// see, and a piece would still cost a sprite (in refraction a source, a blur and readbacks) or, with transparency off
 /// or high contrast (opacity forced to 1), a solid band.
 pub fn background_shown(background: bool, opacity_pct: u32) -> bool {
     background && opacity_pct > 0
 }
 
-fn strip_piece(window_w: i32, strip_h: i32, dpi: u32) -> Piece {
-    let inset = scale(BACKGROUND_INSET, dpi).max(2);
-    let rect = Rect { left: inset, top: inset, right: (window_w - inset).max(inset), bottom: (strip_h - inset).max(inset) };
-    let radius = scale(BACKGROUND_RADIUS, dpi).min(rect.height() / 2);
-    Piece { rect, radius }
+/// Whether `item` has its own plate (`top_bar.item_background.*`).
+pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
+    match item {
+        Item::Logo => b.windows,
+        Item::AppName => b.app,
+        Item::Clock => b.clock,
+        Item::Bell => b.bell,
+        Item::Volume => b.volume,
+        Item::Network => b.network,
+        Item::Battery => b.battery,
+        Item::Tray => b.tray,
+    }
+}
+
+/// The glass plates behind the elements that have one and are on the bar now, left to right: the hover plate's rectangle
+/// (the same inset and the same pill radius), always visible. The app's plate also wraps the window title. Pieces keep
+/// [`PLATE_GLASS_ROOM`] to the top and bottom of the window so that their overlay fits. `strip_h`: the window's height.
+pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32) -> Vec<(Item, Piece)> {
+    frame
+        .areas
+        .iter()
+        .filter(|a| has_plate(b, a.item))
+        .map(|a| {
+            let r = if a.item == Item::AppName { frame.app_island.unwrap_or(a.rect) } else { a.rect };
+            let (top, bottom) = (r.top.max(PLATE_GLASS_ROOM), r.bottom.min(strip_h - PLATE_GLASS_ROOM));
+            let rect = Rect { top, bottom: bottom.max(top), ..r };
+            (a.item, Piece { rect, radius: rect.height() / 2 })
+        })
+        .collect()
 }
 
 /// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
@@ -360,16 +394,23 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let (name_text, title_text) =
         fit_texts(measure, i.name.as_deref(), i.title.as_deref(), name_style, text_style, room, 2 * pad, s(MIN_NAME), s(MIN_TITLE));
     let mut x = name_x;
+    let mut app_island = None;
     let name = name_text.map(|(text, p, style)| {
-        areas.push(Area { item: Item::AppName, rect: plate(x - pad, x + p.ink_w + pad) });
+        let rect = plate(x - pad, x + p.ink_w + pad);
+        areas.push(Area { item: Item::AppName, rect });
+        app_island = Some(rect);
         let l = label_at(x, &p, &text, style, 1.0);
         x += p.ink_w + 2 * pad;
         l
     });
-    let title = title_text.map(|(text, p, style)| label_at(x, &p, &text, style, super::style::TITLE_OPACITY));
+    let title = title_text.map(|(text, p, style)| {
+        // The island reaches one padding past the title's ink.
+        app_island = app_island.map(|r| Rect { right: x + p.ink_w + pad, ..r });
+        label_at(x, &p, &text, style, super::style::TITLE_OPACITY)
+    });
 
     areas.sort_by_key(|a| a.rect.left);
-    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, tray, areas }
+    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, tray, app_island, areas }
 }
 
 /// A fitted text: the text, its measure at the width it gets, and the style that cuts it.
@@ -905,17 +946,132 @@ mod tests {
     }
 
     #[test]
-    fn the_background_strip_spans_the_bar_less_the_inset_the_overlay_needs() {
-        let p = background(true, 1920, 37, 96).expect("a piece while the background is on");
-        assert_eq!(p.rect, Rect { left: 2, top: 2, right: 1918, bottom: 35 });
-        assert_eq!(p.radius, 10);
-        assert!(background(false, 1920, 37, 96).is_none(), "no piece while it is off: no glass, no source");
-        // Every scale keeps at least the 2 px the overlay's dark line needs, and a radius the strip can hold.
+    fn the_background_strip_is_the_whole_window_edge_to_edge_and_square() {
+        let p = background(true, 1920, 37).expect("a piece while the background is on");
+        assert_eq!(p.rect, Rect { left: 0, top: 0, right: 1920, bottom: 37 });
+        assert_eq!(p.radius, 0);
+        assert!(background(false, 1920, 37).is_none(), "no piece while it is off: no glass, no source");
+        for (w, h) in [(2560, 28), (1920, 37), (3840, 56)] {
+            let p = background(true, w, h).unwrap();
+            assert_eq!((p.rect.left, p.rect.top, p.rect.width(), p.rect.height(), p.radius), (0, 0, w, h, 0));
+        }
+    }
+
+    #[test]
+    fn the_strip_has_one_hairline_along_its_bottom_edge_only() {
+        assert_eq!(strip_line(1920, 37, 96), Rect { left: 0, top: 36, right: 1920, bottom: 37 });
+        assert_eq!(strip_line(1920, 37, 72), Rect { left: 0, top: 36, right: 1920, bottom: 37 }, "never thinner than a pixel");
+        assert_eq!(strip_line(2560, 56, 192), Rect { left: 0, top: 54, right: 2560, bottom: 56 }, "two pixels at 200 %");
+        for dpi in [24, 72, 96, 192, 288] {
+            let l = strip_line(1920, 37, dpi);
+            assert!(l.bottom == 37 && l.left == 0 && l.right == 1920 && l.height() >= 1, "dpi {dpi}: {l:?}");
+        }
+    }
+
+    fn only(item: &str) -> ItemBackground {
+        let mut b = ItemBackground::default();
+        match item {
+            "windows" => b.windows = true,
+            "app" => b.app = true,
+            "clock" => b.clock = true,
+            "tray" => b.tray = true,
+            "volume" => b.volume = true,
+            "network" => b.network = true,
+            "battery" => b.battery = true,
+            "bell" => b.bell = true,
+            other => panic!("{other}"),
+        }
+        b
+    }
+
+    fn every_element() -> Inputs {
+        Inputs { tray: true, ..all_on() }
+    }
+
+    #[test]
+    fn each_element_toggle_gives_a_plate_behind_that_element_only() {
+        let f = frame(&every_element());
+        assert!(plates(&f, &ItemBackground::default(), 37).is_empty(), "all off: no plates, no glass");
+        for (name, item) in [
+            ("windows", Item::Logo),
+            ("app", Item::AppName),
+            ("clock", Item::Clock),
+            ("tray", Item::Tray),
+            ("volume", Item::Volume),
+            ("network", Item::Network),
+            ("battery", Item::Battery),
+            ("bell", Item::Bell),
+        ] {
+            let b = only(name);
+            assert!(has_plate(&b, item), "{name}");
+            let p = plates(&f, &b, 37);
+            assert_eq!(p.len(), 1, "{name}");
+            assert_eq!(p[0].0, item, "{name}");
+            // The hover plate's rectangle (2 px in from the strip's top and bottom), as a pill.
+            let area = f.area(item).unwrap();
+            let want = if item == Item::AppName { f.app_island.unwrap() } else { area };
+            assert_eq!(p[0].1.rect, want, "{name}");
+            assert_eq!(p[0].1.radius, want.height() / 2, "{name}");
+            assert_eq!((p[0].1.rect.top, p[0].1.rect.bottom), (2, 35), "{name}");
+        }
+        let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        assert_eq!(plates(&f, &all, 37).len(), 8);
+    }
+
+    #[test]
+    fn the_app_plate_wraps_the_name_and_the_title_and_the_click_area_stays_the_names() {
+        let f = frame(&inputs());
+        let name = f.area(Item::AppName).unwrap();
+        let island = f.app_island.unwrap();
+        let title = f.title.as_ref().unwrap();
+        // "Documents": 9 chars * 7 px of ink, one padding (7) after it.
+        assert_eq!(island, Rect { right: title.origin[0] as i32 + TEXT_PAD + 9 * 7 + 7, ..name });
+        assert!(island.right > name.right);
+        // A cut title ends the island at the cut ink, not at the full text.
+        let long = frame(&Inputs { title: Some("A very long window title that cannot fit before the clock at all".into()), window_w: 700, ..inputs() });
+        let (cut, island) = (long.title.as_ref().unwrap(), long.app_island.unwrap());
+        assert!(island.right <= long.area(Item::Clock).unwrap().left, "the island stays left of the clock: {island:?}");
+        assert_eq!(island.right, ink_end(cut) + 7);
+        // Without a title the island is the name's own plate; without a name there is none.
+        let bare = frame(&Inputs { title: None, ..inputs() });
+        assert_eq!(bare.app_island, bare.area(Item::AppName));
+        let none = frame(&Inputs { name: None, title: None, ..inputs() });
+        assert!(none.app_island.is_none() && plates(&none, &only("app"), 37).is_empty());
+    }
+
+    #[test]
+    fn a_plate_exists_only_for_an_element_that_is_on_the_bar() {
+        let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        // Items that are switched off or absent have an area to switch on and no plate.
+        let sparse = frame(&Inputs { bell: false, ..inputs() });
+        let items: Vec<Item> = plates(&sparse, &all, 37).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(items, [Item::Logo, Item::AppName, Item::Clock]);
+        // A narrow bar drops the right group from the clock inwards: no plate for what was dropped.
+        let narrow = frame(&Inputs { window_w: 440, ..every_element() });
+        let on_bar: Vec<Item> = narrow.areas.iter().map(|a| a.item).collect();
+        let plated: Vec<Item> = plates(&narrow, &all, 37).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(plated, on_bar);
+        assert!(!plated.contains(&Item::Tray) && !plated.contains(&Item::Volume) && plated.contains(&Item::Network), "{plated:?}");
+        // Plates stay inside the window.
+        for (_, p) in plates(&narrow, &all, 37) {
+            assert!(p.rect.left >= 0 && p.rect.right <= 440 && p.rect.width() > 0);
+        }
+        // No clock (the logo would crowd it): no clock plate either.
+        let tiny = frame(&Inputs { window_w: 150, ..every_element() });
+        assert!(tiny.area(Item::Clock).is_none());
+        assert!(!plates(&tiny, &all, 37).iter().any(|(i, _)| *i == Item::Clock));
+    }
+
+    #[test]
+    fn plates_keep_the_room_the_overlay_needs_at_every_scale() {
+        let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
         for dpi in [24, 48, 72, 96, 144, 192, 288] {
-            let strip_h = scale(37, dpi);
-            let p = background(true, 2560, strip_h, dpi).unwrap();
-            assert!(p.rect.left >= 2 && p.rect.top >= 2 && 2560 - p.rect.right >= 2 && strip_h - p.rect.bottom >= 2, "dpi {dpi}: {p:?}");
-            assert!(p.rect.width() > 0 && p.rect.height() > 0 && p.radius <= p.rect.height() / 2, "dpi {dpi}: {p:?}");
+            let strip_h = scale(37, dpi).max(24);
+            let f = compose(&Inputs { dpi, strip_h, window_w: 2560, ..every_element() }, &Fake);
+            for (item, p) in plates(&f, &all, strip_h) {
+                assert!(p.rect.top >= 2 && strip_h - p.rect.bottom >= 2, "dpi {dpi} {item:?}: {p:?}");
+                assert!(p.rect.height() > 0 && p.radius == p.rect.height() / 2, "dpi {dpi} {item:?}: {p:?}");
+            }
         }
     }
 
@@ -952,7 +1108,7 @@ mod tests {
     fn zero_percent_opacity_has_no_background_piece() {
         for (on, pct, shown) in [(false, 70, false), (false, 0, false), (true, 0, false), (true, 1, true), (true, 100, true)] {
             assert_eq!(background_shown(on, pct), shown, "on {on}, {pct} %");
-            let piece = background(background_shown(on, pct), 1920, 37, 96);
+            let piece = background(background_shown(on, pct), 1920, 37);
             assert_eq!(piece.is_some(), shown, "on {on}, {pct} %");
         }
     }

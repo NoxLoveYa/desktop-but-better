@@ -121,6 +121,30 @@ pub fn glass_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i3
     fit_params(base_params(look, size, radius, dpi), room)
 }
 
+/// `p` as a flat panel: the body of the glass (blur, veil, opacity) and nothing at its edge: no rim, no glow, no dark
+/// line, no shadow, no lens bending and no colour spread. The margin then is the 2 px minimum, so the panel may sit
+/// anywhere in a window whose canvas reaches 2 px past it.
+pub fn flatten(p: GlassParams) -> GlassParams {
+    GlassParams {
+        rim_peak: 0.0,
+        glow_top: 0.0,
+        glow_bottom: 0.0,
+        edge_dark: 0.0,
+        shadow_opacity: 0.0,
+        lens_disp_rel: 0.0,
+        lens_height_px: 0.0,
+        chroma_max: 0.0,
+        dispersion: 0.0,
+        spill: 0.0,
+        ..p
+    }
+}
+
+/// [`glass_params`] of a flat panel (see [`flatten`]), refraction only: in option B a flat panel has no overlay at all.
+pub fn flat_glass_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
+    fit_params(flatten(base_params(look, size, radius, dpi)), room)
+}
+
 /// `p` degraded until its draw rect fits `room` (see [`overlay_params`]).
 fn fit_params(mut p: GlassParams, room: i32) -> Option<GlassParams> {
     let size = p.size_px;
@@ -241,6 +265,21 @@ mod tests {
         assert!(p.resolve().margin <= 6 && p.shadow_opacity > 0.0);
         assert!(inside(draw_rect(&p, s), window));
         assert!(p.shadow_radius_rel < full.shadow_radius_rel);
+    }
+
+    #[test]
+    fn a_flat_panel_has_a_body_and_no_edge_and_fits_where_a_glass_edge_does_not() {
+        let size = [1920.0, 37.0];
+        let flat = flat_glass_params(&look(), size, 0.0, 96, 2).expect("fits in 2 px");
+        assert_eq!((flat.rim_peak, flat.glow_top, flat.glow_bottom, flat.edge_dark, flat.shadow_opacity), (0.0, 0.0, 0.0, 0.0, 0.0));
+        assert_eq!((flat.lens_disp_rel, flat.lens_height_px, flat.chroma_max, flat.dispersion), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(flat.resolve().margin, 2);
+        // The body is the glass's: same blur, veil and opacity as the normal glass of the same size.
+        let normal = glass_params(&look(), size, 0.0, 96, 40).expect("fits");
+        assert_eq!((flat.opacity, flat.appearance, flat.scheme, flat.size_px), (normal.opacity, normal.appearance, normal.scheme, normal.size_px));
+        // A normal glass with its shadow and dark line needs more than the flat panel's 2 px.
+        assert!(normal.resolve().margin > 2);
+        assert!(flat_glass_params(&look(), size, 0.0, 96, 1).is_none(), "less than the minimum margin is refused");
     }
 
     #[test]

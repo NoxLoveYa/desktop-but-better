@@ -90,6 +90,22 @@ pub fn shadow_rgba(look: &Look, ink: Ink) -> [f32; 4] {
     }
 }
 
+/// The outline along the bottom of the full-width glass strip (straight RGBA): a light hairline on dark glass, a dark one
+/// on light glass, as strong as the glass is opaque; a plain solid line in high contrast and on the tint of
+/// "transparency off", which is opaque.
+pub fn strip_line_rgba(look: &Look, ink: Ink) -> [f32; 4] {
+    let (rgb, alpha) = match ink {
+        Ink::Light => ([1.0, 1.0, 1.0], 0.30),
+        Ink::Dark => ([0.0, 0.0, 0.0], 0.22),
+    };
+    let alpha = match look.paint {
+        Paint::Glass => alpha * look.opacity.clamp(0.0, 1.0),
+        Paint::Tint => alpha,
+        Paint::HighContrast(_) => 1.0,
+    };
+    [rgb[0], rgb[1], rgb[2], alpha]
+}
+
 /// The plate under a hovered (or pressed) item: a translucent veil of the opposite family, subtle like macOS's.
 pub fn plate_rgba(ink: Ink, pressed: bool) -> [f32; 4] {
     let strength = if pressed { 1.6 } else { 1.0 };
@@ -179,6 +195,19 @@ mod tests {
         let l = look(0.0, Paint::Glass);
         assert!(shadow_rgba(&l, Ink::Light)[0] < 0.1 && shadow_rgba(&l, Ink::Dark)[0] > 0.9);
         assert!(shadow_rgba(&l, Ink::Light)[3] > 0.0 && shadow_rgba(&l, Ink::Dark)[3] > 0.0);
+    }
+
+    #[test]
+    fn the_strip_outline_is_light_on_dark_glass_dark_on_light_and_fades_with_the_glass() {
+        let glass = |opacity: f32| Look { opacity, ..look(0.5, Paint::Glass) };
+        let (light, dark) = (strip_line_rgba(&glass(1.0), Ink::Light), strip_line_rgba(&glass(1.0), Ink::Dark));
+        assert_eq!(light[..3], [1.0, 1.0, 1.0]);
+        assert_eq!(dark[..3], [0.0, 0.0, 0.0]);
+        assert!(light[3] > 0.0 && dark[3] > 0.0 && light[3] < 0.5 && dark[3] < 0.5, "a hairline, not a bar");
+        assert!((strip_line_rgba(&glass(0.5), Ink::Light)[3] - light[3] * 0.5).abs() < 1e-6);
+        // Opaque tint and high contrast: not faded; high contrast is a solid line.
+        assert_eq!(strip_line_rgba(&look(1.0, Paint::Tint), Ink::Dark)[3], dark[3]);
+        assert_eq!(strip_line_rgba(&Look { opacity: 0.1, ..look(1.0, Paint::HighContrast([1.0; 3])) }, Ink::Dark)[3], 1.0);
     }
 
     #[test]
