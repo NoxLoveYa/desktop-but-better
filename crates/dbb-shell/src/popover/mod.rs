@@ -15,9 +15,10 @@
 //!
 //! Every popover is opened as a [`pin::Pin`] around its content: a small button at the right end of its first row (each
 //! layout leaves the room, `pin_box`) and the `P` key pin it. A pinned popover leaves the popup host's active slot for the
-//! list of pinned popups (`popup`): it stays on screen, live, without taking the foreground, over menus and other
-//! popovers; its bar item (or Esc after a click on it, or the pin again) closes it. Asking for a widget that is pinned
-//! closes it ([`open`]). Not saved: a restart starts with none, except `--pin-popover` (`app::DevOpts`).
+//! list of pinned popups (`popup`): it stays on screen, live, without taking the foreground, and opening a menu or
+//! another popover leaves it open; its bar item (or Esc after a click on it) closes it. The pin again unpins it: it is a
+//! normal popover then, which an outside click closes. Asking for a widget that is pinned closes it ([`open`]). Not
+//! saved: a restart starts with none, except `--pin-popover` (`app::DevOpts`).
 //!
 //! # Flow
 //!
@@ -122,8 +123,9 @@ impl Request {
 
 thread_local! {
     static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
-    /// The latest request of each widget (its anchor), to make a pinned popover again when its monitor changed scale.
-    static LAST: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    /// The latest request of each widget (its anchor) and what it was made from, to make a pinned popover again when its
+    /// monitor changed scale or work area, or the high-contrast theme changed.
+    static LAST: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Keeps `request` (the latest wins) and wakes the app window. UI thread only.
@@ -156,42 +158,79 @@ pub fn take_pending() -> Option<Request> {
 }
 
 /// Opens the popover `request` asks for, on the monitor its anchor is on; closes the active popup that is open (pinned
-/// popups stay). Asking for a widget that is pinned closes it instead. `version`: what the About popover shows.
+/// popups stay). Asking for a widget that is pinned closes that popover instead (and gives back the foreground a menu
+/// left for it). `version`: what the About popover shows.
 pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
-    if popup::close_pinned(request.id()) {
+    if toggles_pinned(request.id(), popup::close_pinned, popup::return_handover) {
         return Ok(());
     }
-    open_as(ctx, request, version, false)
+    open_as(ctx, request, version, false, &[])
 }
 
-/// Opens the popover pinned at once (`--pin-popover`). Nothing happens when its widget is pinned already.
-pub fn open_pinned(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
-    open_as(ctx, request, version, true)
+/// Asking for widget `id` closes its pinned popover (`close`, true when there was one). The menu that asked left the
+/// foreground to be handed over to the popup it would open; none opens, so `give_back` returns it.
+fn toggles_pinned(id: &str, close: impl FnOnce(&str) -> bool, give_back: impl FnOnce()) -> bool {
+    let closed = close(id);
+    if closed {
+        give_back();
+    }
+    closed
 }
 
-/// The pinned popovers are made again where their monitors are now (a scale change moves every size): each one from its
-/// latest request, pinned. Call after `popup::sync_pinned` has closed the ones whose monitor is gone.
-pub fn relayout_pinned(ctx: &Context<'_>, version: &str) {
+/// Opens the popover pinned at once (`--pin-popover`). Nothing happens when its widget is pinned already. `fullscreen`: the
+/// devices with a fullscreen app; on one of them it starts hidden.
+pub fn open_pinned(ctx: &Context<'_>, request: Request, version: &str, fullscreen: &[String]) -> Result<(), String> {
+    open_as(ctx, request, version, true, fullscreen)
+}
+
+/// The pinned popovers whose monitor changed scale or work area, or whose high-contrast colours changed, are made again
+/// (every size, position and colour follows): each one from its latest request, pinned, hidden if a fullscreen app runs
+/// on its device (`fullscreen`). The others are left alone. Call after `popup::sync_pinned` has closed the ones whose
+/// monitor is gone.
+pub fn relayout_pinned(ctx: &Context<'_>, version: &str, fullscreen: &[String]) {
     for id in popup::pinned_ids() {
-        let request = LAST.with(|l| l.borrow().iter().find(|r| r.id() == id).copied());
-        if let Some(request) = request {
-            popup::close_pinned(id);
-            if let Err(e) = open_as(ctx, request, version, true) {
-                log::warn!("popover: {id} could not be laid out again: {e}");
-            }
+        let Some(made) = LAST.with(|l| l.borrow().iter().find(|m| m.request.id() == id).copied()) else { continue };
+        let (x, y) = screen::anchor_point(made.request.anchor());
+        if !made.stale(screen::work_area_at(x, y), style::system_hc()) {
+            continue;
+        }
+        popup::close_pinned(id);
+        if let Err(e) = open_as(ctx, made.request, version, true, fullscreen) {
+            log::warn!("popover: {id} could not be laid out again: {e}");
         }
     }
 }
 
-fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool) -> Result<(), String> {
+/// What a popover was made from, to know when it must be made again.
+#[derive(Clone, Copy)]
+struct Made {
+    request: Request,
+    /// The monitor's work area and dpi at the anchor, as measured (before any fit to the work area).
+    work: Rect,
+    dpi: u32,
+    /// The high-contrast colours the content read when it was built.
+    hc: Hc,
+}
+
+impl Made {
+    /// The monitor or the high-contrast theme is not what the popover was made for. `monitor`: the work area and dpi now
+    /// (`None`: unknown, nothing to compare).
+    fn stale(&self, monitor: Option<(Rect, u32)>, hc: Hc) -> bool {
+        self.hc != hc || monitor.is_some_and(|m| m != (self.work, self.dpi))
+    }
+}
+
+fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool, fullscreen: &[String]) -> Result<(), String> {
     let anchor = request.anchor();
     let (x, y) = screen::anchor_point(anchor);
     let (work, mut dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
     let credits = installed_credits();
+    // Read before the content is made: a change in between makes the popover stale, which is the safe side.
+    let hc = style::system_hc();
     LAST.with(|l| {
         let mut last = l.borrow_mut();
-        last.retain(|r| r.id() != request.id());
-        last.push(request);
+        last.retain(|m| m.request.id() != request.id());
+        last.push(Made { request, work, dpi, hc });
     });
     let mut tries = 0;
     loop {
@@ -205,7 +244,7 @@ fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool) -> 
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
         if fit >= dpi || tries == FIT_TRIES {
-            return if pinned { popup::open_pinned(ctx, content) } else { popup::open(ctx, content) };
+            return if pinned { popup::open_pinned(ctx, content, fullscreen) } else { popup::open(ctx, content) };
         }
         (dpi, tries) = (fit, tries + 1);
     }
@@ -349,6 +388,29 @@ mod tests {
         // Never below the floor, never above the dpi it was asked for.
         assert_eq!(fit_dpi(96, (100_000, 100_000), work), MIN_FIT_DPI);
         assert_eq!(fit_dpi(16, (100_000, 100_000), work), 16);
+    }
+
+    #[test]
+    fn asking_for_a_pinned_widget_closes_it_and_gives_back_a_handed_over_foreground() {
+        let mut given_back = 0;
+        assert!(toggles_pinned("volume", |id| id == "volume", || given_back += 1));
+        assert_eq!(given_back, 1, "the menu's foreground has nobody to take it");
+        // Not pinned: it opens normally, which takes the handover itself.
+        assert!(!toggles_pinned("volume", |_| false, || given_back += 1));
+        assert_eq!(given_back, 1);
+    }
+
+    #[test]
+    fn a_pinned_popover_is_made_again_only_when_its_monitor_or_the_high_contrast_colours_changed() {
+        let work = Rect { left: 0, top: 37, right: 1920, bottom: 1000 };
+        let hc = Hc { text: [1.0; 4], highlight: [0.0, 1.0, 1.0, 1.0], highlight_text: [0.0; 4], gray: [0.5; 4] };
+        let made = Made { request: Request::Calendar { anchor: Anchor::Point { x: 1, y: 1 } }, work, dpi: 96, hc };
+        assert!(!made.stale(Some((work, 96)), hc), "nothing changed (a monitor change elsewhere)");
+        assert!(!made.stale(None, hc), "the monitor is unknown: nothing to compare");
+        assert!(made.stale(Some((work, 144)), hc), "scale");
+        assert!(made.stale(Some((Rect { bottom: 960, ..work }, 96)), hc), "work area (a bar was resized)");
+        let other = Hc { highlight: [1.0, 1.0, 0.0, 1.0], ..hc };
+        assert!(made.stale(Some((work, 96)), other), "high-contrast theme");
     }
 
     #[test]

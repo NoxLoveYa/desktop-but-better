@@ -77,10 +77,33 @@ pub trait Tagged {
     fn tag(&self) -> Option<&'static str>;
 }
 
+/// What the list needs of a host to tell whose window the foreground is.
+pub trait Windowed {
+    /// One of the popup's windows is `window`.
+    fn owns(&self, window: isize) -> bool;
+    /// The window the popup took the foreground from (0: none).
+    fn previous(&self) -> isize;
+}
+
 /// The popups of the thread: at most one active, any number pinned.
 pub struct Hosts<H> {
     pub active: Option<H>,
     pub pinned: Vec<H>,
+}
+
+impl<H: Tagged + Windowed> Hosts<H> {
+    /// The window a pinned popup that takes the foreground now must go back to: `foreground` itself, unless it is another
+    /// pinned popup's (that one let it go to this one): then the window that one took it from. `None`: nothing to go back
+    /// to (no foreground, or the other popup had none). Never a window of a pinned popup.
+    pub fn user_window(&self, foreground: isize) -> Option<isize> {
+        if foreground == 0 {
+            return None;
+        }
+        match self.pinned.iter().find(|h| h.owns(foreground)) {
+            Some(other) => Some(other.previous()).filter(|p| *p != 0),
+            None => Some(foreground),
+        }
+    }
 }
 
 impl<H: Tagged> Hosts<H> {
@@ -151,6 +174,46 @@ mod tests {
     impl Tagged for Fake {
         fn tag(&self) -> Option<&'static str> {
             self.1
+        }
+    }
+
+    /// A host with fake window handles: (windows, previous).
+    struct Wins(Vec<isize>, isize);
+
+    impl Tagged for Wins {
+        fn tag(&self) -> Option<&'static str> {
+            None
+        }
+    }
+
+    impl Windowed for Wins {
+        fn owns(&self, window: isize) -> bool {
+            self.0.contains(&window)
+        }
+        fn previous(&self) -> isize {
+            self.1
+        }
+    }
+
+    #[test]
+    fn pressing_a_pinned_popup_while_another_holds_the_foreground_goes_back_to_the_users_window() {
+        const APP: isize = 100;
+        let mut hosts = Hosts::new();
+        // A is engaged (windows 1, 2) and took the foreground from the user's app.
+        hosts.pinned.push(Wins(vec![1, 2], APP));
+        // B is not engaged yet (windows 3, 4).
+        hosts.pinned.push(Wins(vec![3, 4], 0));
+        // The press on B finds A in front: B goes back to the user's app, not to A.
+        assert_eq!(hosts.user_window(1), Some(APP));
+        assert_eq!(hosts.user_window(2), Some(APP), "the input window too");
+        // The user's own window in front: that one.
+        assert_eq!(hosts.user_window(555), Some(555));
+        // Nothing in front, or the popup in front had nothing to go back to: nothing to remember.
+        assert_eq!(hosts.user_window(0), None);
+        assert_eq!(hosts.user_window(3), None);
+        // Never a pinned popup's window, whatever the chain.
+        for front in [1, 2, 3, 4, 555] {
+            assert!(hosts.user_window(front).is_none_or(|w| !hosts.pinned.iter().any(|h| h.owns(w))));
         }
     }
 

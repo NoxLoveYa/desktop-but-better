@@ -1208,6 +1208,9 @@ impl App {
         self.sync_animations();
         // A system change (theme, transparency, high contrast) reaches an open popup too.
         self.sync_popup_look();
+        // High contrast on or off, or another theme: the popovers read its colours when they were built, so a pinned one
+        // (it outlives the change) is made again if they differ. Nothing is done when no popover is pinned.
+        self.refresh_pinned();
         // The end of the GPU warm-up lands here too: a popup opened meanwhile draws its overlay now.
         crate::popup::redraw();
         self.report_ready();
@@ -1360,11 +1363,12 @@ impl App {
         let look = self.popup_look(request.anchor());
         let ctx = crate::popover::Context { host: &self.host, look };
         let version = env!("CARGO_PKG_VERSION");
-        let result = if pinned { crate::popover::open_pinned(&ctx, request, version) } else { crate::popover::open(&ctx, request, version) };
-        if pinned {
-            // A pinned popover on a monitor with a fullscreen app starts hidden.
-            self.sync_pinned();
-        }
+        // A pinned popover on a monitor with a fullscreen app starts hidden.
+        let result = if pinned {
+            crate::popover::open_pinned(&ctx, request, version, &self.fullscreen_devices())
+        } else {
+            crate::popover::open(&ctx, request, version)
+        };
         if let Err(e) = result {
             log::warn!("popover: {e}");
             // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
@@ -1378,13 +1382,17 @@ impl App {
     /// closes, one on a monitor with a fullscreen app is hidden until it ends.
     fn sync_pinned(&self) {
         let present: Vec<String> = self.monitors.iter().map(|m| m.device.clone()).collect();
-        let fullscreen: Vec<String> =
-            self.fullscreen.iter().filter(|(_, s)| s.hidden()).map(|(device, _)| device.clone()).collect();
-        crate::popup::sync_pinned(&present, &fullscreen);
+        crate::popup::sync_pinned(&present, &self.fullscreen_devices());
     }
 
-    /// The monitors changed (resolution, scale, arrangement): pinned popovers on a monitor that is gone close, the others
-    /// are made again at the scale and in the work area of their monitor.
+    /// The devices with a fullscreen app that hides the bars.
+    fn fullscreen_devices(&self) -> Vec<String> {
+        self.fullscreen.iter().filter(|(_, s)| s.hidden()).map(|(device, _)| device.clone()).collect()
+    }
+
+    /// The monitors or the high-contrast theme changed (resolution, scale, arrangement, work area, colours): pinned
+    /// popovers on a monitor that is gone close; the ones whose monitor changed scale or work area, or that were built
+    /// with other high-contrast colours, are made again (the others are left alone).
     fn refresh_pinned(&mut self) {
         if crate::popup::pinned_ids().is_empty() {
             return;
@@ -1392,7 +1400,7 @@ impl App {
         self.sync_pinned();
         let look = self.popup_look_now();
         let ctx = crate::popover::Context { host: &self.host, look };
-        crate::popover::relayout_pinned(&ctx, env!("CARGO_PKG_VERSION"));
+        crate::popover::relayout_pinned(&ctx, env!("CARGO_PKG_VERSION"), &self.fullscreen_devices());
         self.sync_pinned();
     }
 

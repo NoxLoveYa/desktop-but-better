@@ -3,7 +3,7 @@
 use dbb_win::backdrop::Rect;
 use windows::Win32::{
     Foundation::POINT,
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL},
     UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
 };
 
@@ -34,7 +34,8 @@ pub fn work_area_at(x: i32, y: i32) -> Option<(Rect, u32)> {
     }
 }
 
-/// The device name (`\\.\DISPLAY1`, as `monitors` lists it) of the monitor nearest to `(x, y)`.
+/// The device name (`\\.\DISPLAY1`, as `monitors` lists it) of the monitor that contains `(x, y)`. `None` when no monitor
+/// does (the one it was on was removed).
 pub fn device_at(x: i32, y: i32) -> Option<String> {
     let mut info = MONITORINFOEXW {
         monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() },
@@ -42,7 +43,7 @@ pub fn device_at(x: i32, y: i32) -> Option<String> {
     };
     // SAFETY: plain calls with values and a live local whose first field is the `MONITORINFO` the call fills.
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
         if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
             return None;
         }
@@ -59,6 +60,11 @@ mod tests {
     fn the_primary_monitor_has_a_device_name() {
         let device = device_at(0, 0).expect("a monitor");
         assert!(device.starts_with(r"\\.\"), "{device}");
+    }
+
+    #[test]
+    fn a_point_on_no_monitor_has_no_device() {
+        assert_eq!(device_at(-2_000_000, -2_000_000), None);
     }
 
     #[test]
