@@ -100,6 +100,11 @@ impl Rig<'_> {
         let ring = &self.env.taps.ring;
         ring.start_with_capacity(RING_FRAMES);
         let counts = self.counts();
+        // The probe's trace of earlier steps is not this event's; DWM's timing is read just before the call.
+        let _ = self.tracker.probe.drain_trace();
+        let clock = lock(&self.tracker.clock).clone();
+        let clock_before = clock.as_deref().map_or((0, 0), landing::counters);
+        let dwm = landing::dwm_snapshot();
         self.watcher.arm();
         let times = call()?;
         if std::env::var_os("LB_LOG_EVENTS").is_some() {
@@ -116,7 +121,15 @@ impl Rig<'_> {
         ring.stop();
         self.check_foreground("after the step")?;
         let mirror = ring.drain().into_iter().map(|(time, bgra)| Timed { time, bgra }).collect();
-        Ok(Recorded { call: times.call, started, baseline, after: self.grab()?, screen, mirror })
+        let clock_after = clock.as_deref().map_or((0, 0), landing::counters);
+        let landing = landing::EventLanding {
+            records: self.tracker.probe.drain_trace(),
+            estimate: self.tracker.stats.landing_estimate(),
+            dwm,
+            clock_ticks: clock_after.0 - clock_before.0,
+            fallback_ticks: clock_after.1 - clock_before.1,
+        };
+        Ok(Recorded { call: times.call, started, baseline, after: self.grab()?, screen, mirror, landing })
     }
 
     /// One recorded event, compared and pooled.
@@ -145,6 +158,7 @@ impl Rig<'_> {
             );
         }
         into.runs += 1;
+        into.landing.add(&rec.landing);
         into.started += rec.started;
         into.per_run.push(stats.len());
         into.probes += usize::from(probe.is_some());

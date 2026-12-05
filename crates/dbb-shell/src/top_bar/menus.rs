@@ -51,34 +51,39 @@ pub fn open_app_menu(anchor: Anchor, target: AppTarget, owner: isize) {
     menus::submit(Pending::App { anchor: below(&anchor), target });
 }
 
-/// Click on the clock: the calendar popover, hung below the clock like a menu. Opens on the app's next turn of the loop
+/// Click on the clock: the calendar popover, centred under the clock. Opens on the app's next turn of the loop
 /// (`crate::popover`).
 pub fn open_calendar(anchor: Anchor) {
     log::debug!("calendar requested under {:?} on {}", anchor.rect, anchor.device);
-    popover::submit(popover::Request::Calendar { anchor: below(&anchor) });
+    popover::submit(popover::Request::Calendar { anchor: centred(&anchor) });
 }
 
-/// Click on the volume item: the volume popover, hung below the speaker. Opens on the app's next turn of the loop.
+/// Click on the volume item: the volume popover, centred under the speaker. Opens on the app's next turn of the loop.
 pub fn open_volume(anchor: Anchor) {
     log::debug!("volume popover requested under {:?} on {}", anchor.rect, anchor.device);
-    popover::submit(popover::Request::Volume { anchor: below(&anchor) });
+    popover::submit(popover::Request::Volume { anchor: centred(&anchor) });
 }
 
-/// Click on the network item: the network popover, hung below the glyph. Opens on the app's next turn of the loop.
+/// Click on the network item: the network popover, centred under the glyph. Opens on the app's next turn of the loop.
 pub fn open_network(anchor: Anchor) {
     log::debug!("network popover requested under {:?} on {}", anchor.rect, anchor.device);
-    popover::submit(popover::Request::Network { anchor: below(&anchor) });
+    popover::submit(popover::Request::Network { anchor: centred(&anchor) });
 }
 
-/// Click on the battery item: the battery popover, hung below the item. Opens on the app's next turn of the loop.
+/// Click on the battery item: the battery popover, centred under the item. Opens on the app's next turn of the loop.
 pub fn open_battery(anchor: Anchor) {
     log::debug!("battery popover requested under {:?} on {}", anchor.rect, anchor.device);
-    popover::submit(popover::Request::Battery { anchor: below(&anchor) });
+    popover::submit(popover::Request::Battery { anchor: centred(&anchor) });
 }
 
-/// The glass menu hangs below the item, its left edge on the item's.
+/// The glass menu hangs below the item, its left edge on the item's (macOS menus).
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
+}
+
+/// A popover hangs below the item, centred on it (the clock is in the middle of the bar).
+fn centred(anchor: &Anchor) -> popup::Anchor {
+    popup::Anchor::BelowCentred(anchor.rect)
 }
 
 #[cfg(test)]
@@ -96,27 +101,27 @@ mod tests {
     fn the_volume_popover_is_asked_for_under_the_speaker() {
         let rect = Rect { left: 1640, top: 4, right: 1672, bottom: 28 };
         open_volume(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
-        assert_eq!(popover::take_pending(), Some(popover::Request::Volume { anchor: popup::Anchor::Below(rect) }));
+        assert_eq!(popover::take_pending(), Some(popover::Request::Volume { anchor: popup::Anchor::BelowCentred(rect) }));
     }
 
     #[test]
     fn the_network_popover_is_asked_for_under_the_network_glyph() {
         let rect = Rect { left: 1670, top: 4, right: 1702, bottom: 28 };
         open_network(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
-        assert_eq!(popover::take_pending(), Some(popover::Request::Network { anchor: popup::Anchor::Below(rect) }));
+        assert_eq!(popover::take_pending(), Some(popover::Request::Network { anchor: popup::Anchor::BelowCentred(rect) }));
     }
 
     #[test]
     fn the_battery_popover_is_asked_for_under_the_battery_item() {
         let rect = Rect { left: 1690, top: 4, right: 1750, bottom: 28 };
         open_battery(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
-        assert_eq!(popover::take_pending(), Some(popover::Request::Battery { anchor: popup::Anchor::Below(rect) }));
+        assert_eq!(popover::take_pending(), Some(popover::Request::Battery { anchor: popup::Anchor::BelowCentred(rect) }));
     }
 
     #[test]
     fn the_calendar_is_asked_for_under_the_clock() {
         let rect = Rect { left: 1700, top: 4, right: 1820, bottom: 28 };
         open_calendar(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
-        assert_eq!(popover::take_pending(), Some(popover::Request::Calendar { anchor: popup::Anchor::Below(rect) }));
+        assert_eq!(popover::take_pending(), Some(popover::Request::Calendar { anchor: popup::Anchor::BelowCentred(rect) }));
     }
 }

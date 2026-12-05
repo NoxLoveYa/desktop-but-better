@@ -1262,6 +1262,13 @@ the anim gate compares the mirror with the screen, not the glass.
 | LC4 | only if Part 1 says "our side": `Lead::Measured` default with `offset_ms` from LC3, seed −1.0 frame | anim gate in every Part 1 condition with `--anim-lead measured`: pass on reps 2 to 10; first rep reported; negative control (`--anim off --expect fail`) fails; idle check `probe_arms` = 0 and 0 clock wake-ups; tracker CPU per animation within 5 % of LB2b-3's 1.19 ms. Plus the primary at 240 Hz (Windows display settings, set back after) |
 | LC5 | `dbb-shell`: `dbb --diag` prints the estimate, samples and rejects per bar | `cargo test -p dbb-shell` |
 
+Built (branch `lc-probe`): LC1 and LC2. The probe runs in measuring-only mode (`Lead::Fixed { frames: 1.5 }` stays the default; a
+test asserts it). The first burst's median is the first estimate (no seed in landing units; the seed is the lead's, `seed_frames`);
+the "filtered" landing line of `--test anim` is the in-range samples (0.25 to 6 frames), there is no dirty-rectangle filter.
+`--anim-lead F|measured` and `--anim-offset-ms MS` (with `measured`, default 0; seed -1 frame) are in the spike; `--test anim` prints
+the landing, d3, tick-interval, estimate and `DwmGetCompositionTimingInfo` lines per kind and event; `--test cadence` prints the
+cross-capture offset; `--test anim-measure` now puts its stage on the `--monitor` it tests (it used the primary's work area).
+
 **Unit tests (LC1, pure, no desktop):**
 
 - `latency`: the median of a burst folds in; convergence from the seed to a 2.5-frame step within 3 bursts at α = 0.5 with the ±1 frame

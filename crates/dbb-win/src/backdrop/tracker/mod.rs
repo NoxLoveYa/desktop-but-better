@@ -50,6 +50,7 @@ pub use stats::{TrackerShared, TrackerStats};
 use super::{
     anim::{
         clock::{AnimClock, ClockShared},
+        latency::{LatencyConfig, LatencyEstimate},
         settings,
         Animator, Kind as AnimKind,
     },
@@ -111,6 +112,11 @@ pub struct ThumbTracker {
     dirty: bool,
     clock: Option<AnimClock>,
     clock_state: Option<Arc<ClockShared>>,
+    /// The landing latency of this mirror, measured with `shared.probe` (see `animate::on_tick`). A new
+    /// tracker starts without one.
+    estimate: LatencyEstimate,
+    /// `(tick_at, posted_at)` of the tick whose probe sample has not been taken yet.
+    last_arm: Option<(i64, i64)>,
 }
 
 impl ThumbTracker {
@@ -163,6 +169,8 @@ impl ThumbTracker {
             dirty: false,
             clock,
             clock_state,
+            estimate: LatencyEstimate::new(LatencyConfig::default()),
+            last_arm: None,
         };
         t.seed();
         t.rebuild();
@@ -201,9 +209,14 @@ impl ThumbTracker {
         self.set.region()
     }
 
+    /// The lead in 100 ns: fixed, or the landing estimate plus the offset (`Lead`).
+    fn lead_100ns(&self) -> i64 {
+        self.options.anim.lead_100ns(self.frame_ms, self.estimate.current())
+    }
+
     /// The time the next change shows: now plus the lead.
     fn frame_time(&self) -> i64 {
-        qpc_100ns() + self.options.anim.lead_100ns(self.frame_ms)
+        qpc_100ns() + self.lead_100ns()
     }
 
     /// Makes the list of windows behind the region the one that is registered.
@@ -338,6 +351,7 @@ impl ThumbTracker {
                 self.paused = true;
                 self.dirty = false;
                 self.animator.clear();
+                self.end_burst();
                 self.set.clear();
                 self.shared.stats.thumbs.store(0, Ordering::Relaxed);
                 self.sync_clock();
@@ -418,6 +432,93 @@ mod tests {
         // A structural event of another window rebuilds.
         tracker.handle(Event::Window { kind: Kind::Show, hwnd: 8, at: 0 });
         assert_eq!(shared.stats.rebuilds.load(Ordering::Relaxed), 2);
+    }
+
+    /// A tracker with an open animation of a window that does not exist and no clock thread (the test
+    /// writes the clock's `tick_at` itself and plays the mirror's frames into the probe).
+    fn animating() -> (ThumbTracker, Arc<TrackerShared>, Arc<ClockShared>) {
+        use super::super::{anim::Animation, geometry::Rect};
+        let (mut tracker, shared) = tracker(vec![], Region { x: 0, y: 0, w: 100, h: 50 });
+        let clock = tracker.clock_state.clone().expect("a clock state");
+        tracker.clock = None;
+        tracker.animator.start(Animation {
+            hwnd: 5,
+            kind: AnimKind::Open,
+            t0: qpc_100ns() + 100_000_000,
+            rect: Rect { left: 0, top: 0, right: 10, bottom: 10 },
+            dpi_scale: 1.0,
+            under: Vec::new(),
+            from: None,
+            visible: None,
+            button: None,
+        });
+        (tracker, shared, clock)
+    }
+
+    /// One tick whose update lands in a mirror frame 5 ms later.
+    fn tick_and_land(tracker: &mut ThumbTracker, shared: &TrackerShared, clock: &ClockShared) {
+        clock.tick_at.store(qpc_100ns(), Ordering::SeqCst);
+        tracker.on_tick();
+        shared.probe.on_frame(qpc_100ns() + 50_000, 0);
+    }
+
+    #[test]
+    fn the_landing_estimate_changes_at_the_end_of_a_burst_and_not_during_it() {
+        let (mut tracker, shared, clock) = animating();
+        let frame = settings::frame_ms(60);
+        let lead = (1.5 * frame * 10_000.0).round() as i64;
+        assert_eq!(tracker.lead_100ns(), lead);
+        for i in 0..6 {
+            tick_and_land(&mut tracker, &shared, &clock);
+            assert_eq!(shared.stats.landing_estimate(), None, "tick {i}: still the same burst");
+            assert_eq!(tracker.estimate.current(), None);
+        }
+        assert_eq!(shared.stats.probe_arms.load(Ordering::Relaxed), 6);
+        assert_eq!(shared.stats.landing_samples.load(Ordering::Relaxed), 5, "the sixth is taken at the next tick");
+        // The window's animation is over now: this tick is the last of the burst.
+        tracker.animator.retime(5, 0);
+        clock.tick_at.store(qpc_100ns(), Ordering::SeqCst);
+        tracker.on_tick();
+        assert!(tracker.animator.is_empty());
+        let est = shared.stats.landing_estimate().expect("an estimate after the burst");
+        assert_eq!(tracker.estimate.current(), Some(est));
+        assert!((40_000..200_000).contains(&est), "about 5 ms: {est}");
+        assert_eq!(shared.stats.landing_samples.load(Ordering::Relaxed), 6);
+        assert_eq!(shared.stats.probe_arms.load(Ordering::Relaxed), 6, "the last tick arms nothing");
+        assert!(!shared.probe.is_armed());
+        // The product's lead is the fixed one: an estimate does not move it.
+        assert_eq!(tracker.options.anim.lead, settings::Lead::Fixed { frames: settings::DEFAULT_LEAD_FRAMES });
+        assert_eq!(tracker.lead_100ns(), lead);
+    }
+
+    #[test]
+    fn a_burst_with_no_mirror_frames_gives_no_estimate_and_the_trace_records_the_ticks() {
+        let (mut tracker, shared, clock) = animating();
+        shared.probe.set_trace(true);
+        for _ in 0..4 {
+            clock.tick_at.store(qpc_100ns(), Ordering::SeqCst);
+            tracker.on_tick();
+        }
+        tracker.animator.retime(5, 0);
+        clock.tick_at.store(qpc_100ns(), Ordering::SeqCst);
+        tracker.on_tick();
+        assert_eq!(shared.stats.landing_estimate(), None);
+        assert!(!shared.probe.is_armed());
+        let trace = shared.probe.drain_trace();
+        assert_eq!(trace.len(), 4, "the arms of ticks 1 to 4 were looked at by the ticks after them");
+        assert!(trace.iter().all(|r| r.landing.is_none() && r.posted_at >= r.tick_at));
+    }
+
+    #[test]
+    fn a_pause_ends_the_burst() {
+        let (mut tracker, shared, clock) = animating();
+        for _ in 0..5 {
+            tick_and_land(&mut tracker, &shared, &clock);
+        }
+        assert_eq!(shared.stats.landing_estimate(), None);
+        tracker.handle(Event::Command(Command::Pause.code()));
+        assert!(shared.stats.landing_estimate().is_some(), "five samples fold in at the pause");
+        assert!(!shared.probe.is_armed());
     }
 
     #[test]

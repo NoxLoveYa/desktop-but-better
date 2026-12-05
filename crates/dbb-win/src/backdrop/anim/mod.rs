@@ -16,13 +16,16 @@
 //! Pieces: [`curves`] and `measured` (the data), [`pose`] (the integer layout of a pose), [`clock`]
 //! (the thread that ticks once per compositor frame, only while an animation runs), [`settings`]
 //! (which kinds play, and the user's two animation settings), [`eligibility`] (which windows DWM
-//! animates at all).
+//! animates at all), [`probe`] and [`latency`] (how long an update takes to show up in the mirror's
+//! own capture, measured per animation burst; the lead can follow it, see `settings::Lead`).
 
 pub mod clock;
 pub mod curves;
 pub mod eligibility;
+pub mod latency;
 mod measured;
 mod pose;
+pub mod probe;
 pub mod settings;
 
 pub use pose::Pose;

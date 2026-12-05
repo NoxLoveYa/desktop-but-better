@@ -255,10 +255,11 @@ impl Content for Battery {
             opacity: 1.0,
         };
 
-        // The plate under the settings row while it is hovered (or, without a hover, focused).
+        // The plate under the settings row while it is hovered (or, without a hover, focused), stronger while the button
+        // is down on it.
         let plated = self.hover || self.focus;
         if plated {
-            win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.settings.shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate, None));
+            win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.settings.shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate_of(self.pressed), None));
         } else {
             win.clear_quad(QUAD_PLATE);
         }
@@ -318,12 +319,18 @@ impl Content for Battery {
                     changed = true;
                 }
             }
-            Event::MouseDown { x, y, primary } => self.pressed = primary && self.on_settings(x, y),
+            Event::MouseDown { x, y, primary } => {
+                self.pressed = primary && self.on_settings(x, y);
+                // The plate takes its pressed colour.
+                changed = self.pressed;
+            }
             Event::MouseUp { x, y, primary } => {
                 let pressed = std::mem::take(&mut self.pressed);
                 if primary && pressed && self.on_settings(x, y) {
                     return self.open_settings();
                 }
+                // The pressed plate goes back to the hover one.
+                changed = pressed && primary;
             }
             Event::Key(vk) => match vk {
                 VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
@@ -500,6 +507,27 @@ mod tests {
         // A release that did not follow a press on the row does nothing either.
         assert!(!v.event(Event::MouseUp { x, y, primary: true }).close);
         assert!(calls().is_empty());
+    }
+
+    #[test]
+    fn a_press_asks_for_the_pressed_plate_and_a_release_elsewhere_clears_it() {
+        let mut v = popover(laptop(83, None));
+        let (x, y) = screen(&v, v.layout.settings);
+        v.event(Event::MouseMove { x, y });
+        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw);
+        assert!(v.pressed);
+        let r = v.event(Event::MouseUp { x: v.glass.left + 1, y: v.glass.top + 1, primary: true });
+        assert!(r.redraw && !r.close);
+        assert!(!v.pressed && calls().is_empty());
+        assert!(!v.event(Event::MouseDown { x, y, primary: false }).redraw, "a secondary button draws nothing");
+    }
+
+    #[test]
+    fn it_is_centred_under_a_centred_anchor() {
+        system(laptop(83, None));
+        let item = Rect { left: 900, top: 5, right: 960, bottom: 32 };
+        let v = Battery::with(Anchor::BelowCentred(item), work(), 96, Hooks { read, enabled, open_settings }, fixed_measure);
+        assert_eq!(v.glass.left + v.glass.right, item.left + item.right);
     }
 
     #[test]

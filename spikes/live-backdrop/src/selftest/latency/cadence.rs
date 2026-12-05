@@ -99,9 +99,10 @@ pub fn run(env: &TestEnv) -> Report {
     ));
 
     let at_a = changes(&frames, 0);
-    let a_in_run: Vec<&Change> = at_a
+    let a_in_run: Vec<Change> = at_a
         .iter()
         .filter(|c| c.time >= span.start && c.time <= span.end)
+        .copied()
         .collect();
     let mirror_changes = series_changes(&in_span.iter().map(|s| (s.time, decode(s.rgb[0]))).collect::<Vec<_>>());
     rep.line(format!(
@@ -110,6 +111,10 @@ pub fn run(env: &TestEnv) -> Report {
         mirror_changes,
         in_span.len() as f64 / a_in_run.len().max(1) as f64
     ));
+
+    // d5 of the latency design: the mirror capture's clock against the monitor capture's, for one stage colour.
+    let b_changes = series_to_changes(&in_span.iter().map(|s| (s.time, decode(s.rgb[0]))).collect::<Vec<_>>());
+    rep.line(offset_line(&cross_offsets(&a_in_run, &b_changes, env.period_100ns()), a_in_run.len(), env.period_100ns()));
 
     rep.check(
         "mirror frames >= 90 % of compositor frames",
@@ -124,11 +129,12 @@ pub fn run(env: &TestEnv) -> Report {
     rep
 }
 
-/// Number of times the decoded colour index changes along a series (unreadable entries skipped).
-fn series_changes(series: &[(i64, Option<u8>)]) -> usize {
+/// The moments the decoded colour index changes along a series (unreadable entries skipped; the first
+/// readable value is the starting state, not a change).
+fn series_to_changes(series: &[(i64, Option<u8>)]) -> Vec<Change> {
     let mut current = None;
-    let mut n = 0;
-    for &(_, idx) in series {
+    let mut out = Vec::new();
+    for &(time, idx) in series {
         let Some(idx) = idx else {
             continue;
         };
@@ -136,12 +142,64 @@ fn series_changes(series: &[(i64, Option<u8>)]) -> usize {
             None => current = Some(idx),
             Some(c) if c != idx => {
                 current = Some(idx);
-                n += 1;
+                out.push(Change { time, idx });
             }
             _ => {}
         }
     }
-    n
+    out
+}
+
+/// Number of times the decoded colour index changes along a series (unreadable entries skipped).
+fn series_changes(series: &[(i64, Option<u8>)]) -> usize {
+    series_to_changes(series).len()
+}
+
+/// How many frames before and after a change at A the same colour may show in the mirror series and still
+/// be the same step (the palette repeats after 16 steps).
+const EARLY_FRAMES: i64 = 2;
+const LATE_FRAMES: i64 = 8;
+
+/// For each change at A (the monitor capture), the time of the first change to the same colour in the
+/// mirror series minus A's, in 100 ns: negative when the mirror's frame is stamped earlier. A change the
+/// mirror never shows in the window is left out.
+fn cross_offsets(a: &[Change], b: &[Change], period_100ns: i64) -> Vec<i64> {
+    a.iter()
+        .filter_map(|ca| {
+            b.iter()
+                .find(|cb| {
+                    cb.idx == ca.idx
+                        && cb.time >= ca.time - EARLY_FRAMES * period_100ns
+                        && cb.time <= ca.time + LATE_FRAMES * period_100ns
+                })
+                .map(|cb| cb.time - ca.time)
+        })
+        .collect()
+}
+
+/// The line of the cross-capture offset: median, p10..p90 and range of `offsets` (100 ns), of `total` changes at A.
+fn offset_line(offsets: &[i64], total: usize, period_100ns: i64) -> String {
+    let head = format!(
+        "cross-capture offset (mirror frame time minus monitor frame time of the same stage colour; d5 of the latency design): {} of {total} changes matched",
+        offsets.len()
+    );
+    if offsets.is_empty() {
+        return format!("{head}: none");
+    }
+    let mut sorted = offsets.to_vec();
+    sorted.sort_unstable();
+    let ms = |v: i64| v as f64 / 10_000.0;
+    let frame = period_100ns as f64 / 10_000.0;
+    let (lo, mid, hi) = (percentile(&sorted, 0.1), percentile(&sorted, 0.5), percentile(&sorted, 0.9));
+    format!(
+        "{head}: median {:+.2} ms ({:+.2} frames of {frame:.2} ms), p10..p90 {:+.2}..{:+.2} ms, min {:+.2} ms, max {:+.2} ms",
+        ms(mid),
+        ms(mid) / frame,
+        ms(lo),
+        ms(hi),
+        ms(sorted[0]),
+        ms(sorted[sorted.len() - 1]),
+    )
 }
 
 #[cfg(test)]
@@ -160,5 +218,38 @@ mod tests {
         ];
         assert_eq!(series_changes(&s), 2);
         assert_eq!(series_changes(&[]), 0);
+    }
+
+    fn change(time: i64, idx: u8) -> Change {
+        Change { time, idx }
+    }
+
+    #[test]
+    fn the_cross_capture_offset_is_signed_and_matches_the_same_colour() {
+        let period = 40_000;
+        let a = [change(1_000_000, 1), change(1_040_000, 2), change(1_080_000, 3), change(1_120_000, 4)];
+        let b = [
+            // The mirror's frame is stamped 0.5 ms before the monitor's.
+            change(995_000, 1),
+            change(1_043_000, 2),
+            // A wrong colour first: it is not this step.
+            change(1_081_000, 9),
+            change(1_083_000, 3),
+            // Colour 4 never shows.
+        ];
+        let offsets = cross_offsets(&a, &b, period);
+        assert_eq!(offsets, vec![-5_000, 3_000, 3_000]);
+        // Too early or too late to be the same step: left out.
+        assert!(cross_offsets(&[change(1_000_000, 1)], &[change(1_000_000 - 3 * period, 1)], period).is_empty());
+        assert!(cross_offsets(&[change(1_000_000, 1)], &[change(1_000_000 + 9 * period, 1)], period).is_empty());
+    }
+
+    #[test]
+    fn the_offset_line_reports_the_median_and_the_spread() {
+        let line = offset_line(&[-5_000, 3_000, 3_000, 10_000], 5, 40_000);
+        assert!(line.contains("4 of 5 changes matched"), "{line}");
+        assert!(line.contains("median +0.30 ms"), "{line}");
+        assert!(line.contains("min -0.50 ms, max +1.00 ms"), "{line}");
+        assert!(offset_line(&[], 3, 40_000).ends_with("none"));
     }
 }

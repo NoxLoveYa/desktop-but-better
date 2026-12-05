@@ -540,6 +540,19 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_never_had_the_focus_is_not_the_front_of_its_monitor() {
+        // A small always-on-top window (picture in picture) appears on D1 over the maximised app and is never
+        // activated; the focus is on D2. D1's front stays the app that was last active there.
+        let mut m = Model::new();
+        seen(&mut m, 1, "c:\\app.exe", "app", D1);
+        seen(&mut m, 2, "c:\\other.exe", "other", D2);
+        m.apply(Event::Activated(1), 0);
+        m.apply(Event::Activated(2), 0);
+        seen(&mut m, 3, "c:\\pip.exe", "pip", D1);
+        assert_eq!(m.front_on(D1).unwrap().hwnd, 1);
+    }
+
+    #[test]
     fn a_window_moved_to_another_monitor_changes_both_fronts() {
         let mut m = Model::new();
         seen(&mut m, 1, "c:\\a.exe", "a", D1);

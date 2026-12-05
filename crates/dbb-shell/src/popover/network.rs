@@ -435,10 +435,13 @@ impl Content for Network {
             opacity: 1.0,
         };
 
-        // The plate under the hovered (or, without a hover, focused) control.
+        // The plate under the hovered (or, without a hover, focused) control, stronger while the button is down on it.
         let plated = self.hover.or(self.focus);
         match plated {
-            Some(t) => win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.rect(t).shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate, None)),
+            Some(t) => {
+                let down = self.pressed.as_ref().is_some_and(|(p, _)| *p == t);
+                win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.rect(t).shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate_of(down), None));
+            }
             None => win.clear_quad(QUAD_PLATE),
         }
 
@@ -533,13 +536,18 @@ impl Content for Network {
             }
             Event::MouseDown { x, y, primary } => {
                 self.pressed = self.target_at(x, y).filter(|_| primary).map(|t| (t, key_of(&self.state.networks, t)));
+                // The plate takes its pressed colour.
+                changed |= self.pressed.is_some();
             }
             Event::MouseUp { x, y, primary } => {
                 if let Some((pressed, key)) = self.pressed.take().filter(|_| primary) {
+                    // The pressed plate goes back to the hover one.
+                    changed = true;
                     // The same row and the same network: a re-sort between the press and the release cancels the click.
                     let up = self.target_at(x, y);
                     if up == Some(pressed) && up.and_then(|t| key_of(&self.state.networks, t)) == key {
-                        return self.activate(pressed);
+                        let reply = self.activate(pressed);
+                        return Reply { redraw: true, ..reply };
                     }
                 }
             }
@@ -935,6 +943,28 @@ mod tests {
         assert!(!v.event(Event::MouseMove { x, y }).redraw, "the same control again");
         assert!(v.event(Event::MouseMove { x: v.glass.left + 1, y: v.glass.top + 1 }).redraw);
         assert_eq!(v.hover, None);
+    }
+
+    #[test]
+    fn a_press_asks_for_the_pressed_plate_and_a_release_elsewhere_clears_it() {
+        let mut v = popover(wifi_state(three()));
+        let (x, y) = screen(&v, v.layout.rows[1]);
+        v.event(Event::MouseMove { x, y });
+        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw);
+        assert_eq!(v.pressed.as_ref().map(|(t, _)| *t), Some(Target::Network(1)));
+        let r = v.event(Event::MouseUp { x: v.glass.left + 1, y: v.glass.top + 1, primary: true });
+        assert!(r.redraw && !r.close);
+        assert!(v.pressed.is_none() && calls().is_empty());
+        // A secondary button draws nothing.
+        assert!(!v.event(Event::MouseDown { x, y, primary: false }).redraw);
+    }
+
+    #[test]
+    fn it_is_centred_under_a_centred_anchor() {
+        system(wifi_state(three()));
+        let item = Rect { left: 900, top: 5, right: 932, bottom: 32 };
+        let v = Network::with(Anchor::BelowCentred(item), work(), 96, Hooks { read, connect, open_settings, scan, scan_done }, fixed_measure);
+        assert_eq!(v.glass.left + v.glass.right, item.left + item.right);
     }
 
     #[test]

@@ -4,14 +4,14 @@
 
 use std::{
     sync::{
-        atomic::{AtomicU64, AtomicUsize},
+        atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
     time::Duration,
 };
 
 use super::super::{
-    anim::clock::ClockShared,
+    anim::{clock::ClockShared, probe::LandingProbe},
     geometry::Region,
     windows_set::WinEntry,
 };
@@ -52,6 +52,24 @@ pub struct TrackerStats {
     pub tick_ns: AtomicU64,
     /// Thumbnails registered now (after each change): the leak check of the animation test.
     pub thumbs: AtomicUsize,
+    /// The landing latency estimate in 100 ns (`i64::MIN`: none yet; [`TrackerStats::landing_estimate`]).
+    pub landing_est_100ns: AtomicI64,
+    /// Landing samples taken into a burst.
+    pub landing_samples: AtomicU64,
+    /// Landing samples rejected as out of range.
+    pub landing_rejected: AtomicU64,
+    /// Times the landing probe was armed (one per animation tick; 0 while nothing animates).
+    pub probe_arms: AtomicU64,
+}
+
+impl TrackerStats {
+    /// The landing latency estimate in 100 ns, once an animation burst has given one.
+    pub fn landing_estimate(&self) -> Option<i64> {
+        match self.landing_est_100ns.load(Ordering::Relaxed) {
+            i64::MIN => None,
+            e => Some(e),
+        }
+    }
 }
 
 /// What the tracker shares with the source.
@@ -64,6 +82,9 @@ pub struct TrackerShared {
     pub laid_out: Arc<Mutex<Region>>,
     /// Counters.
     pub stats: TrackerStats,
+    /// The landing probe: the tracker arms it at every tick, the capture handler of the mirror feeds it
+    /// every frame.
+    pub probe: Arc<LandingProbe>,
     /// The window list of the last rebuild.
     pub last_list: Mutex<Vec<WinEntry>>,
     /// Count of acknowledged commands (`Region`, `Pause`, `Resume`) the tracker has finished.
@@ -87,10 +108,13 @@ impl std::fmt::Debug for TrackerShared {
 impl TrackerShared {
     /// State for a tracker that starts with `region`.
     pub fn new(region: Region) -> Self {
+        let stats = TrackerStats::default();
+        stats.landing_est_100ns.store(i64::MIN, Ordering::Relaxed);
         Self {
             region: Mutex::new(region),
             laid_out: Arc::new(Mutex::new(region)),
-            stats: TrackerStats::default(),
+            stats,
+            probe: Arc::new(LandingProbe::default()),
             last_list: Mutex::new(Vec::new()),
             ack: (Mutex::new(0), Condvar::new()),
             clock: Mutex::new(None),
@@ -120,6 +144,14 @@ impl TrackerShared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tracker_has_no_landing_estimate() {
+        let shared = TrackerShared::new(Region { x: 0, y: 0, w: 10, h: 10 });
+        assert_eq!(shared.stats.landing_estimate(), None);
+        shared.stats.landing_est_100ns.store(42_000, Ordering::Relaxed);
+        assert_eq!(shared.stats.landing_estimate(), Some(42_000));
+    }
 
     #[test]
     fn waiting_for_an_acknowledgement_times_out_and_then_succeeds() {

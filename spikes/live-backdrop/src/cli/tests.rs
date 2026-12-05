@@ -144,6 +144,28 @@ fn the_mirror_options_default_to_the_product_and_parse() {
 }
 
 #[test]
+fn the_lead_defaults_to_the_librarys_and_takes_frames_or_measured() {
+    use dbb_win::backdrop::{anim::settings::DEFAULT_LEAD, Lead};
+    let lead = |line: &str| parse_str(line).unwrap().unwrap().mirror.lead();
+    assert_eq!(lead(""), DEFAULT_LEAD);
+    assert_eq!(DEFAULT_LEAD, Lead::Fixed { frames: 1.5 }, "the product path stays fixed");
+    for (text, frames) in [("1.5", 1.5), ("0", 0.0), ("-1", -1.0), ("-2", -2.0)] {
+        assert_eq!(lead(&format!("--anim-lead {text}")), Lead::Fixed { frames }, "{text}");
+    }
+    assert_eq!(
+        lead("--anim-lead measured"),
+        Lead::Measured { offset_ms: 0.0, seed_frames: MEASURED_SEED_FRAMES }
+    );
+    // The offset applies whichever side of the lead option it is on.
+    for line in ["--anim-lead measured --anim-offset-ms -9.5", "--anim-offset-ms -9.5 --anim-lead measured"] {
+        assert_eq!(lead(line), Lead::Measured { offset_ms: -9.5, seed_frames: -1.0 }, "{line}");
+    }
+    for bad in ["--anim-lead fast", "--anim-lead", "--anim-lead 99", "--anim-lead NaN", "--anim-offset-ms x", "--anim-offset-ms 1000"] {
+        assert!(parse_str(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn rejects_bad_input() {
     for bad in [
         "--gpu-path maybe",

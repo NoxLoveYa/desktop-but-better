@@ -90,9 +90,25 @@ pub struct Palette {
     pub disabled: [f32; 4],
     /// The hover plate and the text on it.
     pub plate: [f32; 4],
+    /// The plate under an item that is pressed.
+    pub plate_pressed: [f32; 4],
     pub plate_text: [f32; 4],
     pub separator: [f32; 4],
 }
+
+impl Palette {
+    /// The plate of a hovered or focused item, or (`pressed`) of a pressed one.
+    pub fn plate_of(&self, pressed: bool) -> [f32; 4] {
+        if pressed {
+            self.plate_pressed
+        } else {
+            self.plate
+        }
+    }
+}
+
+/// How much stronger the plate of a pressed item is than a hovered one's (the top bar's).
+const PRESSED_FACTOR: f32 = 1.6;
 
 fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], c[3] * a]
@@ -107,13 +123,24 @@ pub fn palette(look: &Look, hc: &Hc) -> Palette {
             dim: hc.gray,
             disabled: hc.gray,
             plate: hc.highlight,
+            plate_pressed: hc.highlight,
             plate_text: hc.highlight_text,
             separator: hc.text,
         };
     }
-    let (ink, plate, line) = if look.scheme < 0.5 { ([1.0, 1.0, 1.0], 0.15, 0.16) } else { ([0.0, 0.0, 0.0], 0.09, 0.12) };
+    // The plate is the top bar's (`top_bar::style::plate_rgba`: 0.17 white, 0.11 black, 1.6 times that pressed), so an item
+    // looks the same under the pointer in the bar, a menu and a popover.
+    let (ink, plate, line) = if look.scheme < 0.5 { ([1.0, 1.0, 1.0], 0.17, 0.16) } else { ([0.0, 0.0, 0.0], 0.11, 0.12) };
     let c = |a: f32| [ink[0], ink[1], ink[2], a];
-    Palette { text: c(0.92), dim: c(0.55), disabled: c(0.35), plate: c(plate), plate_text: c(0.95), separator: c(line) }
+    Palette {
+        text: c(0.92),
+        dim: c(0.55),
+        disabled: c(0.35),
+        plate: c(plate),
+        plate_pressed: c(plate * PRESSED_FACTOR),
+        plate_text: c(0.95),
+        separator: c(line),
+    }
 }
 
 /// A colour with its alpha scaled (a disabled row's glyph).
@@ -151,6 +178,22 @@ mod tests {
         assert!(dark.text[0] > 0.9 && light.text[0] < 0.1);
         assert!(dark.dim[3] < dark.text[3] && dark.disabled[3] < dark.dim[3]);
         assert!(light.plate[3] > 0.0 && light.plate[3] < light.text[3]);
+    }
+
+    /// The menus' and popovers' plate is the top bar's, hovered and pressed: one look under the pointer everywhere.
+    #[test]
+    fn the_plate_is_the_top_bars_plate_hovered_and_pressed() {
+        use crate::top_bar::style::{plate_rgba, Ink};
+        for (scheme, ink) in [(0.0, Ink::Light), (1.0, Ink::Dark)] {
+            let p = palette(&Look { scheme, ..Look::default() }, &hc());
+            let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6);
+            assert!(close(p.plate_of(false), plate_rgba(ink, false)), "{scheme}: {:?}", p.plate);
+            assert!(close(p.plate_of(true), plate_rgba(ink, true)), "{scheme}: {:?}", p.plate_pressed);
+            assert!(p.plate_pressed[3] > p.plate[3]);
+        }
+        let look = Look { paint: Paint::HighContrast([0.0; 3]), ..Look::default() };
+        let hc_pal = palette(&look, &hc());
+        assert_eq!((hc_pal.plate_of(false), hc_pal.plate_of(true)), (hc().highlight, hc().highlight));
     }
 
     #[test]

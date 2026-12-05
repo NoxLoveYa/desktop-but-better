@@ -208,7 +208,7 @@ impl Content for About {
                     z: Z_PLATE,
                     rect: self.layout.links[i].shifted(origin),
                     radius: px(style::ROW_RADIUS, dpi) as f32,
-                    fill: Fill::Solid(pal.plate),
+                    fill: Fill::Solid(pal.plate_of(self.pressed == Some(i))),
                     image: None,
                     opacity: 1.0,
                 },
@@ -236,9 +236,15 @@ impl Content for About {
                     changed = true;
                 }
             }
-            Event::MouseDown { x, y, primary } => self.pressed = self.link_at(x, y).filter(|_| primary),
+            Event::MouseDown { x, y, primary } => {
+                self.pressed = self.link_at(x, y).filter(|_| primary);
+                // The plate takes its pressed colour.
+                changed = self.pressed.is_some();
+            }
             Event::MouseUp { x, y, primary } => {
                 if let Some(pressed) = self.pressed.take().filter(|_| primary) {
+                    // The pressed plate goes back to the hover one.
+                    changed = true;
                     if self.link_at(x, y) == Some(pressed) {
                         return self.activate(pressed);
                     }
@@ -413,6 +419,20 @@ mod tests {
         assert!(!a.event(Event::MouseMove { x, y }).redraw, "the same row again");
         assert!(a.event(Event::MouseMove { x: a.glass.left + 2, y: a.glass.top + 2 }).redraw);
         assert_eq!(a.selected, None);
+    }
+
+    #[test]
+    fn a_press_asks_for_the_pressed_plate_and_a_release_elsewhere_clears_it() {
+        let mut a = about(None);
+        let (x, y) = centre(&a, 0);
+        a.event(Event::MouseMove { x, y });
+        assert!(a.event(Event::MouseDown { x, y, primary: true }).redraw);
+        assert_eq!(a.pressed, Some(0));
+        let r = a.event(Event::MouseUp { x: a.glass.left + 2, y: a.glass.top + 2, primary: true });
+        assert!(r.redraw && !r.close);
+        assert_eq!(a.pressed, None);
+        assert!(opened().is_empty());
+        assert!(!a.event(Event::MouseDown { x, y, primary: false }).redraw, "a secondary button draws nothing");
     }
 
     #[test]

@@ -20,9 +20,9 @@ use windows::{
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, EnumWindows, GetAncestor,
-                GetDesktopWindow, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
-                RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_POPUP,
+                GetDesktopWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW, RegisterClassExW,
+                RegisterShellHookWindow, RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -222,6 +222,12 @@ fn top_level_windows() -> Vec<Hwnd> {
     // SAFETY: the callback only pushes into `list`, which outlives the call.
     let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize)) };
     list
+}
+
+/// `WS_EX_TOPMOST`: an always-on-top window (picture in picture, a sticky note).
+fn is_topmost(h: Hwnd) -> bool {
+    // SAFETY: a plain call with a handle by value.
+    unsafe { GetWindowLongPtrW(HWND(h as *mut _), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
 /// `GetTickCount` of the last input of the session (keyboard or mouse); `None` when the system does not say.
@@ -468,6 +474,9 @@ impl Tracker {
                 // event reaching us: the title is read again whenever the window comes to the front [U].
                 if target != 0 && self.model.contains(target) {
                     delta.merge(self.model.apply(Event::Title { hwnd: target, title: identity::title(target) }, now));
+                    // The window is now the front of its monitor: the docks read the fronts again, after the model
+                    // has it (the foreground hook of the fullscreen watcher may have been heard before this).
+                    crate::msgs::post_foreground();
                 }
                 delta
             }
@@ -580,10 +589,13 @@ impl Tracker {
     /// Looks at every window again (start-up, overflow, explorer restart) and takes the foreground window.
     pub fn rescan(&mut self) -> Delta {
         let now = self.now();
-        let list: Vec<(Hwnd, Facts)> = top_level_windows()
+        let mut list: Vec<(Hwnd, Facts)> = top_level_windows()
             .into_iter()
             .filter_map(|h| identity::read(h, self.our_pid, self.model.app_of(h)).map(|f| (h, f)))
             .collect();
+        // The scan order is the model's "most recently active first" until the first activations: an always-on-top
+        // window is not taken for the front of its monitor because it is on top (the sort is stable).
+        list.sort_by_key(|(h, _)| is_topmost(*h));
         let mut delta = self.model.apply(Event::Scan(list), now);
         // SAFETY: no preconditions.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;

@@ -245,11 +245,20 @@ impl Shared {
         self.slots = items::build(&self.settings.pinned, &self.apps, self.settings.show_running);
     }
 
-    /// A new reading of the fronts: `true` when the docks have to judge it again. A `Keep` foreground says nothing (the
-    /// last real reading stays, and with it the verdict a dock switched into the mode later starts from), and the same
-    /// reading twice changes nothing.
+    /// A new reading of the fronts: `true` when the docks have to judge it again. A `Keep` foreground says nothing about
+    /// the focus (the last real reading stays, and with it the verdict a dock switched into the mode later starts from),
+    /// but its front windows of the monitors are news (a window closed from a dock menu while a menu of ours has the
+    /// focus), and the same reading twice changes nothing.
     fn take_front(&mut self, front: dodge::Fronts) -> bool {
-        if front.foreground == dodge::Front::Keep || front == self.front {
+        if front.foreground == dodge::Front::Keep {
+            // Before the first real reading the docks have nothing to judge.
+            if self.front.foreground == dodge::Front::Keep || front.behind == self.front.behind {
+                return false;
+            }
+            self.front.behind = front.behind;
+            return true;
+        }
+        if front == self.front {
             return false;
         }
         self.front = front;
@@ -1842,6 +1851,14 @@ mod tests {
         // The same foreground with another front window on a monitor is a new reading: the docks judge again.
         let behind = dodge::Behind { monitor: Rect { left: 0, top: 0, right: 2560, bottom: 1440 }, frame: Rect { left: 0, top: 0, right: 100, bottom: 100 } };
         assert!(sh.take_front(dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Clear) }));
+        // A `Keep` foreground (a menu of ours has the focus) still brings the fronts of the monitors, and keeps the focus.
+        let kept = dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Keep) };
+        assert!(!sh.take_front(kept), "the same fronts");
+        assert!(sh.take_front(dodge::Fronts::of(dodge::Front::Keep)), "a front window went away");
+        assert_eq!(sh.front, dodge::Fronts::of(dodge::Front::Clear));
+        // Before the first real reading there is nothing to judge.
+        let mut fresh = shared(&[]);
+        assert!(!fresh.take_front(dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Keep) }));
     }
 
     #[test]

@@ -220,9 +220,10 @@ Only one autohide app bar per edge.
 - `autohide` rule (as built, `dock/dodge.rs`, `dock/autohide.rs`): each dock is judged against the **front window of its
   own monitor**, and hides only while that window overlaps its glass at rest (shown position, not magnified). The front
   window of a monitor is the foreground (focused) window when it is on that monitor (it touches the monitor's rectangle;
-  a window that spans two counts for both); for a monitor the focus is not on, it is the top-most app window there in
-  z-order (the window last active on it; the same "counts as a taskbar window" rule as the apps tracker, on the screen,
-  not the Alt+Tab or shell hosts). So a hidden dock stays hidden while its app is still maximised there, whichever
+  a window that spans two counts for both); for a monitor the focus is not on, it is the window last active there
+  (the apps model's front app of the monitor, `Model::front_on`: the same "counts as a taskbar window" rule, not
+  minimised; read when it is on the screen). Not the top of the z-order: a small always-on-top window that was never
+  activated (picture in picture, a sticky note) is not the front. So a hidden dock stays hidden while its app is still maximised there, whichever
   monitor has the focus; with `dock.monitor = all` a window maximised on one monitor hides only that monitor's dock.
   The dock stays visible when other windows are behind its front one, when its monitor has no window (the front window
   was minimised, closed, hidden or cloaked: it comes back after the reveal delay below), and when the desktop, Start/

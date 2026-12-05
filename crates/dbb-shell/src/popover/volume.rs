@@ -66,6 +66,8 @@ pub enum Target {
     Track,
     Mute,
     Settings,
+    /// An output device's row: it lights under the pointer (and does nothing when clicked).
+    Device(usize),
 }
 
 /// The widths (device pixels) the layout needs from the text.
@@ -139,7 +141,7 @@ impl Layout {
         } else if self.settings.contains(x, y) {
             Some(Target::Settings)
         } else {
-            None
+            self.devices.iter().position(|r| r.contains(x, y)).map(Target::Device)
         }
     }
 
@@ -148,6 +150,7 @@ impl Layout {
             Target::Track => self.band,
             Target::Mute => self.mute,
             Target::Settings => self.settings,
+            Target::Device(i) => self.devices.get(i).copied().unwrap_or_default(),
         }
     }
 }
@@ -183,13 +186,23 @@ pub fn key_target(vk: u32, percent: u32) -> Option<u32> {
     }
 }
 
+/// The thumb's diameter in device pixels: `base`, and a quarter more while the pointer is on the slider or holds it.
+pub fn thumb_size(base: i32, raised: bool) -> i32 {
+    if raised {
+        base + base / 4
+    } else {
+        base
+    }
+}
+
 /// Where the keyboard focus goes with Tab: the slider, the mute button, the settings row, round.
 fn next_focus(f: Option<Target>) -> Target {
     match f {
         None => Target::Track,
         Some(Target::Track) => Target::Mute,
         Some(Target::Mute) => Target::Settings,
-        Some(Target::Settings) => Target::Track,
+        // A device row is not on the focus ring: Tab from it starts again.
+        Some(Target::Settings | Target::Device(_)) => Target::Track,
     }
 }
 
@@ -273,7 +286,8 @@ impl Volume {
     }
 
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
-        self.layout.target_at(x - self.glass.left, y - self.glass.top)
+        // The placeholder row of "No output device" is no device.
+        self.layout.target_at(x - self.glass.left, y - self.glass.top).filter(|t| !matches!(t, Target::Device(i) if *i >= self.state.devices.len()))
     }
 
     /// Sets the volume to `volume` (0.0 to 1.0): the system through the setter, the popover's copy at once. `true` when
@@ -405,11 +419,14 @@ impl Content for Volume {
             opacity: 1.0,
         };
 
-        // The plate under the hovered (or, without a hover, focused) button or row. The slider has none: the focused
-        // slider shows its thumb in the accent instead.
+        // The plate under the hovered (or, without a hover, focused) button or row, stronger while the button is down on
+        // it. The slider has none: its thumb grows under the pointer and takes the accent when focused or held.
         let plated = self.hover.or(self.focus).filter(|t| *t != Target::Track);
         match plated {
-            Some(t) => win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.rect(t).shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate, None)),
+            Some(t) => {
+                let down = self.pressed == Some(t);
+                win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.rect(t).shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate_of(down), None));
+            }
             None => win.clear_quad(QUAD_PLATE),
         }
 
@@ -433,7 +450,7 @@ impl Content for Volume {
         } else {
             win.clear_quad(QUAD_FILL);
         }
-        let thumb = px(THUMB, dpi) as f32;
+        let thumb = thumb_size(px(THUMB, dpi), self.hover == Some(Target::Track) || self.dragging) as f32;
         let ty = t.y as f32 + t.h as f32 / 2.0;
         let thumb_rect = RectF { x: origin[0] + cx - thumb / 2.0, y: origin[1] + ty - thumb / 2.0, w: thumb, h: thumb };
         let ring = self.focus == Some(Target::Track) || self.dragging;
@@ -500,6 +517,8 @@ impl Content for Volume {
             }
             Event::MouseDown { x, y, primary } => {
                 self.pressed = self.target_at(x, y).filter(|_| primary);
+                // The plate takes its pressed colour.
+                changed |= self.pressed.is_some();
                 if self.pressed == Some(Target::Track) {
                     self.dragging = true;
                     self.focus = Some(Target::Track);
@@ -514,11 +533,13 @@ impl Content for Volume {
                     changed = true;
                 }
                 if let Some(pressed) = self.pressed.take().filter(|_| primary) {
+                    // The pressed plate goes back to the hover one.
+                    changed = true;
                     if self.target_at(x, y) == Some(pressed) {
                         match pressed {
                             Target::Mute => changed |= self.toggle_mute(),
                             Target::Settings => return self.open_settings(),
-                            Target::Track => {}
+                            Target::Track | Target::Device(_) => {}
                         }
                     }
                 }
@@ -709,10 +730,16 @@ mod tests {
         assert_eq!(l.target_at(x, y), Some(Target::Track));
         let (x, y) = c(l.settings);
         assert_eq!(l.target_at(x, y), Some(Target::Settings));
-        // The device rows are no controls (the default cannot be switched from here).
+        // A device row is a target that lights up (the default cannot be switched from here: it has no action).
         let (x, y) = c(l.devices[1]);
-        assert_eq!(l.target_at(x, y), None);
+        assert_eq!(l.target_at(x, y), Some(Target::Device(1)));
+        assert_eq!(l.rect(Target::Device(1)), l.devices[1]);
         assert_eq!(l.target_at(0, 0), None);
+        // The header and the separators are not.
+        let (x, y) = c(l.header);
+        assert_eq!(l.target_at(x, y), None);
+        let (x, y) = c(l.separators[0]);
+        assert_eq!(l.target_at(x, y), None);
     }
 
     #[test]
@@ -822,12 +849,58 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_a_device_row_does_nothing() {
+    fn a_press_on_a_device_row_only_draws_its_plate() {
         let mut v = popover(0.4, false);
         let row = v.layout.devices[1];
-        let r = click(&mut v, row);
-        assert!(!r.close && !r.redraw);
+        let (x, y) = screen(&v, row);
+        assert!(v.event(Event::MouseMove { x, y }).redraw);
+        assert_eq!(v.hover, Some(Target::Device(1)));
+        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw, "the pressed plate");
+        let r = v.event(Event::MouseUp { x, y, primary: true });
+        assert!(r.redraw && !r.close, "the hover plate again");
         assert!(calls().is_empty());
+        assert_eq!((v.state.percent(), v.state.muted), (40, false));
+    }
+
+    #[test]
+    fn the_placeholder_row_without_a_device_does_not_light_up() {
+        system(0.4, false, &[("Speakers", true)]);
+        let anchor = Anchor::Below(Rect { left: 1700, top: 5, right: 1730, bottom: 32 });
+        let mut v = Volume::with(anchor, work(), 96, Hooks { read, set_volume, set_muted, open_settings }, fixed_measure);
+        // One device, one row: a second row does not exist. With no device at all the one row is the placeholder.
+        v.state.devices.clear();
+        let (x, y) = screen(&v, v.layout.devices[0]);
+        assert_eq!(v.target_at(x, y), None);
+        assert!(!v.event(Event::MouseMove { x, y }).redraw);
+    }
+
+    #[test]
+    fn the_thumb_grows_a_quarter_under_the_pointer() {
+        assert_eq!(thumb_size(16, false), 16);
+        assert_eq!(thumb_size(16, true), 20);
+        assert_eq!(thumb_size(24, true), 30);
+        assert!(thumb_size(1, true) >= 1);
+    }
+
+    #[test]
+    fn a_pressed_button_asks_for_the_pressed_plate_and_a_release_elsewhere_clears_it() {
+        let mut v = popover(0.4, false);
+        let (x, y) = screen(&v, v.layout.settings);
+        v.event(Event::MouseMove { x, y });
+        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw);
+        assert_eq!(v.pressed, Some(Target::Settings));
+        let r = v.event(Event::MouseUp { x: v.glass.left + 1, y: v.glass.top + 1, primary: true });
+        assert!(r.redraw && !r.close);
+        assert_eq!(v.pressed, None);
+        assert!(calls().is_empty());
+    }
+
+    #[test]
+    fn it_is_centred_under_a_centred_anchor() {
+        system(0.4, false, &[("Speakers", true)]);
+        let item = Rect { left: 900, top: 5, right: 932, bottom: 32 };
+        let v = Volume::with(Anchor::BelowCentred(item), work(), 96, Hooks { read, set_volume, set_muted, open_settings }, fixed_measure);
+        assert_eq!(v.glass.left + v.glass.right, item.left + item.right);
     }
 
     #[test]
