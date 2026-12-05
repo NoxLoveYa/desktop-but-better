@@ -32,18 +32,28 @@
 //! (read from the window itself). The sprite and the overlay of every piece come from one `GlassParams`, so the
 //! overlay's body `b0` matches the sprite's veil. With "Transparency effects" off the sprites are an opaque tint; in high
 //! contrast an opaque system colour with a plain edge.
+//!
+//! # Refraction (opt-in, M2)
+//!
+//! The same window can show its glass two ways (docs/shell-design.md 5.3, 5.4): option B, above, or refraction, where the
+//! wgpu scene draws the whole glass over a live backdrop (`refraction.rs`) and the DWM sprites are hidden. [`mode`] holds
+//! the state machine, `refraction.rs` the source, the frames and the pacing. `draw` follows the facts first
+//! (`refraction_sync`), so a bar that never asks for refraction pays one comparison per draw and has no source, no thread
+//! and no timer. Menus and popovers never ask: they stay option B.
 
 #![allow(dead_code)] // the setters are used by the dock and top bar content (W7a, W7b) and the popups (W11)
 
 mod content;
 mod gpu;
 pub mod look;
+pub mod mode;
 mod native;
 mod popup;
+pub mod refraction;
 
 use dbb_glass::RectF;
 use dbb_win::{
-    backdrop::Rect,
+    backdrop::{BackdropSource, Rect},
     comp::{CompHost, GlassSprite, GlassTarget, OverlayTarget, RectMode},
     hit_test::{apply_region, HitTest, Span},
     window::set_window_rect,
@@ -71,9 +81,17 @@ pub struct GlassWindow {
     target: Option<GlassTarget>,
     rect: Rect,
     dpi: u32,
+    /// The look in use: `app_look`, with the scheme of the backdrop while refraction follows it.
     look: Look,
+    /// The look the app set (settings and Windows theme).
+    app_look: Look,
     content: Content,
     dirty: bool,
+    /// A new source frame is on the backdrop texture: the scene needs a frame although the model did not change.
+    backdrop_new: bool,
+    /// The sprites must be synced at the next frame (a mode change), whether or not the model changed.
+    sprites_stale: bool,
+    refraction: refraction::Refraction,
     /// The last attempt to make the GPU side failed; `refresh` tries again.
     render_failed: bool,
     input: Option<(Vec<Span>, (i32, i32))>,
@@ -110,8 +128,12 @@ impl GlassWindow {
             rect,
             dpi,
             look: Look::default(),
+            app_look: Look::default(),
             content: Content::default(),
             dirty: true,
+            backdrop_new: false,
+            sprites_stale: false,
+            refraction: refraction::Refraction::default(),
             render_failed: false,
             input: None,
             clip: None,
@@ -218,6 +240,12 @@ impl GlassWindow {
         if self.topmost != topmost {
             self.pair.set_topmost(topmost);
             self.topmost = topmost;
+            if topmost {
+                // The mirror stacks itself directly under the glass again.
+                if let Some(source) = self.refraction.source_mut() {
+                    source.glass_raised();
+                }
+            }
         }
     }
 
@@ -236,8 +264,12 @@ impl GlassWindow {
 
     /// The look of every piece. A change asks for a redraw.
     pub fn set_look(&mut self, look: Look) {
-        if look != self.look {
-            self.look = look;
+        if look != self.app_look {
+            self.app_look = look;
+            // The app asked for this change and redraws what depends on it itself: not a `take_look_changed` event.
+            let pending = self.refraction.look_changed();
+            self.apply_scheme();
+            self.refraction.set_look_changed(pending);
             self.dirty = true;
         }
     }
@@ -303,40 +335,71 @@ impl GlassWindow {
     /// `true` when a frame was presented. Does nothing, and costs no GPU work, when nothing changed. Failures are
     /// logged (once per distinct message); the sprites are updated whatever the GPU side did.
     pub fn draw(&mut self) -> bool {
+        self.refraction_sync();
+        let presented = self.draw_frame();
+        // The GPU side may exist now (the first draw makes it), or the pieces changed: start, move or stop the source.
+        self.refraction_sync();
+        presented
+    }
+
+    /// The frame of [`draw`](Self::draw) without the mode bookkeeping around it (the mode machine's own actions draw
+    /// through this). Draws when the model changed or a new backdrop frame arrived.
+    fn draw_frame(&mut self) -> bool {
         self.check_device();
-        if !self.dirty {
+        if !self.dirty && !self.backdrop_new {
             return false;
         }
+        let model_changed = self.dirty || self.sprites_stale;
         self.dirty = false;
+        self.backdrop_new = false;
         let presented = self.draw_overlay();
-        let result = self.sync_sprites();
-        if let Some(t) = &self.target {
-            if let Err(e) = t.commit() {
-                self.report(format!("glass commit: {e}"));
+        // The first refraction frame is on screen: the DWM sprites can go.
+        let first_shown = presented && self.refraction.live() && !self.refraction.shown();
+        if first_shown {
+            self.refraction.set_shown(true);
+        }
+        // Hidden sprites need nothing while refraction runs: no composition work per frame.
+        let sprites_matter = !self.refraction.hides_sprites() || first_shown || self.sprites_stale;
+        if (model_changed || first_shown) && sprites_matter {
+            self.sprites_stale = false;
+            let result = self.sync_sprites();
+            if let Some(t) = &self.target {
+                if let Err(e) = t.commit() {
+                    self.report(format!("glass commit: {e}"));
+                }
             }
-        }
-        if let Some(r) = &self.render {
-            r.commit_visual();
-        }
-        if let Err(e) = result {
-            self.report(e);
+            if let Some(r) = &self.render {
+                r.commit_visual();
+            }
+            if let Err(e) = result {
+                self.report(e);
+            }
         }
         self.show_when_ready();
         presented
     }
 
     /// A system change (theme, transparency, high contrast, a lost device): redraw everything, and try the GPU side
-    /// again if it failed before.
+    /// again if it failed before. A failed refraction source is a retry trigger.
     pub fn refresh(&mut self) -> bool {
+        self.check_device();
         self.render_failed = false;
         self.dirty = true;
+        // The facts as they are now (a lost device has no GPU side), then the retry: a source that failed starts again
+        // once the GPU side exists.
+        self.refraction_sync();
+        let now = std::time::Instant::now();
+        let actions = self.refraction.retry_actions(now);
+        self.run(actions, now);
         self.draw()
     }
 
-    /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model.
+    /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model. Refraction
+    /// ends with it: the source's textures live on the old device, and the new render starts in option B.
     fn check_device(&mut self) {
         if self.render.as_ref().is_some_and(Render::is_lost) {
             log::warn!("glass window {:#x}: rebuilding the GPU side after a lost device", self.hwnd());
+            self.refraction_device_gone();
             self.render = None;
             self.rebuilds += 1;
             self.dirty = true;
@@ -383,6 +446,7 @@ impl GlassWindow {
                     return false;
                 }
                 Ok(Outcome::Lost) => {
+                    self.refraction_device_gone();
                     self.render = None;
                     self.rebuilds += 1;
                     if attempt == 1 {
@@ -409,12 +473,15 @@ impl GlassWindow {
             }
         }
         let glass = self.look.paint == Paint::Glass;
+        // While refraction shows, the sprites stay in the tree, hidden (docs/shell-design.md 5.3).
+        let visible = !self.refraction.hides_sprites();
         for (i, p) in self.content.pieces.iter().enumerate() {
             let look = sprite_look(&self.look, [p.rect.w, p.rect.h], p.radius, self.dpi);
             if i == self.sprites.len() {
                 self.sprites.push(target.add_sprite(&look).map_err(|e| e.to_string())?);
             }
             let s = &mut self.sprites[i];
+            s.set_visible(visible).map_err(|e| e.to_string())?;
             s.set_look(&look).map_err(|e| e.to_string())?;
             s.set_fallback(!glass).map_err(|e| e.to_string())?;
             match p.bounds {
@@ -440,6 +507,8 @@ impl GlassWindow {
 
 impl Drop for GlassWindow {
     fn drop(&mut self) {
+        // The source first: its mirror window sits under ours.
+        self.stop_source();
         self.render = None;
         self.sprites.clear();
         self.overlay = None;

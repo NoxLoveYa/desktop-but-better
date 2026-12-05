@@ -93,7 +93,7 @@ const fn when_label(r: Row) -> Row {
 const SCHEMES: &[ChoiceOpt] = &[opt("auto", "Automatic"), opt("light", "Light"), opt("dark", "Dark")];
 const MODES: &[ChoiceOpt] = &[
     opt("dwm", "Windows glass"),
-    later("refraction", "Refraction", "a later release"),
+    opt("refraction", "Refraction"),
 ];
 const MONITORS: &[ChoiceOpt] = &[opt("all", "All monitors"), opt("primary", "Primary monitor only")];
 const SPACES: &[ChoiceOpt] = &[
@@ -429,6 +429,17 @@ mod tests {
                 assert_eq!(got, names_of(r.key), "{}", r.key);
             }
         }
+    }
+
+    #[test]
+    fn the_glass_row_offers_refraction_as_a_usable_choice() {
+        let Control::Choice(opts) = row_of("glass.mode").unwrap().control else { panic!("glass.mode is a choice") };
+        let refraction = opts.iter().find(|o| o.name == "refraction").expect("a refraction option");
+        assert!(refraction.note.is_none(), "refraction is no longer marked as coming later");
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "glass.mode"), Some(Value::Name("dwm".into())), "option B stays the default");
+        assert!(set(&mut s, "glass.mode", &Value::Name("refraction".into())));
+        assert_eq!(s.glass.mode, GlassMode::Refraction);
     }
 
     #[test]
