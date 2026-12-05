@@ -141,7 +141,7 @@ impl Host for Backend {
                 return Err("the previous tray host is still closing".into());
             }
         }
-        let handle = host::spawn(host::Options { skip_pids: skip.to_vec() })?;
+        let handle = host::spawn(host::Options { skip_pids: skip.to_vec(), isolated_class: None })?;
         self.running = Some(handle);
         HOSTING.store(true, Ordering::Release);
         Ok(())

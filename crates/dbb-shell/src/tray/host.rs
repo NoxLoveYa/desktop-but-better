@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW, GetDesktopWindow,
     GetMessageW, GetShellWindow, GetWindowThreadProcessId, InSendMessageEx, IsWindow, KillTimer, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW,
-    HWND_TOPMOST, MSG, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
+    HWND_MESSAGE, HWND_TOPMOST, MSG, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
     WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -176,6 +176,9 @@ pub fn broadcast_target(pid: u32, skip: &[u32]) -> bool {
 pub struct Options {
     /// Processes whose windows the `TaskbarCreated` broadcast leaves out besides this one (the guard).
     pub skip_pids: Vec<u32>,
+    /// A private window class (tests): the window is a message-only window of that class, never forwards to explorer, never
+    /// broadcasts, never touches the z-order. `None`: the real host, class `Shell_TrayWnd`.
+    pub isolated_class: Option<String>,
 }
 
 /// A running host: its window and its thread.
@@ -240,6 +243,8 @@ struct State {
     watches: HashMap<u32, Watch>,
     limiter: RaiseLimiter,
     parse_errors: u32,
+    /// Calls are handed on to explorer (not in an isolated host).
+    forward: bool,
     start: Instant,
     reorder_hook: Option<HWINEVENTHOOK>,
 }
@@ -260,18 +265,22 @@ struct Win32Steps {
     /// Processes the broadcast leaves out: this one and the guard. Kept here, not in the state: the last broadcast comes
     /// after `destroy` has cleared the state.
     skip: Vec<u32>,
+    isolated: bool,
 }
 
 impl Win32Steps {
     fn new(opts: Options, ready: mpsc::Sender<Result<isize, String>>) -> Self {
         let mut skip = opts.skip_pids;
         skip.push(std::process::id());
-        Self { ready, class: wide(CLASS), hwnd: None, skip }
+        let isolated = opts.isolated_class.is_some();
+        let class = wide(opts.isolated_class.as_deref().unwrap_or(CLASS));
+        Self { ready, class, hwnd: None, skip, isolated }
     }
 }
 
 impl Steps for Win32Steps {
     fn create(&mut self) -> Result<(), String> {
+        RAISE_ARMED.store(false, Ordering::Release);
         // SAFETY: no arguments.
         let inst = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandle: {e}"))?;
         let wc = WNDCLASSEXW {
@@ -290,7 +299,7 @@ impl Steps for Win32Steps {
         // SAFETY: the class is registered; every pointer outlives the call.
         let made = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                if self.isolated { WS_EX_NOACTIVATE } else { WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE },
                 PCWSTR(self.class.as_ptr()),
                 w!(""),
                 WS_POPUP,
@@ -298,7 +307,7 @@ impl Steps for Win32Steps {
                 0,
                 1,
                 1,
-                None,
+                self.isolated.then_some(HWND_MESSAGE),
                 None,
                 Some(inst.into()),
                 None,
@@ -314,13 +323,18 @@ impl Steps for Win32Steps {
         };
         self.hwnd = Some(hwnd);
         HOST_HWND.store(raw(hwnd), Ordering::Release);
-        let explorer = find_explorer_tray(raw(hwnd)).map_or(0, |(h, _)| h);
+        let explorer = if self.isolated { 0 } else { find_explorer_tray(raw(hwnd)).map_or(0, |(h, _)| h) };
         // One hook for the z-order of the desktop's windows, on this thread (it pumps messages): out of context, so the
         // callback runs here, between two messages. Our own process's windows are skipped.
-        // SAFETY: a plain call; the callback is a plain function that only arms a timer.
-        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, None, Some(on_reorder), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
-        let hook = (!hook.is_invalid()).then_some(hook);
-        if hook.is_none() {
+        let hook = (!self.isolated)
+            .then(|| {
+                // SAFETY: a plain call; the callback is a plain function that only arms a timer.
+                unsafe {
+                    SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, None, Some(on_reorder), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+                }
+            })
+            .filter(|h| !h.is_invalid());
+        if hook.is_none() && !self.isolated {
             log::warn!("tray host: no z-order hook; the window is raised after the broadcast only");
         }
         let state = State {
@@ -330,6 +344,7 @@ impl Steps for Win32Steps {
             watches: HashMap::new(),
             limiter: RaiseLimiter::default(),
             parse_errors: 0,
+            forward: !self.isolated,
             start: Instant::now(),
             reorder_hook: hook,
         };
@@ -340,7 +355,7 @@ impl Steps for Win32Steps {
     }
 
     fn raise(&mut self) {
-        let Some(h) = self.hwnd else { return };
+        let Some(h) = self.hwnd.filter(|_| !self.isolated) else { return };
         raise_to_top(raw(h));
         for (id, ms) in [TIMER_RAISE_A, TIMER_RAISE_B].into_iter().zip(RAISE_AFTER_BROADCAST_MS) {
             // SAFETY: one-shot timers on our own window, killed when they fire.
@@ -349,6 +364,9 @@ impl Steps for Win32Steps {
     }
 
     fn broadcast(&mut self) {
+        if self.isolated {
+            return;
+        }
         let ok = broadcast_taskbar_created(&self.skip);
         log::info!("tray host: TaskbarCreated broadcast {}", if ok { "posted" } else { "failed" });
     }
@@ -509,6 +527,9 @@ pub fn broadcast_taskbar_created(skip: &[u32]) -> bool {
 /// Send `msg` to explorer's tray with a timeout and return its result. `None`: no explorer window, or no answer.
 fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let target = with_state(|s| {
+        if !s.forward {
+            return 0;
+        }
         // SAFETY: `IsWindow` accepts any handle value.
         if s.explorer == 0 || !unsafe { IsWindow(Some(hwnd_of(s.explorer))) }.as_bool() {
             s.explorer = find_explorer_tray(s.ours).map_or(0, |(h, _)| h);
@@ -790,6 +811,72 @@ mod tests {
         for k in 0..100u64 {
             assert!(spaced.allow(k * 500), "a raise every half second is never limited");
         }
+    }
+
+    /// The real window code on a message-only window of a private class: another thread sends synthetic `Shell_NotifyIcon`
+    /// calls, the model follows, the stop leaves nothing. Explorer is never asked and nobody is told (`isolated_class`).
+    #[test]
+    fn an_isolated_host_window_takes_calls_from_another_thread_into_the_model_and_ends_cleanly() {
+        use dbb_win::tray::payload::synth::{build, Spec};
+        use dbb_win::tray::payload::{NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_DELETE, NIM_SETVERSION};
+        use dbb_win::tray::table::NIS_HIDDEN;
+        use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, SendMessageW, IDI_APPLICATION};
+
+        let class = format!("dbb_tray_host_test_{}", std::process::id());
+        let mut host = spawn(Options { isolated_class: Some(class), ..Options::default() }).expect("a message-only window");
+        let ours = hwnd_of(host.hwnd);
+        // SAFETY: a plain query of a window we made.
+        assert!(unsafe { IsWindow(Some(ours)) }.as_bool());
+        let send = |dw: usize, bytes: &[u8]| -> isize {
+            let cds = COPYDATASTRUCT { dwData: dw, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut c_void };
+            // SAFETY: `cds` and `bytes` outlive the call; `SendMessage` returns after the window procedure has run.
+            unsafe { SendMessageW(ours, policy::WM_COPYDATA, Some(WPARAM(0x1234)), Some(LPARAM(&cds as *const _ as isize))) }.0
+        };
+        // SAFETY: a stock icon handle needs no cleanup.
+        let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.expect("a stock icon").0 as isize;
+        // The call names our own window, so its process is this one (it is waited on and ends with the test).
+        let base = Spec { hwnd: host.hwnd, uid: 1, hicon: icon, tip: "isolated".to_owned(), ..Spec::default() };
+
+        assert_eq!(crate::tray::visible_count(), 0);
+        assert_eq!(send(DW_DATA_TRAY, &build(&base)), 1, "an add is held (explorer is not asked, the answer is ours)");
+        let icons = crate::tray::snapshot();
+        assert_eq!(icons.len(), 1);
+        assert_eq!((icons[0].uid, icons[0].tip.as_str(), icons[0].version), (1, "isolated", 0));
+        assert!(icons[0].image.as_ref().is_some_and(|i| i.w > 0 && i.rgba.len() as u32 == i.w * i.h * 4), "the picture was read while the call waited");
+        assert_eq!(icons[0].pid, std::process::id());
+
+        assert_eq!(send(DW_DATA_TRAY, &build(&Spec { message: NIM_SETVERSION, version_or_timeout: 4, ..base.clone() })), 1);
+        assert_eq!(crate::tray::snapshot()[0].version, 4);
+        let tip = Spec { message: dbb_win::tray::payload::NIM_MODIFY, flags: NIF_TIP, tip: "new tip".to_owned(), ..base.clone() };
+        assert_eq!(send(DW_DATA_TRAY, &build(&tip)), 1);
+        assert_eq!(crate::tray::snapshot()[0].tip, "new tip");
+        let hide = Spec { message: dbb_win::tray::payload::NIM_MODIFY, flags: NIF_STATE | NIF_MESSAGE, state: NIS_HIDDEN, state_mask: NIS_HIDDEN, ..base.clone() };
+        assert_eq!(send(DW_DATA_TRAY, &build(&hide)), 1);
+        assert_eq!(crate::tray::visible_count(), 0, "hidden by the app: kept, not listed");
+
+        // Calls that are not understood change nothing and are answered FALSE; none of them stops the window.
+        let mut bad = build(&base);
+        bad.truncate(100);
+        assert_eq!(send(DW_DATA_TRAY, &bad), 0, "truncated");
+        assert_eq!(send(DW_DATA_TRAY, &[]), 0, "empty");
+        assert_eq!(send(0, &[1, 2, 3, 4, 5, 6, 7, 8]), 0, "an app bar message is not ours to hold");
+        assert_eq!(send(DW_DATA_TRAY, &build(&Spec { message: NIM_DELETE, uid: 99, ..base.clone() })), 0, "an icon we do not know");
+
+        assert_eq!(send(DW_DATA_TRAY, &build(&Spec { message: NIM_DELETE, ..base.clone() })), 1);
+        assert_eq!(crate::tray::snapshot().len(), 0);
+        assert_eq!(send(DW_DATA_TRAY, &build(&base)), 1);
+        assert_eq!(crate::tray::visible_count(), 1);
+
+        // The stop: the window is gone, the class is free again, the model is empty.
+        host.close();
+        assert!(host.wait(Duration::from_secs(5)), "the thread ended");
+        // SAFETY: a plain query.
+        assert!(!unsafe { IsWindow(Some(ours)) }.as_bool());
+        assert_eq!(crate::tray::visible_count(), 0, "the icons go with the window");
+        let again = spawn(Options { isolated_class: Some(format!("dbb_tray_host_test_{}", std::process::id())), ..Options::default() });
+        let mut again = again.expect("the class was unregistered");
+        again.close();
+        assert!(again.wait(Duration::from_secs(5)));
     }
 
     #[test]
