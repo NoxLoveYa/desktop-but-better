@@ -205,7 +205,7 @@ fn png_writer_matches_a_known_crc() {
 /// label (white with a shadow).
 #[test]
 fn writes_the_glyph_sheet() {
-    let (w, h) = (780usize, 380usize);
+    let (w, h) = (780usize, 460usize);
     let mut sheet = Canvas::new(w, h, BG);
     let ink = [235, 238, 245];
 
@@ -231,6 +231,19 @@ fn writes_the_glyph_sheet() {
         }
         y += px as usize + 14;
     }
+
+    // The battery item as the bar draws it: every battery glyph at 20 px beside its percentage, on the bar's colour.
+    y += 6;
+    sheet.fill(0, y, w, 30, [62, 72, 92]);
+    let battery = Glyph::ALL.iter().copied().filter(|g| format!("{g:?}").starts_with("Battery"));
+    for (i, glyph) in battery.enumerate() {
+        let x = 12 + i as i32 * 62;
+        let icon = rasterize(glyph, 20).unwrap();
+        sheet.blend(&icon.rgba, icon.size, [x, y as i32 + 5], [255, 255, 255], 1.0);
+        let pct = text::rasterize("83%", TextStyle::regular(13)).unwrap();
+        sheet.blend(&pct.rgba, pct.size, [x + 22, y as i32 + 5], [255, 255, 255], 1.0);
+    }
+    y += 30;
 
     // Top bar: app name (semibold), window title (regular, 70 %, cut at 190 px).
     y += 6;
@@ -315,6 +328,34 @@ fn writes_the_glyph_sheet() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, png_rgb(w, h, &sheet.rgb)).unwrap();
     assert!(path.exists());
+}
+
+#[test]
+fn the_battery_fill_grows_by_fifths_and_a_mark_is_drawn_over_it() {
+    let ink = |g: Glyph| coverage(g, 96).iter().map(|&v| u32::from(v)).sum::<u32>();
+    let plain = [Glyph::Battery1, Glyph::Battery2, Glyph::Battery3, Glyph::Battery4, Glyph::Battery5].map(ink);
+    assert!(plain.windows(2).all(|w| w[0] < w[1]), "each step fills more: {plain:?}");
+    // The steps add the same amount of ink (a fifth of the fill each), within the antialiasing error.
+    let steps: Vec<i64> = plain.windows(2).map(|w| i64::from(w[1]) - i64::from(w[0])).collect();
+    assert!(steps.iter().all(|s| (s - steps[0]).abs() * 50 < steps[0]), "{steps:?}");
+    // The empty alert battery has less ink than any filled one.
+    assert!(ink(Glyph::BatteryCritical) < plain[0]);
+    // The terminal sits on the right: the rightmost ink column is in the right tenth of the image.
+    let c = coverage(Glyph::Battery3, 96);
+    let right = (0..96).rev().find(|&x| (0..96).any(|y| c[y * 96 + x] > 128)).unwrap();
+    assert!(right >= 86, "the terminal reaches the right: {right}");
+    // Charging and plugged variants differ from the plain one of the same fill.
+    for (plain, marked) in [(Glyph::Battery5, Glyph::BatteryCharging5), (Glyph::Battery5, Glyph::BatteryPlugged), (Glyph::Battery2, Glyph::BatteryCharging2)] {
+        assert_ne!(coverage(plain, 96), coverage(marked, 96), "{marked:?}");
+    }
+    // The mark and its gap stay inside the outline: the top of the ink is the outline's.
+    let top = |g: Glyph| {
+        let c = coverage(g, 96);
+        (0..96).find(|&y| (0..96).any(|x| c[y * 96 + x] > 128)).unwrap()
+    };
+    for marked in [Glyph::BatteryCharging5, Glyph::BatteryPlugged, Glyph::BatteryCritical] {
+        assert_eq!(top(marked), top(Glyph::Battery5), "{marked:?} stays inside the outline");
+    }
 }
 
 #[test]

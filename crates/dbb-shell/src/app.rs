@@ -164,8 +164,8 @@ struct App {
     only_monitor: Option<monitors::Only>,
     /// The deadline of the refraction windows (60 fps cap, first-frame wait, scheme fade): armed only while one waits.
     backdrop_timer: Option<OneShot>,
-    /// Energy saver and session notifications (refraction retries).
-    _triggers: Option<Triggers>,
+    /// Energy saver and session notifications (refraction retries), and the battery notifications while the item is on.
+    triggers: Option<Triggers>,
     /// The first layout, one bar per message (`on_boot`); `None` once it is done.
     boot: Option<Boot>,
     /// `--open-popover`: opens when the first layout is done.
@@ -256,16 +256,35 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
         // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
         msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
-        // Energy saver changed: the glass reads the system again (`Env::read`).
+        // The effective power mode changed (`dbb_win::power`'s callback).
+        msgs::WM_APP_BATTERY => with_app(tag, |a| {
+            msgs::take_battery();
+            a.on_battery();
+        }),
+        // Energy saver changed: the glass reads the system again (`Env::read`), and so does the battery item. The battery
+        // level and the power source (registered while the item is on) and the power status only move the battery item.
         refraction_triggers::WM_POWERBROADCAST => {
             if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
                 // SAFETY: `lp` is the `lParam` of this very message.
                 if let Some(on) = unsafe { refraction_triggers::energy_saver_of(lp.0) } {
-                    with_app(tag, move |a| a.on_energy_saver(on));
+                    with_app(tag, move |a| {
+                        a.on_energy_saver(on);
+                        a.on_battery();
+                    });
+                // SAFETY: as above.
+                } else if unsafe { refraction_triggers::battery_setting_of(lp.0) } {
+                    with_app(tag, |a| a.on_battery());
                 }
+            } else if wp.0 == refraction_triggers::PBT_APMPOWERSTATUSCHANGE {
+                with_app(tag, |a| a.on_battery());
             } else if let Some(resumed) = refraction_triggers::sleep_change(wp.0) {
-                // The GPU warm-up's deadlines do not count the time asleep.
-                with_app(tag, move |a| a.on_power_change(resumed));
+                // The GPU warm-up's deadlines do not count the time asleep; the battery may have drained or been plugged.
+                with_app(tag, move |a| {
+                    a.on_power_change(resumed);
+                    if resumed {
+                        a.on_battery();
+                    }
+                });
             }
             // SAFETY: forwarding the message this procedure was called with (the default result is TRUE).
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -1282,6 +1301,30 @@ impl App {
         crate::popup::content_changed();
     }
 
+    // --- battery (M3) --------------------------------------------------------------------------------------------
+
+    /// The power state changed (a power broadcast, or the power mode callback): the item on the bars and an open battery
+    /// popover follow. Cheap while the machine has no battery: one `GetSystemPowerStatus` and a comparison.
+    fn on_battery(&mut self) {
+        self.top.on_battery(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// `top_bar.battery` decides whether the battery notifications and the power mode callback run: nothing listens to
+    /// the power state while the item is off. An open battery popover is told too (it closes when the item is gone).
+    fn sync_battery(&mut self) {
+        let on = self.settings.top_bar.battery;
+        if let Some(t) = &mut self.triggers {
+            t.set_battery(on);
+        }
+        if on {
+            crate::battery::start();
+        } else {
+            crate::battery::stop();
+        }
+        self.on_battery();
+    }
+
     /// The settings folder changed: re-read the file and apply the difference (7.1).
     fn on_settings_signal(&mut self) {
         crate::trace::count("settings-signal", 0);
@@ -1318,6 +1361,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.network") {
             self.sync_network();
+        }
+        if keys.iter().any(|k| k == "top_bar.battery") {
+            self.sync_battery();
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
@@ -1363,10 +1409,11 @@ impl App {
         crate::glass_window::release();
         crate::volume::stop();
         crate::network::stop();
+        crate::battery::stop();
         self.watch = None;
         self._system = None;
         self.backdrop_timer = None;
-        self._triggers = None;
+        self.triggers = None;
     }
 }
 
@@ -1526,7 +1573,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         exit_code: 0,
         only_monitor: dev.only_monitor,
         backdrop_timer: OneShot::new().map_err(|e| log::warn!("refraction deadline timer: {e}")).ok(),
-        _triggers: Some(Triggers::register(hwnd)),
+        triggers: Some(Triggers::register(hwnd)),
         boot: None,
         boot_popover: dev.open_popover,
         warm_slow_seen: false,
@@ -1538,6 +1585,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.arm_sim_cursor();
         a.sync_audio();
         a.sync_network();
+        a.sync_battery();
     });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

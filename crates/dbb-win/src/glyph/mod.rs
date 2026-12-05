@@ -101,11 +101,35 @@ pub enum Glyph {
     NoInternet,
     /// A padlock (a secured Wi-Fi network).
     Lock,
+    /// A battery outline filled a fifth (the battery item at 20 % and under, down to 11 %).
+    Battery1,
+    /// A battery filled two fifths.
+    Battery2,
+    /// A battery filled three fifths.
+    Battery3,
+    /// A battery filled four fifths.
+    Battery4,
+    /// A full battery.
+    Battery5,
+    /// An empty battery outline with an exclamation mark (10 % and under, not charging).
+    BatteryCritical,
+    /// A full battery with a plug (on mains power, not charging).
+    BatteryPlugged,
+    /// A battery filled a fifth with a lightning bolt (charging).
+    BatteryCharging1,
+    /// A battery filled two fifths with a bolt.
+    BatteryCharging2,
+    /// A battery filled three fifths with a bolt.
+    BatteryCharging3,
+    /// A battery filled four fifths with a bolt.
+    BatteryCharging4,
+    /// A full battery with a bolt.
+    BatteryCharging5,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 42] = [
+    pub const ALL: [Glyph; 54] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -148,6 +172,18 @@ impl Glyph {
         Self::NetworkOff,
         Self::NoInternet,
         Self::Lock,
+        Self::Battery1,
+        Self::Battery2,
+        Self::Battery3,
+        Self::Battery4,
+        Self::Battery5,
+        Self::BatteryCritical,
+        Self::BatteryPlugged,
+        Self::BatteryCharging1,
+        Self::BatteryCharging2,
+        Self::BatteryCharging3,
+        Self::BatteryCharging4,
+        Self::BatteryCharging5,
     ];
 }
 

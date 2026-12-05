@@ -70,6 +70,12 @@ pub fn open_network(anchor: Anchor) {
     popover::submit(popover::Request::Network { anchor: below(&anchor) });
 }
 
+/// Click on the battery item: the battery popover, hung below the item. Opens on the app's next turn of the loop.
+pub fn open_battery(anchor: Anchor) {
+    log::debug!("battery popover requested under {:?} on {}", anchor.rect, anchor.device);
+    popover::submit(popover::Request::Battery { anchor: below(&anchor) });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's.
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
@@ -98,6 +104,13 @@ mod tests {
         let rect = Rect { left: 1670, top: 4, right: 1702, bottom: 28 };
         open_network(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
         assert_eq!(popover::take_pending(), Some(popover::Request::Network { anchor: popup::Anchor::Below(rect) }));
+    }
+
+    #[test]
+    fn the_battery_popover_is_asked_for_under_the_battery_item() {
+        let rect = Rect { left: 1690, top: 4, right: 1750, bottom: 28 };
+        open_battery(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
+        assert_eq!(popover::take_pending(), Some(popover::Request::Battery { anchor: popup::Anchor::Below(rect) }));
     }
 
     #[test]

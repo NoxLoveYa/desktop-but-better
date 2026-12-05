@@ -58,26 +58,30 @@ const WALLPAPER_RETRY_MS: u32 = 1500;
 const TEXT_NAME: usize = 0;
 const TEXT_TITLE: usize = 1;
 const TEXT_CLOCK: usize = 2;
-/// Quad slots 0 to 5 are the plates, in [`ITEMS`] order.
-const QUAD_LOGO: usize = 6;
-const QUAD_BELL: usize = 7;
-const QUAD_LOGO_SHADOW: usize = 8;
-const QUAD_BELL_SHADOW: usize = 9;
-const QUAD_VOLUME: usize = 10;
-const QUAD_VOLUME_SHADOW: usize = 11;
-const QUAD_NETWORK: usize = 12;
-const QUAD_NETWORK_SHADOW: usize = 13;
+const TEXT_BATTERY: usize = 3;
+/// Quad slots 0 to 6 are the plates, in [`ITEMS`] order.
+const QUAD_LOGO: usize = 7;
+const QUAD_BELL: usize = 8;
+const QUAD_LOGO_SHADOW: usize = 9;
+const QUAD_BELL_SHADOW: usize = 10;
+const QUAD_VOLUME: usize = 11;
+const QUAD_VOLUME_SHADOW: usize = 12;
+const QUAD_NETWORK: usize = 13;
+const QUAD_NETWORK_SHADOW: usize = 14;
+const QUAD_BATTERY: usize = 15;
+const QUAD_BATTERY_SHADOW: usize = 16;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
 const IMAGE_VOLUME: usize = 2;
 const IMAGE_NETWORK: usize = 3;
+const IMAGE_BATTERY: usize = 4;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
 /// The soft shadow of the text; the glyphs get the same shift as a hard copy.
 const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
 
-const ITEMS: [Item; 6] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network];
+const ITEMS: [Item; 7] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
@@ -125,15 +129,17 @@ enum Action {
     Notifications,
     VolumePopover,
     NetworkPopover,
+    BatteryPopover,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
-/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover and the network glyph
-/// the network popover (M3).
+/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the network glyph
+/// the network popover and the battery the battery popover (M3).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
+        (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
@@ -165,6 +171,20 @@ struct GlyphPx {
     network: u32,
     /// The glyph the network image holds (its size is `network`): another one is rasterised again.
     network_glyph: Option<Glyph>,
+    battery: u32,
+    /// The glyph the battery image holds (its size is `battery`): another one is rasterised again.
+    battery_glyph: Option<Glyph>,
+}
+
+/// What the status items show: the glyphs and texts the settings and the system chose (`None`: no such item).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Status {
+    /// The speaker the volume item shows; `None`: no item (the setting is off, or there is no output device).
+    volume: Option<Glyph>,
+    /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
+    network: Option<Glyph>,
+    /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
+    battery: Option<crate::battery::Item>,
 }
 
 struct BarState {
@@ -190,12 +210,10 @@ pub struct TopBars {
     fronts: HashMap<String, FrontView>,
     names: super::names::Names,
     clock_text: String,
-    /// The speaker the volume item shows; `None`: no item (the setting is off, or there is no output device).
-    volume: Option<Glyph>,
+    /// What the volume, network and battery items show.
+    status: Status,
     /// The wheel's leftover over the volume item (a high-precision wheel sends parts of a notch).
     wheel: volume::Wheel,
-    /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
-    network: Option<Glyph>,
     /// A wallpaper worker is running.
     sampling: bool,
     /// Another read was asked for while the worker ran.
@@ -236,7 +254,7 @@ impl TopBars {
         }
         st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
-        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
+        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
         arm_clock(settings);
         placed
     }
@@ -255,7 +273,7 @@ impl TopBars {
     pub fn refresh(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         for bar in bars {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
             }
         }
     }
@@ -265,7 +283,7 @@ impl TopBars {
     pub fn refresh_of(&mut self, bars: &mut [BarWindow], settings: &Settings, only: &[isize]) {
         for bar in bars.iter_mut().filter(|b| only.contains(&b.hwnd())) {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
             }
         }
     }
@@ -416,7 +434,7 @@ impl TopBars {
         let device = device.clone();
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), self.volume, self.network);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), &self.status);
             }
         }
         if let Some((Item::Volume, delta)) = outcome.wheel {
@@ -450,8 +468,8 @@ impl TopBars {
     pub fn on_audio(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         let state = dbb_win::audio::state();
         let view = (settings.top_bar.volume && state.available).then(|| volume::glyph_for(state.percent(), state.muted));
-        if view != self.volume {
-            self.volume = view;
+        if view != self.status.volume {
+            self.status.volume = view;
             self.refresh(bars, settings);
         }
     }
@@ -460,8 +478,18 @@ impl TopBars {
     /// again only when it differs from the one shown.
     pub fn on_network(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         let view = if settings.top_bar.network { crate::network::glyph_for(&dbb_win::network::state()) } else { None };
-        if view != self.network {
-            self.network = view;
+        if view != self.status.network {
+            self.status.network = view;
+            self.refresh(bars, settings);
+        }
+    }
+
+    /// The battery level, the power source, the energy saver or the power mode changed (or the setting did): the item is
+    /// chosen again, and the bars are drawn again only when the glyph or the percentage differs from the one shown.
+    pub fn on_battery(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let view = if settings.top_bar.battery { crate::battery::item_for(&dbb_win::power::status()) } else { None };
+        if view != self.status.battery {
+            self.status.battery = view;
             self.refresh(bars, settings);
         }
     }
@@ -477,7 +505,7 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover => {
+            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover | Action::BatteryPopover => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
                 let anchor = Anchor {
@@ -495,6 +523,7 @@ impl TopBars {
                     (Action::Calendar, _) => menus::open_calendar(anchor),
                     (Action::VolumePopover, _) => menus::open_volume(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
+                    (Action::BatteryPopover, _) => menus::open_battery(anchor),
                     (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
                     _ => {}
                 }
@@ -507,7 +536,7 @@ impl TopBars {
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
 /// the window with the mouse areas of the items.
-fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, volume: Option<Glyph>, network: Option<Glyph>) {
+fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, status: &Status) {
     let Some(g) = st.geometry else { return };
     let (name, title) = compose::left_text(front.map(|f| f.name.as_str()), front.map(|f| f.title.as_str()), settings.top_bar.window_title);
     let inputs = Inputs {
@@ -518,8 +547,9 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         title,
         clock: clock_text.to_string(),
         bell: settings.top_bar.notification_icon,
-        volume,
-        network,
+        volume: status.volume,
+        network: status.network,
+        battery: status.battery.clone(),
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -582,7 +612,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let shadow = style::shadow_rgba(look, ink);
     // No shadow in high contrast: the style without one is cheaper and sharper.
     let shadowed = shadow[3] > 0.0;
-    let labels = [(TEXT_NAME, &frame.name), (TEXT_TITLE, &frame.title), (TEXT_CLOCK, &frame.clock)];
+    let labels = [(TEXT_NAME, &frame.name), (TEXT_TITLE, &frame.title), (TEXT_CLOCK, &frame.clock), (TEXT_BATTERY, &frame.battery_text)];
     for (slot, label) in labels {
         let Some(l) = label else {
             glass.clear_text(slot);
@@ -642,6 +672,14 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
     let (which, rect) = frame.network.map_or((Glyph::NetworkOff, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_NETWORK, QUAD_NETWORK, QUAD_NETWORK_SHADOW), &mut glyphs.network, colour, glyph_shadow);
+    // The battery has a drawing per level, charging state and alert: another one is rasterised again at the same size.
+    let battery = frame.battery.map(|(_, g)| g);
+    if glyphs.battery_glyph != battery {
+        glyphs.battery = 0;
+        glyphs.battery_glyph = battery;
+    }
+    let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------
@@ -695,21 +733,45 @@ mod tests {
         assert_eq!(action(Right, Item::Volume), None);
         assert_eq!(action(Left, Item::Network), Some(Action::NetworkPopover));
         assert_eq!(action(Right, Item::Network), None);
+        assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
+        assert_eq!(action(Right, Item::Battery), None);
     }
 
     #[test]
     fn every_item_has_its_own_plate_and_the_slots_do_not_overlap() {
         // The plates take the quad slots 0.. in the order of ITEMS; the glyphs and their shadows come after them.
-        let glyph_slots = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_VOLUME_SHADOW, QUAD_NETWORK, QUAD_NETWORK_SHADOW];
+        let glyph_slots = [
+            QUAD_LOGO,
+            QUAD_BELL,
+            QUAD_LOGO_SHADOW,
+            QUAD_BELL_SHADOW,
+            QUAD_VOLUME,
+            QUAD_VOLUME_SHADOW,
+            QUAD_NETWORK,
+            QUAD_NETWORK_SHADOW,
+            QUAD_BATTERY,
+            QUAD_BATTERY_SHADOW,
+        ];
         assert!(glyph_slots.iter().all(|s| *s >= ITEMS.len()));
         for (i, a) in glyph_slots.iter().enumerate() {
             assert!(glyph_slots[i + 1..].iter().all(|b| a != b));
         }
-        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network));
-        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK];
+        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network) && ITEMS.contains(&Item::Battery));
+        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK, IMAGE_BATTERY];
         for (i, a) in images.iter().enumerate() {
             assert!(images[i + 1..].iter().all(|b| a != b));
         }
+        let texts = [TEXT_NAME, TEXT_TITLE, TEXT_CLOCK, TEXT_BATTERY];
+        for (i, a) in texts.iter().enumerate() {
+            assert!(texts[i + 1..].iter().all(|b| a != b));
+        }
+    }
+
+    #[test]
+    fn the_status_items_start_hidden() {
+        let s = Status::default();
+        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none());
+        assert!(TopBars::new().status == s);
     }
 
     #[test]

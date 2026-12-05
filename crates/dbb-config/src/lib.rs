@@ -201,6 +201,9 @@ pub struct TopBar {
     pub volume: bool,
     /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
     pub network: bool,
+    /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
+    /// Shown only on a machine that has a battery.
+    pub battery: bool,
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -292,6 +295,7 @@ impl Default for TopBar {
             notification_icon: true,
             volume: true,
             network: true,
+            battery: true,
         }
     }
 }
