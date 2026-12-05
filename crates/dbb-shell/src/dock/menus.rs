@@ -3,11 +3,19 @@
 //! The dock only raises the **request**; `crate::menus` builds the menu (the app actions of `actions::` for an icon, the
 //! dock settings for the empty dock) on the app's next turn of the loop and opens it with `menu::open`.
 
-use dbb_win::backdrop::Rect;
+use std::cell::RefCell;
 
+use dbb_win::backdrop::Rect;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{KillTimer, SetTimer},
+};
+
+use super::start_gate::{self, Act, Gate};
 use crate::apps::launch::Target;
 use crate::apps::AppInfo;
 use crate::menus::{self, Pending};
+use crate::msgs;
 use crate::popup;
 
 /// Where the menu opens: screen pixels, the top centre of the icon (or the cursor on the empty dock).
@@ -37,14 +45,73 @@ fn popup_anchor(request: &Request) -> popup::Anchor {
     }
 }
 
-/// Raises `request`: the menu opens on the app's next turn of the loop (`crate::menus`).
-pub fn request(request: Request) {
+thread_local! {
+    /// The request that waits for the Start menu to leave the foreground (`start_gate`). UI thread only.
+    static GATE: RefCell<Gate<Pending>> = RefCell::new(Gate::default());
+}
+
+/// Raises `request`: the menu opens on the app's next turn of the loop (`crate::menus`). When Start is the foreground
+/// window it would hide the menu (it is drawn above every topmost window), so Start is closed first and the menu opens
+/// when it has left the foreground (`on_foreground`), or after `start_gate::WAIT_MS` at the latest (`on_timer`).
+/// `monitor`: the dock's monitor, whose taskbar window gets the close post.
+pub fn request(request: Request, monitor: Rect) {
     let anchor = popup_anchor(&request);
     log::debug!("dock menu requested: {request:?}");
-    menus::submit(match request {
+    let pending = match request {
         Request::Item { app, name, target, .. } => Pending::DockIcon { anchor, app, name, target },
         Request::Empty { .. } => Pending::DockEmpty { anchor },
-    });
+    };
+    let start_front = crate::top_bar::start_is_front();
+    match GATE.with(|g| g.borrow_mut().request(pending, start_front)) {
+        Act::Open(p) => {
+            kill_timer();
+            menus::submit(p);
+        }
+        Act::CloseAndWait => {
+            log::debug!("dock menu: Start is open: closing it first");
+            if crate::top_bar::close_start(Some(monitor)) {
+                set_timer(start_gate::WAIT_MS);
+            } else {
+                // No taskbar window to post to: the menu opens now, behind Start as it did before.
+                log::debug!("dock menu: Start could not be closed: opening the menu anyway");
+                on_timer();
+            }
+        }
+        Act::Wait => {}
+    }
+}
+
+/// The foreground changed (`WM_APP_FOREGROUND`): a menu that waited for Start opens once Start left the foreground.
+pub fn on_foreground(start_front: bool) {
+    if let Some(p) = GATE.with(|g| g.borrow_mut().foreground(start_front)) {
+        kill_timer();
+        menus::submit(p);
+    }
+}
+
+/// The wait for Start ran out (`msgs::TIMER_MENU_START`): the waiting menu opens anyway.
+pub fn on_timer() {
+    kill_timer();
+    if let Some(p) = GATE.with(|g| g.borrow_mut().timeout()) {
+        log::debug!("dock menu: Start did not leave the foreground in time: opening the menu anyway");
+        menus::submit(p);
+    }
+}
+
+fn set_timer(ms: u32) {
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: our own window and timer id; setting it again restarts it.
+        unsafe { SetTimer(Some(HWND(app as *mut _)), msgs::TIMER_MENU_START, ms, None) };
+    }
+}
+
+fn kill_timer() {
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: our own window and timer id; killing a timer that is not set is an error value.
+        let _ = unsafe { KillTimer(Some(HWND(app as *mut _)), msgs::TIMER_MENU_START) };
+    }
 }
 
 #[cfg(test)]

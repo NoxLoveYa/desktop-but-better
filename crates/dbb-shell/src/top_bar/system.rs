@@ -35,6 +35,8 @@ use crate::bar::Rect;
 const SC_TASKLIST: usize = 0xF130;
 /// How long after the post Start gets to come to the front before the Win key tap [U: tune on a desktop run].
 pub const START_CHECK_MS: u32 = 450;
+/// The window class of Start's host window.
+const START_CLASS: &str = "Windows.UI.Core.CoreWindow";
 /// `ShellExecuteW` returns a value above this on success.
 const SHELL_EXECUTE_OK: isize = 32;
 
@@ -55,7 +57,7 @@ pub enum StartOutcome {
 /// Start in some builds).
 pub fn is_start_host(class: &str, image: &str) -> bool {
     let image = image.rsplit(['\\', '/']).next().unwrap_or(image).to_ascii_lowercase();
-    class == "Windows.UI.Core.CoreWindow" && (image == "startmenuexperiencehost.exe" || image == "searchhost.exe")
+    class == START_CLASS && (image == "startmenuexperiencehost.exe" || image == "searchhost.exe")
 }
 
 /// `ShellExecuteW` result to success.
@@ -74,6 +76,10 @@ pub fn start_is_front() -> bool {
         let mut buf = [0u16; 128];
         let n = GetClassNameW(fg, &mut buf);
         let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        // Read at every foreground event by the dock: the image is looked up only for the one class Start has.
+        if class != START_CLASS {
+            return false;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         (class, identity::image_path(pid).unwrap_or_default())
@@ -168,6 +174,15 @@ pub fn open_start_on(monitor: Option<Rect>) -> StartOutcome {
         }
         (false, _) => StartOutcome::Skipped,
     }
+}
+
+/// Closes the open Start menu for a menu of ours: the same `SC_TASKLIST` post as [`open_start_on`], which toggles (the
+/// caller saw Start in front). No pending check, no synthetic key. `false` when the post was refused (the menu then opens
+/// at once, behind Start, as before).
+pub fn close_start_on(monitor: Option<Rect>) -> bool {
+    cancel_start();
+    // SAFETY: plain calls; a missing window or a refused post is an error value, not a fault.
+    unsafe { tray_for(monitor).and_then(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0))).is_ok() }
 }
 
 /// The check after [`START_CHECK_MS`]: taps the Win key when the post did not bring Start up and the user has not moved

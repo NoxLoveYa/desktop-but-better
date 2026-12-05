@@ -658,6 +658,25 @@ system anyway).
    first).
 3. Not possible: moving Start's panel, or any z-order trick without UIAccess.
 
+**Chosen behaviour (owner, 2026-12-05; `dock/start_gate.rs`, `dock/menus.rs`)**
+
+- *Dock menus.* A right click on an icon or on the empty dock while Start is the foreground window
+  (`top_bar::start_is_front`: class `Windows.UI.Core.CoreWindow` of `SearchHost.exe` / `StartMenuExperienceHost.exe`)
+  closes Start with the same `SC_TASKLIST` post the shell already uses (`top_bar::close_start`, posted to the dock's
+  monitor taskbar window; no synthetic key; it also cancels a pending Win key check of an earlier Start click) and keeps
+  the request. The menu opens when the foreground hook's `WM_APP_FOREGROUND` shows that Start left the foreground; a
+  one-shot timer (`msgs::TIMER_MENU_START`, `start_gate::WAIT_MS` = 300 ms [U: tune on a desktop run]) opens it anyway if
+  the event does not come, and also when the post was refused. Then the menu takes the foreground as usual. A second
+  right click while waiting replaces the request and posts no second close (the post toggles). Start not in front: the
+  menu opens at once, as before. The dock stays held open (`menu_held`) during the wait.
+- *Hover labels.* No label is made while Start is open (`start_gate::start_open`, set from the same foreground event, so
+  no query per mouse move). A label that is shown goes when Start opens (`DockUi::start_changed`); when Start closes the
+  label of the icon under the cursor comes back.
+- *Start button.* Left click: unchanged (the post toggles Start). Right click (Win+X): no close post and no wait. The
+  power user menu is a shell window that takes the foreground, and Start closes when it loses it; a close post followed
+  by Win+X could race and reopen it [U: not tested, no input allowed in this task]. The dock Start button has no menu of
+  ours.
+
 ### 6.5 Tray (notification area)
 
 `Shell_NotifyIcon` is documented as "a message to the taskbar" [V: The Taskbar, "Adding, Modifying, and Deleting

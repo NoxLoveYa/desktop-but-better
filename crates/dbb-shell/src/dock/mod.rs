@@ -25,6 +25,7 @@ pub mod menus;
 pub mod placement;
 pub mod render;
 pub mod reorder;
+pub mod start_gate;
 pub mod trigger;
 pub mod ui;
 

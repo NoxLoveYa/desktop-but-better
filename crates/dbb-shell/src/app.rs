@@ -332,6 +332,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| a.on_relayout_timer()),
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
         WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => with_app(tag, |a| a.on_foreground_settle_timer()),
+        // A dock menu waited for Start to leave the foreground and the wait ran out: it opens anyway.
+        WM_TIMER if wp.0 == TIMER_MENU_START => with_app(tag, |_| crate::dock::menus::on_timer()),
         WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
             log::info!("--run-secs elapsed: quitting");
             // SAFETY: our own window and timer id.
@@ -1027,12 +1029,23 @@ impl App {
     /// changed: the auto-hiding docks judge whether the foreground window covers them (`dock::dodge`).
     fn on_foreground(&mut self) {
         msgs::take_foreground();
+        self.sync_start_open();
         self.read_foreground();
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
         // only by those messages.
         if msgs::take_foreground_settle() {
             // SAFETY: our own window and timer id; setting it again restarts it.
             unsafe { SetTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE, FOREGROUND_SETTLE_MS, None) };
+        }
+    }
+
+    /// Start opened or closed (the foreground window is or was its host): the hover labels of the docks hide and come back,
+    /// and a dock menu that waited for Start to close opens (`dock::start_gate`). One read per foreground event.
+    fn sync_start_open(&mut self) {
+        let open = top_bar::start_is_front();
+        crate::dock::menus::on_foreground(open);
+        if crate::dock::start_gate::set_start_open(open) != open {
+            self.dock_ui.start_changed(&mut self.docks, !open, open);
         }
     }
 

@@ -754,6 +754,18 @@ pub fn open_start(monitor: Option<Rect>) {
     }
 }
 
+/// Whether Start is the foreground window (`dock::start_gate`).
+pub fn start_is_front() -> bool {
+    system::start_is_front()
+}
+
+/// Closes the open Start menu so a menu of the dock can open (the same post as [`open_start`], which toggles; no Win key,
+/// and the check of an earlier Start click is cancelled). `false`: the post was refused.
+pub fn close_start(monitor: Option<Rect>) -> bool {
+    kill_timer(TIMER_START);
+    system::close_start_on(monitor)
+}
+
 /// The dock Start button's right click: Win+X, after cancelling a pending Start check.
 pub fn open_power_menu() {
     kill_timer(TIMER_START);

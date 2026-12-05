@@ -66,6 +66,8 @@ pub const TIMER_FOLLOW: usize = 4;
 pub const TIMER_SIM_CURSOR: usize = 5;
 /// The GPU warm-up's deadlines (`glass_window::WARM_SLOW_MS`, then `WARM_FATAL_MS`): a one-shot, killed when the warm-up ends.
 pub const TIMER_WARM_DEADLINE: usize = 6;
+/// A dock menu waits for the Start menu to leave the foreground (`dock::start_gate::WAIT_MS`): a one-shot, killed when it opens.
+pub const TIMER_MENU_START: usize = 8;
 /// The second foreground read after a maximise or snap (`post_foreground_settling`): a one-shot.
 pub const TIMER_FOREGROUND_SETTLE: usize = 7;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.

@@ -46,6 +46,7 @@ use super::layout::{self, Frame, Kind, Pose};
 use super::menus::{self, Anchor, Request};
 use super::render::{self, Drawing, LABEL_SLOT};
 use super::reorder::{self, Strip};
+use super::start_gate::{self, LabelStep};
 use super::trigger::Trigger;
 use super::{geometry, input, magnify, placement, window_rect, wm, Geometry, FILM};
 use crate::actions::reorder_app;
@@ -538,6 +539,23 @@ impl DockUi {
             v.sync_hold(b);
         });
         self.sync_timer();
+    }
+
+    /// The Start menu opened or closed (`was_open` to `open`): it is drawn above the dock's label, so a shown label goes
+    /// while Start is open and the label of the icon under the cursor returns when it closes (`start_gate`).
+    pub fn start_changed(&mut self, bars: &mut [BarWindow], was_open: bool, open: bool) {
+        each(&mut self.views, bars, |v, b| {
+            let step = start_gate::label_step(was_open, open, v.label.is_some(), v.state.hover);
+            let hover = match step {
+                LabelStep::Keep => return,
+                LabelStep::Hide => None,
+                LabelStep::Show(i) => Some(i),
+            };
+            v.set_hover(b.glass(), hover);
+            if !v.animator.is_animating() {
+                v.render(b.glass());
+            }
+        });
     }
 
     /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
@@ -1744,7 +1762,8 @@ impl View {
     fn set_hover(&mut self, glass: &mut GlassWindow, hovered: Option<usize>) {
         self.label = None;
         render::clear_label(glass);
-        if !self.settings.label {
+        // No label while Start is open: it would be drawn behind it (docs/shell-design.md 6.4). `--show-label` is a dev aid and follows too.
+        if !start_gate::label_allowed(self.settings.label, start_gate::start_open()) {
             return;
         }
         let Some(i) = hovered else { return };
@@ -1799,7 +1818,7 @@ impl View {
         };
         // The menu holds an auto-hiding dock open until its popup closes (`wm::POPUP_CLOSED`).
         self.menu_held = true;
-        menus::request(request);
+        menus::request(request, self.monitor);
     }
 }
 
