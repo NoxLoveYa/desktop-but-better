@@ -14,6 +14,7 @@
 //! and the name label. The window is click-through; its input region is the glass at rest and the glass plus the
 //! raised icons while the cursor is on the dock.
 
+pub mod autohide;
 pub mod follow;
 pub mod input;
 pub mod items;
@@ -23,6 +24,7 @@ pub mod menus;
 pub mod placement;
 pub mod render;
 pub mod reorder;
+pub mod trigger;
 pub mod ui;
 
 use dbb_config::{Dock, HoverEffect};
@@ -57,15 +59,24 @@ pub mod wm {
     pub const TIMER: u32 = WM_APP + 0x45;
     /// Not a posted message: `TaskbarCreated`, routed with this number.
     pub const TASKBAR: u32 = WM_APP + 0x46;
+    /// The cursor entered (`lParam` 1) or left (0) the reveal trigger of an auto-hiding dock (`wParam`: the trigger's
+    /// window, `dock::trigger`).
+    pub const TRIGGER: u32 = WM_APP + 0x47;
+    /// Not a posted message: `WM_TIMER` of [`TIMER_AUTOHIDE`], routed with this number.
+    pub const AUTOHIDE: u32 = WM_APP + 0x48;
+    /// A popup (a menu or a popover) closed: a dock that was held open by its menu lets go (`popup::Host::close`).
+    pub const POPUP_CLOSED: u32 = WM_APP + 0x49;
     /// The one-shot timer for the end of an app's `starting` state.
     pub const TIMER_STARTING: usize = 0x40;
+    /// The one-shot leave timer of the auto-hiding docks (`autohide::LEAVE_MS`): one for all docks, set for the earliest.
+    pub const TIMER_AUTOHIDE: usize = 0x41;
     /// Id of the Esc hot key that exists only while a pinned icon is being dragged (`WM_HOTKEY`, routed by `app.rs`).
     pub const HOTKEY_ESC: i32 = 0x40;
 
     /// A message the dock handles through `DockUi::on_message`. [`INPUT`] is not one of them: `app.rs` resolves it
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`.
     pub fn owns(msg: u32) -> bool {
-        (FRAME..=TASKBAR).contains(&msg) && msg != INPUT
+        (FRAME..=POPUP_CLOSED).contains(&msg) && msg != INPUT
     }
 }
 

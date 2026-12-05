@@ -25,6 +25,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use dbb_config::{Dock, DockMonitor, HoverEffect, Pin};
 use dbb_glass::{Alpha, RectF};
@@ -37,11 +38,13 @@ use windows::Win32::{
     },
 };
 
+use super::autohide::{self, Machine};
 use super::items::{self, Item, Slot};
 use super::layout::{self, Frame, Kind, Pose};
 use super::menus::{self, Anchor, Request};
 use super::render::{self, Drawing, LABEL_SLOT};
 use super::reorder::{self, Strip};
+use super::trigger::Trigger;
 use super::{geometry, input, magnify, placement, window_rect, wm, Geometry, FILM};
 use crate::actions::reorder_app;
 use crate::anim::{Anim, AnimId, Animator, ClockControl, Curve, Magnify, PRESS_DURATION, REORDER_DURATION};
@@ -63,6 +66,11 @@ const BOUNCE: u64 = 2;
 const SHIFT: u64 = 3;
 /// The slide between monitors (W13): 0 at rest, 1 when the window is just below the monitor's bottom edge.
 const SLIDE: AnimId = AnimId(0x534C_4944_455F_5731);
+/// The slide of an auto-hiding dock (`dock.space = autohide`): 1 when hidden below the monitor's bottom edge, 0 when shown.
+const HIDE: AnimId = AnimId(0x4849_4445_5F41_5554);
+
+/// A leave timer that fires this much early still counts as due (`SetTimer` is not exact to the millisecond).
+const TIMER_SLACK: Duration = Duration::from_millis(20);
 
 fn anim_id(hash: u64, kind: u64) -> AnimId {
     AnimId((hash & !3) | kind)
@@ -252,6 +260,8 @@ pub struct DockUi {
     animations: bool,
     /// `--show-label`: the item whose label every dock shows without a hover.
     dev_label: Option<usize>,
+    /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
+    timer_at: Option<Instant>,
 }
 
 /// The view of the bar `bar` and that bar, for every view that has one.
@@ -307,6 +317,20 @@ struct View {
     slide_changed: bool,
     /// `--show-label`: the item whose label shows without a hover.
     dev_label: Option<usize>,
+    /// `dock.space = autohide`: the rule that hides and reveals the dock; `None` in the other modes.
+    ah: Option<Machine>,
+    /// How far down the dock is for the hiding (1 hidden, 0 shown); the slide between monitors has its own `slide_f`.
+    hide_f: f32,
+    /// The 1 px window that reveals the dock; exists whenever `ah` does.
+    trigger: Option<Trigger>,
+    /// The cursor is on the trigger window.
+    trigger_over: bool,
+    /// A menu of this dock is open (set at the right click, cleared when the popup closes).
+    menu_held: bool,
+    /// When the dock hides if nothing changes (the leave timer); see `DockUi::sync_timer`.
+    leave_at: Option<Instant>,
+    /// A fullscreen app runs on the dock's monitor: no trigger there.
+    fullscreen: bool,
 }
 
 impl DockUi {
@@ -334,6 +358,7 @@ impl DockUi {
             views: Vec::new(),
             animations: true,
             dev_label: None,
+            timer_at: None,
         }
     }
 
@@ -366,6 +391,7 @@ impl DockUi {
         };
         let placed = self.views[at].layout(&mut self.shared, bar, monitor);
         self.retain_icons();
+        self.sync_timer();
         placed
     }
 
@@ -376,6 +402,60 @@ impl DockUi {
             let _ = self.views.remove(i).end_drag(false);
         }
         self.retain_icons();
+        self.sync_timer();
+    }
+
+    // --- autohide ------------------------------------------------------------------------------------------------
+
+    /// The one leave timer of the auto-hiding docks is set for the earliest `leave_at` of any dock, or killed when none
+    /// has one. Called after everything that can change a `leave_at`; cheap when nothing did.
+    fn sync_timer(&mut self) {
+        let next = self.views.iter().filter_map(|v| v.leave_at).min();
+        if next == self.timer_at {
+            return;
+        }
+        self.timer_at = next;
+        let hwnd = Some(HWND(self.app_hwnd as *mut _));
+        match next {
+            Some(at) => {
+                let ms = at.saturating_duration_since(Instant::now()).as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+                // SAFETY: our own window and timer id; setting the same id again restarts it.
+                unsafe { SetTimer(hwnd, wm::TIMER_AUTOHIDE, ms, None) };
+            }
+            // SAFETY: as above; killing a timer that is not set fails, which is fine.
+            None => unsafe {
+                let _ = KillTimer(hwnd, wm::TIMER_AUTOHIDE);
+            },
+        }
+    }
+
+    /// The dock `bar` is not at rest on the screen: it slides to another monitor, or hides, or slides in or out of its
+    /// place (`dock.space = autohide`). Its refraction source is paused then.
+    pub fn is_paused(&self, bar: &BarWindow) -> bool {
+        self.sliding_to(bar).is_some() || self.views.iter().find(|v| v.bar == bar.hwnd()).is_some_and(|v| v.ah.is_some_and(|m| !m.is_settled_shown()))
+    }
+
+    /// A fullscreen app runs (or stopped running) on the monitor of dock `bar`: its reveal trigger is not there.
+    pub fn set_fullscreen(&mut self, bar: &mut BarWindow, on: bool) {
+        if let Some(v) = self.views.iter_mut().find(|v| v.bar == bar.hwnd()) {
+            if v.fullscreen != on {
+                v.fullscreen = on;
+                v.sync_trigger();
+                // A trigger that is hidden is not under the cursor.
+                v.trigger_over &= !on;
+                v.sync_over(bar);
+            }
+        }
+        self.sync_timer();
+    }
+
+    /// The menu the dock asked for did not open: no popup will tell when it closes.
+    pub fn menu_closed(&mut self, bars: &mut [BarWindow]) {
+        each(&mut self.views, bars, |v, b| {
+            v.menu_held = false;
+            v.sync_hold(b);
+        });
+        self.sync_timer();
     }
 
     /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
@@ -410,6 +490,7 @@ impl DockUi {
     /// Esc during a drag (or any other cancel from outside): the dragged icon slides back.
     pub fn cancel_drag(&mut self, bars: &mut [BarWindow]) {
         each(&mut self.views, bars, |v, b| v.cancel_drag(b));
+        self.sync_timer();
     }
 
     /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going (every dock; a slide runs
@@ -419,6 +500,7 @@ impl DockUi {
         let on = on && self.clock.0.is_some();
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| v.set_animations(sh, b, monitors, on));
+        self.sync_timer();
     }
 
     /// A slide ended before its time since the last call (see [`Shared::slide_cut`]): the caller tells follow where
@@ -427,13 +509,9 @@ impl DockUi {
         std::mem::take(&mut self.shared.slide_cut)
     }
 
-    /// The dock `bar` is sliding to another monitor: its refraction source is paused until the slide ends.
-    pub fn is_sliding(&self, bar: &BarWindow) -> bool {
-        self.sliding_to(bar).is_some()
-    }
-
-    /// A slide started or ended (for any reason) since the last call: the app brings the refraction of the docks up to
-    /// date (the source is paused for the slide and made again for the monitor the dock ended on).
+    /// A slide (to another monitor, or the hiding of an auto-hiding dock) started or ended (for any reason) since the
+    /// last call: the app brings the refraction of the docks up to date (the source is paused for the slide and made
+    /// again for the monitor the dock ended on).
     pub fn take_slide_changed(&mut self) -> bool {
         self.views.iter_mut().fold(false, |any, v| std::mem::take(&mut v.slide_changed) | any)
     }
@@ -468,6 +546,7 @@ impl DockUi {
         if std::mem::take(&mut self.shared.reordered) {
             self.sync_views(bars);
         }
+        self.sync_timer();
     }
 
     /// Everything the dock hears: `wm::*` messages. Returns what the tracker changed, so the top bar can follow
@@ -484,6 +563,36 @@ impl DockUi {
         match msg {
             wm::FRAME => {
                 self.on_frame(bars, monitors, wparam, lparam);
+                self.sync_timer();
+                Delta::default()
+            }
+            wm::TRIGGER => {
+                // The cursor entered or left a reveal trigger.
+                let over = lparam == 1;
+                each(&mut self.views, bars, |v, b| {
+                    if v.trigger.as_ref().is_some_and(|t| t.hwnd() == wparam as isize) {
+                        v.trigger_over = over;
+                        v.sync_over(b);
+                    }
+                });
+                self.sync_timer();
+                Delta::default()
+            }
+            wm::AUTOHIDE => {
+                // The leave timer: the docks whose time came hide.
+                // SAFETY: our own window and timer id.
+                let _ = unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_AUTOHIDE) };
+                self.timer_at = None;
+                let due = Instant::now() + TIMER_SLACK;
+                each(&mut self.views, bars, |v, b| v.leave_due(b, due));
+                self.sync_timer();
+                Delta::default()
+            }
+            wm::POPUP_CLOSED => {
+                // A popup that follows another one at once (a pick that opens a popover) keeps the hold.
+                if !crate::popup::is_open() {
+                    self.menu_closed(bars);
+                }
                 Delta::default()
             }
             wm::APPS => self.tracker_step(bars, tracker, Tracker::process),
@@ -595,6 +704,13 @@ impl View {
             slide: None,
             slide_changed: false,
             dev_label: None,
+            ah: None,
+            hide_f: 0.0,
+            trigger: None,
+            trigger_over: false,
+            menu_held: false,
+            leave_at: None,
+            fullscreen: false,
         }
     }
 
@@ -628,12 +744,164 @@ impl View {
         self.update_geometry(monitor.rect.width());
         self.compute_frame();
         let Some(g) = self.geom else { return Placed::NotRegistered };
-        let (placed, strip) = placement::layout_with(bar, monitor, &self.settings, self.dpi, &g.metrics, self.glass_piece(), self.slide_f);
+        // The mode first: a dock that is hidden is placed below the edge from its first frame.
+        self.sync_autohide();
+        let (placed, strip) = placement::layout_with(bar, monitor, &self.settings, self.dpi, &g.metrics, self.glass_piece(), self.offset());
         self.strip = strip;
         if strip.is_some() {
             self.after_place(sh, bar);
+            self.sync_trigger();
+            // A drag the new items ended no longer holds the dock.
+            self.sync_hold(bar);
         }
         placed
+    }
+
+    // --- autohide (`dock.space = autohide`, docs/shell-design.md 4) -----------------------------------------------
+
+    /// How far down the dock is: the slide between monitors or the hiding, whichever is further.
+    fn offset(&self) -> f32 {
+        self.slide_f.max(self.hide_f)
+    }
+
+    /// The dock is hidden below the edge: it takes no input.
+    fn is_hidden(&self) -> bool {
+        self.ah.is_some_and(|m| m.is_hidden())
+    }
+
+    /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden; one that was on the screen hides
+    /// when the cursor is not on it (after the leave time); leaving the mode brings it back.
+    fn sync_autohide(&mut self) {
+        match (autohide::enabled(self.settings.space), self.ah.is_some()) {
+            (true, false) => {
+                // Without the trigger there would be no way to bring the dock back: no autohide then.
+                let trigger = match Trigger::new() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("dock autohide: {e}; the dock stays where it is");
+                        return;
+                    }
+                };
+                let fresh = self.strip.is_none();
+                let mut m = Machine::new(fresh);
+                if !fresh {
+                    m.over(self.state.inside);
+                    m.hold(self.drag.is_some() || self.menu_held);
+                }
+                let out = m.settle();
+                log::info!("dock autohide: on ({})", if fresh { "starts hidden" } else { "hides after the cursor leaves" });
+                self.ah = Some(m);
+                self.trigger = Some(trigger);
+                self.hide_f = if fresh { autohide::HIDDEN } else { autohide::SHOWN };
+                self.slide_changed = true;
+                self.leave_at = self.leave_after(out.timer);
+            }
+            (false, true) => {
+                log::info!("dock autohide: off");
+                self.ah = None;
+                self.trigger = None;
+                self.trigger_over = false;
+                self.leave_at = None;
+                self.animator.cancel(HIDE);
+                self.hide_f = autohide::SHOWN;
+                self.slide_changed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The leave time that follows a timer decision of the rule.
+    fn leave_after(&self, timer: autohide::Timer) -> Option<Instant> {
+        match timer {
+            autohide::Timer::Arm => Some(Instant::now() + Duration::from_millis(u64::from(autohide::LEAVE_MS))),
+            autohide::Timer::Cancel => None,
+            autohide::Timer::Keep => self.leave_at,
+        }
+    }
+
+    /// The trigger window along the bottom edge of the monitor, or hidden (a fullscreen app runs there).
+    fn sync_trigger(&mut self) {
+        let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
+        let monitor = self.monitor;
+        let fullscreen = self.fullscreen;
+        if let Some(t) = self.trigger.as_mut() {
+            if fullscreen {
+                t.hide();
+            } else {
+                t.place(autohide::trigger_rect(window_rect(strip, &g.metrics), monitor));
+            }
+        }
+    }
+
+    /// What the rule asked for: the leave timer and the slide.
+    fn apply_out(&mut self, bar: &mut BarWindow, out: autohide::Out) {
+        self.leave_at = self.leave_after(out.timer);
+        if let Some(to) = out.slide {
+            self.slide_changed = true;
+            log::debug!("dock autohide: {}", if to == autohide::SHOWN { "reveals" } else { "hides" });
+            // The input region is the glass again while it comes up.
+            self.update_input(bar);
+            if !self.animator.start(HIDE, Anim::slide(self.hide_f, to)) {
+                // Animations off: it is there at once.
+                self.hide_f = to;
+                self.finish_hide(bar);
+            }
+        }
+    }
+
+    /// The slide of the hiding ended (or there is nothing to animate): the window is where it goes, and the rule moves on.
+    fn finish_hide(&mut self, bar: &mut BarWindow) {
+        self.apply_slide(bar);
+        self.slide_changed = true;
+        let out = self.ah.as_mut().map(Machine::done);
+        if let Some(out) = out {
+            self.apply_out(bar, out);
+        }
+        // Hidden: no input. Shown: the glass.
+        self.update_input(bar);
+    }
+
+    /// After a frame: the window follows the animated value; when the slide ended the rule is told.
+    fn step_hide(&mut self, bar: &mut BarWindow) {
+        let Some(phase) = self.ah.map(|m| m.phase()) else { return };
+        if let Some(v) = self.animator.value(HIDE) {
+            self.hide_f = v;
+        }
+        if self.animator.is_running(HIDE) {
+            self.apply_slide(bar);
+        } else if matches!(phase, autohide::Phase::Revealing | autohide::Phase::Hiding) {
+            self.finish_hide(bar);
+        }
+    }
+
+    /// The cursor is on the trigger or the dock, or it is not.
+    fn sync_over(&mut self, bar: &mut BarWindow) {
+        let over = self.trigger_over || self.state.inside;
+        let out = self.ah.as_mut().map(|m| m.over(over));
+        if let Some(out) = out {
+            self.apply_out(bar, out);
+        }
+    }
+
+    /// A drag of a pinned icon or one of the dock's menus holds the dock open.
+    fn sync_hold(&mut self, bar: &mut BarWindow) {
+        let held = self.drag.is_some() || self.menu_held;
+        let out = self.ah.as_mut().map(|m| m.hold(held));
+        if let Some(out) = out {
+            self.apply_out(bar, out);
+        }
+    }
+
+    /// The leave timer fired for the docks whose `leave_at` is not after `due`.
+    fn leave_due(&mut self, bar: &mut BarWindow, due: Instant) {
+        if !self.leave_at.is_some_and(|at| at <= due) {
+            return;
+        }
+        self.leave_at = None;
+        let out = self.ah.as_mut().map(Machine::timer);
+        if let Some(out) = out {
+            self.apply_out(bar, out);
+        }
     }
 
     // --- the move to another monitor (W13) -----------------------------------------------------------------------
@@ -733,7 +1001,7 @@ impl View {
     /// The window at the current slide value, clipped to its monitor.
     fn apply_slide(&mut self, bar: &mut BarWindow) {
         let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
-        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.slide_f);
+        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.offset());
         bar.glass().set_clip(placement::clip(at, self.monitor));
         if let Err(e) = bar.glass().move_to(at) {
             log::warn!("dock slide: {e}");
@@ -765,7 +1033,7 @@ impl View {
         self.update_geometry(strip.width());
         self.compute_frame();
         let Some(g) = self.geom else { return };
-        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.slide_f);
+        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.offset());
         bar.glass().set_clip(placement::clip(at, self.monitor));
         if let Err(e) = bar.place(at, &[self.glass_piece()]) {
             log::warn!("dock: {e}");
@@ -976,6 +1244,7 @@ impl View {
     fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], target: i64) {
         let running = self.animator.on_frame(target);
         self.step_slide(sh, bar, monitors);
+        self.step_hide(bar);
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
         bar.glass().set_animating(running || self.slide.is_some());
         self.render(bar.glass());
@@ -998,6 +1267,7 @@ impl View {
             if self.slide.is_some() {
                 self.step_slide(sh, bar, monitors);
             }
+            self.step_hide(bar);
             self.render(bar.glass());
         }
     }
@@ -1069,6 +1339,7 @@ impl View {
     fn update_input(&mut self, bar: &mut BarWindow) {
         let Some(g) = self.geom else { return };
         let spans = match self.hover_bounds {
+            _ if self.is_hidden() => Vec::new(),
             Some(b) => vec![b],
             None => crate::bar::input_spans(&[super::piece(&g.metrics)]),
         };
@@ -1100,6 +1371,9 @@ impl View {
         if !self.animator.is_animating() {
             self.render(bar.glass());
         }
+        // The cursor is on the dock or it left; a drag began or ended.
+        self.sync_over(bar);
+        self.sync_hold(bar);
     }
 
     fn effect(&mut self, sh: &mut Shared, bar: &mut BarWindow, e: input::Effect, m: input::Mouse) {
@@ -1253,6 +1527,7 @@ impl View {
         if !self.animator.is_animating() {
             self.render(bar.glass());
         }
+        self.sync_hold(bar);
     }
 
     /// Registers (or frees) Esc as a global hot key: a drag with the mouse never has the keyboard focus (the dock does
@@ -1320,6 +1595,8 @@ impl View {
             },
             None => Request::Empty { anchor: at(m.x, m.y) },
         };
+        // The menu holds an auto-hiding dock open until its popup closes (`wm::POPUP_CLOSED`).
+        self.menu_held = true;
         menus::request(request);
     }
 }

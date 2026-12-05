@@ -525,6 +525,7 @@ impl Host {
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
         drop(self); // the windows go before the pick is reported
         content.closed(reason);
+        crate::msgs::post_popup_closed();
     }
 }
 

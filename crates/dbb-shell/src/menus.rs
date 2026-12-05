@@ -19,13 +19,13 @@
 //! is picked, `menu::WM_APP_MENU` arrives with its id: [`resolve`] turns it into an [`Outcome`] and [`perform`] does it.
 //!
 //! Everything but [`build`] (which reads the window model and asks the OS who the app is), [`perform`] and
-//! [`launch_settings`] is pure and unit-tested. Rows of later milestones (Hide automatically) are left out, not greyed
-//! (W14); so is "Show Windows taskbar" when there is no guard to ask (`--standalone`).
+//! [`launch_settings`] is pure and unit-tested. Rows of later milestones are left out, not greyed (W14); so is "Show
+//! Windows taskbar" when there is no guard to ask (`--standalone`).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use dbb_config::{GlassMode, HoverEffect, Pin, Scheme, Settings};
+use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings};
 use dbb_win::glyph::Glyph;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -139,6 +139,8 @@ enum Cmd {
     Magnification,
     /// `glass.mode`: option B <-> refraction.
     Refraction,
+    /// `dock.space`: `autohide` <-> `reserve`.
+    HideAutomatically,
     Restart,
     Quit,
     /// The About popover (not the settings window's About page).
@@ -159,6 +161,7 @@ const ID_QUIT: u32 = 0x132;
 const ID_ABOUT: u32 = 0x133;
 const ID_REVEAL: u32 = 0x134;
 const ID_REFRACTION: u32 = 0x135;
+const ID_HIDE_AUTO: u32 = 0x136;
 const ID_APP: u32 = 0x140;
 const ID_WINDOW: u32 = 0x200;
 
@@ -170,6 +173,7 @@ impl Cmd {
             Cmd::Scheme(i) => ID_SCHEME + i as u32,
             Cmd::Magnification => ID_MAGNIFICATION,
             Cmd::Refraction => ID_REFRACTION,
+            Cmd::HideAutomatically => ID_HIDE_AUTO,
             Cmd::Restart => ID_RESTART,
             Cmd::Quit => ID_QUIT,
             Cmd::About => ID_ABOUT,
@@ -195,6 +199,7 @@ impl Cmd {
             match id {
                 ID_MAGNIFICATION => Some(Cmd::Magnification),
                 ID_REFRACTION => Some(Cmd::Refraction),
+                ID_HIDE_AUTO => Some(Cmd::HideAutomatically),
                 ID_RESTART => Some(Cmd::Restart),
                 ID_QUIT => Some(Cmd::Quit),
                 ID_ABOUT => Some(Cmd::About),
@@ -338,6 +343,7 @@ pub fn dock_empty_menu(settings: &Settings) -> MenuModel {
             row(Cmd::Refraction, "Refraction").checked(settings.glass.mode == GlassMode::Refraction),
             Row::submenu("Appearance", appearance),
             Row::submenu("Light/dark", scheme),
+            row(Cmd::HideAutomatically, "Hide automatically").checked(settings.dock.space == DockSpace::Autohide),
         ],
         vec![row(Cmd::OpenSettings(Page::Dock), "Dock settings…").with_glyph(Glyph::Gear)],
     ])
@@ -371,6 +377,7 @@ pub enum Edit {
     Scheme(Scheme),
     HoverEffect(HoverEffect),
     GlassMode(GlassMode),
+    DockSpace(DockSpace),
 }
 
 /// What a picked row does.
@@ -410,6 +417,12 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
             let on = settings.glass.mode == GlassMode::Refraction;
             Outcome::Edit(Edit::GlassMode(if on { GlassMode::Dwm } else { GlassMode::Refraction }))
         }
+        // On: autohide. Off: back to the strip (also from `overlay`, which the settings window sets: the row is "Hide
+        // automatically", checked only for autohide).
+        (Cmd::HideAutomatically, Ctx::DockEmpty) => {
+            let on = settings.dock.space == DockSpace::Autohide;
+            Outcome::Edit(Edit::DockSpace(if on { DockSpace::Reserve } else { DockSpace::Autohide }))
+        }
         (Cmd::App(c), Ctx::App(a) | Ctx::Dock(a)) => Outcome::Steps(app_steps(c, a, pins)),
         (Cmd::Window(i), Ctx::Dock(a)) => match a.app.windows.get(i) {
             Some(w) => Outcome::Steps(actions::plan(&Action::ActivateWindow(w.hwnd), &a.app, &[], pins)),
@@ -434,6 +447,7 @@ pub fn apply_edit(edit: &Edit, settings: &mut Settings) {
         Edit::Scheme(s) => settings.glass.scheme = s,
         Edit::HoverEffect(h) => settings.dock.hover_effect = h,
         Edit::GlassMode(m) => settings.glass.mode = m,
+        Edit::DockSpace(s) => settings.dock.space = s,
     }
 }
 
@@ -984,9 +998,15 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.dock.hover_effect = HoverEffect::Magnify;
         let m = dock_empty_menu(&s);
-        assert_eq!(labels(&m), ["Magnification", "Refraction", "Appearance", "Light/dark", "-", "Dock settings…"]);
+        assert_eq!(labels(&m), ["Magnification", "Refraction", "Appearance", "Light/dark", "Hide automatically", "-", "Dock settings…"]);
         assert!(is_checked(&m, "Magnification"));
         assert!(!is_checked(&m, "Refraction"), "option B is the default");
+        assert!(!is_checked(&m, "Hide automatically"), "the strip is reserved by default");
+        s.dock.space = DockSpace::Autohide;
+        assert!(is_checked(&dock_empty_menu(&s), "Hide automatically"));
+        s.dock.space = DockSpace::Overlay;
+        assert!(!is_checked(&dock_empty_menu(&s), "Hide automatically"), "overlay is not auto-hide");
+        s.dock.space = DockSpace::Reserve;
         s.glass.mode = GlassMode::Refraction;
         assert!(is_checked(&dock_empty_menu(&s), "Refraction"));
         s.glass.mode = GlassMode::Dwm;
@@ -1026,6 +1046,26 @@ mod tests {
         assert_eq!(pick(&s, &m, None, "Refraction"), Outcome::Edit(Edit::GlassMode(GlassMode::Refraction)));
         s.glass.mode = GlassMode::Refraction;
         assert_eq!(pick(&s, &m, None, "Refraction"), Outcome::Edit(Edit::GlassMode(GlassMode::Dwm)));
+    }
+
+    #[test]
+    fn hide_automatically_toggles_autohide_and_reserve_and_writes_only_dock_space() {
+        let mut s = Settings::default();
+        let m = dock_empty_menu(&s);
+        let pick = |s: &Settings| resolve(id_of(&m, "Hide automatically"), &Ctx::DockEmpty, s);
+        assert_eq!(pick(&s), Outcome::Edit(Edit::DockSpace(DockSpace::Autohide)));
+        s.dock.space = DockSpace::Autohide;
+        assert_eq!(pick(&s), Outcome::Edit(Edit::DockSpace(DockSpace::Reserve)));
+        s.dock.space = DockSpace::Overlay;
+        assert_eq!(pick(&s), Outcome::Edit(Edit::DockSpace(DockSpace::Autohide)), "from overlay the row turns it on");
+        // Only the dock's own menu has the row.
+        assert_eq!(resolve(Cmd::HideAutomatically.id(), &Ctx::Dbb, &s), Outcome::None);
+        let mut s = Settings::default();
+        let before = s.clone();
+        apply_edit(&Edit::DockSpace(DockSpace::Autohide), &mut s);
+        assert_eq!(s.dock.space, DockSpace::Autohide);
+        apply_edit(&Edit::DockSpace(DockSpace::Reserve), &mut s);
+        assert_eq!(s, before);
     }
 
     #[test]

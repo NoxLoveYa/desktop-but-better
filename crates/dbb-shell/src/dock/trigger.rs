@@ -1,0 +1,146 @@
+//! The reveal trigger of an auto-hiding dock (docs/shell-design.md 4): a 1 px topmost window along the bottom edge of
+//! the dock's monitor. Layered with a window alpha of 1 (practically invisible, yet it takes the mouse: only per-pixel
+//! alpha 0 is click-through) and never activated.
+//!
+//! The procedure never touches the app state (see `msgs`): the first `WM_MOUSEMOVE` of an entry arms
+//! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = 1); the `WM_MOUSELEAVE`
+//! posts it again with 0. Two messages per visit of the cursor, none while it is elsewhere.
+
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
+                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW,
+                LWA_ALPHA, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            },
+        },
+    },
+};
+
+use super::wm;
+use crate::bar::Rect;
+
+const CLASS: PCWSTR = w!("DesktopButBetter.DockTrigger");
+/// `WM_MOUSELEAVE` (in `Win32::UI::Controls`, which the crate does not enable).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            // SAFETY: plain calls on our own window; the user data holds 1 while a leave is being tracked.
+            unsafe {
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+                    let mut e = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut e);
+                    post(hwnd, 1);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            // SAFETY: as above.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            post(hwnd, 0);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
+        WM_ERASEBKGND => LRESULT(1),
+        // SAFETY: forwarding the message this procedure was called with.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn post(hwnd: HWND, over: isize) {
+    let app = crate::msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), wm::TRIGGER, WPARAM(hwnd.0 as usize), LPARAM(over)) };
+    }
+}
+
+/// The trigger window of one dock. Hidden until [`Trigger::place`].
+pub struct Trigger {
+    hwnd: HWND,
+    at: Option<Rect>,
+}
+
+impl Trigger {
+    pub fn new() -> Result<Self, String> {
+        // SAFETY: plain calls with literals; the procedure is `extern "system"`; the window is destroyed in `Drop`.
+        unsafe {
+            let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc),
+                hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            if RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err("RegisterClassExW(dock trigger) failed".into());
+            }
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                CLASS,
+                w!("desktop-but-better dock trigger"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .map_err(|e| format!("CreateWindowExW(dock trigger): {e}"))?;
+            if let Err(e) = SetLayeredWindowAttributes(hwnd, Default::default(), 1, LWA_ALPHA) {
+                let _ = DestroyWindow(hwnd);
+                return Err(format!("SetLayeredWindowAttributes(dock trigger): {e}"));
+            }
+            Ok(Self { hwnd, at: None })
+        }
+    }
+
+    pub fn hwnd(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
+    /// Shows the window at `rect` (screen pixels), topmost, without activating it. Only a change is applied.
+    pub fn place(&mut self, rect: Rect) {
+        if self.at == Some(rect) {
+            return;
+        }
+        // SAFETY: plain calls on our own window.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), rect.left, rect.top, rect.width().max(1), rect.height().max(1), SWP_NOACTIVATE);
+            if self.at.is_none() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+        self.at = Some(rect);
+    }
+
+    /// Hides the window (a fullscreen app runs on the monitor).
+    pub fn hide(&mut self) {
+        if self.at.take().is_some() {
+            // SAFETY: a plain call on our own window.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        }
+    }
+}
+
+impl Drop for Trigger {
+    fn drop(&mut self) {
+        // SAFETY: our window, destroyed once.
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}

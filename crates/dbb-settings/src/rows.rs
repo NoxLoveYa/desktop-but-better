@@ -34,10 +34,6 @@ const fn opt(name: &'static str, label: &'static str) -> ChoiceOpt {
     ChoiceOpt { name, label, note: None }
 }
 
-const fn later(name: &'static str, label: &'static str, note: &'static str) -> ChoiceOpt {
-    ChoiceOpt { name, label, note: Some(note) }
-}
-
 /// The control of a row.
 #[derive(Clone, Copy, Debug)]
 pub enum Control {
@@ -96,11 +92,8 @@ const MODES: &[ChoiceOpt] = &[
     opt("refraction", "Refraction"),
 ];
 const MONITORS: &[ChoiceOpt] = &[opt("all", "All monitors"), opt("primary", "Primary monitor only")];
-const SPACES: &[ChoiceOpt] = &[
-    opt("reserve", "Reserve the strip"),
-    later("overlay", "Float over windows", "a later release"),
-    later("autohide", "Hide automatically", "a later release"),
-];
+const SPACES: &[ChoiceOpt] =
+    &[opt("reserve", "Reserve the strip"), opt("overlay", "Float over windows"), opt("autohide", "Hide automatically")];
 const DOCK_MONITORS: &[ChoiceOpt] = &[opt("primary", "Primary monitor"), opt("follow", "Follows the cursor"), opt("all", "Every monitor")];
 const HOVERS: &[ChoiceOpt] = &[
     opt("magnify", "Magnify"),
@@ -449,6 +442,20 @@ mod tests {
         assert_eq!(get(&s, "glass.mode"), Some(Value::Name("dwm".into())), "option B stays the default");
         assert!(set(&mut s, "glass.mode", &Value::Name("refraction".into())));
         assert_eq!(s.glass.mode, GlassMode::Refraction);
+    }
+
+    #[test]
+    fn the_space_row_offers_all_three_modes_as_usable_choices() {
+        let Control::Choice(opts) = row_of("dock.space").unwrap().control else { panic!("dock.space is a choice") };
+        assert_eq!(opts.iter().map(|o| o.name).collect::<Vec<_>>(), ["reserve", "overlay", "autohide"]);
+        assert!(opts.iter().all(|o| o.note.is_none()), "overlay and autohide no longer wait for a later release");
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "dock.space"), Some(Value::Name("reserve".into())), "the strip is reserved by default");
+        for (name, space) in [("overlay", DockSpace::Overlay), ("autohide", DockSpace::Autohide), ("reserve", DockSpace::Reserve)] {
+            assert!(set(&mut s, "dock.space", &Value::Name(name.into())));
+            assert_eq!(s.dock.space, space);
+            assert_eq!(get(&s, "dock.space"), Some(Value::Name(name.into())));
+        }
     }
 
     #[test]
