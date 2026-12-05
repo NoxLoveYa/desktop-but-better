@@ -134,6 +134,11 @@ impl BarWindow {
         &mut self.glass
     }
 
+    /// The look in use now: the app's, with the scheme refraction's luma rule chose while it is live.
+    pub fn look(&self) -> &Look {
+        self.glass.look()
+    }
+
     /// Puts the pair at `rect` with `pieces` (window pixels) of glass, shapes the input region like them and draws
     /// whatever changed. Only what changed is touched. The first call shows the windows without activating them.
     pub fn place(&mut self, rect: Rect, pieces: &[Piece]) -> Result<(), String> {

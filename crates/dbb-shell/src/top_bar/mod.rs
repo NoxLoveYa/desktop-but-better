@@ -17,7 +17,7 @@ pub mod compose;
 mod input;
 pub mod menus;
 pub(crate) mod names;
-mod style;
+pub(crate) mod style;
 mod system;
 
 pub use bars::{owns_message, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};

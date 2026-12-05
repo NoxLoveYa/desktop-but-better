@@ -45,6 +45,8 @@ const COL_MAX_FACTOR: i32 = 3;
 const ICON: i32 = 16;
 /// The today disc is this much smaller than its cell.
 const TODAY_INSET: i32 = 3;
+/// The hover plate of a day is this much smaller than its cell.
+const DAY_PLATE_INSET: i32 = 2;
 const DAY_PX: u32 = style::LABEL_PX;
 const WEEKDAY_PX: u32 = style::HEADER_PX;
 const TITLE_PX: u32 = style::LABEL_PX + 1;
@@ -217,6 +219,8 @@ pub enum Target {
     Next,
     /// The month title: back to today's month.
     Title,
+    /// The day cell of grid row and column: it lights under the pointer (and does nothing when clicked).
+    Day(usize, usize),
 }
 
 /// Where everything is, in glass pixels.
@@ -230,6 +234,7 @@ pub struct Layout {
     weekday_h: i32,
     grid_y: i32,
     row_h: i32,
+    plate_inset: i32,
     prev: IRect,
     next: IRect,
     title: IRect,
@@ -252,14 +257,20 @@ impl Layout {
         let weekday_h = px(WEEKDAY_H, dpi);
         let row_h = px(DAY_H, dpi);
         let grid_y = weekday_y + weekday_h;
-        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad, weekday_y, weekday_h, grid_y, row_h, prev, next, title }
+        let plate_inset = px(DAY_PLATE_INSET, dpi);
+        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad, weekday_y, weekday_h, grid_y, row_h, plate_inset, prev, next, title }
     }
 
+    /// The box of a target (a day's plate sits `plate_inset` inside its cell, so neighbouring plates do not touch).
     pub fn rect(&self, target: Target) -> IRect {
         match target {
             Target::Prev => self.prev,
             Target::Next => self.next,
             Target::Title => self.title,
+            Target::Day(row, col) => {
+                let c = self.cell(row, col);
+                IRect { x: c.x + self.plate_inset, y: c.y + self.plate_inset, w: (c.w - 2 * self.plate_inset).max(1), h: (c.h - 2 * self.plate_inset).max(1) }
+            }
         }
     }
 
@@ -271,9 +282,17 @@ impl Layout {
         IRect { x: self.pad + col as i32 * self.col_w, y: self.grid_y + row as i32 * self.row_h, w: self.col_w, h: self.row_h }
     }
 
-    /// The button or title at a point of the glass.
+    /// The button, the title or the day cell at a point of the glass.
     pub fn target_at(&self, x: i32, y: i32) -> Option<Target> {
-        [Target::Prev, Target::Next, Target::Title].into_iter().find(|t| self.rect(*t).contains(x, y))
+        if let Some(t) = [Target::Prev, Target::Next, Target::Title].into_iter().find(|t| self.rect(*t).contains(x, y)) {
+            return Some(t);
+        }
+        let (dx, dy) = (x - self.pad, y - self.grid_y);
+        if dx < 0 || dy < 0 || self.col_w <= 0 || self.row_h <= 0 {
+            return None;
+        }
+        let (col, row) = ((dx / self.col_w) as usize, (dy / self.row_h) as usize);
+        (col < COLS && row < ROWS).then_some(Target::Day(row, col))
     }
 }
 
@@ -503,6 +522,8 @@ impl Calendar {
             Target::Prev => self.state.step(-1),
             Target::Next => self.state.step(1),
             Target::Title => self.state.go_today(),
+            // A day only lights up.
+            Target::Day(..) => false,
         }
     }
 
@@ -566,7 +587,7 @@ impl Content for Calendar {
         win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
         self.set_glyphs(win);
 
-        // The plate under the hovered button or title.
+        // The plate under the hovered button, title or day (stronger while the button is down on it).
         match self.hover.filter(|t| self.usable(*t)) {
             Some(t) => win.set_quad(
                 QUAD_HOVER,
@@ -574,7 +595,7 @@ impl Content for Calendar {
                     z: Z_PLATE,
                     rect: self.layout.rect(t).shifted(origin),
                     radius: px(style::ROW_RADIUS, dpi) as f32,
-                    fill: Fill::Solid(pal.plate),
+                    fill: Fill::Solid(pal.plate_of(self.pressed == Some(t))),
                     image: None,
                     opacity: 1.0,
                 },
@@ -654,9 +675,15 @@ impl Content for Calendar {
                     changed = true;
                 }
             }
-            Event::MouseDown { x, y, primary } => self.pressed = self.target_at(x, y).filter(|_| primary),
+            Event::MouseDown { x, y, primary } => {
+                self.pressed = self.target_at(x, y).filter(|_| primary);
+                // The plate takes its pressed colour.
+                changed |= self.pressed.is_some();
+            }
             Event::MouseUp { x, y, primary } => {
                 if let Some(pressed) = self.pressed.take().filter(|_| primary) {
+                    // The pressed plate goes back to the hover one.
+                    changed = true;
                     if self.target_at(x, y) == Some(pressed) {
                         changed |= self.activate(pressed);
                     }
@@ -928,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_hits_find_the_buttons_and_the_title_only() {
+    fn pointer_hits_find_the_buttons_the_title_and_the_days() {
         let l = Layout::new(96, 20);
         let c = |t: Target| {
             let [x, y] = l.rect(t).centre();
@@ -939,7 +966,7 @@ mod tests {
             assert_eq!(l.target_at(x, y), Some(t));
         }
         let [x, y] = l.cell(2, 2).centre();
-        assert_eq!(l.target_at(x as i32, y as i32), None, "a day is no button");
+        assert_eq!(l.target_at(x as i32, y as i32), Some(Target::Day(2, 2)), "a day is a target that lights up");
         assert_eq!(l.target_at(-1, 5), None);
     }
 
@@ -1101,7 +1128,9 @@ mod tests {
         let (px_, py_) = centre(&c, Target::Prev);
         let (nx, ny) = centre(&c, Target::Next);
         c.event(Event::MouseDown { x: px_, y: py_, primary: true });
-        assert!(!c.event(Event::MouseUp { x: nx, y: ny, primary: true }).redraw, "released on another button");
+        let r = c.event(Event::MouseUp { x: nx, y: ny, primary: true });
+        assert!(r.redraw, "released on another button: only the pressed plate goes");
+        assert_eq!(c.state.shown, m(2026, 12), "no click");
         assert!(!c.event(Event::MouseUp { x: px_, y: py_, primary: true }).redraw, "no press, no click");
         c.event(Event::MouseDown { x: px_, y: py_, primary: false });
         assert!(!c.event(Event::MouseUp { x: px_, y: py_, primary: false }).redraw, "only the primary button clicks");
@@ -1117,6 +1146,52 @@ mod tests {
         assert!(!c.event(Event::MouseMove { x, y }).redraw, "the same button again");
         assert!(c.event(Event::MouseMove { x: c.glass.left + 3, y: c.glass.bottom - 3 }).redraw);
         assert_eq!(c.hover, None);
+    }
+
+    #[test]
+    fn a_day_cell_lights_under_the_pointer_and_does_nothing_when_clicked() {
+        let mut c = calendar();
+        let target = |row: usize, col: usize| Target::Day(row, col);
+        // The centre of every cell of the grid is its own target; the plate sits inside the cell.
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let cell = c.layout.cell(row, col);
+                let [cx, cy] = cell.centre();
+                assert_eq!(c.layout.target_at(cx as i32, cy as i32), Some(target(row, col)), "{row},{col}");
+                let plate = c.layout.rect(target(row, col));
+                assert!(plate.x > cell.x && plate.y > cell.y && plate.x + plate.w < cell.x + cell.w && plate.y + plate.h < cell.y + cell.h);
+            }
+        }
+        // Around the grid there is no day.
+        let l = c.layout;
+        assert_eq!(l.target_at(l.pad - 1, l.grid_y + 5), None, "left of the grid");
+        assert_eq!(l.target_at(l.w - l.pad, l.grid_y + 5), None, "right of the grid");
+        assert_eq!(l.target_at(l.pad + 5, l.grid_y - 1), None, "the weekday names are no target");
+        assert_eq!(l.target_at(l.pad + 5, l.grid_y + ROWS as i32 * l.row_h), None, "below the grid");
+        // Hover, press, release: lights, goes stronger, goes back; the month does not move.
+        let (x, y) = {
+            let [cx, cy] = l.cell(2, 3).centre();
+            (c.glass.left + cx as i32, c.glass.top + cy as i32)
+        };
+        assert!(c.event(Event::MouseMove { x, y }).redraw);
+        assert_eq!(c.hover, Some(target(2, 3)));
+        assert!(c.event(Event::MouseDown { x, y, primary: true }).redraw);
+        assert_eq!(c.pressed, Some(target(2, 3)));
+        assert!(c.event(Event::MouseUp { x, y, primary: true }).redraw);
+        assert_eq!((c.pressed, c.state.shown), (None, m(2026, 12)));
+        // The buttons keep their own boxes where they overlap nothing of the grid.
+        assert_eq!(l.target_at(l.rect(Target::Next).x + 1, l.rect(Target::Next).y + 1), Some(Target::Next));
+    }
+
+    #[test]
+    fn the_popover_is_centred_under_the_clock_and_pushed_into_the_work_area() {
+        let item = Rect { left: 900, top: 5, right: 1020, bottom: 32 };
+        TODAY.with(|t| t.set(d(2026, 12, 5)));
+        let c = Calendar::with(Anchor::BelowCentred(item), work(), 96, Some("en-GB"), fixed_now, fixed_measure);
+        assert_eq!(c.glass.left + c.glass.right, item.left + item.right, "centred on the clock");
+        assert_eq!(c.glass.top, 32 + style::ANCHOR_GAP);
+        let edge = Calendar::with(Anchor::BelowCentred(Rect { left: 1880, top: 5, right: 1916, bottom: 32 }), work(), 96, Some("en-GB"), fixed_now, fixed_measure);
+        assert_eq!(edge.glass.right, 1920);
     }
 
     #[test]

@@ -184,7 +184,9 @@ impl Content for Menu {
     fn paint(&mut self, level: usize, window: &mut GlassWindow, glass: RectF, look: &Look) {
         let Some(layout) = self.layouts.get(level) else { return };
         let pal: Palette = style::palette(look, &self.hc);
-        self.painter.paint(window, level, self.nav.rows(level), layout, self.nav.selected(level), glass, &pal, self.dpi);
+        let selected = self.nav.selected(level);
+        let pressed = self.pressed.is_some_and(|(l, r)| l == level && Some(r) == selected);
+        self.painter.paint(window, level, self.nav.rows(level), layout, selected, pressed, glass, &pal, self.dpi);
     }
 
     fn event(&mut self, event: Event) -> Reply {
@@ -205,7 +207,11 @@ impl Content for Menu {
                         }
                     } else {
                         self.pressed = Some((level, row));
-                        moved
+                        // The plate gets its pressed colour.
+                        match moved {
+                            Out::Idle => Out::Changed,
+                            out => out,
+                        }
                     }
                 }
                 _ => Out::Idle,
@@ -214,6 +220,8 @@ impl Content for Menu {
                 let pressed = self.pressed.take();
                 match (primary, pressed, self.hit(x, y)) {
                     (true, Some((l, r)), Some((hl, Some(hr)))) if l == hl && r == hr => self.nav.click(l, r),
+                    // Released elsewhere: the pressed plate goes back to the hover one.
+                    (_, Some(_), _) => Out::Changed,
                     _ => Out::Idle,
                 }
             }
@@ -346,6 +354,19 @@ mod tests {
         let r = m.event(Event::MouseUp { x, y, primary: true });
         assert!(r.close);
         assert_eq!(m.picked, Some(1));
+    }
+
+    #[test]
+    fn a_press_asks_for_the_pressed_plate_and_a_release_elsewhere_for_the_hover_one() {
+        let mut m = menu();
+        let (x, y) = centre(&m, 0, 1);
+        m.event(Event::MouseMove { x, y });
+        assert!(m.event(Event::MouseDown { x, y, primary: true }).redraw, "the hover did not change, the plate colour does");
+        assert!(m.pressed.is_some());
+        let (x2, y2) = centre(&m, 0, 2);
+        let r = m.event(Event::MouseUp { x: x2, y: y2, primary: true });
+        assert!(r.redraw && !r.close);
+        assert!(m.pressed.is_none());
     }
 
     #[test]
