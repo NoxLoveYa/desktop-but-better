@@ -90,6 +90,22 @@ pub enum Action {
     Ignore,
 }
 
+impl Action {
+    /// The name of the step that handling this action is timed under (`trace::step`).
+    fn step_name(self) -> &'static str {
+        match self {
+            Action::Refresh(_) => "event refresh",
+            Action::Destroyed(_) => "event destroyed",
+            Action::Activated(_) => "event activated",
+            Action::Flash(_) => "event flash",
+            Action::Title(_) => "event title",
+            Action::Monitor(_) => "event monitor",
+            Action::Minimized(..) => "event minimized",
+            Action::Ignore => "event ignored",
+        }
+    }
+}
+
 /// The pure mapping from what the system reported to what the tracker does.
 pub fn classify(raw: Raw) -> Action {
     match raw {
@@ -364,15 +380,18 @@ impl Tracker {
         // hold events older than a click (the foreground a menu gave back before it reported its pick): a click carries
         // the foreground window it was made over, and moving to that window does not end its launch.
         self.take_clicks();
+        crate::trace::step("tracker clicks");
         if overflow {
             log::warn!("window events overflowed: scanning every window");
             delta.merge(self.rescan());
+            crate::trace::step("tracker rescan");
         }
         let now = self.now();
         // Windows that were slow to say who they are have answered: they are seen again.
         for (h, recheck) in identity::take_ready() {
             delta.merge(self.refresh_with(h, now, recheck));
         }
+        crate::trace::step("tracker slow identities");
         let mut titles: HashSet<Hwnd> = HashSet::new();
         for raw in raws {
             let action = classify(raw);
@@ -383,8 +402,10 @@ impl Tracker {
                 }
             }
             delta.merge(self.run(action, now));
+            crate::trace::step(action.step_name());
         }
         self.sync_name_hooks();
+        crate::trace::step("tracker name hooks");
         delta
     }
 
@@ -467,13 +488,16 @@ impl Tracker {
                     // Another window than the click's in front, and not a window of a waiting launch: the user moved on.
                     let ours = thread_of(h).is_some_and(|(pid, _)| pid == self.our_pid);
                     let who = if ours { Vec::new() } else { self.identities_of(&[h, target]) };
+                    crate::trace::step("process image");
                     self.pending.foreground(h, ours, &who);
                 }
                 delta.merge(self.model.apply(Event::Activated(target), now));
                 // Some windows (WinUI/Chromium shells such as Arc and Dia) may change their text without a name-change
                 // event reaching us: the title is read again whenever the window comes to the front [U].
                 if target != 0 && self.model.contains(target) {
-                    delta.merge(self.model.apply(Event::Title { hwnd: target, title: identity::title(target) }, now));
+                    let title = identity::title(target);
+                    crate::trace::step("title read");
+                    delta.merge(self.model.apply(Event::Title { hwnd: target, title }, now));
                     // The window is now the front of its monitor: the docks read the fronts again, after the model
                     // has it (the foreground hook of the fullscreen watcher may have been heard before this).
                     crate::msgs::post_foreground();
@@ -523,8 +547,10 @@ impl Tracker {
         }
         let known: Option<AppId> = if recheck { None } else { self.model.app_of(h).cloned() };
         let facts: Option<Facts> = identity::read(h, self.our_pid, known.as_ref());
+        crate::trace::step("identity read");
         let fresh = if tracked { None } else { facts.as_ref().map(|f| (f.id.clone(), f.minimized)) };
         let mut delta = self.model.apply(Event::Seen { hwnd: h, facts }, now);
+        crate::trace::step("model apply");
         if let Some((id, minimized)) = fresh {
             delta.merge(self.on_new_window(h, &id, minimized, now));
         }
@@ -545,6 +571,7 @@ impl Tracker {
             Verdict::Seen(ids) => self.model.stop_starting(&ids),
             Verdict::Raise { ids, click } => {
                 bring_forward(h, click);
+                crate::trace::step("launch raise");
                 self.model.stop_starting(&ids)
             }
         }
@@ -743,6 +770,22 @@ mod tests {
         }
         assert_eq!(win(EVENT_OBJECT_NAMECHANGE), Action::Title(5));
         assert_eq!(win(0x800B), Action::Ignore);
+    }
+
+    #[test]
+    fn every_action_has_its_own_step_name() {
+        let all = [
+            Action::Refresh(1),
+            Action::Destroyed(1),
+            Action::Activated(1),
+            Action::Flash(1),
+            Action::Title(1),
+            Action::Monitor(1),
+            Action::Minimized(1, true),
+            Action::Ignore,
+        ];
+        let names: HashSet<&str> = all.iter().map(|a| a.step_name()).collect();
+        assert_eq!(names.len(), all.len());
     }
 
     #[test]

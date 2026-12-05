@@ -24,7 +24,7 @@ use windows::{
         UI::{
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::{
-                GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+                GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow,
                 IsWindowVisible, PostMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
@@ -73,11 +73,13 @@ fn class_name(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// The window's title (empty when it has none or is gone).
+/// The window's title (empty when it has none or is gone). The stored caption: `InternalGetWindowText` never sends
+/// `WM_GETTEXT` to the window, so an app that is hung or busy cannot hold the UI thread here (`GetWindowText` sends it
+/// for a window of the calling process).
 pub fn title(h: Hwnd) -> String {
     let mut buf = [0u16; TITLE_UNITS];
     // SAFETY: `buf` is a live local slice the call writes into.
-    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) };
+    let n = unsafe { InternalGetWindowText(hwnd(h), &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 

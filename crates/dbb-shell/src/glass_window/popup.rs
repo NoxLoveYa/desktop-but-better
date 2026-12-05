@@ -109,6 +109,10 @@ fn attach_and_set(h: HWND) -> Way {
         if !front.0.is_null() && IsHungAppWindow(front).as_bool() {
             return Way::Failed;
         }
+        // The same for the window to raise (a launched app that is still starting): the raise would wait on its thread.
+        if IsHungAppWindow(h).as_bool() {
+            return Way::Failed;
+        }
         let theirs = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
         if !needs_attach(theirs, ours) || !AttachThreadInput(ours, theirs, true).as_bool() {
             return Way::Failed;

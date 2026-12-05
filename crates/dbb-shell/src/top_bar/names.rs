@@ -2,19 +2,25 @@
 //! window's AppUserModelID (`shell:AppsFolder\<aumid>`), else the `FileDescription` of the process image, else the
 //! image's file name or the id's last part.
 //!
-//! Resolving touches the shell and the disk (a few milliseconds, more for the first packaged app), so an answer is
-//! cached by app id and the call happens once per app, on the UI thread, when it first becomes the front app.
+//! Resolving touches the shell and the disk (a few milliseconds, hundreds for the first packaged app or an image that
+//! is not in the file cache), so it never runs on the UI thread: the first ask for an app answers with the plain name
+//! of its image at once and hands the real resolving to one worker thread, which posts [`WM_APP_NAMES`] when it has
+//! an answer ([`Names::take_ready`]). An answer is cached by app id, so the work happens once per app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
+use std::sync::Mutex;
 
 use windows::{
     core::PCWSTR,
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, WPARAM},
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
-        System::Com::{CoTaskMemFree, IBindCtx},
-        UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
+        System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED},
+        UI::{
+            Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
+            WindowsAndMessaging::{PostMessageW, WM_APP},
+        },
     },
 };
 
@@ -22,26 +28,121 @@ use crate::apps::{identity, AppId, Hwnd};
 
 /// More apps than this in the cache and it starts over (a session never has this many front apps).
 const MAX_CACHED: usize = 256;
+/// Requests that wait for the worker; more are dropped (the app keeps its plain name until it is asked for again).
+const MAX_QUEUED: usize = 32;
+
+/// The worker resolved a name: the app takes it with [`Names::take_ready`] (between the dock's `0x41..` and the menus'
+/// `0x70..`, next to the other top bar messages).
+pub const WM_APP_NAMES: u32 = WM_APP + 0x62;
+
+/// What the worker shares with the UI thread.
+#[derive(Default)]
+struct Shared {
+    /// Apps waiting for the worker, with the window to read.
+    queue: VecDeque<(AppId, Hwnd)>,
+    /// Resolved names the UI thread has not taken yet.
+    ready: Vec<(AppId, String)>,
+    /// The worker thread is alive.
+    running: bool,
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared { queue: VecDeque::new(), ready: Vec::new(), running: false });
+
+fn shared() -> std::sync::MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Display names by app id.
 #[derive(Default)]
 pub struct Names {
     cache: HashMap<AppId, String>,
+    /// Apps handed to the worker whose answer is not taken yet (each is asked once).
+    asked: HashSet<AppId>,
 }
 
 impl Names {
-    /// The name of app `id`, whose window `hwnd` is used to read the AUMID and the process.
+    /// The name of app `id`, whose window `hwnd` is used to read the AUMID and the process. An app that is not known
+    /// yet gets the plain name of its image now (no waiting) and the real one when the worker is done.
     pub fn name(&mut self, id: &AppId, hwnd: Hwnd) -> String {
         if let Some(n) = self.cache.get(id) {
             return n.clone();
         }
-        let name = resolve(id, hwnd);
-        log::debug!("app name of {id:?}: {name:?}");
-        if self.cache.len() >= MAX_CACHED {
-            self.cache.clear();
+        let plain = fallback(id, identity::image_path(identity::process_id(HWND(hwnd as *mut c_void))).as_deref());
+        if self.asked.insert(id.clone()) && !ask(id, hwnd) {
+            // Turned away: asked again at the next front change.
+            self.asked.remove(id);
         }
-        self.cache.insert(id.clone(), name.clone());
-        name
+        plain
+    }
+
+    /// Takes the names the worker resolved; `true` when there are new ones (the bars draw their front apps again).
+    pub fn take_ready(&mut self) -> bool {
+        let ready = std::mem::take(&mut shared().ready);
+        if ready.is_empty() {
+            return false;
+        }
+        for (id, name) in ready {
+            log::debug!("app name of {id:?}: {name:?}");
+            self.asked.remove(&id);
+            if self.cache.len() >= MAX_CACHED {
+                self.cache.clear();
+            }
+            self.cache.insert(id, name);
+        }
+        true
+    }
+}
+
+/// Queues `id` for the worker and starts it when it is not running. `false` when the queue is full.
+fn ask(id: &AppId, hwnd: Hwnd) -> bool {
+    let start = {
+        let mut s = shared();
+        if s.queue.len() >= MAX_QUEUED {
+            return false;
+        }
+        s.queue.push_back((id.clone(), hwnd));
+        !std::mem::replace(&mut s.running, true)
+    };
+    if start {
+        if let Err(e) = std::thread::Builder::new().name("dbb-names".into()).spawn(worker) {
+            log::warn!("app names worker: {e}");
+            let mut s = shared();
+            s.running = false;
+            s.queue.clear();
+            return false;
+        }
+    }
+    true
+}
+
+/// The worker: resolves what is queued, then ends (it is started again by the next ask).
+fn worker() {
+    // SAFETY: balanced below; the shell's item and property handlers expect an STA.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    loop {
+        let job = {
+            let mut s = shared();
+            let job = s.queue.pop_front();
+            if job.is_none() {
+                s.running = false;
+            }
+            job
+        };
+        let Some((id, hwnd)) = job else { break };
+        let name = std::panic::catch_unwind(|| resolve(&id, hwnd)).unwrap_or_else(|_| {
+            log::error!("resolving the name of {id:?} panicked");
+            fallback(&id, None)
+        });
+        shared().ready.push((id, name));
+        let app = crate::msgs::app_hwnd();
+        if app != 0 {
+            // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+            let _ = unsafe { PostMessageW(Some(HWND(app as *mut c_void)), WM_APP_NAMES, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    if com {
+        // SAFETY: pairs with the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
     }
 }
 
@@ -208,8 +309,19 @@ mod tests {
         assert!(file_description("C:\\no\\such\\file.exe").is_none());
         let mut names = Names::default();
         let id = AppId::Path("c:\\no\\such\\tool.exe".into());
+        // The first ask answers at once with the plain name and leaves the resolving to the worker.
         assert_eq!(names.name(&id, 1), "Tool");
-        assert_eq!(names.cache.len(), 1);
+        assert!(names.cache.is_empty() && names.asked.contains(&id), "not cached before the worker answers");
+        // Asked again before the answer: still one request.
         assert_eq!(names.name(&id, 1), "Tool");
+        let started = std::time::Instant::now();
+        while !names.take_ready() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the worker never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!((names.cache.get(&id).map(String::as_str), names.asked.len()), (Some("Tool"), 0));
+        assert_eq!(names.name(&id, 1), "Tool");
+        assert!(!names.take_ready(), "nothing more to take");
     }
+
 }

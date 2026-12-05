@@ -741,12 +741,16 @@ impl DockUi {
     fn tracker_step(&mut self, bars: &mut [BarWindow], tracker: &mut Option<Tracker>, f: impl FnOnce(&mut Tracker) -> Delta) -> Delta {
         let Some(t) = tracker.as_mut() else { return Delta::default() };
         let delta = f(t);
+        crate::trace::step("tracker rest");
         if delta.dock {
             self.shared.apps = t.model().apps();
+            crate::trace::step("model apps");
             self.shared.rebuild();
+            crate::trace::step("dock items");
             self.sync_views(bars);
         }
         self.arm_timer(t);
+        crate::trace::step("timer");
         delta
     }
 }
@@ -1208,14 +1212,18 @@ impl View {
     /// Icons, hover aims, the frame and the input region for the current items.
     fn refresh_content(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         self.ensure_images(sh, bar.glass());
+        crate::trace::step("dock icons");
         self.retarget();
         if let (Some(i), None) = (self.dev_label, &self.label) {
             // `--show-label` counts the icons without the Start tile, so the same number names the same app with the button on or off.
             let start_tile = usize::from(self.slots.first().and_then(Slot::item).is_some_and(|it| it.start));
             self.set_hover(bar.glass(), Some(i + start_tile));
         }
+        crate::trace::step("dock layout");
         self.render(bar.glass());
+        crate::trace::step("dock render");
         self.update_input(bar);
+        crate::trace::step("dock input");
     }
 
     // --- items ---------------------------------------------------------------------------------------------------
@@ -1286,7 +1294,9 @@ impl View {
 
     /// The apps (or the pins) changed: take the shared items and, when the window's size changed, place it again.
     fn apps_changed(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
-        if !self.sync_items(sh) {
+        let changed = self.sync_items(sh);
+        crate::trace::step("dock sync items");
+        if !changed {
             return;
         }
         // A drag the new items ended no longer holds the dock.
@@ -1300,6 +1310,7 @@ impl View {
             self.refresh_content(sh, bar);
         } else {
             self.replace(sh, bar);
+            crate::trace::step("dock place");
         }
     }
 

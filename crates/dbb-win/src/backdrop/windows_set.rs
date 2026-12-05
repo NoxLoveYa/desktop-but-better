@@ -16,7 +16,7 @@ use windows::{
         UI::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+                EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText,
             },
         },
     },
@@ -112,7 +112,7 @@ pub fn class_name(h: isize) -> String {
 pub fn title(h: isize) -> String {
     let mut buf = [0u16; 128];
     // SAFETY: `buf` is a live local slice the call writes into.
-    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) };
+    let n = unsafe { InternalGetWindowText(hwnd(h), &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 

@@ -54,6 +54,77 @@ pub fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     out
 }
 
+// --- step timings of one handler ---------------------------------------------------------------------------------------
+
+/// A handler that runs this long gets its steps in the log ([`end_steps`]); a faster one logs nothing.
+const SLOW_STEPS: Duration = Duration::from_millis(100);
+/// Most distinct step names of one handler (more are folded into the last one).
+const MAX_STEPS: usize = 24;
+
+/// The time of one handler, split by the steps that [`step`] named.
+struct Steps {
+    started: Instant,
+    last: Instant,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl Steps {
+    fn new(now: Instant) -> Self {
+        Self { started: now, last: now, steps: Vec::with_capacity(MAX_STEPS) }
+    }
+
+    /// The time since the previous step (or the start) belongs to `name`; the same name adds up.
+    fn step(&mut self, name: &'static str, now: Instant) {
+        let took = now.saturating_duration_since(self.last);
+        self.last = now;
+        if let Some((_, total)) = self.steps.iter_mut().find(|(n, _)| *n == name) {
+            *total += took;
+        } else if self.steps.len() < MAX_STEPS {
+            self.steps.push((name, took));
+        } else if let Some((_, total)) = self.steps.last_mut() {
+            *total += took;
+        }
+    }
+
+    /// `name 12.3 ms, other 0.4 ms`, the longest first.
+    fn describe(&self) -> String {
+        let mut sorted: Vec<&(&'static str, Duration)> = self.steps.iter().collect();
+        sorted.sort_by_key(|s| std::cmp::Reverse(s.1));
+        sorted.iter().map(|(n, d)| format!("{n} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+thread_local! {
+    static STEPS: std::cell::RefCell<Option<Steps>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts the step timings of a handler on this thread.
+pub fn begin_steps() {
+    STEPS.with(|s| *s.borrow_mut() = Some(Steps::new(Instant::now())));
+}
+
+/// The time since the previous step belongs to `name`. Call it after the work it names. Nothing happens outside
+/// [`begin_steps`] and [`end_steps`]. This reads the clock once, so it is not gated on `DBB_TRACE`: the steps of a
+/// handler that turned out slow are the only way to name the cause afterwards.
+pub fn step(name: &'static str) {
+    STEPS.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if let Some(steps) = s.as_mut() {
+                steps.step(name, Instant::now());
+            }
+        }
+    });
+}
+
+/// Ends the timings: when the handler took [`SLOW_STEPS`] or more, one warning lists the steps, longest first.
+pub fn end_steps(what: impl FnOnce() -> String) {
+    let Some(steps) = STEPS.with(|s| s.borrow_mut().take()) else { return };
+    let total = steps.started.elapsed();
+    if total >= SLOW_STEPS {
+        log::warn!("{} took {} ms: {}", what(), total.as_millis(), steps.describe());
+    }
+}
+
 /// A name for [`timed`] that is only made when tracing is on: an empty string (no allocation) otherwise. For callers
 /// whose `f` borrows what the name reads; the others use [`timed_with`].
 pub fn label(what: impl FnOnce() -> String) -> String {
@@ -144,4 +215,44 @@ fn cpu_ms() -> u64 {
     }
     let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10_000;
     ticks(k) + ticks(u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_add_up_by_name_and_list_the_longest_first() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut s = Steps::new(t0);
+        s.step("a", at(10));
+        s.step("b", at(310));
+        s.step("a", at(330));
+        assert_eq!(s.steps.len(), 2);
+        assert_eq!(s.describe(), "b 300.0 ms, a 30.0 ms");
+    }
+
+    #[test]
+    fn too_many_names_are_folded_into_the_last() {
+        let t0 = Instant::now();
+        let names: [&'static str; MAX_STEPS + 1] = std::array::from_fn(|i| Box::leak(format!("s{i}").into_boxed_str()) as &'static str);
+        let mut s = Steps::new(t0);
+        for (i, n) in names.iter().enumerate() {
+            s.step(n, t0 + Duration::from_millis(i as u64 + 1));
+        }
+        assert_eq!(s.steps.len(), MAX_STEPS);
+        assert_eq!(s.steps[MAX_STEPS - 1].1, Duration::from_millis(2));
+    }
+
+    #[test]
+    fn a_step_outside_a_handler_is_ignored_and_a_fast_handler_logs_nothing() {
+        step("nothing");
+        end_steps(|| panic!("no handler is being timed"));
+        begin_steps();
+        step("quick");
+        // Under the limit: the name is never built.
+        end_steps(|| panic!("a fast handler is not named"));
+        assert!(STEPS.with(|s| s.borrow().is_none()));
+    }
 }

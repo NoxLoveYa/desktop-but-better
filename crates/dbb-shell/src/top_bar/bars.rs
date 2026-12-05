@@ -346,8 +346,16 @@ impl TopBars {
                 }
             }
         }
+        crate::trace::step("top names");
         // The bars compare what they drew with what they would draw: unchanged ones cost a comparison.
         self.refresh(bars, settings);
+        crate::trace::step("top draw");
+    }
+
+    /// The names worker resolved some app names ([`super::names::WM_APP_NAMES`]): `true` when the fronts are to be
+    /// synced again ([`TopBars::sync_fronts`]) so the bars show them.
+    pub fn take_names(&mut self) -> bool {
+        self.names.take_ready()
     }
 
     fn front_of(&mut self, model: &Model, device: &str) -> Option<FrontView> {

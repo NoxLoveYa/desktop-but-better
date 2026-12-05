@@ -338,6 +338,12 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let _ = unsafe { KillTimer(Some(a.hwnd), TIMER_RUN_END) };
             a.quit(Quit::All);
         }),
+        // The names worker resolved the name of an app that became the front: the bars draw it.
+        top_bar::names::WM_APP_NAMES => with_app(tag, |a| {
+            if a.top.take_names() {
+                a.sync_fronts();
+            }
+        }),
         // The top bar's clock timer, time and locale changes, Start check (W7b).
         m if top_bar::owns_message(m, wp.0) => {
             let wp = wp.0;
@@ -507,10 +513,22 @@ impl App {
     /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
     /// the top bar follows `front` from here (W7b).
     fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
+        // The frame clock and the icons are too frequent to time; the others (the window tracker above all) name their
+        // steps when the handler is slow (`trace::end_steps`).
+        let timed = !matches!(msg, dock_wm::FRAME | dock_wm::ICONS);
+        if timed {
+            crate::trace::begin_steps();
+        }
         let delta = self.dock_ui.on_message(&mut self.docks, &self.monitors, &mut self.apps, msg, wp.0, lp.0);
+        crate::trace::step("dock rest");
         self.sync_follow_after_slide();
+        crate::trace::step("follow");
         if delta.front {
             self.sync_fronts();
+            crate::trace::step("top bars");
+        }
+        if timed {
+            crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }
         delta
     }
