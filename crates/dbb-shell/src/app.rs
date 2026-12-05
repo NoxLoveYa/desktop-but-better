@@ -326,11 +326,18 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_TIMER if wp.0 == dock_wm::TIMER_STARTING => with_app(tag, move |a| {
             a.dock_message(dock_wm::TIMER, wp, lp);
         }),
+        // The leave timer of an auto-hiding dock.
+        WM_TIMER if wp.0 == dock_wm::TIMER_AUTOHIDE => with_app(tag, move |a| {
+            a.dock_message(dock_wm::AUTOHIDE, wp, lp);
+        }),
         m if dock_wm::owns(m) => with_app(tag, move |a| {
             a.dock_message(m, wp, lp);
         }),
         // Esc during a drag of a pinned icon (the hot key exists only then).
-        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(tag, |a| a.dock_ui.cancel_drag(&mut a.docks)),
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(tag, |a| {
+            a.dock_ui.cancel_drag(&mut a.docks);
+            a.sync_follow_after_slide();
+        }),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
         crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
@@ -805,6 +812,10 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
             bar.set_topmost(!hidden);
+            // An auto-hiding dock has no reveal trigger on a monitor with a fullscreen app.
+            if bar.kind() == Kind::Dock {
+                self.dock_ui.set_fullscreen(bar, hidden);
+            }
         }
         // A fullscreen app on a monitor sends its bars back to option B (refraction paused), and its end resumes it.
         self.sync_refraction();
@@ -819,8 +830,9 @@ impl App {
         let on = self.settings.glass.mode == dbb_config::GlassMode::Refraction;
         let env_ok = self.glass_env.refraction_ok();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            // A dock that slides to another monitor is paused like under a fullscreen app (option B shows).
-            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden) || self.dock_ui.is_sliding(bar);
+            // A dock that slides to another monitor, hides or slides in or out of its place (`dock.space = autohide`) is
+            // paused like under a fullscreen app (option B shows).
+            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden) || self.dock_ui.is_paused(bar);
             let monitor = self.monitors.iter().find(|m| m.device == bar.device).map(MonitorDesc::info);
             let glass = bar.glass();
             glass.set_monitor(monitor);
@@ -1178,6 +1190,8 @@ impl App {
         }
         // Not a top bar's window: the dock's.
         self.dock_ui.on_forwarded(&mut self.docks, window, msg, lp);
+        // An auto-hiding dock may have started to reveal or hide: its refraction source follows.
+        self.sync_follow_after_slide();
     }
 
     /// The window model changed its front apps or titles (`Delta::front`) or bars were laid out: every top bar shows the
@@ -1201,6 +1215,7 @@ impl App {
         let model = self.apps.as_ref().map(Tracker::model);
         let guarded = self.guard.is_some();
         let Some(opened) = crate::menus::build(pending, &self.settings, model, guarded) else {
+            self.dock_ui.menu_closed(&mut self.docks);
             return;
         };
         let ctx = crate::menu::Context { host: &self.host, look: self.look() };
@@ -1209,6 +1224,7 @@ impl App {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
             Err(e) => {
                 crate::menus::set_active(None);
+                self.dock_ui.menu_closed(&mut self.docks);
                 log::warn!("menu: {e}");
             }
         }

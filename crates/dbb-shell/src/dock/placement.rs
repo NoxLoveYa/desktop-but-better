@@ -13,6 +13,13 @@ use crate::bar::window::BarWindow;
 use crate::bar::{Piece, Rect};
 use crate::monitors::MonitorDesc;
 
+/// Whether the dock of this mode is an app bar (docs/shell-design.md 4 table): only `reserve`. `overlay` floats over
+/// maximised windows and `autohide` is `overlay` plus our own reveal (`ABM_SETAUTOHIDEBAREX` is never called): in both
+/// the dock leaves the registration (`ABM_REMOVE`) and floats in the strip it would have had; the top bars stay app bars.
+pub fn reserves(space: DockSpace) -> bool {
+    space == DockSpace::Reserve
+}
+
 /// Reserves the bottom strip on `monitor` (when `dock.space` is `reserve`) and puts the dock window in it, sized for
 /// the placeholder glass. The first call registers the bar, later calls only move or resize. The content (W7a) uses
 /// [`layout_with`].
@@ -36,11 +43,7 @@ pub fn layout_with(
     slide: f32,
 ) -> (Placed, Option<Rect>) {
     let thickness = strip_thickness(dock, dpi);
-    let reserved = dock.space == DockSpace::Reserve;
-    if !reserved && dock.space == DockSpace::Autohide {
-        log::debug!("dock.space = autohide is M3; the dock floats like overlay");
-    }
-    let placed = crate::bar::reserve(bar, monitor.rect, thickness, reserved);
+    let placed = crate::bar::reserve(bar, monitor.rect, thickness, reserves(dock.space));
     let mut strip = None;
     if let Placed::Strip { rect, .. } = placed {
         strip = Some(rect);
@@ -83,6 +86,17 @@ mod tests {
 
     fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
         Rect { left: l, top: t, right: rr, bottom: b }
+    }
+
+    #[test]
+    fn only_reserve_is_an_app_bar_and_the_other_modes_float_in_the_strip_they_would_have_had() {
+        assert!(reserves(DockSpace::Reserve));
+        assert!(!reserves(DockSpace::Overlay) && !reserves(DockSpace::Autohide));
+        // Not registered: the strip is cut from the whole monitor, so the window sits where it does in `reserve` with
+        // nothing else on that edge.
+        let monitor = r(0, 0, 2560, 1440);
+        let strip = crate::appbar::cut(crate::bar::Edge::Bottom, monitor, 85);
+        assert_eq!(strip, r(0, 1355, 2560, 1440));
     }
 
     #[test]

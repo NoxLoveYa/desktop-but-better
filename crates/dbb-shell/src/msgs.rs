@@ -213,6 +213,11 @@ pub fn post_cursor() {
     post(WM_APP_CURSOR, 0, 0);
 }
 
+/// A popup closed (`popup::Host::close`): an auto-hiding dock that its menu held open lets go (`dock::wm::POPUP_CLOSED`).
+pub fn post_popup_closed() {
+    post(crate::dock::wm::POPUP_CLOSED, 0, 0);
+}
+
 /// Handlers are waiting after a bounded replay (see [`WM_APP_WAKE`]). One message at most is in flight (a wake that is
 /// already queued runs the rest); `false` when it could not be posted: the next message that arrives runs them.
 pub fn post_wake() -> bool {

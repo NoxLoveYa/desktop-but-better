@@ -1,0 +1,308 @@
+//! `dock.space = autohide` (docs/shell-design.md 4, M3): the dock is not an app bar and hides itself.
+//!
+//! Not `ABM_SETAUTOHIDEBAREX`: explorer's auto-hide taskbar owns the bottom slot while the guard runs, and the call is
+//! never made on an edge we do not own. The dock floats like `overlay` and reveals itself:
+//!
+//! - hidden, it is slid below the monitor's bottom edge ([`placement::slid`](super::placement::slid), the slide of
+//!   W13) and takes no input; a 1 px topmost [`trigger`](super::trigger) window along the bottom edge of the monitor
+//!   is the only window of ours there;
+//! - the cursor entering the trigger (`WM_MOUSEMOVE`, once per entry) reveals it; the trigger and the dock both count
+//!   as "over";
+//! - when the cursor is neither over the trigger nor the dock, and nothing holds the dock (a drag of a pinned icon, one
+//!   of its menus), it hides [`LEAVE_MS`] later (one one-shot timer for all docks).
+//!
+//! [`Machine`] is the pure rule: it takes what happened (`over`, `hold`, the timer, the end of the slide) and answers
+//! with an [`Out`]: where the slide goes and what to do with the timer. `ui.rs` does the rest. Nothing wakes up while
+//! the dock is hidden and the cursor is elsewhere: the trigger window gets no message then.
+//!
+//! Not done (macOS reveals for a bouncing icon): the dock does not reveal itself for an app that wants attention or
+//! starts; the user's own click is what starts apps, and the dock is revealed then.
+
+use dbb_config::DockSpace;
+
+use crate::bar::Rect;
+
+/// The cursor left the trigger and the dock: the dock hides this long after (docs/shell-design.md 4).
+pub const LEAVE_MS: u32 = 400;
+
+/// The slide value of a hidden dock (see `placement::slid`).
+pub const HIDDEN: f32 = 1.0;
+/// The slide value of a shown dock.
+pub const SHOWN: f32 = 0.0;
+
+/// Whether the dock of this mode hides itself.
+pub fn enabled(space: DockSpace) -> bool {
+    space == DockSpace::Autohide
+}
+
+/// Where the dock is on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Below the monitor's edge; takes no input.
+    Hidden,
+    /// Sliding up.
+    Revealing,
+    Shown,
+    /// Sliding down.
+    Hiding,
+}
+
+/// What the owner does with the leave timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timer {
+    /// Nothing changes.
+    Keep,
+    /// (Re)start the one-shot: [`LEAVE_MS`].
+    Arm,
+    Cancel,
+}
+
+/// What the machine asks for after an event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Out {
+    /// Start the slide to this value ([`SHOWN`] or [`HIDDEN`]).
+    pub slide: Option<f32>,
+    pub timer: Timer,
+}
+
+impl Out {
+    const NONE: Out = Out { slide: None, timer: Timer::Keep };
+}
+
+/// The rule of one dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Machine {
+    phase: Phase,
+    /// The cursor is over the trigger or the dock.
+    over: bool,
+    /// Something keeps the dock open: a drag, a menu of the dock.
+    held: bool,
+    /// The leave timer runs.
+    armed: bool,
+}
+
+impl Machine {
+    /// A dock that starts hidden (a new dock in this mode) or shown (the mode was switched on while it was there: it hides
+    /// when the cursor is not on it, see [`Machine::settle`]).
+    pub fn new(hidden: bool) -> Self {
+        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Nothing of the dock is on the screen: it takes no input and its refraction source stays paused.
+    pub fn is_hidden(&self) -> bool {
+        self.phase == Phase::Hidden
+    }
+
+    /// The dock is at rest on the screen (not sliding, not hidden): refraction may run.
+    pub fn is_settled_shown(&self) -> bool {
+        self.phase == Phase::Shown
+    }
+
+    fn wants_shown(&self) -> bool {
+        self.over || self.held
+    }
+
+    /// The rule after any input has changed.
+    fn step(&mut self) -> Out {
+        let want = self.wants_shown();
+        match self.phase {
+            Phase::Hidden | Phase::Hiding if want => {
+                self.phase = Phase::Revealing;
+                self.armed = false;
+                Out { slide: Some(SHOWN), timer: Timer::Cancel }
+            }
+            Phase::Hidden | Phase::Hiding => Out::NONE,
+            Phase::Revealing | Phase::Shown if want && self.armed => {
+                self.armed = false;
+                Out { slide: None, timer: Timer::Cancel }
+            }
+            Phase::Revealing | Phase::Shown if !want && !self.armed => {
+                self.armed = true;
+                Out { slide: None, timer: Timer::Arm }
+            }
+            Phase::Revealing | Phase::Shown => Out::NONE,
+        }
+    }
+
+    /// After the mode was switched on for a dock that is shown: starts the leave timer when nothing holds it.
+    pub fn settle(&mut self) -> Out {
+        self.step()
+    }
+
+    /// The cursor entered or left the trigger window or the dock window.
+    pub fn over(&mut self, over: bool) -> Out {
+        self.over = over;
+        self.step()
+    }
+
+    /// A drag or a menu of the dock began (`true`) or ended.
+    pub fn hold(&mut self, held: bool) -> Out {
+        self.held = held;
+        self.step()
+    }
+
+    /// The leave timer fired.
+    pub fn timer(&mut self) -> Out {
+        self.armed = false;
+        if matches!(self.phase, Phase::Revealing | Phase::Shown) && !self.wants_shown() {
+            self.phase = Phase::Hiding;
+            return Out { slide: Some(HIDDEN), timer: Timer::Keep };
+        }
+        self.step()
+    }
+
+    /// The slide ended where it was going (at once when animations are off).
+    pub fn done(&mut self) -> Out {
+        self.phase = match self.phase {
+            Phase::Revealing => Phase::Shown,
+            Phase::Hiding => Phase::Hidden,
+            other => other,
+        };
+        self.step()
+    }
+}
+
+/// The trigger: 1 px high along the bottom edge of `monitor`, as wide as the dock window `window` (at rest), clamped to
+/// the monitor.
+pub fn trigger_rect(window: Rect, monitor: Rect) -> Rect {
+    Rect { left: window.left.max(monitor.left), top: monitor.bottom - 1, right: window.right.min(monitor.right), bottom: monitor.bottom }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
+        Rect { left: l, top: t, right: rr, bottom: b }
+    }
+
+    const REVEAL: Out = Out { slide: Some(SHOWN), timer: Timer::Cancel };
+    const ARM: Out = Out { slide: None, timer: Timer::Arm };
+    const CANCEL: Out = Out { slide: None, timer: Timer::Cancel };
+
+    #[test]
+    fn a_hidden_dock_stays_put_until_the_cursor_is_on_the_trigger() {
+        let mut m = Machine::new(true);
+        assert!(m.is_hidden());
+        assert_eq!(m.over(false), Out::NONE, "nothing wakes it");
+        assert_eq!(m.hold(false), Out::NONE);
+        assert_eq!(m.over(true), REVEAL);
+        assert_eq!(m.phase(), Phase::Revealing);
+        assert!(!m.is_hidden() && !m.is_settled_shown());
+    }
+
+    #[test]
+    fn reveal_then_leave_arms_the_timer_and_the_timer_hides() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        assert_eq!(m.done(), Out::NONE, "the cursor is still there: shown, no timer");
+        assert!(m.is_settled_shown());
+        assert_eq!(m.over(false), ARM);
+        assert_eq!(m.over(false), Out::NONE, "armed once");
+        assert_eq!(m.timer(), Out { slide: Some(HIDDEN), timer: Timer::Keep });
+        assert_eq!(m.phase(), Phase::Hiding);
+        assert_eq!(m.done(), Out::NONE);
+        assert!(m.is_hidden());
+    }
+
+    #[test]
+    fn coming_back_before_the_timer_cancels_it() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        m.done();
+        assert_eq!(m.over(false), ARM);
+        assert_eq!(m.over(true), CANCEL);
+        assert_eq!(m.over(true), Out::NONE);
+        // A timer that fires anyway (it was already queued) finds the cursor there: nothing hides.
+        assert_eq!(m.timer(), Out::NONE);
+        assert_eq!(m.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn coming_back_while_it_hides_turns_it_around() {
+        let mut m = Machine::new(false);
+        assert_eq!(m.settle(), ARM);
+        assert_eq!(m.timer().slide, Some(HIDDEN));
+        assert_eq!(m.phase(), Phase::Hiding);
+        assert_eq!(m.over(true), REVEAL, "back up from where it is");
+        assert_eq!(m.phase(), Phase::Revealing);
+        assert_eq!(m.done(), Out::NONE);
+        assert!(m.is_settled_shown());
+    }
+
+    #[test]
+    fn leaving_during_the_reveal_arms_the_timer_at_once() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        assert_eq!(m.over(false), ARM, "still sliding up: the leave time counts already");
+        assert_eq!(m.done(), Out::NONE, "armed already");
+        assert!(m.is_settled_shown());
+        assert_eq!(m.timer().slide, Some(HIDDEN));
+    }
+
+    #[test]
+    fn a_drag_or_a_menu_holds_the_dock_open_when_the_cursor_is_away() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        m.done();
+        assert_eq!(m.hold(true), Out::NONE);
+        assert_eq!(m.over(false), Out::NONE, "held: no timer");
+        assert_eq!(m.hold(false), ARM, "the hold ends away from the dock: the leave time starts then");
+        // A hold that begins while the timer runs cancels it.
+        assert_eq!(m.hold(true), CANCEL);
+        assert_eq!(m.timer(), Out::NONE, "a late timer does not hide a held dock");
+        assert!(m.is_settled_shown());
+    }
+
+    #[test]
+    fn a_hold_ending_over_the_dock_starts_nothing() {
+        let mut m = Machine::new(true);
+        m.over(true);
+        m.done();
+        m.hold(true);
+        assert_eq!(m.hold(false), Out::NONE, "the cursor is over the dock");
+    }
+
+    #[test]
+    fn a_dock_switched_into_the_mode_hides_unless_the_cursor_is_on_it() {
+        let mut away = Machine::new(false);
+        assert_eq!(away.settle(), ARM);
+        let mut on = Machine::new(false);
+        on.over(true);
+        assert_eq!(on.settle(), Out::NONE, "over it, nothing to do");
+        let mut held = Machine::new(false);
+        held.hold(true);
+        assert_eq!(held.settle(), Out::NONE);
+    }
+
+    #[test]
+    fn a_hold_on_a_hidden_dock_reveals_it() {
+        let mut m = Machine::new(true);
+        assert_eq!(m.hold(true), REVEAL);
+    }
+
+    #[test]
+    fn done_means_the_phase_that_was_running() {
+        let mut m = Machine::new(false);
+        assert_eq!(m.done(), ARM, "nothing was sliding; the rule still holds");
+        assert_eq!(m.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn only_autohide_hides() {
+        assert!(enabled(DockSpace::Autohide));
+        assert!(!enabled(DockSpace::Reserve) && !enabled(DockSpace::Overlay));
+    }
+
+    #[test]
+    fn the_trigger_is_one_pixel_along_the_monitor_bottom_as_wide_as_the_dock() {
+        let monitor = r(-2560, 0, 0, 1440);
+        assert_eq!(trigger_rect(r(-1500, 1300, -900, 1440), monitor), r(-1500, 1439, -900, 1440));
+        // A dock window wider than the monitor is clamped to it.
+        assert_eq!(trigger_rect(r(-3000, 1300, 100, 1440), monitor), r(-2560, 1439, 0, 1440));
+    }
+}
