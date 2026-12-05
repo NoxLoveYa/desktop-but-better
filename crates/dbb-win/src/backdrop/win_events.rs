@@ -287,6 +287,8 @@ unsafe extern "system" fn on_win_event(
 
 /// Message that carries a command to the hook thread (`wparam` is the command).
 const WM_COMMAND_FOR_HOOK: u32 = WM_APP + 7;
+/// Message that takes the hooks off (`wparam` 0) or puts them on again (`wparam` 1).
+const WM_HOOKS_FOR_HOOK: u32 = WM_APP + 8;
 
 /// Posts `command` to the hook thread `thread_id` (what [`WinEventWatcher::post`] does, for a
 /// thread that only has the id: the animation clock). False when the thread has no message queue.
@@ -343,6 +345,15 @@ impl WinEventWatcher {
         post_command(self.thread_id, command);
     }
 
+    /// Takes the hooks off (`false`) or puts them on again (`true`), on the hook thread, in order with the commands
+    /// posted before and after. With the hooks off the thread has nothing to wake for: a mirror that is suspended
+    /// (a fullscreen app) does not look at window events, so it should not be woken by them. Only for a watcher of
+    /// [`Scope::All`]; a [`Scope::Foreground`] one ignores it.
+    pub fn set_hooks(&self, on: bool) {
+        // SAFETY: a plain call with values only; it fails when the thread is gone.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_HOOKS_FOR_HOOK, WPARAM(usize::from(on)), LPARAM(0)) };
+    }
+
     /// Unhooks and joins the thread. Safe to call twice.
     pub fn stop(&mut self) {
         if let Some(t) = self.thread.take() {
@@ -384,16 +395,17 @@ where
         Scope::All => &all_ranges,
         Scope::Foreground => &all_ranges[..1],
     };
-    let hooks: Vec<HWINEVENTHOOK> = ranges
-        .iter()
-        .map(|&(lo, hi)| {
-            // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this
-            // thread's `STATE`; out-of-context hooks run it from this thread's message loop.
-            unsafe {
-                SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT)
-            }
-        })
-        .collect();
+    let install = || -> Vec<HWINEVENTHOOK> {
+        ranges
+            .iter()
+            .map(|&(lo, hi)| {
+                // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this
+                // thread's `STATE`; out-of-context hooks run it from this thread's message loop.
+                unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT) }
+            })
+            .collect()
+    };
+    let mut hooks = install();
     let unhook = |hooks: &[HWINEVENTHOOK]| {
         unhook_all(hooks);
         if let Some(f) = FOLLOW.with(|f| f.borrow_mut().take()) {
@@ -426,6 +438,21 @@ where
                     }
                 }
             });
+            continue;
+        }
+        if msg.hwnd.0.is_null() && msg.message == WM_HOOKS_FOR_HOOK {
+            // A foreground-scoped watcher follows one thread and has no use for this.
+            if scope == Scope::All {
+                if msg.wParam.0 == 0 {
+                    unhook_all(&hooks);
+                    hooks.clear();
+                } else if hooks.is_empty() {
+                    hooks = install();
+                    if hooks.iter().any(|h| h.0.is_null()) {
+                        log::warn!("win events: the hooks could not be put on again; window events are lost");
+                    }
+                }
+            }
             continue;
         }
         // SAFETY: `msg` was filled by `GetMessageW`.
@@ -475,6 +502,32 @@ mod tests {
         watcher.post(7);
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(7));
         watcher.stop();
+        watcher.stop();
+    }
+
+    #[test]
+    fn the_hooks_can_go_off_and_on_again_between_commands_and_the_thread_still_stops() {
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = WinEventWatcher::start(move || {
+            Ok(move |event: Event| {
+                if let Event::Command(c) = event {
+                    let _ = tx.send(c);
+                }
+            })
+        })
+        .expect("hook thread");
+        // Commands and hook switches arrive in the order they were posted.
+        watcher.post(1);
+        watcher.set_hooks(false);
+        watcher.set_hooks(false);
+        watcher.post(2);
+        watcher.set_hooks(true);
+        watcher.set_hooks(true);
+        watcher.post(3);
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!((rx.recv_timeout(wait), rx.recv_timeout(wait), rx.recv_timeout(wait)), (Ok(1), Ok(2), Ok(3)));
+        // Off at the end: the thread still ends.
+        watcher.set_hooks(false);
         watcher.stop();
     }
 

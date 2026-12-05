@@ -276,6 +276,39 @@ minimum.
      the pixel gate, the capture device and the wgpu allocator (flat after 40 switches) do not. It is paid at every session start: a
      switch to refraction, a resume after a fullscreen app, a resize of the region. Open: keep one session alive across a stop (the
      mirror window with its thumbnails removed produces no frames), a larger change.
+   **Follow-up (branch `m2-session`): fullscreen fixed, mode switch not.** The mirror keeps its capture session while it is
+   suspended (`WindowFeed::pause` / `resume`, `mirror.rs`): the tracker drops its thumbnails and its WinEvent hooks go
+   (`WinEventWatcher::set_hooks`), the mirror window shrinks to 1x1 (an empty window makes no frame), the ring is kept; the
+   resume waits for the thumbnails (one tracker acknowledgement and one `DwmFlush`, no session), lets the feed handle frames and
+   gives the window its size back. That change of size is what makes the first frame: a frame pool delivers nothing while its
+   window does not change (measured on a cloaked window: opacity, move, hide and show give no frame; a size change does, at the size
+   of the pool's buffers), and a `Recreate` is no change. Release build, standalone with a temp `LOCALAPPDATA`,
+   `glass.mode = "refraction"`, dock only, a borderless 2560x1440 test window brought to the foreground for 3 s and hidden, 60
+   times (60 of 60 `fullscreen app on` in the log), then 60 switches 1 s apart (30 source starts); `\GPU Process Memory(pid_*)\Dedicated
+   Usage` of `dbb-shell`:
+
+   | | before (`fc62b10`) | after |
+   |---|---|---|
+   | 60 fullscreen cycles: GPU dedicated | 56.04 to 90.54 MB (**+34.5**, 0.57 per cycle, linear) | 56.48 to 57.10 MB (**+0.6**, in the first 10 cycles, then flat) |
+   | 60 fullscreen cycles: handles / threads | 844 to 834 / 39 to 33 | 847 to 840 / 39 to 32 |
+   | 60 mode switches: GPU dedicated | 90.54 to 107.98 MB (+17.4) | 57.10 to 75.23 MB (+18.1) |
+   | 60 mode switches: handles | 834 to 852 (+18, then flat) | 840 to 863 (+23, then flat) |
+
+   The suspend gate of the spike (`live-backdrop --test fullscreen`) passes with this: 10 of 10 cycles live again, the first live
+   frame 17.1 ms (p50) and 20.6 ms (max) after the window is gone, 0 frames and 0 presents while it covers the monitor. At `fc62b10` it
+   fails: the spike's source wrapper never called `poll_start` (the resume became a worker job in `0c6ce4e`; fixed in
+   `sources/mirror.rs`), and the old code made 0 to 3 frames per cycle while the window was up. `--test drag --fps-cap 60` is as
+   before (116 of 360 reach B, p95 4, max 5 frames; it fails under the cap, as it must).
+   *Tried and not kept.* (1) `Recreate` of the pool for a new region size instead of a new session: it leaks as much as a session
+   (60 rounds of `Recreate` plus a window resize: +13.1 MB; 60 rounds of a new session: +13.1 MB), and in the product it also
+   left handles, threads and ALPC ports behind (about +2.7 handles per start). A new size still makes a new session. (2) Parking
+   the mirror with its session across a switch to dwm (like the device pool, 60 s): it works (32 parked, 31 reused in 60 switches,
+   handles flat at 846 to 848) but the GPU memory grows as before (+19.6 MB): at the switch back the shell asks for a region of
+   508x145 (grow 16) and one draw later for 588x225 (grow 56), so two sessions are made anyway, and the parked mirror keeps its
+   capture device's driver thread (72 wake-ups a second) alive for the 60 s. What would make it pay, in the shell: the region
+   at the resume equal to the parked one, and the switch to dwm not resizing the source first (`apply_settings` relayouts, which
+   changes `grow`, before `sync_refraction` tells the window the setting went off: a session is made for the dying source at
+   every switch, one of the three per round trip). Not done here.
 2. **Cold start blocks the UI thread 17.8 s.** With cold driver caches the GPU warm-up thread takes 17.5 s in adapter enumeration;
    after 4 s the windows "make their own device" on the UI thread and wait for the same slow call (`Render::new ... 17749 ms`, WARN
    `handler of message 0x113/0x6 took 17765 ms`). Four warm starts show none. The owner's own profile is warm, so this is probably
