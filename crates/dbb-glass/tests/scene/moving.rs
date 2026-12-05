@@ -173,3 +173,36 @@ fn a_blur_change_still_rebuilds_the_chain() {
     assert_eq!(differing(&out, &fresh(&ctx, &blurrier)), 0);
     ctx.no_errors();
 }
+
+#[test]
+fn a_reserve_beyond_the_canvas_is_clamped_to_it() {
+    let ctx = Ctx::new();
+    let first = glass([320, 180], 2.0, false);
+    let (mut scene, target) = ctx.composite_scene(&ctx.backdrop);
+    let id = scene.insert(0, ItemKind::Glass(first));
+    // Far larger than any texture the device can make: without the clamp the chain would ask for it.
+    scene.reserve_glass(id, [1_000_000, 1_000_000]);
+    ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+    assert_eq!(scene.stats().textures_created, 2);
+    ctx.no_errors();
+}
+
+#[test]
+fn a_glass_without_blur_moves_without_a_chain() {
+    let ctx = Ctx::new();
+    let first = glass([320, 180], 0.0, false);
+    let (mut scene, target) = ctx.composite_scene(&ctx.backdrop);
+    let id = scene.insert(0, ItemKind::Glass(first.clone()));
+    ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+    for centre in [[300, 170], [310, 175]] {
+        scene.set_glass(id, &GlassItem { centre, ..first.clone() });
+        ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+        let stats = scene.stats();
+        assert_eq!(
+            (stats.textures_created, stats.blur_retargeted),
+            (0, 0),
+            "{centre:?}: no chain to move, and none is counted"
+        );
+    }
+    ctx.no_errors();
+}

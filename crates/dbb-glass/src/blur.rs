@@ -621,8 +621,9 @@ impl BlurChain {
     /// decimated pixels) of [`output`](Self::output). A region beyond the reserve rebuilds
     /// the chain once with a reserve that holds it.
     ///
-    /// Write before the frame is submitted: like every `write_buffer`, the new uniforms are
-    /// seen by the commands submitted after the call, not by earlier ones.
+    /// Call it before encoding the frame that uses the new region, and submit after: like
+    /// every `write_buffer`, the new uniforms are seen by the commands submitted after the
+    /// call, not by earlier ones.
     pub fn set_region(&mut self, gpu: &Gpu, region: Rect) -> RegionUpdate {
         self.set_region_reserving(gpu, region, [0, 0])
     }
