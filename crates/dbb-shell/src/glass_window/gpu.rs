@@ -20,7 +20,7 @@ use std::sync::{
 
 use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, PrepareStats, Quad, RectF, Scene, SceneOutput};
 use dbb_win::{
-    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuHandles},
+    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles},
     comp::OverlayTarget,
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
@@ -562,6 +562,9 @@ pub struct Render {
     id: usize,
     /// Refraction: the canvas is the live backdrop texture (the window grown by `grow`), not the overlay's empty one.
     refraction: Option<Refracting>,
+    /// The newest source frame of the ring, not yet copied into `backdrop`: the copy is recorded into the encoder of the
+    /// next frame, so a frame costs one GPU submit and not two. A newer frame replaces it unread.
+    pending: Option<GpuFrame>,
     /// Counts the canvas textures made: a read of an older one is stale.
     epoch: u64,
     /// The luma read in flight (one at a time) and the buffer of the last one, kept for the next.
@@ -731,6 +734,7 @@ impl Render {
             items: Items::default(),
             id,
             refraction: None,
+            pending: None,
             epoch: 0,
             readback: None,
             read_buffer: None,
@@ -774,6 +778,7 @@ impl Render {
         let canvas = Self::canvas_of(self.size, grow);
         self.backdrop = shared.device.gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
         self.epoch += 1;
+        self.pending = None;
         self.scene.set_backdrop(&self.backdrop);
         let origin = [grow as i32; 2];
         self.scene.set_output(SceneOutput::Layer { origin, size: self.size, clear: clear() });
@@ -795,15 +800,17 @@ impl Render {
         self.backdrop = shared.device.gpu.target("dbb-shell overlay canvas", self.size[0], self.size[1]);
         self.epoch += 1;
         self.readback = None;
+        self.pending = None;
         self.scene.set_backdrop(&self.backdrop);
         self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size: self.size, clear: clear() });
         self.items.reset_glass(&mut self.scene);
         shared.device.set_present_mode(&mut self.surface, PresentRequest::AutoVsync);
     }
 
-    /// Copies a source frame into the backdrop texture (a GPU copy for a frame of the shared ring, ordered by its fences;
-    /// `write_texture` for a CPU frame) and asks for a frame. `false` when the frame cannot be used.
-    pub fn upload(&mut self, mut frame: BackdropFrame) -> bool {
+    /// Takes a source frame as the backdrop and asks for a frame. A frame of the shared ring is copied into the backdrop
+    /// texture by the next [`present`](Self::present), inside its submit (ordered by the ring's fences) and a newer one
+    /// replaces it before that; a CPU frame goes through `write_texture` now. `false` when the frame cannot be used.
+    pub fn upload(&mut self, frame: BackdropFrame) -> bool {
         let Some(refracting) = self.refraction.as_mut() else { return false };
         let shared = self.shared.clone();
         let gpu = &shared.device.gpu;
@@ -811,34 +818,52 @@ impl Render {
         if [w, h] != [self.backdrop.width(), self.backdrop.height()] {
             return false;
         }
-        let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-        match &mut frame.data {
+        match frame.data {
             FrameData::Cpu(bgra) => {
+                let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
                 gpu.queue.write_texture(
                     self.backdrop.as_image_copy(),
-                    bgra,
+                    &bgra,
                     wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
                     extent,
                 );
+                // A CPU frame is newer than the ring frame it follows: that one must not land over it.
+                self.pending = None;
             }
-            FrameData::Gpu(slot) => {
-                // The next submit waits for the capture device's copy, runs ours, then signals that the slot is free.
-                if let Err(e) = slot.wait_for_capture(&gpu.queue) {
-                    log::warn!("refraction: {e}");
-                    return false;
-                }
-                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
-                encoder.copy_texture_to_texture(slot.texture().as_image_copy(), self.backdrop.as_image_copy(), extent);
-                if let Err(e) = slot.done_reading(&gpu.queue) {
-                    log::warn!("refraction: {e}");
-                    return false;
-                }
-                gpu.queue.submit([encoder.finish()]);
-            }
+            FrameData::Gpu(slot) => self.pending = Some(slot),
         }
         refracting.has_frame = true;
         self.scene.backdrop_changed();
         true
+    }
+
+    /// Records the copy of the pending ring frame into `encoder`, whose submit must come next; returns the frame, which
+    /// goes back to the ring when it is dropped after that submit.
+    fn record_pending(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<GpuFrame> {
+        let mut slot = self.pending.take()?;
+        let queue = &self.shared.device.gpu.queue;
+        let extent = wgpu::Extent3d { width: self.backdrop.width(), height: self.backdrop.height(), depth_or_array_layers: 1 };
+        match slot.copy_to(queue, encoder, self.backdrop.as_image_copy(), extent) {
+            Ok(()) => Some(slot),
+            Err(e) => {
+                log::warn!("refraction: {e}");
+                None
+            }
+        }
+    }
+
+    /// Copies the pending ring frame into the backdrop texture now, in a submit of its own: for what reads the texture
+    /// before the next frame is drawn.
+    fn flush_pending(&mut self) {
+        if self.pending.is_none() {
+            return;
+        }
+        let shared = self.shared.clone();
+        let gpu = &shared.device.gpu;
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
+        let held = self.record_pending(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        drop(held);
     }
 
     /// Starts reading canvas rectangles `[x, y, w, h]` back to the CPU (for the scheme's luma): one encoder copies
@@ -849,6 +874,8 @@ impl Render {
         if self.readback.is_some() || !self.refraction.as_ref().is_some_and(|r| r.has_frame) {
             return false;
         }
+        // The read must see the frame the glass shows, not the one before it.
+        self.flush_pending();
         let gpu = &self.shared.device.gpu;
         self.readback = begin_read(gpu, &self.backdrop, rects, &mut self.read_buffer, self.epoch);
         self.readback.is_some()
@@ -904,6 +931,7 @@ impl Render {
         self.size = size;
         self.epoch += 1;
         self.readback = None;
+        self.pending = None;
         match &mut self.refraction {
             // The window changed size under a live backdrop: the texture must be the source's new region, which the
             // owner sends the frames of after it handed over again. Until then nothing is drawn.
@@ -972,8 +1000,11 @@ impl Render {
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // The backdrop copy first, in the same submit as the draw that reads it.
+        let held = self.record_pending(&mut encoder);
         self.scene.encode_layer(&mut encoder, &view, None);
         gpu.queue.submit([encoder.finish()]);
+        drop(held);
         gpu.queue.present(frame);
         Ok(Outcome::Drawn)
     }

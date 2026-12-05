@@ -142,6 +142,11 @@ impl App {
                 self.shared.glass_frames.load(Ordering::SeqCst),
                 self.shared.source_frames.load(Ordering::SeqCst)
             );
+            let passes = run.glass.timer().latest();
+            if !passes.is_empty() {
+                let list: Vec<String> = passes.iter().map(|(name, us)| format!("{name} {us:.1} us")).collect();
+                println!("GPU time of the last timed glass frame: {}", list.join(", "));
+            }
         }
         if self.registry.ever_failed() {
             println!("A1 FAILED: a window of ours has a display affinity");

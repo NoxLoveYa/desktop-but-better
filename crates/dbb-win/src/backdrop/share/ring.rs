@@ -440,7 +440,7 @@ impl SharedRing {
 
 /// A captured frame in GPU memory: one slot of the ring, owned by the glass until it is dropped.
 ///
-/// Reading it is: [`wait_for_capture`](Self::wait_for_capture), a copy from
+/// Reading it is [`copy_to`](Self::copy_to), or: [`wait_for_capture`](Self::wait_for_capture), a copy from
 /// [`texture`](Self::texture), [`done_reading`](Self::done_reading), then `queue.submit`. The slot
 /// goes back to the writer when the frame is dropped, so drop it after the submit.
 pub struct GpuFrame {
@@ -479,6 +479,22 @@ impl GpuFrame {
             .ok_or(BackdropError::Unsupported("the glass queue is not a DX12 queue"))?;
         hal.add_wait_fence(self.ring.fence_a.clone(), self.ready);
         Ok(())
+    }
+
+    /// The whole read of this frame in one call: the next `queue.submit` waits for the capture device, runs the copy of
+    /// `extent` from the slot into `dst` (recorded into `encoder`, which that submit must contain) and signals that the
+    /// slot may be reused. A glass that draws in the same submit pays for one GPU packet less than one that submits the
+    /// copy alone. Submit `encoder` before dropping the frame.
+    pub fn copy_to(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dst: wgpu::TexelCopyTextureInfo<'_>,
+        extent: wgpu::Extent3d,
+    ) -> Result<()> {
+        self.wait_for_capture(queue)?;
+        encoder.copy_texture_to_texture(self.texture().as_image_copy(), dst, extent);
+        self.done_reading(queue)
     }
 
     /// Makes the next `queue.submit` signal fence B once its commands have run, and remembers the
