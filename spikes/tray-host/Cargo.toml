@@ -1,0 +1,11 @@
+[package]
+name = "tray-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike S3 (docs/shell-design.md 6.5, option T1): own a Shell_TrayWnd, parse the Shell_NotifyIcon WM_COPYDATA payload, forward to explorer."
+
+[dependencies]
+windows = { workspace = true }
+image = { workspace = true }
