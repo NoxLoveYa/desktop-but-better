@@ -207,6 +207,10 @@ pub struct TopBar {
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
     /// Shown only on a machine that has a battery.
     pub battery: bool,
+    /// dbb hosts the notification area (experimental, off by default): apps' tray icons show in a glass popover behind a
+    /// chevron in the right group. Needs the shell process to own a window of class `Shell_TrayWnd`
+    /// (`docs/shell-design.md` 6.5).
+    pub tray: bool,
     /// A full-width glass strip behind the bar's content, in the current `glass.mode` (window glass or refraction). Off:
     /// the content sits on the wallpaper.
     pub background: bool,
@@ -306,6 +310,7 @@ impl Default for TopBar {
             volume: true,
             network: true,
             battery: true,
+            tray: false,
             background: false,
             background_opacity: range::TOP_BAR_BACKGROUND_OPACITY.default as u32,
         }

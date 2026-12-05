@@ -1,9 +1,9 @@
 //! The icon table the host keeps (what `Shell_NotifyIcon` calls mean) and the documented `uCallbackMessage` encoding.
 //! Pure: packets in, state and outcomes out.
 
-use crate::payload::{
-    Nid, Packet, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION,
+use super::payload::{
+    Nid, Packet, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETFOCUS, NIM_SETVERSION,
 };
 use std::collections::HashMap;
 
@@ -13,9 +13,16 @@ pub const MAX_ICONS: usize = 4096;
 pub const NOTIFYICON_VERSION: u32 = 3;
 pub const NOTIFYICON_VERSION_4: u32 = 4;
 
+/// `dwState` bits (`NIS_*`): the icon is not shown; the icon handle is shared with the app (not ours to free).
+pub const NIS_HIDDEN: u32 = 0x1;
+pub const NIS_SHAREDICON: u32 = 0x2;
+
 /// Events of the callback message (`WM_*` mouse messages, and `NIN_*` for version 3 and above).
 pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_USER: u32 = 0x0400;
@@ -40,6 +47,7 @@ pub fn key_of(nid: &Nid) -> IconKey {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Icon {
+    pub key: IconKey,
     pub hwnd: isize,
     pub uid: u32,
     /// 0 until `NIM_SETVERSION`.
@@ -48,6 +56,19 @@ pub struct Icon {
     pub hicon: isize,
     pub tip: String,
     pub state: u32,
+    /// The app asked for the standard tooltip (`NIF_SHOWTIP`). Version 4 apps that do not draw their own tip through
+    /// `NIN_POPUPOPEN`; the last call that carried `NIF_TIP` or `NIF_SHOWTIP` decides [U: the shell keeps no such
+    /// documented state across calls].
+    pub show_tip: bool,
+    /// Order of the first add: icons show in the order apps added them.
+    pub seq: u64,
+}
+
+impl Icon {
+    /// `NIS_HIDDEN`: the app keeps the icon out of the notification area.
+    pub fn hidden(&self) -> bool {
+        self.state & NIS_HIDDEN != 0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +90,7 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct IconTable {
     icons: HashMap<IconKey, Icon>,
+    next_seq: u64,
 }
 
 /// Apply the fields the call's flags select to `icon` (`NIM_ADD` and `NIM_MODIFY` share this).
@@ -83,6 +105,9 @@ fn merge(icon: &mut Icon, nid: &Nid) {
     }
     if nid.flags & NIF_TIP != 0 {
         icon.tip = nid.tip.clone();
+    }
+    if nid.flags & (NIF_TIP | NIF_SHOWTIP) != 0 {
+        icon.show_tip = nid.flags & NIF_SHOWTIP != 0;
     }
     // Only the bits named by the mask change; the mask exists from V2.
     if nid.flags & NIF_STATE != 0 {
@@ -101,7 +126,19 @@ impl IconTable {
                 if self.icons.len() >= MAX_ICONS {
                     return Outcome::TableFull;
                 }
-                let mut icon = Icon { hwnd: 0, uid: 0, version: 0, callback_msg: 0, hicon: 0, tip: String::new(), state: 0 };
+                self.next_seq += 1;
+                let mut icon = Icon {
+                    key: key.clone(),
+                    hwnd: 0,
+                    uid: 0,
+                    version: 0,
+                    callback_msg: 0,
+                    hicon: 0,
+                    tip: String::new(),
+                    state: 0,
+                    show_tip: false,
+                    seq: self.next_seq,
+                };
                 merge(&mut icon, &p.nid);
                 self.icons.insert(key, icon);
                 Outcome::Added
@@ -139,7 +176,6 @@ impl IconTable {
         }
     }
 
-    #[cfg(test)]
     pub fn get(&self, key: &IconKey) -> Option<&Icon> {
         self.icons.get(key)
     }
@@ -148,10 +184,48 @@ impl IconTable {
         self.icons.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.icons.is_empty()
+    }
+
     /// Icons in a stable order (by window, then id).
     pub fn sorted(&self) -> Vec<&Icon> {
         let mut v: Vec<&Icon> = self.icons.values().collect();
         v.sort_by_key(|i| (i.hwnd, i.uid));
+        v
+    }
+
+    /// Icons in the order apps added them (the order the notification area shows them in).
+    pub fn ordered(&self) -> Vec<&Icon> {
+        let mut v: Vec<&Icon> = self.icons.values().collect();
+        v.sort_by_key(|i| i.seq);
+        v
+    }
+
+    /// The icons that are shown: [`ordered`](Self::ordered) without `NIS_HIDDEN` ones.
+    pub fn visible(&self) -> Vec<&Icon> {
+        let mut v = self.ordered();
+        v.retain(|i| !i.hidden());
+        v
+    }
+
+    /// Removes the icons of window `hwnd` (an app that went away without `NIM_DELETE`). Returns how many.
+    pub fn remove_window(&mut self, hwnd: isize) -> usize {
+        self.retain(|i| i.hwnd != hwnd)
+    }
+
+    /// Keeps the icons `keep` says yes to. Returns how many were removed.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Icon) -> bool) -> usize {
+        let before = self.icons.len();
+        self.icons.retain(|_, i| keep(i));
+        before - self.icons.len()
+    }
+
+    /// The distinct window handles of the icons, sorted.
+    pub fn windows(&self) -> Vec<isize> {
+        let mut v: Vec<isize> = self.icons.values().map(|i| i.hwnd).collect();
+        v.sort_unstable();
+        v.dedup();
         v
     }
 }
@@ -169,11 +243,49 @@ pub fn callback_params(version: u32, event: u32, uid: u32, x: i32, y: i32) -> (u
     }
 }
 
+/// A mouse button of a click on a tray icon.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Left,
+    Right,
+}
+
+/// How a click reaches the app: the callback events to post, in order, for a *release* on an icon.
+///
+/// Version 0 to 3 (the mouse messages themselves): left = `WM_LBUTTONDOWN`, `WM_LBUTTONUP`; the second click of a double
+/// click = `WM_LBUTTONDBLCLK`, `WM_LBUTTONUP`; right = `WM_RBUTTONDOWN`, `WM_RBUTTONUP`. Version 4 [documented,
+/// NOTIFYICONDATA `uVersion`]: left = `NIN_SELECT`, right = `WM_CONTEXTMENU`, and no double click event [U: whether the
+/// shell also sends the raw mouse messages to a version 4 icon is not documented; we send only what the page lists].
+pub fn click_events(version: u32, button: Button, double: bool) -> Vec<u32> {
+    match (version >= NOTIFYICON_VERSION_4, button, double) {
+        (true, Button::Left, _) => vec![NIN_SELECT],
+        (true, Button::Right, _) => vec![WM_CONTEXTMENU],
+        (false, Button::Left, false) => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
+        (false, Button::Left, true) => vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP],
+        (false, Button::Right, _) => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
+    }
+}
+
+/// The events of a key on the focused icon: Enter or Space selects (`NIN_KEYSELECT` for version 4, a left click before),
+/// the menu key opens the icon's menu (`WM_CONTEXTMENU` for version 4, a right click before).
+pub fn key_events(version: u32, button: Button) -> Vec<u32> {
+    match (version >= NOTIFYICON_VERSION_4, button) {
+        (true, Button::Left) => vec![NIN_KEYSELECT],
+        (_, b) => click_events(version, b, false),
+    }
+}
+
+/// Whether a hover should also send `NIN_POPUPOPEN` after a short dwell (and `NIN_POPUPCLOSE` when it ends): a version 4
+/// icon that did not ask for the standard tooltip (`NIF_SHOWTIP`) draws its own pop-up on it.
+pub fn wants_popup_events(version: u32, show_tip: bool) -> bool {
+    version >= NOTIFYICON_VERSION_4 && !show_tip
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::payload::synth::{build, Spec};
-    use crate::payload::{parse, Tier, NIF_INFO};
+    use crate::tray::payload::synth::{build, Spec};
+    use crate::tray::payload::{parse, Tier, NIF_INFO};
 
     fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {
         let mut s = Spec { message, ..Spec::default() };
@@ -320,6 +432,99 @@ mod tests {
         // A delete makes room again.
         t.apply(&packet(NIM_DELETE, |s| s.uid = 0));
         assert_eq!(t.apply(&packet(NIM_ADD, |s| s.uid = u32::MAX)), Outcome::Added);
+    }
+
+    #[test]
+    fn an_icon_remembers_its_order_and_a_hidden_state_leaves_the_visible_list() {
+        let mut t = IconTable::default();
+        for (uid, hidden) in [(5u32, false), (2, true), (9, false)] {
+            t.apply(&packet(NIM_ADD, |s| {
+                s.uid = uid;
+                s.flags = NIF_MESSAGE | NIF_STATE;
+                s.state = if hidden { NIS_HIDDEN } else { 0 };
+                s.state_mask = NIS_HIDDEN;
+            }));
+        }
+        assert_eq!(t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 2, 9], "the order of the adds, not the ids");
+        assert_eq!(t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 9]);
+        // The app shows the hidden one later, and hides another: the order does not change.
+        t.apply(&packet(NIM_MODIFY, |s| {
+            s.uid = 2;
+            s.flags = NIF_STATE;
+            s.state = 0;
+            s.state_mask = NIS_HIDDEN;
+        }));
+        t.apply(&packet(NIM_MODIFY, |s| {
+            s.uid = 5;
+            s.flags = NIF_STATE;
+            s.state = NIS_HIDDEN;
+            s.state_mask = NIS_HIDDEN;
+        }));
+        assert_eq!(t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(), [2, 9]);
+        assert_eq!(t.len(), 3);
+        // A delete and a new add: the new one is last.
+        t.apply(&packet(NIM_DELETE, |s| s.uid = 2));
+        t.apply(&packet(NIM_ADD, |s| s.uid = 2));
+        assert_eq!(t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 9, 2]);
+    }
+
+    #[test]
+    fn a_window_that_went_away_takes_its_icons_with_it() {
+        let mut t = IconTable::default();
+        for (hwnd, uid) in [(10isize, 1u32), (10, 2), (20, 1), (30, 1)] {
+            t.apply(&packet(NIM_ADD, |s| {
+                s.hwnd = hwnd;
+                s.uid = uid;
+            }));
+        }
+        assert_eq!(t.windows(), [10, 20, 30]);
+        assert_eq!(t.remove_window(10), 2);
+        assert_eq!(t.remove_window(10), 0);
+        assert_eq!(t.windows(), [20, 30]);
+        // `retain` with a liveness test (the shell asks `IsWindow`).
+        assert_eq!(t.retain(|i| i.hwnd != 30), 1);
+        assert_eq!(t.len(), 1);
+        assert!(!t.is_empty());
+        assert_eq!(t.retain(|_| false), 1);
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn the_standard_tooltip_follows_the_last_call_that_spoke_of_tips() {
+        let mut t = IconTable::default();
+        let add = packet(NIM_ADD, |s| s.flags = NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP);
+        t.apply(&add);
+        let key = key_of(&add.nid);
+        assert!(t.get(&key).unwrap().show_tip);
+        // A modify of only the icon does not speak of tips: unchanged.
+        t.apply(&packet(NIM_MODIFY, |s| s.flags = NIF_ICON));
+        assert!(t.get(&key).unwrap().show_tip);
+        // A modify with a tip and no `NIF_SHOWTIP`: the app draws its own now.
+        t.apply(&packet(NIM_MODIFY, |s| s.flags = NIF_TIP));
+        assert!(!t.get(&key).unwrap().show_tip);
+    }
+
+    #[test]
+    fn click_events_by_version_and_button() {
+        for v in [0, 3] {
+            assert_eq!(click_events(v, Button::Left, false), [WM_LBUTTONDOWN, WM_LBUTTONUP]);
+            assert_eq!(click_events(v, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
+            assert_eq!(click_events(v, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP]);
+        }
+        assert_eq!(click_events(4, Button::Left, false), [NIN_SELECT]);
+        assert_eq!(click_events(4, Button::Left, true), [NIN_SELECT], "version 4 has no double click event");
+        assert_eq!(click_events(4, Button::Right, false), [WM_CONTEXTMENU]);
+        assert_eq!(key_events(4, Button::Left), [NIN_KEYSELECT]);
+        assert_eq!(key_events(4, Button::Right), [WM_CONTEXTMENU]);
+        assert_eq!(key_events(0, Button::Left), [WM_LBUTTONDOWN, WM_LBUTTONUP]);
+        assert_eq!(key_events(3, Button::Right), [WM_RBUTTONDOWN, WM_RBUTTONUP]);
+    }
+
+    #[test]
+    fn popup_events_only_for_version_4_icons_that_draw_their_own_tip() {
+        assert!(wants_popup_events(4, false));
+        assert!(!wants_popup_events(4, true), "the standard tooltip was asked for");
+        assert!(!wants_popup_events(3, false) && !wants_popup_events(0, false));
     }
 
     #[test]

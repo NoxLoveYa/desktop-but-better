@@ -202,6 +202,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
+        tray: r.flag("tray", d.tray),
         background: r.flag("background", d.background),
         background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
     };
@@ -285,6 +286,7 @@ pub fn to_value(s: &Settings) -> Value {
             "volume": s.top_bar.volume,
             "network": s.top_bar.network,
             "battery": s.top_bar.battery,
+            "tray": s.top_bar.tray,
             "background": s.top_bar.background,
             "background_opacity": s.top_bar.background_opacity,
         },
@@ -429,6 +431,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_host_is_off_by_default_and_a_file_can_turn_it_on() {
+        assert!(!Settings::default().top_bar.tray);
+        // A file from before the tray host has no key for it: off.
+        let old = parse(r#"{"top_bar": {"volume": false}}"#).unwrap();
+        assert!(!old.settings.top_bar.tray && old.warnings.is_empty());
+        let on = parse(r#"{"top_bar": {"tray": true}}"#).unwrap();
+        assert!(on.settings.top_bar.tray && on.warnings.is_empty());
+        assert_eq!(parse(&to_json(&on.settings)).unwrap().settings, on.settings, "round trip");
+        assert!(to_json(&on.settings).contains("\"tray\": true"));
+        assert_eq!(changed_keys(&Settings::default(), &on.settings), ["top_bar.tray"]);
+        let bad = parse(r#"{"top_bar": {"tray": 1}}"#).unwrap();
+        assert!(!bad.settings.top_bar.tray && !bad.warnings.is_empty(), "a wrong kind keeps the default and warns");
+    }
+
+    #[test]
     fn the_top_bar_background_is_off_at_70_percent_and_a_file_can_set_both() {
         let d = parse("{}").unwrap().settings.top_bar;
         assert!(!d.background && d.background_opacity == 70);
@@ -481,6 +498,7 @@ mod tests {
             volume: false,
             network: false,
             battery: false,
+            tray: true,
             background: true,
             background_opacity: 35,
         };

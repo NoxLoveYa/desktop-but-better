@@ -9,9 +9,9 @@
 //! ```
 
 mod host;
-mod payload;
-mod policy;
-mod table;
+
+// The parser, the table and the policy moved to dbb-win (the product's tray host uses them); the spike keeps its window.
+use dbb_win::tray::{payload, policy, table};
 
 use payload::synth::{build, mutate, Rng, Spec};
 use payload::{Layout, Tier};
