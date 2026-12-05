@@ -1293,3 +1293,46 @@ cross-capture offset; `--test anim-measure` now puts its stage on the `--monitor
    driver version (one number per monitor in the settings file)?
 4. **Per-kind trims** were fitted at +1.5. If Part 1 changes the common lead by 2.5 frames, LC4 re-checks the trims with the paired
    offsets (hide and close balanced between −1 and −2 on 2026-12-05).
+
+### LC3 owner session (2026-12-05)
+
+Condition `S-idle` only (secondary 2560×1440 at (−2560, 0), 240 Hz, nothing else running; dbb quit during the runs). `S-game` and `P-idle` were
+**skipped on the owner's decision**: the secondary at 240 Hz idle already fails like the primary at 280 Hz did, so the monitor, its refresh rate and
+the load are ruled out as the first-order cause. Logs: `out\lc-S-idle-{cadence,gpu,measure,lead1.5,lead0,lead-1,lead-2}.txt`.
+
+| measurement | result | reads as |
+|---|---|---|
+| `cadence` (d5) | mirror 1394 OS frames handled in the run (278.8/s), 0 dropped; cross-capture offset median 0.00 ms | the two captures agree; the gate's pairing is not the cause |
+| landing (d3 + d4), every lead run | median 7.10 to 7.12 ms (1.70 to 1.71 frames), p10 to p90 7.07 to 7.12 ms; 0 to 8 % ticks without a sample | our pipeline's landing is stable: it does not move with the lead, the run or the kind |
+| `anim-measure`: framed open, opacity half-way | 55.5 ms now, 42.8 ms stored (scale half-way: 65.5 ms now, 37.0 ms stored) | DWM's own curves changed |
+| `anim-measure`: framed hide, opacity half-way | 93.0 ms now, 78.2 ms stored (scale half-way: 88.2 ms now, 72.5 ms stored) | same |
+| `anim-measure`: framed close, thumbnail life | 191.7 ms now, 173.9 ms stored | same |
+
+Lead sweep, worst blurred difference in levels (gate limit 12); `framed` and `dialog` windows, events open / hide / close:
+
+| lead (frames) | framed open | framed hide | framed close | dialog open | dialog hide | dialog close |
+|---|---|---|---|---|---|---|
+| 1.5 (today's default) | 111.5 | 23.5 | 41.2 | 31.5 | 18.6 | 26.1 |
+| 0 | 12.2 | 30.8 | 23.9 | 34.2 | 7.5 | 13.0 |
+| −1 | 8.3 | 14.7 | 18.4 | 6.8 | 6.4 | 6.3 |
+| −2 | 12.7 | 8.2 | 8.7 | 12.3 | 7.6 | 8.1 |
+
+No lead passes every cell: the best lead differs per event (open near −1, hide and close near −2), so one common lead does not fit.
+
+**Conclusion.** Not the monitor, not the refresh rate, not the load (secondary at 240 Hz idle fails like the primary at 280 Hz). Our side is stable
+(landing 7.1 ms in every run, d5 offset 0.00 ms). What moved is **DWM's own animation timing on this Windows build**: its open, hide and close
+curves run 13 to 18 ms later than when the stored curves were recorded. By the decision table of Part 1 this is the row "DWM's animation timeline
+(d2)": **Design A (measured lead) cannot fix it**, because the product has no signal for d2. Do not build LC4.
+
+**Next (owner: later).**
+
+1. Re-record the stored curves on this build (`anim-measure`, the curve store in `dbb-win`, then the anim gate at the default lead).
+2. Possibly a startup check that detects drift: one short probe animation of a window of ours, compared with the stored half-way times; on a
+   drift beyond a few ms, log it and use a per-build lead table (option D) or report it in `dbb --diag`. Not designed yet.
+
+**Spike bug found in this session (fixed).** `anim-measure` printed "stored scale anchor … measured (52725.6, -31.9) px" and "(59662.2, -30.6)" on
+the monitor at x −2560. Cause: the measured boxes are in monitor-local pixels while the rest rectangles and the window rectangle are in screen
+pixels; the two agree only on a monitor at (0, 0), so the anchor fit divided a 2560 px error by `1 − scale`. `analyse` now shifts every measured
+box to screen pixels (`BoxMeasure::to_screen`); test `the_scale_anchor_is_right_on_a_monitor_at_negative_x`. The anchor lines and the
+`tx`/`ty` signals of earlier runs on a secondary monitor left of the primary were wrong (the `framed open tx` and `framed hide tx` fit FAILs of this
+run, rms 2.13 and 1.20 px, probably come from the same error; not re-run); the opacity and scale fits were not affected.

@@ -122,10 +122,46 @@ sign extension, the 952 collision, a 40k-round mutation fuzz and 20k random buff
 `--dry` (200k fuzz rounds), `--selftest` (hidden window of a private class, cross-thread `WM_COPYDATA` of 9 messages, a real `HICON` to PNG, poke; explorer and
 other apps never contacted). The live behaviour of explorer and of real apps is exactly what the owner session answers.
 
-## Guard check (`crates/dbb-taskbar/src/os/windows/wnd.rs`, read, not changed)
+## Guard check (`crates/dbb-taskbar/src/os/windows/wnd.rs`; both gaps below were fixed on 2026-12-05)
 
 `discover()` keeps a taskbar-class window only if its title is empty **and** its pid is the shell window's pid; ours is rejected
 ("not owned by the shell process"). `surface()` requires the root owner of a taskbar-class owner to be in the shell process. One gap for T1:
 when `GetShellWindow()` is 0 (explorer starting), `discover()` takes the **first** primary-class window in z-order and checks that its image is
 `explorer.exe`; if ours is first it finds none instead of looking at the next. Fix before shipping T1 (iterate until an `explorer.exe` one).
 `dbb-shell` (`top_bar/system.rs:76`, `appbar.rs:94`) uses plain `FindWindowW("Shell_TrayWnd")`: it must use the explorer-owned window once we host.
+
+Fixed: `discover()` now takes the first primary-class window whose image is `explorer.exe` (`pick_explorer_pid`), and `dbb-shell` asks
+`dbb_taskbar::os::windows::explorer_primary_taskbar()` (the empty-title `Shell_TrayWnd` owned by the shell window's process, `pick_owned`) in
+`top_bar/system.rs` (`tray_for`, the Start post) and `appbar.rs` (`explorer_hung`). Tests: the two pure selection functions in `wnd.rs`.
+`SHAppBarMessage` itself still finds the window with `FindWindow`, so while we host it reaches our forwarding (run 3: it worked).
+
+## Results (2026-12-05)
+
+Owner session with the owner at the PC, no game. Logs: `%TEMP%\dbb-tray-host\<unix>\log.txt` (runs 1 to 3: `1796506598`, `1796506706`,
+`1796506768`) and `%TEMP%\tray-run3.txt` (run 3's console copy).
+
+| Run | Setup | Calls | Result |
+|---|---|---|---|
+| 1 | dbb off, `--host --seconds 60` | 248 forwarded (explorer TRUE 190, FALSE 58) | **248 of 248 reached our window first**; 0 parse errors; 0 timeouts; 8 forwards slower than 100 ms; `NIM_ADD` 25, `NIM_MODIFY` 163, `NIM_DELETE` 12, `NIM_SETVERSION` 4; 14 icons in the table |
+| 2 | dbb off, `--poke Discord`, 20 s | 77 forwarded (TRUE 31, FALSE 46) | poke posted (`WM_MOUSEMOVE` to Discord's icon, version 0, `cb_msg 0x8001`); 0 errors, 0 timeouts; 0 calls where we were not first |
+| 3 | dbb running, 60 s | 123 forwarded (TRUE 110, FALSE 13) | **117 of 123 reached us first**; the other 6 fell in the first 0.14 s and went to explorer first; 0 parse errors; 0 timeouts; 0 slower than 100 ms |
+
+- **Layouts.** Every `dwData=1` call parsed: all `x86V4(956)` at `off=8` (A2, A3 as assumed; no x64 layout seen). No `unknown cbSize`, no
+  `not understood`, no `layout guessed`. Icon pictures were written (17 files in run 1); no `unreadable` line in any run.
+- **Icons seen (run 1, 14):** explorer's own (volume, microphone, Bluetooth, Safely Remove Hardware), Steam, Discord, 1Password, Wallpaper Engine
+  (version 4), Logitech G HUB, Epic Games, Memory Reduct (version 4; it modifies its tooltip every second), Better Cam, Better Mic, OpenChamber.
+- **Explorer stayed consistent.** After each run explorer's tray was intact (owner checked: every icon, tooltips, clicks). `FALSE` answers are the
+  re-adds after the `TaskbarCreated` broadcast (explorer already had the icon); no app complained.
+- **`dwData=0`** (app bar messages from `dbb-shell`, TabTip, OpenChamber) were forwarded and answered by explorer (`TRUE`, 0 ms).
+- **Run 3 guard check.** `dbb --diag` showed our window as `REJECTED: not owned by the shell process`; explorer's taskbar stayed hidden; Start
+  opened from the top bar; bars normal; icons intact (owner checked).
+- **Messages other than `WM_COPYDATA`:** `0x4ef` (forwarded; 1797 in run 1), `0x1a`, `0x46`, `0x82`, `0x90`, `TaskbarCreated` (not forwarded).
+- Not tested: elevated apps (UIPI), apps that read the tray's child windows or `Shell_NotifyIconGetRect`, sign-out and sleep.
+
+**Verdict.** T1 passes the spike criteria (all apps reach us, 0 parse errors, 0 timeouts, explorer consistent, guard rejects our window). **One open
+item: the z-order race at start.** In run 3, 6 calls in the first 0.14 s (all logged at 141 to 142 ms: five `dwData=0` app bar messages
+and one `NIM_MODIFY` of Memory Reduct) went to explorer first: explorer's taskbar was briefly ahead of our window in z-order around the
+`TaskbarCreated` re-adds, which is what `FindWindow` walks. Runs 1 and 2 had no such call. Proposal: re-assert our window's topmost position
+(`SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)`) after the initial `TaskbarCreated` broadcast and whenever explorer's
+taskbar shows or is raised (the guard already watches those events). A tray call that went to explorer first is a missed icon update in our table
+until the app's next call, so the build step must check it again with dbb running. The spike does not implement the proposal.
