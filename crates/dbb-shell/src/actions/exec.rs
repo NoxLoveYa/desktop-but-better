@@ -11,13 +11,13 @@ use windows::{
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
         UI::{
             Shell::{AssocQueryStringW, ShellExecuteW, ASSOCF, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE},
-            WindowsAndMessaging::{PostMessageW, SetForegroundWindow, ShowWindowAsync, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE},
+            WindowsAndMessaging::{PostMessageW, ShowWindowAsync, SW_MINIMIZE, SW_SHOWNORMAL, WM_CLOSE},
         },
     },
 };
 
 use super::{pins, AppRef, Launch, Step};
-use crate::apps::launch::{allow_foreground, Target};
+use crate::apps::launch::{self, allow_foreground, Target};
 use crate::apps::pending;
 use crate::apps::AppId;
 
@@ -46,15 +46,8 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
                     let _ = ShowWindowAsync(hwnd(*h), SW_MINIMIZE);
                 }
             }
-            Step::Activate { hwnd: h, restore } => {
-                // SAFETY: as above; `SetForegroundWindow` is allowed because the user has just clicked our menu.
-                unsafe {
-                    if *restore {
-                        let _ = ShowWindowAsync(hwnd(*h), SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(hwnd(*h));
-                }
-            }
+            // The user just clicked our menu: the click is the last input, so the raise (with its fallback) is allowed.
+            Step::Activate { hwnd: h, restore } => launch::activate(*h, *restore),
             Step::Launch(l) => {
                 // The user just picked this in our menu: the launched app may take the foreground, and its new window
                 // is brought forward when it shows up.
