@@ -139,7 +139,7 @@ impl BarWindow {
         render::set_pieces(&mut self.glass, &self.pieces);
         self.glass.set_input(&input_spans(&self.pieces))?;
         self.placed = true;
-        self.glass.draw();
+        crate::trace::timed("glass draw (dock)", || self.glass.draw());
         self.glass.show();
         Ok(())
     }
@@ -154,7 +154,7 @@ impl BarWindow {
         let spans: Vec<Span> = areas.iter().filter(|r| r.width() > 0 && r.height() > 0).map(|r| (r.left, r.top, r.right, r.bottom)).collect();
         self.glass.set_input(&spans)?;
         self.placed = true;
-        self.glass.draw();
+        crate::trace::timed("glass draw (top bar)", || self.glass.draw());
         self.glass.show();
         Ok(())
     }

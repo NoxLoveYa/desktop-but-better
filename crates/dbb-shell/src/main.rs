@@ -17,6 +17,7 @@ mod fullscreen;
 mod glass_window;
 mod guard;
 mod logger;
+mod memtrace;
 mod menu;
 mod menus;
 mod monitors;
@@ -140,6 +141,8 @@ fn main() -> ExitCode {
     };
     trace::init();
     log::info!("dbb-shell starts ({mode:?}, {dev:?})");
+    // The GPU device takes about 0.3 s, mostly in the driver: it is made on a worker thread while the windows are created.
+    glass_window::warm_up();
     let code = match app::run(mode, dev) {
         Ok(code) => code,
         Err(e) => {

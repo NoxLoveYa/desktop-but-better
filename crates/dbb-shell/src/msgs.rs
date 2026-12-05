@@ -33,6 +33,8 @@ pub const WM_APP_CURSOR: u32 = WM_APP + 9;
 pub const WM_APP_WAKE: u32 = WM_APP + 10;
 /// The dbb menu's "Show Windows taskbar": ask the guard to reveal explorer's taskbar (docs/shell-design.md 3.6).
 pub const WM_APP_REVEAL: u32 = WM_APP + 11;
+/// The next step of the first layout of the bars (`App::on_boot`): one bar per turn of the message loop.
+pub const WM_APP_BOOT: u32 = WM_APP + 12;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -104,6 +106,11 @@ pub fn post_quit() {
 
 pub fn post_system() {
     post(WM_APP_SYSTEM, 0, 0);
+}
+
+/// The next step of the first layout (see [`WM_APP_BOOT`]).
+pub fn post_boot() {
+    post(WM_APP_BOOT, 0, 0);
 }
 
 pub fn post_taskbar_created() {
@@ -219,6 +226,7 @@ mod tests {
             WM_APP_CURSOR,
             WM_APP_WAKE,
             WM_APP_REVEAL,
+            WM_APP_BOOT,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

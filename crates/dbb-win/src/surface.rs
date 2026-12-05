@@ -140,9 +140,30 @@ impl LayerDevice {
         label: &str,
         request: PresentRequest,
     ) -> Result<(Self, WindowSurface, PresentChoice), String> {
+        let t = std::time::Instant::now();
         let instance = new_instance();
         let surface = visual_surface_of(&instance, overlay)?;
+        log::info!("LayerDevice: instance + surface {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
         Self::finish(instance, surface, size, label, request, Some(overlay.device()))
+    }
+
+    /// The instance, adapter and device with no surface yet, so it can be made on a worker thread while the windows
+    /// are still being created (the shell's start-up). The adapter is the high-performance one (the one
+    /// [`from_visual`](Self::from_visual) would pick: DX12 presents to a visual on any adapter). Surfaces come later,
+    /// from [`visual_surface`](Self::visual_surface).
+    pub fn headless(label: &str) -> Result<Self, String> {
+        let instance = new_instance();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no adapter: {e}"))?;
+        let gpu = Self::open(&adapter, label)?;
+        Ok(Self {
+            instance,
+            adapter,
+            gpu,
+        })
     }
 
     /// A surface for the visual of another window's [`OverlayTarget`], on this device (one device
@@ -173,25 +194,22 @@ impl LayerDevice {
         request: PresentRequest,
         commit: Option<IDCompositionDevice>,
     ) -> Result<(Self, WindowSurface, PresentChoice), String> {
+        let t = std::time::Instant::now();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
         .map_err(|e| format!("no adapter: {e}"))?;
-        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some(label),
-            required_features: if timestamps {
-                wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no device: {e}"))?;
-        let gpu = Gpu::from_parts(device, queue, adapter.get_info(), timestamps);
+        let adapter_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let gpu = Self::open(&adapter, label)?;
+        let device_ms = t.elapsed().as_secs_f64() * 1000.0;
         let (surface, choice) = configure_new(surface, &adapter, &gpu.device, size, request, commit)?;
+        log::info!(
+            "LayerDevice: adapter {adapter_ms:.1} ms, device +{:.1} ms, first surface configured +{:.1} ms",
+            device_ms - adapter_ms,
+            t.elapsed().as_secs_f64() * 1000.0 - device_ms
+        );
         Ok((
             Self {
                 instance,
@@ -201,6 +219,39 @@ impl LayerDevice {
             surface,
             choice,
         ))
+    }
+}
+
+/// The limits the windows' device asks for: the defaults, except `max_non_sampler_bindings`.
+///
+/// wgpu's DX12 backend sizes its shader-visible CBV/SRV/UAV descriptor heap by this limit (default 1 000 000 entries:
+/// about 31 MB of private memory, committed at device creation). The glass windows bind a few hundred views in all, so
+/// the heap is made 32 times smaller (1 MB). `MemoryHints::MemoryUsage` does the same for the allocator's blocks
+/// (128 MB device + 64 MB host by default, of which the windows use under 10 MB).
+fn device_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_non_sampler_bindings: 32_768,
+        ..Default::default()
+    }
+}
+
+impl LayerDevice {
+    /// The device and queue of `adapter` (with `TIMESTAMP_QUERY` when it has it), wrapped in a [`Gpu`].
+    fn open(adapter: &wgpu::Adapter, label: &str) -> Result<Gpu, String> {
+        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some(label),
+            required_features: if timestamps {
+                wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
+            required_limits: device_limits(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no device: {e}"))?;
+        Ok(Gpu::from_parts(device, queue, adapter.get_info(), timestamps))
     }
 }
 
@@ -369,6 +420,33 @@ impl WindowSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_asks_for_small_descriptor_heaps_and_small_memory_blocks() {
+        let wanted = device_limits();
+        let default = wgpu::Limits::default();
+        assert!(wanted.max_non_sampler_bindings < default.max_non_sampler_bindings / 16);
+        assert_eq!(wgpu::Limits { max_non_sampler_bindings: default.max_non_sampler_bindings, ..wanted.clone() }, default);
+
+        // On a real adapter: the device keeps the limit, and the allocator's blocks are the small ones (DX12 only; the
+        // test is skipped without an adapter).
+        let Ok(device) = LayerDevice::headless("dbb-win test") else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        assert_eq!(device.gpu.device.limits().max_non_sampler_bindings, wanted.max_non_sampler_bindings);
+        let buffer = device.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe"),
+            size: 256,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        if let Some(report) = device.gpu.device.generate_allocator_report() {
+            let reserved = report.total_reserved_bytes;
+            assert!(reserved > 0 && reserved <= 64 << 20, "the first blocks are small, got {reserved} bytes");
+        }
+        drop(buffer);
+    }
 
     #[test]
     fn config_is_vsynced_with_one_frame_of_latency_and_never_empty() {

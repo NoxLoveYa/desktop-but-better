@@ -50,7 +50,7 @@ use dbb_win::{
 };
 
 pub use content::{QuadSpec, TextSpec};
-pub use gpu::{device_lost, release};
+pub use gpu::{device_lost, release, warm_up, warming};
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::PopupSpec;
@@ -79,6 +79,8 @@ pub struct GlassWindow {
     input: Option<(Vec<Span>, (i32, i32))>,
     clip: Option<Rect>,
     shown: bool,
+    /// `show` was called; the windows appear once the GPU side had its chance to draw (see `show_when_ready`).
+    show_wanted: bool,
     topmost: bool,
     presents: u64,
     rebuilds: u64,
@@ -114,6 +116,7 @@ impl GlassWindow {
             input: None,
             clip: None,
             shown: false,
+            show_wanted: false,
             topmost: true,
             presents: 0,
             rebuilds: 0,
@@ -190,9 +193,15 @@ impl GlassWindow {
         }
     }
 
-    /// Shows both windows without activating them (once).
+    /// Shows both windows without activating them (once). While the GPU is warming up (start-up) the windows stay
+    /// hidden until the message that ends the warm-up has redrawn them: the overlay and the glass appear together.
     pub fn show(&mut self) {
-        if !self.shown {
+        self.show_wanted = true;
+        self.show_when_ready();
+    }
+
+    fn show_when_ready(&mut self) {
+        if self.show_wanted && !self.shown && !gpu::warming() {
             self.pair.show();
             self.shown = true;
         }
@@ -306,6 +315,7 @@ impl GlassWindow {
         if let Err(e) = result {
             self.report(e);
         }
+        self.show_when_ready();
         presented
     }
 
@@ -331,10 +341,15 @@ impl GlassWindow {
     /// rebuilt at once.
     fn draw_overlay(&mut self) -> bool {
         for attempt in 0..2 {
+            if self.render.is_none() && !self.render_failed && gpu::warming() {
+                // The device is being made on the worker thread; its end redraws every window (`refresh`).
+                self.dirty = true;
+                return false;
+            }
             if self.render.is_none() && !self.render_failed {
                 let size = [self.rect.width().max(1) as u32, self.rect.height().max(1) as u32];
                 let made = match &self.overlay {
-                    Some(o) => Render::new(o, size),
+                    Some(o) => crate::trace::timed(&format!("Render::new {}x{}", size[0], size[1]), || Render::new(o, size)),
                     None => Err("no overlay target".to_string()),
                 };
                 match made {

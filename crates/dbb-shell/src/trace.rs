@@ -4,14 +4,19 @@
 //! callbacks by event, shell hook codes, messages of the bars' windows, loop wake-ups by kind, presents, raw mouse
 //! input. A background thread prints the difference every second together with the CPU time the process used (so the
 //! UI thread itself is not woken by the trace). Without the variable every call is one relaxed atomic load.
+//!
+//! Also under `DBB_TRACE`: the steps of the start-up with their times ([`mark`], [`timed`]) and the memory breakdown of
+//! `memtrace` (docs/qa/memory-startup.md).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static COUNTS: Mutex<BTreeMap<(&'static str, u32), u64>> = Mutex::new(BTreeMap::new());
+/// When `init` ran (just after the single-instance check): the zero of the startup marks.
+static START: OnceLock<Instant> = OnceLock::new();
 
 /// Whether tracing is on.
 #[inline]
@@ -29,8 +34,29 @@ pub fn count(kind: &'static str, id: u32) {
     }
 }
 
+/// Logs `what` with the time since the start, when tracing is on (the steps of the startup).
+pub fn mark(what: &str) {
+    if enabled() {
+        let ms = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+        log::info!("trace +{ms:.0} ms: {what}");
+    }
+}
+
+/// Runs `f` and, when tracing is on, logs how long it took and when it started.
+pub fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    if !enabled() {
+        return f();
+    }
+    let started = Instant::now();
+    let at = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+    let out = f();
+    log::info!("trace +{at:.0} ms: {what} took {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    out
+}
+
 /// Turns tracing on when `DBB_TRACE` is set, and starts the thread that prints the counts every second.
 pub fn init() {
+    let _ = START.set(Instant::now());
     if std::env::var_os("DBB_TRACE").is_none() {
         return;
     }
@@ -69,6 +95,12 @@ pub fn init() {
             if seconds.is_multiple_of(10) {
                 let sums = total.iter().map(|((k, id), n)| format!("{k}:{id:#x}={n}")).collect::<Vec<_>>().join(" ");
                 log::info!("trace total after {seconds}s: {sums}");
+            }
+            // The memory breakdown: early, once more when it should be flat, then every ten minutes, and on demand
+            // (the file `dbb-trace-mem` in the temp folder; `Remove-Item` is the reply).
+            let on_demand = std::fs::remove_file(std::env::temp_dir().join("dbb-trace-mem")).is_ok();
+            if on_demand || seconds == 4 || seconds == 20 || seconds.is_multiple_of(600) {
+                crate::memtrace::report(&format!("t={seconds}s"));
             }
         }
     });

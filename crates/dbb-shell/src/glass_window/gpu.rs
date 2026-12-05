@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, Quad, Scene, SceneOutput};
@@ -56,6 +56,9 @@ thread_local! {
 /// Drops the shared device (at shutdown, after the windows are gone).
 pub fn release() {
     CURRENT.with(|c| c.borrow_mut().take());
+    if let Ok(mut w) = WARM.lock() {
+        *w = Warm::Idle;
+    }
 }
 
 /// True when the shared device exists and was flagged lost: the app asks every window to redraw.
@@ -63,9 +66,11 @@ pub fn device_lost() -> bool {
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()))
 }
 
-fn new_shared(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, WindowSurface), String> {
-    let (device, surface, choice) = LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)?;
+/// The device with its lost flag and its pipelines.
+fn build_shared(device: LayerDevice) -> Shared {
     let gpu = &device.gpu;
+    crate::memtrace::note_device(&gpu.device);
+    crate::memtrace::snap("after the device");
     let lost = Arc::new(AtomicBool::new(false));
     let flag = lost.clone();
     gpu.device.set_device_lost_callback(move |reason, message| {
@@ -77,9 +82,75 @@ fn new_shared(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Wi
         flag.store(true, Ordering::Release);
         crate::msgs::post_system();
     });
-    log::info!("glass GPU: {} ({:?}), present mode {:?}", gpu.info.name, gpu.info.backend, choice.used);
-    let pipelines = LayerPipelines::new(&gpu.device, &gpu.queue);
-    Ok((Rc::new(Shared { device, pipelines, lost }), surface))
+    log::info!("glass GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
+    let pipelines = crate::trace::timed("LayerPipelines::new", || LayerPipelines::new(&gpu.device, &gpu.queue));
+    crate::memtrace::snap("after the pipelines");
+    Shared { device, pipelines, lost }
+}
+
+/// The device made from the first window's visual, on the calling thread: the way after a lost device, and when the
+/// warm-up failed.
+fn new_shared(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, WindowSurface), String> {
+    let (device, surface, choice) = crate::trace::timed("GPU instance + adapter + device + first surface", || {
+        LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)
+    })?;
+    log::info!("glass GPU: present mode {:?}", choice.used);
+    Ok((Rc::new(build_shared(device)), surface))
+}
+
+/// The device the worker thread of [`warm_up`] makes while the UI thread creates the windows.
+enum Warm {
+    /// No warm-up was started, or its result was taken.
+    Idle,
+    Running,
+    Ready(Result<Box<Shared>, String>),
+}
+
+static WARM: Mutex<Warm> = Mutex::new(Warm::Idle);
+
+/// Starts making the instance, adapter, device and pipelines on a worker thread (about 0.3 s, most of it in the driver).
+/// The windows are created and laid out meanwhile; their first draw takes the result (`acquire`), and a window that
+/// asks before it is ready waits ([`warming`]) and is redrawn by the `WM_APP_SYSTEM` the worker posts when it is done.
+pub fn warm_up() {
+    if let Ok(mut w) = WARM.lock() {
+        *w = Warm::Running;
+    }
+    let started = std::thread::Builder::new().name("gpu-warm".into()).spawn(|| {
+        let made = crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
+            LayerDevice::headless("dbb-shell").map(|d| Box::new(build_shared(d)))
+        });
+        if let Ok(mut w) = WARM.lock() {
+            *w = Warm::Ready(made);
+        }
+        crate::msgs::post_system();
+    });
+    if let Err(e) = started {
+        log::warn!("GPU warm-up thread: {e}; the device is made on the first draw");
+        if let Ok(mut w) = WARM.lock() {
+            *w = Warm::Idle;
+        }
+    }
+}
+
+/// The warm-up is still running: a window that wants its GPU side waits for the message that ends it.
+pub fn warming() -> bool {
+    WARM.lock().is_ok_and(|w| matches!(*w, Warm::Running))
+}
+
+/// The warm-up's device, once, when it is done and worked.
+fn take_warm() -> Option<Shared> {
+    let mut w = WARM.lock().ok()?;
+    match std::mem::replace(&mut *w, Warm::Idle) {
+        Warm::Ready(Ok(shared)) => Some(*shared),
+        Warm::Ready(Err(e)) => {
+            log::warn!("GPU warm-up failed: {e}; making the device on the first draw");
+            None
+        }
+        other => {
+            *w = other;
+            None
+        }
+    }
 }
 
 /// A swap chain for `overlay` on the shared device, making the device first when there is none (or only a lost one).
@@ -89,7 +160,18 @@ fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Windo
         let (surface, _) = shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync)?;
         return Ok((shared, surface));
     }
-    let (shared, surface) = new_shared(overlay, size)?;
+    if warming() {
+        return Err("the GPU is still warming up".into());
+    }
+    let (shared, surface) = match take_warm() {
+        Some(shared) => {
+            let shared = Rc::new(shared);
+            let (surface, choice) = shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync)?;
+            log::info!("glass GPU: present mode {:?}", choice.used);
+            (shared, surface)
+        }
+        None => new_shared(overlay, size)?,
+    };
     CURRENT.with(|c| *c.borrow_mut() = Some(shared.clone()));
     Ok((shared, surface))
 }
@@ -226,17 +308,22 @@ pub struct Render {
     backdrop: wgpu::Texture,
     size: [u32; 2],
     items: Items,
+    /// Names this render in the memory trace.
+    id: usize,
 }
 
 impl Render {
     /// A swap chain in `overlay`'s visual and an empty scene, `size` window pixels.
     pub fn new(overlay: &OverlayTarget, size: [u32; 2]) -> Result<Self, String> {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
         let size = [size[0].max(1), size[1].max(1)];
         let (shared, surface) = acquire(overlay, size)?;
         let gpu = &shared.device.gpu;
         let backdrop = gpu.target("dbb-shell overlay canvas", size[0], size[1]);
         let scene = Scene::new(gpu, &shared.pipelines, &backdrop, SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
-        Ok(Self { shared, surface, scene, backdrop, size, items: Items::default() })
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        crate::memtrace::note_window(id, size, 0);
+        Ok(Self { shared, surface, scene, backdrop, size, items: Items::default(), id })
     }
 
     pub fn is_lost(&self) -> bool {
@@ -267,6 +354,9 @@ impl Render {
     pub fn sync(&mut self, content: &Content, look: &Look, dpi: u32) {
         let shared = self.shared.clone();
         self.items.sync(&mut self.scene, &shared.device.gpu, content, look, dpi, self.size);
+        if crate::trace::enabled() {
+            crate::memtrace::note_window(self.id, self.size, content.images.values().map(|i| i.rgba.len()).sum());
+        }
     }
 
     /// Draws and presents a frame when the scene changed. Presenting is the first step of the frame tick (comp docs):
@@ -309,6 +399,12 @@ impl Render {
         gpu.queue.submit([encoder.finish()]);
         gpu.queue.present(frame);
         Ok(Outcome::Drawn)
+    }
+}
+
+impl Drop for Render {
+    fn drop(&mut self) {
+        crate::memtrace::note_window_gone(self.id);
     }
 }
 
@@ -369,6 +465,21 @@ mod tests {
         fn alpha(px: &[u8], x: u32, y: u32) -> u8 {
             px[((y * WINDOW[0] + x) * 4 + 3) as usize]
         }
+    }
+
+    #[test]
+    fn the_warm_up_slot_makes_windows_wait_and_hands_over_nothing_when_it_failed() {
+        // Only this test touches the slot (the others build their own device).
+        *WARM.lock().unwrap() = Warm::Running;
+        assert!(warming(), "windows wait while the worker runs");
+        assert!(take_warm().is_none());
+        assert!(warming(), "taking from a running warm-up leaves it running");
+
+        *WARM.lock().unwrap() = Warm::Ready(Err("no adapter".into()));
+        assert!(!warming(), "a finished warm-up, failed or not, ends the wait");
+        assert!(take_warm().is_none(), "a failed warm-up gives no device: the window makes its own");
+        assert!(matches!(*WARM.lock().unwrap(), Warm::Idle), "and the slot is empty again");
+        assert!(!warming());
     }
 
     #[test]
