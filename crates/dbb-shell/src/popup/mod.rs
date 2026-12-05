@@ -184,6 +184,8 @@ enum Raw {
     Dismiss,
     /// The system time or time zone changed.
     TimeChanged,
+    /// The GPU warm-up ended: windows that opened while it ran draw their overlay now.
+    Redraw,
 }
 
 struct Host {
@@ -276,6 +278,14 @@ pub fn dismiss() {
 pub fn time_changed() {
     if is_open() {
         dispatch(Raw::TimeChanged);
+    }
+}
+
+/// The GPU became ready (or the wait for it was given up): an open popup that was drawn without its overlay draws it
+/// now. Called from the app's `WM_APP_SYSTEM` handler, not from a window procedure.
+pub fn redraw() {
+    if is_open() {
+        dispatch(Raw::Redraw);
     }
 }
 
@@ -430,6 +440,13 @@ impl Host {
                 self.content.event(event)
             }
             Raw::TimeChanged => self.content.time_changed(),
+            Raw::Redraw => {
+                // A window with nothing owed costs a flag test.
+                for window in &mut self.windows {
+                    window.draw();
+                }
+                return None;
+            }
         };
         if reply.close {
             return Some(CloseReason::Content);

@@ -50,7 +50,7 @@ use dbb_win::{
 };
 
 pub use content::{QuadSpec, TextSpec};
-pub use gpu::{device_lost, release, warm_up, warming};
+pub use gpu::{abandon_warm_up, device_lost, release, warm_up, warming, WARM_DEADLINE_MS};
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::PopupSpec;
@@ -200,8 +200,14 @@ impl GlassWindow {
         self.show_when_ready();
     }
 
+    /// The overlay is still owed because its GPU side does not exist yet (warm-up, a lost device): the window is not
+    /// shown without it. A frame that is only late (`Retry`) or a GPU side that failed does not hold the window back.
+    fn awaits_overlay(&self) -> bool {
+        self.dirty && self.render.is_none() && !self.render_failed
+    }
+
     fn show_when_ready(&mut self) {
-        if self.show_wanted && !self.shown && !gpu::warming() {
+        if self.show_wanted && !self.shown && !gpu::warming() && !self.awaits_overlay() {
             self.pair.show();
             self.shown = true;
         }
@@ -349,7 +355,7 @@ impl GlassWindow {
             if self.render.is_none() && !self.render_failed {
                 let size = [self.rect.width().max(1) as u32, self.rect.height().max(1) as u32];
                 let made = match &self.overlay {
-                    Some(o) => crate::trace::timed(&format!("Render::new {}x{}", size[0], size[1]), || Render::new(o, size)),
+                    Some(o) => crate::trace::timed_with(|| format!("Render::new {}x{}", size[0], size[1]), || Render::new(o, size)),
                     None => Err("no overlay target".to_string()),
                 };
                 match made {

@@ -211,6 +211,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_CURSOR => with_app(tag, |a| a.on_cursor_check()),
         WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
+        WM_TIMER if wp.0 == TIMER_WARM_DEADLINE => with_app(tag, |a| a.on_warm_deadline()),
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
         WM_APP_REVEAL => {
@@ -441,6 +442,10 @@ impl App {
         // The windows are made now; their reservations, content and first frames follow one bar per turn of the loop
         // (`on_boot`), so the message loop keeps turning while explorer answers.
         crate::trace::timed("create the bars", || self.reconcile_bars());
+        if crate::glass_window::warming() {
+            // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends (`on_system`) or fires.
+            unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_DEADLINE_MS, None) };
+        }
         self.boot = Some(Boot { next: 0, hung: false });
         msgs::post_boot();
     }
@@ -540,7 +545,7 @@ impl App {
     fn create_bar(&mut self, kind: Kind, device: &str) -> Option<BarWindow> {
         let m = self.monitor(device)?;
         let corner = Rect { left: m.rect.left, top: m.rect.top, right: m.rect.left + 1, bottom: m.rect.top + 1 };
-        match crate::trace::timed(&format!("create {kind:?} on {device}"), || BarWindow::create(kind, device, &self.host, corner)) {
+        match crate::trace::timed_with(|| format!("create {kind:?} on {device}"), || BarWindow::create(kind, device, &self.host, corner)) {
             Ok(mut bar) => {
                 bar.set_look(self.look());
                 Some(bar)
@@ -584,7 +589,7 @@ impl App {
     fn layout_top(&mut self, i: usize) -> bool {
         let Some(bar) = self.top_bars.get_mut(i) else { return false };
         let Some(m) = self.monitors.iter().find(|m| m.device == bar.device) else { return false };
-        let what = format!("top bar layout + draw on {}", bar.device);
+        let what = crate::trace::label(|| format!("top bar layout + draw on {}", bar.device));
         crate::trace::timed(&what, || self.top.layout(bar, m, &self.settings)) == Placed::ExplorerHung
     }
 
@@ -597,7 +602,7 @@ impl App {
     fn layout_dock(&mut self, i: usize) -> bool {
         let Some(dock) = self.docks.get_mut(i) else { return false };
         let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) else { return false };
-        let what = format!("dock layout + draw on {}", dock.device);
+        let what = crate::trace::label(|| format!("dock layout + draw on {}", dock.device));
         crate::trace::timed(&what, || self.dock_ui.layout(dock, m)) == Placed::ExplorerHung
     }
 
@@ -625,6 +630,9 @@ impl App {
             }
             boot.hung |= self.layout_dock(boot.next - tops);
         }
+        // This bar is registered with explorer now (`ABM_NEW`): the guard and `WM_ENDSESSION` must know it before the
+        // next step, not only after the last one.
+        self.sync_guard();
         boot.next += 1;
         // One more step after the last bar: what follows a layout.
         if boot.next <= bars {
@@ -865,17 +873,33 @@ impl App {
     fn on_system(&mut self) {
         self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot));
         log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
+        if !crate::glass_window::warming() {
+            // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+        }
         let look = self.look();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            let what = format!("apply_system on {:?} {}", bar.kind(), bar.device);
+            let what = crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
         }
         // The text and plate colours follow the scheme.
         crate::trace::timed("top.refresh", || self.top.refresh(&mut self.top_bars, &self.settings));
         crate::trace::timed("dock on_look", || self.dock_ui.on_look(&mut self.docks));
         self.sync_animations();
-        // The end of the GPU warm-up lands here too.
+        // The end of the GPU warm-up lands here too: a popup opened meanwhile draws its overlay now.
+        crate::popup::redraw();
         self.open_boot_popover();
+    }
+
+    /// The GPU warm-up did not end in time: the windows stop waiting and make their own device on this thread (a driver
+    /// that really hangs then hangs where the guard's `WM_NULL` check sees it).
+    fn on_warm_deadline(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+        if crate::glass_window::abandon_warm_up() {
+            log::warn!("GPU warm-up still running after {} ms: the windows make their own device", crate::glass_window::WARM_DEADLINE_MS);
+            self.on_system();
+        }
     }
 
     // --- top bars (W7b) -----------------------------------------------------------------------------------------

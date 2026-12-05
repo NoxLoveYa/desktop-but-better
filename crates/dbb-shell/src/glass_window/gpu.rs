@@ -44,6 +44,7 @@ impl Shared {
         if !self.lost.swap(true, Ordering::AcqRel) {
             log::error!("GPU device treated as lost: {why}");
         }
+        crate::memtrace::clear_device();
         crate::msgs::post_system();
     }
 }
@@ -56,9 +57,11 @@ thread_local! {
 /// Drops the shared device (at shutdown, after the windows are gone).
 pub fn release() {
     CURRENT.with(|c| c.borrow_mut().take());
+    // A worker still running (or a result nobody took) must not outlive the shutdown holding a device.
     if let Ok(mut w) = WARM.lock() {
-        *w = Warm::Idle;
+        *w = Warm::Abandoned;
     }
+    crate::memtrace::clear_device();
 }
 
 /// True when the shared device exists and was flagged lost: the app asks every window to redraw.
@@ -69,7 +72,8 @@ pub fn device_lost() -> bool {
 /// The device with its lost flag and its pipelines.
 fn build_shared(device: LayerDevice) -> Shared {
     let gpu = &device.gpu;
-    crate::memtrace::note_device(&gpu.device);
+    // The device is told to the memory trace when a window takes it (`acquire`, `new_shared`), not here: this runs on
+    // the worker too, whose device may be dropped unused.
     crate::memtrace::snap("after the device");
     let lost = Arc::new(AtomicBool::new(false));
     let flag = lost.clone();
@@ -80,8 +84,18 @@ fn build_shared(device: LayerDevice) -> Shared {
         }
         log::error!("GPU device lost ({reason:?}): {message}");
         flag.store(true, Ordering::Release);
+        crate::memtrace::clear_device();
         crate::msgs::post_system();
     });
+    // dbb-glass prints uncaptured errors to stderr (the tools want that); the shell has no console: the log gets each
+    // distinct message once.
+    let seen = ErrorsOnce::default();
+    gpu.device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        let message = error.to_string();
+        if seen.first_time(&message) {
+            log::error!("wgpu validation/device error: {message}");
+        }
+    }));
     log::info!("glass GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
     let pipelines = crate::trace::timed("LayerPipelines::new", || LayerPipelines::new(&gpu.device, &gpu.queue));
     crate::memtrace::snap("after the pipelines");
@@ -95,34 +109,134 @@ fn new_shared(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Wi
         LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)
     })?;
     log::info!("glass GPU: present mode {:?}", choice.used);
+    crate::memtrace::note_device(&device.gpu.device);
     Ok((Rc::new(build_shared(device)), surface))
 }
 
-/// The device the worker thread of [`warm_up`] makes while the UI thread creates the windows.
-enum Warm {
+/// Remembers the messages already logged: a driver that fails every frame says it once.
+#[derive(Default)]
+struct ErrorsOnce(Mutex<std::collections::HashSet<String>>);
+
+impl ErrorsOnce {
+    /// More distinct messages than this are not remembered (and so all logged): they are not one repeated error.
+    const LIMIT: usize = 64;
+
+    fn first_time(&self, message: &str) -> bool {
+        let Ok(mut seen) = self.0.lock() else { return true };
+        if seen.contains(message) {
+            return false;
+        }
+        if seen.len() < Self::LIMIT {
+            seen.insert(message.to_owned());
+        }
+        true
+    }
+}
+
+/// The slot between the worker thread of [`warm_up`] and the UI thread. `T` is the finished device (a type parameter so
+/// the state machine is tested without a GPU).
+enum Warm<T> {
     /// No warm-up was started, or its result was taken.
     Idle,
     Running,
-    Ready(Result<Box<Shared>, String>),
+    Ready(Result<T, String>),
+    /// The UI thread stopped waiting (the deadline passed, or the app is shutting down): windows make their own device,
+    /// and a worker that finishes later drops what it made.
+    Abandoned,
 }
 
-static WARM: Mutex<Warm> = Mutex::new(Warm::Idle);
+static WARM: Mutex<Warm<Box<Shared>>> = Mutex::new(Warm::Idle);
+
+/// How long the windows wait for the warm-up before they stop waiting (`App::on_warm_deadline`). A healthy warm-up takes
+/// about 0.3 s; the deadline only matters when a driver call hangs or the worker died.
+pub const WARM_DEADLINE_MS: u32 = 4000;
+
+/// The worker's result goes into the slot; `false` when the slot was abandoned (the caller drops `made`).
+fn store<T>(slot: &Mutex<Warm<T>>, made: Result<T, String>) -> bool {
+    let Ok(mut w) = slot.lock() else { return false };
+    if matches!(*w, Warm::Abandoned) {
+        return false;
+    }
+    *w = Warm::Ready(made);
+    true
+}
+
+/// Windows wait while the worker runs.
+fn is_running<T>(slot: &Mutex<Warm<T>>) -> bool {
+    slot.lock().is_ok_and(|w| matches!(*w, Warm::Running))
+}
+
+/// Stops the wait: `true` when the worker was still running. A result already stored stays for `take`.
+fn abandon<T>(slot: &Mutex<Warm<T>>) -> bool {
+    let Ok(mut w) = slot.lock() else { return false };
+    if matches!(*w, Warm::Running) {
+        *w = Warm::Abandoned;
+        return true;
+    }
+    false
+}
+
+/// The finished device, once. A failed warm-up gives nothing; a running, idle or abandoned slot is left as it is.
+fn take<T>(slot: &Mutex<Warm<T>>) -> Option<T> {
+    let mut w = slot.lock().ok()?;
+    match std::mem::replace(&mut *w, Warm::Idle) {
+        Warm::Ready(Ok(made)) => Some(made),
+        Warm::Ready(Err(e)) => {
+            log::warn!("GPU warm-up failed: {e}; making the device on the first draw");
+            None
+        }
+        other => {
+            *w = other;
+            None
+        }
+    }
+}
+
+/// Held by the worker: writes the result, or `Err("panicked")` when the worker unwinds before it did, and tells the UI
+/// thread either way.
+struct Finisher<'a, T> {
+    slot: &'a Mutex<Warm<T>>,
+    notify: fn(),
+    done: bool,
+}
+
+impl<'a, T> Finisher<'a, T> {
+    fn new(slot: &'a Mutex<Warm<T>>, notify: fn()) -> Self {
+        Self { slot, notify, done: false }
+    }
+
+    fn finish(mut self, made: Result<T, String>) {
+        self.done = true;
+        if !store(self.slot, made) {
+            log::warn!("GPU warm-up finished after the windows stopped waiting: its device is dropped");
+        }
+        (self.notify)();
+    }
+}
+
+impl<T> Drop for Finisher<'_, T> {
+    fn drop(&mut self) {
+        if !self.done {
+            store(self.slot, Err("panicked".into()));
+            (self.notify)();
+        }
+    }
+}
 
 /// Starts making the instance, adapter, device and pipelines on a worker thread (about 0.3 s, most of it in the driver).
 /// The windows are created and laid out meanwhile; their first draw takes the result (`acquire`), and a window that
 /// asks before it is ready waits ([`warming`]) and is redrawn by the `WM_APP_SYSTEM` the worker posts when it is done.
+/// A warm-up that does not end in [`WARM_DEADLINE_MS`] is abandoned ([`abandon_warm_up`]).
 pub fn warm_up() {
     if let Ok(mut w) = WARM.lock() {
         *w = Warm::Running;
     }
     let started = std::thread::Builder::new().name("gpu-warm".into()).spawn(|| {
+        let finisher = Finisher::new(&WARM, crate::msgs::post_system);
         let made = crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
             LayerDevice::headless("dbb-shell").map(|d| Box::new(build_shared(d)))
         });
-        if let Ok(mut w) = WARM.lock() {
-            *w = Warm::Ready(made);
-        }
-        crate::msgs::post_system();
+        finisher.finish(made);
     });
     if let Err(e) = started {
         log::warn!("GPU warm-up thread: {e}; the device is made on the first draw");
@@ -134,23 +248,13 @@ pub fn warm_up() {
 
 /// The warm-up is still running: a window that wants its GPU side waits for the message that ends it.
 pub fn warming() -> bool {
-    WARM.lock().is_ok_and(|w| matches!(*w, Warm::Running))
+    is_running(&WARM)
 }
 
-/// The warm-up's device, once, when it is done and worked.
-fn take_warm() -> Option<Shared> {
-    let mut w = WARM.lock().ok()?;
-    match std::mem::replace(&mut *w, Warm::Idle) {
-        Warm::Ready(Ok(shared)) => Some(*shared),
-        Warm::Ready(Err(e)) => {
-            log::warn!("GPU warm-up failed: {e}; making the device on the first draw");
-            None
-        }
-        other => {
-            *w = other;
-            None
-        }
-    }
+/// The warm-up did not end in time: windows stop waiting and make their device on the UI thread (a driver that really
+/// hangs then hangs where the guard's `WM_NULL` check sees it). `true` when it was still running.
+pub fn abandon_warm_up() -> bool {
+    abandon(&WARM)
 }
 
 /// A swap chain for `overlay` on the shared device, making the device first when there is none (or only a lost one).
@@ -163,13 +267,24 @@ fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Windo
     if warming() {
         return Err("the GPU is still warming up".into());
     }
-    let (shared, surface) = match take_warm() {
-        Some(shared) => {
-            let shared = Rc::new(shared);
-            let (surface, choice) = shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync)?;
-            log::info!("glass GPU: present mode {:?}", choice.used);
-            (shared, surface)
+    // The warm device was made without a surface: this is the first time it meets one. A surface it cannot make
+    // (format, alpha mode, adapter that cannot present) sends the window to the old path with a device of its own.
+    let warm = take(&WARM).and_then(|shared| {
+        let shared = Rc::new(*shared);
+        match shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync) {
+            Ok((surface, choice)) => {
+                log::info!("glass GPU: present mode {:?}", choice.used);
+                crate::memtrace::note_device(&shared.device.gpu.device);
+                Some((shared, surface))
+            }
+            Err(e) => {
+                log::warn!("GPU warm device cannot present to the first window: {e}; making a new device");
+                None
+            }
         }
+    });
+    let (shared, surface) = match warm {
+        Some(made) => made,
         None => new_shared(overlay, size)?,
     };
     CURRENT.with(|c| *c.borrow_mut() = Some(shared.clone()));
@@ -417,6 +532,7 @@ mod tests {
 
     use super::*;
     use crate::glass_window::content::QuadSpec;
+    use std::sync::atomic::AtomicUsize;
     use dbb_glass::{Alpha, Fill, RectF};
 
     /// A top bar window at 100 %: the 37 px strip plus the 4 px film.
@@ -467,19 +583,107 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_warm_up_slot_makes_windows_wait_and_hands_over_nothing_when_it_failed() {
-        // Only this test touches the slot (the others build their own device).
-        *WARM.lock().unwrap() = Warm::Running;
-        assert!(warming(), "windows wait while the worker runs");
-        assert!(take_warm().is_none());
-        assert!(warming(), "taking from a running warm-up leaves it running");
+    // The warm-up slot, on local slots holding a number instead of a device.
 
-        *WARM.lock().unwrap() = Warm::Ready(Err("no adapter".into()));
-        assert!(!warming(), "a finished warm-up, failed or not, ends the wait");
-        assert!(take_warm().is_none(), "a failed warm-up gives no device: the window makes its own");
-        assert!(matches!(*WARM.lock().unwrap(), Warm::Idle), "and the slot is empty again");
-        assert!(!warming());
+    fn running() -> Mutex<Warm<u32>> {
+        Mutex::new(Warm::Running)
+    }
+
+    #[test]
+    fn a_running_warm_up_makes_windows_wait_and_a_result_ends_the_wait() {
+        let slot = running();
+        assert!(is_running(&slot), "windows wait while the worker runs");
+        assert_eq!(take(&slot), None);
+        assert!(is_running(&slot), "taking from a running warm-up leaves it running");
+
+        assert!(store(&slot, Ok(7)));
+        assert!(!is_running(&slot), "a finished warm-up ends the wait");
+        assert_eq!(take(&slot), Some(7));
+        assert!(matches!(*slot.lock().unwrap(), Warm::Idle), "the result is handed over once");
+        assert_eq!(take(&slot), None);
+    }
+
+    #[test]
+    fn a_failed_warm_up_hands_over_nothing() {
+        let slot = running();
+        assert!(store(&slot, Err("no adapter".into())));
+        assert!(!is_running(&slot), "failed or not, the wait is over");
+        assert_eq!(take(&slot), None, "no device: the window makes its own");
+        assert!(matches!(*slot.lock().unwrap(), Warm::Idle));
+    }
+
+    #[test]
+    fn an_abandoned_warm_up_ends_the_wait_and_drops_a_late_result() {
+        let slot = running();
+        assert!(abandon(&slot), "it was still running");
+        assert!(!is_running(&slot), "windows stop waiting and take the synchronous path");
+        assert!(!store(&slot, Ok(1)), "a worker finishing late has nowhere to put its device");
+        assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned));
+        assert_eq!(take(&slot), None);
+        assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned), "taking does not undo the abandonment");
+        assert!(!abandon(&slot), "nothing left to abandon");
+    }
+
+    #[test]
+    fn abandoning_after_the_result_arrived_keeps_the_result() {
+        let slot = running();
+        assert!(store(&slot, Ok(3)));
+        assert!(!abandon(&slot));
+        assert_eq!(take(&slot), Some(3));
+    }
+
+    static NOTIFIED: AtomicUsize = AtomicUsize::new(0);
+    fn notify() {
+        NOTIFIED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn the_finisher_stores_the_result_and_tells_the_ui_once() {
+        let slot = running();
+        let before = NOTIFIED.load(Ordering::SeqCst);
+        Finisher::new(&slot, notify).finish(Ok(5));
+        assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1, "finish notifies once, its drop does not");
+        assert_eq!(take(&slot), Some(5));
+    }
+
+    #[test]
+    fn a_worker_that_panics_leaves_an_error_not_a_running_slot() {
+        let slot = running();
+        let before = NOTIFIED.load(Ordering::SeqCst);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _finisher = Finisher::new(&slot, notify);
+            panic!("driver crash");
+        }));
+        assert!(caught.is_err());
+        assert!(!is_running(&slot), "the wait is over");
+        assert!(matches!(&*slot.lock().unwrap(), Warm::Ready(Err(e)) if e == "panicked"));
+        assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1, "and the UI was told");
+        assert_eq!(take(&slot), None);
+    }
+
+    #[test]
+    fn a_worker_finishing_after_the_deadline_leaves_the_slot_abandoned() {
+        let slot = running();
+        assert!(abandon(&slot));
+        Finisher::new(&slot, notify).finish(Ok(9));
+        assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned));
+        assert_eq!(take(&slot), None);
+
+        // A panic after the deadline does not bring the slot back to life either.
+        let slot = running();
+        assert!(abandon(&slot));
+        drop(Finisher::new(&slot, notify));
+        assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned));
+    }
+
+    #[test]
+    fn an_uncaptured_error_is_logged_once_per_distinct_message() {
+        let seen = ErrorsOnce::default();
+        assert!(seen.first_time("a"));
+        assert!(!seen.first_time("a"));
+        assert!(seen.first_time("b"));
+        assert!(!seen.first_time("b"));
+        assert!(!seen.first_time("a"));
     }
 
     #[test]

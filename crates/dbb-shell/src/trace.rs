@@ -54,6 +54,24 @@ pub fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// A name for [`timed`] that is only made when tracing is on: an empty string (no allocation) otherwise. For callers
+/// whose `f` borrows what the name reads; the others use [`timed_with`].
+pub fn label(what: impl FnOnce() -> String) -> String {
+    if enabled() {
+        what()
+    } else {
+        String::new()
+    }
+}
+
+/// [`timed`] with a name that is only made when tracing is on (no `format!` in the normal run).
+pub fn timed_with<T>(what: impl FnOnce() -> String, f: impl FnOnce() -> T) -> T {
+    if !enabled() {
+        return f();
+    }
+    timed(&what(), f)
+}
+
 /// Turns tracing on when `DBB_TRACE` is set, and starts the thread that prints the counts every second.
 pub fn init() {
     let _ = START.set(Instant::now());

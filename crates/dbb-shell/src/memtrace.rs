@@ -45,6 +45,13 @@ pub fn note_device(device: &wgpu::Device) {
     }
 }
 
+/// The device is gone (released, or flagged lost): the registry must not keep it alive.
+pub fn clear_device() {
+    if let Ok(mut r) = REGISTRY.lock() {
+        r.device = None;
+    }
+}
+
 /// Window render `id` has a swap chain and canvas of `size` and `image_bytes` of images.
 pub fn note_window(id: usize, size: [u32; 2], image_bytes: usize) {
     if trace::enabled() {
