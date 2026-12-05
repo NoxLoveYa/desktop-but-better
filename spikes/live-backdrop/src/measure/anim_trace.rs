@@ -269,6 +269,19 @@ impl BoxMeasure {
             (self.top + self.bottom) / 2.0,
         )
     }
+
+    /// The same box in screen pixels, given the top-left corner of the monitor it was measured on (which is
+    /// negative for a monitor left of or above the primary one).
+    pub fn to_screen(self, origin: (i32, i32)) -> BoxMeasure {
+        let (dx, dy) = (origin.0 as f32, origin.1 as f32);
+        BoxMeasure {
+            left: self.left + dx,
+            right: self.right + dx,
+            top: self.top + dy,
+            bottom: self.bottom + dy,
+            ..self
+        }
+    }
 }
 
 /// One strip's run of window pixels, positioned on the screen.
