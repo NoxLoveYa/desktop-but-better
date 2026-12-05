@@ -2,6 +2,8 @@
 //! and one dock, as app bars. Started by the guard as `dbb-shell.exe --guard <hwnd>`, or by a developer as
 //! `--standalone` (no guard, the Windows taskbar stays). W4a is the skeleton: windows, placement, reservation,
 //! monitors, fullscreen, settings watch and the guard link; the glass and the content come in later packages.
+// Release builds open no console window (the log goes to its file).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
 mod anim;
