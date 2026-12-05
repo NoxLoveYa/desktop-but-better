@@ -129,15 +129,18 @@ pub struct RingStats {
 /// never touches a slot the glass is reading (fence B), and a newer frame replaces an unread one, so
 /// the glass always gets the newest.
 pub struct SharedRing {
+    // Field order is drop order. The raw D3D12 fences must be released before `slots`: the slots'
+    // wgpu textures can hold the last reference to wgpu's state, whose drop unloads `d3d12.dll`
+    // (a fence released after that crashes, e.g. a ring dropped late by a cancelled start worker).
+    /// Fence A on the D3D12 side: signalled by D3D11, waited by the glass queue.
+    fence_a: ID3D12Fence,
+    /// Fence B on the D3D12 side: signalled by the glass queue, waited by D3D11.
+    fence_b: ID3D12Fence,
     /// The size of every slot.
     size: (u32, u32),
     slots: Vec<Slot>,
     state: Mutex<SlotTable>,
     writer: Writer,
-    /// Fence A on the D3D12 side: signalled by D3D11, waited by the glass queue.
-    fence_a: ID3D12Fence,
-    /// Fence B on the D3D12 side: signalled by the glass queue, waited by D3D11.
-    fence_b: ID3D12Fence,
     next_a: AtomicU64,
     next_b: AtomicU64,
     seq: AtomicU64,
