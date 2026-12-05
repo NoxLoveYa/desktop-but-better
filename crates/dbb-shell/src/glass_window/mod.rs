@@ -60,7 +60,7 @@ use dbb_win::{
 };
 
 pub use content::{QuadSpec, TextSpec};
-pub use gpu::{abandon_warm_up, device_lost, release, warm_up, warming, WARM_DEADLINE_MS};
+pub use gpu::{abandon_warm_up, device_lost, release, warm_step, warm_up, warming, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS};
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::{raise_foreground, PopupSpec};
@@ -220,6 +220,11 @@ impl GlassWindow {
     pub fn show(&mut self) {
         self.show_wanted = true;
         self.show_when_ready();
+    }
+
+    /// The windows were shown (`show` was asked for and nothing holds them back any more).
+    pub fn is_shown(&self) -> bool {
+        self.shown
     }
 
     /// The overlay is still owed because its GPU side does not exist yet (warm-up, a lost device): the window is not

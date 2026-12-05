@@ -118,6 +118,11 @@ impl BarWindow {
         self.glass.hwnd()
     }
 
+    /// The windows are on the screen (shown once the GPU side could draw them).
+    pub fn is_shown(&self) -> bool {
+        self.glass.is_shown()
+    }
+
     /// Both windows, for the fullscreen watchers' ignore list.
     pub fn hwnds(&self) -> [isize; 2] {
         self.glass.hwnds()

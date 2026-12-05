@@ -4,7 +4,8 @@
 //! cannot drift.
 
 use dbb_taskbar::supervise::{
-    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, REVEAL_ON_POINT,
+    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_UI_READY,
+    REVEAL_ON_POINT,
 };
 use std::sync::OnceLock;
 use windows::{
@@ -53,6 +54,7 @@ pub struct GuardLink {
     del: u32,
     quit_all: u32,
     reveal: u32,
+    ready: u32,
     /// The guard's process id (0 when its window is gone), for `AllowSetForegroundWindow`.
     pid: u32,
     process: Option<HANDLE>,
@@ -85,6 +87,7 @@ impl GuardLink {
             del: register(MSG_APPBAR_DEL),
             quit_all: register(MSG_QUIT_ALL),
             reveal: register(MSG_REVEAL_TASKBAR),
+            ready: register(MSG_UI_READY),
             pid,
             process,
         }
@@ -113,6 +116,13 @@ impl GuardLink {
     /// `DBB_APPBAR_DEL`: the bar is going away.
     pub fn bar_removed(&self, bar: isize) {
         self.post(self.del, bar as usize, 0);
+    }
+
+    /// `DBB_UI_READY`: a bar of this process is visible (or there is none to show). Until the guard hears it, it keeps
+    /// the Windows taskbar shown (docs/shell-design.md 3.7). `window` is any window of this process (the guard checks
+    /// its process id).
+    pub fn ui_ready(&self, window: isize) {
+        self.post(self.ready, window as usize, 0);
     }
 
     /// `DBB_QUIT_ALL`: the menu's "Quit". The guard restores the taskbar and waits for the UI to leave.

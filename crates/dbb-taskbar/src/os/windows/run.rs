@@ -24,7 +24,7 @@ use crate::reactor::{Effects, Reactor};
 use crate::reveal::Surface;
 use crate::supervise::{
     accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, UiMessageIds, UiMsg, MAX_CRASHES,
-    MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, SPI_SETWORKAREA,
+    MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_UI_READY, SPI_SETWORKAREA,
 };
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
@@ -66,7 +66,7 @@ thread_local! {
     static HIDDEN_HWND: Cell<isize> = const { Cell::new(0) };
     /// The registered ids of the `DBB_*` messages (3.3); 0 = registration failed.
     static UI_IDS: Cell<UiMessageIds> =
-        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, appbar_changed: 0, quit_all: 0, reveal_taskbar: 0 }) };
+        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, appbar_changed: 0, quit_all: 0, reveal_taskbar: 0, ui_ready: 0 }) };
     /// Messages from the UI, the hang check worker and the hotkey, waiting for the context (like `DEFERRED`).
     static UI_QUEUE: RefCell<Vec<UiMsg>> = const { RefCell::new(Vec::new()) };
     /// An error to return from `run` (an incomplete restore on the way out).
@@ -194,8 +194,9 @@ impl Ctx {
                 self.ui_started = now;
                 self.hang.reset();
                 // Our own doing: the fight history and back-off level of the UI before it do not carry over (5.6).
+                // 3.7: the Windows taskbar stays until the UI says it shows a bar.
                 if let Some(r) = self.reactor.as_mut() {
-                    r.ui_started();
+                    r.ui_started(now);
                 }
                 true
             }
@@ -214,6 +215,10 @@ impl Ctx {
         log::warn!("UI (pid {}) exited with code {code:#x} after {ran} ms", child.pid());
         drop(child);
         self.remove_stale_bars();
+        // 3.7: no dbb bar is left on the screen: the Windows taskbar comes back until the next UI shows one.
+        if let Some(r) = self.reactor.as_mut() {
+            r.ui_down();
+        }
         self.after_ui_exit(now, code, ran);
     }
 
@@ -331,6 +336,16 @@ impl Ctx {
                 // Same trust as `AppBarAdd`: only a window of the UI child opens the grace window.
                 if accept_bar(h, wnd::pid_tid(h).0, self.ui.as_ref().map(ui::UiChild::pid)) {
                     self.layout_changed();
+                }
+            }
+            UiMsg::UiReady(h) => {
+                // Same trust as `AppBarAdd`: only a window of the UI child ends the wait.
+                if accept_bar(h, wnd::pid_tid(h).0, self.ui.as_ref().map(ui::UiChild::pid)) {
+                    let now = now_ms();
+                    let fx = self.reactor.as_mut().map(Reactor::ui_ready).unwrap_or_default();
+                    self.apply(fx, now);
+                } else {
+                    log::warn!("DBB_UI_READY {h:#x} refused: its process is not the UI child");
                 }
             }
             UiMsg::WorkAreaChanged => self.layout_changed(),
@@ -625,6 +640,9 @@ impl Ctx {
         }
         if fx.resync {
             self.resync();
+        }
+        if fx.kill_ui {
+            self.kill_ui("the UI showed no bar in time");
         }
         if fx.post_sweep && !post(WM_APP_HIDE_SWEEP) {
             log::error!("PostMessageW(sweep) failed; sweeping inline");
@@ -1004,7 +1022,7 @@ fn create_window() -> Result<isize> {
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
     let ids = UI_IDS.get();
-    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar] {
+    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar, ids.ui_ready] {
         if msg == 0 {
             continue;
         }
@@ -1123,6 +1141,7 @@ pub fn run(cfg: Config) -> Result<()> {
         appbar_changed: register_message(MSG_APPBAR_CHANGED),
         quit_all: register_message(MSG_QUIT_ALL),
         reveal_taskbar: register_message(MSG_REVEAL_TASKBAR),
+        ui_ready: register_message(MSG_UI_READY),
     });
     allow_messages(hwnd);
     CTX.with(|c| *c.borrow_mut() = Some(Ctx::new(hwnd, cfg)));

@@ -72,6 +72,7 @@ receives registered messages (`RegisterWindowMessageW`), posted with `PostMessag
 | `DBB_APPBAR_DEL` | UI | HWND | Forget it |
 | `DBB_QUIT_ALL` | UI (menu "Quit") | — | Restore (phase 1 5.8), stop the UI, exit |
 | `DBB_REVEAL_TASKBAR` (M1.5, T4) | UI | 1 / 2 + point in `lParam` / 0 | Pause hiding, focus the primary / a monitor's taskbar; resume (3.6) |
+| `DBB_UI_READY` (3.7) | UI | any HWND of the UI process | A bar is visible: the Windows taskbar may be hidden. Accepted only for a window of the current UI child |
 
 The UI keeps the guard's process handle (`OpenProcess(SYNCHRONIZE)` from the HWND's PID) in its wait set: if the guard
 dies, the watchdog restores the taskbar and the UI exits. The guard keeps the UI's process handle in its wait set
@@ -137,6 +138,26 @@ As built (`dbb-taskbar::reveal`, `reactor`):
   when explorer restarts. The hide that follows is an ordinary sweep, and is not fight evidence for the breaker.
 - Crash and exit paths are untouched, because a reveal changes no persistent state: quit, UI crash, guard crash
   (watchdog), logoff and `give_up` restore as without a reveal. A UI crash does not end a reveal.
+
+### 3.7 The Windows taskbar stays until a dbb bar is visible
+
+The guard hides the Windows taskbar only once the UI has a bar on the screen. A GPU start with cold driver caches took
+17.5 s in `request_adapter` (`docs/qa/m2-results.md`, finding 2): hiding at once would leave the user with no taskbar for
+that time, and a UI that makes the device on its own thread would block for it.
+
+- A UI start (`Reactor::ui_started`) sets the wait: hide sweeps do nothing (the first sweep after the guard started
+  included, so auto-hide is not written either) and the taskbar windows are shown again. The UI posts `DBB_UI_READY` once,
+  when its first layout is done and at least one bar window is shown (`App::report_ready`; with both bars disabled it
+  posts at once). The guard then asks for one ordinary hide sweep (`Reactor::ui_ready`), which is no fight evidence.
+  A guard without a UI (`--no-shell`, exe missing) has no wait.
+- A UI that exits (any reason) sets the wait again (`ui_down`): the taskbar comes back until the respawn shows a bar.
+  A restart (exit code 3) therefore shows the taskbar for the 0.4 s a warm start takes.
+- The UI never builds the GPU device on its own thread. The warm-up thread is waited for off-thread: at 4 s
+  (`WARM_SLOW_MS`) the UI logs it once; at 60 s (`WARM_FATAL_MS`) it leaves with exit code 1, the guard counts a crash
+  and respawns or gives up and restores. A hung UI thread is covered by the guard: no `DBB_UI_READY` within 90 s
+  (`UI_READY_TIMEOUT_MS`) terminates the UI the same way.
+- Not done: the bars register their app-bar strips as before, so during a slow GPU start the top and bottom strips are
+  reserved and empty next to the visible Windows taskbar.
 
 ---
 

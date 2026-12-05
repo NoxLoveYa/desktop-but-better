@@ -142,16 +142,42 @@ enum Warm<T> {
     Idle,
     Running,
     Ready(Result<T, String>),
-    /// The UI thread stopped waiting (the deadline passed, or the app is shutting down): windows make their own device,
-    /// and a worker that finishes later drops what it made.
+    /// The UI is leaving (the warm-up was stuck, or the app is shutting down): a worker that finishes later drops what it
+    /// made.
     Abandoned,
 }
 
 static WARM: Mutex<Warm<Box<Shared>>> = Mutex::new(Warm::Idle);
 
-/// How long the windows wait for the warm-up before they stop waiting (`App::on_warm_deadline`). A healthy warm-up takes
-/// about 0.3 s; the deadline only matters when a driver call hangs or the worker died.
-pub const WARM_DEADLINE_MS: u32 = 4000;
+/// A warm-up that runs this long is slow (`App::on_warm_deadline`): it is logged once and the windows keep waiting off
+/// the UI thread. A healthy warm-up takes about 0.3 s; a cold driver cache took 17.5 s once. The guard keeps the Windows
+/// taskbar meanwhile: it hides it only when a bar is visible (docs/shell-design.md 3.7).
+pub const WARM_SLOW_MS: u32 = 4000;
+
+/// A warm-up that runs this long is stuck, not slow: the UI leaves with an error exit and the guard starts a new one or
+/// gives up and restores the taskbar.
+pub const WARM_FATAL_MS: u32 = 60_000;
+const _: () = assert!(WARM_SLOW_MS < WARM_FATAL_MS);
+
+/// What the warm-up's deadline timer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmStep {
+    /// The warm-up ended: nothing to do.
+    Over,
+    /// Still running at [`WARM_SLOW_MS`]: log it, check again in `rearm_ms`.
+    Slow { rearm_ms: u32 },
+    /// Still running at [`WARM_FATAL_MS`]: leave with an error.
+    Fatal,
+}
+
+/// The deadline timer fired. `slow_seen`: the first deadline passed already.
+pub fn warm_step(running: bool, slow_seen: bool) -> WarmStep {
+    match (running, slow_seen) {
+        (false, _) => WarmStep::Over,
+        (true, false) => WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS },
+        (true, true) => WarmStep::Fatal,
+    }
+}
 
 /// The worker's result goes into the slot; `false` when the slot was abandoned (the caller drops `made`).
 fn store<T>(slot: &Mutex<Warm<T>>, made: Result<T, String>) -> bool {
@@ -210,7 +236,7 @@ impl<'a, T> Finisher<'a, T> {
     fn finish(mut self, made: Result<T, String>) {
         self.done = true;
         if !store(self.slot, made) {
-            log::warn!("GPU warm-up finished after the windows stopped waiting: its device is dropped");
+            log::warn!("GPU warm-up finished after the UI stopped waiting: its device is dropped");
         }
         (self.notify)();
     }
@@ -228,7 +254,8 @@ impl<T> Drop for Finisher<'_, T> {
 /// Starts making the instance, adapter, device and pipelines on a worker thread (about 0.3 s, most of it in the driver).
 /// The windows are created and laid out meanwhile; their first draw takes the result (`acquire`), and a window that
 /// asks before it is ready waits ([`warming`]) and is redrawn by the `WM_APP_SYSTEM` the worker posts when it is done.
-/// A warm-up that does not end in [`WARM_DEADLINE_MS`] is abandoned ([`abandon_warm_up`]).
+/// A warm-up never makes the UI thread call the driver: it is waited for off-thread ([`warm_step`]) and abandoned
+/// ([`abandon_warm_up`]) only when the UI leaves because it is stuck.
 pub fn warm_up() {
     if let Ok(mut w) = WARM.lock() {
         *w = Warm::Running;
@@ -253,8 +280,8 @@ pub fn warming() -> bool {
     is_running(&WARM)
 }
 
-/// The warm-up did not end in time: windows stop waiting and make their device on the UI thread (a driver that really
-/// hangs then hangs where the guard's `WM_NULL` check sees it). `true` when it was still running.
+/// The warm-up is stuck and the UI is leaving: a worker that finishes later drops what it made. `true` when it was still
+/// running.
 pub fn abandon_warm_up() -> bool {
     abandon(&WARM)
 }
@@ -1074,6 +1101,27 @@ mod tests {
         assert!(!is_running(&slot), "failed or not, the wait is over");
         assert_eq!(take(&slot), None, "no device: the window makes its own");
         assert!(matches!(*slot.lock().unwrap(), Warm::Idle));
+    }
+
+    #[test]
+    fn a_slow_warm_up_is_waited_for_then_stuck_ends_the_ui_and_a_finished_one_is_left_alone() {
+        // The first deadline of a start with a cold driver cache: log it, keep waiting for the rest of the 60 s.
+        assert_eq!(warm_step(true, false), WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS });
+        // The second: stuck. Never "build the device on the UI thread": the only ways out are the result or the exit.
+        assert_eq!(warm_step(true, true), WarmStep::Fatal);
+        // Finished at any point (even right before the timer fired): nothing happens.
+        assert_eq!(warm_step(false, false), WarmStep::Over);
+        assert_eq!(warm_step(false, true), WarmStep::Over);
+    }
+
+    #[test]
+    fn a_slow_result_is_still_taken_after_the_slow_deadline() {
+        // 17.5 s on the worker: the wait is not abandoned at the first deadline, so the device is used.
+        let slot = running();
+        assert!(is_running(&slot), "still waiting after the slow deadline");
+        assert!(store(&slot, Ok(7)));
+        assert!(!is_running(&slot));
+        assert_eq!(take(&slot), Some(7));
     }
 
     #[test]
