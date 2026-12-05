@@ -23,7 +23,7 @@
 //! whole pixels, which gives ragged stems and uneven weights at these sizes.
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows::{
     Win32::{
@@ -376,13 +376,25 @@ struct Context {
     _font: Owned,
     dc: Dc,
     face: Face,
+    /// Held from before the DC and the font are made until after they are deleted (last field, dropped last): see
+    /// [`GDI_TEXT`].
+    _serialized: MutexGuard<'static, ()>,
 }
+
+/// One text context at a time in the whole process. GDI measures wrongly when two threads realise and delete fonts of
+/// the same size at once: measured on this crate's own tests (16 threads, `GetTextExtentPoint32W` on a fresh DC),
+/// about 1 process in 3 gave a 10-digit line at 13 px a width of 4168 px (8 px per digit when asked again) while a
+/// lock around only the creation of the font and DC did not help, and a lock around the whole life of the context
+/// gave none in 40 processes. A measure takes tens of microseconds, so the lock costs nothing that shows.
+static GDI_TEXT: Mutex<()> = Mutex::new(());
 
 impl Context {
     fn new(style: &TextStyle) -> Result<Self, TextError> {
         if style.px == 0 {
             return Err(TextError::Empty);
         }
+        // A panic while holding the lock leaves nothing half-done in the lock itself: take it back.
+        let serialized = GDI_TEXT.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a plain GDI call; a null handle is checked just below.
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() {
@@ -395,6 +407,7 @@ impl Context {
             _font: font,
             dc,
             face,
+            _serialized: serialized,
         })
     }
 
@@ -739,6 +752,29 @@ mod tests {
             // A space and an "i" take the same room as a "0".
             let spaced = measure("0 i0 i0 i0 i0 i", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
             assert_eq!(spaced, 15 * one, "{px}px");
+        }
+    }
+
+    /// Many threads measure at once right after process start (the bundled font not loaded yet): every width is the
+    /// monospaced one, never a stray face's or a half-registered font's.
+    #[test]
+    fn concurrent_measuring_gives_sane_widths() {
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..200 {
+                        for px in [10u32, 12, 13, 16] {
+                            let one = measure("0", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+                            let ten = measure("0123456789", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+                            assert!((5..=20).contains(&one), "{px}px: one {one}");
+                            assert_eq!(ten, 10 * one, "{px}px");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
         }
     }
 
