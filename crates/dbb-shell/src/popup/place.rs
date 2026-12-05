@@ -13,6 +13,8 @@ pub enum Anchor {
     Above(Rect),
     /// Below an item (the top bar's items): its left edge on the item's, its top edge `gap` below the item.
     Below(Rect),
+    /// Below an item, centred on it (the top bar's popovers): its top edge `gap` below the item.
+    BelowCentred(Rect),
     /// At a point (the cursor): the corner is on the point, and the popup opens the other way at the screen edges.
     Point { x: i32, y: i32 },
 }
@@ -42,6 +44,13 @@ pub fn place(anchor: Anchor, size: (i32, i32), work: Rect, gap: i32) -> Rect {
             let above = item.top - gap - h;
             let y = vertical(below, above, h, work);
             clamp_into(item.left, y, w, h, work)
+        }
+        Anchor::BelowCentred(item) => {
+            let x = item.left + (item.width() - w) / 2;
+            let below = item.bottom + gap;
+            let above = item.top - gap - h;
+            let y = vertical(below, above, h, work);
+            clamp_into(x, y, w, h, work)
         }
         Anchor::Point { x, y } => {
             let left = if x + w > work.right && x - w >= work.left { x - w } else { x };
@@ -112,6 +121,54 @@ mod tests {
         let m = place(Anchor::Below(item), (220, 260), work(), 6);
         assert_eq!((m.left, m.top), (10, 32 + 6));
         assert!(inside(m, work()));
+    }
+
+    #[test]
+    fn a_popover_hangs_below_a_top_bar_item_centred_on_it() {
+        // The clock in the middle of the bar.
+        let item = r(900, 5, 1020, 32);
+        let m = place(Anchor::BelowCentred(item), (300, 260), work(), 6);
+        assert_eq!((m.width(), m.height()), (300, 260));
+        assert_eq!(m.top, 32 + 6);
+        assert_eq!(m.left + m.right, item.left + item.right, "same centre");
+        assert!(inside(m, work()));
+        // The left-aligned anchor of the menus is unchanged.
+        assert_eq!(place(Anchor::Below(item), (300, 260), work(), 6).left, 900);
+    }
+
+    #[test]
+    fn a_centred_popover_is_clamped_at_both_screen_edges() {
+        let near_left = place(Anchor::BelowCentred(r(4, 5, 40, 32)), (300, 260), work(), 6);
+        assert_eq!(near_left.left, 0, "pushed in on the left");
+        let near_right = place(Anchor::BelowCentred(r(1880, 5, 1916, 32)), (300, 260), work(), 6);
+        assert_eq!(near_right.right, 1920, "pushed in on the right");
+        assert_eq!((near_left.width(), near_right.width()), (300, 300));
+    }
+
+    #[test]
+    fn a_centred_popover_on_a_monitor_left_of_the_primary_uses_negative_x() {
+        // A second monitor at x -1920..0.
+        let left_monitor = r(-1920, 37, 0, 1080 - 85);
+        let item = r(-1000, 5, -880, 32);
+        let m = place(Anchor::BelowCentred(item), (300, 260), left_monitor, 6);
+        assert_eq!(m.left + m.right, item.left + item.right, "centred");
+        assert!(inside(m, left_monitor));
+        let edge = place(Anchor::BelowCentred(r(-1916, 5, -1880, 32)), (300, 260), left_monitor, 6);
+        assert_eq!(edge.left, -1920);
+        let right_edge = place(Anchor::BelowCentred(r(-40, 5, -4, 32)), (300, 260), left_monitor, 6);
+        assert_eq!(right_edge.right, 0);
+        // A monitor to the right of the primary one.
+        let right_monitor = r(1920, 37, 3840, 1080 - 85);
+        let m = place(Anchor::BelowCentred(r(3800, 5, 3836, 32)), (300, 260), right_monitor, 6);
+        assert_eq!(m.right, 3840);
+    }
+
+    #[test]
+    fn a_centred_popover_flips_above_when_there_is_no_room_below() {
+        let small = r(0, 0, 800, 600);
+        let m = place(Anchor::BelowCentred(r(300, 560, 400, 590)), (200, 300), small, 6);
+        assert_eq!(m.bottom, 560 - 6);
+        assert_eq!(m.left + m.right, 700);
     }
 
     #[test]

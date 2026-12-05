@@ -58,7 +58,7 @@ fn shifted(r: IRect, origin: [f32; 2]) -> RectF {
 
 impl Painter {
     /// Puts level `level` of the menu into `win`: `rows` are its model rows, `layout` their boxes, `glass` the glass
-    /// rectangle in window pixels, `selected` the lit row.
+    /// rectangle in window pixels, `selected` the lit row, `pressed` a button is down on it.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
@@ -67,6 +67,7 @@ impl Painter {
         rows: &[Row],
         layout: &LevelLayout,
         selected: Option<usize>,
+        pressed: bool,
         glass: RectF,
         pal: &Palette,
         dpi: u32,
@@ -83,7 +84,7 @@ impl Painter {
                     z: Z_PLATE,
                     rect: shifted(r.rect, origin),
                     radius: px(style::ROW_RADIUS, dpi) as f32,
-                    fill: Fill::Solid(pal.plate),
+                    fill: Fill::Solid(pal.plate_of(pressed)),
                     image: None,
                     opacity: 1.0,
                 },

@@ -125,6 +125,18 @@ pub fn top_bar_look(look: Look, background_opacity: u32) -> Look {
     Look { opacity: look.opacity * background_opacity.min(100) as f32 / 100.0, ..look }
 }
 
+/// The look of menus and popovers: the dock's look (`look`, the bars' own from the settings), so that the same
+/// `glass.*` settings give the same glass everywhere (`base_params` is the one mapping to the glass parameters). The one
+/// difference is the scheme under `glass.scheme = auto`: in refraction the dock's scheme follows the luma of the backdrop
+/// under it, not the Windows theme, and a popup (option B, which cannot read its backdrop) takes the scheme the dock is
+/// showing at that moment instead of the theme's, so it is not a light grey frost over a dock that went dark.
+pub fn popup_look(look: Look, dock: Option<&Look>) -> Look {
+    match dock {
+        Some(dock) if look.scheme_auto && look.paint == Paint::Glass => Look { scheme: dock.scheme, ..look },
+        _ => look,
+    }
+}
+
 /// A piece as the float rectangle the glass window takes.
 pub fn piece_rect(p: &Piece) -> RectF {
     RectF { x: p.rect.left as f32, y: p.rect.top as f32, w: p.rect.width() as f32, h: p.rect.height() as f32 }
@@ -200,6 +212,40 @@ mod tests {
         assert_eq!(top_bar_look(l, 500), l, "a value past 100 counts as 100");
         let faded = top_bar_look(l, 25);
         assert_eq!((faded.scheme, faded.appearance, faded.paint, faded.scheme_auto), (l.scheme, l.appearance, l.paint, l.scheme_auto));
+    }
+
+    /// The dock, a menu and a popover are made from the same settings: the same `Look`, so the same glass parameters and
+    /// sprite for a piece of the same size.
+    #[test]
+    fn the_dock_a_menu_and_a_popover_have_the_same_glass_for_the_same_settings() {
+        use crate::glass_window::look::{base_params, sprite_look};
+        for scheme in [Scheme::Light, Scheme::Dark, Scheme::Auto] {
+            let g = Glass { appearance: 0.7, opacity: 0.85, edge_dark: 0.4, ..glass(scheme) };
+            let dock = look(&g, &Env::default());
+            let popup = popup_look(dock, Some(&dock));
+            assert_eq!(popup, dock, "{scheme:?}");
+            let size = [300.0, 200.0];
+            assert_eq!(sprite_look(&popup, size, 14.0, 96), sprite_look(&dock, size, 14.0, 96));
+            assert_eq!(format!("{:?}", base_params(&popup, size, 14.0, 96)), format!("{:?}", base_params(&dock, size, 14.0, 96)));
+        }
+    }
+
+    #[test]
+    fn under_auto_a_popup_takes_the_scheme_the_dock_shows_and_nothing_else() {
+        let l = look(&glass(Scheme::Auto), &Env { dark_theme: false, ..Env::default() });
+        assert_eq!(l.scheme, 1.0, "the Windows theme is light");
+        // Refraction chose dark from the backdrop under the dock.
+        let dock = Look { scheme: 0.0, ..l };
+        let popup = popup_look(l, Some(&dock));
+        assert_eq!(popup.scheme, 0.0);
+        assert_eq!(Look { scheme: l.scheme, ..popup }, l, "only the scheme differs");
+        // No dock: the theme's scheme.
+        assert_eq!(popup_look(l, None), l);
+        // A fixed scheme is not touched, nor is a tint or high contrast.
+        let fixed = look(&glass(Scheme::Light), &Env::default());
+        assert_eq!(popup_look(fixed, Some(&dock)), fixed);
+        let tint = look(&glass(Scheme::Auto), &Env { advanced_effects: false, ..Env::default() });
+        assert_eq!(popup_look(tint, Some(&dock)), tint);
     }
 
     #[test]

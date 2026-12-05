@@ -1097,6 +1097,11 @@ impl App {
         }
     }
 
+    /// The look of menus and popovers: the dock's look (`render::popup_look`).
+    fn popup_look(&self) -> crate::glass_window::Look {
+        render::popup_look(self.look(), self.docks.first().map(BarWindow::look))
+    }
+
     /// A system setting changed (transparency, theme, high contrast, animations) or the GPU device was lost: every bar
     /// takes the new look and draws again, and a GPU side that failed or was lost is built again.
     /// The power notification brought the energy-saver value. The registration's own first notification (and any repeat)
@@ -1262,7 +1267,7 @@ impl App {
             self.dock_ui.menu_closed(&mut self.docks);
             return;
         };
-        let ctx = crate::menu::Context { host: &self.host, look: self.look() };
+        let ctx = crate::menu::Context { host: &self.host, look: self.popup_look() };
         let hands_over = opened.hands_over();
         match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd, hands_over) {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
@@ -1287,7 +1292,7 @@ impl App {
     }
 
     fn open_popover(&mut self, request: crate::popover::Request) {
-        let ctx = crate::popover::Context { host: &self.host, look: self.look() };
+        let ctx = crate::popover::Context { host: &self.host, look: self.popup_look() };
         if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
             log::warn!("popover: {e}");
             // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
@@ -1312,12 +1317,12 @@ impl App {
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
         };
         let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
-        let anchor = crate::popup::Anchor::Below(item);
+        let (below, centred) = (crate::popup::Anchor::Below(item), crate::popup::Anchor::BelowCentred(item));
         self.open_popover(match kind {
-            DevPopover::Calendar => crate::popover::Request::Calendar { anchor },
-            DevPopover::About => crate::popover::Request::About { anchor },
-            DevPopover::Volume => crate::popover::Request::Volume { anchor },
-            DevPopover::Network => crate::popover::Request::Network { anchor },
+            DevPopover::Calendar => crate::popover::Request::Calendar { anchor: centred },
+            DevPopover::About => crate::popover::Request::About { anchor: below },
+            DevPopover::Volume => crate::popover::Request::Volume { anchor: centred },
+            DevPopover::Network => crate::popover::Request::Network { anchor: centred },
         });
     }
 

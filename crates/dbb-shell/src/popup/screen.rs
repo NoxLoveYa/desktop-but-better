@@ -12,7 +12,7 @@ use super::place::Anchor;
 /// A point inside the anchor: its centre (an item) or the point itself.
 pub fn anchor_point(anchor: Anchor) -> (i32, i32) {
     match anchor {
-        Anchor::Above(r) | Anchor::Below(r) => ((r.left + r.right) / 2, (r.top + r.bottom) / 2),
+        Anchor::Above(r) | Anchor::Below(r) | Anchor::BelowCentred(r) => ((r.left + r.right) / 2, (r.top + r.bottom) / 2),
         Anchor::Point { x, y } => (x, y),
     }
 }
@@ -43,6 +43,7 @@ mod tests {
         let r = Rect { left: 100, top: 1000, right: 156, bottom: 1056 };
         assert_eq!(anchor_point(Anchor::Above(r)), (128, 1028));
         assert_eq!(anchor_point(Anchor::Below(r)), (128, 1028));
+        assert_eq!(anchor_point(Anchor::BelowCentred(r)), (128, 1028));
         assert_eq!(anchor_point(Anchor::Point { x: 7, y: 9 }), (7, 9));
     }
 
