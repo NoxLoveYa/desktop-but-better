@@ -355,10 +355,10 @@ windows and states out; unit-tested with event scripts.
 
 | Item | M | How |
 |---|---|---|
-| "dbb" monogram | M1 | Our lettering, drawn as text (12a). Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). |
-| App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the centre island. Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
-| Clock | M1 | Centre island, `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
-| Notification icon | M1 | Right of the clock in the centre island. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
+| Windows glyph | M1 | Our own vector drawing of four flat squares (12a, `Glyph::Windows`); no "dbb" text on the bar. Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). |
+| App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the clock. Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
+| Clock | M1 | Right group, `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
+| Notification icon | M1 | Right of the clock, at the far right edge. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
 | Tray | M3 | 6.5 |
 | Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
 
@@ -404,7 +404,8 @@ applies the difference. No polling.
 | `glass.appearance` | 0.5 | 0..1 | presets 0, 0.25, 0.5, 0.75, 1 |
 | `glass.scheme` | `"auto"` | auto \| light \| dark | yes |
 | `glass.opacity` | 1.0 | 0..1 | no |
-| `ui.scale` | 0.75 | 0.5..1.5 | Settings window, Appearance > Size |
+| `top_bar.scale` | 0.75 | 0.5..1.5 | Settings window, Appearance > Size ("Top bar size") |
+| `dock.scale` | 0.6 | 0.4..1.5 | Settings window, Appearance > Size ("Dock size") |
 | `top_bar.enabled`, `top_bar.height_px` | true, 37 | 24..64 | no |
 | `dock.enabled`, `dock.height_px`, `dock.icon_px` | true, 79, 56 | 40..128, 24..112 | no |
 | `dock.space` | `"reserve"` | reserve \| overlay \| autohide (M3) | no |
@@ -419,9 +420,14 @@ applies the difference. No polling.
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
 
-`ui.scale` multiplies every size of the top bar and the dock at layout time (the layout DPI is the monitor's DPI times
-`ui.scale`, `bar::ui_dpi`). The `*_px` keys keep their meaning as sizes at scale 1.0, so a file that already holds them
-(the pin import writes every key) is scaled too. A change relayouts live.
+`top_bar.scale` and `dock.scale` multiply every size of the top bar and of the dock at layout time (the layout DPI is the
+monitor's DPI times the bar's scale, `bar::ui_dpi`). The `*_px` keys keep their meaning as sizes at scale 1.0. A change
+relayouts live. Until 2026-12-05 one `ui.scale` did both: a file that has `ui.scale` and no `top_bar.scale` reads it as
+`top_bar.scale` (the dock takes its own default); the old key stays in the file, unused.
+
+The shell and the settings window write only the keys that changed (`dbb_config::update` compares the settings before
+and after the edit): a default is never written just because a program ran, and a missing file stays missing until
+something changes. Unknown keys and keys already in the file stay as they are.
 
 The glass settings window (`visual-design.md` §5) comes in M1.5 (W15a, W15b); until then "Settings…" opens
 `settings.json` in the default editor. The full key table lives in `dbb-config` from W4a on, so later packages add no
@@ -658,15 +664,17 @@ Automation for bars and menus, keyboard mode; a notification badge if a source e
 
 ## 12a. Visual direction (owner, 2026-12-04, from the mockup)
 
-- **Top bar: three floating islands.** Rounded glass pills inset from the screen edge (5 px top, 6 px sides at
-  100 %), 32 px tall inside the 37 px strip, radius = height / 2, padding 14 px, item gap 10 px.
-  - Left: Start glyph + foreground app name (semibold) + window title (regular, `visual-design.md` §2).
-  - Centre: clock, "Fri 4 Dec 21:42" style (`GetDateFormatEx` short day + day + short month, then the system time
-    format), regular weight; date on hover is not needed (it is shown).
-  - Right: status items (volume, network, battery; M3) and later the "show the Windows taskbar" button. **The right
-    island is not drawn while it has no items** (M1).
-  - The reserved app-bar strip stays 37 px + the island inset.
-- **Start glyph: "dbb" monogram**, our own lettering (no Windows logo), drawn as text in the island's text colour.
+- **Top bar: macOS style, no backgrounds** (changed by the owner, 2026-12-05; was three floating islands). A full-width
+  strip with no glass: monochrome glyphs and text directly over the wallpaper, a translucent rounded plate behind the
+  hovered item (plate padding 7 px at scale 1.0, 8 px from the screen edge). The strip is `top_bar.height_px` times
+  `top_bar.scale`; the window is exactly the strip and only the item plates take the mouse.
+  - Left: Windows glyph + foreground app name (semibold) + window title (regular, `visual-design.md` §2).
+  - Right: clock, "Sat 5 Dec 12:05" style (`GetDateFormatEx` short day + day + short month, then the system time
+    format), regular weight, then the notification bell at the far edge; status items (volume, network, battery; M3)
+    and later the "show the Windows taskbar" button join this group.
+  - Text colour follows the wallpaper under the strip (`dbb_win::wallpaper`, `visual-design.md` §2).
+- **Start glyph: the Windows logo as our own drawing** (four flat squares, `dbb_win::glyph::Glyph::Windows`; not a
+  Microsoft asset), no "dbb" text.
 - **Dock: floating**, centred, 6 px above the bottom edge, as wide as its content, radius from the look defaults
   (about 0.34 × height); hover label as plain text with a shadow above the icon (changed by `visual-design.md` §1).
 - **Running indicator: bar** under the icon (18 × 3 px, radius 2, 8 px below the icon); the foreground app's bar is

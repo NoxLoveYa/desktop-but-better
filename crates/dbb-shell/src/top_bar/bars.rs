@@ -1,27 +1,32 @@
 //! The state of the top bars and what they do (docs/shell-design.md 6.4, package W7b).
 //!
-//! [`TopBars`] holds, per monitor, the front app, the hover state and the last layout, plus the one clock text all bars
-//! share. The app (`app.rs`) owns one and forwards to it: `layout` where it used to lay a bar out, `sync_fronts` when the
-//! window model reports a front app change, `refresh` after the look or the settings changed, and `on_message` for the
-//! messages and timers of [`owns_message`]. Everything is event driven: the clock redraws once a minute (once a second
-//! with seconds) from a one-shot timer aligned to the boundary; hover and clicks come from the input windows.
+//! [`TopBars`] holds, per monitor, the front app, the hover state, the last layout and the wallpaper ink, plus the one
+//! clock text all bars share. The app (`app.rs`) owns one and forwards to it: `layout` where it used to lay a bar out,
+//! `sync_fronts` when the window model reports a front app change, `refresh` after the look or the settings changed,
+//! `request_wallpaper` when the picture behind the bars may have changed, and `on_message` for the messages and timers
+//! of [`owns_message`]. Everything is event driven: the clock redraws once a minute (once a second with seconds) from a
+//! one-shot timer aligned to the boundary; hover and clicks come from the input windows; the wallpaper is read by a
+//! worker thread that posts its result.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use dbb_config::Settings;
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::{
     glyph::{self, Glyph},
-    text,
+    text::{self, Shadow},
+    wallpaper::{self, Sample},
 };
 use windows::Win32::{
-    Foundation::HWND,
-    UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_TIMER},
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_TIMER},
 };
 
 use super::compose::{self, Area, Frame, Inputs, Item, Measure};
 use super::input::{self, Button};
 use super::menus::{self, Anchor, AppTarget};
+use super::style::Ink;
 use super::{style, system};
 use crate::appbar::Placed;
 use crate::apps::{AppId, Hwnd, Model};
@@ -39,26 +44,50 @@ pub const WM_APP_CLOCK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 
 pub const TIMER_CLOCK: usize = 0x60;
 /// The one-shot timer of the Start check.
 pub const TIMER_START: usize = 0x61;
+/// A wallpaper read that failed is tried once more after this timer (a picture that was being written).
+pub const TIMER_WALLPAPER: usize = 0x62;
+/// The wallpaper changed (`wParam` = [`WALLPAPER_CHANGED`], posted by the app on `SPI_SETDESKWALLPAPER`) or the worker
+/// is done (`wParam` = [`WALLPAPER_READ`]).
+pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x61;
+pub const WALLPAPER_CHANGED: usize = 0;
+pub const WALLPAPER_READ: usize = 1;
+const WALLPAPER_RETRY_MS: u32 = 1500;
 
 // Slots in the window's content model (`glass_window::content`): text labels, image and quads each have their own.
-const TEXT_MONOGRAM: usize = 0;
-const TEXT_NAME: usize = 1;
-const TEXT_TITLE: usize = 2;
-const TEXT_CLOCK: usize = 3;
+const TEXT_NAME: usize = 0;
+const TEXT_TITLE: usize = 1;
+const TEXT_CLOCK: usize = 2;
 /// Quad slots 0 to 3 are the plates, in [`ITEMS`] order.
-const QUAD_BELL: usize = 4;
-const IMAGE_BELL: usize = 0;
-/// Plates under text and glyphs (glass pieces sit at 0 and up, content at 100 and up).
+const QUAD_LOGO: usize = 4;
+const QUAD_BELL: usize = 5;
+const QUAD_LOGO_SHADOW: usize = 6;
+const QUAD_BELL_SHADOW: usize = 7;
+const IMAGE_LOGO: usize = 0;
+const IMAGE_BELL: usize = 1;
+/// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
+/// The soft shadow of the text; the glyphs get the same shift as a hard copy.
+const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
 
-const ITEMS: [Item; 4] = [Item::Monogram, Item::AppName, Item::Clock, Item::Bell];
+const ITEMS: [Item; 4] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
 pub fn owns_message(msg: u32, wp: usize) -> bool {
-    msg == WM_APP_CLOCK || (msg == WM_TIMER && (wp == TIMER_CLOCK || wp == TIMER_START))
+    msg == WM_APP_CLOCK || msg == WM_APP_WALLPAPER || (msg == WM_TIMER && (wp == TIMER_CLOCK || wp == TIMER_START || wp == TIMER_WALLPAPER))
 }
+
+/// What a worker read of the wallpaper under one bar's strip, and what it was asked.
+struct WallpaperRead {
+    device: String,
+    monitor: Rect,
+    strip_h: i32,
+    sample: Sample,
+}
+
+/// The worker's result, picked up when it posts [`WALLPAPER_READ`].
+static WALLPAPER_RESULT: Mutex<Vec<WallpaperRead>> = Mutex::new(Vec::new());
 
 /// Text widths from GDI.
 struct Gdi;
@@ -88,25 +117,34 @@ enum Action {
     Notifications,
 }
 
-/// The click table (`shell-design.md` 6.4): monogram left Start, right the dbb menu; app name the app menu; clock and
-/// bell the notification centre (the clock gets the calendar popover in M1.5, W12).
+/// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
+/// clock and bell the notification centre (the clock gets the calendar popover in M1.5, W12).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
-        (Button::Left, Item::Monogram) => Some(Action::Start),
-        (Button::Right, Item::Monogram) => Some(Action::DbbMenu),
+        (Button::Left, Item::Logo) => Some(Action::Start),
+        (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
         (Button::Left, Item::Clock | Item::Bell) => Some(Action::Notifications),
         _ => None,
     }
 }
 
-/// Where a bar is: its window and the strip, as the last layout put them.
-#[derive(Clone, Copy, Debug)]
+/// Where a bar is: its window (= the strip) and the monitor, as the last layout put them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Geometry {
     window: Rect,
+    /// The whole monitor, for the wallpaper under the strip.
+    monitor: Rect,
     strip_h: i32,
     /// The layout DPI (`bar::ui_dpi`).
     dpi: u32,
+}
+
+/// The sizes of the glyph images in the window (0: none), so they are rasterised again only when the size changes.
+#[derive(Clone, Copy, Default)]
+struct GlyphPx {
+    logo: u32,
+    bell: u32,
 }
 
 struct BarState {
@@ -117,8 +155,10 @@ struct BarState {
     /// What `frame` was made from.
     key: Option<Inputs>,
     frame: Option<Frame>,
-    /// Pixel size of the bell image in the window, 0 when none.
-    bell_px: u32,
+    glyphs: GlyphPx,
+    /// The ink the wallpaper under the strip asks for; `None` until it was read, or when it cannot be (the Windows
+    /// theme decides then).
+    ink: Option<Ink>,
 }
 
 /// All top bars.
@@ -130,6 +170,12 @@ pub struct TopBars {
     fronts: HashMap<String, FrontView>,
     names: super::names::Names,
     clock_text: String,
+    /// A wallpaper worker is running.
+    sampling: bool,
+    /// Another read was asked for while the worker ran.
+    resample: bool,
+    /// Failed reads tried again since the last change of the wallpaper (at most one).
+    retries: u8,
 }
 
 impl TopBars {
@@ -137,11 +183,11 @@ impl TopBars {
         Self::default()
     }
 
-    /// Reserves the strip on `monitor`, then puts the bar window and its islands in it and draws the content.
+    /// Reserves the strip on `monitor`, then puts the bar window in it and draws the content.
     pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Settings) -> Placed {
-        // Everything of the bar is laid out at the monitor's DPI times `ui.scale`.
-        let dpi = crate::bar::ui_dpi(monitor.dpi, settings.ui.scale);
-        // At a small `ui.scale` the text keeps its minimum size, so the strip grows to hold it.
+        // Everything of the bar is laid out at the monitor's DPI times `top_bar.scale`.
+        let dpi = crate::bar::ui_dpi(monitor.dpi, settings.top_bar.scale);
+        // At a small `top_bar.scale` the text keeps its minimum size, so the strip grows to hold it.
         let thickness = super::strip_thickness(settings.top_bar.height_px, dpi).max(super::compose::min_strip_h(dpi, &Gdi));
         let placed = crate::bar::reserve(bar, monitor.rect, thickness, true);
         let Placed::Strip { rect: strip, .. } = placed else { return placed };
@@ -152,15 +198,17 @@ impl TopBars {
             pointer: input::State::default(),
             key: None,
             frame: None,
-            bell_px: 0,
+            glyphs: GlyphPx::default(),
+            ink: None,
         });
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {
             st.input = input_hwnd;
             st.pointer = input::State::default();
+            st.glyphs = GlyphPx::default();
         }
-        st.geometry = Some(Geometry { window: super::window_rect(strip, dpi), strip_h: thickness, dpi });
+        st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
         present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device));
         arm_clock(settings);
@@ -173,6 +221,7 @@ impl TopBars {
         if self.states.is_empty() {
             kill_timer(TIMER_CLOCK);
             kill_timer(TIMER_START);
+            kill_timer(TIMER_WALLPAPER);
         }
     }
 
@@ -224,8 +273,85 @@ impl TopBars {
                 kill_timer(TIMER_START);
                 system::finish_start();
             }
+            WM_APP_WALLPAPER if wp == WALLPAPER_CHANGED => {
+                self.retries = 0;
+                self.request_wallpaper();
+            }
+            WM_APP_WALLPAPER => self.on_wallpaper_read(bars, settings),
+            WM_TIMER if wp == TIMER_WALLPAPER => {
+                kill_timer(TIMER_WALLPAPER);
+                self.request_wallpaper();
+            }
             _ => {}
         }
+    }
+
+    // --- the wallpaper behind the bars --------------------------------------------------------------------------
+
+    /// The picture behind the bars may have changed (start, another picture, monitors, the size of a strip): a worker
+    /// reads the wallpaper under every strip and posts [`WM_APP_WALLPAPER`]. One worker at a time; a request that
+    /// comes while it runs makes it run again when it is done.
+    pub fn request_wallpaper(&mut self) {
+        if self.sampling {
+            self.resample = true;
+            return;
+        }
+        let jobs: Vec<(String, Rect, i32)> =
+            self.states.iter().filter_map(|(d, s)| s.geometry.map(|g| (d.clone(), g.monitor, g.strip_h))).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        self.sampling = true;
+        let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
+            let reads: Vec<WallpaperRead> = jobs
+                .into_iter()
+                .map(|(device, monitor, strip_h)| WallpaperRead { sample: wallpaper::sample(monitor, strip_h), device, monitor, strip_h })
+                .collect();
+            if let Ok(mut slot) = WALLPAPER_RESULT.lock() {
+                *slot = reads;
+            }
+            post_to_app(WM_APP_WALLPAPER, WALLPAPER_READ);
+        });
+        if let Err(e) = spawned {
+            self.sampling = false;
+            log::warn!("wallpaper worker: {e}; the bars follow the Windows theme");
+        }
+    }
+
+    /// The worker finished: every bar whose layout still is the one that was read takes its ink (hysteresis against
+    /// the ink in use); a wallpaper that could not be read leaves the Windows theme in charge.
+    fn on_wallpaper_read(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        self.sampling = false;
+        let reads = WALLPAPER_RESULT.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+        let mut failed = false;
+        for r in reads {
+            let Some(st) = self.states.get_mut(&r.device) else { continue };
+            if st.geometry.is_none_or(|g| g.monitor != r.monitor || g.strip_h != r.strip_h) {
+                // The bar moved or changed size while the worker read: read again.
+                self.resample = true;
+                continue;
+            }
+            let ink = r.sample.luma().map(|l| style::choose(l, st.ink));
+            match &r.sample {
+                Sample::Picture { luma, path, position } => {
+                    log::info!("top bar on {}: wallpaper {} ({position:?}), luma {luma:.3} under the strip, text {ink:?}", r.device, path.display())
+                }
+                Sample::Colour { luma } => log::info!("top bar on {}: solid colour wallpaper, luma {luma:.3}, text {ink:?}", r.device),
+                Sample::Unavailable(why) => {
+                    failed = true;
+                    log::info!("top bar on {}: wallpaper not readable ({why}); text follows the Windows theme", r.device);
+                }
+            }
+            st.ink = ink;
+        }
+        if failed && self.retries == 0 {
+            self.retries = 1;
+            set_timer(TIMER_WALLPAPER, WALLPAPER_RETRY_MS);
+        }
+        if std::mem::take(&mut self.resample) {
+            self.request_wallpaper();
+        }
+        self.refresh(bars, settings);
     }
 
     /// The minute (or second) turned, or the system time or locale changed: new text, redraw only if it differs, and the
@@ -298,7 +424,7 @@ impl TopBars {
 // --- drawing ----------------------------------------------------------------------------------------------------------
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
-/// the islands.
+/// the window with the mouse areas of the items.
 fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>) {
     let Some(g) = st.geometry else { return };
     let (name, title) = compose::left_text(front.map(|f| f.name.as_str()), front.map(|f| f.title.as_str()), settings.top_bar.window_title);
@@ -317,8 +443,10 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
     }
     let Some(frame) = st.frame.as_ref() else { return };
     let look = *bar.glass().look();
-    paint(bar.glass(), frame, &mut st.bell_px, st.pointer, &look);
-    if let Err(e) = bar.place(g.window, &frame.pieces) {
+    let ink = style::resolve(&look, st.ink);
+    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, ink);
+    let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
+    if let Err(e) = bar.place_flat(g.window, &areas) {
         log::warn!("top bar on {}: {e}", bar.device);
     }
 }
@@ -327,17 +455,50 @@ fn rect_f(r: Rect) -> RectF {
     RectF { x: r.left as f32, y: r.top as f32, w: r.width() as f32, h: r.height() as f32 }
 }
 
-/// Puts the content of `frame` into the window's model: text, hover plates, the bell. The window draws it with the
-/// islands; labels are rasterised again only when their text or style changed.
-fn paint(glass: &mut GlassWindow, frame: &Frame, bell_px: &mut u32, pointer: input::State, look: &Look) {
-    let rgb = style::text_rgb(look);
+/// A glyph of the bar: its image in `image` (rasterised again only when `px` changed) and a quad that tints it, with
+/// the one-pixel shadow quad under it. `None` for `rect`: the glyph is gone.
+#[allow(clippy::too_many_arguments)]
+fn glyph_quads(
+    glass: &mut GlassWindow,
+    which: Glyph,
+    rect: Option<Rect>,
+    (image, quad, shadow_quad): (usize, usize, usize),
+    px_in_use: &mut u32,
+    colour: [f32; 4],
+    shadow: [f32; 4],
+) {
+    let Some(r) = rect else {
+        glass.clear_quad(quad);
+        glass.clear_quad(shadow_quad);
+        glass.clear_image(image);
+        *px_in_use = 0;
+        return;
+    };
+    let px = r.width().max(1) as u32;
+    if *px_in_use != px {
+        match glyph::rasterize(which, px) {
+            Some(img) => match glass.set_image(image, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
+                Ok(()) => *px_in_use = px,
+                Err(e) => log::warn!("top bar glyph {which:?}: {e}"),
+            },
+            None => log::warn!("top bar glyph {which:?}: none at {px} px"),
+        }
+    }
+    let quad_at = |z: i32, rect: RectF, fill: [f32; 4]| QuadSpec { z, rect, radius: 0.0, fill: Fill::Solid(fill), image: Some(image), opacity: 1.0 };
+    let at = rect_f(r);
+    glass.set_quad(shadow_quad, quad_at(Z_CONTENT - 1, RectF { y: at.y + 1.0, ..at }, shadow));
+    glass.set_quad(quad, quad_at(Z_CONTENT, at, colour));
+}
+
+/// Puts the content of `frame` into the window's model: text, hover plates, the two glyphs, all in the colours of
+/// `ink`. Labels are rasterised again only when their text or style changed.
+fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink: Ink) {
+    let rgb = style::text_rgb(ink);
     let colour = [rgb[0], rgb[1], rgb[2], 1.0];
-    let labels = [
-        (TEXT_MONOGRAM, &frame.monogram),
-        (TEXT_NAME, &frame.name),
-        (TEXT_TITLE, &frame.title),
-        (TEXT_CLOCK, &frame.clock),
-    ];
+    let shadow = style::shadow_rgba(look, ink);
+    // No shadow in high contrast: the style without one is cheaper and sharper.
+    let shadowed = shadow[3] > 0.0;
+    let labels = [(TEXT_NAME, &frame.name), (TEXT_TITLE, &frame.title), (TEXT_CLOCK, &frame.clock)];
     for (slot, label) in labels {
         let Some(l) = label else {
             glass.clear_text(slot);
@@ -345,12 +506,12 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, bell_px: &mut u32, pointer: inp
         };
         let spec = TextSpec {
             text: &l.text,
-            style: l.style,
+            style: if shadowed { l.style.with_shadow(TEXT_SHADOW) } else { l.style },
             origin: l.origin,
             colour,
             z: Z_CONTENT,
             opacity: l.opacity,
-            shadow_colour: [0.0; 4],
+            shadow_colour: shadow,
         };
         if let Err(e) = glass.set_text(slot, &spec) {
             log::debug!("top bar text {slot} ({:?}): {e}", l.text);
@@ -368,7 +529,7 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, bell_px: &mut u32, pointer: inp
                     z: Z_PLATE,
                     rect: rect_f(a.rect),
                     radius: a.rect.height() as f32 / 2.0,
-                    fill: Fill::Solid(style::plate_rgba(look, pressed == Some(item))),
+                    fill: Fill::Solid(style::plate_rgba(ink, pressed == Some(item))),
                     image: None,
                     opacity: 1.0,
                 },
@@ -377,36 +538,10 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, bell_px: &mut u32, pointer: inp
         }
     }
 
-    match frame.bell {
-        Some(r) => {
-            let px = r.width().max(1) as u32;
-            if *bell_px != px {
-                match glyph::rasterize(Glyph::Bell, px) {
-                    Some(img) => match glass.set_image(IMAGE_BELL, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
-                        Ok(()) => *bell_px = px,
-                        Err(e) => log::warn!("top bar bell: {e}"),
-                    },
-                    None => log::warn!("top bar bell: no glyph at {px} px"),
-                }
-            }
-            glass.set_quad(
-                QUAD_BELL,
-                QuadSpec {
-                    z: Z_CONTENT,
-                    rect: rect_f(r),
-                    radius: 0.0,
-                    fill: Fill::Solid(colour),
-                    image: Some(IMAGE_BELL),
-                    opacity: 1.0,
-                },
-            );
-        }
-        None => {
-            glass.clear_quad(QUAD_BELL);
-            glass.clear_image(IMAGE_BELL);
-            *bell_px = 0;
-        }
-    }
+    // The glyph shadow is a copy one pixel down, at the strength of the text's.
+    let glyph_shadow = [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6];
+    glyph_quads(glass, Glyph::Windows, Some(frame.logo), (IMAGE_LOGO, QUAD_LOGO, QUAD_LOGO_SHADOW), &mut glyphs.logo, colour, glyph_shadow);
+    glyph_quads(glass, Glyph::Bell, frame.bell, (IMAGE_BELL, QUAD_BELL, QUAD_BELL_SHADOW), &mut glyphs.bell, colour, glyph_shadow);
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------
@@ -416,6 +551,15 @@ fn set_timer(id: usize, ms: u32) {
     if app != 0 {
         // SAFETY: our own window; setting the same id again restarts the timer, which is what a one-shot re-arm wants.
         unsafe { SetTimer(Some(HWND(app as *mut _)), id, ms, None) };
+    }
+}
+
+/// Posts `msg` to the app window from any thread (a worker, or a window procedure's relay).
+fn post_to_app(msg: u32, wp: usize) {
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), msg, WPARAM(wp), LPARAM(0)) };
     }
 }
 
@@ -439,8 +583,8 @@ mod tests {
     #[test]
     fn the_click_table() {
         use Button::{Left, Right};
-        assert_eq!(action(Left, Item::Monogram), Some(Action::Start));
-        assert_eq!(action(Right, Item::Monogram), Some(Action::DbbMenu));
+        assert_eq!(action(Left, Item::Logo), Some(Action::Start));
+        assert_eq!(action(Right, Item::Logo), Some(Action::DbbMenu));
         assert_eq!(action(Left, Item::AppName), Some(Action::AppMenu));
         assert_eq!(action(Right, Item::AppName), None);
         assert_eq!(action(Left, Item::Clock), Some(Action::Notifications));
@@ -450,8 +594,8 @@ mod tests {
 
     #[test]
     fn the_messages_of_the_top_bar_are_recognised() {
-        assert!(owns_message(WM_APP_CLOCK, 0));
-        assert!(owns_message(WM_TIMER, TIMER_CLOCK) && owns_message(WM_TIMER, TIMER_START));
+        assert!(owns_message(WM_APP_CLOCK, 0) && owns_message(WM_APP_WALLPAPER, WALLPAPER_READ));
+        assert!(owns_message(WM_TIMER, TIMER_CLOCK) && owns_message(WM_TIMER, TIMER_START) && owns_message(WM_TIMER, TIMER_WALLPAPER));
         assert!(!owns_message(WM_TIMER, 1) && !owns_message(WM_TIMER, 2));
         assert!(!owns_message(msgs::WM_APP_SYSTEM, TIMER_CLOCK));
     }
@@ -459,11 +603,13 @@ mod tests {
     #[test]
     fn the_ids_do_not_clash_with_the_skeleton_or_the_dock() {
         for taken in [msgs::WM_APP_ABN, msgs::WM_APP_APPBAR, msgs::WM_APP_MONITORS, msgs::WM_APP_FULLSCREEN, msgs::WM_APP_QUIT, msgs::WM_APP_SYSTEM, msgs::WM_APP_TASKBAR, msgs::WM_APP_RESTART] {
-            assert!(taken != WM_APP_CLOCK);
+            assert!(taken != WM_APP_CLOCK && taken != WM_APP_WALLPAPER);
         }
-        assert!(!crate::dock::wm::owns(WM_APP_CLOCK));
+        let own = [WM_APP_CLOCK, WM_APP_WALLPAPER];
+        assert_ne!(own[0], own[1]);
+        assert!(!crate::dock::wm::owns(WM_APP_CLOCK) && !crate::dock::wm::owns(WM_APP_WALLPAPER));
         for taken in [msgs::TIMER_RELAYOUT, msgs::TIMER_FULLSCREEN_RESTORE, crate::dock::wm::TIMER_STARTING] {
-            assert!(taken != TIMER_CLOCK && taken != TIMER_START);
+            assert!(![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER].contains(&taken));
         }
     }
 

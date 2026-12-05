@@ -13,11 +13,9 @@ pollster = { workspace = true }
 raw-window-handle = { workspace = true }
 wgpu = { workspace = true }
 
-[dev-dependencies]
-# examples/text_sheet.rs writes a PNG.
-image = { workspace = true }
-
 [target.'cfg(windows)'.dependencies]
+# `wallpaper` decodes the desktop picture (examples/text_sheet.rs writes a PNG with it too).
+image = { workspace = true }
 windows = { workspace = true }
 # `#[implement]` (effect graph objects) and `Vector2` need the support crates by name.
 windows-core = { workspace = true }

@@ -446,9 +446,11 @@ impl Running {
     fn open_settings_file(&mut self) {
         self.flush();
         let Some(path) = self.path.clone() else { return };
-        // A first start has no file yet: write the defaults so there is something to open (a no-op when it exists).
-        if let Err(e) = dbb_config::update(&path, |_| {}) {
-            self.set_status(format!("Could not prepare settings.json: {e}"), true);
+        // A first start has no file yet: write an empty object so there is something to open (the defaults need no keys).
+        if !path.exists() {
+            if let Err(e) = dbb_config::atomic_write(&path, "{}\n") {
+                self.set_status(format!("Could not prepare settings.json: {e}"), true);
+            }
         }
         if path.is_file() {
             if let Err(e) = os::open_path(&path) {

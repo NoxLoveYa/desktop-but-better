@@ -24,8 +24,9 @@ pub fn scale(px: i32, dpi: u32) -> i32 {
     ((i64::from(px) * i64::from(dpi) + 48) / 96) as i32
 }
 
-/// The DPI the top bar and the dock are laid out at: the monitor's DPI times `ui.scale` (`dbb_config::range::UI_SCALE`),
-/// so every base size passed through [`scale`] shrinks or grows together. At least 1.
+/// The DPI the top bar or the dock is laid out at: the monitor's DPI times the bar's own scale (`top_bar.scale`,
+/// `dock.scale`; `dbb_config::range::TOP_BAR_SCALE`, `DOCK_SCALE`), so every base size passed through [`scale`] shrinks
+/// or grows together. At least 1.
 pub fn ui_dpi(monitor_dpi: u32, ui_scale: f32) -> u32 {
     let s = if ui_scale.is_finite() { ui_scale } else { 1.0 };
     ((f64::from(monitor_dpi) * f64::from(s)).round() as u32).max(1)
@@ -51,8 +52,8 @@ pub fn reserve(bar: &mut window::BarWindow, monitor: Rect, thickness: i32, reser
     }
 }
 
-/// One piece of glass of a bar window: a rounded rectangle in window pixels. The top bar has up to three (the
-/// islands), the dock one.
+/// One piece of glass of a bar window: a rounded rectangle in window pixels. The dock has one; the top bar has none
+/// (it draws no glass, `BarWindow::place_flat`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub rect: Rect,
@@ -99,9 +100,9 @@ mod tests {
         assert_eq!(ui_dpi(144, 0.75), 108);
         assert_eq!(ui_dpi(96, 1.0), 96);
         assert_eq!(ui_dpi(96, f32::NAN), 96);
-        // The design numbers at 0.75: bar strip 37 -> 28, island 32 -> 24, dock 79 -> 59, icon 56 -> 42.
-        let d = ui_dpi(96, 0.75);
-        assert_eq!((scale(37, d), scale(32, d), scale(79, d), scale(56, d)), (28, 24, 59, 42));
+        // The design numbers at the defaults: top bar 0.75: strip 37 -> 28; dock 0.6 (layout dpi 57.6 rounds to 58): glass 79 -> 48, icon 56 -> 34.
+        let (bar, dock) = (ui_dpi(96, 0.75), ui_dpi(96, 0.6));
+        assert_eq!((scale(37, bar), scale(79, dock), scale(56, dock)), (28, 48, 34));
     }
 
     #[test]

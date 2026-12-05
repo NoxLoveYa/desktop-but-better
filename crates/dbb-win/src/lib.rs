@@ -15,6 +15,7 @@
 //!   input window, no global state, so a bar and a dock can live in one process.
 //! * [`text`]: one line of CPU text, rasterised with GDI (styles, ellipsis, shadow).
 //! * [`glyph`]: our own icon set, drawn from vector primitives and rasterised at any size.
+//! * [`wallpaper`]: how light the wallpaper is under a strip of a monitor (placement maths, decode, `IDesktopWallpaper`).
 //! * [`surface`]: the wgpu device and the DirectComposition (premultiplied alpha) surface of a
 //!   glass window (vsynced, or `Mailbox` when offered), and the surface of an ordinary opaque
 //!   window.
@@ -44,6 +45,7 @@ pub mod input;
 pub mod monitor;
 pub mod surface;
 pub mod text;
+pub mod wallpaper;
 pub mod window;
 
 /// The `windows` crate this one is built on, so callers name the same version.

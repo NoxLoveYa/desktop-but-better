@@ -6,7 +6,7 @@
 //! Window procedures here never touch the app state (see `msgs`): they forward to explorer (`ABM_ACTIVATE`,
 //! `ABM_WINDOWPOSCHANGED`) or post a message to the app window.
 
-use dbb_win::comp::CompHost;
+use dbb_win::{comp::CompHost, hit_test::Span};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -138,6 +138,21 @@ impl BarWindow {
         }
         render::set_pieces(&mut self.glass, &self.pieces);
         self.glass.set_input(&input_spans(&self.pieces))?;
+        self.placed = true;
+        self.glass.draw();
+        self.glass.show();
+        Ok(())
+    }
+
+    /// A bar without glass (the top bar): the pair at `rect`, no glass pieces, and the input window takes the mouse
+    /// only on `areas` (window pixels); everywhere else the mouse goes to what is under the bar. Draws whatever
+    /// changed and shows the windows on the first call.
+    pub fn place_flat(&mut self, rect: Rect, areas: &[Rect]) -> Result<(), String> {
+        self.glass.move_to(rect)?;
+        self.pieces.clear();
+        render::set_pieces(&mut self.glass, &[]);
+        let spans: Vec<Span> = areas.iter().filter(|r| r.width() > 0 && r.height() > 0).map(|r| (r.left, r.top, r.right, r.bottom)).collect();
+        self.glass.set_input(&spans)?;
         self.placed = true;
         self.glass.draw();
         self.glass.show();

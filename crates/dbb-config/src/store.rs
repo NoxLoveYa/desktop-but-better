@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::json::{changed_keys, merge, parse, to_value, Parsed};
+use crate::json::{apply_changes, changed_keys, parse, Parsed};
 use crate::Settings;
 
 /// Why a read or a write failed. A bad value is never an error (it is a warning in `Parsed`).
@@ -79,7 +79,8 @@ pub fn atomic_write(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 /// Re-reads the file, applies `f`, writes it back atomically and returns the settings as they read back. Only the
-/// keys of the table are written; unknown keys of the file stay. A file that exists but is not a JSON object is left
+/// keys `f` changed are written (a missing file or key stays missing while `f` leaves it at its default); everything
+/// else in the file, unknown keys included, stays as it was. A file that exists but is not a JSON object is left
 /// alone and the call fails (the user may be mid-edit; never overwrite it). Nothing is written when the text does not
 /// change, so a no-op never wakes the other process.
 ///
@@ -91,7 +92,7 @@ pub fn update(path: &Path, f: impl FnOnce(&mut Settings)) -> Result<Settings, Er
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(io_err(path, e)),
     };
-    let (mut settings, mut root) = match &old_text {
+    let (before, mut root) = match &old_text {
         Some(t) => {
             let parsed = parse(t)?;
             let Ok(Value::Object(root)) = serde_json::from_str::<Value>(t) else { return Err(Error::NotObject) };
@@ -99,9 +100,13 @@ pub fn update(path: &Path, f: impl FnOnce(&mut Settings)) -> Result<Settings, Er
         }
         None => (Settings::default(), serde_json::Map::new()),
     };
+    let mut settings = before.clone();
     f(&mut settings);
-    if let Value::Object(new) = to_value(&settings) {
-        merge(&mut root, new);
+    // Only the keys `f` changed go into the file; defaults the file does not mention stay unwritten.
+    apply_changes(&mut root, &before, &settings);
+    // No file and nothing to say: no file (the defaults are the file).
+    if old_text.is_none() && root.is_empty() {
+        return Ok(settings);
     }
     let mut text = serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default();
     text.push('\n');
@@ -224,11 +229,70 @@ mod tests {
     fn update_with_no_change_does_not_rewrite() {
         let s = Scratch::new();
         let path = s.file();
-        update(&path, |_| {}).unwrap();
+        update(&path, |c| c.dock.label = false).unwrap();
         let first = std::fs::metadata(&path).unwrap().modified().unwrap();
         // Same text: the file must not be replaced (a replace would give it a new modified time).
         update(&path, |_| {}).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), first);
+    }
+
+    #[test]
+    fn update_with_nothing_to_say_creates_no_file() {
+        let s = Scratch::new();
+        let path = s.file();
+        let out = update(&path, |_| {}).unwrap();
+        assert_eq!(out, Settings::default());
+        assert!(!path.exists());
+        // Setting a key to the value it already has (its default) is nothing either.
+        update(&path, |c| c.dock.icon_px = 56).unwrap();
+        assert!(!path.exists());
+    }
+
+    /// The settings hygiene rule: a write holds the keys that changed, plus what the file already held. No default is
+    /// written just because the program ran.
+    #[test]
+    fn update_writes_only_the_changed_keys() {
+        let s = Scratch::new();
+        let path = s.file();
+        update(&path, |c| c.dock.pinned.push(Pin { path: Some("a.exe".into()), ..Pin::default() })).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}}));
+
+        // A second key joins; the first stays; the sections the program never touched do not appear.
+        update(&path, |c| c.top_bar.scale = 0.9).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}, "top_bar": {"scale": 0.9}}));
+
+        // A key the file holds at its default stays; a key that goes back to its default is written, not removed.
+        atomic_write(&path, r#"{"dock": {"icon_px": 56}}"#).unwrap();
+        update(&path, |c| c.dock.label = false).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"dock": {"icon_px": 56, "label": false}}));
+        update(&path, |c| c.dock.label = true).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"dock": {"icon_px": 56, "label": true}}));
+    }
+
+    #[test]
+    fn update_replaces_a_section_that_is_not_an_object() {
+        let s = Scratch::new();
+        let path = s.file();
+        atomic_write(&path, r#"{"dock": 5, "extra": true}"#).unwrap();
+        update(&path, |c| c.dock.label = false).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"dock": {"label": false}, "extra": true}));
+    }
+
+    /// A file with the old `ui.scale` keeps it (ignored for the dock); the migration reaches the top bar only.
+    #[test]
+    fn update_keeps_the_legacy_ui_scale_in_the_file() {
+        let s = Scratch::new();
+        let path = s.file();
+        atomic_write(&path, r#"{"ui": {"scale": 1.0}}"#).unwrap();
+        let out = update(&path, |c| c.dock.label = false).unwrap();
+        assert_eq!((out.top_bar.scale, out.dock.scale), (1.0, 0.6));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"ui": {"scale": 1.0}, "dock": {"label": false}}));
     }
 
     #[test]

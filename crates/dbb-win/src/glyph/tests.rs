@@ -316,3 +316,18 @@ fn writes_the_glyph_sheet() {
     fs::write(&path, png_rgb(w, h, &sheet.rgb)).unwrap();
     assert!(path.exists());
 }
+
+#[test]
+fn the_windows_glyph_is_four_equal_squares_with_a_gap_between() {
+    let px = 48usize;
+    let c = coverage(Glyph::Windows, px as u32);
+    let ink = |x0: usize, x1: usize, y0: usize, y1: usize| -> u32 {
+        (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| u32::from(c[y * px + x])).sum()
+    };
+    let h = px / 2;
+    let quads = [ink(0, h, 0, h), ink(h, px, 0, h), ink(0, h, h, px), ink(h, px, h, px)];
+    assert!(quads[0] > 0 && quads.iter().all(|&q| q == quads[0]), "{quads:?}");
+    // The gap between the squares is empty: the middle column and row of pixels carry no full ink.
+    let mid = px / 2;
+    assert!((0..px).all(|i| c[i * px + mid] < 128 && c[mid * px + i] < 128));
+}

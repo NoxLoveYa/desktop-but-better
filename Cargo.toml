@@ -40,7 +40,7 @@ egui-wgpu = { version = "0.38", default-features = false }
 bytemuck = "1"
 pollster = "1"
 raw-window-handle = "0.6"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # The `windows` crate's own support crates, already in Cargo.lock; shell-host needs them by name (`#[implement]`, Vector2).
 windows-core = "0.62"

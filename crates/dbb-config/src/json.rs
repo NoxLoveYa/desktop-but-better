@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, Ui, FILE_VERSION,
+    range, Choice, Clock, Dock, Glass, Num, Pin, Settings, TopBar, FILE_VERSION,
 };
 use crate::store::Error;
 
@@ -172,13 +172,16 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         edge_dark: r.float("edge_dark", &range::GLASS_EDGE_DARK),
     };
 
+    // Before `top_bar.scale` and `dock.scale` there was one `ui.scale`: a file that has it and no `top_bar.scale`
+    // keeps that size for the top bar (the dock takes its own default).
     let mut r = Reader::section(root, "ui", &mut w);
-    let ui = Ui { scale: r.float("scale", &range::UI_SCALE) };
+    let legacy = r.get("scale").is_some().then(|| r.float("scale", &range::TOP_BAR_SCALE));
 
     let d = TopBar::default();
     let mut r = Reader::section(root, "top_bar", &mut w);
     let top_bar = TopBar {
         enabled: r.flag("enabled", d.enabled),
+        scale: r.float("scale", &Num { default: legacy.map_or(f64::from(d.scale), f64::from), ..range::TOP_BAR_SCALE }),
         height_px: r.px("height_px", &range::TOP_BAR_HEIGHT_PX),
         window_title: r.flag("window_title", d.window_title),
         notification_icon: r.flag("notification_icon", d.notification_icon),
@@ -188,6 +191,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let mut r = Reader::section(root, "dock", &mut w);
     let dock = Dock {
         enabled: r.flag("enabled", d.enabled),
+        scale: r.float("scale", &range::DOCK_SCALE),
         height_px: r.px("height_px", &range::DOCK_HEIGHT_PX),
         icon_px: r.px("icon_px", &range::DOCK_ICON_PX),
         gap_px: r.px("gap_px", &range::DOCK_GAP_PX),
@@ -211,7 +215,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let monitors = r.choice("monitors");
     let start_at_signin = r.flag("start_at_signin", false);
 
-    let settings = Settings { glass, ui, top_bar, dock, clock, monitors, start_at_signin };
+    let settings = Settings { glass, top_bar, dock, clock, monitors, start_at_signin };
     for line in &w {
         log::warn!("settings.json: {line}");
     }
@@ -245,17 +249,16 @@ pub fn to_value(s: &Settings) -> Value {
             "opacity": float(s.glass.opacity),
             "edge_dark": float(s.glass.edge_dark),
         },
-        "ui": {
-            "scale": float(s.ui.scale),
-        },
         "top_bar": {
             "enabled": s.top_bar.enabled,
+            "scale": float(s.top_bar.scale),
             "height_px": s.top_bar.height_px,
             "window_title": s.top_bar.window_title,
             "notification_icon": s.top_bar.notification_icon,
         },
         "dock": {
             "enabled": s.dock.enabled,
+            "scale": float(s.dock.scale),
             "height_px": s.dock.height_px,
             "icon_px": s.dock.icon_px,
             "gap_px": s.dock.gap_px,
@@ -286,16 +289,26 @@ pub fn to_json(s: &Settings) -> String {
     text
 }
 
-/// Writes every key of `new` into `existing`, descending into objects; keys only `existing` has (unknown to us, or
-/// written by a newer version) stay.
-pub(crate) fn merge(existing: &mut Obj, new: Obj) {
-    for (k, v) in new {
-        match (existing.get_mut(&k), v) {
-            (Some(Value::Object(old)), Value::Object(n)) => merge(old, n),
-            (_, v) => {
-                existing.insert(k, v);
+/// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
+/// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default
+/// are not added, and keys this version does not know (or a newer one wrote) are kept.
+pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings) {
+    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+    flatten("", &to_value(old), &mut a);
+    flatten("", &to_value(new), &mut b);
+    for (key, value) in b.into_iter().filter(|(k, v)| a.get(k) != Some(v)) {
+        let mut parts: Vec<&str> = key.split('.').collect();
+        let leaf = parts.pop().unwrap_or_default();
+        let mut at = &mut *root;
+        for part in parts {
+            let entry = at.entry(part.to_string()).or_insert_with(|| Value::Object(Obj::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(Obj::new());
             }
+            let Value::Object(next) = entry else { unreachable!("made an object just above") };
+            at = next;
         }
+        at.insert(leaf.to_string(), value);
     }
 }
 
@@ -376,10 +389,10 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.glass.opacity = 0.8;
         s.glass.edge_dark = 0.3;
-        s.ui.scale = 1.25;
-        s.top_bar = TopBar { enabled: false, height_px: 40, window_title: false, notification_icon: false };
+        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false };
         s.dock = Dock {
             enabled: false,
+            scale: 0.9,
             height_px: 90,
             icon_px: 64,
             gap_px: 10,
@@ -475,18 +488,35 @@ mod tests {
     }
 
     #[test]
-    fn ui_scale_defaults_to_three_quarters_and_is_clamped() {
-        assert_eq!(Settings::default().ui.scale, 0.75);
-        // A file written before the key existed (all px keys explicit) reads with the default scale.
+    fn the_scales_default_to_three_quarters_and_three_fifths_and_are_clamped() {
+        let d = Settings::default();
+        assert_eq!((d.top_bar.scale, d.dock.scale), (0.75, 0.6));
+        // A file written before the keys existed (all px keys explicit) reads with the default scales.
         let p = parse(r#"{"top_bar": {"height_px": 37}, "dock": {"height_px": 79, "icon_px": 56}}"#).unwrap();
-        assert_eq!(p.settings.ui.scale, 0.75);
+        assert_eq!((p.settings.top_bar.scale, p.settings.dock.scale), (0.75, 0.6));
         assert!(p.warnings.is_empty());
-        assert_eq!(parse(r#"{"ui": {"scale": 9}}"#).unwrap().settings.ui.scale, 1.5);
-        assert_eq!(parse(r#"{"ui": {"scale": 0.1}}"#).unwrap().settings.ui.scale, 0.5);
+        let p = parse(r#"{"top_bar": {"scale": 9}, "dock": {"scale": 0.1}}"#).unwrap();
+        assert_eq!((p.settings.top_bar.scale, p.settings.dock.scale), (1.5, 0.4));
+        assert_eq!(p.warnings.len(), 2);
+        let p = parse(r#"{"top_bar": {"scale": "big"}, "dock": {"scale": null}}"#).unwrap();
+        assert_eq!((p.settings.top_bar.scale, p.settings.dock.scale), (0.75, 0.6));
+        assert!(p.warnings.iter().any(|w| w.starts_with("top_bar.scale:")) && p.warnings.iter().any(|w| w.starts_with("dock.scale:")));
+        assert_eq!(changed_keys(&d, &parse(r#"{"dock": {"scale": 1}}"#).unwrap().settings), ["dock.scale"]);
+    }
+
+    #[test]
+    fn the_old_ui_scale_becomes_the_top_bar_scale_only() {
+        let p = parse(r#"{"ui": {"scale": 1.2}}"#).unwrap();
+        assert_eq!((p.settings.top_bar.scale, p.settings.dock.scale), (1.2, 0.6));
+        assert!(p.warnings.is_empty());
+        // A top_bar.scale in the file wins over the old key.
+        let p = parse(r#"{"ui": {"scale": 1.2}, "top_bar": {"scale": 0.9}}"#).unwrap();
+        assert_eq!(p.settings.top_bar.scale, 0.9);
+        // The old key is clamped and checked like the new one.
+        assert_eq!(parse(r#"{"ui": {"scale": 9}}"#).unwrap().settings.top_bar.scale, 1.5);
         let p = parse(r#"{"ui": {"scale": "big"}}"#).unwrap();
-        assert_eq!(p.settings.ui.scale, 0.75);
+        assert_eq!(p.settings.top_bar.scale, 0.75);
         assert!(p.warnings.iter().any(|w| w.starts_with("ui.scale:")));
-        assert_eq!(changed_keys(&Settings::default(), &parse(r#"{"ui": {"scale": 1}}"#).unwrap().settings), ["ui.scale"]);
     }
 
     #[test]
@@ -528,13 +558,18 @@ mod tests {
     }
 
     #[test]
-    fn merge_keeps_unknown_keys_and_overwrites_known_ones() {
+    fn apply_changes_writes_the_difference_and_keeps_everything_else() {
         let mut existing = serde_json::from_str::<Value>(r#"{"extra": 1, "dock": {"icon_px": 1, "sparkle": true}}"#).unwrap();
-        let new = to_value(&Settings::default());
-        let (Value::Object(e), Value::Object(n)) = (&mut existing, new) else { panic!() };
-        merge(e, n);
-        assert_eq!(e["extra"], 1);
-        assert_eq!(e["dock"]["sparkle"], true);
-        assert_eq!(e["dock"]["icon_px"], 56);
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.dock.icon_px = 60;
+        new.glass.scheme = Scheme::Dark;
+        let Value::Object(e) = &mut existing else { panic!() };
+        apply_changes(e, &old, &new);
+        assert_eq!(*e, serde_json::from_str::<Obj>(r#"{"extra": 1, "dock": {"icon_px": 60, "sparkle": true}, "glass": {"scheme": "dark"}}"#).unwrap());
+        // Nothing changed: nothing written.
+        let mut empty = Obj::new();
+        apply_changes(&mut empty, &old, &old);
+        assert!(empty.is_empty());
     }
 }

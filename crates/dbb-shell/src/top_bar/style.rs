@@ -1,5 +1,11 @@
-//! Colours of the top bar's content (docs/shell-design.md 12a: "text and bar colours follow the scheme, near-black on
-//! light, near-white on dark"). Pure: they come from the window's [`Look`].
+//! Colours of the top bar's content. Pure.
+//!
+//! The bar has no background: its text and glyphs sit directly on the wallpaper, so their colour follows what is
+//! behind them (macOS does the same). [`Ink::Light`] is near-white text with a soft dark shadow, for a dark
+//! wallpaper; [`Ink::Dark`] is near-black text with a soft light shadow, for a light one. The wallpaper's mean luma
+//! under the strip (`dbb_win::wallpaper`) decides, with hysteresis so a slideshow hovering around the middle does not
+//! flip the text at every picture. When the wallpaper cannot be read the Windows theme decides: a light theme gets dark
+//! text.
 
 use crate::glass_window::{Look, Paint};
 
@@ -9,38 +15,78 @@ pub const TITLE_OPACITY: f32 = 0.70;
 const DARK_TEXT: [f32; 3] = [0.07, 0.07, 0.09];
 const LIGHT_TEXT: [f32; 3] = [0.97, 0.97, 0.98];
 
+/// Above this mean luma (gamma-encoded, 0 to 1) a wallpaper takes dark text, below it light text. About where the
+/// contrast of white and black text is equal (0.46 gamma = 0.18 linear); a little above, because the soft shadow helps
+/// white text more than dark text.
+const SWITCH: f32 = 0.50;
+/// Half the width of the hysteresis band: the text turns dark above `SWITCH + BAND`, light below `SWITCH - BAND`.
+const BAND: f32 = 0.06;
+
+/// The colour family of the text over the wallpaper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// Near-white text, dark shadow: the wallpaper is dark.
+    Light,
+    /// Near-black text, light shadow: the wallpaper is light.
+    Dark,
+}
+
+/// The ink for a wallpaper of mean luma `luma`, given the ink in use (`None`: the first reading). Inside the band
+/// around [`SWITCH`] the ink in use stays.
+pub fn choose(luma: f32, current: Option<Ink>) -> Ink {
+    match current {
+        Some(Ink::Dark) if luma > SWITCH - BAND => Ink::Dark,
+        Some(Ink::Light) if luma < SWITCH + BAND => Ink::Light,
+        _ if luma >= SWITCH => Ink::Dark,
+        _ => Ink::Light,
+    }
+}
+
 fn luminance(rgb: [f32; 3]) -> f32 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
-/// Whether the glass under the content is light: the scheme says so, or the high-contrast window colour is.
-fn light_ground(look: &Look) -> bool {
+/// Whether the Windows theme asks for dark text: the scheme says light, or the high-contrast window colour is light.
+fn theme_wants_dark(look: &Look) -> bool {
     match look.paint {
         Paint::HighContrast(rgb) => luminance(rgb) > 0.5,
         _ => look.scheme >= 0.5,
     }
 }
 
-/// The colour of text and glyphs (straight RGB).
-pub fn text_rgb(look: &Look) -> [f32; 3] {
-    if light_ground(look) {
-        DARK_TEXT
-    } else {
-        LIGHT_TEXT
+/// The ink to draw with: in high contrast always the theme's (no soft shadows, no guessing); otherwise the wallpaper's
+/// `sampled` ink, or the theme's when the wallpaper could not be read.
+pub fn resolve(look: &Look, sampled: Option<Ink>) -> Ink {
+    let theme = if theme_wants_dark(look) { Ink::Dark } else { Ink::Light };
+    match look.paint {
+        Paint::HighContrast(_) => theme,
+        _ => sampled.unwrap_or(theme),
     }
 }
 
-/// The plate under a hovered (or pressed) item: a light veil that brightens it. In high contrast a veil of the text
-/// colour, which stays readable on the opaque window colour.
-pub fn plate_rgba(look: &Look, pressed: bool) -> [f32; 4] {
-    let strength = if pressed { 1.0 } else { 0.62 };
-    match look.paint {
-        Paint::HighContrast(_) => {
-            let t = text_rgb(look);
-            [t[0], t[1], t[2], 0.28 * strength]
-        }
-        _ if light_ground(look) => [1.0, 1.0, 1.0, 0.55 * strength],
-        _ => [1.0, 1.0, 1.0, 0.24 * strength],
+/// The colour of text and glyphs (straight RGB).
+pub fn text_rgb(ink: Ink) -> [f32; 3] {
+    match ink {
+        Ink::Light => LIGHT_TEXT,
+        Ink::Dark => DARK_TEXT,
+    }
+}
+
+/// The soft shadow under text and glyphs (straight RGBA); invisible in high contrast.
+pub fn shadow_rgba(look: &Look, ink: Ink) -> [f32; 4] {
+    match (look.paint, ink) {
+        (Paint::HighContrast(_), _) => [0.0; 4],
+        (_, Ink::Light) => [0.0, 0.0, 0.0, 0.55],
+        (_, Ink::Dark) => [1.0, 1.0, 1.0, 0.45],
+    }
+}
+
+/// The plate under a hovered (or pressed) item: a translucent veil of the opposite family, subtle like macOS's.
+pub fn plate_rgba(ink: Ink, pressed: bool) -> [f32; 4] {
+    let strength = if pressed { 1.6 } else { 1.0 };
+    match ink {
+        Ink::Light => [1.0, 1.0, 1.0, 0.17 * strength],
+        Ink::Dark => [0.0, 0.0, 0.0, 0.11 * strength],
     }
 }
 
@@ -53,23 +99,56 @@ mod tests {
     }
 
     #[test]
-    fn text_is_near_black_on_light_and_near_white_on_dark() {
-        assert_eq!(text_rgb(&look(1.0, Paint::Glass)), DARK_TEXT);
-        assert_eq!(text_rgb(&look(0.0, Paint::Glass)), LIGHT_TEXT);
-        assert_eq!(text_rgb(&look(1.0, Paint::Tint)), DARK_TEXT);
+    fn dark_wallpaper_gets_light_text_and_light_wallpaper_dark_text() {
+        assert_eq!(choose(0.1, None), Ink::Light);
+        assert_eq!(choose(0.9, None), Ink::Dark);
+        assert_eq!(choose(0.50, None), Ink::Dark);
+        assert_eq!(choose(0.49, None), Ink::Light);
     }
 
     #[test]
-    fn high_contrast_follows_the_window_colour_not_the_scheme() {
-        assert_eq!(text_rgb(&look(0.0, Paint::HighContrast([1.0, 1.0, 1.0]))), DARK_TEXT);
-        assert_eq!(text_rgb(&look(1.0, Paint::HighContrast([0.0, 0.0, 0.0]))), LIGHT_TEXT);
+    fn the_ink_in_use_stays_inside_the_band() {
+        // Around the middle a slideshow of near-equal pictures does not flip the text.
+        for luma in [0.45, 0.50, 0.55] {
+            assert_eq!(choose(luma, Some(Ink::Dark)), Ink::Dark, "{luma}");
+            assert_eq!(choose(luma, Some(Ink::Light)), Ink::Light, "{luma}");
+        }
+        // Outside the band it follows.
+        assert_eq!(choose(0.40, Some(Ink::Dark)), Ink::Light);
+        assert_eq!(choose(0.60, Some(Ink::Light)), Ink::Dark);
+    }
+
+    #[test]
+    fn the_wallpaper_beats_the_theme_and_the_theme_covers_for_a_wallpaper_that_cannot_be_read() {
+        let light_theme = look(1.0, Paint::Glass);
+        let dark_theme = look(0.0, Paint::Glass);
+        assert_eq!(resolve(&light_theme, Some(Ink::Light)), Ink::Light);
+        assert_eq!(resolve(&dark_theme, Some(Ink::Dark)), Ink::Dark);
+        assert_eq!(resolve(&light_theme, None), Ink::Dark);
+        assert_eq!(resolve(&dark_theme, None), Ink::Light);
+    }
+
+    #[test]
+    fn high_contrast_follows_the_window_colour_not_the_wallpaper() {
+        assert_eq!(resolve(&look(0.0, Paint::HighContrast([1.0, 1.0, 1.0])), Some(Ink::Light)), Ink::Dark);
+        assert_eq!(resolve(&look(1.0, Paint::HighContrast([0.0, 0.0, 0.0])), Some(Ink::Dark)), Ink::Light);
+        assert_eq!(shadow_rgba(&look(0.0, Paint::HighContrast([0.0; 3])), Ink::Light)[3], 0.0);
+    }
+
+    #[test]
+    fn text_and_shadow_are_opposites() {
+        assert_eq!(text_rgb(Ink::Light), LIGHT_TEXT);
+        assert_eq!(text_rgb(Ink::Dark), DARK_TEXT);
+        let l = look(0.0, Paint::Glass);
+        assert!(shadow_rgba(&l, Ink::Light)[0] < 0.1 && shadow_rgba(&l, Ink::Dark)[0] > 0.9);
+        assert!(shadow_rgba(&l, Ink::Light)[3] > 0.0 && shadow_rgba(&l, Ink::Dark)[3] > 0.0);
     }
 
     #[test]
     fn a_pressed_plate_is_stronger_than_a_hovered_one() {
-        for l in [look(1.0, Paint::Glass), look(0.0, Paint::Glass), look(0.0, Paint::HighContrast([0.0; 3]))] {
-            let (hover, down) = (plate_rgba(&l, false), plate_rgba(&l, true));
-            assert!(down[3] > hover[3] && hover[3] > 0.0, "{l:?}");
+        for ink in [Ink::Light, Ink::Dark] {
+            let (hover, down) = (plate_rgba(ink, false), plate_rgba(ink, true));
+            assert!(down[3] > hover[3] && hover[3] > 0.0 && down[3] < 0.5, "{ink:?}");
         }
     }
 }

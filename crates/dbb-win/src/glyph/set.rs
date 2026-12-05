@@ -196,6 +196,17 @@ fn moon() -> Vec<Op> {
     vec![Op::Add(circle(C, 8.5)), Op::Sub(circle([16.2, 9.2], 7.0))]
 }
 
+/// Four flat squares with a small corner radius, 1.6 units apart: the weight of an SF Symbol at the size of the
+/// bar's text. The drawing spans 3 to 21 on both axes.
+fn windows() -> Vec<Op> {
+    let (half, radius) = (4.1, 1.0);
+    let (lo, hi) = (3.0 + half, 21.0 - half);
+    [[lo, lo], [hi, lo], [lo, hi], [hi, hi]]
+        .into_iter()
+        .map(|c| Op::Add(round_rect(c, [half, half], radius)))
+        .collect()
+}
+
 fn unpin() -> Vec<Op> {
     let mut ops = pin();
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
@@ -243,6 +254,7 @@ impl Glyph {
             Self::ArrowDown => arrow(1),
             Self::ArrowLeft => arrow(2),
             Self::ArrowUp => arrow(3),
+            Self::Windows => windows(),
         }
     }
 }

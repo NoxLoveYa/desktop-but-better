@@ -99,10 +99,10 @@ impl State {
 mod tests {
     use super::*;
 
-    /// Monogram x 0..50, app name 60..120, y 0..20.
+    /// Logo x 0..50, app name 60..120, y 0..20.
     fn at(x: i32, y: i32) -> Option<Item> {
         match (x, y) {
-            (0..=49, 0..=19) => Some(Item::Monogram),
+            (0..=49, 0..=19) => Some(Item::Logo),
             (60..=119, 0..=19) => Some(Item::AppName),
             _ => None,
         }
@@ -112,7 +112,7 @@ mod tests {
     fn moving_over_an_item_hovers_it_and_leaving_clears_it() {
         let mut s = State::default();
         assert_eq!(s.apply(Pointer::Move(10, 5), at), Outcome { redraw: true, click: None });
-        assert_eq!(s.hover, Some(Item::Monogram));
+        assert_eq!(s.hover, Some(Item::Logo));
         assert!(!s.apply(Pointer::Move(20, 5), at).redraw, "still the same item: nothing to draw");
         assert!(s.apply(Pointer::Move(70, 5), at).redraw);
         assert_eq!(s.hover, Some(Item::AppName));
@@ -130,9 +130,9 @@ mod tests {
         s.apply(Pointer::Move(10, 5), at);
         let down = s.apply(Pointer::Down(Button::Left, 10, 5), at);
         assert!(down.redraw && down.click.is_none());
-        assert_eq!(s.pressed_item(), Some(Item::Monogram));
+        assert_eq!(s.pressed_item(), Some(Item::Logo));
         let up = s.apply(Pointer::Up(Button::Left, 12, 6), at);
-        assert_eq!(up.click, Some((Button::Left, Item::Monogram)));
+        assert_eq!(up.click, Some((Button::Left, Item::Logo)));
         assert_eq!(s.pressed, None);
     }
 
@@ -151,11 +151,11 @@ mod tests {
     fn an_item_is_not_drawn_pressed_while_the_pointer_is_off_it() {
         let mut s = State::default();
         s.apply(Pointer::Down(Button::Left, 10, 5), at);
-        assert_eq!(s.pressed_item(), Some(Item::Monogram));
+        assert_eq!(s.pressed_item(), Some(Item::Logo));
         s.apply(Pointer::Move(200, 5), at);
         assert_eq!(s.pressed_item(), None);
         s.apply(Pointer::Move(10, 5), at);
-        assert_eq!(s.pressed_item(), Some(Item::Monogram), "back on it: pressed again");
+        assert_eq!(s.pressed_item(), Some(Item::Logo), "back on it: pressed again");
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
         let mut s = State::default();
         s.apply(Pointer::Down(Button::Right, 10, 5), at);
         assert_eq!(s.apply(Pointer::Up(Button::Left, 10, 5), at).click, None, "another button's release is not the click");
-        assert_eq!(s.apply(Pointer::Up(Button::Right, 10, 5), at).click, Some((Button::Right, Item::Monogram)));
+        assert_eq!(s.apply(Pointer::Up(Button::Right, 10, 5), at).click, Some((Button::Right, Item::Logo)));
     }
 
     #[test]

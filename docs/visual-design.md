@@ -2,20 +2,23 @@
 
 Owner choices from interactive mockups (coordinator session, 2026-12-04). The mockups are CSS approximations; the
 renderer is `dbb-glass` (see `liquid-glass-look.md`). Layout and behaviour background: `shell-design.md` (§6, §12a).
-Sizes below are base sizes (`ui.scale` 1.0, monitor at 100 %). The default `ui.scale` is **0.75** (owner, 2026-12-05):
-every size of the top bar and the dock is multiplied by it at layout time, on top of the monitor's DPI, so at 100 % DPI
-the bar and dock are three quarters of the numbers here. The decision: one key `ui.scale` (0.5..1.5, Settings >
-Appearance > Size), not new defaults for each `*_px` key, so a `settings.json` that already holds the old pixel values
-(the pin import writes them all) shrinks too, and one slider resizes the bar and the dock together.
+Sizes below are base sizes (scale 1.0, monitor at 100 %). Two keys scale them at layout time, on top of the monitor's
+DPI (owner, 2026-12-05): `top_bar.scale` (default **0.75**, 0.5..1.5) for the top bar and `dock.scale` (default
+**0.6**, 0.4..1.5) for the dock; Settings > Appearance > Size has one slider each ("Top bar size", "Dock size"). Scales,
+not new defaults for each `*_px` key, so a `settings.json` that already holds the old pixel values shrinks too. A file
+from before the split has one `ui.scale`: it is read as `top_bar.scale` only.
 
-At `ui.scale` 0.75, 100 % DPI (each part rounded on its own): top-bar strip 28 (island 24, top inset 4, side inset 5,
-radius 12, text 10 px, monogram 11 px, bell 12 px); dock glass 59 tall, icons 42, gap 6, padding 9, 5 px (64 with the
-strip) above the bottom edge; indicator 14 × 2 (foreground 23), 6 px under the icon; divider 1 × 36; label 10 px.
+At the default scales, 100 % DPI (each part rounded on its own): top-bar strip 28 (text 13 px design size, floor 12 px;
+Windows glyph box 14, bell 12); dock glass 48 tall (the layout DPI 57.6 rounds to 58), icons 34, gap 5, padding 7, 4 px
+(52 with the strip) above the bottom edge; label floor 11 px.
 
 ## Overall (see `shell-design.md` §12a)
 
-- Top bar: three floating glass islands (left: "dbb" monogram + foreground app name; centre: clock "Fri 4 Dec 21:42";
-  right: status items, drawn only when it has items).
+- Top bar: **macOS style, no backgrounds** (owner, 2026-12-05). A full-width strip reserved at the top edge with no
+  glass and no island: only monochrome glyphs and text directly over the wallpaper. Left: Windows glyph, app name
+  (semibold), window title (regular, about 70 %). Right: clock "Sat 5 Dec 12:05", then the notification bell at the far
+  edge; status items (M3) join the right group. Hovering an item shows a subtle rounded translucent plate behind it.
+  Text and glyph colour adapt to the wallpaper under the strip (see §2).
 - Dock: floating, centred, 6 px above the bottom edge, 79 px tall, 56 px icons, 8 px gap, 12 px side padding.
 - Running indicator: bar under the icon (18 × 3 px; foreground 30 px and opaque; attention orange).
 
@@ -35,13 +38,14 @@ strip) above the bottom edge; indicator 14 × 2 (foreground 23), 6 px under the 
 
 | Part | Decision | Notes |
 |---|---|---|
-| "dbb" monogram | **Left click: Windows Start. Right click: dbb menu** (About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb) | Start via `SC_TASKLIST` post or the Win-key fallback (`shell-design.md` §6.4) |
-| Left island text | **App name (semibold) + window title (regular, about 70 % opacity)** | Title from `EVENT_OBJECT_NAMECHANGE`; truncate with an ellipsis so the left island never reaches the centre island |
+| Windows glyph | **Left click: Windows Start. Right click: dbb menu** (About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb). No "dbb" text on the bar | Four flat squares with a slight corner radius, SF-Symbols weight, monochrome: our own vector drawing (`dbb_win::glyph::Glyph::Windows`), not a Microsoft asset. Start via `SC_TASKLIST` post or the Win-key fallback (`shell-design.md` §6.4) |
+| Left text | **App name (semibold) + window title (regular, about 70 % opacity)** | Title from `EVENT_OBJECT_NAMECHANGE`; truncate with an ellipsis so the title never reaches the clock |
+| Text colour | **Adapts to the wallpaper**: near-white with a soft dark shadow over a dark wallpaper, near-black with a soft light shadow over a light one | Behind the reserved strip is always the wallpaper (windows cannot enter it, fullscreen hides the bar). `dbb_win::wallpaper` reads `IDesktopWallpaper` (picture, placement, background colour), decodes it and averages the luma under the strip (worker thread); switch at luma 0.50 with a ±0.06 hysteresis band. Re-read on `SPI_SETDESKWALLPAPER`, monitor changes and a new strip size. A wallpaper that cannot be read (slideshow between pictures, live wallpaper apps, Spotlight, HEIC/AVIF/WebP) falls back to the Windows theme colour with the shadow; high contrast always uses the theme |
 | App name click | **App menu**: app name header, New window, Minimise, Hide others, Close window, Quit app | "New window" and "Quit app" need a per-app action (launch again; `WM_CLOSE` to every window); details in page 3 |
-| Clock | Centre island, **no seconds**, "Fri 4 Dec 21:42" | |
+| Clock | Right group, **no seconds**, "Sat 5 Dec 12:05" | |
 | Clock click | **Calendar popover** (glass, month grid, today highlighted) | |
-| Notifications | **A notification icon right of the time, in the centre island**; click opens the Windows notification centre (`ms-actioncenter:` [U]) | Owner note. An unread badge needs a source we may not have [U]: plain icon first |
-| Item hover | **Brighten** the hovered item | |
+| Notifications | **A notification icon right of the time, at the far right edge**; click opens the Windows notification centre (`ms-actioncenter:` [U]) | Owner note. An unread badge needs a source we may not have [U]: plain icon first |
+| Item hover | **A subtle rounded translucent plate** behind the hovered (or pressed) item, like macOS | Light veil over light text, dark veil over dark text |
 
 ## 3. Menus
 
@@ -53,9 +57,9 @@ strip) above the bottom edge; indicator 14 × 2 (foreground 23), 6 px under the 
 | Dock icon menu | **App actions only**: window list (check mark on the active one), New window, Unpin/Pin, Show in Explorer, Close all windows, Quit | Dock settings are not in this menu |
 | Empty dock area | **Dock settings menu**: Magnification on/off, Appearance (submenu), Light/dark (Auto, Light, Dark), Hide automatically (M3), Dock settings… | |
 | Top bar app menu | App name header, New window (Ctrl+N), Minimise (Win+↓), Hide others, Close window (Alt+F4), Quit app | From page 2 |
-| dbb menu | About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb | From page 2 (right click on "dbb") |
+| dbb menu | About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb | From page 2 (right click on the Windows glyph) |
 
-## 4. Status items (right island, M3)
+## 4. Status items (right group, M3)
 
 | Part | Decision | Notes |
 |---|---|---|
@@ -64,7 +68,7 @@ strip) above the bottom edge; indicator 14 × 2 (foreground 23), 6 px under the 
 | Battery | **Icon + percentage** | |
 | Tray icons | **Behind a chevron**: a glass popover with the background apps' icons | Only if the tray-host spike passes (`shell-design.md` §6.5); otherwise the chevron opens the "show Windows taskbar" fallback |
 | Mouse wheel on the volume icon | **Changes the volume** | |
-| Notification icon | In the centre island right of the clock (page 2) | |
+| Notification icon | Right of the clock, at the far right edge (page 2) | |
 
 ## 5. Settings window
 

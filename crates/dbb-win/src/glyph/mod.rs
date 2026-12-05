@@ -63,11 +63,13 @@ pub enum Glyph {
     ArrowLeft,
     /// Arrow pointing up.
     ArrowUp,
+    /// Four flat squares in two rows (the top bar's logo: Start). Our own drawing, not a Microsoft asset.
+    Windows,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 23] = [
+    pub const ALL: [Glyph; 24] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -91,6 +93,7 @@ impl Glyph {
         Self::ArrowDown,
         Self::ArrowLeft,
         Self::ArrowUp,
+        Self::Windows,
     ];
 }
 

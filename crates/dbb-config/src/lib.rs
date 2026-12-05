@@ -40,9 +40,12 @@ pub mod range {
     pub const GLASS_OPACITY: Num = Num::new(0.0, 1.0, 1.0);
     /// The darkened outline of the look doc (`edge_dark`): 0 off, 0.5 default.
     pub const GLASS_EDGE_DARK: Num = Num::new(0.0, 1.0, 0.5);
-    /// Overall size of the top bar and the dock: every pixel size below (and every fixed one in the shell) is
-    /// multiplied by it at layout time, on top of the monitor's DPI. 1.0 is the design size.
-    pub const UI_SCALE: Num = Num::new(0.5, 1.5, 0.75);
+    /// Size of the top bar: every pixel size of the bar (and every fixed one in it) is multiplied by it at layout time,
+    /// on top of the monitor's DPI. 1.0 is the design size. A file written before `top_bar.scale` existed carries this
+    /// number as `ui.scale`; it is read as `top_bar.scale`.
+    pub const TOP_BAR_SCALE: Num = Num::new(0.5, 1.5, 0.75);
+    /// Size of the dock, the same way. The default gives a glass of about 47 px and icons of about 34 px at 100 %.
+    pub const DOCK_SCALE: Num = Num::new(0.4, 1.5, 0.6);
     pub const TOP_BAR_HEIGHT_PX: Num = Num::new(24.0, 64.0, 37.0);
     pub const DOCK_HEIGHT_PX: Num = Num::new(40.0, 128.0, 79.0);
     pub const DOCK_ICON_PX: Num = Num::new(24.0, 112.0, 56.0);
@@ -159,17 +162,12 @@ pub struct Glass {
     pub edge_dark: f32,
 }
 
-/// `ui.*`
-#[derive(Clone, Debug, PartialEq)]
-pub struct Ui {
-    /// Size of the top bar and the dock relative to the design size (`range::UI_SCALE`).
-    pub scale: f32,
-}
-
 /// `top_bar.*`
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopBar {
     pub enabled: bool,
+    /// Size of the bar relative to the design size (`range::TOP_BAR_SCALE`).
+    pub scale: f32,
     pub height_px: u32,
     /// Window title next to the app name in the left island.
     pub window_title: bool,
@@ -189,6 +187,8 @@ pub struct Pin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dock {
     pub enabled: bool,
+    /// Size of the dock relative to the design size (`range::DOCK_SCALE`).
+    pub scale: f32,
     pub height_px: u32,
     pub icon_px: u32,
     pub gap_px: u32,
@@ -219,7 +219,6 @@ pub struct Clock {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub glass: Glass,
-    pub ui: Ui,
     pub top_bar: TopBar,
     pub dock: Dock,
     pub clock: Clock,
@@ -240,16 +239,11 @@ impl Default for Glass {
     }
 }
 
-impl Default for Ui {
-    fn default() -> Self {
-        Self { scale: range::UI_SCALE.default as f32 }
-    }
-}
-
 impl Default for TopBar {
     fn default() -> Self {
         Self {
             enabled: true,
+            scale: range::TOP_BAR_SCALE.default as f32,
             height_px: range::TOP_BAR_HEIGHT_PX.default as u32,
             window_title: true,
             notification_icon: true,
@@ -261,6 +255,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             enabled: true,
+            scale: range::DOCK_SCALE.default as f32,
             height_px: range::DOCK_HEIGHT_PX.default as u32,
             icon_px: range::DOCK_ICON_PX.default as u32,
             gap_px: range::DOCK_GAP_PX.default as u32,

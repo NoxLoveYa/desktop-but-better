@@ -52,6 +52,8 @@ const CLASS_NAME: PCWSTR = w!("DesktopButBetter.Shell");
 const SPI_SETWORKAREA: usize = 0x2F;
 /// `SPI_SETHIGHCONTRAST`: high contrast was switched; the glass becomes an opaque panel (or back).
 const SPI_SETHIGHCONTRAST: usize = 0x43;
+/// `SPI_SETDESKWALLPAPER`: the wallpaper changed (also sent for each step of a slideshow).
+const SPI_SETDESKWALLPAPER: usize = 0x14;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
 /// While explorer's tray window is hung nothing can be reserved: one bounded retry per second until it answers.
@@ -128,6 +130,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 arm_relayout(hwnd, RELAYOUT_QUIET_MS);
             } else if wp.0 == SPI_SETHIGHCONTRAST {
                 msgs::post_system();
+            } else if wp.0 == SPI_SETDESKWALLPAPER {
+                // Another picture (or slideshow step): the top bars read what is under their strips again.
+                post_wallpaper_changed();
             } else if is_intl_change(lp) {
                 // The user's date and time formats changed: the clock text is made again.
                 post_clock();
@@ -238,6 +243,22 @@ fn post_clock() {
     if app != 0 {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(app as *mut _)), top_bar::WM_APP_CLOCK, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The top bars read the wallpaper again (posted: the sender may be explorer in the middle of our call).
+fn post_wallpaper_changed() {
+    let app = msgs::app_hwnd();
+    if app != 0 {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(app as *mut _)),
+                top_bar::WM_APP_WALLPAPER,
+                WPARAM(top_bar::WALLPAPER_CHANGED),
+                LPARAM(0),
+            )
+        };
     }
 }
 
@@ -372,7 +393,7 @@ impl App {
                 if &dock.device != device {
                     if let Some(m) = self.monitors.iter().find(|m| &m.device == device) {
                         log::info!("dock moves from {} to {}", dock.device, device);
-                        let dpi = crate::bar::ui_dpi(m.dpi, self.settings.ui.scale);
+                        let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
                         placement::move_to(&mut dock, m, &self.settings.dock, dpi, Transition::Instant);
                     }
                 }
@@ -381,6 +402,8 @@ impl App {
             (None, None) => {}
         }
         self.layout_all();
+        // The bars (or their monitors) changed: read the wallpaper under every strip.
+        self.top.request_wallpaper();
     }
 
     fn create_bar(&mut self, kind: Kind, device: &str) -> Option<BarWindow> {
@@ -423,7 +446,7 @@ impl App {
         if let Some(dock) = &mut self.dock {
             if let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) {
                 let model = self.apps.as_ref().map(Tracker::model);
-                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, self.settings.ui.scale, model) == Placed::ExplorerHung;
+                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, self.settings.dock.scale, model) == Placed::ExplorerHung;
             }
         }
         if hung {
@@ -638,6 +661,10 @@ impl App {
             self.on_fullscreen();
         } else if plan.layout {
             self.layout_all();
+            // A taller or smaller strip covers other pixels of the wallpaper.
+            if keys.iter().any(|k| k == "top_bar.scale" || k == "top_bar.height_px") {
+                self.top.request_wallpaper();
+            }
         }
         if plan.look {
             let look = self.look();
