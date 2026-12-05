@@ -902,3 +902,48 @@ parks the clock. Build rules of `AGENTS.md` apply.
    effort; virtual-desktop slide, Win+D and Task View not synthesised (the mirror just switches).
 3. **Windows whose app disabled DWM transitions** cannot be detected. Accept a short synthetic fade on them (rare)?
    Recommended: yes.
+
+## M2 L re-run (2026-12-05)
+
+The spike's gates re-run against the library code (`dbb_win::backdrop`, `dbb-glass`) at commit 00992a1 (M2 R0 merged), debug build, idle priority,
+`--source mirror-thumbs`, one run per gate, no product code changed (the spike built as it was). The owner was asleep and the owner's dbb was quit
+for the runs (restarted afterwards). **Setup differs from the WP-L3 run (2026-12-04): there is only one monitor now (2560×1440, 280 Hz), so every run used
+`--monitor primary` (dock, and the top bar where the gate needs it), the shipped 60 fps cap where the test sets it.** The earlier run was on the
+secondary monitor at 240 Hz with a game on the primary. A1 `WDA_NONE` at start, running and exit in every run. "Spike" is the number in
+`spikes/live-backdrop/README.md` ("Re-running the gates after WP-L3" and the LB sections).
+
+| gate | threshold | M2 L result | | spike / WP-L3 |
+|---|---|---|---|---|
+| `cadence` (LB2 gate 0) | mirror frames and changes ≥ 90 % of the compositor's | 1398 of 1399 frames, 1397 of 1398 changes, interval median = p95 = max 3.57 ms | pass | 1399/1398, 1397/1397 (240 Hz) |
+| `drag` (A3, GPU path, Mailbox) | p95 ≤ 2 frames, max ≤ 3, all steps reach B | 360/360, p50 / p95 / max **1 / 1 / 1** frames (3.6 ms); 0 lost by the glass | pass | 1 / 1 / 2 frames, 360/360 |
+| `drag --source snapshot --expect fail` | must fail | 0 of 360 reach B, exit 0 | pass | same |
+| `order` | p95 ≤ 2, max ≤ 3 frames | 30/30, p50 0 / p95 1 / max 1 | pass | 0 / 1 / 1 |
+| `fidelity --bar dock` | ≥ 40 dB, ≤ 8 levels | 33.4 dB, max 37; rows 0..48 inf dB; `GPU chain` passes | **fail (known)** | 33.3 dB (translucent taskbar, LB2b-1) |
+| `fidelity --bar topbar` | same | inf dB, max 0; `GPU chain` passes | pass | not run on the library (needed the primary monitor) |
+| `content` | std > 2, probe B within 8 levels | std 41.84, probe B equal | pass | pass |
+| `purity` (30 s) | 0 frames over baseline; magenta at B ≥ 80 % | 0 of 1686 frames; magenta at B in 8514 of 8529 watcher frames | pass | 0 of 581 (10 s run) |
+| `cap` (`--thumb-only ours`) | ≤ cap +2 %, ≥ 85 % of cap, newest wins, idle 0 | 58.0 presents/s, intervals 17.01 / 17.22 / 17.54 / 18.30 ms; idle 0 presents, 0 wake-ups; 0.37 ms CPU per draw | pass | 55.8/s |
+| `desktop` (Progman) | std > 2 | std 47.43 | pass | std 47.65 |
+| `visibility` (trail) | no frame differs | 0 of 472 watcher frames | pass | 0 of 1096 (LB1) |
+| `clicks` (`SendInput`) | clicks reach the stage | 5 of 5 at each of the 3 points | pass | pass (LB1) |
+| `popups` | within 3 frames | menu 5/5 worst 2, tooltip above 5/5 worst 2, tooltip below 5/5 worst 0 | pass | pass |
+| `idle` (A4, `--thumb-only ours`) | app threads ≤ 5 ms and 0 glass frames, still phase | still: app threads 0.18 ms, 0 glass frames; mouse moving: 0 glass frames; video stand-in: 0 glass frames | pass | pass (LB2) |
+| `fullscreen` | 0 mirror frames and 0 presents while fullscreen, back live | 10 of 10 cycles: stopped 16.6 to 19.6 ms after show, first live frame 51 to 64 ms after leave | pass | 4 and 5 cycles pass (LB4) |
+| `shadow --bar dock` | zone PSNR / max-level bars | all zones pass; reach L 35/48 T 13/40 R 36/48 B 70/88 (inactive), 38/48 30/40 38/48 72/88 (active) | pass | pass |
+| `shadow --bar topbar` | same | all zones pass, same reach | pass | pass |
+| `shadow --shadows off --expect fail` | must fail | fails as it must: shadow strips 38.2 / 32.0 / 29.5 / 25.4 dB, exit 0 | pass | 29.1 dB (LB2b-1) |
+| `mica --bar topbar` | control ≥ 50 dB; Mica matches | control 80.5 dB; Mica and Mica Alt 80.5 dB (mirror = screen); acrylic 9.2 dB (101 vs 166 grey), the known gap | pass (as measured) | same numbers (80.5 / 9.2 dB) |
+| `anim open,hide,close` (60 fps cap) | every frame ≥ 36 dB, ≤ 12 levels (blurred), median ≥ 42 dB | **framed open / hide / close: 33.1 / 22.5 / 23.0 levels, min 31.6 / 35.5 / 35.2 dB**; dialog 23.6 / 22.2 / 23.2 levels, min 34.6 / 35.9 / 35.4 dB; pop-in 0.12 / 0 / 0; popup and tool exact (0 and 1 level); tracker plays one animation per event; idle 0 wake-ups; 20 cycles: thumbnails 1 before and 1 after, clock parked | **fail** | 7.6 / 9.7 / 9.3 levels, min 42.3 / 42.8 / 40.2 dB (secondary, 240 Hz) |
+| `anim --anim off --expect fail` | must fail | worst 175 levels, 12.5 dB, pop-in 1.00, exit 0 | pass | 174.6 levels, 12.9 dB |
+| LB2b-4 kinds (`minimize,restore,maximize,restore-down`, framed, dialog) | as above | fails on every row, worst 175 / 175 / 255 / 175 levels (framed), medians 43.1 / 54.1 / 38.4 / 37.4 dB, dialog restore-down 5.8 dB | **fail (known: gate not met, approved by eye 2026-12-04)** | 175 / 175 / 255 / 175 levels, 51.6 / 50.6 / 38.4 / 37.4 dB |
+
+**The `anim` open, hide and close failure is the only new result.** The pass/fail logic of the test is unchanged, and the animation is played (10 of 10 runs
+started, no pop-in beyond 0.12), but the mirror is 2 to 4 times further from the screen than in the WP-L3 run (worst blurred 22 to 33 levels against 7.6 to 10.4). The setup
+changed in two ways at once: the monitor (280 Hz, frame 3.57 ms, instead of 240 Hz, frame 4.17 ms, under the same 60 fps cap) and the desktop (the primary monitor with the taskbar and
+the owner's windows, instead of an empty secondary monitor). The lead and per-kind trims in the README ("Calibration") were fitted at 240 Hz with the cap and, for the uncapped run, at 280 Hz,
+and that section says the frame-or-millisecond question was never separated. So this is most likely the calibration being specific to the 240 Hz
+monitor, not a regression from the lift; it is not proven, because the secondary monitor is gone and the gate was run once. To tell the two
+apart: re-run on a 240 Hz monitor, or re-run the same gate at 280 Hz on the pre-lift commit (812bd38, built from `git archive`). Not fixed, no code change.
+
+**Not run, for the owner:** A2 (NVIDIA "protected app" check, by hand), the LB5 soak, `--test anim-measure` (measures DWM, not our code; the stored curves are unchanged), a run
+on a monitor other than 2560×1440 at 280 Hz (secondary monitor not connected), a run at another DPI.
