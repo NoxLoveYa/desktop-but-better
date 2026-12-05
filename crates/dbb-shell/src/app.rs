@@ -851,10 +851,17 @@ impl App {
 
     /// Tells every bar what refraction depends on: the setting, the environment, whether a fullscreen app runs on its
     /// monitor, and which monitor that is. A bar changes mode (starts, hands over, pauses, stops its source) only when
-    /// one of them changed. Menus and popovers are not bars: they never hear of it and stay option B.
+    /// one of them changed. Menus and popovers hear of the same facts (`popup::set_backdrop_facts`) and refract too.
     fn sync_refraction(&mut self) {
         let on = self.settings.glass.mode == dbb_config::GlassMode::Refraction;
         let env_ok = self.glass_env.refraction_ok();
+        crate::popup::set_backdrop_facts(crate::popup::backdrop::Facts {
+            setting: on,
+            env_ok,
+            monitors: self.monitors.iter().map(|m| (m.device.clone(), m.info())).collect(),
+            fullscreen: self.fullscreen_devices(),
+            bars: self.our_windows(),
+        });
         let bars = self.top_bars.iter_mut().map(|b| (b, true)).chain(self.docks.iter_mut().map(|b| (b, false)));
         for (bar, top_bar) in bars {
             // A dock that slides to another monitor, hides or slides in or out of its place (`dock.space = autohide`) is
@@ -876,6 +883,7 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.glass().retry_refraction();
         }
+        crate::popup::retry_refraction();
         self.after_backdrop();
     }
 
@@ -885,6 +893,7 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.glass().on_backdrop_wake();
         }
+        crate::popup::on_backdrop_wake();
         self.after_backdrop();
     }
 
@@ -896,6 +905,7 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.glass().on_backdrop_deadline();
         }
+        crate::popup::on_backdrop_deadline();
         self.after_backdrop();
     }
 
@@ -919,7 +929,14 @@ impl App {
                 self.sync_popup_look();
             }
         }
-        let deadline = self.top_bars.iter_mut().chain(self.docks.iter_mut()).filter_map(|b| b.glass().backdrop_deadline()).min();
+        // The popups' refraction windows wait for the same timer (they scheme and draw themselves, see `popup::Host`).
+        let deadline = self
+            .top_bars
+            .iter_mut()
+            .chain(self.docks.iter_mut())
+            .filter_map(|b| b.glass().backdrop_deadline())
+            .chain(crate::popup::backdrop_deadline())
+            .min();
         if let Some(t) = self.backdrop_timer.as_mut() {
             t.set(deadline);
         }

@@ -29,9 +29,20 @@
 //! elsewhere. Its mouse-leave comes from `TrackMouseEvent`, a press holds the capture until the button goes up. The app
 //! hides pinned popups while a fullscreen app runs on their monitor and closes them with the monitor (`sync_pinned`).
 //! The rules are in `pin` (pure); this file does the windows.
+//!
+//! # Refraction
+//!
+//! With `glass.mode = refraction` the popup windows refract like the dock (docs/shell-design.md 5.3): each shown window
+//! of a popup runs its own `GlassWindow` mode machine and source, and option B shows from the first frame of the popup
+//! until the source's first frame. The app tells the host what it knows (`set_backdrop_facts`: the setting, the monitors,
+//! the fullscreen apps, the bars' windows) and passes on the source's wake-ups and deadlines (`on_backdrop_wake`,
+//! `on_backdrop_deadline`, `backdrop_deadline`). The host feeds each window its monitor, leaves every window of ours out
+//! of its backdrop (`backdrop::Facts::exclusions`) and draws the content again when the scheme that follows the backdrop
+//! changes. Each level of a cascade has its own source; a level that closes is suspended, not destroyed.
 
 #![allow(dead_code)] // first callers: the menu wiring (W14) and the popovers (M3)
 
+pub mod backdrop;
 pub mod pin;
 pub mod place;
 pub mod screen;
@@ -173,7 +184,9 @@ pub trait Content {
     /// The glass rectangles wanted now, first level first. Asked at the start and after every `redraw`.
     fn plan(&mut self) -> Vec<Plan>;
     /// Sets the model of window `level` (glass piece, quads, text). `glass` is the glass rectangle in window pixels.
-    /// Called after every `redraw`; setters only mark what changed, so repeating is free.
+    /// Called after every `redraw`; setters only mark what changed, so repeating is free. `look` is the look this
+    /// window is drawn with: in refraction under `glass.scheme = auto` its scheme is the one the backdrop under this
+    /// window chose, so the content draws again (this call) whenever it moves.
     fn paint(&mut self, level: usize, window: &mut GlassWindow, glass: RectF, look: &Look);
     fn event(&mut self, event: Event) -> Reply;
     /// The system time or time zone changed (not an `Event`: a menu's timer is not a clock). Nothing by default.
@@ -231,6 +244,14 @@ enum Raw {
     External,
     /// The look the bars have changed (`set_look`).
     Look(Look),
+    /// A refraction source has a frame (`on_backdrop_wake`).
+    Backdrop,
+    /// The deadline of a refraction window passed (`on_backdrop_deadline`).
+    BackdropDeadline,
+    /// The facts refraction depends on changed (`set_backdrop_facts`).
+    Facts,
+    /// A retry trigger: a source that failed starts again (`retry_refraction`).
+    Retry,
 }
 
 /// A raw message and the input window it came from (0: for every popup, the app's broadcasts).
@@ -243,6 +264,8 @@ struct Msg {
 struct Host {
     content: Box<dyn Content>,
     windows: Vec<GlassWindow>,
+    /// The windows of this popup's cascade and of every popup that existed when it opened: never in its backdrop.
+    exclude: Vec<isize>,
     visible: Vec<bool>,
     plans: Vec<Plan>,
     look: Look,
@@ -328,6 +351,8 @@ thread_local! {
     static HOSTS: RefCell<Hosts<Host>> = const { RefCell::new(Hosts::new()) };
     static QUEUE: RefCell<VecDeque<Msg>> = const { RefCell::new(VecDeque::new()) };
     static PUMPING: Cell<bool> = const { Cell::new(false) };
+    /// What the app last told the popups about refraction (`set_backdrop_facts`). Default: option B.
+    static FACTS: RefCell<backdrop::Facts> = RefCell::new(backdrop::Facts::default());
 }
 
 fn hwnd(h: isize) -> HWND {
@@ -480,6 +505,70 @@ pub fn redraw() {
     if any_open() {
         dispatch(Raw::Redraw);
     }
+}
+
+/// The facts refraction depends on (the setting, the environment, the monitors, the fullscreen apps, the bars' windows).
+/// Remembered for the popups that open later; the open ones follow at once (a source starts, pauses or stops). Called by
+/// the app wherever it tells the bars (`App::sync_refraction`). The same facts again change nothing.
+pub fn set_backdrop_facts(facts: backdrop::Facts) {
+    let changed = FACTS
+        .try_with(|f| {
+            let mut f = f.borrow_mut();
+            let changed = *f != facts;
+            if changed {
+                *f = facts;
+            }
+            changed
+        })
+        .unwrap_or(false);
+    if changed && any_open() {
+        dispatch(Raw::Facts);
+    }
+}
+
+/// A refraction source of a popup has a frame (or its capture closed): the popup windows take the frame of their own
+/// source. Called from the app's backdrop wake-up, for every source of the process.
+pub fn on_backdrop_wake() {
+    if any_open() {
+        dispatch(Raw::Backdrop);
+    }
+}
+
+/// The deadline timer fired: a capped frame, a first-frame wait or a fade step of a popup window is due.
+pub fn on_backdrop_deadline() {
+    if any_open() {
+        dispatch(Raw::BackdropDeadline);
+    }
+}
+
+/// The earliest instant a popup window needs the thread for its refraction (see `GlassWindow::backdrop_deadline`);
+/// `None` while nothing waits, which is always so without an open popup in refraction mode.
+pub fn backdrop_deadline() -> Option<Instant> {
+    HOSTS
+        .try_with(|h| {
+            let hosts = h.try_borrow().ok()?;
+            hosts.active.iter().chain(hosts.pinned.iter()).filter_map(Host::backdrop_deadline).min()
+        })
+        .ok()
+        .flatten()
+}
+
+/// A retry trigger (unlock, display change): a popup whose source failed starts it again.
+pub fn retry_refraction() {
+    if any_open() {
+        dispatch(Raw::Retry);
+    }
+}
+
+/// The windows of every popup that exists, for the exclusion list of a new one. Empty while the list is being changed.
+fn popup_windows() -> Vec<isize> {
+    HOSTS
+        .try_with(|h| {
+            h.try_borrow()
+                .map(|hosts| hosts.active.iter().chain(hosts.pinned.iter()).flat_map(|host| host.windows.iter().flat_map(GlassWindow::hwnds)).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
 }
 
 /// `window` has the mouse capture.
@@ -668,10 +757,15 @@ impl Host {
         // The window the previous popup left to return to (its pick opened this one), else the foreground now. A pinned
         // popup takes nothing, so has nothing to return.
         let previous = if active { handover.unwrap_or_else(foreground_now) } else { 0 };
+        // Every window of ours is out of a popup's backdrop: its own levels (a submenu does not capture its parent, nor
+        // the parent the submenu above it), the popups opened before it, and the bars (`backdrop::Facts::exclusions`).
+        let mut exclude = popup_windows();
+        exclude.extend(windows.iter().flat_map(GlassWindow::hwnds));
         let mut host = Host {
             content,
             visible: vec![false; n],
             windows,
+            exclude,
             plans: Vec::new(),
             look: ctx.look,
             previous,
@@ -837,16 +931,24 @@ impl Host {
         let n = plans.len().min(self.windows.len());
         for (i, plan) in plans.iter().take(n).enumerate() {
             let outer = plan.outer();
+            let moved = self.plans.get(i) != Some(plan);
             let window = &mut self.windows[i];
             window.set_look(self.look);
             if let Err(e) = window.move_to(outer) {
                 log::warn!("popup: move_to: {e}");
             }
+            // The monitor (and the fullscreen app on it) of a window that is new or moved; before the draw, so a source
+            // for the right monitor starts when the window shows.
+            if moved {
+                feed(window, &self.exclude, plan.glass);
+            }
             let spans = rounded_spans(plan.glass.width(), plan.glass.height(), plan.radius, plan.margin);
             if let Err(e) = window.set_input(&spans) {
                 log::warn!("popup: set_input: {e}");
             }
-            self.content.paint(i, window, plan.glass_in_window(), &self.look);
+            // The look in use: with the scheme of the backdrop while refraction follows it.
+            let look = *window.look();
+            self.content.paint(i, window, plan.glass_in_window(), &look);
             window.draw();
             if !self.visible[i] && !self.hidden {
                 if !window.show_popup(i == 0 && !self.mode.is_pinned()) {
@@ -862,6 +964,50 @@ impl Host {
             }
         }
         self.plans = plans;
+    }
+
+    /// The facts changed: every window takes the monitor it is on, the fullscreen state and the setting again.
+    fn feed_all(&mut self) {
+        for (i, window) in self.windows.iter_mut().enumerate() {
+            if let Some(plan) = self.plans.get(i).or(self.plans.first()) {
+                feed(window, &self.exclude, plan.glass);
+            }
+        }
+        self.after_backdrop();
+    }
+
+    /// A source woke the thread, a deadline passed or the facts changed: when that moved the scheme a window is drawn
+    /// with (the backdrop's luma, or back to the app's after a fall back to option B) the content is drawn again.
+    fn after_backdrop(&mut self) {
+        // Every window's flag is taken (not `any`, which stops at the first).
+        let mut changed = false;
+        for window in &mut self.windows {
+            changed |= window.take_look_changed();
+        }
+        if changed {
+            self.repaint();
+        }
+    }
+
+    /// The content again for the plans it has, with the look each window is drawn with now. Nothing moves.
+    fn repaint(&mut self) {
+        if self.hidden {
+            return;
+        }
+        for (i, plan) in self.plans.iter().enumerate().take(self.windows.len()) {
+            if !self.visible[i] {
+                continue;
+            }
+            let window = &mut self.windows[i];
+            let look = *window.look();
+            self.content.paint(i, window, plan.glass_in_window(), &look);
+            window.draw();
+        }
+    }
+
+    /// The earliest deadline of the refraction of this popup's windows.
+    fn backdrop_deadline(&self) -> Option<Instant> {
+        self.windows.iter().filter_map(GlassWindow::backdrop_deadline).min()
     }
 
     fn over_glass(&self, x: i32, y: i32) -> bool {
@@ -937,6 +1083,31 @@ impl Host {
                     return Outcome::Stay;
                 }
             }
+            Raw::Backdrop => {
+                for window in &mut self.windows {
+                    window.on_backdrop_wake();
+                }
+                self.after_backdrop();
+                return Outcome::Stay;
+            }
+            Raw::BackdropDeadline => {
+                for window in &mut self.windows {
+                    window.on_backdrop_deadline();
+                }
+                self.after_backdrop();
+                return Outcome::Stay;
+            }
+            Raw::Facts => {
+                self.feed_all();
+                return Outcome::Stay;
+            }
+            Raw::Retry => {
+                for window in &mut self.windows {
+                    window.retry_refraction();
+                }
+                self.after_backdrop();
+                return Outcome::Stay;
+            }
         };
         if reply.close {
             return Outcome::Close(CloseReason::Content);
@@ -989,7 +1160,13 @@ impl Host {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
+        // A source that was waiting for a frame leaves its deadline behind: the app sets its timer again (a menu that
+        // closes before its first frame cancels the start with its windows, and no timer stays armed for it).
+        let waiting = self.backdrop_deadline().is_some();
         drop(self); // the windows go before the pick is reported
+        if waiting {
+            crate::msgs::post_backdrop();
+        }
         content.closed(reason);
         crate::msgs::post_popup_closed();
     }
@@ -1010,6 +1187,21 @@ impl Content for Gone {
         Reply::IDLE
     }
     fn closed(&mut self, _: CloseReason) {}
+}
+
+/// Gives `window` the facts of the monitor `glass` (screen pixels) is on: the setting and the environment, the fullscreen
+/// state, the monitor for the source, and the windows left out of its backdrop (`own`: the popup windows, plus the
+/// bars). Option B stays until all of it is known.
+fn feed(window: &mut GlassWindow, own: &[isize], glass: Rect) {
+    let device = screen::device_at((glass.left + glass.right) / 2, (glass.top + glass.bottom) / 2);
+    let _ = FACTS.try_with(|f| {
+        let f = f.borrow();
+        let place = f.place(device.as_deref());
+        window.set_exclude(f.exclusions(own));
+        window.set_monitor(place.monitor);
+        window.set_fullscreen(place.fullscreen);
+        window.set_refraction(f.setting, f.env_ok);
+    });
 }
 
 // --- shape of the input region ----------------------------------------------------------------------------------

@@ -39,7 +39,8 @@
 //! wgpu scene draws the whole glass over a live backdrop (`refraction.rs`) and the DWM sprites are hidden. [`mode`] holds
 //! the state machine, `refraction.rs` the source, the frames and the pacing. `draw` follows the facts first
 //! (`refraction_sync`), so a bar that never asks for refraction pays one comparison per draw and has no source, no thread
-//! and no timer. Menus and popovers never ask: they stay option B.
+//! and no timer. Menus and popovers ask like the bars (docs/shell-design.md 5.3): a popup window has a source only while
+//! it is shown (`show_popup`, `hide_popup`), option B showing until its first frame.
 
 #![allow(dead_code)] // the setters are used by the dock and top bar content (W7a, W7b) and the popups (W11)
 

@@ -285,6 +285,22 @@ pub fn frame_delay_for(refresh_hz: u32) -> Duration {
     Duration::from_micros(1_000_000 / u64::from(hz) + 2_000)
 }
 
+/// A window that is off the screen is paused like one under a fullscreen app (option B shows, the source is suspended).
+fn paused(fullscreen: bool, hidden: bool) -> bool {
+    fullscreen || hidden
+}
+
+/// The windows the source leaves out of the backdrop: the window's own pair, then `exclude` (each one once).
+fn own_windows(pair: [isize; 2], exclude: &[isize]) -> Vec<isize> {
+    let mut all = pair.to_vec();
+    for &h in exclude {
+        if !all.contains(&h) {
+            all.push(h);
+        }
+    }
+    all
+}
+
 /// The mean luma of several pieces, each weighted by its area. `None` without a sample.
 pub fn combine_luma(samples: &[(f32, f32)]) -> Option<f32> {
     let weight: f32 = samples.iter().map(|(_, w)| *w).sum();
@@ -321,6 +337,12 @@ pub struct Refraction {
     setting: bool,
     env_ok: bool,
     fullscreen: bool,
+    /// The window is off the screen (a popup that is not shown: a menu level that is not open, a pinned popover under a
+    /// fullscreen app). Counts like a fullscreen app: no source starts, a running one is suspended.
+    hidden: bool,
+    /// More windows of ours that are never part of this window's backdrop (the other windows of a popup's cascade, the
+    /// bars, the other popups): added to the window's own pair when the source starts.
+    exclude: Vec<isize>,
     /// What the source delivers now (and the glass's texture must be as big as).
     region: Option<Region>,
     /// The region's growth beyond the window.
@@ -366,6 +388,8 @@ impl Default for Refraction {
             setting: false,
             env_ok: true,
             fullscreen: false,
+            hidden: false,
+            exclude: Vec::new(),
             region: None,
             grow: 0,
             pace: Throttle::new(FPS_CAP),
@@ -496,6 +520,28 @@ impl GlassWindow {
             self.refraction.fullscreen = on;
             self.refraction_sync();
         }
+    }
+
+    /// A popup window went off the screen (`true`) or on it: its source is paused while it is off (a submenu that
+    /// closed keeps its device and ring for the next time) and starts when it first shows. A bar is never hidden.
+    pub(super) fn set_refraction_hidden(&mut self, hidden: bool) {
+        if self.refraction.hidden != hidden {
+            self.refraction.hidden = hidden;
+            self.refraction_sync();
+        }
+    }
+
+    /// The popup mirror stacks itself under the window again (the window was raised above windows that were shown since).
+    pub(super) fn raise_source(&mut self) {
+        if let Some(source) = self.refraction.source_mut() {
+            source.glass_raised();
+        }
+    }
+
+    /// Windows of ours besides the window's own pair that never show in its backdrop. Read when the source starts: a
+    /// source that runs keeps the list it started with.
+    pub fn set_exclude(&mut self, windows: Vec<isize>) {
+        self.refraction.exclude = windows;
     }
 
     /// The monitor the window is on, for the source. A running source for another monitor is started again.
@@ -684,7 +730,7 @@ impl GlassWindow {
             setting: r.setting,
             has_glass: self.content.pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0),
             env_ok: r.env_ok && self.look.paint == super::look::Paint::Glass,
-            fullscreen: r.fullscreen,
+            fullscreen: paused(r.fullscreen, r.hidden),
             ready: self.render.is_some() && r.monitor.is_some(),
         };
         if inputs != r.machine.inputs() {
@@ -788,7 +834,7 @@ impl GlassWindow {
         let ctx = SourceContext {
             monitor,
             glass_hwnd: self.hwnd(),
-            own_windows: self.hwnds().to_vec(),
+            own_windows: own_windows(self.hwnds(), &self.refraction.exclude),
             hide: HideMode::Cloak,
             wake: Wake::new(crate::msgs::post_backdrop),
             gpu: Some(render.gpu_handles()),
@@ -1493,6 +1539,28 @@ mod tests {
         // A bar taller than the monitor, or above it, never gives a negative or oversized height.
         assert_eq!(clamp_to_strip(monitor, Rect { bottom: 9999, ..bar }).h, 1440);
         assert_eq!(clamp_to_strip(monitor, Rect { bottom: -5, ..bar }).h, 0);
+    }
+
+    // popups
+
+    #[test]
+    fn a_popup_is_paused_while_it_is_off_the_screen_or_a_fullscreen_app_covers_its_monitor() {
+        assert!(!paused(false, false));
+        assert!(paused(true, false), "a fullscreen app");
+        assert!(paused(false, true), "a popup that is not shown");
+        assert!(paused(true, true), "both: it resumes only when both are over");
+    }
+
+    #[test]
+    fn the_windows_left_out_of_a_backdrop_are_the_pair_then_the_exclusions_each_once() {
+        assert_eq!(own_windows([1, 2], &[]), vec![1, 2]);
+        assert_eq!(own_windows([1, 2], &[7, 2, 8, 7]), vec![1, 2, 7, 8]);
+    }
+
+    #[test]
+    fn a_window_that_never_asked_has_no_exclusions_and_is_not_hidden() {
+        let r = Refraction::default();
+        assert!(!r.hidden && r.exclude.is_empty(), "the bars are never hidden and need no list");
     }
 
     #[test]

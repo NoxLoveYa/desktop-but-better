@@ -128,10 +128,12 @@ pub fn top_bar_look(look: Look, background_opacity: u32) -> Look {
 /// The look of menus and popovers: the dock's look (`look`, the bars' own from the settings), so that the same
 /// `glass.*` settings give the same glass everywhere (`base_params` is the one mapping to the glass parameters). The one
 /// difference is the scheme under `glass.scheme = auto`: in refraction the dock's scheme follows the luma of the backdrop
-/// under it, not the Windows theme, and a popup (option B, which cannot read its backdrop) takes the scheme the dock is
+/// under it, not the Windows theme, and a popup in option B (which cannot read its backdrop) takes the scheme the dock is
 /// showing at that moment instead of the theme's, so it is not a light grey frost over a dock that went dark. The dock's
 /// scheme is rounded to 0 or 1 (a popup opened in the middle of a cross-fade would be half grey, and the app would draw
-/// it again at every 16 ms step): the popup changes once, when the fade passes the middle.
+/// it again at every 16 ms step): the popup changes once, when the fade passes the middle. A popup that refracts
+/// (`glass.mode = refraction`) uses this scheme only until its first source frame (the start of its cross-fade, so the
+/// hand-over does not jump): then its own window measures the backdrop under it and the scheme follows that.
 pub fn popup_look(look: Look, dock: Option<&Look>) -> Look {
     match dock {
         Some(dock) if look.scheme_auto && look.paint == Paint::Glass => Look { scheme: if dock.scheme < 0.5 { 0.0 } else { 1.0 }, ..look },

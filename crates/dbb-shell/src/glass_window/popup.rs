@@ -165,7 +165,10 @@ impl GlassWindow {
     /// Makes a hidden popup pair at `rect`. Everything else (look, glass, content, `draw`) is as for a bar window.
     pub fn new_popup(host: &CompHost, spec: &PopupSpec, rect: Rect) -> Result<Self, String> {
         let pair = create_pair(spec, rect)?;
-        Self::from_pair(host, pair, rect)
+        let mut window = Self::from_pair(host, pair, rect)?;
+        // Not on the screen yet: no refraction source until `show_popup` (a level of a cascade that never opens makes none).
+        window.set_refraction_hidden(true);
+        Ok(window)
     }
 
     /// The input window: what takes the mouse and the keyboard focus.
@@ -190,6 +193,10 @@ impl GlassWindow {
             let _ = ShowWindow(self.pair.input, SW_SHOWNOACTIVATE);
         }
         self.shown = true;
+        // Option B shows at once. Refraction (when asked for) starts now, or resumes for a level shown again, and takes
+        // over at its first frame: the popup never waits for it. A suspended mirror is stacked under the glass again first.
+        self.raise_source();
+        self.set_refraction_hidden(false);
         !activate || take_foreground(self.pair.input) != Way::Failed
     }
 
@@ -217,6 +224,8 @@ impl GlassWindow {
             let _ = ShowWindow(self.pair.visible, SW_HIDE);
         }
         self.shown = false;
+        // Off the screen: a running source is suspended (it is stopped when the window is dropped).
+        self.set_refraction_hidden(true);
     }
 }
 
