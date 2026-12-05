@@ -46,6 +46,10 @@ pub fn plan(keys: &[String]) -> Apply {
             "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" => {
                 a.layout = true
             }
+            // The label's look: its size and gap change the room above the icons, so the dock lays out again.
+            "dock.label_weight" | "dock.label_px" | "dock.label_shadow" | "dock.label_style" | "dock.label_offset_px" => {
+                a.layout = true
+            }
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }
@@ -182,7 +186,10 @@ mod tests {
 
     #[test]
     fn the_dock_content_keys_relayout_the_dock() {
-        for k in ["dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running"] {
+        for k in [
+            "dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running", "dock.label_weight",
+            "dock.label_px", "dock.label_shadow", "dock.label_style", "dock.label_offset_px",
+        ] {
             assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
         }
     }

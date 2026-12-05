@@ -57,6 +57,10 @@ pub mod range {
     pub const DOCK_PADDING_PX: Num = Num::new(0.0, 48.0, 18.0);
     /// Distance from the dock glass to the bottom edge of the monitor (6.1: 6 px).
     pub const DOCK_BOTTOM_GAP_PX: Num = Num::new(0.0, 48.0, 6.0);
+    /// Text size of the dock's name label, before `dock.scale`.
+    pub const DOCK_LABEL_PX: Num = Num::new(9.0, 24.0, 13.0);
+    /// Gap between the name label and the icon under it, before `dock.scale`.
+    pub const DOCK_LABEL_OFFSET_PX: Num = Num::new(0.0, 32.0, 4.0);
 }
 
 /// A key whose value is one of a few names. `from_name` is exact (lower case).
@@ -144,6 +148,25 @@ choice_enum! {
 }
 
 choice_enum! {
+    /// `dock.label_weight`.
+    LabelWeight {
+        Regular => "regular",
+        Semibold => "semibold",
+        Bold => "bold",
+    } default Regular
+}
+
+choice_enum! {
+    /// `dock.label_style`.
+    LabelStyle {
+        /// Text and shadow on the wallpaper.
+        Plain => "plain",
+        /// A small translucent pill behind the text.
+        Pill => "pill",
+    } default Plain
+}
+
+choice_enum! {
     /// `monitors`: which monitors get a top bar.
     Monitors {
         All => "all",
@@ -200,6 +223,14 @@ pub struct Dock {
     pub magnification: f32,
     /// Name label above the hovered icon.
     pub label: bool,
+    pub label_weight: LabelWeight,
+    /// Text size of the label in pixels at 100 % (`range::DOCK_LABEL_PX`).
+    pub label_px: u32,
+    /// A soft shadow under the label text.
+    pub label_shadow: bool,
+    pub label_style: LabelStyle,
+    /// Gap between the label and the icon in pixels at 100 % (`range::DOCK_LABEL_OFFSET_PX`).
+    pub label_offset_px: u32,
     /// Show running apps that are not pinned.
     pub show_running: bool,
     pub pinned: Vec<Pin>,
@@ -272,6 +303,11 @@ impl Default for Dock {
             hover_effect: HoverEffect::default(),
             magnification: range::DOCK_MAGNIFICATION.default as f32,
             label: true,
+            label_weight: LabelWeight::default(),
+            label_px: range::DOCK_LABEL_PX.default as u32,
+            label_shadow: true,
+            label_style: LabelStyle::default(),
+            label_offset_px: range::DOCK_LABEL_OFFSET_PX.default as u32,
             show_running: true,
             pinned: Vec::new(),
             pins_imported: false,

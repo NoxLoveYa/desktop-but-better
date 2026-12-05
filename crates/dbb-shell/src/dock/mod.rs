@@ -152,7 +152,12 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
     };
     let rise = (extent - params.icon_bottom()).max(0.0).ceil() as i32;
     // The label zone holds the real text height: the label never shrinks below its minimum size at a small `ui.scale`.
-    let label_zone = (params.label_zone as i32).max(render::label_zone_min(dpi));
+    // A bigger label, a pill or a larger gap grow it (and with it the window's head); with the label off the base stays.
+    let label_zone = if d.label {
+        (params.label_zone as i32).max(render::label_zone_min(&render::label_look(d, dpi)))
+    } else {
+        params.label_zone as i32
+    };
     let head = base.margin + rise + params.bounce().ceil() as i32 + label_zone;
     let metrics = Metrics {
         glass_w: rest_w.round() as i32,
@@ -189,8 +194,9 @@ pub fn piece(m: &Metrics) -> Piece {
 mod tests {
     use super::*;
 
+    /// The original design numbers (padding 12); the shipped default padding is 18 since 2026-12-05.
     fn dock() -> Dock {
-        Dock::default()
+        Dock { padding_px: 12, ..Dock::default() }
     }
 
     fn icons(n: usize) -> Vec<Kind> {

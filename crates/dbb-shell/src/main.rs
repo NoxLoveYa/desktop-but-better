@@ -55,15 +55,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         }
         Some(other) => return Err(format!("unknown argument {other:?} (use --guard <hwnd> or --standalone)")),
     };
-    // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`.
+    // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
+    // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
-        if mode != Mode::Standalone || !matches!(arg.as_str(), "--only-monitor" | "--run-secs") {
+        if mode != Mode::Standalone || !matches!(arg.as_str(), "--only-monitor" | "--run-secs" | "--sim-cursor") {
             return Err(format!("unexpected argument {arg:?}"));
         }
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
         if arg == "--only-monitor" {
             dev.only_monitor = Some(monitors::Only::parse(&value));
+        } else if arg == "--sim-cursor" {
+            dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
         } else {
             let secs = value.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(|| format!("--run-secs: {value:?} is not a number of seconds"))?;
             dev.run_secs = Some(secs);
@@ -157,10 +160,14 @@ mod tests {
 
     #[test]
     fn standalone_takes_the_development_options() {
-        let dev = DevOpts { only_monitor: Some(monitors::Only::Secondary), run_secs: Some(20) };
+        let dev = DevOpts { only_monitor: Some(monitors::Only::Secondary), run_secs: Some(20), ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--only-monitor", "secondary", "--run-secs", "20"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { only_monitor: Some(monitors::Only::Device("DISPLAY2".into())), run_secs: None };
+        let dev = DevOpts { only_monitor: Some(monitors::Only::Device("DISPLAY2".into())), ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--only-monitor", "DISPLAY2"]), Ok(Command::Run(Mode::Standalone, dev)));
+        let dev = DevOpts { sim_cursor: vec![(2, monitors::Only::Secondary), (8, monitors::Only::Primary)], ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--sim-cursor", "secondary@2,primary@8"]), Ok(Command::Run(Mode::Standalone, dev)));
+        assert!(args(&["--standalone", "--sim-cursor", "secondary"]).is_err());
+        assert!(args(&["--guard", "1", "--sim-cursor", "primary@1"]).is_err());
         assert!(args(&["--standalone", "--only-monitor"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
         assert!(args(&["--standalone", "--run-secs", "x"]).is_err());

@@ -11,9 +11,12 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
-        Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-            DWM_WINDOW_CORNER_PREFERENCE,
+        Graphics::{
+            Dwm::{
+                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+                DWM_WINDOW_CORNER_PREFERENCE,
+            },
+            Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -249,6 +252,24 @@ impl Pair {
         for h in [self.visible, self.input] {
             // SAFETY: our windows; no move, no size, no activation.
             let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+    }
+
+    /// Clips the visible window to `clip` (window pixels), or lifts the clip. The system owns the region once set.
+    pub fn set_clip(&self, clip: Option<Rect>) {
+        // SAFETY: our window; the region is made here and either handed to the system or deleted.
+        unsafe {
+            match clip {
+                Some(c) => {
+                    let region = CreateRectRgn(c.left, c.top, c.right.max(c.left), c.bottom.max(c.top));
+                    if SetWindowRgn(self.visible, Some(region), false) == 0 {
+                        let _ = DeleteObject(region.into());
+                    }
+                }
+                None => {
+                    SetWindowRgn(self.visible, None, false);
+                }
+            }
         }
     }
 

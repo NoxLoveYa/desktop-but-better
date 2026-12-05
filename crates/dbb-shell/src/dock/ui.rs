@@ -49,6 +49,8 @@ const PRESS: u64 = 1;
 const BOUNCE: u64 = 2;
 /// The sideways offset of a pinned icon from its place while icons are reordered (px).
 const SHIFT: u64 = 3;
+/// The slide between monitors (W13): 0 at rest, 1 when the window is just below the monitor's bottom edge.
+const SLIDE: AnimId = AnimId(0x534C_4944_455F_5731);
 
 fn anim_id(hash: u64, kind: u64) -> AnimId {
     AnimId((hash & !3) | kind)
@@ -81,6 +83,12 @@ struct Label {
     size: [f32; 2],
 }
 
+/// The label's look or its on/off switch differs between two settings.
+fn label_changed(a: &Dock, b: &Dock) -> bool {
+    (a.label, a.label_weight, a.label_px, a.label_shadow, a.label_style, a.label_offset_px)
+        != (b.label, b.label_weight, b.label_px, b.label_shadow, b.label_style, b.label_offset_px)
+}
+
 /// A pinned icon being dragged to another place (`reorder`).
 struct Drag {
     /// Its slot.
@@ -93,6 +101,23 @@ struct Drag {
     targets: Vec<f32>,
     /// Keys of the pinned items when the drag began: the drop reorders `dock.pinned` only while it still gives these.
     keys: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlidePhase {
+    /// Down off the monitor the dock is on.
+    Out,
+    /// Up onto the monitor it moved to.
+    In,
+}
+
+/// The dock's move to another monitor (docs/visual-design.md 6): slide down off the old one, move the reservation and
+/// the window to the new one below its edge, slide up. A frame message at a time (`step_slide`).
+struct Slide {
+    phase: SlidePhase,
+    /// The device the dock was on.
+    from: String,
+    to: MonitorDesc,
 }
 
 /// Launches that succeeded and wait for the UI thread to tell the tracker.
@@ -163,6 +188,11 @@ pub struct DockUi {
     effects: Vec<input::Effect>,
     /// A pinned icon is being dragged.
     drag: Option<Drag>,
+    /// The rectangle of the monitor the dock is on (its slide ends at the bottom edge).
+    monitor: Rect,
+    /// Where the window is on its way off the monitor (see `placement::slid`); 0 at rest.
+    slide_f: f32,
+    slide: Option<Slide>,
 }
 
 impl DockUi {
@@ -208,6 +238,9 @@ impl DockUi {
             hover_bounds: None,
             effects: Vec::new(),
             drag: None,
+            monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+            slide_f: 0.0,
+            slide: None,
         }
     }
 
@@ -218,6 +251,11 @@ impl DockUi {
     ///
     /// Everything is laid out at the monitor's DPI times `ui_scale` (`bar::ui_dpi`).
     pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Dock, ui_scale: f32, model: Option<&Model>) -> Placed {
+        // A new label look: the shown label has the old size, so it goes and the next hover draws it again.
+        if label_changed(&self.settings, settings) {
+            self.label = None;
+            render::clear_label(bar.glass());
+        }
         self.settings = settings.clone();
         if let Some(m) = model {
             self.apps = m.apps();
@@ -225,12 +263,19 @@ impl DockUi {
         if bar.hwnd() != self.bar {
             self.bind(bar);
         }
+        // A slide goes on only while the layout is for the monitor it expects: another one (settings, unplugged)
+        // ends it where the dock stands.
+        let expected = self.slide.as_ref().map(|s| if s.phase == SlidePhase::Out { s.from.as_str() } else { s.to.device.as_str() });
+        if expected.is_some_and(|d| d != monitor.device) {
+            self.end_slide();
+        }
+        self.monitor = monitor.rect;
         self.dpi = crate::bar::ui_dpi(monitor.dpi, ui_scale);
         self.rebuild_items();
         self.update_geometry(monitor.rect.width());
         self.compute_frame();
         let Some(g) = self.geom else { return Placed::NotRegistered };
-        let (placed, strip) = placement::layout_with(bar, monitor, settings, self.dpi, &g.metrics, self.glass_piece());
+        let (placed, strip) = placement::layout_with(bar, monitor, settings, self.dpi, &g.metrics, self.glass_piece(), self.slide_f);
         self.strip = strip;
         if strip.is_some() {
             self.after_place(bar);
@@ -250,6 +295,93 @@ impl DockUi {
         self.icon_px = 0;
         self.end_drag(None, false);
         self.state.reset();
+        self.end_slide();
+    }
+
+    // --- the move to another monitor (W13) -----------------------------------------------------------------------
+
+    /// The device the dock is moving to while it slides, `None` at rest.
+    pub fn sliding_to(&self) -> Option<&str> {
+        self.slide.as_ref().map(|s| s.to.device.as_str())
+    }
+
+    /// Moves the dock to monitor `to`: it slides down off its monitor, the reservation (one `QUERYPOS` + `SETPOS`,
+    /// same registration) and the window go to `to` below its bottom edge, and it slides up. With animations off, or
+    /// before the dock was placed, it jumps. Called again during a slide it turns toward the new monitor from where
+    /// the window is.
+    pub fn move_to(&mut self, bar: &mut BarWindow, to: &MonitorDesc) {
+        if self.strip.is_none() || !self.animator.is_enabled() {
+            self.end_slide();
+            let settings = self.settings.clone();
+            bar.device = to.device.clone();
+            self.layout(bar, to, &settings, settings.scale, None);
+            return;
+        }
+        let from = match &self.slide {
+            Some(s) if s.phase == SlidePhase::Out => s.from.clone(),
+            Some(s) => s.to.device.clone(),
+            None => bar.device.clone(),
+        };
+        if from == to.device && self.slide.is_none() {
+            return;
+        }
+        log::debug!("dock slides from {from} to {}", to.device);
+        self.slide = Some(Slide { phase: SlidePhase::Out, from, to: to.clone() });
+        if !self.animator.start(SLIDE, Anim::slide(self.slide_f, 1.0)) {
+            self.step_slide(bar);
+        }
+    }
+
+    /// Ends the slide where it stands: the window goes back to rest on the next placement.
+    fn end_slide(&mut self) {
+        self.slide = None;
+        self.slide_f = 0.0;
+        self.animator.cancel(SLIDE);
+    }
+
+    /// One step of the slide after a frame (or after a start that had nothing to animate): follows the animated value
+    /// with the window, and changes the phase when one ended.
+    fn step_slide(&mut self, bar: &mut BarWindow) {
+        while let Some((phase, to)) = self.slide.as_ref().map(|s| (s.phase, s.to.clone())) {
+            if let Some(v) = self.animator.value(SLIDE) {
+                self.slide_f = v;
+            }
+            if self.animator.is_running(SLIDE) {
+                self.apply_slide(bar);
+                return;
+            }
+            match phase {
+                SlidePhase::Out => {
+                    // Below the old monitor's edge: the reservation and the window move, still out of sight.
+                    if let Some(s) = self.slide.as_mut() {
+                        s.phase = SlidePhase::In;
+                    }
+                    self.slide_f = 1.0;
+                    let settings = self.settings.clone();
+                    bar.device = to.device.clone();
+                    let t = std::time::Instant::now();
+                    self.layout(bar, &to, &settings, settings.scale, None);
+                    log::debug!("dock slid out; reservation and window moved to {} in {} ms", to.device, t.elapsed().as_millis());
+                    self.animator.start(SLIDE, Anim::slide(1.0, 0.0));
+                }
+                SlidePhase::In => {
+                    log::debug!("dock slid in on {}", to.device);
+                    self.end_slide();
+                    self.apply_slide(bar);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The window at the current slide value, clipped to its monitor.
+    fn apply_slide(&mut self, bar: &mut BarWindow) {
+        let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
+        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.slide_f);
+        bar.glass().set_clip(placement::clip(at, self.monitor));
+        if let Err(e) = bar.glass().move_to(at) {
+            log::warn!("dock slide: {e}");
+        }
     }
 
     fn update_geometry(&mut self, monitor_w: i32) {
@@ -277,7 +409,9 @@ impl DockUi {
         self.update_geometry(strip.width());
         self.compute_frame();
         let Some(g) = self.geom else { return };
-        if let Err(e) = bar.place(window_rect(strip, &g.metrics), &[self.glass_piece()]) {
+        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.slide_f);
+        bar.glass().set_clip(placement::clip(at, self.monitor));
+        if let Err(e) = bar.place(at, &[self.glass_piece()]) {
             log::warn!("dock: {e}");
         }
         self.after_place(bar);
@@ -470,8 +604,9 @@ impl DockUi {
         self.drawn = self.slots.len();
         if let Some(l) = &self.label {
             if let (Some(rect), Some(Slot::Item(item))) = (self.frame.rects.get(l.slot), self.slots.get(l.slot)) {
-                let origin = render::label_origin(*rect, l.size, self.dpi, g.metrics.window_w as f32, g.metrics.margin as f32);
-                render::set_label(glass, &item.name, render::label_style(self.dpi), origin, scheme);
+                let look = render::label_look(&self.settings, self.dpi);
+                let origin = render::label_origin(*rect, l.size, &look, g.metrics.window_w as f32, g.metrics.margin as f32);
+                render::set_label(glass, &item.name, &look, origin, l.size, scheme);
             }
         }
         glass.draw();
@@ -481,6 +616,7 @@ impl DockUi {
     fn on_frame(&mut self, bar: Option<&mut BarWindow>, wparam: usize, lparam: isize) {
         let running = self.animator.on_frame_message(WPARAM(wparam), LPARAM(lparam));
         if let Some(bar) = bar {
+            self.step_slide(bar);
             self.render(bar.glass());
         }
         if !running && !self.state.inside {
@@ -804,12 +940,13 @@ impl DockUi {
         }
         let Some(i) = hovered else { return };
         let Some(Slot::Item(item)) = self.slots.get(i) else { return };
-        let Some(size) = render::label_size(&item.name, render::label_style(self.dpi)) else { return };
+        let look = render::label_look(&self.settings, self.dpi);
+        let Some(size) = render::label_size(&item.name, look.style) else { return };
         self.label = Some(Label { slot: i, size });
         // Rasterise now; `render` only moves it.
         if let (Some(g), Some(rect)) = (self.geom, self.frame.rects.get(i)) {
-            let origin = render::label_origin(*rect, size, self.dpi, g.metrics.window_w as f32, g.metrics.margin as f32);
-            render::set_label(glass, &item.name, render::label_style(self.dpi), origin, glass.look().scheme);
+            let origin = render::label_origin(*rect, size, &look, g.metrics.window_w as f32, g.metrics.margin as f32);
+            render::set_label(glass, &item.name, &look, origin, size, glass.look().scheme);
         }
         debug_assert_eq!(LABEL_SLOT, 0);
     }

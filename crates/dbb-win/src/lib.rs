@@ -11,6 +11,7 @@
 //!   gets one from anything with a raw window handle, winit included.
 //! * [`monitor`], [`clock`], [`input`], [`hotkey`]: monitors, the QPC and DWM clocks, the cursor,
 //!   a global hotkey.
+//! * [`cursor_monitor`]: which monitor the cursor dwells on (pure dwell rule, idle-free raw-input wake source).
 //! * [`hit_test`]: which pixels of a glass window take input. One [`hit_test::HitTest`] per
 //!   input window, no global state, so a bar and a dock can live in one process.
 //! * [`text`]: one line of CPU text, rasterised with GDI (styles, ellipsis, shadow).
@@ -36,6 +37,7 @@
 pub mod backdrop;
 pub mod clock;
 pub mod comp;
+pub mod cursor_monitor;
 pub mod dpi;
 pub mod frame_clock;
 pub mod glyph;

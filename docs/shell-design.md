@@ -170,18 +170,26 @@ Only one autohide app bar per edge.
   "primary"`). M1.5 (W13): `"follow"` moves it to the cursor's monitor after a 350 ms dwell, with a slide out and in
   (about 200 ms each); its app-bar strip moves with it (one `ABM_SETPOS` on the new monitor, S1b), so maximised windows
   on both monitors resize once. If the dock's monitor disappears, the dock goes to the primary monitor.
-- Cursor-monitor source for `follow` (W13, spike S1c): an out-of-context WinEvent hook on `EVENT_OBJECT_LOCATIONCHANGE`
-  filtered to `OBJID_CURSOR`. The cursor object is `STATE_SYSTEM_FLOATING`, and floating objects raise
-  `EVENT_OBJECT_LOCATIONCHANGE` whenever they move [V: [Event Constants](https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants),
-  [Cursor](https://learn.microsoft.com/en-us/windows/win32/winauto/cursor); delivery rate U, S1c]. Out-of-context
-  events are queued to our thread, so a slow UI thread never delays the user's mouse. The callback compares
-  `GetCursorPos` with the cached monitor rects and only arms or cancels the dwell timer. Installed only with 2+
-  monitors and `follow` on; paused while a fullscreen app is in front. Rejected: `WM_MOUSEMOVE` (reaches only our
-  windows); `WH_MOUSE_LL` (every mouse event of the system waits for our UI thread, and Windows drops a hook that
-  times out [V: LowLevelMouseProc remarks]); raw input with `RIDEV_INPUTSINK` (fallback if S1c fails: it reports
-  device motion, not cursor moves, so a game with a captured mouse wakes us up to 1000 times a second while the cursor
-  does not move, and it misses `SetCursorPos`, pen and touch); thin trigger windows on shared edges (eat clicks at the
+- Cursor-monitor source for `follow` (W13, decided after spike S1c): raw mouse input (`RIDEV_INPUTSINK`) on a
+  message-only window of the UI thread (`dbb_win::cursor_monitor::CursorWake`). It is idle-free: 0 wake-ups with the
+  mouse still. The WinEvent hook on `OBJID_CURSOR` was the first choice but cannot be filtered at the source and woke
+  the thread 120 to 390 times a second from other windows' location changes (S1c). Raw input reads the position one
+  event late and misses `SetCursorPos`, so a `WM_INPUT` only arms a 40 ms one-shot check (when none is armed); the
+  check reads `GetCursorPos`, maps it to a monitor with the cached rects and drives the dwell rule
+  (`cursor_monitor::Dwell`, pure): another monitor arms a 350 ms one-shot timer, going back cancels it, and the timer
+  re-reads the cursor when it fires (so a jump by `SetCursorPos` is still caught). No move while a mouse button is
+  down (the timer asks again every 100 ms). The source exists only with 2+ monitors and `follow` on, and is dropped
+  while a fullscreen app is in front (`dock::follow::wanted`). Known gaps: a game with a captured mouse wakes it for
+  device motion (it is paused while that game is fullscreen); pen and touch are not seen. Rejected: `WM_MOUSEMOVE`
+  (reaches only our windows); `WH_MOUSE_LL` (every mouse event of the system waits for our UI thread, and Windows
+  drops a hook that times out [V: LowLevelMouseProc remarks]); thin trigger windows on shared edges (eat clicks at the
   edge; a fast move skips them); polling (banned).
+- The slide (`DockUi::move_to`): the window moves down until its top is at the monitor's bottom edge (200 ms,
+  ease-out, the frame clock), the reservation moves (`placement::layout_with`: one `QUERYPOS` + `SETPOS` on the target,
+  same registration), the window is placed below the new monitor's edge and slides up (200 ms). A window region
+  (`GlassWindow::set_clip`) cuts the part below the monitor's bottom edge so it never shows on a monitor underneath [U:
+  not seen yet with a vertical monitor layout]. With animations off the dock jumps. `--sim-cursor <monitor>@<s>,...`
+  (`--standalone`) replaces the cursor by a script for desktop checks without the mouse.
 - A per-monitor filter for the dock ("windows on this monitor only", via `HSHELL_MONITORCHANGED`) is a later setting.
 
 ### 4.4 Fullscreen apps

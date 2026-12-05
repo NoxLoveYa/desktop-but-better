@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn the_scale_follows_the_monitor() {
-        let p = Params::new(&Dock::default(), 144);
+        let p = Params::new(&Dock { padding_px: 12, ..Dock::default() }, 144);
         assert_eq!((p.icon, p.gap, p.pad, p.glass_h), (84.0, 12.0, 18.0, 119.0)); // 118.5 rounds to 119
     }
 

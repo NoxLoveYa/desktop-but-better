@@ -77,6 +77,7 @@ pub struct GlassWindow {
     /// The last attempt to make the GPU side failed; `refresh` tries again.
     render_failed: bool,
     input: Option<(Vec<Span>, (i32, i32))>,
+    clip: Option<Rect>,
     shown: bool,
     topmost: bool,
     presents: u64,
@@ -111,6 +112,7 @@ impl GlassWindow {
             dirty: true,
             render_failed: false,
             input: None,
+            clip: None,
             shown: false,
             topmost: true,
             presents: 0,
@@ -176,6 +178,16 @@ impl GlassWindow {
             }
         }
         Ok(())
+    }
+
+    /// Clips what the visible window shows to `clip` (window pixels), or `None` for no clip. The dock's slide between
+    /// monitors uses it so the part below the monitor's bottom edge never shows on another monitor. Only a change is
+    /// applied.
+    pub fn set_clip(&mut self, clip: Option<Rect>) {
+        if self.clip != clip {
+            self.pair.set_clip(clip);
+            self.clip = clip;
+        }
     }
 
     /// Shows both windows without activating them (once).

@@ -216,6 +216,11 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         hover_effect: r.choice("hover_effect"),
         magnification: r.float("magnification", &range::DOCK_MAGNIFICATION),
         label: r.flag("label", d.label),
+        label_weight: r.choice("label_weight"),
+        label_px: r.px("label_px", &range::DOCK_LABEL_PX),
+        label_shadow: r.flag("label_shadow", d.label_shadow),
+        label_style: r.choice("label_style"),
+        label_offset_px: r.px("label_offset_px", &range::DOCK_LABEL_OFFSET_PX),
         show_running: r.flag("show_running", d.show_running),
         pinned: r.pins("pinned"),
         pins_imported: r.flag("pins_imported", d.pins_imported),
@@ -285,6 +290,11 @@ pub fn to_value(s: &Settings) -> Value {
             "hover_effect": s.dock.hover_effect.name(),
             "magnification": float(s.dock.magnification),
             "label": s.dock.label,
+            "label_weight": s.dock.label_weight.name(),
+            "label_px": s.dock.label_px,
+            "label_shadow": s.dock.label_shadow,
+            "label_style": s.dock.label_style.name(),
+            "label_offset_px": s.dock.label_offset_px,
             "show_running": s.dock.show_running,
             "pinned": s.dock.pinned.iter().map(pin_value).collect::<Vec<_>>(),
             "pins_imported": s.dock.pins_imported,
@@ -356,7 +366,7 @@ pub fn changed_keys(old: &Settings, new: &Settings) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DockMonitor, DockSpace, GlassMode, HoverEffect, Monitors, Scheme};
+    use crate::{DockMonitor, DockSpace, GlassMode, HoverEffect, LabelStyle, LabelWeight, Monitors, Scheme};
 
     fn pin(aumid: Option<&str>, path: Option<&str>) -> Pin {
         Pin { aumid: aumid.map(Into::into), path: path.map(Into::into), ..Pin::default() }
@@ -421,6 +431,11 @@ mod tests {
             hover_effect: HoverEffect::Lift,
             magnification: 1.8,
             label: false,
+            label_weight: LabelWeight::Bold,
+            label_px: 16,
+            label_shadow: false,
+            label_style: LabelStyle::Pill,
+            label_offset_px: 9,
             show_running: false,
             pinned: vec![
                 Pin { aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()), name: Some("Terminal".into()), ..Pin::default() },
@@ -537,6 +552,39 @@ mod tests {
         let p = parse(r#"{"ui": {"scale": "big"}}"#).unwrap();
         assert_eq!(p.settings.top_bar.scale, 0.75);
         assert!(p.warnings.iter().any(|w| w.starts_with("ui.scale:")));
+    }
+
+    #[test]
+    fn the_label_keys_default_to_the_old_look_and_are_parsed() {
+        let d = Settings::default().dock;
+        assert_eq!(
+            (d.label_weight, d.label_px, d.label_shadow, d.label_style, d.label_offset_px),
+            (LabelWeight::Regular, 13, true, LabelStyle::Plain, 4)
+        );
+        let p = parse(
+            r#"{"dock": {"label_weight": "semibold", "label_px": 18, "label_shadow": false, "label_style": "pill", "label_offset_px": 10}}"#,
+        )
+        .unwrap();
+        let d = p.settings.dock;
+        assert_eq!(
+            (d.label_weight, d.label_px, d.label_shadow, d.label_style, d.label_offset_px),
+            (LabelWeight::Semibold, 18, false, LabelStyle::Pill, 10)
+        );
+        assert!(p.warnings.is_empty());
+        // A number outside the range is clamped; a wrong name or type takes the default.
+        let p = parse(r#"{"dock": {"label_px": 99, "label_offset_px": -5}}"#).unwrap();
+        assert_eq!((p.settings.dock.label_px, p.settings.dock.label_offset_px), (24, 0));
+        assert_eq!(p.warnings.len(), 2);
+        let p = parse(r#"{"dock": {"label_px": 2}}"#).unwrap();
+        assert_eq!(p.settings.dock.label_px, 9);
+        let p = parse(r#"{"dock": {"label_weight": "heavy", "label_style": 1, "label_shadow": "no", "label_px": "big"}}"#).unwrap();
+        assert_eq!(p.settings.dock, Dock::default());
+        assert_eq!(p.warnings.len(), 4);
+        assert_eq!(LabelWeight::NAMES, ["regular", "semibold", "bold"]);
+        assert_eq!(LabelStyle::NAMES, ["plain", "pill"]);
+        let mut s = Settings::default();
+        s.dock.label_weight = LabelWeight::Bold;
+        assert_eq!(changed_keys(&Settings::default(), &s), ["dock.label_weight"]);
     }
 
     #[test]

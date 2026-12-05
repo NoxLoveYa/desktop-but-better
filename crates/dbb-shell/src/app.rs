@@ -38,7 +38,8 @@ use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::bar::render;
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
-use crate::dock::placement::{self, Transition};
+use crate::dock::follow::{self, Follow};
+use crate::dock::placement;
 use crate::dock::{wm as dock_wm, DockUi};
 use crate::fullscreen::{self, FullscreenState, Step, Watchers, RESTORE_DELAY_MS};
 use crate::guard::{GuardLink, EXIT_RESTART};
@@ -83,6 +84,9 @@ pub struct DevOpts {
     pub only_monitor: Option<monitors::Only>,
     /// `--run-secs`: quit after this many seconds.
     pub run_secs: Option<u32>,
+    /// `--sim-cursor`: the monitor the cursor is on at given seconds, instead of the real cursor (desktop checks of
+    /// the dock's follow mode without moving the mouse).
+    pub sim_cursor: Vec<(u32, monitors::Only)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +119,8 @@ struct App {
     dock_ui: DockUi,
     fullscreen: HashMap<String, FullscreenState>,
     watchers: Watchers,
+    /// The dock follows the cursor to another monitor (W13).
+    follow: Follow,
     exit_code: u32,
     only_monitor: Option<monitors::Only>,
 }
@@ -156,6 +162,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_FULLSCREEN => with_app(|a| a.on_fullscreen()),
         WM_APP_TASKBAR => with_app(|a| a.on_taskbar_created()),
         WM_APP_SYSTEM => with_app(|a| a.on_system()),
+        WM_APP_CURSOR => with_app(|a| a.on_cursor_check()),
+        WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(|a| a.on_follow_timer()),
+        WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(|a| a.on_sim_cursor_timer()),
         WM_APP_QUIT | WM_CLOSE => with_app(|a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(|a| a.quit(Quit::Restart)),
         WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(|a| a.on_relayout_timer()),
@@ -394,7 +403,7 @@ impl App {
                     if let Some(m) = self.monitors.iter().find(|m| &m.device == device) {
                         log::info!("dock moves from {} to {}", dock.device, device);
                         let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
-                        placement::move_to(&mut dock, m, &self.settings.dock, dpi, Transition::Instant);
+                        placement::move_to(&mut dock, m, &self.settings.dock, dpi);
                     }
                 }
                 self.dock = Some(dock);
@@ -558,6 +567,7 @@ impl App {
             unsafe { SetTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE, RESTORE_DELAY_MS, None) };
         }
         self.apply_z_order();
+        self.update_follow();
     }
 
     fn on_restore_timer(&mut self) {
@@ -573,6 +583,88 @@ impl App {
             }
         }
         self.apply_z_order();
+        self.update_follow();
+    }
+
+    // --- the dock follows the cursor (W13) ----------------------------------------------------------------------
+
+    /// Starts or stops the cursor source and tells the dwell rule where the dock is. Cheap when nothing changed: called
+    /// after every reconcile and every fullscreen re-evaluation.
+    fn update_follow(&mut self) {
+        let fullscreen = self.fullscreen.values().any(FullscreenState::hidden);
+        let want = follow::wanted(&self.settings.dock, self.monitors.len(), self.dock.is_some(), fullscreen);
+        // Where the dock is, or is heading to while it slides.
+        let home = self.dock.as_ref().and_then(|d| {
+            let device = self.dock_ui.sliding_to().unwrap_or(&d.device);
+            self.monitor(device).map(|m| m.handle)
+        });
+        let wake = self.follow.sync(want, home, msgs::post_cursor);
+        self.apply_follow_wake(wake);
+        if want {
+            // The cursor may already be on another monitor (the setting was just switched on).
+            self.on_cursor_check();
+        }
+    }
+
+    fn apply_follow_wake(&self, wake: dbb_win::cursor_monitor::Wake) {
+        use dbb_win::cursor_monitor::Wake;
+        match wake {
+            Wake::None => {}
+            // SAFETY: our own window and timer id; setting the same id again restarts it.
+            Wake::Arm(ms) => unsafe {
+                SetTimer(Some(self.hwnd), TIMER_FOLLOW, ms, None);
+            },
+            // SAFETY: as above.
+            Wake::Cancel => unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FOLLOW);
+            },
+        }
+    }
+
+    /// The source's trailing check: where is the cursor now?
+    fn on_cursor_check(&mut self) {
+        if self.follow.is_on() {
+            let wake = self.follow.on_cursor(&self.monitors);
+            self.apply_follow_wake(wake);
+        }
+    }
+
+    /// The cursor stayed on another monitor for the dwell, or the timer is asking again.
+    fn on_follow_timer(&mut self) {
+        use dbb_win::cursor_monitor::Due;
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOLLOW) };
+        if !self.follow.is_on() {
+            return;
+        }
+        match self.follow.due(&self.monitors) {
+            Due::Nothing => {}
+            Due::Rearm(ms) => self.apply_follow_wake(dbb_win::cursor_monitor::Wake::Arm(ms)),
+            Due::Move(handle) => {
+                let target = self.monitors.iter().find(|m| m.handle == handle).cloned();
+                if let (Some(dock), Some(to)) = (self.dock.as_mut(), target) {
+                    log::info!("dock follows the cursor to {}", to.device);
+                    self.dock_ui.move_to(dock, &to);
+                    self.apply_z_order();
+                }
+            }
+        }
+    }
+
+    /// `--sim-cursor`: the next step of the development script is due; arms the one after it.
+    fn on_sim_cursor_timer(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_SIM_CURSOR) };
+        self.follow.script_step();
+        self.arm_sim_cursor();
+        self.on_cursor_check();
+    }
+
+    fn arm_sim_cursor(&self) {
+        if let Some(ms) = self.follow.script_wait_ms() {
+            // SAFETY: our own window and timer id; a one-shot, armed again by its handler.
+            unsafe { SetTimer(Some(self.hwnd), TIMER_SIM_CURSOR, ms, None) };
+        }
     }
 
     /// The look of the bars now: `glass.*` from the settings, the theme, transparency and high contrast from Windows.
@@ -697,6 +789,7 @@ impl App {
     /// Everything that must end before the process does: watchers, bars (each takes its reservation back), windows.
     fn shutdown(&mut self) {
         self.watchers.stop();
+        self.follow = Follow::default();
         self.apps = None;
         for bar in std::mem::take(&mut self.top_bars) {
             self.retire(bar);
@@ -838,11 +931,15 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         dock_ui: DockUi::new(hwnd.0 as isize),
         fullscreen: HashMap::new(),
         watchers: Watchers::default(),
+        follow: Follow::new(dev.sim_cursor),
         exit_code: 0,
         only_monitor: dev.only_monitor,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
-    with_app(|a| a.start_bars());
+    with_app(|a| {
+        a.start_bars();
+        a.arm_sim_cursor();
+    });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.
         unsafe { SetTimer(Some(hwnd), TIMER_RUN_END, secs.saturating_mul(1000), None) };

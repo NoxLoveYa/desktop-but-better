@@ -26,6 +26,8 @@ pub const WM_APP_SYSTEM: u32 = WM_APP + 6;
 pub const WM_APP_TASKBAR: u32 = WM_APP + 7;
 /// Leave with exit code 3 so the guard starts a new UI at once (the dbb menu's "Restart dbb", W11).
 pub const WM_APP_RESTART: u32 = WM_APP + 8;
+/// The cursor source's trailing check (`dock::follow`): read the cursor and tell the dwell rule.
+pub const WM_APP_CURSOR: u32 = WM_APP + 9;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -34,6 +36,10 @@ pub const RELAYOUT_QUIET_MS: u32 = 100;
 pub const TIMER_FULLSCREEN_RESTORE: usize = 2;
 /// `--run-secs`: the one-shot that ends a development run.
 pub const TIMER_RUN_END: usize = 3;
+/// The dock's dwell on another monitor (`dock::follow`).
+pub const TIMER_FOLLOW: usize = 4;
+/// `--sim-cursor`: the next step of the development cursor script.
+pub const TIMER_SIM_CURSOR: usize = 5;
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
@@ -100,6 +106,11 @@ pub fn post_restart() {
     post(WM_APP_RESTART, 0, 0);
 }
 
+/// The cursor source's check is due (`dock::follow`).
+pub fn post_cursor() {
+    post(WM_APP_CURSOR, 0, 0);
+}
+
 /// Splits the `wParam` of [`WM_APP_APPBAR`] into the `ABN_*` code and its value.
 pub fn decode_appbar(w: usize) -> (u32, isize) {
     ((w & 0xFF) as u32, ((w >> 8) & 0xFF) as isize)
@@ -128,6 +139,7 @@ mod tests {
             WM_APP_SYSTEM,
             WM_APP_TASKBAR,
             WM_APP_RESTART,
+            WM_APP_CURSOR,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

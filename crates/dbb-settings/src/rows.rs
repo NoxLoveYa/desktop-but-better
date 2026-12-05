@@ -5,7 +5,8 @@
 //! Pages without rows (Pinned apps, Advanced, About) are drawn by hand.
 
 use dbb_config::{
-    range, Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, Monitors, Num, Pin, Scheme, Settings,
+    range, Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, LabelStyle, LabelWeight, Monitors, Num, Pin, Scheme,
+    Settings,
 };
 
 use crate::page::Page;
@@ -56,7 +57,7 @@ pub enum Control {
     Text { presets: &'static [(&'static str, &'static str)] },
 }
 
-/// The row is usable only while the choice `key` has the value `name`.
+/// The row is usable only while the choice `key` has the value `name` (`"true"` or `"false"` for a toggle).
 #[derive(Clone, Copy, Debug)]
 pub struct Gate {
     pub key: &'static str,
@@ -84,6 +85,11 @@ const fn px(num: Num) -> Control {
     Control::Slider { num, integer: true, unit: " px", decimals: 0, ends: None }
 }
 
+/// The row is usable only while `dock.label` is on.
+const fn when_label(r: Row) -> Row {
+    Row { gate: Some(Gate { key: "dock.label", name: "true" }), ..r }
+}
+
 const SCHEMES: &[ChoiceOpt] = &[opt("auto", "Automatic"), opt("light", "Light"), opt("dark", "Dark")];
 const MODES: &[ChoiceOpt] = &[
     opt("dwm", "Windows glass"),
@@ -102,6 +108,8 @@ const HOVERS: &[ChoiceOpt] = &[
     opt("grow", "Grow"),
     opt("none", "None"),
 ];
+const LABEL_WEIGHTS: &[ChoiceOpt] = &[opt("regular", "Regular"), opt("semibold", "Semibold"), opt("bold", "Bold")];
+const LABEL_STYLES: &[ChoiceOpt] = &[opt("plain", "Plain"), opt("pill", "Pill")];
 const CLOCK_FORMATS: &[(&str, &str)] = &[("system", "System default"), ("HH:mm", "24-hour"), ("h:mm tt", "12-hour")];
 
 /// Every row of the window, in display order.
@@ -184,8 +192,27 @@ pub const ROWS: &[Row] = &[
             Control::Slider { num: range::DOCK_MAGNIFICATION, integer: false, unit: "\u{d7}", decimals: 2, ends: None },
         )
     },
-    row(Page::Dock, "Icons", "dock.label", "Name label", "Show the app name above the icon under the cursor.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.show_running", "Unpinned running apps", "Show running apps that are not pinned.", Control::Toggle),
+    row(Page::Dock, "Name label", "dock.label", "Show", "Show the app name above the icon under the cursor.", Control::Toggle),
+    when_label(row(Page::Dock, "Name label", "dock.label_weight", "Weight", "How heavy the letters are.", Control::Choice(LABEL_WEIGHTS))),
+    when_label(row(
+        Page::Dock,
+        "Name label",
+        "dock.label_px",
+        "Size",
+        "The text size, before the dock size is applied.",
+        px(range::DOCK_LABEL_PX),
+    )),
+    when_label(row(Page::Dock, "Name label", "dock.label_shadow", "Shadow", "A soft shadow under the text.", Control::Toggle)),
+    when_label(row(Page::Dock, "Name label", "dock.label_style", "Style", "Plain text, or a small pill behind it.", Control::Choice(LABEL_STYLES))),
+    when_label(row(
+        Page::Dock,
+        "Name label",
+        "dock.label_offset_px",
+        "Distance",
+        "The gap between the name and the icon.",
+        px(range::DOCK_LABEL_OFFSET_PX),
+    )),
 ];
 
 /// The rows of one page, in display order.
@@ -215,7 +242,11 @@ pub fn clamp_num(num: &Num, v: f64, integer: bool) -> f64 {
 pub fn is_enabled(row: &Row, s: &Settings) -> bool {
     match row.gate {
         None => true,
-        Some(g) => get(s, g.key) == Some(Value::Name(g.name.to_string())),
+        Some(g) => match get(s, g.key) {
+            Some(Value::Name(n)) => n == g.name,
+            Some(Value::Bool(b)) => g.name == if b { "true" } else { "false" },
+            _ => false,
+        },
     }
 }
 
@@ -249,6 +280,11 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "dock.hover_effect" => name(s.dock.hover_effect),
         "dock.magnification" => Value::Num(f64::from(s.dock.magnification)),
         "dock.label" => Value::Bool(s.dock.label),
+        "dock.label_weight" => name(s.dock.label_weight),
+        "dock.label_px" => Value::Num(f64::from(s.dock.label_px)),
+        "dock.label_shadow" => Value::Bool(s.dock.label_shadow),
+        "dock.label_style" => name(s.dock.label_style),
+        "dock.label_offset_px" => Value::Num(f64::from(s.dock.label_offset_px)),
         "dock.show_running" => Value::Bool(s.dock.show_running),
         "dock.pinned" => Value::Pins(s.dock.pinned.clone()),
         _ => return None,
@@ -308,6 +344,11 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "dock.hover_effect" => choice::<HoverEffect>(v).map(|c| s.dock.hover_effect = c).is_some(),
         "dock.magnification" => num_of(key, v).map(|n| s.dock.magnification = n as f32).is_some(),
         "dock.label" => flag(v).map(|b| s.dock.label = b).is_some(),
+        "dock.label_weight" => choice::<LabelWeight>(v).map(|c| s.dock.label_weight = c).is_some(),
+        "dock.label_px" => num_of(key, v).map(|n| s.dock.label_px = n as u32).is_some(),
+        "dock.label_shadow" => flag(v).map(|b| s.dock.label_shadow = b).is_some(),
+        "dock.label_style" => choice::<LabelStyle>(v).map(|c| s.dock.label_style = c).is_some(),
+        "dock.label_offset_px" => num_of(key, v).map(|n| s.dock.label_offset_px = n as u32).is_some(),
         "dock.show_running" => flag(v).map(|b| s.dock.show_running = b).is_some(),
         "dock.pinned" => match v {
             Value::Pins(p) => {
@@ -339,6 +380,8 @@ mod tests {
             "dock.space" => DockSpace::NAMES,
             "dock.monitor" => DockMonitor::NAMES,
             "dock.hover_effect" => HoverEffect::NAMES,
+            "dock.label_weight" => LabelWeight::NAMES,
+            "dock.label_style" => LabelStyle::NAMES,
             other => panic!("no choice enum for {other}"),
         }
     }
@@ -483,6 +526,26 @@ mod tests {
             assert_eq!(is_enabled(r, &s), on, "{effect}");
         }
         assert!(is_enabled(row_of("dock.label").unwrap(), &s));
+    }
+
+    #[test]
+    fn the_name_label_rows_are_usable_only_while_the_label_is_shown() {
+        let keys = ["dock.label_weight", "dock.label_px", "dock.label_shadow", "dock.label_style", "dock.label_offset_px"];
+        let mut s = Settings::default();
+        for k in keys {
+            assert!(is_enabled(row_of(k).unwrap(), &s), "{k}");
+            assert_eq!(row_of(k).unwrap().card, "Name label");
+        }
+        assert!(set(&mut s, "dock.label", &Value::Bool(false)));
+        for k in keys {
+            assert!(!is_enabled(row_of(k).unwrap(), &s), "{k}");
+        }
+        assert!(is_enabled(row_of("dock.label").unwrap(), &s), "the switch itself stays usable");
+        // The label sliders hold the config's ranges.
+        let Control::Slider { num, .. } = row_of("dock.label_px").unwrap().control else { panic!() };
+        assert_eq!((num.min, num.max, num.default), (9.0, 24.0, 13.0));
+        assert!(set(&mut s, "dock.label_px", &Value::Num(99.0)));
+        assert_eq!(s.dock.label_px, 24);
     }
 
     #[test]

@@ -155,7 +155,7 @@ mod tests {
     use dbb_config::Dock;
 
     fn params() -> Params {
-        Params::new(&Dock::default(), 96)
+        Params::new(&Dock { padding_px: 12, ..Dock::default() }, 96)
     }
 
     fn mg(p: &Params) -> Magnify {
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(full, 1.6);
         let avail = 520.0;
         let s = limit_scale(&p, &k, 1.6, avail);
-        assert!(s < 1.6 && s >= 1.1, "{s}");
+        assert!((1.1..1.6).contains(&s), "{s}");
         assert!(max_width(&p, &k, &Magnify::new(s, p.icon + p.gap)) <= avail + 1e-3);
         // No room even for the lowest setting: no magnification.
         assert_eq!(limit_scale(&p, &k, 1.6, 470.0), 1.0);

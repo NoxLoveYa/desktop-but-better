@@ -5,8 +5,9 @@
 //! Slots: image `i` and quad `i` are item `i`'s icon; the running indicator is quad `SLOT_INDICATOR + i`; the divider
 //! is quad `SLOT_DIVIDER + i`; the name label is text slot `LABEL_SLOT`. Content sits at z 100 and up, above the glass.
 
+use dbb_config::{Dock, LabelStyle, LabelWeight};
 use dbb_glass::{Fill, RectF};
-use dbb_win::text::{self, Shadow, TextStyle};
+use dbb_win::text::{self, Shadow, TextStyle, Weight};
 
 use super::items::Slot;
 use super::layout::{Frame, Params};
@@ -16,8 +17,11 @@ use crate::glass_window::{GlassWindow, QuadSpec, TextSpec};
 pub const SLOT_INDICATOR: usize = 1000;
 pub const SLOT_DIVIDER: usize = 2000;
 pub const LABEL_SLOT: usize = 0;
+/// The label's pill is a quad of its own, after the dividers' slots.
+pub const SLOT_LABEL_PILL: usize = 3000;
 
 const Z_ICON: i32 = 100;
+const Z_LABEL_PILL: i32 = 129;
 const Z_INDICATOR: i32 = 101;
 /// The icon being dragged, above its neighbours and their indicators.
 const Z_RAISED: i32 = 102;
@@ -29,9 +33,10 @@ pub const ORANGE: [f32; 4] = [1.0, 0.58, 0.05, 1.0];
 const RUNNING_ALPHA: f32 = 0.55;
 const DIVIDER_ALPHA: f32 = 0.28;
 const PLACEHOLDER_ALPHA: f32 = 0.16;
-/// The label's text size (px at 100 %) and its gap above the icon.
-const LABEL_PX: i32 = 13;
-const LABEL_GAP: i32 = 4;
+/// The pill behind the label: its padding around the text image (px at 100 %) and its veil's alpha.
+const PILL_PAD_X: i32 = 6;
+const PILL_PAD_Y: i32 = 2;
+const PILL_ALPHA: f32 = 0.38;
 
 /// Text, indicator and divider colours: near-black on a light scheme, near-white on a dark one (12a).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,15 +154,42 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
 /// The label's smallest text size: below it the glyphs are not readable, whatever `ui.scale` says.
 pub const MIN_LABEL_PX: i32 = 11;
 
-/// The style of the name label at `dpi`: regular with a soft shadow, never smaller than [`MIN_LABEL_PX`].
-pub fn label_style(dpi: u32) -> TextStyle {
-    TextStyle::regular(scale(LABEL_PX, dpi).max(MIN_LABEL_PX) as u32).with_shadow(Shadow { offset: [0, 1], blur: scale(3, dpi) as u32 })
+/// How the name label looks at one `dpi`, from the `dock.label_*` settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelLook {
+    /// The text: size (never below [`MIN_LABEL_PX`]), weight and the optional shadow.
+    pub style: TextStyle,
+    /// A translucent pill behind the text.
+    pub pill: bool,
+    /// Space between the text image and the pill's edge (zero without the pill), x and y.
+    pub pad: [f32; 2],
+    /// Gap between the label (pill included) and the icon.
+    pub gap: f32,
 }
 
-/// Room the window needs above the icons for a label of the real text height at `dpi`: its image plus the gap to the
-/// icon (0 when the text cannot be measured).
-pub fn label_zone_min(dpi: u32) -> i32 {
-    label_size("Ag", label_style(dpi)).map_or(0, |s| s[1] as i32 + scale(LABEL_GAP, dpi))
+fn text_weight(w: LabelWeight) -> Weight {
+    match w {
+        LabelWeight::Regular => Weight::Regular,
+        LabelWeight::Semibold => Weight::Semibold,
+        LabelWeight::Bold => Weight::Bold,
+    }
+}
+
+/// The label of `d` at `dpi` (which already carries `dock.scale`): the size and the gap are pixels at 100 %.
+pub fn label_look(d: &Dock, dpi: u32) -> LabelLook {
+    let mut style = TextStyle::new(scale(d.label_px as i32, dpi).max(MIN_LABEL_PX) as u32, text_weight(d.label_weight));
+    if d.label_shadow {
+        style = style.with_shadow(Shadow { offset: [0, 1], blur: scale(3, dpi) as u32 });
+    }
+    let pill = d.label_style == LabelStyle::Pill;
+    let pad = if pill { [scale(PILL_PAD_X, dpi) as f32, scale(PILL_PAD_Y, dpi) as f32] } else { [0.0, 0.0] };
+    LabelLook { style, pill, pad, gap: scale(d.label_offset_px as i32, dpi) as f32 }
+}
+
+/// Room the window needs above the icons for a label of the real text height: its image, the pill's padding and the
+/// gap to the icon (0 when the text cannot be measured).
+pub fn label_zone_min(look: &LabelLook) -> i32 {
+    label_size("Ag", look.style).map_or(0, |s| (s[1] + 2.0 * look.pad[1] + look.gap).ceil() as i32)
 }
 
 /// The size of the label's text image, `None` when the text cannot be measured (empty text, no font).
@@ -165,19 +197,31 @@ pub fn label_size(name: &str, style: TextStyle) -> Option<[f32; 2]> {
     text::measure(name, style).ok().map(|m| [m.size[0] as f32, m.size[1] as f32])
 }
 
-/// Top-left of a label of `size` centred above `icon`, kept inside the window (`margin` from its sides).
-pub fn label_origin(icon: RectF, size: [f32; 2], dpi: u32, window_w: f32, margin: f32) -> [f32; 2] {
+/// Top-left of the text of a label of `size` centred above `icon`, kept inside the window (`margin` from its sides, the
+/// pill included).
+pub fn label_origin(icon: RectF, size: [f32; 2], look: &LabelLook, window_w: f32, margin: f32) -> [f32; 2] {
     let x = icon.x + icon.w / 2.0 - size[0] / 2.0;
-    let x = x.min(window_w - margin - size[0]).max(margin);
-    [x.round(), (icon.y - scale(LABEL_GAP, dpi) as f32 - size[1]).round()]
+    let x = x.min(window_w - margin - size[0] - look.pad[0]).max(margin + look.pad[0]);
+    [x.round(), (icon.y - look.gap - look.pad[1] - size[1]).round()]
 }
 
-/// Shows `name` at `origin` (the text is rasterised again only when `name` or `style` changed).
-pub fn set_label(g: &mut GlassWindow, name: &str, style: TextStyle, origin: [f32; 2], scheme: f32) {
+/// The pill's colour: the shadow's colour, the opposite of the text, as a veil so the text reads on any wallpaper.
+pub fn pill_fill(ink: &Ink) -> Fill {
+    Fill::Solid([ink.shadow[0], ink.shadow[1], ink.shadow[2], PILL_ALPHA])
+}
+
+/// The pill behind a text image at `origin` of `size`.
+pub fn pill_rect(origin: [f32; 2], size: [f32; 2], pad: [f32; 2]) -> RectF {
+    RectF { x: origin[0] - pad[0], y: origin[1] - pad[1], w: size[0] + 2.0 * pad[0], h: size[1] + 2.0 * pad[1] }
+}
+
+/// Shows `name` at `origin` (the text is rasterised again only when `name` or the text style changed; the pill is a
+/// quad and costs no rasterising).
+pub fn set_label(g: &mut GlassWindow, name: &str, look: &LabelLook, origin: [f32; 2], size: [f32; 2], scheme: f32) {
     let ink = ink(scheme);
     let spec = TextSpec {
         text: name,
-        style,
+        style: look.style,
         origin,
         colour: [ink.rgb[0], ink.rgb[1], ink.rgb[2], 0.96],
         z: Z_LABEL,
@@ -187,10 +231,20 @@ pub fn set_label(g: &mut GlassWindow, name: &str, style: TextStyle, origin: [f32
     if let Err(e) = g.set_text(LABEL_SLOT, &spec) {
         log::debug!("dock label {name:?}: {e:?}");
     }
+    if look.pill {
+        let rect = pill_rect(origin, size, look.pad);
+        g.set_quad(
+            SLOT_LABEL_PILL,
+            QuadSpec { z: Z_LABEL_PILL, rect, radius: rect.h / 2.0, fill: pill_fill(&ink), image: None, opacity: 1.0 },
+        );
+    } else {
+        g.clear_quad(SLOT_LABEL_PILL);
+    }
 }
 
 pub fn clear_label(g: &mut GlassWindow) {
     g.clear_text(LABEL_SLOT);
+    g.clear_quad(SLOT_LABEL_PILL);
 }
 
 #[cfg(test)]
@@ -231,31 +285,89 @@ mod tests {
     #[test]
     fn the_label_is_centred_above_the_icon_and_kept_in_the_window() {
         let icon = RectF { x: 200.0, y: 100.0, w: 56.0, h: 56.0 };
-        let o = label_origin(icon, [80.0, 20.0], 96, 600.0, 9.0);
+        let look = label_look(&Dock::default(), 96);
+        let o = label_origin(icon, [80.0, 20.0], &look, 600.0, 9.0);
         assert_eq!(o, [188.0, 76.0], "centre 228, 80 wide, 4 px above the icon");
-        let left = label_origin(RectF { x: 12.0, ..icon }, [80.0, 20.0], 96, 600.0, 9.0);
+        let left = label_origin(RectF { x: 12.0, ..icon }, [80.0, 20.0], &look, 600.0, 9.0);
         assert_eq!(left[0], 9.0);
-        let right = label_origin(RectF { x: 560.0, ..icon }, [80.0, 20.0], 96, 600.0, 9.0);
+        let right = label_origin(RectF { x: 560.0, ..icon }, [80.0, 20.0], &look, 600.0, 9.0);
         assert_eq!(right[0], 600.0 - 9.0 - 80.0);
+        // A pill keeps its own padding inside the window and its bottom edge the gap above the icon.
+        let pill = label_look(&Dock { label_style: LabelStyle::Pill, ..Dock::default() }, 96);
+        assert_eq!(label_origin(RectF { x: 12.0, ..icon }, [80.0, 20.0], &pill, 600.0, 9.0)[0], 9.0 + 6.0);
+        assert_eq!(label_origin(icon, [80.0, 20.0], &pill, 600.0, 9.0)[1], 100.0 - 4.0 - 2.0 - 20.0);
+    }
+
+    fn dock(f: impl FnOnce(&mut Dock)) -> Dock {
+        let mut d = Dock::default();
+        f(&mut d);
+        d
     }
 
     #[test]
     fn the_label_style_scales_with_the_monitor() {
-        assert_eq!(label_style(96).px, 13);
-        assert_eq!(label_style(192).px, 26);
+        let d = Dock::default();
+        assert_eq!(label_look(&d, 96).style.px, 13);
+        assert_eq!(label_look(&d, 192).style.px, 26);
         // `ui.scale` 0.75 and below: 13 px would be 10 or less, the floor is 11.
-        assert_eq!([label_style(72).px, label_style(48).px], [11, 11]);
-        assert_eq!(label_style(96).weight, dbb_win::text::Weight::Regular);
+        assert_eq!([label_look(&d, 72).style.px, label_look(&d, 48).style.px], [11, 11]);
+        // The defaults are the look the label always had: regular, shadowed, plain, 4 px above the icon.
+        let l = label_look(&d, 96);
+        assert_eq!((l.style.weight, l.pill, l.pad, l.gap), (Weight::Regular, false, [0.0, 0.0], 4.0));
+        assert_eq!(l.style.shadow, Some(Shadow { offset: [0, 1], blur: 3 }));
         // The zone above the icons holds the label of the real height, floor included.
-        assert!(label_zone_min(72) >= label_size("Ag", label_style(72)).unwrap()[1] as i32);
-        assert!(label_style(96).shadow.is_some());
+        let small = label_look(&d, 72);
+        assert!(label_zone_min(&small) >= label_size("Ag", small.style).unwrap()[1] as i32);
+    }
+
+    #[test]
+    fn the_label_settings_map_to_the_look() {
+        let l = label_look(
+            &dock(|d| {
+                d.label_weight = LabelWeight::Bold;
+                d.label_px = 20;
+                d.label_shadow = false;
+                d.label_style = LabelStyle::Pill;
+                d.label_offset_px = 10;
+            }),
+            96,
+        );
+        assert_eq!((l.style.px, l.style.weight, l.style.shadow), (20, Weight::Bold, None));
+        assert!(l.pill);
+        assert_eq!((l.pad, l.gap), ([6.0, 2.0], 10.0));
+        assert_eq!(label_look(&dock(|d| d.label_weight = LabelWeight::Semibold), 96).style.weight, Weight::Semibold);
+        // The gap scales with the dock like the text.
+        assert_eq!(label_look(&dock(|d| d.label_offset_px = 10), 192).gap, 20.0);
+    }
+
+    #[test]
+    fn a_bigger_label_needs_more_room_above_the_icons() {
+        let plain = label_zone_min(&label_look(&Dock::default(), 96));
+        let big = label_zone_min(&label_look(&dock(|d| d.label_px = 24), 96));
+        let far = label_zone_min(&label_look(&dock(|d| d.label_offset_px = 20), 96));
+        let pill = label_zone_min(&label_look(&dock(|d| d.label_style = LabelStyle::Pill), 96));
+        assert!(big > plain && far == plain + 16 && pill == plain + 4, "{plain} {big} {far} {pill}");
+    }
+
+    #[test]
+    fn the_pill_is_the_text_plus_its_padding_and_the_veil_opposes_the_text() {
+        let r = pill_rect([100.0, 50.0], [80.0, 20.0], [6.0, 2.0]);
+        assert_eq!((r.x, r.y, r.w, r.h), (94.0, 48.0, 92.0, 24.0));
+        let Fill::Solid(dark_text) = pill_fill(&ink(0.0)) else { panic!() };
+        let Fill::Solid(light_text) = pill_fill(&ink(1.0)) else { panic!() };
+        assert!(dark_text[0] == 0.0 && light_text[0] == 1.0, "a dark veil behind light text and the reverse");
+        assert!(dark_text[3] > 0.0 && dark_text[3] < 1.0);
     }
 
     /// GDI is there on every Windows machine that builds this.
     #[test]
     fn a_label_is_measured() {
-        let s = label_size("Notepad", label_style(96)).unwrap();
+        let style = label_look(&Dock::default(), 96).style;
+        let s = label_size("Notepad", style).unwrap();
         assert!(s[0] > 20.0 && s[1] > 8.0);
-        assert!(label_size("", label_style(96)).is_none());
+        assert!(label_size("", style).is_none());
+        // Bold text is wider than regular.
+        let bold = label_look(&dock(|d| d.label_weight = LabelWeight::Bold), 96).style;
+        assert!(label_size("Notepad", bold).unwrap()[0] >= s[0]);
     }
 }
