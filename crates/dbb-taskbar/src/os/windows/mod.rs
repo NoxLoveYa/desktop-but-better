@@ -178,6 +178,10 @@ impl Shell for WinShell {
         }
         focus_window(target, "SetForegroundWindow (the taskbar did not take the focus)")
     }
+
+    fn foreground_surface(&self) -> crate::reveal::Surface {
+        wnd::foreground_surface(self.shell_pid())
+    }
 }
 
 /// `SetForegroundWindow(target)`; when Windows refuses, once more with our thread attached to the thread of the window

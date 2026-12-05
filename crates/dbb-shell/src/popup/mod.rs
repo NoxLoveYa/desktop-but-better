@@ -245,10 +245,18 @@ fn hwnd(h: isize) -> HWND {
 
 /// Opens `content` as a popup: windows made, shown, the foreground and the mouse taken. Closes a popup that is open.
 pub fn open(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> {
+    // First, before anything can fail: the handover is used once, by this open, whatever comes of it.
+    let handover = take_handover();
     dismiss();
     // Messages the windows get while they are built wait until the host is in place.
     let outer = PUMPING.replace(true);
-    let result = Host::build(ctx, content).map(|host| HOST.with(|h| *h.borrow_mut() = Some(host)));
+    let result = Host::build(ctx, content, handover).map(|host| HOST.with(|h| *h.borrow_mut() = Some(host)));
+    if result.is_err() {
+        // No popup will give the foreground back: do it here.
+        if let Some(window) = handover {
+            restore_foreground(window);
+        }
+    }
     if !outer {
         PUMPING.set(false);
         pump();
@@ -277,6 +285,28 @@ fn take_handover() -> Option<isize> {
     // SAFETY: a plain call with a handle by value; a stale handle fails.
     let alive = window != 0 && unsafe { IsWindow(Some(hwnd(window))) }.as_bool();
     (alive && at.elapsed().as_millis() < HANDOVER_MS).then_some(window)
+}
+
+/// The popup that was to open (and take over the handed-over window) will not: gives the foreground back to the window
+/// the closed popup left, once. Nothing happens without a fresh handover.
+pub fn return_handover() {
+    if let Some(window) = take_handover() {
+        restore_foreground(window);
+    }
+}
+
+/// `SetForegroundWindow(window)` when it is still a window the user can be given back (alive, visible, not minimised).
+fn restore_foreground(window: isize) {
+    if window == 0 {
+        return;
+    }
+    let prev = hwnd(window);
+    // SAFETY: plain calls with a handle by value; a stale handle fails.
+    unsafe {
+        if IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() && !IsIconic(prev).as_bool() {
+            let _ = SetForegroundWindow(prev);
+        }
+    }
 }
 
 /// A popup is open (or being handled right now).
@@ -311,7 +341,8 @@ fn pump() {
 }
 
 impl Host {
-    fn build(ctx: &Context<'_>, mut content: Box<dyn Content>) -> Result<Self, String> {
+    /// `handover`: the window the previous popup left to return to (its pick opened this one), taken by `open`.
+    fn build(ctx: &Context<'_>, mut content: Box<dyn Content>, handover: Option<isize>) -> Result<Self, String> {
         let plans = content.plan();
         let first = plans.first().ok_or("popup: the content has no window")?.outer();
         let n = content.max_levels().max(plans.len()).max(1);
@@ -322,7 +353,7 @@ impl Host {
         }
         // The window the previous popup left to return to (its pick opened this one), else the foreground now.
         // SAFETY: a plain call.
-        let previous = take_handover().unwrap_or_else(|| unsafe { GetForegroundWindow() }.0 as isize);
+        let previous = handover.unwrap_or_else(|| unsafe { GetForegroundWindow() }.0 as isize);
         let mut host = Host {
             content,
             visible: vec![false; n],
@@ -447,13 +478,7 @@ impl Host {
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
         if self.previous != 0 && !handed_over && (self.foreground_is_ours() || nobody_in_front) {
-            let prev = hwnd(self.previous);
-            // SAFETY: plain calls with a handle by value; a stale handle fails.
-            unsafe {
-                if IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() && !IsIconic(prev).as_bool() {
-                    let _ = SetForegroundWindow(prev);
-                }
-            }
+            restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
         drop(self); // the windows go before the pick is reported
@@ -638,6 +663,24 @@ mod tests {
             HANDOVER.with(|h| h.set(Some((window.0 as isize, stale))));
             assert_eq!(take_handover(), None);
         }
+        // SAFETY: our window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
+    }
+
+    #[test]
+    fn returning_the_handover_consumes_it_so_a_later_open_does_not_reuse_a_stale_one() {
+        let window = timer_window();
+        // A failed open (About could not open) returns it; the next popup then finds nothing to take over.
+        HANDOVER.with(|h| h.set(Some((window.0 as isize, Instant::now()))));
+        return_handover();
+        assert_eq!(take_handover(), None);
+        // Nothing owed: nothing happens (and nothing panics).
+        return_handover();
+        // A handover of a gone window is dropped without a foreground call.
+        HANDOVER.with(|h| h.set(Some((0x7fff_fff0, Instant::now()))));
+        return_handover();
+        assert_eq!(take_handover(), None);
+        restore_foreground(0);
         // SAFETY: our window.
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
     }

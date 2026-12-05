@@ -115,13 +115,19 @@ pub fn post_restart() {
     post(WM_APP_RESTART, 0, 0);
 }
 
-/// The dbb menu's "Show Windows taskbar" (T4). The cursor is on the menu row that was picked, so its monitor is the
-/// top bar's: the guard focuses the taskbar of that monitor. `wParam` 1 = the point is in `lParam`.
+/// The dbb menu's "Show Windows taskbar" (T4). The point is the centre of the dbb menu's anchor (the bar item it opened
+/// from), so its monitor is the top bar's even when the row was picked with the keyboard; without an anchor the cursor
+/// stands in. The guard focuses the taskbar of that monitor. `wParam` 1 = the point is in `lParam`.
 pub fn post_reveal() {
-    match dbb_win::input::cursor_pos() {
+    match reveal_point(crate::menus::dbb_anchor_point(), dbb_win::input::cursor_pos) {
         Some(p) => post(WM_APP_REVEAL, 1, dbb_taskbar::supervise::pack_point(p)),
         None => post(WM_APP_REVEAL, 0, 0),
     };
+}
+
+/// The anchor's centre, else the cursor (only read when there is no anchor).
+fn reveal_point(anchor: Option<(i32, i32)>, cursor: impl FnOnce() -> Option<(i32, i32)>) -> Option<(i32, i32)> {
+    anchor.or_else(cursor)
 }
 
 /// The point of a [`WM_APP_REVEAL`] (`None`: the primary monitor).
@@ -190,6 +196,13 @@ mod tests {
         }
         assert_eq!(decode_reveal(0, 0), None, "no cursor position: the primary monitor");
         assert_eq!(decode_reveal(0, 123), None);
+    }
+
+    #[test]
+    fn the_reveal_point_is_the_menu_anchor_else_the_cursor() {
+        assert_eq!(reveal_point(Some((10, 20)), || panic!("the cursor is not read")), Some((10, 20)));
+        assert_eq!(reveal_point(None, || Some((5, 6))), Some((5, 6)));
+        assert_eq!(reveal_point(None, || None), None);
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub trait Shell {
     /// Give the focus to the taskbar on the monitor of `point`, or the primary taskbar (3.6): explorer then keeps an
     /// auto-hidden taskbar slid in.
     fn focus_taskbar(&self, point: Option<crate::reveal::Point>) -> Result<()>;
+    /// How the guard sees the foreground window now (3.6); nothing in the foreground is `Ignored`.
+    fn foreground_surface(&self) -> crate::reveal::Surface;
 }
 
 /// Pixel rectangle (`RECT` without the OS type).

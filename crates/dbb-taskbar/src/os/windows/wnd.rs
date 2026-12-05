@@ -137,17 +137,10 @@ fn is_cloaked(h: isize) -> bool {
     r.is_ok() && cloaked != 0
 }
 
-/// The process of the primary taskbar window: the shell process. `None` while explorer has no taskbar.
-fn shell_tray_pid() -> Option<u32> {
-    let class = wide(PRIMARY_CLASS);
-    // SAFETY: `class` is NUL-terminated and outlives the call.
-    let tray = unsafe { FindWindowExW(None, None, PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
-    Some(pid_tid(raw(tray)).0).filter(|p| *p != 0)
-}
-
-/// 3.6: how the guard sees the window `h` (docs/shell-design.md 3.6, [`reveal::classify`]), read now. The reads that
+/// 3.6: how the guard sees the window `h` (docs/shell-design.md 3.6, [`reveal::classify`]), read now. `shell_pid` is the
+/// validated shell process (`WinShell::shell_pid`); without one nothing counts as shell or taskbar. The reads that
 /// decide an [`reveal::Surface::Ignored`] window come first; the process image only for a UWP `CoreWindow`.
-pub fn surface(h: isize) -> reveal::Surface {
+pub fn surface(h: isize, shell_pid: Option<u32>) -> reveal::Surface {
     if !is_window(h) || !is_visible(h) || is_cloaked(h) {
         return reveal::Surface::Ignored;
     }
@@ -156,23 +149,27 @@ pub fn surface(h: isize) -> reveal::Surface {
     let exe = if reveal::needs_exe(&class) { image_file_name(pid).unwrap_or_default() } else { String::new() };
     // SAFETY: GetAncestor accepts any handle value.
     let root = raw(unsafe { GetAncestor(hwnd(h), GA_ROOTOWNER) });
-    let owner_is_taskbar = root != 0 && root != h && reveal::is_taskbar_window_class(&class_name(root));
+    // A taskbar-class window of another process is no taskbar: the root owner must belong to the shell process too.
+    let owner_is_taskbar = root != 0
+        && root != h
+        && shell_pid.is_some_and(|p| pid_tid(root).0 == p)
+        && reveal::is_taskbar_window_class(&class_name(root));
     reveal::classify(&reveal::Window {
         exists: true,
         visible: true,
         cloaked: false,
         class: &class,
         exe: &exe,
-        in_shell_process: pid != 0 && shell_tray_pid() == Some(pid),
+        in_shell_process: pid != 0 && shell_pid == Some(pid),
         owner_is_taskbar,
     })
 }
 
 /// 3.6: how the guard sees the foreground window; nothing in the foreground is [`reveal::Surface::Ignored`].
-pub fn foreground_surface() -> reveal::Surface {
+pub fn foreground_surface(shell_pid: Option<u32>) -> reveal::Surface {
     // SAFETY: no arguments.
     let fg = raw(unsafe { GetForegroundWindow() });
-    if fg == 0 { reveal::Surface::Ignored } else { surface(fg) }
+    if fg == 0 { reveal::Surface::Ignored } else { surface(fg, shell_pid) }
 }
 
 fn eq_ascii(units: &[u16], s: &str) -> bool {

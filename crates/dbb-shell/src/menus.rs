@@ -440,7 +440,10 @@ pub fn perform(outcome: Outcome) {
         Outcome::OpenSettings(page) => launch_settings(page),
         Outcome::About => match DBB_ANCHOR.with(Cell::get) {
             Some(anchor) => popover::submit(popover::Request::About { anchor }),
-            None => log::warn!("menu: About without a dbb menu anchor"),
+            None => {
+                log::warn!("menu: About without a dbb menu anchor");
+                crate::popup::return_handover(); // no popover follows: the foreground goes back to the user's window
+            }
         },
         Outcome::Restart => msgs::post_restart(),
         Outcome::Quit => msgs::post_quit(),
@@ -500,6 +503,11 @@ pub fn submit(pending: Pending) {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
         let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_MENU_OPEN, WPARAM(0), LPARAM(0)) };
     }
+}
+
+/// The centre of the anchor the last dbb menu was asked for at (the bar item it opened from); UI thread only.
+pub fn dbb_anchor_point() -> Option<(i32, i32)> {
+    DBB_ANCHOR.with(Cell::get).map(crate::popup::screen::anchor_point)
 }
 
 pub fn take_pending() -> Option<Pending> {

@@ -370,7 +370,11 @@ impl Ctx {
             // the safety timeout to end the reveal.
             self.set_fg_hook(true);
         }
-        let on_taskbar = on && wnd::foreground_surface() == Surface::Taskbar;
+        let on_taskbar = on
+            && self
+                .reactor
+                .as_mut()
+                .is_some_and(|r| crate::os::Shell::foreground_surface(r.guard_mut().shell_mut()) == Surface::Taskbar);
         let fx = match self.reactor.as_mut() {
             Some(r) if on => r.reveal_start(now, on_taskbar, point),
             Some(r) => r.reveal_stop(),
@@ -386,7 +390,8 @@ impl Ctx {
         }
         // Read now, not when the hook saw it: an app that gets ready for its tray menu gives a hidden window the
         // foreground, and the window may be gone by the time this runs.
-        let surface = wnd::surface(hwnd);
+        let shell_pid = self.reactor.as_mut().and_then(|r| r.guard_mut().shell_mut().shell_pid());
+        let surface = wnd::surface(hwnd, shell_pid);
         log::debug!("reveal: foreground {hwnd:#x} ({}): {surface:?}", wnd::class_name(hwnd));
         let now = now_ms();
         let fx = self.reactor.as_mut().map(|r| r.foreground_changed(now, surface)).unwrap_or_default();

@@ -791,6 +791,9 @@ mod tests {
         fn focus_taskbar(&self, _point: Option<crate::reveal::Point>) -> Result<()> {
             Ok(())
         }
+        fn foreground_surface(&self) -> crate::reveal::Surface {
+            crate::reveal::Surface::Ignored
+        }
     }
 
     struct FakeStore(W);

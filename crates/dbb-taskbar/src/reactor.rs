@@ -145,9 +145,13 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
                 fx.resync = true;
                 self.request_sweep(&mut fx);
                 // Explorer's new taskbar windows come as a rediscovery, not as a show event: the focus request that is
-                // still owed goes out here.
+                // still owed goes out here, if the reveal is young. A later one is no part of our show: drop the request.
                 if self.reveal.is_active() {
-                    self.focus_for_reveal(now);
+                    if self.reveal.started_within_resync_window(now) {
+                        self.focus_for_reveal(now);
+                    } else {
+                        self.reveal.drop_focus_request();
+                    }
                 }
             }
             Event::SettingChange => {
@@ -271,6 +275,14 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
             log::info!("reveal: the taskbar never got the focus; ending after the timeout");
             self.end_reveal(fx);
         }
+        if self.reveal.recheck_due(now) {
+            // The foreground was a hidden, cloaked or gone window: it may be visible by now without a new event.
+            let surface = self.guard.shell_mut().foreground_surface();
+            if self.reveal.recheck(now, surface) == Foreground::Leave {
+                log::info!("reveal: the foreground is not the taskbar any more ({surface:?}); ending");
+                self.end_reveal(fx);
+            }
+        }
         let due = self.timers.take_due(now);
         let mut sweep = false;
         let mut from_settle = false;
@@ -323,6 +335,8 @@ mod tests {
         focused: u32,
         /// The monitor point of each `focus_taskbar` call.
         focus_points: Vec<Option<Point>>,
+        /// What `foreground_surface` reads.
+        fg: Surface,
     }
 
     type W = Rc<RefCell<World>>;
@@ -394,6 +408,9 @@ mod tests {
             w.focus_points.push(point);
             Ok(())
         }
+        fn foreground_surface(&self) -> Surface {
+            self.w.borrow().fg
+        }
     }
 
     struct FakeStore(W);
@@ -425,6 +442,7 @@ mod tests {
             queued: vec![],
             focused: 0,
             focus_points: Vec::new(),
+            fg: Surface::Ignored,
         }))
     }
 
@@ -942,6 +960,83 @@ mod tests {
         let mut r = hidden_guard(&w);
         r.handle(Event::Rediscover, 5_000);
         assert_eq!(w.borrow().focused, 0);
+    }
+
+    #[test]
+    fn a_late_rediscovery_drops_the_owed_focus_request_instead_of_sending_it() {
+        use crate::reveal::RESYNC_FOCUS_MS;
+        for ev in [Event::Rediscover, Event::DisplayChange] {
+            let w = world(true, 1);
+            let mut r = hidden_guard(&w);
+            r.reveal_start(5_000, false, None);
+            // A display change a few seconds later is not part of our show: no focus, and the request is gone.
+            r.handle(ev, 5_000 + RESYNC_FOCUS_MS + 1);
+            assert_eq!(w.borrow().focused, 0, "{ev:?}");
+            r.handle(Event::Show, 5_000 + RESYNC_FOCUS_MS + 2);
+            assert_eq!(w.borrow().focused, 0, "{ev:?}: dropped, not postponed");
+            assert!(r.reveal_active(), "{ev:?}: the reveal itself goes on");
+        }
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, false, None);
+        r.handle(Event::Rediscover, 5_000 + crate::reveal::RESYNC_FOCUS_MS);
+        assert_eq!(w.borrow().focused, 1, "exactly at the bound the request still goes out");
+    }
+
+    #[test]
+    fn an_ignored_foreground_is_read_again_and_a_real_one_ends_the_reveal() {
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, false, None);
+        r.foreground_changed(5_010, Surface::Taskbar);
+        assert_eq!(r.next_deadline(), None);
+        // A launcher gives a hidden window the foreground, then shows it without a new foreground event.
+        r.foreground_changed(6_000, Surface::Ignored);
+        assert_eq!(r.next_deadline(), Some(6_000 + crate::reveal::RECHECK_MS));
+        // Not due yet: nothing is read.
+        assert!(!r.handle(Event::Timer, 6_500).post_sweep && r.reveal_active());
+        // Due, the window is still hidden: re-armed.
+        r.handle(Event::Timer, 7_000);
+        assert!(r.reveal_active());
+        assert_eq!(r.next_deadline(), Some(8_000));
+        // Now it is visible: an app window. The reveal ends with a sweep.
+        w.borrow_mut().fg = Surface::Other;
+        let fx = r.handle(Event::Timer, 8_000);
+        assert!(fx.post_sweep && !r.reveal_active());
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn an_ignored_foreground_that_goes_back_to_the_taskbar_keeps_the_reveal_and_stops_the_timer() {
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, true, None);
+        r.foreground_changed(5_100, Surface::Ignored);
+        assert!(r.next_deadline().is_some());
+        w.borrow_mut().fg = Surface::Taskbar;
+        let fx = r.handle(Event::Timer, 6_100);
+        assert!(!fx.post_sweep && r.reveal_active());
+        assert_eq!(r.next_deadline(), None, "no timer while the taskbar has the focus");
+    }
+
+    #[test]
+    fn an_ignored_foreground_that_never_shows_ends_the_reveal_at_the_bound() {
+        let w = world(true, 1);
+        let mut r = hidden_guard(&w);
+        r.reveal_start(5_000, true, None);
+        r.foreground_changed(5_000, Surface::Ignored); // the window stays hidden: fg stays Ignored
+        let mut t;
+        loop {
+            t = r.next_deadline().expect("a re-check is armed while the reveal runs");
+            let fx = r.handle(Event::Timer, t);
+            if !r.reveal_active() {
+                assert!(fx.post_sweep);
+                break;
+            }
+            assert!(t < 5_000 + crate::reveal::REVEAL_TIMEOUT_MS, "bounded");
+        }
+        assert_eq!(t, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS);
+        assert_eq!(r.next_deadline(), None);
     }
 
     #[test]

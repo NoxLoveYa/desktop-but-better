@@ -861,6 +861,8 @@ impl App {
         let ctx = crate::popover::Context { host: &self.host, look: self.look() };
         if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
             log::warn!("popover: {e}");
+            // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
+            crate::popup::return_handover();
         }
     }
 

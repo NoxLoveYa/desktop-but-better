@@ -6,8 +6,12 @@
 //! every restore path (quit, crash, watchdog, logoff) works as if no reveal had happened.
 
 /// The foreground never reached the taskbar (the focus request failed, or the user did nothing): the reveal ends
-/// after this long. Once the foreground has been on the taskbar there is no timeout; leaving it ends the reveal.
+/// after this long. Once the foreground has been on the taskbar, leaving it ends the reveal; a foreground that is
+/// hidden, cloaked or gone ([`Surface::Ignored`]) is looked at again, for this long at most.
 pub const REVEAL_TIMEOUT_MS: u64 = 10_000;
+
+/// Delay of the one-shot re-check of an [`Surface::Ignored`] foreground (no polling: one timer, armed only then).
+pub const RECHECK_MS: u64 = 1_000;
 
 /// The taskbar windows themselves: a window owned by one of them (a menu, a jump list) is part of the taskbar.
 const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
@@ -82,6 +86,10 @@ pub fn classify(w: &Window) -> Surface {
 /// the user (or an app) took the focus elsewhere, so a late request would steal it.
 pub const LATE_FOCUS_MS: u64 = 200;
 
+/// A rediscovery or display change (instead of a show event) carries the owed focus request only this long after the
+/// start; later ones are not ours and must not steal the focus.
+pub const RESYNC_FOCUS_MS: u64 = 1_000;
+
 /// A point on the screen (physical pixels): the monitor whose taskbar gets the focus.
 pub type Point = (i32, i32);
 
@@ -106,6 +114,10 @@ struct Active {
     started: u64,
     /// The monitor of the request, for the focus.
     point: Option<Point>,
+    /// The foreground is an [`Surface::Ignored`] window (after the taskbar had the focus) since this time.
+    ignored_since: Option<u64>,
+    /// When the foreground is read again (only with `ignored_since`).
+    recheck_at: Option<u64>,
 }
 
 /// What the foreground change does to a reveal.
@@ -137,6 +149,8 @@ impl Reveal {
             focus_pending: true,
             started: now,
             point,
+            ignored_since: None,
+            recheck_at: None,
         });
     }
 
@@ -152,15 +166,25 @@ impl Reveal {
 
     /// The foreground moved to a window of this `surface`. Only a foreground that was on the taskbar first can leave
     /// it: the window the user came from may still be getting the focus back (a closing menu) right after the request.
-    /// A hidden, cloaked or gone window changes nothing (an app that gets ready to show a tray menu). Another window
-    /// more than [`LATE_FOCUS_MS`] after the start drops a focus request that is still pending.
+    /// A hidden, cloaked or gone window changes nothing at first (an app that gets ready to show a tray menu), but after
+    /// the taskbar had the focus it arms one re-check ([`RECHECK_MS`] later, see [`Reveal::recheck`]): the window may
+    /// become visible without a new foreground event. Another window more than [`LATE_FOCUS_MS`] after the start drops
+    /// a focus request that is still pending.
     pub fn foreground(&mut self, now: u64, surface: Surface) -> Foreground {
         let Some(a) = self.active.as_mut() else { return Foreground::Keep };
         match surface {
-            Surface::Ignored => Foreground::Keep,
+            Surface::Ignored => {
+                if a.seen && a.ignored_since.is_none() {
+                    a.ignored_since = Some(now);
+                    a.recheck_at = Some(now.saturating_add(RECHECK_MS));
+                }
+                Foreground::Keep
+            }
             Surface::Taskbar => {
                 a.seen = true;
                 a.focus_pending = false;
+                a.ignored_since = None;
+                a.recheck_at = None;
                 Foreground::Keep
             }
             Surface::Other if a.seen => {
@@ -176,6 +200,38 @@ impl Reveal {
         }
     }
 
+    /// `true` when the re-check of an ignored foreground is due: the caller reads the foreground and calls
+    /// [`Reveal::recheck`].
+    pub fn recheck_due(&self, now: u64) -> bool {
+        self.active.and_then(|a| a.recheck_at).is_some_and(|t| t <= now)
+    }
+
+    /// The re-check: `surface` is the foreground now. The taskbar has it again: the reveal goes on. Another window
+    /// has it: the reveal is over. Still hidden, cloaked or gone: look again, until [`REVEAL_TIMEOUT_MS`] have passed
+    /// since the first ignored foreground, then the reveal is over.
+    pub fn recheck(&mut self, now: u64, surface: Surface) -> Foreground {
+        let Some(a) = self.active.as_mut() else { return Foreground::Keep };
+        if a.recheck_at.is_none() {
+            return Foreground::Keep;
+        }
+        let since = a.ignored_since.unwrap_or(now);
+        match surface {
+            Surface::Taskbar => {
+                a.ignored_since = None;
+                a.recheck_at = None;
+                Foreground::Keep
+            }
+            Surface::Ignored if now.saturating_sub(since) < REVEAL_TIMEOUT_MS => {
+                a.recheck_at = Some(now.saturating_add(RECHECK_MS));
+                Foreground::Keep
+            }
+            Surface::Other | Surface::Ignored => {
+                self.active = None;
+                Foreground::Leave
+            }
+        }
+    }
+
     /// The safety timeout: `true` (and the reveal is over) when the foreground never reached the taskbar in time.
     pub fn expire(&mut self, now: u64) -> bool {
         match self.active {
@@ -187,9 +243,23 @@ impl Reveal {
         }
     }
 
-    /// When the OS timer must fire; `None` once the foreground has been on the taskbar (no timeout) or without a reveal.
+    /// When the OS timer must fire: the timeout while the foreground never reached the taskbar, the re-check of an
+    /// ignored foreground after that; `None` otherwise and without a reveal.
     pub fn deadline(&self) -> Option<u64> {
-        self.active.filter(|a| !a.seen).map(|a| a.deadline)
+        self.active.and_then(|a| if a.seen { a.recheck_at } else { Some(a.deadline) })
+    }
+
+    /// The reveal began no more than [`RESYNC_FOCUS_MS`] ago: a rediscovery or display change may still carry the
+    /// owed focus request (explorer's new taskbar windows after our show).
+    pub fn started_within_resync_window(&self, now: u64) -> bool {
+        self.active.is_some_and(|a| now.saturating_sub(a.started) <= RESYNC_FOCUS_MS)
+    }
+
+    /// Forget the focus request that is still owed (it came too late to be ours).
+    pub fn drop_focus_request(&mut self) {
+        if let Some(a) = self.active.as_mut() {
+            a.focus_pending = false;
+        }
     }
 
     /// `true` once: the taskbar windows are shown now, so the focus request can go out. Called on a show event.
@@ -302,6 +372,58 @@ mod tests {
         assert_eq!(r.foreground(9_000, Surface::Ignored), Foreground::Keep);
         assert!(r.is_active());
         assert_eq!(r.foreground(9_001, Surface::Other), Foreground::Leave);
+    }
+
+    #[test]
+    fn an_ignored_foreground_arms_one_recheck_only_after_the_taskbar_had_the_focus() {
+        let mut r = Reveal::default();
+        r.start(0, false, None);
+        r.foreground(10, Surface::Ignored);
+        assert_eq!(r.deadline(), Some(REVEAL_TIMEOUT_MS), "before: the timeout covers it");
+        assert!(!r.recheck_due(u64::MAX));
+        r.foreground(20, Surface::Taskbar);
+        assert_eq!(r.deadline(), None);
+        r.foreground(3_000, Surface::Ignored);
+        assert_eq!(r.deadline(), Some(3_000 + RECHECK_MS));
+        r.foreground(3_500, Surface::Ignored); // a second one does not move the bound
+        assert_eq!(r.deadline(), Some(3_000 + RECHECK_MS));
+        assert!(!r.recheck_due(3_999) && r.recheck_due(4_000));
+        r.foreground(3_600, Surface::Taskbar); // back on the taskbar: nothing to re-check
+        assert_eq!(r.deadline(), None);
+        assert!(!r.recheck_due(u64::MAX));
+    }
+
+    #[test]
+    fn the_recheck_follows_the_foreground_and_is_bounded() {
+        let mut r = Reveal::default();
+        r.start(0, true, None);
+        r.foreground(100, Surface::Ignored);
+        assert_eq!(r.recheck(1_100, Surface::Taskbar), Foreground::Keep);
+        assert_eq!(r.deadline(), None);
+        // Another window: over.
+        r.foreground(2_000, Surface::Ignored);
+        assert_eq!(r.recheck(3_000, Surface::Other), Foreground::Leave);
+        assert!(!r.is_active());
+        // Still ignored: re-armed until REVEAL_TIMEOUT_MS after the first ignored foreground.
+        r.start(0, true, None);
+        r.foreground(100, Surface::Ignored);
+        assert_eq!(r.recheck(1_100, Surface::Ignored), Foreground::Keep);
+        assert_eq!(r.deadline(), Some(2_100));
+        assert_eq!(r.recheck(100 + REVEAL_TIMEOUT_MS - 1, Surface::Ignored), Foreground::Keep);
+        assert_eq!(r.recheck(100 + REVEAL_TIMEOUT_MS, Surface::Ignored), Foreground::Leave);
+        assert!(!r.is_active());
+        assert_eq!(r.recheck(u64::MAX, Surface::Other), Foreground::Keep, "no reveal");
+    }
+
+    #[test]
+    fn a_resync_carries_the_owed_focus_request_only_in_the_first_second() {
+        let mut r = Reveal::default();
+        assert!(!r.started_within_resync_window(0));
+        r.start(5_000, false, None);
+        assert!(r.started_within_resync_window(5_000 + RESYNC_FOCUS_MS));
+        assert!(!r.started_within_resync_window(5_000 + RESYNC_FOCUS_MS + 1));
+        r.drop_focus_request();
+        assert!(!r.take_focus_request());
     }
 
     #[test]
