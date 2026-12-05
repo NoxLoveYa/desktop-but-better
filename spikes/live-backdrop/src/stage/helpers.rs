@@ -35,6 +35,18 @@ pub(super) fn set_counter(hwnd: HWND, counter: u32) {
     repaint(hwnd);
 }
 
+/// Changes the colour of the rows `top..bottom` and repaints only those.
+pub(super) fn set_rows(hwnd: HWND, top: i32, bottom: i32, index: u8) {
+    PAINT.with(|p| p.borrow_mut().content = Content::Rows { top, bottom, index });
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let rows = RECT { top, bottom, ..client };
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), Some(&rows), false);
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
 pub(super) fn move_to(hwnd: HWND, x: i32, y: i32) {
     let _ = unsafe {
         SetWindowPos(

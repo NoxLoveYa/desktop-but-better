@@ -191,6 +191,26 @@ pub fn elsewhere_rect(l: &Layout, mon: &MonitorInfo) -> Region {
     }
 }
 
+/// A stage window that overlaps the glass at its edge and reaches `STAGE_REACH` px away from it, with
+/// the rows (client coordinates) that lie `FAR_GAP` or more from the glass and the rows under it
+/// (`far`, `near`). A window that redraws `far` changes nothing behind the glass.
+pub fn overlap_stage(l: &Layout, mon: &MonitorInfo) -> (Region, (i32, i32), (i32, i32)) {
+    const STAGE_REACH: i32 = 600;
+    const FAR_GAP: i32 = 200;
+    let g = l.glass;
+    let on_top = g.y < mon.y + (mon.h / 2) as i32;
+    let w = 600u32.min(g.w);
+    let x = g.x + (g.w as i32 - w as i32) / 2;
+    let gh = g.h as i32;
+    if on_top {
+        let rect = Region { x, y: g.y, w, h: STAGE_REACH as u32 };
+        (rect, (gh + FAR_GAP, STAGE_REACH), (0, gh))
+    } else {
+        let rect = Region { x, y: g.y + gh - STAGE_REACH, w, h: STAGE_REACH as u32 };
+        (rect, (0, STAGE_REACH - gh - FAR_GAP), (STAGE_REACH - gh, STAGE_REACH))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
