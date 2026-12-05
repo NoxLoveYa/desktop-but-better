@@ -243,6 +243,12 @@ struct Held {
     epoch: u64,
 }
 
+/// The kept frame can still be published: the session is live, no pause (a new `epoch`) or resume (`restart`) came after
+/// it, the glass still asks for the region it was taken for, and its size is that region's.
+fn held_is_current(held: &Held, epoch: u64, live: bool, region: Region, restart: bool) -> bool {
+    live && epoch == held.epoch && held.region == region && !restart && frame_fit(held.size, held.size, region) == Fit::Fits
+}
+
 /// The handler behind the mutex that the pool thread and the timer's thread share.
 struct HandlerCell(Mutex<Handler>);
 
@@ -402,6 +408,8 @@ impl Handler {
 
     /// The kept frame (if any) is stale: forget it and cancel the timer.
     fn drop_held(&mut self) {
+        // The copy is of no use without the frame it belongs to: it does not stay in video memory.
+        self.kept_texture = None;
         if self.held.on_frame() {
             if let Some(timer) = self.timer {
                 timer.disarm();
@@ -425,21 +433,19 @@ impl Handler {
             }
             Due::Check(held) => held,
         };
+        // The kept frame is checked (or found stale) below: either way the copy is not needed afterwards.
+        let kept = self.kept_texture.take();
         let (ring, epoch, live) = {
             let t = lock(&self.shared.target);
             (t.ring.clone(), t.epoch, t.live)
         };
         let region = *lock(&self.shared.region);
         // A pause (new epoch), a resume (restart), a region change or a parked session make the kept frame stale.
-        let Some(ring) = ring.filter(|_| {
-            live && epoch == held.epoch
-                && held.region == region
-                && !self.shared.restart.load(Ordering::Acquire)
-                && frame_fit(held.size, held.size, region) == Fit::Fits
-        }) else {
+        let restart = self.shared.restart.load(Ordering::Acquire);
+        let Some(ring) = ring.filter(|_| held_is_current(&held, epoch, live, region, restart)) else {
             return;
         };
-        let Some(texture) = self.kept_texture.as_ref().filter(|(size, _)| *size == held.size).map(|(_, t)| t.clone()) else {
+        let Some((_, texture)) = kept.filter(|(size, _)| *size == held.size) else {
             return;
         };
         let view = FrameView { texture, size: held.size, content: held.size, time: held.time, dirty_count: None, skipped_before: 0 };
@@ -819,6 +825,19 @@ mod tests {
         assert_eq!(frame_fit((301, 60), size, region), Fit::WrongBuffer);
         // Both wrong: the content decides.
         assert_eq!(frame_fit((1, 1), (1, 1), region), Fit::WrongContent);
+    }
+
+    #[test]
+    fn a_kept_frame_is_published_only_while_its_epoch_region_and_session_are_current() {
+        let region = Region { x: 10, y: 0, w: 300, h: 60 };
+        let held = Held { time: 5, region, size: (300, 60), epoch: 3 };
+        assert!(held_is_current(&held, 3, true, region, false));
+        assert!(!held_is_current(&held, 4, true, region, false), "a pause since: a new epoch");
+        assert!(!held_is_current(&held, 3, false, region, false), "parked");
+        assert!(!held_is_current(&held, 3, true, region, true), "resumed: restart pending");
+        assert!(!held_is_current(&held, 3, true, Region { x: 11, ..region }, false), "the glass moved");
+        let other = Held { size: (301, 60), ..held };
+        assert!(!held_is_current(&other, 3, true, region, false), "the copy has another size than the region");
     }
 
     /// A measurement, not a check (`cargo test -p dbb-win -- --ignored --nocapture start_steps`): what the parts of a
