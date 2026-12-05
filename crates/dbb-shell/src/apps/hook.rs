@@ -251,6 +251,7 @@ impl Tracker {
             let mut s = s.borrow_mut();
             *s = Shared { notify: Some((notify_hwnd, msg)), shellhook_msg, ..Shared::default() };
         });
+        identity::set_notify(notify_hwnd, msg);
         // SAFETY: our own window.
         if !unsafe { RegisterShellHookWindow(window) }.as_bool() {
             log::warn!("RegisterShellHookWindow failed: the WinEvent hooks are the only source");
@@ -307,6 +308,10 @@ impl Tracker {
             delta.merge(self.rescan());
         }
         let now = self.now();
+        // Windows that were slow to say who they are have answered: they are seen again.
+        for h in identity::take_ready() {
+            delta.merge(self.refresh(h, now));
+        }
         let mut titles: HashSet<Hwnd> = HashSet::new();
         for raw in raws {
             let action = classify(raw);
@@ -481,6 +486,7 @@ impl Tracker {
             self.window = HWND::default();
         }
         SHARED.with(|s| *s.borrow_mut() = Shared::default());
+        identity::set_notify(0, 0);
     }
 }
 

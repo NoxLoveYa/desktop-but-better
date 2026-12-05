@@ -22,6 +22,7 @@ mod menus;
 mod monitors;
 mod msgs;
 mod popup;
+mod reentry;
 mod settings_watch;
 mod top_bar;
 mod trace;

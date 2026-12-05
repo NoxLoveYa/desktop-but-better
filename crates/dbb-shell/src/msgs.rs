@@ -1,6 +1,7 @@
 //! Window messages and timers of the UI. Window procedures never touch the app state: they post one of these to the
 //! app window, and only the message loop's turn runs the handler (explorer can send us messages while a
-//! `SHAppBarMessage` call of ours waits, so a handler must not be re-entered from a window procedure).
+//! `SHAppBarMessage` call of ours waits, so a window procedure must not touch the state). A handler that is
+//! dispatched again inside a blocking call is queued by `reentry::Serial`, not dropped.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 

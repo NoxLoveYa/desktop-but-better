@@ -202,8 +202,8 @@ monitor. Triggers: `EVENT_SYSTEM_FOREGROUND`, show/hide/destroy, minimise, cloak
 foreground window (the dock's WinEvent hook, 6.2) and `ABN_FULLSCREENAPP` (S1b: `lParam` 1 on open, 0 on close, 3 to 22 ms
 after the window appears; sent only to the bars on the fullscreen window's monitor, so it identifies the monitor; still
 used as a trigger for the rule, not as its only input). While true on a monitor: its bars drop out of topmost (`SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE…)`) and switch
-to option B (refraction source paused, owner decision). Leaving waits 150 ms before restoring topmost (LB4's hysteresis
-note).
+to option B (refraction source paused, owner decision). Leaving waits 500 ms before restoring topmost (LB4's hysteresis
+note, 150 ms there; a game launcher that re-creates its fullscreen window left gaps just above that and the bars flapped).
 
 ---
 

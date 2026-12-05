@@ -2,13 +2,15 @@
 //!
 //! One thread owns everything. The wait set is `[settings folder handle, guard process handle]` plus the thread's
 //! message queue (`MsgWaitForMultipleObjectsEx`): the thread sleeps in the kernel until one of them has something.
-//! The only timers are one-shot: the 100 ms quiet period after a burst of app-bar notifications and the 150 ms
-//! fullscreen hysteresis.
+//! The only timers are one-shot: the 100 ms quiet period after a burst of app-bar notifications and the fullscreen
+//! hysteresis (`fullscreen::RESTORE_DELAY_MS`).
 //!
 //! Window procedures and other threads never touch [`App`]: they post a `msgs::WM_APP_*` message (explorer may send
 //! us messages while one of our `SHAppBarMessage` calls waits, so a handler cannot be re-entered from a procedure).
+//!
+//! Handlers still go through [`Serial`]: a blocking call inside one (COM, a sent message) can dispatch our window
+//! procedure again, and the message then waits and runs when the handler returns, in order. It is never dropped.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -45,6 +47,7 @@ use crate::fullscreen::{self, FullscreenState, Step, Watchers, RESTORE_DELAY_MS}
 use crate::guard::{GuardLink, EXIT_RESTART};
 use crate::monitors::{self, MonitorDesc, Policy};
 use crate::msgs::{self, *};
+use crate::reentry::{Serial, Tag};
 use crate::settings_watch::{self, SettingsWatch};
 use crate::top_bar;
 
@@ -65,7 +68,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static REGISTERED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 thread_local! {
-    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static APP: Serial<App> = const { Serial::new() };
 }
 
 /// How the UI was started (docs/shell-design.md 3.5).
@@ -132,6 +135,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     } else {
         crate::trace::count("msg", msg);
     }
+    let tag = Tag(msg, if msg == WM_TIMER { wp.0 } else { 0 });
     match msg {
         WM_DISPLAYCHANGE => {
             msgs::post_monitors();
@@ -164,39 +168,42 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
-        WM_APP_MONITORS => with_app(|a| a.on_monitors()),
-        WM_APP_FULLSCREEN => with_app(|a| a.on_fullscreen()),
-        WM_APP_TASKBAR => with_app(|a| a.on_taskbar_created()),
-        WM_APP_SYSTEM => with_app(|a| a.on_system()),
-        WM_APP_CURSOR => with_app(|a| a.on_cursor_check()),
-        WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(|a| a.on_follow_timer()),
-        WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(|a| a.on_sim_cursor_timer()),
-        WM_APP_QUIT | WM_CLOSE => with_app(|a| a.quit(Quit::All)),
-        WM_APP_RESTART => with_app(|a| a.quit(Quit::Restart)),
-        WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(|a| a.on_relayout_timer()),
-        WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(|a| a.on_restore_timer()),
-        WM_TIMER if wp.0 == TIMER_RUN_END => with_app(|a| {
+        WM_APP_MONITORS => with_app(tag, |a| a.on_monitors()),
+        WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
+        WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
+        WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
+        WM_APP_CURSOR => with_app(tag, |a| a.on_cursor_check()),
+        WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
+        WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
+        WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
+        WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
+        WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| a.on_relayout_timer()),
+        WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
+        WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
             log::info!("--run-secs elapsed: quitting");
             // SAFETY: our own window and timer id.
             let _ = unsafe { KillTimer(Some(a.hwnd), TIMER_RUN_END) };
             a.quit(Quit::All);
         }),
         // The top bar's clock timer, time and locale changes, Start check (W7b).
-        m if top_bar::owns_message(m, wp.0) => with_app(|a| a.top.on_message(m, wp.0, &mut a.top_bars, &a.settings)),
+        m if top_bar::owns_message(m, wp.0) => {
+            let wp = wp.0;
+            with_app(tag, move |a| a.top.on_message(m, wp, &mut a.top_bars, &a.settings))
+        }
         // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').
-        m if m == crate::dock::wm::INPUT => with_app(|a| a.on_input(wp.0, lp.0)),
+        m if m == crate::dock::wm::INPUT => with_app(tag, move |a| a.on_input(wp.0, lp.0)),
         // The dock (W7a): frames, window tracker, icons, launches, the end of a `starting` state, `TaskbarCreated`.
-        WM_TIMER if wp.0 == dock_wm::TIMER_STARTING => with_app(|a| {
+        WM_TIMER if wp.0 == dock_wm::TIMER_STARTING => with_app(tag, move |a| {
             a.dock_message(dock_wm::TIMER, wp, lp);
         }),
-        m if dock_wm::owns(m) => with_app(|a| {
+        m if dock_wm::owns(m) => with_app(tag, move |a| {
             a.dock_message(m, wp, lp);
         }),
         // Esc during a drag of a pinned icon (the hot key exists only then).
-        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(|a| a.dock_ui.cancel_drag(&mut a.docks)),
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(tag, |a| a.dock_ui.cancel_drag(&mut a.docks)),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
-        crate::menus::WM_APP_MENU_OPEN => with_app(|a| a.on_menu_open()),
-        crate::menu::WM_APP_MENU => with_app(|a| a.on_menu_pick(wp.0 as u32)),
+        crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
+        crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -214,17 +221,10 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     }
 }
 
-/// Runs `f` on the app, if it exists and is not borrowed (a handler that re-entered would be a bug; it is logged and
-/// the message dropped, not turned into a panic inside a window procedure).
-fn with_app(f: impl FnOnce(&mut App)) -> LRESULT {
-    APP.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut slot) => {
-            if let Some(app) = slot.as_mut() {
-                f(app);
-            }
-        }
-        Err(_) => log::warn!("a handler was re-entered; the message is dropped"),
-    });
+/// Runs `f` on the app: at once, or, when a handler is busy and a call inside it dispatched this message, right after
+/// that handler returns (see [`Serial`]). `tag` names the message in the log. Nothing is dropped while the app exists.
+fn with_app(tag: Tag, f: impl FnOnce(&mut App) + 'static) -> LRESULT {
+    APP.with(|serial| serial.run(tag, f));
     LRESULT(0)
 }
 
@@ -863,6 +863,9 @@ impl App {
     }
 }
 
+/// The tag of a job the message loop itself starts (the settings folder or the guard process was signalled), for the log.
+const LOOP_WAKE: Tag = Tag(0, 0);
+
 enum Wake {
     Settings,
     Guard,
@@ -871,19 +874,19 @@ enum Wake {
 
 /// The handles of this turn of the loop, in wait order.
 fn wait_set() -> Vec<(Wake, HANDLE)> {
-    APP.with(|cell| {
-        let mut set = Vec::new();
-        if let Ok(slot) = cell.try_borrow() {
-            if let Some(app) = slot.as_ref() {
+    APP.with(|serial| {
+        serial
+            .peek(|app| {
+                let mut set = Vec::new();
                 if let Some(w) = &app.watch {
                     set.push((Wake::Settings, w.handle()));
                 }
                 if let Some(h) = app.guard.as_ref().and_then(GuardLink::process) {
                     set.push((Wake::Guard, h));
                 }
-            }
-        }
-        set
+                set
+            })
+            .unwrap_or_default()
     })
 }
 
@@ -929,12 +932,12 @@ fn message_loop() {
                 }
             }
             Wake::Settings => {
-                with_app(|a| a.on_settings_signal());
+                with_app(LOOP_WAKE, |a| a.on_settings_signal());
             }
             Wake::Guard => {
                 // A `DBB_QUIT_ALL` we posted ourselves is already on its way; the guard handle only matters when it
                 // died on its own.
-                with_app(|a| a.quit(Quit::GuardGone));
+                with_app(LOOP_WAKE, |a| a.quit(Quit::GuardGone));
                 if pump() {
                     return;
                 }
@@ -1000,8 +1003,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         exit_code: 0,
         only_monitor: dev.only_monitor,
     };
-    APP.with(|cell| *cell.borrow_mut() = Some(app));
-    with_app(|a| {
+    APP.with(|serial| serial.set(app));
+    with_app(LOOP_WAKE, |a| {
         a.start_bars();
         a.arm_sim_cursor();
     });
@@ -1012,9 +1015,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
 
     message_loop();
 
-    let code = APP.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let mut app = slot.take();
+    let code = APP.with(|serial| {
+        let mut app = serial.take();
         let code = app.as_ref().map_or(0, |a| a.exit_code);
         if let Some(a) = app.as_mut() {
             a.shutdown();

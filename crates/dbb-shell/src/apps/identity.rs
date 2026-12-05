@@ -4,24 +4,27 @@
 //! (`QueryFullProcessImageNameW`), else the process id. [`resolve`] is the pure rule; the rest reads the system.
 //! Every call takes a window handle by value and treats a vanished window as "no answer".
 
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, RECT},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
             Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST},
         },
         Storage::{EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId},
         System::{
-            Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc},
+            Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, StructuredStorage::PropVariantToStringAlloc, COINIT_APARTMENTTHREADED},
             Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::{
                 GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                IsWindowVisible, PostMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -85,10 +88,12 @@ fn is_cloaked(h: HWND) -> bool {
 }
 
 /// The AppUserModelID of the window's property store, when it has a non-empty one [U: availability per app]. WinUI
-/// windows of packaged apps (Arc, Dia) answer with an empty value: that is no AUMID.
+/// windows of packaged apps (Arc, Dia) answer with an empty value: that is no AUMID. COM must be initialised on the
+/// calling thread (a window of another process answers through COM, so this can block on an app that is busy
+/// starting: the UI thread asks through [`window_aumid_probe`] instead).
 pub(crate) fn aumid(h: HWND) -> Option<String> {
-    // SAFETY: plain calls; the interface and the string are released here. COM must be initialised on the thread
-    // (the composition host does it); if it is not, the call fails and the image path is used.
+    // SAFETY: plain calls; the interface and the string are released here. If COM is not initialised on the thread
+    // the call fails and the image path is used.
     let text = unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
         let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
@@ -119,9 +124,161 @@ pub(crate) fn process_aumid(pid: u32) -> Option<String> {
     }
 }
 
-/// The AUMID of a window: its own property, else the one of its process when that is packaged.
+/// The AUMID of a window: its own property, else the one of its process when that is packaged. Never blocks the
+/// calling thread for long and never pumps its messages ([`window_aumid_probe`]); a window that is too slow to answer
+/// has its process's AUMID, if any.
 pub(crate) fn window_aumid(h: HWND) -> Option<String> {
-    aumid(h).or_else(|| process_aumid(process_id(h)))
+    match window_aumid_probe(h) {
+        Aumid::Found(a) => a,
+        Aumid::Slow => process_aumid(process_id(h)),
+    }
+}
+
+/// The answer of [`window_aumid_probe`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Aumid {
+    /// The window's identity: its AUMID, or none.
+    Found(Option<String>),
+    /// The window did not answer in time (it is busy, usually still starting). The answer is kept when it arrives and
+    /// the tracker is told ([`set_notify`], [`take_ready`]).
+    Slow,
+}
+
+/// How long the calling thread waits for the property store of a window.
+const AUMID_WAIT: Duration = Duration::from_millis(150);
+/// Answers kept for windows whose caller stopped waiting.
+const LATE_KEEP: usize = 64;
+
+/// The meeting point of the thread that asks and the worker that reads the property store.
+#[derive(Debug)]
+enum Slot {
+    Waiting,
+    Done(Option<String>),
+    /// The asker gave up; the answer goes to [`Late`].
+    Abandoned,
+}
+
+struct Meeting(Mutex<Slot>, Condvar);
+
+impl Meeting {
+    fn new() -> Self {
+        Self(Mutex::new(Slot::Waiting), Condvar::new())
+    }
+
+    /// The worker has the answer. `Err` gives it back when the asker is gone.
+    fn deliver(&self, answer: Option<String>) -> Result<(), Option<String>> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*slot, Slot::Abandoned) {
+            return Err(answer);
+        }
+        *slot = Slot::Done(answer);
+        self.1.notify_one();
+        Ok(())
+    }
+
+    /// Waits up to `wait` for the answer; `None` when it did not come (it will be handed to [`Late`] then).
+    fn wait(&self, wait: Duration) -> Option<Option<String>> {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut slot, _) = self.1.wait_timeout_while(slot, wait, |s| matches!(s, Slot::Waiting)).unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *slot, Slot::Abandoned) {
+            Slot::Done(answer) => Some(answer),
+            _ => None,
+        }
+    }
+}
+
+/// What came after its asker stopped waiting.
+struct Late {
+    /// Windows with a read under way: a second ask does not start another read (a hung app would pile up threads).
+    in_flight: Vec<isize>,
+    /// The answers, oldest first.
+    answers: Vec<(isize, Option<String>)>,
+    /// Windows with an answer the tracker has not been told about.
+    ready: Vec<isize>,
+    /// The window and message that tell the tracker.
+    notify: Option<(isize, u32)>,
+}
+
+static LATE: Mutex<Late> = Mutex::new(Late { in_flight: Vec::new(), answers: Vec::new(), ready: Vec::new(), notify: None });
+
+fn late() -> std::sync::MutexGuard<'static, Late> {
+    LATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the tracker is told that a slow window answered (`hwnd` 0: nowhere).
+pub(crate) fn set_notify(hwnd: isize, msg: u32) {
+    late().notify = (hwnd != 0).then_some((hwnd, msg));
+}
+
+/// The windows that answered after their asker stopped waiting; ask again ([`window_aumid_probe`] has the answer).
+pub(crate) fn take_ready() -> Vec<Hwnd> {
+    std::mem::take(&mut late().ready)
+}
+
+/// The worker's end: hand the answer over, or keep it for the next ask and tell the tracker.
+fn finish(key: isize, meeting: &Meeting, answer: Option<String>) {
+    let delivered = meeting.deliver(answer);
+    let notify = {
+        let mut l = late();
+        l.in_flight.retain(|k| *k != key);
+        let Err(answer) = delivered else { return };
+        l.answers.push((key, answer));
+        if l.answers.len() > LATE_KEEP {
+            l.answers.remove(0);
+        }
+        if !l.ready.contains(&key) {
+            l.ready.push(key);
+        }
+        l.notify
+    };
+    if let Some((hwnd, msg)) = notify {
+        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The AUMID of a window (its property, else its process's) read on a worker thread of its own, waited for at most
+/// [`AUMID_WAIT`] without pumping messages. The property store of another process's window answers through COM; asked
+/// on the UI thread (an STA) a call that waits on a busy app runs a message loop, and our window procedure is entered
+/// again inside the handler that asked.
+pub(crate) fn window_aumid_probe(h: HWND) -> Aumid {
+    let key = h.0 as isize;
+    {
+        let mut l = late();
+        if let Some(i) = l.answers.iter().position(|(k, _)| *k == key) {
+            let (_, answer) = l.answers.remove(i);
+            drop(l);
+            return Aumid::Found(answer.or_else(|| process_aumid(process_id(h))));
+        }
+        if l.in_flight.contains(&key) {
+            return Aumid::Slow;
+        }
+        l.in_flight.push(key);
+    }
+    let meeting = Arc::new(Meeting::new());
+    let worker = meeting.clone();
+    let spawned = std::thread::Builder::new().name("dbb-aumid".into()).spawn(move || {
+        // SAFETY: balanced below; the shell's property handlers expect an STA.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let answer = aumid(HWND(key as *mut _));
+        if com {
+            // SAFETY: pairs with the successful `CoInitializeEx` above.
+            unsafe { CoUninitialize() };
+        }
+        finish(key, &worker, answer);
+    });
+    if let Err(e) = spawned {
+        log::warn!("identity worker: {e}");
+        late().in_flight.retain(|k| *k != key);
+        return Aumid::Slow;
+    }
+    match meeting.wait(AUMID_WAIT) {
+        Some(answer) => Aumid::Found(answer.or_else(|| process_aumid(process_id(h)))),
+        None => {
+            log::debug!("window {key:#x} did not answer for its AppUserModelID in {} ms; reading it again when it does", AUMID_WAIT.as_millis());
+            Aumid::Slow
+        }
+    }
 }
 
 /// The full image path of process `pid`, when it can be opened with limited rights.
@@ -197,7 +354,10 @@ pub fn read(h: Hwnd, our_pid: u32, known: Option<&AppId>) -> Option<Facts> {
         Some(id) => id.clone(),
         None => {
             let pid = process_id(w);
-            resolve(window_aumid(w).as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
+            // A window that is slow to answer does not count yet: giving it an identity from its image alone would
+            // make it a second app next to its pin. The answer is read again when it arrives (`take_ready`).
+            let Aumid::Found(aumid) = window_aumid_probe(w) else { return None };
+            resolve(aumid.as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
         }
     };
     // SAFETY: a plain call with a handle by value.
@@ -297,6 +457,44 @@ mod tests {
                 resolve(a.as_deref(), Some(&image), pid, &class),
             );
         }
+    }
+
+    #[test]
+    fn an_answer_in_time_is_taken() {
+        let m = Arc::new(Meeting::new());
+        let worker = m.clone();
+        let t = std::thread::spawn(move || assert!(worker.deliver(Some("A!B".into())).is_ok()));
+        assert_eq!(m.wait(Duration::from_secs(5)), Some(Some("A!B".to_string())));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_asker_gave_up_goes_to_the_late_store_and_is_read_once() {
+        const KEY: isize = 0x7E57_0001;
+        let m = Meeting::new();
+        assert_eq!(m.wait(Duration::from_millis(5)), None, "no answer: the asker gives up");
+        late().in_flight.push(KEY);
+        finish(KEY, &m, Some("Late!App".into()));
+        assert!(!late().in_flight.contains(&KEY));
+        assert!(take_ready().contains(&KEY), "the tracker is told");
+        // The next ask finds the answer without reading the window again.
+        assert_eq!(window_aumid_probe(HWND(KEY as *mut _)), Aumid::Found(Some("Late!App".into())));
+        assert!(!late().answers.iter().any(|(k, _)| *k == KEY), "an answer is used once");
+    }
+
+    #[test]
+    fn a_read_that_is_under_way_is_not_started_again() {
+        const KEY: isize = 0x7E57_0002;
+        late().in_flight.push(KEY);
+        assert_eq!(window_aumid_probe(HWND(KEY as *mut _)), Aumid::Slow);
+        late().in_flight.retain(|k| *k != KEY);
+    }
+
+    #[test]
+    fn a_window_that_is_gone_answers_at_once_with_no_aumid() {
+        let t = std::time::Instant::now();
+        assert_eq!(window_aumid_probe(HWND(0x7E57_0003 as *mut _)), Aumid::Found(None));
+        assert!(t.elapsed() < AUMID_WAIT);
     }
 
     #[test]

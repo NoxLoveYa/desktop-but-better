@@ -10,7 +10,9 @@ use dbb_win::backdrop::{fullscreen, FullscreenWatcher};
 use crate::monitors::MonitorDesc;
 use crate::msgs;
 
-pub const RESTORE_DELAY_MS: u32 = 150;
+/// A launcher or splash screen that re-creates its fullscreen window leaves gaps of 150 ms and more (the log of a game
+/// launch showed bars flapping every half second for 8 s with 150 ms): the bars wait this long before they return.
+pub const RESTORE_DELAY_MS: u32 = 500;
 
 /// What the caller does with the bars of the monitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

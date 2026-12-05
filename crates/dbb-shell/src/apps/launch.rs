@@ -269,6 +269,16 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_never_runs_on_the_calling_thread() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // No AUMID and no path: the worker answers with an error without starting anything.
+        launch(Target::default(), move |result| tx.send((std::thread::current().id(), result)).unwrap());
+        let (worker, result) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered");
+        assert_ne!(worker, std::thread::current().id());
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn attempts_prefer_the_aumid_then_the_path() {
         let t = Target {
             aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),

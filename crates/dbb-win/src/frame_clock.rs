@@ -24,13 +24,15 @@
 //!   its end by wall time, and the thread cannot spin.
 //!
 //! At most one message is in flight: the clock posts the next one only after the handler has called
-//! [`FrameClock::ack`], so a slow UI thread skips frames and never builds up a queue. The message
+//! [`FrameClock::ack`], so a slow UI thread skips frames and never builds up a queue. A frame that stays
+//! unacknowledged for [`ACK_TIMEOUT`] (250 ms) is given up: the next tick posts again, so a lost message
+//! cannot freeze the animations for good. The message
 //! carries the frame: `WPARAM` the [`Frame::target`] (QPC, 100 ns), `LPARAM` the period and the timeout
 //! flag; read them with [`Frame::from_message`].
 
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
         Arc,
     },
     thread::{self, JoinHandle},
@@ -73,6 +75,11 @@ pub const NOMINAL_PERIOD: i64 = 166_667;
 /// Longest gap between two compositor ticks that counts as a frame interval (100 ns): a longer one is a
 /// park, an occlusion or a stall, not the period.
 const MAX_INTERVAL: i64 = 1_000_000;
+
+/// How long a posted frame may stay unacknowledged (100 ns) before the clock posts the next one anyway: 250 ms. A
+/// handler that does not call [`FrameClock::ack`] for that long never ran (the message was lost) or is stuck behind a
+/// blocked UI thread; the animations must not stay frozen for good because one acknowledgement is missing.
+pub const ACK_TIMEOUT: i64 = 2_500_000;
 
 /// Intervals the estimator keeps, and the fewest it needs to trust its median.
 const RING: usize = 32;
@@ -248,6 +255,26 @@ pub fn post_delay_100ns(frames: f64, period: i64) -> i64 {
     (frames * period as f64).round() as i64
 }
 
+/// Where the last posted frame stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckState {
+    /// Acknowledged (or none posted): the next frame may go.
+    Free,
+    /// In flight for less than [`ACK_TIMEOUT`]: the tick is skipped.
+    Waiting,
+    /// In flight for [`ACK_TIMEOUT`] or more: the next frame goes anyway.
+    Overdue,
+}
+
+/// The state of the last frame message at `now`; `posted_at` is when it was posted (both QPC, 100 ns).
+pub fn ack_state(pending: bool, now: i64, posted_at: i64) -> AckState {
+    match pending {
+        false => AckState::Free,
+        true if now - posted_at >= ACK_TIMEOUT => AckState::Overdue,
+        true => AckState::Waiting,
+    }
+}
+
 /// Counters of the clock thread (a snapshot).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -261,6 +288,8 @@ pub struct Stats {
     pub timeout_ticks: u64,
     /// Ticks not posted because the last message was not acknowledged yet.
     pub skipped: u64,
+    /// Frames posted again because the last one was not acknowledged for [`ACK_TIMEOUT`].
+    pub resent: u64,
 }
 
 #[derive(Debug, Default)]
@@ -269,6 +298,9 @@ struct Shared {
     quit: AtomicBool,
     /// A message is in flight and has not been acknowledged.
     pending: AtomicBool,
+    /// When the message in flight was posted (QPC, 100 ns). Written by the clock thread only.
+    posted_at: AtomicI64,
+    resent: AtomicU64,
     wakeups: AtomicU64,
     posted: AtomicU64,
     clock_ticks: AtomicU64,
@@ -381,6 +413,7 @@ impl FrameClock {
             clock_ticks: s.clock_ticks.load(Ordering::Relaxed),
             timeout_ticks: s.timeout_ticks.load(Ordering::Relaxed),
             skipped: s.skipped.load(Ordering::Relaxed),
+            resent: s.resent.load(Ordering::Relaxed),
         }
     }
 
@@ -495,10 +528,19 @@ fn clock_thread(ctx: ThreadContext) {
             // The wait itself was the delay: the tick is at the end of it.
             frame.target = qpc_100ns();
         }
-        if shared.pending.load(Ordering::SeqCst) {
-            shared.skipped.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
+        let overdue = match ack_state(
+            shared.pending.load(Ordering::SeqCst),
+            woke_at,
+            shared.posted_at.load(Ordering::SeqCst),
+        ) {
+            AckState::Free => false,
+            AckState::Waiting => {
+                shared.skipped.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            // The last frame was never acknowledged: post this one on top of it.
+            AckState::Overdue => true,
+        };
         // The delay, counted from the compositor's tick. A control event during it drops this tick.
         if from_clock && ctx.timer != 0 {
             let delay = post_delay_100ns(ctx.delay_frames, frame.period) - (qpc_100ns() - woke_at);
@@ -506,9 +548,14 @@ fn clock_thread(ctx: ThreadContext) {
                 continue;
             }
         }
-        if shared.pending.swap(true, Ordering::SeqCst) {
+        if shared.pending.swap(true, Ordering::SeqCst) && !overdue {
             continue;
         }
+        if overdue {
+            let n = shared.resent.fetch_add(1, Ordering::Relaxed) + 1;
+            log::warn!("frame clock: the last frame was not acknowledged for {} ms; posting again ({n} so far)", ACK_TIMEOUT / 10_000);
+        }
+        shared.posted_at.store(qpc_100ns(), Ordering::SeqCst);
         let (wparam, lparam) = frame.to_message();
         // SAFETY: a plain call; a window that is gone makes it fail, which is handled below.
         let posted =
@@ -647,6 +694,20 @@ mod tests {
         assert_eq!(post_delay_100ns(f64::NAN, 40_000), 0);
         assert_eq!(FrameClockOptions::default().post_delay_frames, 0.0);
     }
+
+    #[test]
+    fn a_frame_that_is_never_acknowledged_is_given_up_after_the_timeout() {
+        let posted = 1_000_000;
+        // Nothing in flight: free, whatever the times.
+        assert_eq!(ack_state(false, posted + 10 * ACK_TIMEOUT, posted), AckState::Free);
+        // In flight: skipped until the timeout, then the next tick posts again.
+        assert_eq!(ack_state(true, posted, posted), AckState::Waiting);
+        assert_eq!(ack_state(true, posted + ACK_TIMEOUT - 1, posted), AckState::Waiting);
+        assert_eq!(ack_state(true, posted + ACK_TIMEOUT, posted), AckState::Overdue);
+    }
+
+    // A slow but working UI thread (a few frames late) is not disturbed.
+    const _: () = assert!(ACK_TIMEOUT > 10 * NOMINAL_PERIOD);
 
     #[test]
     fn the_clock_runs_exactly_while_animations_hold_it() {
