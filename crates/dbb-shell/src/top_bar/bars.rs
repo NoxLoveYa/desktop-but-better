@@ -65,29 +65,32 @@ const TEXT_NAME: usize = 0;
 const TEXT_TITLE: usize = 1;
 const TEXT_CLOCK: usize = 2;
 const TEXT_BATTERY: usize = 3;
-/// Quad slots 0 to 6 are the plates, in [`ITEMS`] order.
-const QUAD_LOGO: usize = 7;
-const QUAD_BELL: usize = 8;
-const QUAD_LOGO_SHADOW: usize = 9;
-const QUAD_BELL_SHADOW: usize = 10;
-const QUAD_VOLUME: usize = 11;
-const QUAD_VOLUME_SHADOW: usize = 12;
-const QUAD_NETWORK: usize = 13;
-const QUAD_NETWORK_SHADOW: usize = 14;
-const QUAD_BATTERY: usize = 15;
-const QUAD_BATTERY_SHADOW: usize = 16;
+/// Quad slots 0 to 7 are the plates, in [`ITEMS`] order.
+const QUAD_LOGO: usize = 8;
+const QUAD_BELL: usize = 9;
+const QUAD_LOGO_SHADOW: usize = 10;
+const QUAD_BELL_SHADOW: usize = 11;
+const QUAD_VOLUME: usize = 12;
+const QUAD_VOLUME_SHADOW: usize = 13;
+const QUAD_NETWORK: usize = 14;
+const QUAD_NETWORK_SHADOW: usize = 15;
+const QUAD_BATTERY: usize = 16;
+const QUAD_BATTERY_SHADOW: usize = 17;
+const QUAD_TRAY: usize = 18;
+const QUAD_TRAY_SHADOW: usize = 19;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
 const IMAGE_VOLUME: usize = 2;
 const IMAGE_NETWORK: usize = 3;
 const IMAGE_BATTERY: usize = 4;
+const IMAGE_TRAY: usize = 5;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
 /// The soft shadow of the text; the glyphs get the same shift as a hard copy.
 const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
 
-const ITEMS: [Item; 7] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery];
+const ITEMS: [Item; 8] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery, Item::Tray];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
@@ -168,16 +171,18 @@ enum Action {
     VolumePopover,
     NetworkPopover,
     BatteryPopover,
+    TrayPopover,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
 /// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the network glyph
-/// the network popover and the battery the battery popover (M3).
+/// the network popover, the battery the battery popover and the tray chevron the tray popover (M3).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
+        (Button::Left, Item::Tray) => Some(Action::TrayPopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
@@ -212,6 +217,7 @@ struct GlyphPx {
     battery: u32,
     /// The glyph the battery image holds (its size is `battery`): another one is rasterised again.
     battery_glyph: Option<Glyph>,
+    tray: u32,
 }
 
 /// What the status items show: the glyphs and texts the settings and the system chose (`None`: no such item).
@@ -223,6 +229,8 @@ struct Status {
     network: Option<Glyph>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
     battery: Option<crate::battery::Item>,
+    /// The tray chevron is shown (`top_bar.tray` is on and a tray icon is visible).
+    tray: bool,
 }
 
 struct BarState {
@@ -248,7 +256,7 @@ pub struct TopBars {
     fronts: HashMap<String, FrontView>,
     names: super::names::Names,
     clock_text: String,
-    /// What the volume, network and battery items show.
+    /// What the volume, network, battery and tray items show.
     status: Status,
     /// The wheel's leftover over the volume item (a high-precision wheel sends parts of a notch).
     wheel: volume::Wheel,
@@ -553,6 +561,16 @@ impl TopBars {
         }
     }
 
+    /// A tray icon appeared, went away or changed, or `top_bar.tray` did: the chevron is shown while the host is on and at
+    /// least one icon is visible, and the bars are drawn again only when that differs from what they show.
+    pub fn on_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let view = settings.top_bar.tray && crate::tray::visible_count() > 0;
+        if view != self.status.tray {
+            self.status.tray = view;
+            self.refresh(bars, settings);
+        }
+    }
+
     fn run(&mut self, a: Action, device: &str, item: Item) {
         let owner = msgs::app_hwnd();
         match a {
@@ -560,7 +578,7 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover | Action::BatteryPopover => {
+            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover | Action::BatteryPopover | Action::TrayPopover => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
                 let anchor = Anchor {
@@ -579,6 +597,7 @@ impl TopBars {
                     (Action::VolumePopover, _) => menus::open_volume(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
+                    (Action::TrayPopover, _) => menus::open_tray(anchor),
                     (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
                     _ => {}
                 }
@@ -605,6 +624,7 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         volume: status.volume,
         network: status.network,
         battery: status.battery.clone(),
+        tray: status.tray,
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -737,6 +757,8 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
     let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
+    // The tray chevron points up (our own drawing), whatever the icons are.
+    glyph_quads(glass, Glyph::ChevronUp, frame.tray, (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW), &mut glyphs.tray, colour, glyph_shadow);
 }
 
 // --- Start ------------------------------------------------------------------------------------------------------------
@@ -865,6 +887,8 @@ mod tests {
         assert_eq!(action(Right, Item::Network), None);
         assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
         assert_eq!(action(Right, Item::Battery), None);
+        assert_eq!(action(Left, Item::Tray), Some(Action::TrayPopover));
+        assert_eq!(action(Right, Item::Tray), None);
     }
 
     #[test]
@@ -881,13 +905,15 @@ mod tests {
             QUAD_NETWORK_SHADOW,
             QUAD_BATTERY,
             QUAD_BATTERY_SHADOW,
+            QUAD_TRAY,
+            QUAD_TRAY_SHADOW,
         ];
         assert!(glyph_slots.iter().all(|s| *s >= ITEMS.len()));
         for (i, a) in glyph_slots.iter().enumerate() {
             assert!(glyph_slots[i + 1..].iter().all(|b| a != b));
         }
-        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network) && ITEMS.contains(&Item::Battery));
-        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK, IMAGE_BATTERY];
+        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network) && ITEMS.contains(&Item::Battery) && ITEMS.contains(&Item::Tray));
+        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK, IMAGE_BATTERY, IMAGE_TRAY];
         for (i, a) in images.iter().enumerate() {
             assert!(images[i + 1..].iter().all(|b| a != b));
         }
@@ -900,7 +926,7 @@ mod tests {
     #[test]
     fn the_status_items_start_hidden() {
         let s = Status::default();
-        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none());
+        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && !s.tray);
         assert!(TopBars::new().status == s);
     }
 

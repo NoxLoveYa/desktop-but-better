@@ -8,6 +8,8 @@
 //! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
 //! * [`power`]: the top bar's battery item (battery level, charging, time left, energy saver, effective power mode).
+//! * [`tray`]: the notification area as a host sees it, pure: the `Shell_NotifyIcon` payload parser, the icon table, the
+//!   callback encoding (the window itself is `dbb-shell`'s).
 //! * [`dpi`]: per-monitor DPI awareness v2, so every rectangle is in physical pixels.
 //! * [`window`]: window rectangles, cloak and hide, visibility, display affinity (read only),
 //!   the window under a point. Functions take an `HWND`, not a winit window; [`window::hwnd_of`]
@@ -58,6 +60,7 @@ pub mod input;
 pub mod monitor;
 pub mod surface;
 pub mod text;
+pub mod tray;
 pub mod wallpaper;
 pub mod window;
 

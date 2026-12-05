@@ -113,6 +113,7 @@ pub enum DevPopover {
     Volume,
     Network,
     Battery,
+    Tray,
 }
 
 impl DevPopover {
@@ -123,6 +124,7 @@ impl DevPopover {
             "volume" => Some(Self::Volume),
             "network" => Some(Self::Network),
             "battery" => Some(Self::Battery),
+            "tray" => Some(Self::Tray),
             _ => None,
         }
     }
@@ -276,6 +278,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
         // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
         msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
+        // A tray icon came, went or changed (the tray host's thread posts it).
+        msgs::WM_APP_TRAY => with_app(tag, |a| a.on_tray()),
         // The effective power mode changed (`dbb_win::power`'s callback).
         msgs::WM_APP_BATTERY => with_app(tag, |a| {
             msgs::take_battery();
@@ -1470,6 +1474,7 @@ impl App {
             DevPopover::Network => (strip.right - 200, strip.right - 168),
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
+            DevPopover::Tray => (strip.right - 296, strip.right - 264),
         };
         let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
         let (below, centred) = (crate::popup::Anchor::Below(item), crate::popup::Anchor::BelowCentred(item));
@@ -1480,6 +1485,7 @@ impl App {
                 DevPopover::Volume => crate::popover::Request::Volume { anchor: centred },
                 DevPopover::Network => crate::popover::Request::Network { anchor: centred },
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
+                DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
             },
             pinned,
         );
@@ -1558,6 +1564,28 @@ impl App {
         self.on_battery();
     }
 
+    // --- tray (M3) -----------------------------------------------------------------------------------------------
+
+    /// The tray host's thread reported a change (an icon came, went, changed, or its app died): the chevron on the bars and an
+    /// open tray popover follow.
+    fn on_tray(&mut self) {
+        msgs::take_tray();
+        self.top.on_tray(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// `top_bar.tray` decides whether dbb hosts the notification area: on, the host window exists and apps are told to add
+    /// their icons again; off, the window goes and apps add them to explorer again (`tray::sync`). Nothing runs while it is off.
+    fn sync_tray(&mut self) {
+        let skip: Vec<u32> = self.guard.as_ref().map(GuardLink::pid).filter(|p| *p != 0).into_iter().collect();
+        crate::tray::sync(self.settings.top_bar.tray, &skip);
+        if let Some(g) = &self.guard {
+            g.tray_hosting(crate::tray::hosting());
+        }
+        self.top.on_tray(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
     /// The settings folder changed: re-read the file and apply the difference (7.1).
     fn on_settings_signal(&mut self) {
         crate::trace::count("settings-signal", 0);
@@ -1599,6 +1627,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.battery") {
             self.sync_battery();
+        }
+        if keys.iter().any(|k| k == "top_bar.tray") {
+            self.sync_tray();
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
@@ -1645,6 +1676,11 @@ impl App {
         crate::volume::stop();
         crate::network::stop();
         crate::battery::stop();
+        // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo.
+        crate::tray::shutdown();
+        if let Some(g) = &self.guard {
+            g.tray_hosting(false);
+        }
         self.watch = None;
         self._system = None;
         self.backdrop_timer = None;
@@ -1823,6 +1859,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_audio();
         a.sync_network();
         a.sync_battery();
+        a.sync_tray();
     });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

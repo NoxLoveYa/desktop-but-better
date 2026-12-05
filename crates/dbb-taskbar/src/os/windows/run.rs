@@ -23,8 +23,9 @@ use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RE
 use crate::reactor::{Effects, Reactor};
 use crate::reveal::Surface;
 use crate::supervise::{
-    accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, UiMessageIds, UiMsg, MAX_CRASHES,
-    MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_UI_READY, SPI_SETWORKAREA,
+    accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, TrayHosting, UiMessageIds, UiMsg,
+    MAX_CRASHES, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING,
+    MSG_UI_READY, SPI_SETWORKAREA,
 };
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
@@ -66,7 +67,7 @@ thread_local! {
     static HIDDEN_HWND: Cell<isize> = const { Cell::new(0) };
     /// The registered ids of the `DBB_*` messages (3.3); 0 = registration failed.
     static UI_IDS: Cell<UiMessageIds> =
-        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, appbar_changed: 0, quit_all: 0, reveal_taskbar: 0, ui_ready: 0 }) };
+        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, appbar_changed: 0, quit_all: 0, reveal_taskbar: 0, ui_ready: 0, tray_hosting: 0 }) };
     /// Messages from the UI, the hang check worker and the hotkey, waiting for the context (like `DEFERRED`).
     static UI_QUEUE: RefCell<Vec<UiMsg>> = const { RefCell::new(Vec::new()) };
     /// An error to return from `run` (an incomplete restore on the way out).
@@ -121,6 +122,8 @@ struct Ctx {
     /// A delayed respawn is due at this `now_ms` (the OS timer is armed for it).
     respawn_at: Option<u64>,
     hang: HangGate,
+    /// The UI hosts the notification area (`DBB_TRAY_HOSTING`): when it dies like that, apps are told to go back to explorer.
+    tray: TrayHosting,
     /// Ctrl+Shift+Win+F5 is registered.
     hotkey: bool,
     /// Too many abnormal UI exits: the taskbar is restored and the guard idles without UI until `dbb --quit`.
@@ -155,6 +158,7 @@ impl Ctx {
             bars: BarSet::default(),
             respawn_at: None,
             hang: HangGate::default(),
+            tray: TrayHosting::default(),
             hotkey: false,
             retired: false,
             taskbar_restored: false,
@@ -215,6 +219,7 @@ impl Ctx {
         log::warn!("UI (pid {}) exited with code {code:#x} after {ran} ms", child.pid());
         drop(child);
         self.remove_stale_bars();
+        self.undo_tray_hosting();
         // 3.7: no dbb bar is left on the screen: the Windows taskbar comes back until the next UI shows one.
         if let Some(r) = self.reactor.as_mut() {
             r.ui_down();
@@ -267,6 +272,15 @@ impl Ctx {
         }
     }
 
+    /// The UI that ended hosted the notification area (`top_bar.tray`): its `Shell_TrayWnd` died with it, so the apps are told
+    /// (`TaskbarCreated`, not to this process) to add their icons to explorer again.
+    fn undo_tray_hosting(&mut self) {
+        if self.tray.on_ui_exit() {
+            let ok = ui::broadcast_taskbar_created_except_self();
+            log::warn!("the UI died while it hosted the tray: TaskbarCreated broadcast {}", if ok { "posted" } else { "failed" });
+        }
+    }
+
     /// `ABM_REMOVE` for every stored bar of the (dead) UI: bounded, on a worker (explorer may be busy).
     fn remove_stale_bars(&mut self) {
         let bars = self.bars.take_all();
@@ -291,6 +305,7 @@ impl Ctx {
             }
         }
         self.remove_stale_bars();
+        self.undo_tray_hosting();
     }
 
     /// 3.4, hang row: on a user-intent wake ask the UI for a sign of life from a worker thread. At most one check at a
@@ -364,6 +379,7 @@ impl Ctx {
                 }
             }
             UiMsg::Hotkey => self.kill_ui("restart hotkey"),
+            UiMsg::TrayHosting(on) => self.tray.set(on),
         }
         Flow::Continue
     }
@@ -1022,7 +1038,7 @@ fn create_window() -> Result<isize> {
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
     let ids = UI_IDS.get();
-    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar, ids.ui_ready] {
+    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar, ids.ui_ready, ids.tray_hosting] {
         if msg == 0 {
             continue;
         }
@@ -1142,6 +1158,7 @@ pub fn run(cfg: Config) -> Result<()> {
         quit_all: register_message(MSG_QUIT_ALL),
         reveal_taskbar: register_message(MSG_REVEAL_TASKBAR),
         ui_ready: register_message(MSG_UI_READY),
+        tray_hosting: register_message(MSG_TRAY_HOSTING),
     });
     allow_messages(hwnd);
     CTX.with(|c| *c.borrow_mut() = Some(Ctx::new(hwnd, cfg)));

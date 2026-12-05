@@ -6,13 +6,17 @@ use super::wnd;
 use crate::events::WM_APP_UI_HANG_RESULT;
 use crate::supervise::{HANG_CHECK_TIMEOUT_MS, HOTKEY_ID, SHELL_EXE};
 use crate::Result;
-use ::windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
+use ::windows::core::{w, BOOL};
+use ::windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use ::windows::Win32::System::Threading::WaitForSingleObject;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_F5,
 };
 use ::windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
-use ::windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+    WM_NULL,
+};
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
@@ -127,6 +131,33 @@ pub fn start_hang_check(ui_hwnd: isize, pid: u32, guard_hwnd: isize) -> bool {
             };
         })
         .is_ok()
+}
+
+/// Tells every app to add its tray icons to explorer again (the UI hosted the notification area and died, 6.5): posts the
+/// registered `TaskbarCreated` to every top-level window except those of this process (the guard treats `TaskbarCreated`
+/// as a new explorer, which this is not, and would sweep for nothing; that is why this is not an `HWND_BROADCAST`).
+/// `true` when the message is registered and the enumeration ran.
+pub fn broadcast_taskbar_created_except_self() -> bool {
+    // SAFETY: a plain call with a literal.
+    let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    if msg == 0 {
+        return false;
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the address of the `(u32, u32)` the caller keeps alive during the synchronous enumeration.
+        let (msg, own) = unsafe { *(lp.0 as *const (u32, u32)) };
+        let mut pid = 0u32;
+        // SAFETY: `h` is a window handle the system just gave us; `pid` outlives the call.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid != own {
+            // SAFETY: a post of a registered message to a top-level window; a window that went away fails harmlessly.
+            let _ = unsafe { PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0)) };
+        }
+        BOOL(1)
+    }
+    let args = (msg, std::process::id());
+    // SAFETY: `args` outlives the call, which is synchronous; the callback only reads it.
+    unsafe { EnumWindows(Some(each), LPARAM(&args as *const (u32, u32) as isize)) }.is_ok()
 }
 
 /// Ctrl+Shift+Win+F5 (3.4): restart the UI. Returns `false` when another program owns the combination.

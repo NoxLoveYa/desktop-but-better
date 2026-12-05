@@ -689,6 +689,38 @@ Icons"]; how it reaches the taskbar is not documented. `TaskbarCreated` tells ap
 | T3. No tray | — | Tray icons unreachable (phase 1 state) | M1/M2 only |
 | **T4. "Show the Windows taskbar" button** | Top bar button asks the guard to reveal explorer's taskbar until focus leaves it (3.6) | No undocumented API; looks like Windows for a moment | **M3 first step** |
 
+#### 6.5 As built (M3, option T1, `top_bar.tray`)
+
+Setting `top_bar.tray` (**default off**; the settings app's Top bar > Items row says "Experimental: dbb hosts the tray; turn off if tray
+icons misbehave"). Off: nothing runs, nothing is registered. Code: `dbb_win::tray` (pure: `payload` parser, `table`, `policy`, moved from
+the S3 spike, which now uses them), `dbb-shell/src/tray/` (`host` the window and its thread, `icons`, `model`, `mod` the UI's API),
+`popover/tray.rs`, the chevron in `top_bar/{compose,bars}.rs`, and the guard's `DBB_TRAY_HOSTING` (`dbb-taskbar`).
+
+| Part | As built |
+|---|---|
+| **Thread** | The host window lives on **its own thread** (`tray-host`), not the UI's: an app waits in `Shell_NotifyIcon` until we answer and we wait for explorer (`SendMessageTimeout`, 2 s, `SMTO_ABORTIFHUNG`). The UI reads copies of the model (`tray::snapshot`) and is woken by `WM_APP_TRAY` (coalesced: one in flight). |
+| **Window** | `Shell_TrayWnd`, `WS_POPUP`, `WS_EX_TOPMOST \| TOOLWINDOW \| NOACTIVATE`, 1 x 1, empty title, never shown; not in the shell process, so the guard's `discover()` and the window model leave it alone. Explorer's window is always found **by the shell window's process**, never `FindWindow`. |
+| **Start** (setting on) | create the window, put it topmost, post `TaskbarCreated`: apps add their icons again, to us first, and every call is **forwarded to explorer** (`WM_COPYDATA`, `WM_COMMAND`, `WM_SYSCOMMAND`, `WM_USER..WM_APP+`; the reply of explorer is the app's reply, ours when explorer is not there). A payload we cannot parse is still forwarded. |
+| **Stop** (setting off, quit, panic that unwinds, `WM_ENDSESSION`) | destroy the window, unregister the class, post `TaskbarCreated` again (`host::run_steps`: one place, a drop guard). The model is cleared; apps put their icons in explorer's tray again. The settings app is not made to wait: the stop is asynchronous, a new start waits for the old thread (bounded); a quit waits at most 1.5 s. |
+| **The broadcast** | `EnumWindows` + `PostMessage`, **not `HWND_BROADCAST`**: it skips this process (the UI would register its app bars again) and the guard (it takes `TaskbarCreated` for a new explorer and sweeps). Spike run 3's z-order race (6 early calls to explorer first) is most likely that reaction; the fix below is for whatever remains. |
+| **Z-order** (the race) | Apps find the taskbar with `FindWindow`, the first match in z-order. The window is raised (`SetWindowPos(HWND_TOPMOST, NOACTIVATE\|NOMOVE\|NOSIZE)`) at the start, again 60 ms and 400 ms after the broadcast (two one-shot timers), and whenever the desktop reports a z-order change: one `SetWinEventHook(EVENT_OBJECT_REORDER, SKIPOWNPROCESS)` on the host thread, a 25 ms debounce timer, then `FindWindow("Shell_TrayWnd") != ours` decides. At most 20 raises per 2 s (a fight with explorer stops instead of spinning). No polling; the hook only wakes the thread when the desktop's order changed. **[U]** a call that still goes to explorer first is a missed update of that icon until the app's next call; the owner check must look for it. |
+| **Dead apps** | One `RegisterWaitForSingleObject` per process that owns an icon (an event, thread pool): when it ends its icons go and the UI is woken. A process that cannot be opened (an elevated one) is not waited on; a window that goes away while its process lives is found by `IsWindow` when the UI reads the icons (chevron, popover). |
+| **Model** | Icons keyed `(hWnd, uID)` or GUID (`NIF_GUID` with a non-zero GUID); tip, `uVersion` (0, 3, 4), callback message, `NIS_HIDDEN` (not listed, kept), `NIF_SHOWTIP`; order of the first add; at most 4096. The picture is read **on the host thread while the app is still blocked in its call** (the `HICON` is valid then): `GetIconInfo` + `GetDIBits`, at most 256 x 256, straight alpha (the mask when the colour bitmap has none), cached by content (equal pictures share one `Arc`). |
+| **Guard** | The UI tells the guard `DBB_TRAY_HOSTING` (1 when the window exists, 0 when it is gone). If the UI process ends while it is 1 (a crash, a kill, a hang), the guard posts `TaskbarCreated` once (to windows of other processes) from its UI-exit path and from its own stop of the UI. |
+| **Chevron and popover** | `^` at the left end of the right group, shown while the setting is on and at least one icon is visible; the popover is centred under it, pinnable, same glass and refraction rules (`visual-design.md` §4 "Tray chevron", "Tray popover" for the events sent to an app). |
+
+Decisions and limits. **(1) A click closes the popover first** (not pinned): the callbacks are posted in the same turn the popover closes, and an app handles
+them on its own thread afterwards, so its menu is not behind our glass; `AllowSetForegroundWindow(pid)` comes before every post. **(2) Version 4** gets
+`NIN_SELECT` and `WM_CONTEXTMENU` only (the documented encoding), no raw mouse messages and no double click event **[U]**. **(3) `Shell_NotifyIconGetRect`**: not answered
+by us; its message is forwarded to explorer like every other, which answers with the position of the icon in its own (hidden) tray, so an app that
+positions a window from it puts it near the hidden taskbar **[U: not tested; the path is undocumented]**. **(4) Balloons** (`NIF_INFO`) reach explorer through the
+forwarding and show as it shows them; we draw none. **(5) Elevated apps**: their icons are in the popover (they call us), but our callback posts to
+them are refused by UIPI unless the app allows them; explorer has the same limit **[U]**. **(6) `SHAppBarMessage`** looks the window up with `FindWindow` inside
+shell32: while we host, the app bar calls of every program (ours, the guard's `ABM_SETSTATE`) pass through our forwarding; the spike's run 3 showed it works.
+**(7) Explorer's own icons** (volume, microphone, Bluetooth, Safely Remove Hardware) are in the popover too: the volume item is
+duplicated by ours; an owner choice whether to hide explorer's own system icons. **(8)** An app whose window sends `NIM_*` for another process's window can make
+the host post its callback messages to that window; a same-user process can post to it anyway, and the message set is small (the event ids, the id the app chose).
+
 ### 6.6 Accessibility basics
 
 - M1: glass menus with full keyboard navigation (arrows, Enter, Esc, access keys; W11); high-contrast mode

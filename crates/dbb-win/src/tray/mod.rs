@@ -1,0 +1,14 @@
+//! The notification area, host side, without a window (docs/shell-design.md 6.5, option T1): what a `Shell_NotifyIcon`
+//! call looks like on the wire, what it means for the icons we keep, and what we send back to an app.
+//!
+//! * [`payload`]: the `WM_COPYDATA` payload of `Shell_NotifyIcon`, parsed from bytes (untrusted, any process may send it).
+//! * [`table`]: the icons, keyed by `(hWnd, uID)` or GUID; the documented `uCallbackMessage` encoding; which events a
+//!   click sends.
+//! * [`policy`]: which messages sent to our `Shell_TrayWnd` are handed on to explorer's.
+//!
+//! Everything here is pure (no OS call); the window, the forwarding and the icon pictures are `dbb-shell`'s `tray`
+//! module (and the S3 spike `spikes/tray-host`, which shares this code).
+
+pub mod payload;
+pub mod policy;
+pub mod table;

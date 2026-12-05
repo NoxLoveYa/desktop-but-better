@@ -30,9 +30,10 @@ of that exe 3 s after start, using the documented callback encoding for the icon
 
 | File | What |
 |---|---|
-| `src/payload.rs` | Pure parser `parse(&[u8]) -> Result<Packet, ParseError>`; layouts and sizes; `synth` builders and a mutator for the tests and `--dry`. |
-| `src/table.rs` | Pure icon table (what ADD/MODIFY/DELETE/SETFOCUS/SETVERSION mean; key `(hWnd, uID)` or GUID) and `callback_params` (`uCallbackMessage` encoding, version 4 included). |
-| `src/policy.rs` | Which messages are forwarded to explorer. |
+| (moved) | **The three pure files below moved to `crates/dbb-win/src/tray/` (2026-12-05) when the product's tray host was built (`docs/shell-design.md` 6.5 "As built"); the spike uses them through `dbb_win::tray`, and their tests run with `cargo test -p dbb-win`. The window code stays here.** |
+| `payload.rs` | Pure parser `parse(&[u8]) -> Result<Packet, ParseError>`; layouts and sizes; `synth` builders and a mutator for the tests and `--dry`. |
+| `table.rs` | Pure icon table (what ADD/MODIFY/DELETE/SETFOCUS/SETVERSION mean; key `(hWnd, uID)` or GUID) and `callback_params` (`uCallbackMessage` encoding, version 4 included). |
+| `policy.rs` | Which messages are forwarded to explorer. |
 | `src/host.rs` | Win32: the window, `WM_COPYDATA` copy-out, forwarding with `SendMessageTimeoutW`, log, HICON to PNG, `TaskbarCreated`, restore on every exit path (`Drop`). |
 
 Flow of one `WM_COPYDATA`: copy `cbData` bytes out of the `COPYDATASTRUCT` (size capped at 64 KiB first), parse, update the

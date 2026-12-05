@@ -33,6 +33,7 @@ mod volume;
 mod settings_watch;
 mod top_bar;
 mod trace;
+mod tray;
 
 use std::process::ExitCode;
 
@@ -69,8 +70,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
     // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
-    // `--open-popover calendar|about|volume|network|battery` (that popover opens under the first top bar once the bars
-    // are up). `--pin-popover calendar|about|volume|network|battery`, repeatable, in `--guard` runs too: that popover
+    // `--open-popover calendar|about|volume|network|battery|tray` (that popover opens under the first top bar once the bars
+    // are up). `--pin-popover calendar|about|volume|network|battery|tray`, repeatable, in `--guard` runs too: that popover
     // opens pinned and stays on screen (debugging).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
@@ -82,7 +83,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
         if pin {
             let kind = app::DevPopover::parse(&value)
-                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network or battery"))?;
+                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network, battery or tray"))?;
             if !dev.pin_popovers.contains(&kind) {
                 dev.pin_popovers.push(kind);
             }
@@ -93,7 +94,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         } else if arg == "--open-popover" {
             dev.open_popover = Some(
                 app::DevPopover::parse(&value)
-                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network or battery"))?,
+                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery or tray"))?,
             );
         } else if arg == "--sim-cursor" {
             dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
@@ -232,7 +233,7 @@ mod tests {
         // A repeat is one pin; all five widgets are known; the other development options mix in (standalone only).
         let dev = DevOpts { pin_popovers: vec![Battery], ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--pin-popover", "battery", "--pin-popover", "battery"]), Ok(Command::Run(Mode::Standalone, dev)));
-        for name in ["calendar", "volume", "network", "battery", "about"] {
+        for name in ["calendar", "volume", "network", "battery", "about", "tray"] {
             assert!(args(&["--standalone", "--pin-popover", name]).is_ok(), "{name}");
         }
         let dev = DevOpts { pin_popovers: vec![Calendar], run_secs: Some(20), ..DevOpts::default() };

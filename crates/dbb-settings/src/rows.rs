@@ -182,6 +182,14 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Items", "top_bar.battery", "Battery", "The battery icon and percentage left of the clock, on a PC that has a battery: a click opens the time left and the power mode.", Control::Toggle),
     row(
         Page::TopBar,
+        "Items",
+        "top_bar.tray",
+        "Tray icons",
+        "Experimental: dbb hosts the tray; turn off if tray icons misbehave. A chevron opens the icons of the background apps.",
+        Control::Toggle,
+    ),
+    row(
+        Page::TopBar,
         "Clock",
         "clock.format",
         "Format",
@@ -289,6 +297,7 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.volume" => Value::Bool(s.top_bar.volume),
         "top_bar.network" => Value::Bool(s.top_bar.network),
         "top_bar.battery" => Value::Bool(s.top_bar.battery),
+        "top_bar.tray" => Value::Bool(s.top_bar.tray),
         "top_bar.background" => Value::Bool(s.top_bar.background),
         "top_bar.background_opacity" => Value::Num(f64::from(s.top_bar.background_opacity)),
         "clock.format" => Value::Name(s.clock.format.clone()),
@@ -353,6 +362,7 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "top_bar.volume" => flag(v).map(|b| s.top_bar.volume = b).is_some(),
         "top_bar.network" => flag(v).map(|b| s.top_bar.network = b).is_some(),
         "top_bar.battery" => flag(v).map(|b| s.top_bar.battery = b).is_some(),
+        "top_bar.tray" => flag(v).map(|b| s.top_bar.tray = b).is_some(),
         "top_bar.background" => flag(v).map(|b| s.top_bar.background = b).is_some(),
         "top_bar.background_opacity" => num_of(key, v).map(|n| s.top_bar.background_opacity = n as u32).is_some(),
         "clock.format" => match v {
@@ -534,6 +544,20 @@ mod tests {
         assert!(!s.top_bar.battery && s.top_bar.volume && s.top_bar.network);
         assert!(!set(&mut s, "top_bar.battery", &Value::Name("on".into())), "a wrong kind changes nothing");
         assert!(!s.top_bar.battery);
+    }
+
+    #[test]
+    fn the_tray_row_is_an_experimental_toggle_of_the_top_bar_items_card_that_starts_off() {
+        let r = row_of("top_bar.tray").expect("a tray row");
+        assert_eq!((r.page, r.card, r.label), (Page::TopBar, "Items", "Tray icons"));
+        assert!(matches!(r.control, Control::Toggle) && r.gate.is_none());
+        assert!(r.hint.starts_with("Experimental: dbb hosts the tray; turn off if tray icons misbehave"), "{}", r.hint);
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "top_bar.tray"), Some(Value::Bool(false)), "off by default");
+        assert!(set(&mut s, "top_bar.tray", &Value::Bool(true)));
+        assert!(s.top_bar.tray && s.top_bar.battery);
+        assert!(!set(&mut s, "top_bar.tray", &Value::Name("on".into())), "a wrong kind changes nothing");
+        assert!(s.top_bar.tray);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! cannot drift.
 
 use dbb_taskbar::supervise::{
-    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_UI_READY,
-    REVEAL_ON_POINT,
+    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING,
+    MSG_UI_READY, REVEAL_ON_POINT,
 };
 use std::sync::OnceLock;
 use windows::{
@@ -55,6 +55,7 @@ pub struct GuardLink {
     quit_all: u32,
     reveal: u32,
     ready: u32,
+    tray_hosting: u32,
     /// The guard's process id (0 when its window is gone), for `AllowSetForegroundWindow`.
     pid: u32,
     process: Option<HANDLE>,
@@ -88,6 +89,7 @@ impl GuardLink {
             quit_all: register(MSG_QUIT_ALL),
             reveal: register(MSG_REVEAL_TASKBAR),
             ready: register(MSG_UI_READY),
+            tray_hosting: register(MSG_TRAY_HOSTING),
             pid,
             process,
         }
@@ -123,6 +125,17 @@ impl GuardLink {
     /// its process id).
     pub fn ui_ready(&self, window: isize) {
         self.post(self.ready, window as usize, 0);
+    }
+
+    /// The guard's process id (0 when its window was gone at connect).
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// `DBB_TRAY_HOSTING`: this process owns (`true`) or no longer owns (`false`) a `Shell_TrayWnd`. A UI that dies while
+    /// it does cannot tell the apps to go back to explorer: the guard then does (docs/shell-design.md 6.5).
+    pub fn tray_hosting(&self, on: bool) {
+        self.post(self.tray_hosting, usize::from(on), 0);
     }
 
     /// `DBB_QUIT_ALL`: the menu's "Quit". The guard restores the taskbar and waits for the UI to leave.
