@@ -28,7 +28,8 @@ use winit::{
     window::{Theme, Window, WindowAttributes, WindowLevel},
 };
 
-use crate::ui::{SHADOW_PAD, WINDOW_RADIUS};
+use crate::shadow_win::ShadowWindow;
+use crate::ui::WINDOW_RADIUS;
 
 /// The window class, so a second instance finds the first (`single.rs`).
 pub const CLASS_NAME: &str = "DesktopButBetter.Settings";
@@ -62,6 +63,8 @@ pub struct Gfx {
     pub format: wgpu::TextureFormat,
     /// The window's scale factor: the glass corner radius is [`WINDOW_RADIUS`] points.
     scale: f32,
+    /// The glass window's shadow, a window of its own (`shadow_win.rs`); none on the opaque fallback.
+    shadow: Option<ShadowWindow>,
 }
 
 /// The window and what draws into it.
@@ -70,23 +73,21 @@ pub struct Opened {
     pub gfx: Gfx,
 }
 
-/// The glass window has no native frame: our own rounded outline, title strip, buttons and resize border (`ui`), and
-/// DWM's shadow round it. The opaque fallback keeps the native frame, so it can always be moved and closed.
+/// The glass window has no native frame: our own rounded outline, title strip, buttons and resize border (`ui`), and a
+/// shadow window of our own behind it (`shadow_win.rs`). The opaque fallback keeps the native frame, so it can always be moved and closed.
 fn attributes(glass: bool, dark: bool, position: Option<PhysicalPosition<i32>>) -> WindowAttributes {
-    // The glass window is surrounded by a transparent margin that holds its shadow (`ui::shadow`).
-    let pad = if glass { 2.0 * SHADOW_PAD } else { 0.0 };
     let mut a = Window::default_attributes()
         .with_title(TITLE)
-        .with_inner_size(LogicalSize::new(880.0 + pad, 640.0 + pad))
-        .with_min_inner_size(LogicalSize::new(640.0 + pad, 480.0 + pad))
+        .with_inner_size(LogicalSize::new(880.0, 640.0))
+        .with_min_inner_size(LogicalSize::new(640.0, 480.0))
         .with_class_name(CLASS_NAME)
         .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
         .with_no_redirection_bitmap(glass);
     if glass {
         // Winit's "undecorated" window keeps WS_CAPTION | WS_BORDER | WS_SIZEBOX and only zeroes the non-client area in
         // WM_NCCALCSIZE, so on Windows 11 DWM still draws its 1 px border and rounds the corners at the HWND's edge,
-        // which here is the outer edge of the shadow margin. No border colour and no DWM rounding: the only outline is
-        // our own rounded one, and the margin shows nothing but our shadow.
+        // which is the window's rectangle. No border colour and no DWM rounding: the only outline is our own rounded
+        // one. The shadow is a window of its own behind this one (`shadow_win.rs`).
         a = a.with_decorations(false).with_border_color(None).with_corner_preference(CornerPreference::DoNotRound);
     }
     if let Some(p) = position {
@@ -119,13 +120,15 @@ fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Opti
     let target = GlassTarget::new(&host, hwnd, [w as f32, h as f32]).map_err(|e| e.to_string())?;
     let overlay = OverlayTarget::new(hwnd).map_err(|e| e.to_string())?;
     let mut sprite = target.add_sprite(look).map_err(|e| e.to_string())?;
-    sprite.set_rect(body(w, h, scale), WINDOW_RADIUS * scale).map_err(|e| e.to_string())?;
+    sprite.set_rect(body(w, h), WINDOW_RADIUS * scale).map_err(|e| e.to_string())?;
     let (dev, surface, _) = LayerDevice::from_visual(&overlay, [w, h], "dbb-settings", PresentRequest::AutoVsync)?;
     host.commit().map_err(|e| e.to_string())?;
     log::info!("glass window on {} ({:?})", dev.gpu.info.name, dev.gpu.info.backend);
+    // The window is shown by now; a missing shadow is a lesser look, not a reason to fall back to the opaque window.
+    let shadow = ShadowWindow::attach(hwnd, dark).map_err(|e| log::warn!("window shadow: {e}")).ok();
     Ok(Opened {
         window,
-        gfx: Gfx { surface, base: Some(GlassBase { sprite, target, _overlay: overlay, host }), dev, format: FORMAT, scale },
+        gfx: Gfx { surface, base: Some(GlassBase { sprite, target, _overlay: overlay, host }), dev, format: FORMAT, scale, shadow },
     })
 }
 
@@ -149,13 +152,12 @@ fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPositio
     let gpu = dbb_glass::Gpu::from_parts(device, queue, adapter.get_info(), false);
     let (surface, format) =
         opaque_surface(&instance, &adapter, &gpu.device, window.clone(), [size.width, size.height])?;
-    Ok(Opened { window, gfx: Gfx { surface, base: None, dev: LayerDevice { instance, adapter, gpu }, format, scale: 1.0 } })
+    Ok(Opened { window, gfx: Gfx { surface, base: None, dev: LayerDevice { instance, adapter, gpu }, format, scale: 1.0, shadow: None } })
 }
 
-/// The glass body: the window without its shadow margin.
-fn body(w: u32, h: u32, scale: f32) -> RectF {
-    let pad = SHADOW_PAD * scale;
-    RectF { x: pad, y: pad, w: (w as f32 - 2.0 * pad).max(1.0), h: (h as f32 - 2.0 * pad).max(1.0) }
+/// The glass body: the whole window (its shadow is another window).
+fn body(w: u32, h: u32) -> RectF {
+    RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }
 }
 
 /// How a frame ended.
@@ -176,9 +178,9 @@ impl Gfx {
     pub fn resize(&mut self, w: u32, h: u32) {
         let (w, h) = (w.max(1), h.max(1));
         self.surface.resize(&self.dev.gpu.device, w, h);
-        let (scale, radius) = (self.scale, WINDOW_RADIUS * self.scale);
+        let radius = WINDOW_RADIUS * self.scale;
         if let Some(b) = &mut self.base {
-            let result = b.target.set_size([w as f32, h as f32]).and_then(|()| b.sprite.set_rect(body(w, h, scale), radius));
+            let result = b.target.set_size([w as f32, h as f32]).and_then(|()| b.sprite.set_rect(body(w, h), radius));
             match result.and_then(|()| b.host.commit()) {
                 Ok(()) => {}
                 Err(e) => log::warn!("glass resize: {e}"),
@@ -191,8 +193,11 @@ impl Gfx {
         self.scale = scale;
     }
 
-    /// A new look for the glass (a `glass.*` key or the Windows theme changed).
-    pub fn set_look(&mut self, look: &GlassLook) {
+    /// A new look for the glass (a `glass.*` key or the Windows theme changed); `dark` is the scheme the shadow follows.
+    pub fn set_look(&mut self, look: &GlassLook, dark: bool) {
+        if let Some(s) = &self.shadow {
+            s.set_dark(dark);
+        }
         if let Some(b) = &mut self.base {
             let result = b.sprite.set_look(look).and_then(|()| b.host.commit());
             if let Err(e) = result {

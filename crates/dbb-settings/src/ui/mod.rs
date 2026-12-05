@@ -115,19 +115,28 @@ pub struct View<'a> {
 
 /// Radius of the window's rounded corners; the glass sprite of `gfx.rs` is clipped to the same.
 pub const WINDOW_RADIUS: f32 = 14.0;
-/// The transparent margin round the glass window that holds its shadow, in points (the window is this much larger on every
-/// side than the glass body).
+/// How far the glass window's shadow reaches past its edge, in points. The shadow lives in a window of its own behind the
+/// glass window (`shadow_win.rs`), so that clicks in this margin pass to whatever is behind.
 pub const SHADOW_PAD: f32 = 24.0;
+/// Alpha of the glass window's shadow at its bottom edge, 0 to 1.
+pub fn window_shadow_strength(dark: bool) -> f32 {
+    if dark {
+        0.55
+    } else {
+        0.30
+    }
+}
 const SIDEBAR_W: f32 = 176.0;
 const CONTENT_PAD: f32 = 28.0;
 const CONTENT_MAX_W: f32 = 680.0;
 /// The strip along the top of the window that drags it.
 const DRAG_H: f32 = 40.0;
-/// The invisible resize border reaches this far outside the glass edge (into the shadow margin) and this far inside it;
-/// the corner zones are `CORNER` square.
-const EDGE_OUT: f32 = 7.0;
-const EDGE_IN: f32 = 4.0;
+/// The invisible resize border lies inside the window edge (the window has no margin, so nothing outside it can be
+/// grabbed) and is this wide; it stops short of the scroll bar. The corner zones are `CORNER` square.
+const EDGE_IN: f32 = 6.0;
 const CORNER: f32 = 14.0;
+/// A dropdown's list keeps this far from the window edge (its soft shadow is cut by the window).
+const POPUP_EDGE: f32 = 8.0;
 const ROW_H: f32 = 34.0;
 
 /// Height of the live preview image.
@@ -137,8 +146,7 @@ pub const PREVIEW_PAD: f32 = 10.0;
 
 /// The size, in points, the live preview image has in a window `window_w` points wide: what `pages.rs` lays out, so the
 /// texture can be rendered at exactly that size.
-pub fn preview_size(window_w: f32, glass: bool) -> [f32; 2] {
-    let window_w = if glass { window_w - 2.0 * SHADOW_PAD } else { window_w };
+pub fn preview_size(window_w: f32) -> [f32; 2] {
     let content = (window_w - SIDEBAR_W - 2.0 * CONTENT_PAD).clamp(100.0, CONTENT_MAX_W);
     [(content - 2.0 * widgets::CARD_PAD_X - 2.0 * PREVIEW_PAD).max(60.0), PREVIEW_H]
 }
@@ -159,11 +167,10 @@ fn page_glyph(page: Page) -> Glyph {
 pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>) {
     let pal = &view.pal;
     let glass = view.env.glass;
-    // The glass body: the window without its shadow margin.
-    let full = if glass { ui.max_rect().shrink(SHADOW_PAD) } else { ui.max_rect() };
+    // The glass window has no margin: its shadow is a window of its own behind it.
+    let full = ui.max_rect();
     let radius = if glass { WINDOW_RADIUS as u8 } else { 0 };
     if glass {
-        shadow::paint(ui.painter(), full, WINDOW_RADIUS, SHADOW_PAD - 2.0, if pal.dark { 0.55 } else { 0.30 });
         ui.painter().rect_filled(full, CornerRadius::same(radius), pal.veil);
     } else {
         ui.painter().rect_filled(full, CornerRadius::ZERO, pal.page);
@@ -239,21 +246,21 @@ fn window_buttons(ui: &mut Ui, full: Rect, pal: &Palette, out: &mut Vec<Action>)
     }
 }
 
-/// Eight invisible zones round the window start a resize drag (the glass window has no native border).
+/// Eight invisible zones along the window's edge start a resize drag (the glass window has no native border).
 fn resize_edges(ui: &mut Ui, full: Rect, out: &mut Vec<Action>) {
     let (l, t, r, b) = (full.left(), full.top(), full.right(), full.bottom());
-    let (o, i) = (EDGE_OUT, EDGE_IN);
+    let i = EDGE_IN;
     let at = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
     // Edges first, corners last: the later zone wins where they overlap.
     let zones = [
-        (Edge::North, at(l + CORNER, t - o, r - CORNER, t + i), CursorIcon::ResizeVertical),
-        (Edge::South, at(l + CORNER, b - i, r - CORNER, b + o), CursorIcon::ResizeVertical),
-        (Edge::West, at(l - o, t + CORNER, l + i, b - CORNER), CursorIcon::ResizeHorizontal),
-        (Edge::East, at(r - i, t + CORNER, r + o, b - CORNER), CursorIcon::ResizeHorizontal),
-        (Edge::NorthWest, at(l - o, t - o, l + CORNER, t + CORNER), CursorIcon::ResizeNwSe),
-        (Edge::NorthEast, at(r - CORNER, t - o, r + o, t + CORNER), CursorIcon::ResizeNeSw),
-        (Edge::SouthWest, at(l - o, b - CORNER, l + CORNER, b + o), CursorIcon::ResizeNeSw),
-        (Edge::SouthEast, at(r - CORNER, b - CORNER, r + o, b + o), CursorIcon::ResizeNwSe),
+        (Edge::North, at(l + CORNER, t, r - CORNER, t + i), CursorIcon::ResizeVertical),
+        (Edge::South, at(l + CORNER, b - i, r - CORNER, b), CursorIcon::ResizeVertical),
+        (Edge::West, at(l, t + CORNER, l + i, b - CORNER), CursorIcon::ResizeHorizontal),
+        (Edge::East, at(r - i, t + CORNER, r, b - CORNER), CursorIcon::ResizeHorizontal),
+        (Edge::NorthWest, at(l, t, l + CORNER, t + CORNER), CursorIcon::ResizeNwSe),
+        (Edge::NorthEast, at(r - CORNER, t, r, t + CORNER), CursorIcon::ResizeNeSw),
+        (Edge::SouthWest, at(l, b - CORNER, l + CORNER, b), CursorIcon::ResizeNeSw),
+        (Edge::SouthEast, at(r - CORNER, b - CORNER, r, b), CursorIcon::ResizeNwSe),
     ];
     for (edge, rect, cursor) in zones {
         let response = ui.interact(rect, ui.scope_id().with(("resize", edge as u8)), Sense::drag());

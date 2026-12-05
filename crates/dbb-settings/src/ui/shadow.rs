@@ -1,6 +1,7 @@
 //! The window's soft shadow: a ring of vertex-coloured triangles round the rounded outline, black at the edge and clear
-//! `reach` points away, stronger at the bottom than at the top. It is drawn in the transparent margin of the window only;
-//! the glass inside the outline stays untouched (a blurred filled shape would darken it).
+//! `reach` points away, stronger at the bottom than at the top. It is drawn outside the outline only; the glass inside
+//! stays untouched (a blurred filled shape would darken it). The dropdown lists draw it as egui shapes; the window's own
+//! shadow rasterises the same mesh into the bitmap of its shadow window (`shadow_win.rs`).
 
 use egui::{epaint::Vertex, Color32, Mesh, Painter, Pos2, Rect, Shape, TextureId};
 

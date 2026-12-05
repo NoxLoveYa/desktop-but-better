@@ -22,6 +22,8 @@ mod os;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
+mod shadow_win;
+#[cfg(windows)]
 mod single;
 #[cfg(windows)]
 mod ui;

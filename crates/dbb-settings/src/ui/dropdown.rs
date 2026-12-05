@@ -6,7 +6,7 @@ use dbb_win::glyph::Glyph;
 use egui::{Area, CornerRadius, CursorIcon, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui};
 
 use super::theme::{self, Palette};
-use super::{icons, shadow, SHADOW_PAD};
+use super::{icons, shadow, POPUP_EDGE};
 
 /// Height and corner radius of the button (the pill of every control).
 const BUTTON_H: f32 = 24.0;
@@ -172,7 +172,7 @@ pub fn show(ui: &mut Ui, pal: &Palette, key: &str, width: f32, current: &str, it
             .collect();
         let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
         let size = egui::vec2(width.max(widest + ROW_PAD_L + CHECK_COL + ROW_PAD_R + 2.0 * INSET), items.len() as f32 * ROW_H + 2.0 * INSET);
-        let pos = popup_pos(rect, size, ctx.content_rect().shrink(SHADOW_PAD));
+        let pos = popup_pos(rect, size, ctx.content_rect().shrink(POPUP_EDGE));
         let live = st.open;
         Area::new(id.with("popup")).order(Order::Foreground).fixed_pos(pos).constrain(false).interactable(live).show(&ctx, |ui| {
             ui.set_opacity(t);

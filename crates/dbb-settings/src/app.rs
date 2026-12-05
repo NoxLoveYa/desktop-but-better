@@ -335,7 +335,7 @@ impl Running {
         let g = &self.model.settings.glass;
         let look = preview::Look { appearance: g.appearance, opacity: g.opacity, edge_dark: g.edge_dark, light: !self.applied.0 };
         let ppp = self.window.scale_factor() as f32;
-        let logical = ui::preview_size(window_px[0] as f32 / ppp, self.gfx.is_glass());
+        let logical = ui::preview_size(window_px[0] as f32 / ppp);
         let picture = &self.picture;
         let gpu = &self.gfx.dev.gpu;
         let preview = self.preview.get_or_insert_with(|| {
@@ -367,8 +367,10 @@ impl Running {
 
     fn render(&mut self) {
         let size = self.window.inner_size();
-        if size.width == 0 || size.height == 0 {
-            return; // minimised
+        // Minimised: the window has a 0 client size or the 160 x 28 caption of the taskbar (egui's layout asserts on it
+        // in debug builds).
+        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
+            return;
         }
         self.repaint_at = None;
         let pal = theme::palette(self.applied.0);
@@ -539,7 +541,7 @@ impl Running {
             return;
         }
         self.applied = (dark, appearance);
-        self.gfx.set_look(&glass_look(appearance, !dark));
+        self.gfx.set_look(&glass_look(appearance, !dark), dark);
         self.window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
         self.ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         self.window.request_redraw();

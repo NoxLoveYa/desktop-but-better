@@ -116,7 +116,7 @@ const CLOCK_FORMATS: &[(&str, &str)] = &[("system", "System default"), ("HH:mm",
 pub const ROWS: &[Row] = &[
     // General
     row(Page::General, "Startup", "start_at_signin", "Start at sign-in", "Start dbb when you sign in to Windows.", Control::Toggle),
-    row(Page::General, "Monitors", "monitors", "Top bars on", "Which monitors get a top bar. The dock is always on one monitor.", Control::Choice(MONITORS)),
+    row(Page::General, "Monitors", "monitors", "Top bars on", "Which monitors get a top bar. The dock has its own setting on the Dock page.", Control::Choice(MONITORS)),
     // Appearance (the live preview strip is W15b)
     row(Page::Appearance, "Glass", "glass.mode", "Glass", "How the glass is made.", Control::Choice(MODES)),
     row(Page::Appearance, "Glass", "glass.scheme", "Light or dark", "The colour of the glass and its text. Automatic follows the Windows app theme.", Control::Choice(SCHEMES)),
