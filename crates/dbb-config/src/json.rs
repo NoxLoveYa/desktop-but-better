@@ -199,6 +199,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         height_px: r.px("height_px", &range::TOP_BAR_HEIGHT_PX),
         window_title: r.flag("window_title", d.window_title),
         notification_icon: r.flag("notification_icon", d.notification_icon),
+        volume: r.flag("volume", d.volume),
     };
 
     let d = Dock::default();
@@ -276,6 +277,7 @@ pub fn to_value(s: &Settings) -> Value {
             "height_px": s.top_bar.height_px,
             "window_title": s.top_bar.window_title,
             "notification_icon": s.top_bar.notification_icon,
+            "volume": s.top_bar.volume,
         },
         "dock": {
             "enabled": s.dock.enabled,
@@ -379,7 +381,7 @@ mod tests {
         assert_eq!(s.glass.appearance, 0.5);
         assert_eq!(s.glass.scheme, Scheme::Auto);
         assert_eq!(s.glass.opacity, 1.0);
-        assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon);
+        assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon && s.top_bar.volume);
         assert_eq!(s.top_bar.height_px, 37);
         assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
         assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
@@ -429,7 +431,7 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.glass.opacity = 0.8;
         s.glass.edge_dark = 0.3;
-        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false };
+        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false, volume: false };
         s.dock = Dock {
             enabled: false,
             scale: 0.9,

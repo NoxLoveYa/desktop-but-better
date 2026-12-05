@@ -106,6 +106,7 @@ pub struct DevOpts {
 pub enum DevPopover {
     Calendar,
     About,
+    Volume,
 }
 
 impl DevPopover {
@@ -113,6 +114,7 @@ impl DevPopover {
         match s {
             "calendar" => Some(Self::Calendar),
             "about" => Some(Self::About),
+            "volume" => Some(Self::Volume),
             _ => None,
         }
     }
@@ -248,6 +250,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // A refraction source has a frame, or its capture closed.
         WM_APP_BACKDROP => with_app(tag, |a| a.on_backdrop()),
         WM_APP_RETRY_REFRACTION => with_app(tag, |a| a.retry_refraction()),
+        // The volume, mute or output devices changed (`dbb_win::audio`'s worker).
+        msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
         // Energy saver changed: the glass reads the system again (`Env::read`).
         refraction_triggers::WM_POWERBROADCAST => {
             if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
@@ -1218,13 +1222,35 @@ impl App {
         let (left, right) = match kind {
             DevPopover::Calendar => (strip.right - 140, strip.right - 10),
             DevPopover::About => (strip.left + 10, strip.left + 50),
+            // The speaker sits left of the clock ("Sat 5 Dec 12:05" is about 120 px) and the bell.
+            DevPopover::Volume => (strip.right - 200, strip.right - 168),
         };
         let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
         let anchor = crate::popup::Anchor::Below(item);
         self.open_popover(match kind {
             DevPopover::Calendar => crate::popover::Request::Calendar { anchor },
             DevPopover::About => crate::popover::Request::About { anchor },
+            DevPopover::Volume => crate::popover::Request::Volume { anchor },
         });
+    }
+
+    // --- volume (M3) ---------------------------------------------------------------------------------------------
+
+    /// The audio worker reported a change: the speaker on the bars and an open volume popover follow.
+    fn on_audio(&mut self) {
+        msgs::take_audio();
+        self.top.on_audio(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// `top_bar.volume` decides whether the audio worker runs: nothing listens to Core Audio while the item is off.
+    fn sync_audio(&mut self) {
+        if self.settings.top_bar.volume {
+            crate::volume::start();
+        } else {
+            crate::volume::stop();
+        }
+        self.top.on_audio(&mut self.top_bars, &self.settings);
     }
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).
@@ -1257,6 +1283,9 @@ impl App {
             self.sync_refraction();
             self.top.refresh(&mut self.top_bars, &self.settings);
             self.dock_ui.on_look(&mut self.docks);
+        }
+        if keys.iter().any(|k| k == "top_bar.volume") {
+            self.sync_audio();
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
@@ -1298,6 +1327,7 @@ impl App {
             self.retire(dock);
         }
         crate::glass_window::release();
+        crate::volume::stop();
         self.watch = None;
         self._system = None;
         self.backdrop_timer = None;
@@ -1471,6 +1501,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     with_app(LOOP_WAKE, move |a| {
         a.start_bars();
         a.arm_sim_cursor();
+        a.sync_audio();
     });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

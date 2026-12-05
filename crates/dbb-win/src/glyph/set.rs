@@ -252,6 +252,35 @@ fn force_quit() -> Vec<Op> {
     ops
 }
 
+/// A loudspeaker (a small box and a cone opening to the right) with `waves` arcs (0 to 3) around its mouth, or a cross
+/// in their place when `muted`. The drawing spans 2.8 to 22.1 on x.
+fn speaker(waves: u8, muted: bool) -> Vec<Op> {
+    let mouth = [11.5, 12.0];
+    let mut ops = vec![
+        Op::Add(round_rect([4.8, 12.0], [2.0, 2.8], 0.9)),
+        Op::Add(Shape::Polygon(vec![
+            [6.8, 9.2],
+            [mouth[0], 5.0],
+            [mouth[0], 19.0],
+            [6.8, 14.8],
+        ])),
+    ];
+    for radius in [4.0, 6.8, 9.6].into_iter().take(usize::from(waves)) {
+        ops.push(Op::Add(Shape::Arc {
+            center: mouth,
+            radius,
+            half_width: 1.0,
+            start_deg: -45.0,
+            sweep_deg: 90.0,
+        }));
+    }
+    if muted {
+        ops.extend(path(&[[15.6, 9.2], [21.0, 14.8]], 1.0));
+        ops.extend(path(&[[21.0, 9.2], [15.6, 14.8]], 1.0));
+    }
+    ops
+}
+
 fn unpin() -> Vec<Op> {
     let mut ops = pin();
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
@@ -305,6 +334,11 @@ impl Glyph {
             Self::DockBar => dock_bar(),
             Self::Hammer => hammer(),
             Self::ForceQuit => force_quit(),
+            Self::Speaker0 => speaker(0, false),
+            Self::Speaker1 => speaker(1, false),
+            Self::Speaker2 => speaker(2, false),
+            Self::Speaker3 => speaker(3, false),
+            Self::SpeakerMuted => speaker(0, true),
         }
     }
 }

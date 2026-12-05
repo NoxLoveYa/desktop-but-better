@@ -4,15 +4,18 @@
 //! rounded translucent plate behind the item the pointer is on.
 //!
 //! ```text
-//! [Windows] Finder  Documents - Projects…                                 Fri 4 Dec 21:42  [bell]
-//!   logo    name    title (70 %, ellipsis)                                 clock            notification icon
+//! [Windows] Finder  Documents - Projects…                         [speaker]  Fri 4 Dec 21:42  [bell]
+//!   logo    name    title (70 %, ellipsis)                         volume     clock            notification icon
 //! ```
+//!
+//! The status items (M3: volume now; chevron, network and battery later) sit left of the clock, in the order of
+//! `visual-design.md` 4.
 //!
 //! [`compose`] turns the texts and the strip size into a [`Frame`]: the glyph boxes, one label per text and the click
 //! areas (which are also the plates), all in window pixels. Text widths come from a [`Measure`] (GDI in the shell, a
 //! fake in the tests), so the title is cut by an ellipsis before it reaches the clock.
 
-use dbb_win::text::TextStyle;
+use dbb_win::{glyph::Glyph, text::TextStyle};
 
 use crate::bar::{scale, Rect};
 
@@ -34,6 +37,8 @@ const LOGO_PX: i32 = 18;
 /// The smallest text of the bar at any `top_bar.scale`.
 pub const MIN_TEXT_PX: i32 = 12;
 const BELL_PX: i32 = 16;
+/// The speaker's box (the drawing inside it spans about 80 % of the side).
+const VOLUME_PX: i32 = 18;
 /// The smallest gap between the left group and the clock.
 const GROUP_GAP: i32 = 12;
 /// A title narrower than this is dropped instead of cut; the same for the app name.
@@ -48,6 +53,8 @@ pub enum Item {
     AppName,
     Clock,
     Bell,
+    /// The speaker: the wheel changes the volume, a click opens the volume popover.
+    Volume,
 }
 
 /// How wide a line of text is drawn.
@@ -72,6 +79,9 @@ pub struct Inputs {
     pub clock: String,
     /// `top_bar.notification_icon`.
     pub bell: bool,
+    /// The speaker the volume item shows (`crate::volume::glyph_for`); `None`: no volume item (the setting is off, or
+    /// there is no output device).
+    pub volume: Option<Glyph>,
 }
 
 /// One line of text: the image's top-left corner in window pixels and its style (with the width limit that cuts it).
@@ -99,6 +109,8 @@ pub struct Frame {
     pub clock: Option<Label>,
     /// The bell glyph's box (a square), window pixels.
     pub bell: Option<Rect>,
+    /// The speaker's box (a square), window pixels, and the glyph it shows.
+    pub volume: Option<(Rect, Glyph)>,
     /// Click and hover areas, left to right.
     pub areas: Vec<Area>,
 }
@@ -176,7 +188,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
     let Styles { name: name_style, text: text_style } = styles(i.dpi);
     let (edge, pad) = (s(EDGE), s(PAD_X));
-    let (logo_px, bell_px) = (s(LOGO_PX), s(BELL_PX));
+    let (logo_px, bell_px, volume_px) = (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX));
     let plate_inset = s(PLATE_INSET_Y).min(i.strip_h / 4);
     let plate = |left: i32, right: i32| Rect { left, top: plate_inset, right, bottom: i.strip_h - plate_inset };
     let glyph_box = |at: i32, px: i32| {
@@ -206,8 +218,15 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         right = left;
         label_at(left + pad, c, &i.clock, text_style, 1.0)
     });
+    // The status items left of the clock.
+    let volume = i.volume.map(|glyph| {
+        let left = right - volume_px - 2 * pad;
+        areas.push(Area { item: Item::Volume, rect: plate(left, right) });
+        right = left;
+        (glyph_box(left + pad, volume_px), glyph)
+    });
     // `right` is now the left edge of the right group (the window's right edge minus the edge when it is empty).
-    let limit = if bell.is_some() || clock_label.is_some() { right - s(GROUP_GAP) } else { i.window_w - edge };
+    let limit = if bell.is_some() || clock_label.is_some() || volume.is_some() { right - s(GROUP_GAP) } else { i.window_w - edge };
 
     // --- left group: logo, name, title ----------------------------------------------------------------------------
     let logo_plate = plate(edge, edge + logo_px + 2 * pad);
@@ -229,7 +248,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let title = title_text.map(|(text, p, style)| label_at(x, &p, &text, style, super::style::TITLE_OPACITY));
 
     areas.sort_by_key(|a| a.rect.left);
-    Frame { logo, name, title, clock: clock_label, bell, areas }
+    Frame { logo, name, title, clock: clock_label, bell, volume, areas }
 }
 
 /// A fitted text: the text, its measure at the width it gets, and the style that cuts it.
@@ -320,6 +339,7 @@ mod tests {
             title: Some("Documents".into()),
             clock: "Fri 4 Dec 21:42".into(),
             bell: true,
+            volume: None,
         }
     }
 
@@ -358,6 +378,41 @@ mod tests {
         assert_eq!(clock_plate.right, bell_plate.left);
         assert_eq!(clock_plate.width(), 105 + 14);
         assert_eq!(f.clock.unwrap().origin[0], (clock_plate.left + 7 - 2) as f32);
+    }
+
+    #[test]
+    fn the_volume_item_sits_left_of_the_clock() {
+        let f = frame(&Inputs { volume: Some(Glyph::Speaker2), ..inputs() });
+        let (clock, volume) = (f.area(Item::Clock).unwrap(), f.area(Item::Volume).unwrap());
+        // 18 + 2 * 7 wide, directly left of the clock's plate; the bell and the clock keep their places.
+        assert_eq!(volume, Rect { left: clock.left - 32, top: 2, right: clock.left, bottom: 35 });
+        let (glyph_box, glyph) = f.volume.unwrap();
+        assert_eq!(glyph, Glyph::Speaker2);
+        assert_eq!((glyph_box.width(), glyph_box.height()), (18, 18));
+        assert_eq!(glyph_box.left, volume.left + 7);
+        let without = frame(&inputs());
+        assert_eq!(f.area(Item::Clock), without.area(Item::Clock));
+        assert_eq!(f.area(Item::Bell), without.area(Item::Bell));
+        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
+        assert_eq!(items, [Item::Logo, Item::AppName, Item::Volume, Item::Clock, Item::Bell]);
+        assert!(without.volume.is_none() && without.area(Item::Volume).is_none());
+    }
+
+    #[test]
+    fn the_title_is_cut_before_the_volume_item() {
+        let long = "x".repeat(1000);
+        let f = frame(&Inputs { volume: Some(Glyph::Speaker3), title: Some(long), ..inputs() });
+        let title = f.title.as_ref().expect("a title with room is shown");
+        let width = Fake.image(&title.text, title.style).unwrap()[0];
+        let ink_end = title.origin[0] as i32 + width - TEXT_PAD;
+        assert!(ink_end + PAD_X + GROUP_GAP <= f.area(Item::Volume).unwrap().left, "{ink_end}");
+    }
+
+    #[test]
+    fn the_volume_item_alone_takes_the_far_edge() {
+        let f = frame(&Inputs { volume: Some(Glyph::Speaker0), bell: false, clock: String::new(), ..inputs() });
+        assert!(f.clock.is_none());
+        assert_eq!(f.area(Item::Volume).unwrap().right, 1920 - 8);
     }
 
     #[test]

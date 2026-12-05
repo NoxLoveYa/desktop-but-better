@@ -159,6 +159,11 @@ pub trait Content {
     fn time_changed(&mut self) -> Reply {
         Reply::IDLE
     }
+    /// Something outside the popup that it shows changed (the volume popover: the volume, the mute or the devices). The
+    /// content reads it again and says whether it must be drawn. Nothing by default.
+    fn external_changed(&mut self) -> Reply {
+        Reply::IDLE
+    }
     /// The pick that closed the popup opens another popup at once: the host then keeps the foreground away from the
     /// user's window (it would flip there and back) and the next popup returns it. Asked when the content closed it.
     fn hands_over(&self) -> bool {
@@ -186,6 +191,8 @@ enum Raw {
     TimeChanged,
     /// The GPU warm-up ended: windows that opened while it ran draw their overlay now.
     Redraw,
+    /// What the content shows changed outside (`Content::external_changed`).
+    External,
 }
 
 struct Host {
@@ -278,6 +285,13 @@ pub fn dismiss() {
 pub fn time_changed() {
     if is_open() {
         dispatch(Raw::TimeChanged);
+    }
+}
+
+/// Tells the open popup, if any, that what it shows changed outside it (the volume, from the audio worker's message).
+pub fn content_changed() {
+    if is_open() {
+        dispatch(Raw::External);
     }
 }
 
@@ -440,6 +454,7 @@ impl Host {
                 self.content.event(event)
             }
             Raw::TimeChanged => self.content.time_changed(),
+            Raw::External => self.content.external_changed(),
             Raw::Redraw => {
                 // A window with nothing owed costs a flag test.
                 for window in &mut self.windows {

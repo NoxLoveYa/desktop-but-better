@@ -197,6 +197,8 @@ pub struct TopBar {
     /// Window title next to the app name in the left island.
     pub window_title: bool,
     pub notification_icon: bool,
+    /// The volume status item (speaker icon, wheel, popover) in the right group.
+    pub volume: bool,
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -286,6 +288,7 @@ impl Default for TopBar {
             height_px: range::TOP_BAR_HEIGHT_PX.default as u32,
             window_title: true,
             notification_icon: true,
+            volume: true,
         }
     }
 }
