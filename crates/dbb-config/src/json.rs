@@ -402,6 +402,18 @@ mod tests {
     }
 
     #[test]
+    fn dock_monitor_names_are_primary_follow_and_all() {
+        for (name, want) in [("primary", DockMonitor::Primary), ("follow", DockMonitor::Follow), ("all", DockMonitor::All)] {
+            let p = parse(&format!(r#"{{"dock": {{"monitor": "{name}"}}}}"#)).unwrap();
+            assert_eq!((p.settings.dock.monitor, p.warnings.is_empty()), (want, true), "{name}");
+            assert_eq!(parse(&to_json(&p.settings)).unwrap().settings.dock.monitor, want, "{name} round trip");
+        }
+        let bad = parse(r#"{"dock": {"monitor": "both"}}"#).unwrap();
+        assert_eq!(bad.settings.dock.monitor, DockMonitor::Primary);
+        assert!(!bad.warnings.is_empty());
+    }
+
+    #[test]
     fn defaults_survive_a_round_trip() {
         let text = to_json(&Settings::default());
         let p = parse(&text).unwrap();

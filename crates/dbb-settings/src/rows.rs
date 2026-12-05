@@ -101,7 +101,7 @@ const SPACES: &[ChoiceOpt] = &[
     later("overlay", "Float over windows", "a later release"),
     later("autohide", "Hide automatically", "a later release"),
 ];
-const DOCK_MONITORS: &[ChoiceOpt] = &[opt("primary", "Primary monitor"), opt("follow", "Follows the cursor")];
+const DOCK_MONITORS: &[ChoiceOpt] = &[opt("primary", "Primary monitor"), opt("follow", "Follows the cursor"), opt("all", "Every monitor")];
 const HOVERS: &[ChoiceOpt] = &[
     opt("magnify", "Magnify"),
     opt("lift", "Lift"),

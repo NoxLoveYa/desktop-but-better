@@ -112,10 +112,11 @@ struct App {
     top_bars: Vec<BarWindow>,
     /// What the top bars show and do (W7b): front app, clock, hover, clicks.
     top: top_bar::TopBars,
-    dock: Option<BarWindow>,
+    /// One dock (`dock.monitor` = primary or follow) or one per monitor (`all`).
+    docks: Vec<BarWindow>,
     /// The window tracker (shell hook + WinEvents): the model of running apps for the dock and, later, the top bar.
     apps: Option<Tracker>,
-    /// The dock's content: items, icons, animations, input.
+    /// The docks' content: items and icons (shared), and per dock the animations and input.
     dock_ui: DockUi,
     fullscreen: HashMap<String, FullscreenState>,
     watchers: Watchers,
@@ -192,7 +193,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             a.dock_message(m, wp, lp);
         }),
         // Esc during a drag of a pinned icon (the hot key exists only then).
-        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(|a| a.dock_ui.cancel_drag(a.dock.as_mut())),
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(|a| a.dock_ui.cancel_drag(&mut a.docks)),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(|a| a.on_menu_open()),
         crate::menu::WM_APP_MENU => with_app(|a| a.on_menu_pick(wp.0 as u32)),
@@ -323,7 +324,7 @@ impl App {
     /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
     /// the top bar follows `front` from here (W7b).
     fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
-        let delta = self.dock_ui.on_message(self.dock.as_mut(), &mut self.apps, msg, wp.0, lp.0);
+        let delta = self.dock_ui.on_message(&mut self.docks, &mut self.apps, msg, wp.0, lp.0);
         if delta.front {
             self.sync_fronts();
         }
@@ -341,7 +342,7 @@ impl App {
     /// `UISettings.AnimationsEnabled` for the dock's animations.
     fn sync_animations(&mut self) {
         let on = self._system.as_ref().is_none_or(|s| s.snapshot().animations);
-        self.dock_ui.set_animations(self.dock.as_mut(), on);
+        self.dock_ui.set_animations(&mut self.docks, on);
     }
 
     fn start_bars(&mut self) {
@@ -384,7 +385,7 @@ impl App {
     /// Creates, moves and destroys bars until they are the ones the settings and the monitors ask for, then lays
     /// everything out.
     fn reconcile(&mut self) {
-        let wanted = monitors::wanted(&self.monitors, &self.policy(), self.dock.as_ref().map(|d| d.device.as_str()));
+        let wanted = monitors::wanted(&self.monitors, &self.policy(), self.docks.first().map(|d| d.device.as_str()));
 
         let (keep, gone): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.top_bars).into_iter().partition(|b| wanted.top_bars.contains(&b.device));
@@ -400,24 +401,40 @@ impl App {
             }
         }
 
-        match (&wanted.dock, self.dock.take()) {
-            (None, Some(old)) => self.retire(old),
-            (Some(device), None) => self.dock = self.create_bar(Kind::Dock, device),
-            (Some(device), Some(mut dock)) => {
-                if &dock.device != device {
-                    if let Some(m) = self.monitors.iter().find(|m| &m.device == device) {
-                        log::info!("dock moves from {} to {}", dock.device, device);
-                        let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
-                        placement::move_to(&mut dock, m, &self.settings.dock, dpi);
-                    }
-                }
-                self.dock = Some(dock);
-            }
-            (None, None) => {}
-        }
+        self.reconcile_docks(&wanted.docks);
         self.layout_all();
         // The bars (or their monitors) changed: read the wallpaper under every strip.
         self.top.request_wallpaper();
+    }
+
+    /// Docks on the wanted devices. A dock whose monitor is no longer wanted takes over a wanted monitor that has none:
+    /// it only moves and stays registered (S1b); otherwise docks are created, and those left over retire
+    /// (`ABM_REMOVE`).
+    fn reconcile_docks(&mut self, wanted: &[String]) {
+        let have: Vec<String> = self.docks.iter().map(|d| d.device.clone()).collect();
+        let plan = monitors::plan_docks(&have, wanted);
+        let mut old = std::mem::take(&mut self.docks);
+        let mut docks: Vec<BarWindow> = Vec::new();
+        for device in wanted {
+            let take = |old: &mut Vec<BarWindow>, from: &str| old.iter().position(|d| d.device == from).map(|i| old.remove(i));
+            if plan.keep.contains(device) {
+                docks.extend(take(&mut old, device));
+            } else if let Some((from, _)) = plan.moves.iter().find(|(_, to)| to == device) {
+                let (Some(mut dock), Some(m)) = (take(&mut old, from), self.monitors.iter().find(|m| &m.device == device)) else { continue };
+                log::info!("dock moves from {from} to {device}");
+                let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
+                placement::move_to(&mut dock, m, &self.settings.dock, dpi);
+                docks.push(dock);
+            } else {
+                log::info!("dock on {device}");
+                docks.extend(self.create_bar(Kind::Dock, device));
+            }
+        }
+        for gone in old {
+            log::info!("dock on {} goes away", gone.device);
+            self.retire(gone);
+        }
+        self.docks = docks;
     }
 
     fn create_bar(&mut self, kind: Kind, device: &str) -> Option<BarWindow> {
@@ -442,8 +459,9 @@ impl App {
                 g.bar_removed(bar.hwnd());
             }
         }
-        if bar.kind() == Kind::TopBar {
-            self.top.forget(&bar.device);
+        match bar.kind() {
+            Kind::TopBar => self.top.forget(&bar.device),
+            Kind::Dock => self.dock_ui.forget(bar.hwnd()),
         }
         drop(bar); // ABM_REMOVE, then the glass tree, then the windows
         self.publish_registered();
@@ -457,10 +475,11 @@ impl App {
                 hung |= self.top.layout(bar, m, &self.settings) == Placed::ExplorerHung;
             }
         }
-        if let Some(dock) = &mut self.dock {
+        // The items and settings are made once; every dock lays itself out from them.
+        self.dock_ui.prepare(&self.settings.dock, self.apps.as_ref().map(Tracker::model));
+        for dock in &mut self.docks {
             if let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) {
-                let model = self.apps.as_ref().map(Tracker::model);
-                hung |= self.dock_ui.layout(dock, m, &self.settings.dock, self.settings.dock.scale, model) == Placed::ExplorerHung;
+                hung |= self.dock_ui.layout(dock, m) == Placed::ExplorerHung;
             }
         }
         if hung {
@@ -474,7 +493,7 @@ impl App {
     /// `DBB_APPBAR_ADD` for bars that just registered, `DBB_APPBAR_DEL` for bars that stopped reserving.
     fn sync_guard(&mut self) {
         let guard = self.guard.as_ref();
-        for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let registered = bar.appbar.is_registered();
             if bar.reserves && registered && !bar.announced {
                 if let Some(g) = guard {
@@ -496,7 +515,7 @@ impl App {
             *list = self
                 .top_bars
                 .iter()
-                .chain(self.dock.iter())
+                .chain(self.docks.iter())
                 .filter(|b| b.appbar.is_registered())
                 .map(BarWindow::hwnd)
                 .collect();
@@ -504,7 +523,7 @@ impl App {
     }
 
     fn our_windows(&self) -> Vec<isize> {
-        self.top_bars.iter().chain(self.dock.iter()).flat_map(BarWindow::hwnds).collect()
+        self.top_bars.iter().chain(self.docks.iter()).flat_map(BarWindow::hwnds).collect()
     }
 
     fn restart_watchers(&mut self) {
@@ -514,7 +533,7 @@ impl App {
 
     /// Bars of a monitor with a fullscreen app are out of topmost; all others topmost.
     fn apply_z_order(&mut self) {
-        for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
             bar.set_topmost(!hidden);
         }
@@ -547,7 +566,7 @@ impl App {
     /// Explorer restarted: it forgot every app bar. `ABM_NEW` again for all of them, then the same strips.
     fn on_taskbar_created(&mut self) {
         log::info!("TaskbarCreated: registering the bars again");
-        for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.appbar.forget();
         }
         self.dock_message(dock_wm::TASKBAR, WPARAM(0), LPARAM(0));
@@ -597,9 +616,9 @@ impl App {
     /// after every reconcile and every fullscreen re-evaluation.
     fn update_follow(&mut self) {
         let fullscreen = self.fullscreen.values().any(FullscreenState::hidden);
-        let want = follow::wanted(&self.settings.dock, self.monitors.len(), self.dock.is_some(), fullscreen);
+        let want = follow::wanted(&self.settings.dock, self.monitors.len(), !self.docks.is_empty(), fullscreen);
         // Where the dock is, or is heading to while it slides.
-        let home = self.dock.as_ref().and_then(|d| {
+        let home = self.docks.first().and_then(|d| {
             let device = self.dock_ui.sliding_to().unwrap_or(&d.device);
             self.monitor(device).map(|m| m.handle)
         });
@@ -647,7 +666,7 @@ impl App {
             Due::Rearm(ms) => self.apply_follow_wake(dbb_win::cursor_monitor::Wake::Arm(ms)),
             Due::Move(handle) => {
                 let target = self.monitors.iter().find(|m| m.handle == handle).cloned();
-                if let (Some(dock), Some(to)) = (self.dock.as_mut(), target) {
+                if let (Some(dock), Some(to)) = (self.docks.first_mut(), target) {
                     log::info!("dock follows the cursor to {}", to.device);
                     self.dock_ui.move_to(dock, &to);
                     self.apply_z_order();
@@ -683,12 +702,12 @@ impl App {
         self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot));
         log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
         let look = self.look();
-        for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.apply_system(look);
         }
         // The text and plate colours follow the scheme.
         self.top.refresh(&mut self.top_bars, &self.settings);
-        self.dock_ui.on_look(self.dock.as_mut());
+        self.dock_ui.on_look(&mut self.docks);
         self.sync_animations();
     }
 
@@ -710,7 +729,7 @@ impl App {
             return;
         }
         // Not a top bar's window: the dock's.
-        self.dock_ui.on_forwarded(self.dock.as_mut(), window, msg, lp);
+        self.dock_ui.on_forwarded(&mut self.docks, window, msg, lp);
     }
 
     /// The window model changed its front apps or titles (`Delta::front`) or bars were laid out: every top bar shows the
@@ -772,11 +791,11 @@ impl App {
         }
         if plan.look {
             let look = self.look();
-            for bar in self.top_bars.iter_mut().chain(self.dock.iter_mut()) {
+            for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
                 bar.set_look(look);
             }
             self.top.refresh(&mut self.top_bars, &self.settings);
-            self.dock_ui.on_look(self.dock.as_mut());
+            self.dock_ui.on_look(&mut self.docks);
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
@@ -806,7 +825,7 @@ impl App {
         for bar in std::mem::take(&mut self.top_bars) {
             self.retire(bar);
         }
-        if let Some(dock) = self.dock.take() {
+        for dock in std::mem::take(&mut self.docks) {
             self.retire(dock);
         }
         crate::glass_window::release();
@@ -943,7 +962,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         monitors: Vec::new(),
         top_bars: Vec::new(),
         top: top_bar::TopBars::new(),
-        dock: None,
+        docks: Vec::new(),
         apps: None,
         dock_ui: DockUi::new(hwnd.0 as isize),
         fullscreen: HashMap::new(),

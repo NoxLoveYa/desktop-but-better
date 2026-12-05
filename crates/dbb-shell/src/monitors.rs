@@ -108,7 +108,8 @@ pub struct Policy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub top_bars: Vec<String>,
-    pub dock: Option<String>,
+    /// One device for `primary` and `follow`, every monitor for `all`.
+    pub docks: Vec<String>,
 }
 
 fn primary(monitors: &[MonitorDesc]) -> Option<&MonitorDesc> {
@@ -116,8 +117,8 @@ fn primary(monitors: &[MonitorDesc]) -> Option<&MonitorDesc> {
 }
 
 /// A top bar on every monitor (`monitors = all`) or on the primary one; one dock on the primary monitor, or
-/// (`dock.monitor = follow`) where it is now while that monitor exists. A dock whose monitor is gone goes to the
-/// primary monitor.
+/// (`dock.monitor = follow`) where it is now while that monitor exists, or (`dock.monitor = all`) one on every
+/// monitor. A dock whose monitor is gone goes to the primary monitor (`follow`, `primary`).
 pub fn wanted(monitors: &[MonitorDesc], policy: &Policy, dock_now: Option<&str>) -> Wanted {
     let Some(prim) = primary(monitors) else { return Wanted::default() };
     let top_bars = if !policy.top_bar_enabled {
@@ -128,11 +129,43 @@ pub fn wanted(monitors: &[MonitorDesc], policy: &Policy, dock_now: Option<&str>)
             Monitors::Primary => vec![prim.device.clone()],
         }
     };
-    let dock = policy.dock_enabled.then(|| match (policy.dock_monitor, dock_now) {
-        (DockMonitor::Follow, Some(d)) if monitors.iter().any(|m| m.device == d) => d.to_string(),
-        _ => prim.device.clone(),
-    });
-    Wanted { top_bars, dock }
+    let docks = match (policy.dock_enabled, policy.dock_monitor, dock_now) {
+        (false, ..) => Vec::new(),
+        (true, DockMonitor::All, _) => monitors.iter().map(|m| m.device.clone()).collect(),
+        (true, DockMonitor::Follow, Some(d)) if monitors.iter().any(|m| m.device == d) => vec![d.to_string()],
+        _ => vec![prim.device.clone()],
+    };
+    Wanted { top_bars, docks }
+}
+
+/// What to do with the dock bars that exist (`have`, by device) to reach the ones wanted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DockPlan {
+    /// The bar of a device that is wanted and has one stays.
+    pub keep: Vec<String>,
+    /// A bar of a device that is no longer wanted takes over a wanted device without one: it only moves, and stays
+    /// registered (S1b: one `QUERYPOS` + `SETPOS` on the new monitor). `(from, to)`.
+    pub moves: Vec<(String, String)>,
+    /// Wanted devices that get a new bar.
+    pub create: Vec<String>,
+    /// Bars of devices that are not wanted and have nobody to take their place: `ABM_REMOVE`, destroyed.
+    pub retire: Vec<String>,
+}
+
+/// Pairs the unwanted bars with the wanted devices that have none (a dock that changes monitor keeps its
+/// registration), creates the rest and retires what is left over. Order follows `have` and `wanted`.
+pub fn plan_docks(have: &[String], wanted: &[String]) -> DockPlan {
+    let keep: Vec<String> = wanted.iter().filter(|d| have.contains(d)).cloned().collect();
+    let mut orphans = have.iter().filter(|d| !wanted.contains(d));
+    let mut plan = DockPlan { keep, ..DockPlan::default() };
+    for to in wanted.iter().filter(|d| !have.contains(d)) {
+        match orphans.next() {
+            Some(from) => plan.moves.push((from.clone(), to.clone())),
+            None => plan.create.push(to.clone()),
+        }
+    }
+    plan.retire = orphans.cloned().collect();
+    plan
 }
 
 /// `--only-monitor` (standalone, for development): the one monitor that gets bars; the others are ignored.
@@ -279,7 +312,41 @@ mod tests {
     fn a_top_bar_per_monitor_and_one_dock_on_the_primary() {
         let w = wanted(&two(), &ALL, None);
         assert_eq!(w.top_bars, ["D1", "D2"]);
-        assert_eq!(w.dock.as_deref(), Some("D1"));
+        assert_eq!(w.docks, ["D1"]);
+    }
+
+    #[test]
+    fn dock_monitor_all_wants_a_dock_on_every_monitor_and_follow_or_primary_one() {
+        let all = Policy { dock_monitor: DockMonitor::All, ..ALL };
+        assert_eq!(wanted(&two(), &all, None).docks, ["D1", "D2"]);
+        assert_eq!(wanted(&two(), &all, Some("D2")).docks, ["D1", "D2"], "where the dock was does not matter");
+        let three = vec![m("D1", 0, 2560, 96, true), m("D2", -2560, 0, 96, false), m("D3", 2560, 5120, 144, false)];
+        assert_eq!(wanted(&three, &all, None).docks, ["D1", "D2", "D3"], "hot-plug adds a dock");
+        assert_eq!(wanted(&[two()[0].clone()], &all, None).docks, ["D1"], "unplug removes one");
+        assert_eq!(wanted(&two(), &Policy { dock_enabled: false, ..all }, None).docks, Vec::<String>::new());
+        // `--only-monitor` leaves one monitor: one dock.
+        assert_eq!(wanted(&restrict(two(), Some(&Only::Secondary)), &all, None).docks, ["D2"]);
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_dock_plan_keeps_moves_creates_and_retires() {
+        let plan = |have: &[&str], want: &[&str]| plan_docks(&names(have), &names(want));
+        // primary -> all: the dock stays, one is created.
+        assert_eq!(plan(&["D1"], &["D1", "D2"]), DockPlan { keep: names(&["D1"]), create: names(&["D2"]), ..Default::default() });
+        // all -> primary: the second dock goes (ABM_REMOVE).
+        assert_eq!(plan(&["D1", "D2"], &["D1"]), DockPlan { keep: names(&["D1"]), retire: names(&["D2"]), ..Default::default() });
+        // follow / a new primary: the one bar only moves and stays registered.
+        assert_eq!(plan(&["D1"], &["D2"]), DockPlan { moves: vec![("D1".into(), "D2".into())], ..Default::default() });
+        // all -> follow with the dock on the second monitor: the first bar goes, the second stays.
+        assert_eq!(plan(&["D1", "D2"], &["D2"]), DockPlan { keep: names(&["D2"]), retire: names(&["D1"]), ..Default::default() });
+        // Nothing changes: nothing to do. No docks wanted: all retire.
+        assert_eq!(plan(&["D1", "D2"], &["D1", "D2"]), DockPlan { keep: names(&["D1", "D2"]), ..Default::default() });
+        assert_eq!(plan(&["D1", "D2"], &[]), DockPlan { retire: names(&["D1", "D2"]), ..Default::default() });
+        assert_eq!(plan(&[], &["D1", "D2"]), DockPlan { create: names(&["D1", "D2"]), ..Default::default() });
     }
 
     #[test]
@@ -294,12 +361,12 @@ mod tests {
     fn the_dock_of_a_removed_monitor_goes_to_the_primary_monitor() {
         let follow = Policy { dock_monitor: DockMonitor::Follow, ..ALL };
         // Follow keeps the dock where it is while its monitor exists...
-        assert_eq!(wanted(&two(), &follow, Some("D2")).dock.as_deref(), Some("D2"));
+        assert_eq!(wanted(&two(), &follow, Some("D2")).docks, ["D2"]);
         // ...and `primary` always puts it on the primary monitor...
-        assert_eq!(wanted(&two(), &ALL, Some("D2")).dock.as_deref(), Some("D1"));
+        assert_eq!(wanted(&two(), &ALL, Some("D2")).docks, ["D1"]);
         // ...and when its monitor is unplugged it falls back to the primary one.
         let one = vec![m("D1", 0, 2560, 96, true)];
-        assert_eq!(wanted(&one, &follow, Some("D2")).dock.as_deref(), Some("D1"));
+        assert_eq!(wanted(&one, &follow, Some("D2")).docks, ["D1"]);
     }
 
     #[test]
@@ -313,7 +380,7 @@ mod tests {
         // On the secondary monitor alone the "primary" fallback puts the dock and the one top bar there.
         let w = wanted(&restrict(two(), Some(&Only::Secondary)), &ALL, None);
         assert_eq!(w.top_bars, ["D2"]);
-        assert_eq!(w.dock.as_deref(), Some("D2"));
+        assert_eq!(w.docks, ["D2"]);
     }
 
     #[test]
@@ -330,7 +397,7 @@ mod tests {
         let mut swapped = two();
         swapped[0].primary = false;
         swapped[1].primary = true;
-        assert_eq!(wanted(&swapped, &ALL, Some("D1")).dock.as_deref(), Some("D2"));
+        assert_eq!(wanted(&swapped, &ALL, Some("D1")).docks, ["D2"]);
         assert_eq!(wanted(&[], &ALL, None), Wanted::default());
     }
 }

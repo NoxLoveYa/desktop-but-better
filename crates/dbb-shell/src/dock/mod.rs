@@ -210,6 +210,21 @@ mod tests {
     }
 
     #[test]
+    fn every_dock_has_the_strip_and_window_of_its_own_monitor() {
+        // `dock.monitor = all`: two monitors with another scale, each dock sized and centred for its own.
+        let d = dock();
+        let (thin, thick) = (strip_thickness(&d, crate::bar::ui_dpi(96, d.scale)), strip_thickness(&d, crate::bar::ui_dpi(144, d.scale)));
+        assert!(thick > thin, "{thin} {thick}");
+        let a = Rect { left: 0, top: 1440 - thin, right: 2560, bottom: 1440 };
+        let b = Rect { left: -1920, top: 1080 - thick, right: 0, bottom: 1080 };
+        let (wa, wb) = (window_rect(a, &metrics(&d, crate::bar::ui_dpi(96, d.scale), 6)), window_rect(b, &metrics(&d, crate::bar::ui_dpi(144, d.scale), 6)));
+        assert_eq!((wa.bottom, wb.bottom), (1440, 1080), "each window ends at the bottom of its own strip");
+        // Centred on its own monitor, give or take the pixel of an odd difference.
+        assert!((wa.left + wa.right - 2560).abs() <= 1 && (wb.left + wb.right + 1920).abs() <= 1);
+        assert!(wb.width() > wa.width(), "the denser monitor gets bigger icons");
+    }
+
+    #[test]
     fn the_glass_is_sized_by_padding_icons_and_gaps() {
         let m = metrics(&dock(), 96, 6);
         assert_eq!(m.glass_w, 2 * 12 + 6 * 56 + 5 * 8);

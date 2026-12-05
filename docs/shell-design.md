@@ -169,7 +169,9 @@ Only one autohide app bar per edge.
   dock** with all apps (pinned + running on any monitor). M1: the dock sits on the primary monitor (`dock.monitor =
   "primary"`). M1.5 (W13): `"follow"` moves it to the cursor's monitor after a 350 ms dwell, with a slide out and in
   (about 200 ms each); its app-bar strip moves with it (one `ABM_SETPOS` on the new monitor, S1b), so maximised windows
-  on both monitors resize once. If the dock's monitor disappears, the dock goes to the primary monitor.
+  on both monitors resize once. If the dock's monitor disappears, the dock goes to the primary monitor. `"all"`: one
+  dock per monitor (each its own bar, strip, magnification, label and menus; same items on all; one frame clock; a
+  drag-reorder on any dock writes `dock.pinned` once). Hot-plug adds or removes docks; the cursor source is off.
 - Cursor-monitor source for `follow` (W13, decided after spike S1c): raw mouse input (`RIDEV_INPUTSINK`) on a
   message-only window of the UI thread (`dbb_win::cursor_monitor::CursorWake`). It is idle-free: 0 wake-ups with the
   mouse still. The WinEvent hook on `OBJID_CURSOR` was the first choice but cannot be filtered at the source and woke
@@ -417,7 +419,7 @@ applies the difference. No polling.
 | `top_bar.enabled`, `top_bar.height_px` | true, 37 | 24..64 | no |
 | `dock.enabled`, `dock.height_px`, `dock.icon_px` | true, 79, 56 | 40..128, 24..112 | no |
 | `dock.space` | `"reserve"` | reserve \| overlay \| autohide (M3) | no |
-| `dock.monitor` | `"primary"` (M1), `"follow"` (from M1.5) | primary \| follow | no |
+| `dock.monitor` | `"primary"` (M1), `"follow"` (from M1.5) | primary \| follow \| all (a dock on every monitor) | no |
 | `dock.hover_effect` | `"magnify"` | magnify \| lift \| grow \| none | Magnification on/off (magnify ↔ none) |
 | `dock.magnification` | 1.6 [U: tune] | 1.1..2.0 (max scale) | no |
 | `dock.label`, `dock.show_running` | true, true | bool | no |

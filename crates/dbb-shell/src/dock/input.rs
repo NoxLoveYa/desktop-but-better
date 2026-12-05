@@ -227,11 +227,6 @@ impl State {
         }
     }
 
-    /// Forgets everything (the dock was rebuilt under the cursor).
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     /// The list of icons changed: an index may point at another icon now.
     pub fn items_changed(&mut self) {
         self.hover = None;

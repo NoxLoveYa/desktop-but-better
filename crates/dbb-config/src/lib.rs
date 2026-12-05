@@ -132,6 +132,8 @@ choice_enum! {
     DockMonitor {
         Primary => "primary",
         Follow => "follow",
+        /// One dock on every monitor.
+        All => "all",
     } default Primary
 }
 

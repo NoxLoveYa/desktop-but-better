@@ -86,7 +86,7 @@ Windows glyph box 14, bell 12); dock glass 48 tall (the layout DPI 57.6 rounds t
 | Top bar | **On every monitor** | |
 | App name on each top bar | **The front app on that monitor** (the most recently active window whose monitor is this one) | Needs a per-monitor "last active" in the app model |
 | Dock | **One dock that follows the cursor** to the monitor it is on | **Trigger:** the cursor stays on another monitor for **350 ms** (a dwell timer started on the monitor change, cancelled if the cursor leaves; event-driven from the low-level mouse position we already get, no polling) [U: source of cursor-monitor changes without a mouse hook: to be decided in planning]. **Transition:** an animation: the dock slides down off the old monitor and up onto the new one (about 200 ms each, ease-out) [timings to tune]. **Screen space:** the strip is **reserved only on the dock's current monitor**; maximised windows on the old and new monitor resize when it moves (accepted by the owner) |
-| Apps in the dock | **All apps** (pinned + every running app, any monitor) | |
+| Apps in the dock | **All apps** (pinned + every running app, any monitor) | With `dock.monitor = "all"` (owner, 2026-12-05) there is a dock on every monitor, each with its own strip; all show the same apps |
 | Fullscreen app | **Hide the bars on that monitor only** | As `shell-design.md` §4.4 |
 | Dock edge | **Bottom only** | |
 | First start (no pins) | **Import the Windows taskbar pins** | Pinned shortcuts are `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar` [U on Windows 11; packaged-app pins may live elsewhere] |

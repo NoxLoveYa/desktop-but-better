@@ -2,6 +2,15 @@
 //! input rules and the `GlassWindow` together. [`DockUi`] is owned by `app.rs`, which routes the `wm::*` messages to
 //! [`DockUi::on_message`] and calls [`DockUi::layout`] where it used to call `placement::layout`.
 //!
+//! # One dock or one per monitor
+//!
+//! `dock.monitor = all` puts a dock on every monitor. [`DockUi`] holds what they share, computed once: the one frame
+//! clock, the icon cache, the running apps and the items list ([`Shared`]); and one [`View`] per dock bar: the geometry
+//! of its monitor, its animations (spring, press, bounce, slide), hover, label, drag and input region. A view is made
+//! on the first layout of its bar and dropped with it ([`DockUi::forget`]). Everything a view does to the items (the
+//! drop of a drag writes `dock.pinned`) goes through `Shared`; the other views copy the new items on their next step
+//! ([`DockUi::sync_views`]), so a reorder on any dock shows on all of them.
+//!
 //! # Frames
 //!
 //! Mouse moves and model changes only set **numbers**: per icon a target value (a spring in the [`Animator`]), a press
@@ -10,14 +19,16 @@
 //! sets the glass and the quads and calls `GlassWindow::draw`: sprite and overlay change in the same turn (S1a-2). The
 //! sprite stays at the widest size (`set_glass_bounds`) and only its clip follows. Text and icons are prepared before
 //! the tick: the label is rasterised when the hover changes, an icon when its image arrives. With
-//! `AnimationsEnabled` off, or no clock, the animator jumps to the end values and the handlers draw at once.
+//! `AnimationsEnabled` off, or no clock, the animator jumps to the end values and the handlers draw at once. One frame
+//! message advances every dock's animator that runs and draws only those docks.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Mutex;
 
-use dbb_config::{Dock, HoverEffect};
+use dbb_config::{Dock, HoverEffect, Pin};
 use dbb_glass::{Alpha, RectF};
-use dbb_win::frame_clock::{FrameClock, FrameClockOptions};
+use dbb_win::frame_clock::{Frame as ClockFrame, FrameClock, FrameClockOptions};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
@@ -56,22 +67,24 @@ fn anim_id(hash: u64, kind: u64) -> AnimId {
     AnimId((hash & !3) | kind)
 }
 
-/// The frame clock, or nothing when it could not be made (the animator is then off: values jump).
-struct Clock(Option<FrameClock>);
+/// The frame clock, or nothing when it could not be made (the animators are then off: values jump). One for all docks:
+/// every dock's animator holds it while it runs (the clock counts the holds).
+#[derive(Clone)]
+struct Clock(Rc<Option<FrameClock>>);
 
 impl ClockControl for Clock {
     fn acquire(&self) {
-        if let Some(c) = &self.0 {
+        if let Some(c) = &*self.0 {
             c.acquire();
         }
     }
     fn release(&self) {
-        if let Some(c) = &self.0 {
+        if let Some(c) = &*self.0 {
             c.release();
         }
     }
     fn ack(&self) {
-        if let Some(c) = &self.0 {
+        if let Some(c) = &*self.0 {
             c.ack();
         }
     }
@@ -151,13 +164,57 @@ pub fn icon_request_px(g: &Geometry) -> u32 {
     ((g.params.icon * top).ceil() as u32).clamp(16, 256)
 }
 
-pub struct DockUi {
-    app_hwnd: isize,
-    animator: Animator<Clock>,
+/// What every dock shares, computed once: the icon cache, the settings the items come from, the running apps and the
+/// items built from them.
+struct Shared {
     icons: IconCache,
     settings: Dock,
     /// The running apps, from the model.
     apps: Vec<AppInfo>,
+    /// Pinned apps, divider, running apps.
+    slots: Vec<Slot>,
+    /// A drag was dropped in a new order: the other docks have not seen it yet.
+    reordered: bool,
+}
+
+impl Shared {
+    fn rebuild(&mut self) {
+        self.slots = items::build(&self.settings.pinned, &self.apps, self.settings.show_running);
+    }
+
+    /// The drop of a drag: `pins` are the order that was saved.
+    fn set_pins(&mut self, pins: Vec<Pin>) {
+        self.settings.pinned = pins;
+        self.rebuild();
+        self.reordered = true;
+    }
+}
+
+/// The docks: what they share and one view per dock bar. Owned by `app.rs`, which keeps the bars (`BarWindow`) and
+/// hands them in; a view finds its bar by window handle.
+pub struct DockUi {
+    app_hwnd: isize,
+    clock: Clock,
+    shared: Shared,
+    views: Vec<View>,
+    /// `UISettings.AnimationsEnabled` (the views made later start with it).
+    animations: bool,
+}
+
+/// The view of the bar `bar` and that bar, for every view that has one.
+fn each(views: &mut [View], bars: &mut [BarWindow], mut f: impl FnMut(&mut View, &mut BarWindow)) {
+    for v in views {
+        if let Some(b) = bars.iter_mut().find(|b| b.hwnd() == v.bar) {
+            f(v, b);
+        }
+    }
+}
+
+/// One dock: its monitor, window, animations and input.
+struct View {
+    app_hwnd: isize,
+    animator: Animator<Clock>,
+    settings: Dock,
     slots: Vec<Slot>,
     kinds: Vec<Kind>,
     geom: Option<Geometry>,
@@ -205,24 +262,212 @@ impl DockUi {
                 None
             }
         };
-        let mut animator = Animator::new(Clock(clock));
-        if animator.clock().0.is_none() {
-            animator.set_enabled(false);
-        }
         glass_window::set_input_message(wm::INPUT);
         Self {
             app_hwnd,
+            clock: Clock(Rc::new(clock)),
+            shared: Shared {
+                icons: IconCache::new(Notify { hwnd: app_hwnd, msg: wm::ICONS }),
+                settings: Dock::default(),
+                apps: Vec::new(),
+                slots: Vec::new(),
+                reordered: false,
+            },
+            views: Vec::new(),
+            animations: true,
+        }
+    }
+
+    /// Before the docks are laid out (once per pass, whatever their number): the settings and the apps the items come
+    /// from, and the items built from them.
+    pub fn prepare(&mut self, settings: &Dock, model: Option<&Model>) {
+        self.shared.settings = settings.clone();
+        if let Some(m) = model {
+            self.shared.apps = m.apps();
+        }
+        self.shared.rebuild();
+    }
+
+    /// Reserves the strip of `bar`, sizes and places its window for the items and settings of [`DockUi::prepare`], and
+    /// draws. Everything is laid out at the monitor's DPI times `dock.scale` (`bar::ui_dpi`). Called for every dock on
+    /// every relayout (settings, monitor, explorer); the first call of a bar makes its view.
+    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc) -> Placed {
+        let at = match self.views.iter().position(|v| v.bar == bar.hwnd()) {
+            Some(i) => i,
+            None => {
+                self.views.push(View::new(self.app_hwnd, self.clock.clone(), self.animations, bar));
+                self.views.len() - 1
+            }
+        };
+        let placed = self.views[at].layout(&mut self.shared, bar, monitor);
+        self.retain_icons();
+        placed
+    }
+
+    /// The bar is going away: its view goes with it.
+    pub fn forget(&mut self, bar: isize) {
+        if let Some(i) = self.views.iter().position(|v| v.bar == bar) {
+            // A drag in the bar that goes: its Esc hot key goes too.
+            let _ = self.views.remove(i).end_drag(false);
+        }
+        self.retain_icons();
+    }
+
+    /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
+    fn retain_icons(&mut self) {
+        let sizes: Vec<u32> = self.views.iter().map(|v| v.icon_px).filter(|&px| px != 0).collect();
+        if !sizes.is_empty() {
+            self.shared.icons.retain_px(&sizes);
+        }
+    }
+
+    /// The device the dock is moving to while it slides, `None` at rest (`follow` has the one dock).
+    pub fn sliding_to(&self) -> Option<&str> {
+        self.views.first().and_then(View::sliding_to)
+    }
+
+    /// `follow`: moves the one dock to monitor `to` (see [`View::move_to`]).
+    pub fn move_to(&mut self, bar: &mut BarWindow, to: &MonitorDesc) {
+        if let Some(v) = self.views.iter_mut().find(|v| v.bar == bar.hwnd()) {
+            v.move_to(&mut self.shared, bar, to);
+        }
+    }
+
+    /// Every dock but the one that changed the items takes them (a reorder shows on all docks).
+    fn sync_views(&mut self, bars: &mut [BarWindow]) {
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| v.apps_changed(sh, b));
+        self.retain_icons();
+    }
+
+    /// Esc during a drag (or any other cancel from outside): the dragged icon slides back.
+    pub fn cancel_drag(&mut self, bars: &mut [BarWindow]) {
+        each(&mut self.views, bars, |v, b| v.cancel_drag(b));
+    }
+
+    /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going (every dock).
+    pub fn set_animations(&mut self, bars: &mut [BarWindow], on: bool) {
+        self.animations = on;
+        let on = on && self.clock.0.is_some();
+        each(&mut self.views, bars, |v, b| v.set_animations(b, on));
+    }
+
+    /// The look (scheme, theme) changed: the text and indicator colours follow it.
+    pub fn on_look(&mut self, bars: &mut [BarWindow]) {
+        each(&mut self.views, bars, |v, b| v.render(b.glass()));
+    }
+
+    /// A mouse message of an input window that the top bars did not take (`app.rs` resolves the coalesced move):
+    /// `window` is the input window, `msg` the mouse message, `lparam` its position. The dock that owns the window
+    /// takes it.
+    pub fn on_forwarded(&mut self, bars: &mut [BarWindow], window: u32, msg: u32, lparam: isize) {
+        let Some(m) = input::decode(msg, lparam) else { return };
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| {
+            if v.input_hwnd == window {
+                v.on_mouse(sh, b, m);
+            }
+        });
+        // The drop of a drag changed the items (and `dock.pinned`): the other docks follow.
+        if std::mem::take(&mut self.shared.reordered) {
+            self.sync_views(bars);
+        }
+    }
+
+    /// Everything the dock hears: `wm::*` messages. Returns what the tracker changed, so the top bar can follow
+    /// `Delta::front` from the same turn.
+    pub fn on_message(&mut self, bars: &mut [BarWindow], tracker: &mut Option<Tracker>, msg: u32, wparam: usize, lparam: isize) -> Delta {
+        match msg {
+            wm::FRAME => {
+                self.on_frame(bars, wparam, lparam);
+                Delta::default()
+            }
+            wm::APPS => self.tracker_step(bars, tracker, Tracker::process),
+            wm::TIMER => {
+                // SAFETY: our own window and timer id.
+                let _ = unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_STARTING) };
+                self.tracker_step(bars, tracker, Tracker::on_deadline)
+            }
+            wm::TASKBAR => self.tracker_step(bars, tracker, Tracker::on_taskbar_created),
+            wm::LAUNCHED => {
+                let mut delta = Delta::default();
+                for id in take_launched() {
+                    delta.merge(self.tracker_step(bars, tracker, |t| t.launched(id)));
+                }
+                delta
+            }
+            wm::ICONS => {
+                if !self.shared.icons.pump().is_empty() {
+                    let sh = &mut self.shared;
+                    each(&mut self.views, bars, |v, b| v.on_icons(sh, b));
+                }
+                Delta::default()
+            }
+            _ => Delta::default(),
+        }
+    }
+
+    /// One frame of the shared clock: acknowledged once, then every dock that animates advances and draws; the others
+    /// do nothing.
+    fn on_frame(&mut self, bars: &mut [BarWindow], wparam: usize, lparam: isize) {
+        self.clock.ack();
+        let target = ClockFrame::from_message(WPARAM(wparam), LPARAM(lparam)).target;
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| {
+            if v.animator.is_animating() {
+                v.on_frame(sh, b, target);
+            }
+        });
+    }
+
+    /// Arms the one-shot timer for the end of the next `starting` state, or cancels it.
+    fn arm_timer(&self, tracker: &Tracker) {
+        let hwnd = Some(HWND(self.app_hwnd as *mut _));
+        match tracker.next_timeout_ms() {
+            // SAFETY: our own window and timer id; setting the same id again restarts it.
+            Some(ms) => unsafe {
+                SetTimer(hwnd, wm::TIMER_STARTING, ms, None);
+            },
+            // SAFETY: as above.
+            None => unsafe {
+                let _ = KillTimer(hwnd, wm::TIMER_STARTING);
+            },
+        }
+    }
+
+    /// Runs one step of the tracker (`f`), takes the apps when the dock's view changed (once, for all docks), re-arms
+    /// the timer.
+    fn tracker_step(&mut self, bars: &mut [BarWindow], tracker: &mut Option<Tracker>, f: impl FnOnce(&mut Tracker) -> Delta) -> Delta {
+        let Some(t) = tracker.as_mut() else { return Delta::default() };
+        let delta = f(t);
+        if delta.dock {
+            self.shared.apps = t.model().apps();
+            self.shared.rebuild();
+            self.sync_views(bars);
+        }
+        self.arm_timer(t);
+        delta
+    }
+}
+
+impl View {
+    /// The view of `bar`, a new bar window: nothing of any old content is in it.
+    fn new(app_hwnd: isize, clock: Clock, animations: bool, bar: &BarWindow) -> Self {
+        let mut animator = Animator::new(clock);
+        if !animations || animator.clock().0.is_none() {
+            animator.set_enabled(false);
+        }
+        Self {
+            app_hwnd,
             animator,
-            icons: IconCache::new(Notify { hwnd: app_hwnd, msg: wm::ICONS }),
             settings: Dock::default(),
-            apps: Vec::new(),
             slots: Vec::new(),
             kinds: Vec::new(),
             geom: None,
             dpi: 96,
             strip: None,
-            bar: 0,
-            input_hwnd: 0,
+            bar: bar.hwnd(),
+            input_hwnd: bar.hwnds()[1] as u32,
             state: input::State::default(),
             cursor_dx: 0.0,
             frame: Frame::default(),
@@ -230,7 +475,7 @@ impl DockUi {
             target_a: Vec::new(),
             scratch: Vec::new(),
             has_image: Vec::new(),
-            images_stale: false,
+            images_stale: true,
             icon_px: 0,
             drawn: 0,
             bouncing: HashSet::new(),
@@ -247,21 +492,18 @@ impl DockUi {
     // --- layout --------------------------------------------------------------------------------------------------
 
     /// Reserves the strip, sizes and places the window for the current items and settings, and draws. Replaces
-    /// `placement::layout`; called on every relayout (settings, monitor, explorer).
+    /// `placement::layout`; called on every relayout (settings, monitor, explorer). The settings and items are the
+    /// shared ones (`DockUi::prepare`).
     ///
-    /// Everything is laid out at the monitor's DPI times `ui_scale` (`bar::ui_dpi`).
-    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Dock, ui_scale: f32, model: Option<&Model>) -> Placed {
+    /// Everything is laid out at the monitor's DPI times `dock.scale` (`bar::ui_dpi`).
+    fn layout(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitor: &MonitorDesc) -> Placed {
         // A new label look: the shown label has the old size, so it goes and the next hover draws it again.
-        if label_changed(&self.settings, settings) {
+        if label_changed(&self.settings, &sh.settings) {
             self.label = None;
             render::clear_label(bar.glass());
         }
-        self.settings = settings.clone();
-        if let Some(m) = model {
-            self.apps = m.apps();
-        }
-        if bar.hwnd() != self.bar {
-            self.bind(bar);
+        if self.settings != sh.settings {
+            self.settings = sh.settings.clone();
         }
         // A slide goes on only while the layout is for the monitor it expects: another one (settings, unplugged)
         // ends it where the dock stands.
@@ -270,38 +512,23 @@ impl DockUi {
             self.end_slide();
         }
         self.monitor = monitor.rect;
-        self.dpi = crate::bar::ui_dpi(monitor.dpi, ui_scale);
-        self.rebuild_items();
+        self.dpi = crate::bar::ui_dpi(monitor.dpi, self.settings.scale);
+        self.sync_items(sh);
         self.update_geometry(monitor.rect.width());
         self.compute_frame();
         let Some(g) = self.geom else { return Placed::NotRegistered };
-        let (placed, strip) = placement::layout_with(bar, monitor, settings, self.dpi, &g.metrics, self.glass_piece(), self.slide_f);
+        let (placed, strip) = placement::layout_with(bar, monitor, &self.settings, self.dpi, &g.metrics, self.glass_piece(), self.slide_f);
         self.strip = strip;
         if strip.is_some() {
-            self.after_place(bar);
+            self.after_place(sh, bar);
         }
         placed
-    }
-
-    /// A new bar window: nothing of the old content is in it.
-    fn bind(&mut self, bar: &BarWindow) {
-        self.bar = bar.hwnd();
-        self.input_hwnd = bar.hwnds()[1] as u32;
-        self.has_image.clear();
-        self.images_stale = true;
-        self.drawn = 0;
-        self.label = None;
-        self.hover_bounds = None;
-        self.icon_px = 0;
-        self.end_drag(None, false);
-        self.state.reset();
-        self.end_slide();
     }
 
     // --- the move to another monitor (W13) -----------------------------------------------------------------------
 
     /// The device the dock is moving to while it slides, `None` at rest.
-    pub fn sliding_to(&self) -> Option<&str> {
+    fn sliding_to(&self) -> Option<&str> {
         self.slide.as_ref().map(|s| s.to.device.as_str())
     }
 
@@ -309,12 +536,11 @@ impl DockUi {
     /// same registration) and the window go to `to` below its bottom edge, and it slides up. With animations off, or
     /// before the dock was placed, it jumps. Called again during a slide it turns toward the new monitor from where
     /// the window is.
-    pub fn move_to(&mut self, bar: &mut BarWindow, to: &MonitorDesc) {
+    fn move_to(&mut self, sh: &mut Shared, bar: &mut BarWindow, to: &MonitorDesc) {
         if self.strip.is_none() || !self.animator.is_enabled() {
             self.end_slide();
-            let settings = self.settings.clone();
             bar.device = to.device.clone();
-            self.layout(bar, to, &settings, settings.scale, None);
+            self.layout(sh, bar, to);
             return;
         }
         let from = match &self.slide {
@@ -328,7 +554,7 @@ impl DockUi {
         log::debug!("dock slides from {from} to {}", to.device);
         self.slide = Some(Slide { phase: SlidePhase::Out, from, to: to.clone() });
         if !self.animator.start(SLIDE, Anim::slide(self.slide_f, 1.0)) {
-            self.step_slide(bar);
+            self.step_slide(sh, bar);
         }
     }
 
@@ -341,7 +567,7 @@ impl DockUi {
 
     /// One step of the slide after a frame (or after a start that had nothing to animate): follows the animated value
     /// with the window, and changes the phase when one ended.
-    fn step_slide(&mut self, bar: &mut BarWindow) {
+    fn step_slide(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         while let Some((phase, to)) = self.slide.as_ref().map(|s| (s.phase, s.to.clone())) {
             if let Some(v) = self.animator.value(SLIDE) {
                 self.slide_f = v;
@@ -357,10 +583,9 @@ impl DockUi {
                         s.phase = SlidePhase::In;
                     }
                     self.slide_f = 1.0;
-                    let settings = self.settings.clone();
                     bar.device = to.device.clone();
                     let t = std::time::Instant::now();
-                    self.layout(bar, &to, &settings, settings.scale, None);
+                    self.layout(sh, bar, &to);
                     log::debug!("dock slid out; reservation and window moved to {} in {} ms", to.device, t.elapsed().as_millis());
                     self.animator.start(SLIDE, Anim::slide(1.0, 0.0));
                 }
@@ -404,7 +629,7 @@ impl DockUi {
     }
 
     /// The window changed (items, size): place it again in the same strip. No reservation work.
-    fn replace(&mut self, bar: &mut BarWindow) {
+    fn replace(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         let Some(strip) = self.strip else { return };
         self.update_geometry(strip.width());
         self.compute_frame();
@@ -414,11 +639,11 @@ impl DockUi {
         if let Err(e) = bar.place(at, &[self.glass_piece()]) {
             log::warn!("dock: {e}");
         }
-        self.after_place(bar);
+        self.after_place(sh, bar);
     }
 
     /// After the window is placed: its sprite bounds, icons, content, input region.
-    fn after_place(&mut self, bar: &mut BarWindow) {
+    fn after_place(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         let Some(g) = self.geom else { return };
         let m = g.metrics;
         let glass = bar.glass();
@@ -426,12 +651,12 @@ impl DockUi {
             0,
             Some(RectF { x: ((m.window_w - g.bound_w) / 2) as f32, y: m.head as f32, w: g.bound_w as f32, h: m.glass_h as f32 }),
         );
-        self.refresh_content(bar);
+        self.refresh_content(sh, bar);
     }
 
     /// Icons, hover aims, the frame and the input region for the current items.
-    fn refresh_content(&mut self, bar: &mut BarWindow) {
-        self.ensure_images(bar.glass());
+    fn refresh_content(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+        self.ensure_images(sh, bar.glass());
         self.retarget();
         self.render(bar.glass());
         self.update_input(bar);
@@ -439,12 +664,16 @@ impl DockUi {
 
     // --- items ---------------------------------------------------------------------------------------------------
 
-    /// Rebuilds the slots from the settings and the apps. `true` when they changed.
-    fn rebuild_items(&mut self) -> bool {
-        let new = items::build(&self.settings.pinned, &self.apps, self.settings.show_running);
-        if new == self.slots {
+    /// Takes the shared items (`Shared::rebuild`, built once for all docks). `true` when they differ from this dock's.
+    fn sync_items(&mut self, sh: &Shared) -> bool {
+        // After a drop on another dock the pins of this one's settings are the old order.
+        if self.settings.pinned != sh.settings.pinned {
+            self.settings.pinned = sh.settings.pinned.clone();
+        }
+        if sh.slots == self.slots {
             return false;
         }
+        let new = sh.slots.clone();
         let keys = |s: &[Slot]| s.iter().map(|s| s.item().map(|i| i.key.clone())).collect::<Vec<_>>();
         if log::log_enabled!(log::Level::Debug) {
             let line = new
@@ -471,7 +700,7 @@ impl DockUi {
         // divider); any other change ends it where it stands.
         if self.drag.as_ref().is_some_and(|d| d.keys != self.pinned_keys()) {
             self.state.cancel_drag();
-            self.end_drag(None, false);
+            self.end_drag(false);
         }
         if reordered {
             // Indices point at other icons now.
@@ -498,27 +727,27 @@ impl DockUi {
         }
     }
 
-    /// The window tracker changed the apps (or `layout` found a new model): rebuild and, when the window's size
-    /// changed, place it again.
-    fn apps_changed(&mut self, bar: Option<&mut BarWindow>) {
-        if !self.rebuild_items() {
+    /// The apps (or the pins) changed: take the shared items and, when the window's size changed, place it again.
+    fn apps_changed(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+        if !self.sync_items(sh) {
             return;
         }
-        let (Some(bar), Some(strip)) = (bar, self.strip) else { return };
+        let Some(strip) = self.strip else { return };
         // The item count decides the width: a new window size is a new placement; anything else (foreground,
         // attention, a window more) only redraws.
         let before = self.geom.map(|g| g.metrics);
         self.update_geometry(strip.width());
         if self.geom.map(|g| g.metrics) == before {
-            self.refresh_content(bar);
+            self.refresh_content(sh, bar);
         } else {
-            self.replace(bar);
+            self.replace(sh, bar);
         }
     }
 
     // --- icons ---------------------------------------------------------------------------------------------------
 
-    fn ensure_images(&mut self, glass: &mut GlassWindow) {
+    /// Sets the icons the glass lacks from the shared cache. The cache keeps the sizes of all docks (`DockUi::retain_icons`).
+    fn ensure_images(&mut self, sh: &mut Shared, glass: &mut GlassWindow) {
         let Some(g) = self.geom else { return };
         let px = icon_request_px(&g);
         if px != self.icon_px {
@@ -536,21 +765,18 @@ impl DockUi {
         for (i, slot) in self.slots.iter().enumerate() {
             let (Slot::Item(item), false) = (slot, self.has_image[i]) else { continue };
             let Some(target) = &item.target else { continue };
-            if let Some(img) = self.icons.get(target, px) {
+            if let Some(img) = sh.icons.get(target, px) {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {
                     Ok(()) => self.has_image[i] = true,
                     Err(e) => log::warn!("dock icon {}: {e}", item.name),
                 }
             }
         }
-        self.icons.retain_px(&[px]);
     }
 
-    fn on_icons(&mut self, bar: &mut BarWindow) {
-        if self.icons.pump().is_empty() {
-            return;
-        }
-        self.ensure_images(bar.glass());
+    /// The icon worker delivered (the cache was pumped once for all docks).
+    fn on_icons(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+        self.ensure_images(sh, bar.glass());
         if !self.animator.is_animating() {
             self.render(bar.glass());
         }
@@ -612,13 +838,11 @@ impl DockUi {
         glass.draw();
     }
 
-    /// One frame of the clock: advance the animations and draw.
-    fn on_frame(&mut self, bar: Option<&mut BarWindow>, wparam: usize, lparam: isize) {
-        let running = self.animator.on_frame_message(WPARAM(wparam), LPARAM(lparam));
-        if let Some(bar) = bar {
-            self.step_slide(bar);
-            self.render(bar.glass());
-        }
+    /// One frame of the clock at `target` (the clock was acknowledged by `DockUi`): advance the animations and draw.
+    fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, target: i64) {
+        let running = self.animator.on_frame(target);
+        self.step_slide(sh, bar);
+        self.render(bar.glass());
         if !running && !self.state.inside {
             // Everything is at rest: forget the values (they equal the defaults).
             for it in self.slots.iter().filter_map(Slot::item) {
@@ -632,18 +856,8 @@ impl DockUi {
     }
 
     /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going.
-    pub fn set_animations(&mut self, bar: Option<&mut BarWindow>, on: bool) {
-        let on = on && self.animator.clock().0.is_some();
+    fn set_animations(&mut self, bar: &mut BarWindow, on: bool) {
         if self.animator.set_enabled(on) {
-            if let Some(bar) = bar {
-                self.render(bar.glass());
-            }
-        }
-    }
-
-    /// The look (scheme, theme) changed: the text and indicator colours follow it.
-    pub fn on_look(&mut self, bar: Option<&mut BarWindow>) {
-        if let Some(bar) = bar {
             self.render(bar.glass());
         }
     }
@@ -725,19 +939,7 @@ impl DockUi {
 
     // --- mouse ---------------------------------------------------------------------------------------------------
 
-    /// A mouse message of an input window that the top bars did not take (`app.rs` resolves the coalesced move):
-    /// `window` is the input window, `msg` the mouse message, `lparam` its position.
-    pub fn on_forwarded(&mut self, bar: Option<&mut BarWindow>, window: u32, msg: u32, lparam: isize) {
-        let Some(bar) = bar else { return };
-        if window != self.input_hwnd {
-            return;
-        }
-        if let Some(m) = input::decode(msg, lparam) {
-            self.on_mouse(bar, m);
-        }
-    }
-
-    fn on_mouse(&mut self, bar: &mut BarWindow, m: input::Mouse) {
+    fn on_mouse(&mut self, sh: &mut Shared, bar: &mut BarWindow, m: input::Mouse) {
         let Some(g) = self.geom else { return };
         if m.kind != input::Kind::Leave {
             self.cursor_dx = m.x - g.metrics.window_w as f32 / 2.0;
@@ -750,7 +952,7 @@ impl DockUi {
         let rule = input::DragRule { threshold: reorder::threshold(self.dpi), pinned: if pinned >= 2 { pinned } else { 0 } };
         self.state.apply_with(m, under, rule, &mut effects);
         for e in effects.drain(..) {
-            self.effect(bar, e, m);
+            self.effect(sh, bar, e, m);
         }
         self.effects = effects;
         self.retarget();
@@ -760,7 +962,7 @@ impl DockUi {
         }
     }
 
-    fn effect(&mut self, bar: &mut BarWindow, e: input::Effect, m: input::Mouse) {
+    fn effect(&mut self, sh: &mut Shared, bar: &mut BarWindow, e: input::Effect, m: input::Mouse) {
         use input::Effect;
         match e {
             Effect::Enter => {}
@@ -775,7 +977,14 @@ impl DockUi {
             Effect::Context(i) => self.context(bar, i, m),
             Effect::DragStart(i) => self.drag_start(i),
             Effect::DragMove => self.drag_move(m.x),
-            Effect::DragEnd { drop, .. } => self.end_drag(Some(bar.glass()), drop),
+            Effect::DragEnd { drop, .. } => {
+                // A new order is saved: the items change for every dock (the others follow in `DockUi`).
+                if let Some(pins) = self.end_drag(drop) {
+                    sh.set_pins(pins);
+                    self.sync_items(sh);
+                    self.ensure_images(sh, bar.glass());
+                }
+            }
         }
     }
 
@@ -844,12 +1053,12 @@ impl DockUi {
         }
     }
 
-    /// Ends the drag. With `drop` and a new place the order is written to `dock.pinned` and the items are rebuilt in it;
-    /// every pinned icon then slides from where it is to its place (the new order's), and the dragged one settles.
-    /// Without (Esc, the cursor left, the pins changed) everything slides back. `glass`: the window, to set the
-    /// icons again after a reorder.
-    fn end_drag(&mut self, glass: Option<&mut GlassWindow>, drop: bool) {
-        let Some(d) = self.drag.take() else { return };
+    /// Ends the drag. With `drop` and a new place the order is written to `dock.pinned` (once, whatever the number of
+    /// docks) and returned: the caller rebuilds the items in it. Every pinned icon then slides from where it is to its
+    /// place (the new order's), and the dragged one settles. Without (Esc, the cursor left, the pins changed)
+    /// everything slides back.
+    fn end_drag(&mut self, drop: bool) -> Option<Vec<Pin>> {
+        let d = self.drag.take()?;
         self.arm_escape(false);
         let moved = if drop && d.to != d.item { self.strip() } else { None };
         let new_pins = moved.and_then(|_| self.save_order(&d));
@@ -874,13 +1083,7 @@ impl DockUi {
         if let Some(key) = d.keys.get(d.item) {
             self.animator.start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
         }
-        if let Some(pins) = new_pins {
-            self.settings.pinned = pins;
-            self.rebuild_items();
-            if let Some(glass) = glass {
-                self.ensure_images(glass);
-            }
-        }
+        new_pins
     }
 
     /// Writes the dropped order to `settings.json`; the pins as saved, or `None` when nothing was written.
@@ -900,17 +1103,15 @@ impl DockUi {
     }
 
     /// Esc (the hot key that exists during a drag) or any other cancel from outside: the icon slides back.
-    pub fn cancel_drag(&mut self, bar: Option<&mut BarWindow>) {
+    fn cancel_drag(&mut self, bar: &mut BarWindow) {
         if self.state.cancel_drag().is_none() {
             return;
         }
-        self.end_drag(None, false);
-        if let Some(bar) = bar {
-            self.retarget();
-            self.update_input(bar);
-            if !self.animator.is_animating() {
-                self.render(bar.glass());
-            }
+        self.end_drag(false);
+        self.retarget();
+        self.update_input(bar);
+        if !self.animator.is_animating() {
+            self.render(bar.glass());
         }
     }
 
@@ -981,69 +1182,6 @@ impl DockUi {
         };
         menus::request(request);
     }
-
-    // --- tracker -------------------------------------------------------------------------------------------------
-
-    /// Arms the one-shot timer for the end of the next `starting` state, or cancels it.
-    fn arm_timer(&self, tracker: &Tracker) {
-        let hwnd = Some(HWND(self.app_hwnd as *mut _));
-        match tracker.next_timeout_ms() {
-            // SAFETY: our own window and timer id; setting the same id again restarts it.
-            Some(ms) => unsafe {
-                SetTimer(hwnd, wm::TIMER_STARTING, ms, None);
-            },
-            // SAFETY: as above.
-            None => unsafe {
-                let _ = KillTimer(hwnd, wm::TIMER_STARTING);
-            },
-        }
-    }
-
-    /// Runs one step of the tracker (`f`), takes the apps when the dock's view changed, re-arms the timer.
-    fn tracker_step(&mut self, bar: Option<&mut BarWindow>, tracker: &mut Option<Tracker>, f: impl FnOnce(&mut Tracker) -> Delta) -> Delta {
-        let Some(t) = tracker.as_mut() else { return Delta::default() };
-        let delta = f(t);
-        if delta.dock {
-            self.apps = t.model().apps();
-            self.apps_changed(bar);
-        }
-        self.arm_timer(t);
-        delta
-    }
-
-    /// Everything the dock hears: `wm::*` messages. Returns what the tracker changed, so the top bar can follow
-    /// `Delta::front` from the same turn.
-    pub fn on_message(&mut self, bar: Option<&mut BarWindow>, tracker: &mut Option<Tracker>, msg: u32, wparam: usize, lparam: isize) -> Delta {
-        match msg {
-            wm::FRAME => {
-                self.on_frame(bar, wparam, lparam);
-                Delta::default()
-            }
-            wm::APPS => self.tracker_step(bar, tracker, Tracker::process),
-            wm::TIMER => {
-                // SAFETY: our own window and timer id.
-                let _ = unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_STARTING) };
-                self.tracker_step(bar, tracker, Tracker::on_deadline)
-            }
-            wm::TASKBAR => self.tracker_step(bar, tracker, Tracker::on_taskbar_created),
-            wm::LAUNCHED => {
-                let mut bar = bar;
-                let mut delta = Delta::default();
-                for id in take_launched() {
-                    delta.merge(self.tracker_step(bar.as_deref_mut(), tracker, |t| t.launched(id)));
-                }
-                delta
-            }
-            wm::ICONS => {
-                match bar {
-                    Some(bar) => self.on_icons(bar),
-                    None => drop(self.icons.pump()),
-                }
-                Delta::default()
-            }
-            _ => Delta::default(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1062,6 +1200,36 @@ mod tests {
         let c = anim_id(0xABCD_EF12_3456_7890, BOUNCE);
         assert!(a != b && b != c && a != c);
         assert_ne!(anim_id(0x1000, SCALE), anim_id(0x1004, SCALE));
+    }
+
+    fn shared(pins: &[&str]) -> Shared {
+        let pin = |p: &&str| Pin { path: Some((*p).into()), ..Pin::default() };
+        let mut sh = Shared {
+            icons: IconCache::new(Notify { hwnd: 0, msg: 0 }),
+            settings: Dock { pinned: pins.iter().map(pin).collect(), ..Dock::default() },
+            apps: Vec::new(),
+            slots: Vec::new(),
+            reordered: false,
+        };
+        sh.rebuild();
+        sh
+    }
+
+    fn keys(sh: &Shared) -> Vec<String> {
+        sh.slots.iter().filter_map(Slot::item).map(|i| i.key.clone()).collect()
+    }
+
+    #[test]
+    fn the_items_are_built_once_and_the_drop_of_a_drag_reorders_them_for_every_dock() {
+        let mut sh = shared(&["c:\\a.exe", "c:\\b.exe"]);
+        let before = keys(&sh);
+        assert_eq!(before.len(), 2);
+        assert!(!sh.reordered);
+        let pin = |p: &str| Pin { path: Some(p.into()), ..Pin::default() };
+        sh.set_pins(vec![pin("c:\\b.exe"), pin("c:\\a.exe")]);
+        assert!(sh.reordered, "the other docks are told");
+        assert_eq!(keys(&sh), [before[1].clone(), before[0].clone()]);
+        assert_eq!(sh.settings.pinned[0].path.as_deref(), Some("c:\\b.exe"), "the pins the docks copy are the new order");
     }
 
     #[test]

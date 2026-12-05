@@ -254,7 +254,9 @@ impl<C: ClockControl> Animator<C> {
     }
 
     /// The frame message of the clock (`WPARAM`, `LPARAM`): acknowledges it first (so the next frame can
-    /// be posted), then [`Animator::on_frame`] at the frame's target time.
+    /// be posted), then [`Animator::on_frame`] at the frame's target time. The docks share one clock and
+    /// one animator each: `DockUi` acknowledges once and calls `on_frame` per dock.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_frame_message(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
         self.clock.ack();
         self.on_frame(Frame::from_message(wparam, lparam).target)
