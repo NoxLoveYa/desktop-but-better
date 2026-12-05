@@ -13,7 +13,8 @@
 //! * [`source`], [`frame`], [`options`], [`tap`]: the [`BackdropSource`] trait, its
 //!   [`SourceContext`] (with the [`MirrorOptions`] and an optional [`FrameTap`] for tests), and the
 //!   frames it delivers ([`BackdropFrame`]: CPU pixels or a slot of the shared GPU ring).
-//! * [`mirror`], [`mirror_window`], [`tracker`], [`thumbs`], [`windows_set`], [`win_events`],
+//! * [`mirror`], [`mirror_window`], [`tracker`], [`thumbs`], [`windows_set`], [`win_events`] (one hook thread for
+//!   every tracker of the process: `win_event_hub`),
 //!   [`fidelity`], [`geometry`]: the thumbnail mirror. The fidelity rule decides which windows are
 //!   shown and how (skip layered alpha 0, partial alpha as opacity, hide DWM's 200x109
 //!   placeholder); each thumbnail's source is grown by the DPI-scaled shadow margin (48 / 40 / 48 /
@@ -52,6 +53,7 @@ pub mod tap;
 pub mod thumbs;
 mod timer;
 pub mod tracker;
+mod win_event_hub;
 pub mod win_events;
 pub mod windows_set;
 

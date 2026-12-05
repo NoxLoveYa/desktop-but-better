@@ -736,7 +736,9 @@ so "register, then set opacity 0" never flashes.
 ### Design
 
 All of it lives in the thumbnail tracker (the WinEvent thread of `windows_set.rs` / `mirror_thumbs.rs`), plus one clock
-thread.
+thread. (Since 2026-12-05 the tracker thread has no hooks of its own: the process's one hook thread,
+`dbb_win::backdrop::win_event_hub`, posts the top-level window events to every active tracker thread. The tracker, its
+event handling and its timing, `t0` = the hub callback's QPC, are as described here.)
 
 **Shadow margin.** Each thumbnail's source becomes the window rectangle grown by a margin `m = (l, t, r, b)`; the
 destination becomes the same rectangle in mirror coordinates. DWM clips the destination to the mirror [P], so the layout

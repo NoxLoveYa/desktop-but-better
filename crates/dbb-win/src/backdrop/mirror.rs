@@ -70,7 +70,7 @@ use super::{
     source::{BackdropSource, HideMode, SourceContext, SourceCounters, Wake},
     tap::FrameTap,
     tracker::{Command, ThumbTracker, TrackerShared, TrackerStats},
-    win_events::WinEventWatcher,
+    win_events::{Scope, WinEventWatcher},
 };
 use crate::{
     clock::dwm_flush,
@@ -686,7 +686,10 @@ fn run_job(spec: JobSpec) -> JobDone {
 /// thread builds its first list.
 fn start_tracking(spec: TrackerSpec, shared: Arc<TrackerShared>) -> Result<WinEventWatcher> {
     let TrackerSpec { mirror, own, options, refresh_hz } = spec;
-    WinEventWatcher::start(move || {
+    // The window events come from the process's one hook thread (`win_event_hub`), not from hooks of this tracker's own:
+    // another source does not make the system call one more hook thread for every window event of the desktop.
+    let scope = Scope::Shared { skip_process: options.skip_own_process.then(std::process::id) };
+    WinEventWatcher::start_scoped(scope, move || {
         let region = *shared.region.lock().unwrap_or_else(|p| p.into_inner());
         let mut tracker = ThumbTracker::new(mirror, own, region, shared, options, refresh_hz);
         Ok(move |event| tracker.handle(event))

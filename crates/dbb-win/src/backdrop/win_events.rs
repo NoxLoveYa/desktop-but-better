@@ -10,7 +10,11 @@
 //!
 //! A hook callback has no user-data pointer, so the handler lives in a `thread_local` of the hook
 //! thread: one [`WinEventWatcher`] is one thread and owns its handler; there is no state shared
-//! between watchers.
+//! between watchers of [`Scope::All`] and [`Scope::Foreground`].
+//!
+//! A watcher of [`Scope::Shared`] has no hooks of its own: it is a thread that sleeps in `GetMessageW` and hears the
+//! window events that the process-wide hook thread of [`win_event_hub`](super::win_event_hub) posts to it. The system
+//! calls one hook thread for every window event, whoever listens, so the cost of listening is paid once.
 
 use std::{
     cell::{Cell, RefCell},
@@ -28,12 +32,15 @@ use windows::Win32::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
             DispatchMessageW, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-            PostThreadMessageW, TranslateMessage, GA_PARENT, MSG, WM_APP, WM_QUIT,
+            PeekMessageW, PostThreadMessageW, TranslateMessage, GA_PARENT, MSG, PM_NOREMOVE, WM_APP, WM_QUIT,
         },
     },
 };
 
-use super::error::{BackdropError, Result};
+use super::{
+    error::{BackdropError, Result},
+    win_event_hub::{Control, EventHub},
+};
 use crate::clock::qpc_100ns;
 
 /// What happened to a window.
@@ -78,9 +85,49 @@ const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
 const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
 const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
 const OBJID_WINDOW: i32 = 0;
-const WINEVENT_OUTOFCONTEXT: u32 = 0;
+pub(super) const WINEVENT_OUTOFCONTEXT: u32 = 0;
+
+/// The event ranges of a [`Scope::All`] hook set (and of the shared hook thread).
+pub(super) const ALL_RANGES: [(u32, u32); 6] = [
+    (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+    (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+    (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+    (EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER),
+    (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+    (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+];
+
+/// First message of the window events the shared hook thread posts to a [`Scope::Shared`] watcher: `WM_EVENT_BASE`
+/// plus the [`Kind`] as a number, `wParam` the window, `lParam` the time of the hook callback.
+pub(super) const WM_EVENT_BASE: u32 = WM_APP + 16;
 
 impl Kind {
+    /// Every kind, in the order of its number.
+    pub(super) const ALL: [Kind; 12] = [
+        Kind::Foreground,
+        Kind::MoveSizeStart,
+        Kind::MoveSizeEnd,
+        Kind::MinimizeStart,
+        Kind::MinimizeEnd,
+        Kind::Destroy,
+        Kind::Show,
+        Kind::Hide,
+        Kind::Reorder,
+        Kind::Location,
+        Kind::Cloaked,
+        Kind::Uncloaked,
+    ];
+
+    /// The thread message that carries this kind to a shared watcher.
+    pub(super) fn message(self) -> u32 {
+        WM_EVENT_BASE + self as u32
+    }
+
+    /// The kind a thread message of a shared watcher carries.
+    pub(super) fn from_message(message: u32) -> Option<Self> {
+        Self::ALL.get(message.checked_sub(WM_EVENT_BASE)? as usize).copied()
+    }
+
     fn from_event(event: u32) -> Option<Self> {
         Some(match event {
             EVENT_SYSTEM_FOREGROUND => Kind::Foreground,
@@ -142,6 +189,15 @@ pub enum Scope {
     /// from the thread of the foreground window. The hooks for that thread are made again at every foreground
     /// change. For a watcher that cares about the foreground window alone (fullscreen detection).
     Foreground,
+    /// The events of [`Scope::All`], from the one hook thread of the process
+    /// ([`win_event_hub`](super::win_event_hub)) instead of hooks of its own: the thread only wakes for the top-level
+    /// window events that reach it. `skip_process`: the windows of that process are never delivered (a tracker that
+    /// leaves them out would drop them anyway). [`WinEventWatcher::set_hooks`] puts the watcher in or out of the
+    /// hub's hearing; the hooks of the process are on while any watcher is in.
+    Shared {
+        /// Windows of this process id are not delivered.
+        skip_process: Option<u32>,
+    },
 }
 
 thread_local! {
@@ -202,7 +258,7 @@ fn follow_window(h: HWND) {
     });
 }
 
-fn unhook_all(hooks: &[HWINEVENTHOOK]) {
+pub(super) fn unhook_all(hooks: &[HWINEVENTHOOK]) {
     for hook in hooks.iter().filter(|h| !h.0.is_null()) {
         // SAFETY: the handle came from `SetWinEventHook` on this thread.
         let _ = unsafe { UnhookWinEvent(*hook) };
@@ -215,6 +271,11 @@ static CALLBACKS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 
 fn callback_slot(event: u32) -> usize {
     (event & 0x1F) as usize + if event >= 0x8000 { 32 } else { 0 }
+}
+
+/// Counts a callback of the process in [`callback_counts`].
+pub(super) fn count_callback(event: u32) {
+    CALLBACKS[callback_slot(event)].fetch_add(1, Ordering::Relaxed);
 }
 
 /// How many callbacks each event had so far: `(event, count)` for the events that had any.
@@ -236,6 +297,24 @@ fn is_top_level(h: HWND) -> bool {
     unsafe { GetAncestor(h, GA_PARENT) == GetDesktopWindow() }
 }
 
+/// The kind of a hook callback that a handler cares about: an event of a window object (or the desktop's reorder),
+/// of a known kind, for a top-level window. `GetAncestor` fails for a window that is gone, and an out-of-context
+/// callback runs after the window was destroyed: the `Destroy` of a top-level window would never get through the
+/// test, so it is delivered without it (a child window's `Destroy` comes too, so the handler ignores windows it does
+/// not know).
+pub(super) fn classify(event: u32, h: HWND, id_object: i32, id_child: i32) -> Option<Kind> {
+    // SAFETY: no preconditions.
+    let desktop_reorder = event == EVENT_OBJECT_REORDER && h == unsafe { GetDesktopWindow() };
+    if !desktop_reorder && (id_object != OBJID_WINDOW || id_child != 0 || h.0.is_null()) {
+        return None;
+    }
+    let kind = Kind::from_event(event)?;
+    if !desktop_reorder && kind != Kind::Destroy && !is_top_level(h) {
+        return None;
+    }
+    Some(kind)
+}
+
 unsafe extern "system" fn on_win_event(
     _hook: HWINEVENTHOOK,
     event: u32,
@@ -248,7 +327,7 @@ unsafe extern "system" fn on_win_event(
     // Before anything else (`EnumWindows`, `GetAncestor` and the handler come later): the time the
     // callback was entered is what the animations count from.
     let at = qpc_100ns();
-    CALLBACKS[callback_slot(event)].fetch_add(1, Ordering::Relaxed);
+    count_callback(event);
     if event == EVENT_SYSTEM_FOREGROUND && FOLLOW_MODE.with(Cell::get) {
         follow_window(h);
     }
@@ -261,21 +340,9 @@ unsafe extern "system" fn on_win_event(
             return;
         };
         stats.callbacks.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: no preconditions.
-        let desktop_reorder = event == EVENT_OBJECT_REORDER && h == unsafe { GetDesktopWindow() };
-        if !desktop_reorder && (id_object != OBJID_WINDOW || id_child != 0 || h.0.is_null()) {
-            return;
-        }
-        let Some(kind) = Kind::from_event(event) else {
+        let Some(kind) = classify(event, h, id_object, id_child) else {
             return;
         };
-        // `GetAncestor` fails for a window that is gone, and an out-of-context callback runs after
-        // the window was destroyed: the `Destroy` of a top-level window would never get through the
-        // test. It is delivered without it (a child window's `Destroy` comes too, so the handler
-        // ignores windows it does not know).
-        if !desktop_reorder && kind != Kind::Destroy && !is_top_level(h) {
-            return;
-        }
         stats.delivered.fetch_add(1, Ordering::Relaxed);
         handler(Event::Window {
             kind,
@@ -301,7 +368,9 @@ pub fn post_command(thread_id: u32, command: usize) -> bool {
 pub struct WinEventWatcher {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
-    /// Callback counters.
+    /// A [`Scope::Shared`] watcher: how it is put in and out of the hub's hearing.
+    control: Option<Control>,
+    /// Callback counters. For a [`Scope::Shared`] watcher both are the events that reached it.
     pub stats: Arc<EventStats>,
 }
 
@@ -323,19 +392,41 @@ impl WinEventWatcher {
         H: FnMut(Event) + 'static,
         F: FnOnce() -> Result<H> + Send + 'static,
     {
+        Self::start_in(scope, None, make_handler)
+    }
+
+    /// [`WinEventWatcher::start_scoped`] with the hub a [`Scope::Shared`] watcher listens to (`None`: the process's).
+    pub(super) fn start_in<H, F>(scope: Scope, hub: Option<Arc<EventHub>>, make_handler: F) -> Result<Self>
+    where
+        H: FnMut(Event) + 'static,
+        F: FnOnce() -> Result<H> + Send + 'static,
+    {
+        let hub = match scope {
+            Scope::Shared { .. } => Some(match hub {
+                Some(hub) => hub,
+                None => super::win_event_hub::shared()?,
+            }),
+            _ => None,
+        };
         let stats = Arc::new(EventStats::default());
         let thread_stats = stats.clone();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(u32, Option<Control>)>>();
         let thread = thread::Builder::new()
             .name("win-events".into())
-            .spawn(move || hook_thread(scope, make_handler, thread_stats, ready_tx))
+            .spawn(move || match (scope, hub) {
+                (Scope::Shared { skip_process }, Some(hub)) => {
+                    shared_thread(skip_process, hub, make_handler, thread_stats, ready_tx);
+                }
+                _ => hook_thread(scope, make_handler, thread_stats, ready_tx),
+            })
             .map_err(BackdropError::Thread)?;
-        let thread_id = ready_rx
+        let (thread_id, control) = ready_rx
             .recv()
             .map_err(|_| BackdropError::Missing("the hook thread ended early"))??;
         Ok(Self {
             thread_id,
             thread: Some(thread),
+            control,
             stats,
         })
     }
@@ -347,9 +438,15 @@ impl WinEventWatcher {
 
     /// Takes the hooks off (`false`) or puts them on again (`true`), on the hook thread, in order with the commands
     /// posted before and after. With the hooks off the thread has nothing to wake for: a mirror that is suspended
-    /// (a fullscreen app) does not look at window events, so it should not be woken by them. Only for a watcher of
-    /// [`Scope::All`]; a [`Scope::Foreground`] one ignores it.
+    /// (a fullscreen app) does not look at window events, so it should not be woken by them. A [`Scope::All`]
+    /// watcher does it on its own thread; a [`Scope::Shared`] one leaves the hub's hearing at once (the process's
+    /// hooks go with the last watcher that was in), and events already posted to it are dropped by the handler's own
+    /// pause. A [`Scope::Foreground`] one ignores it.
     pub fn set_hooks(&self, on: bool) {
+        if let Some(control) = &self.control {
+            control.set_active(on);
+            return;
+        }
         // SAFETY: a plain call with values only; it fails when the thread is gone.
         let _ = unsafe { PostThreadMessageW(self.thread_id, WM_HOOKS_FOR_HOOK, WPARAM(usize::from(on)), LPARAM(0)) };
     }
@@ -370,8 +467,86 @@ impl Drop for WinEventWatcher {
     }
 }
 
-fn hook_thread<H, F>(scope: Scope, make_handler: F, stats: Arc<EventStats>, ready: mpsc::Sender<Result<u32>>)
-where
+/// The thread of a [`Scope::Shared`] watcher: no hooks, only a message loop. It is in the hub's hearing before the
+/// handler is built (the first window list of a tracker), so an event between the list and the first message is
+/// queued and not lost.
+fn shared_thread<H, F>(
+    skip_process: Option<u32>,
+    hub: Arc<EventHub>,
+    make_handler: F,
+    stats: Arc<EventStats>,
+    ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
+) where
+    H: FnMut(Event) + 'static,
+    F: FnOnce() -> Result<H>,
+{
+    // A thread has no message queue until it asks for a message: the hub posts to it from here on.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a live local the call writes into.
+    let _ = unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE) };
+    // SAFETY: no preconditions.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let subscription = match hub.subscribe(thread_id, skip_process) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let handler = match make_handler() {
+        Ok(h) => h,
+        Err(e) => {
+            drop(subscription);
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
+    let _ = ready.send(Ok((thread_id, Some(subscription.control()))));
+    // SAFETY: `msg` is a live local the call writes into.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if !msg.hwnd.0.is_null() {
+            // SAFETY: `msg` was filled by `GetMessageW`.
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            continue;
+        }
+        let event = if msg.message == WM_COMMAND_FOR_HOOK {
+            Some(Event::Command(msg.wParam.0))
+        } else {
+            Kind::from_message(msg.message).map(|kind| Event::Window {
+                kind,
+                hwnd: msg.wParam.0 as isize,
+                at: msg.lParam.0 as i64,
+            })
+        };
+        let Some(event) = event else { continue };
+        STATE.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                if let Some((handler, stats)) = s.as_mut() {
+                    if matches!(event, Event::Window { .. }) {
+                        stats.callbacks.fetch_add(1, Ordering::Relaxed);
+                        stats.delivered.fetch_add(1, Ordering::Relaxed);
+                    }
+                    handler(event);
+                }
+            }
+        });
+    }
+    // Out of the hub's hearing before anything is dropped: the thread id may be reused once this thread is gone.
+    drop(subscription);
+    // Dropping the handler on this thread (it may own DWM thumbnails).
+    STATE.with(|s| *s.borrow_mut() = None);
+}
+
+fn hook_thread<H, F>(
+    scope: Scope,
+    make_handler: F,
+    stats: Arc<EventStats>,
+    ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
+) where
     H: FnMut(Event) + 'static,
     F: FnOnce() -> Result<H>,
 {
@@ -383,17 +558,12 @@ where
         }
     };
     STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
-    let all_ranges = [
-        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
-        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER),
-        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
-        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
-    ];
+    let all_ranges = ALL_RANGES;
     let ranges: &[(u32, u32)] = match scope {
         Scope::All => &all_ranges,
         Scope::Foreground => &all_ranges[..1],
+        // Never here (a shared watcher has `shared_thread`).
+        Scope::Shared { .. } => &[],
     };
     let install = || -> Vec<HWINEVENTHOOK> {
         ranges
@@ -425,7 +595,7 @@ where
         follow_window(unsafe { GetForegroundWindow() });
     }
     // SAFETY: no preconditions.
-    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+    let _ = ready.send(Ok((unsafe { GetCurrentThreadId() }, None)));
     let mut msg = MSG::default();
     // `GetMessageW` returns 0 on WM_QUIT and -1 on error: both end the loop.
     // SAFETY: `msg` is a live local the call writes into.
@@ -551,13 +721,16 @@ mod tests {
         watcher.stop();
     }
 
-    /// `cargo test -p dbb-win --lib -- --ignored --nocapture what_idle_hook_threads_cost`: what a source's WinEvent hook
-    /// thread costs while nothing of ours happens: one, then three, for 10 s each, with a handler that only counts. The
-    /// desktop is whatever it is (other programs' window events are what wakes them), so it is a reading, not a gate.
-    /// Needs no window, no GPU and no input. The real tracker's handler costs more per event than this counter (a
-    /// structural event is an `EnumWindows` and a diff).
+    /// `cargo test -p dbb-win --lib -- --ignored --nocapture what_idle_hook_threads_cost`: what the WinEvent threads of
+    /// N sources cost while nothing of ours happens, N = 1, 2, 3, 8 s each, with a handler that only counts. Two
+    /// designs, one after the other: a hook thread of its own per source (`Scope::All`, the design before the hub) and
+    /// the shared hub (`Scope::Shared`: one hook thread, the sources only hear the top-level window events it posts).
+    /// The total is every thread of the run (the hub's too). The desktop is whatever it is (other programs' window
+    /// events are what wakes them), so it is a reading, not a gate. Needs no window, no GPU and no input. The real
+    /// tracker's handler costs more per event than this counter (a structural event is an `EnumWindows` and a diff)
+    /// and is paid by every tracker in both designs.
     #[test]
-    #[ignore = "measurement; reads the window events of the desktop it runs on for 20 s"]
+    #[ignore = "measurement; reads the window events of the desktop it runs on for about a minute"]
     fn what_idle_hook_threads_cost() {
         use std::sync::atomic::AtomicU64;
         use windows::Win32::{
@@ -578,38 +751,118 @@ mod tests {
             }
             cycles
         };
-        let seconds = 10u64;
-        for count in [1usize, 3] {
-            let counters: Vec<Arc<AtomicU64>> = (0..count).map(|_| Arc::new(AtomicU64::new(0))).collect();
-            let mut watchers = Vec::new();
-            for c in &counters {
-                let c = c.clone();
-                watchers.push(
-                    WinEventWatcher::start(move || {
-                        Ok(move |event: Event| {
-                            if matches!(event, Event::Window { .. }) {
-                                c.fetch_add(1, Ordering::Relaxed);
+        let seconds = std::env::var("DBB_IDLE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(8u64);
+        // `DBB_SYNTH_EVENTS=<per second>`: a window of ours that moves that many times a second (a location change of a
+        // top-level window each, and a hide and a show every tenth), for a desktop that happens to be quiet. The same
+        // load for every run, so the designs can be compared; not the load of a real busy desktop (no pointer or caret
+        // events).
+        // `DBB_SYNTH_NOISE=<per second>` adds events that the hub's filter drops (a child window that moves: the stand-in
+        // for the pointer and caret events, which are most of a real desktop's callbacks).
+        let synth = std::env::var("DBB_SYNTH_EVENTS").ok().and_then(|s| s.parse::<u64>().ok());
+        let noise = std::env::var("DBB_SYNTH_NOISE").ok().and_then(|s| s.parse::<u64>().ok());
+        let stop_synth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let synth_thread = synth.map(|rate| {
+            let stop = stop_synth.clone();
+            let tick_rate = noise.unwrap_or(rate).max(rate).max(1);
+            std::thread::spawn(move || {
+                use windows::{
+                    core::w,
+                    Win32::UI::WindowsAndMessaging::{
+                        CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+                        SW_HIDE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WS_CHILD, WS_VISIBLE,
+                    },
+                };
+                let region = crate::backdrop::geometry::Region { x: 0, y: 0, w: 64, h: 32 };
+                let window = crate::backdrop::mirror_window::create_hidden_window(region).expect("a window");
+                // SAFETY: a plain call; the parent is the window made above.
+                let child = unsafe {
+                    CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CHILD | WS_VISIBLE, 0, 0, 8, 8, Some(window), None, None, None)
+                }
+                .expect("a child window");
+                let every = (tick_rate / rate.max(1)).max(1);
+                let mut n = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    // SAFETY: plain calls on the windows made above, on this thread.
+                    unsafe {
+                        if n.is_multiple_of(every) {
+                            let _ = SetWindowPos(window, None, -30000 + (n % 50) as i32, -30000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                            if (n / every) % 10 == 9 {
+                                let _ = ShowWindow(window, SW_HIDE);
+                                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                             }
+                        } else {
+                            let _ = SetWindowPos(child, None, (n % 20) as i32, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                    n += 1;
+                    std::thread::sleep(std::time::Duration::from_micros(1_000_000 / tick_rate));
+                }
+                // SAFETY: made above on this thread.
+                let _ = unsafe { DestroyWindow(window) };
+            })
+        });
+        for shared in [false, true] {
+            for count in [1usize, 2, 3] {
+                // A private hub per run, so that its thread is the only one and is counted.
+                let hub = shared.then(|| EventHub::start().expect("hub"));
+                let scope = if shared { Scope::Shared { skip_process: None } } else { Scope::All };
+                let counters: Vec<Arc<AtomicU64>> = (0..count).map(|_| Arc::new(AtomicU64::new(0))).collect();
+                let mut watchers = Vec::new();
+                for c in &counters {
+                    let c = c.clone();
+                    watchers.push(
+                        WinEventWatcher::start_in(scope, hub.clone(), move || {
+                            Ok(move |event: Event| {
+                                if matches!(event, Event::Window { .. }) {
+                                    c.fetch_add(1, Ordering::Relaxed);
+                                }
+                            })
                         })
-                    })
-                    .expect("hook thread"),
+                        .expect("hook thread"),
+                    );
+                }
+                let mut threads: Vec<u32> = watchers.iter().map(|w| w.thread_id).collect();
+                threads.extend(hub.as_ref().map(|h| h.thread_id()));
+                // Let the hooks settle (the first thread of a process loads the accessibility DLLs), then read.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let before: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
+                let events_before: Vec<u64> = counters.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+                let callbacks_before: Vec<u64> = watchers.iter().map(|w| w.stats.callbacks.load(Ordering::Relaxed)).collect();
+                let all_callbacks = || callback_counts().iter().map(|c| c.1).sum::<u64>();
+                let all_before = all_callbacks();
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                let after: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
+                let per_second = |n: u64| n as f64 / seconds as f64;
+                let mut total = 0.0;
+                for (i, &thread) in threads.iter().enumerate() {
+                    let mcycles = (after[i] - before[i]) as f64 / 1e6 / seconds as f64;
+                    total += mcycles;
+                    let name = if i < count { format!("source {i}") } else { "hub".into() };
+                    let (events, callbacks) = match counters.get(i) {
+                        Some(c) => (
+                            per_second(c.load(Ordering::Relaxed) - events_before[i]),
+                            per_second(watchers[i].stats.callbacks.load(Ordering::Relaxed) - callbacks_before[i]),
+                        ),
+                        // The hub's callbacks are the process's (nothing else has hooks in this run).
+                        None => (0.0, per_second(all_callbacks() - all_before)),
+                    };
+                    eprintln!(
+                        "  {} {count}: {name} (thread {thread}): {callbacks:.0} wake-ups/s, {events:.1} window events/s, {mcycles:.2} Mcycles/s",
+                        if shared { "shared hub," } else { "own hooks," }
+                    );
+                }
+                eprintln!(
+                    "{} x{count}: total {total:.2} Mcycles/s",
+                    if shared { "shared hub" } else { "own hooks" }
                 );
+                for w in &mut watchers {
+                    w.stop();
+                }
             }
-            // Let the hooks settle (the first thread of a process loads the accessibility DLLs), then read.
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let before: Vec<u64> = watchers.iter().map(|w| cycles_of(w.thread_id)).collect();
-            let callbacks_before: Vec<u64> = watchers.iter().map(|w| w.stats.callbacks.load(Ordering::Relaxed)).collect();
-            std::thread::sleep(std::time::Duration::from_secs(seconds));
-            let after: Vec<u64> = watchers.iter().map(|w| cycles_of(w.thread_id)).collect();
-            for (i, c) in counters.iter().enumerate() {
-                let events = c.load(Ordering::Relaxed) as f64 / seconds as f64;
-                let callbacks = (watchers[i].stats.callbacks.load(Ordering::Relaxed) - callbacks_before[i]) as f64 / seconds as f64;
-                let mcycles = (after[i] - before[i]) as f64 / 1e6 / seconds as f64;
-                eprintln!("{count} hook thread(s), thread {i}: {callbacks:.0} callbacks/s, {events:.1} window events/s (all run), {mcycles:.2} Mcycles/s");
-            }
-            for w in &mut watchers {
-                w.stop();
-            }
+        }
+        stop_synth.store(true, Ordering::Relaxed);
+        if let Some(t) = synth_thread {
+            let _ = t.join();
         }
     }
 
