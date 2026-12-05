@@ -28,6 +28,11 @@ use std::time::{Duration, Instant};
 /// No frame from a started source in this time is a failure (docs/shell-design.md 5.4).
 pub const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
+/// While the source's start worker runs (two `DwmFlush`es, the tracker, the capture device, the ring, the session) no
+/// frame can come, so [`FIRST_FRAME_DEADLINE`] only starts when it ends ([`Machine::worker_done`]). A worker that never
+/// ends is a failure after this long: a slow start at logon is not one.
+pub const WORKER_DEADLINE: Duration = Duration::from_secs(10);
+
 /// Why refraction was given up; remembered until a retry trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -160,6 +165,21 @@ impl Machine {
         self.phase = Phase::Dwm;
         actions.extend(self.settle(now));
         actions
+    }
+
+    /// The source's worker started (or started again) while the window waits for a first frame: the wait is for the
+    /// worker, with [`WORKER_DEADLINE`] instead of [`FIRST_FRAME_DEADLINE`].
+    pub fn worker_started(&mut self, now: Instant) {
+        if let Phase::Starting { deadline } = &mut self.phase {
+            *deadline = now + WORKER_DEADLINE;
+        }
+    }
+
+    /// The worker is done: the source can deliver now, and the first-frame wait runs from here.
+    pub fn worker_done(&mut self, now: Instant) {
+        if let Phase::Starting { deadline } = &mut self.phase {
+            *deadline = now + FIRST_FRAME_DEADLINE;
+        }
     }
 
     /// The first frame of the source arrived.
@@ -401,6 +421,49 @@ mod tests {
         assert_eq!(m.retry(t1), vec![StartSource]);
         assert_eq!(m.deadline(), Some(t1 + FIRST_FRAME_DEADLINE));
         assert_eq!(m.failure(), None);
+    }
+
+    #[test]
+    fn a_slow_worker_start_is_not_a_missing_first_frame() {
+        let t0 = Instant::now();
+        let mut m = Machine::default();
+        m.set_inputs(on(), t0);
+        m.worker_started(t0);
+        // Three seconds of worker (a slow logon): no failure.
+        let slow = t0 + Duration::from_secs(3);
+        assert_eq!(m.tick(slow), vec![]);
+        assert_eq!(m.deadline(), Some(t0 + WORKER_DEADLINE));
+        // The worker ends: the two seconds start now.
+        m.worker_done(slow);
+        assert_eq!(m.deadline(), Some(slow + FIRST_FRAME_DEADLINE));
+        assert_eq!(m.tick(slow + Duration::from_millis(1999)), vec![]);
+        assert_eq!(m.tick(slow + FIRST_FRAME_DEADLINE), vec![StopSource]);
+        assert_eq!(m.failure(), Some(Failure::NoFirstFrame));
+    }
+
+    #[test]
+    fn a_worker_that_never_ends_fails_after_the_worker_limit() {
+        let t0 = Instant::now();
+        let mut m = Machine::default();
+        m.set_inputs(on(), t0);
+        m.worker_started(t0);
+        assert_eq!(m.tick(t0 + WORKER_DEADLINE - Duration::from_millis(1)), vec![]);
+        assert_eq!(m.tick(t0 + WORKER_DEADLINE), vec![StopSource]);
+        assert_eq!(m.failure(), Some(Failure::NoFirstFrame));
+    }
+
+    #[test]
+    fn the_worker_calls_change_nothing_outside_a_start() {
+        let t0 = Instant::now();
+        let mut m = live(t0);
+        m.worker_started(t0);
+        m.worker_done(t0);
+        assert!(m.is_live());
+        assert_eq!(m.deadline(), None);
+        let mut d = Machine::default();
+        d.worker_started(t0);
+        d.worker_done(t0);
+        assert_eq!(d.phase(), Phase::Dwm);
     }
 
     #[test]

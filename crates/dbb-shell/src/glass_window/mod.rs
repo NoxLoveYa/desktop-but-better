@@ -346,6 +346,11 @@ impl GlassWindow {
     /// through this). Draws when the model changed or a new backdrop frame arrived.
     fn draw_frame(&mut self) -> bool {
         self.check_device();
+        // The hand-over waits for the first luma: nothing presents before it, so the first refraction frame is drawn
+        // once, with the right scheme (`finish_first`). The flags stay set for that frame.
+        if self.refraction.blocks_present() {
+            return false;
+        }
         if !self.dirty && !self.backdrop_new && !self.sprites_stale {
             return false;
         }

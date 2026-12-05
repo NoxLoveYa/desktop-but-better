@@ -316,8 +316,9 @@ bar window (HWND)
 - The UI thread only makes the mirror window. The tracker thread, the capture device, the ring, the capture session and
   both `DwmFlush`es run on a worker (`ThumbnailMirror::start_async`, adopted with `poll_start` when the worker wakes the
   app); a suspension keeps the capture device and the ring, a move needs no wait for the tracker (frames carry the
-  tracker's `laid_out` region), and a dock slide pauses the source. The capture delivers at most one frame per cap
-  interval (`MirrorOptions::capture_interval_100ns`).
+  tracker's `laid_out` region), and a dock slide pauses the source. The capture keeps its 1 ms `MinUpdateInterval`
+  (an interval near the refresh period drops frames); the 60 fps cap is the window's `FrameCap`. The first-frame
+  deadline (2 s) runs from the end of the worker, which has its own limit of 10 s.
 
 ### 5.4 Switching modes at runtime
 
