@@ -50,6 +50,7 @@ pub mod share;
 mod source;
 pub mod tap;
 pub mod thumbs;
+mod timer;
 pub mod tracker;
 pub mod win_events;
 pub mod windows_set;

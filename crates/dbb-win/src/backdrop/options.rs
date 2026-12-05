@@ -34,9 +34,12 @@ pub struct MirrorOptions {
     /// default; off for a before / after measurement.
     pub pixel_gate: bool,
     /// After the pixel check said "same pixels", the next frames are dropped without a check until this long has passed
-    /// (frame timestamps, no timer); the first frame after that is checked again. A check that says "changed"
-    /// publishes at once and every frame is checked until the next "same pixels". Costs: a real change after a quiet
-    /// spell shows up to this much late. Zero checks every frame (owner, 2026-12-05: 100 ms; docs/qa/m2-results.md, finding 3).
+    /// (frame timestamps); the first frame after that is checked again. A check that says "changed" publishes at once
+    /// and every frame is checked until the next "same pixels". The newest dropped frame is kept (a GPU copy) and a
+    /// one-shot timer, armed only while one is kept, checks it when the interval ends if no newer frame was checked
+    /// first (the capture sends frames only on change, so none might come). Costs: a real change after a quiet spell
+    /// shows at most this much late, and never stays off the glass. Zero checks every frame (owner, 2026-12-05: 100 ms;
+    /// docs/qa/m2-results.md, finding 3).
     pub pixel_recheck: Duration,
 }
 
