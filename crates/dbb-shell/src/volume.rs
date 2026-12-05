@@ -3,6 +3,15 @@
 //!
 //! The Core Audio work is `dbb_win::audio` (a worker thread that blocks until the system reports a change). Here
 //! [`start`] hands it the function that posts [`crate::msgs::WM_APP_AUDIO`] to the app window; nothing runs in between.
+//!
+//! # The wheel's limits
+//!
+//! The bar's input window forwards `WM_MOUSEWHEEL` with the delta in `lParam` (`glass_window/native.rs`); the pointer's
+//! item is the one the last mouse move found. The system delivers the wheel to the window under the pointer only while
+//! "Scroll inactive windows when I hover over them" is on (the default); with it off the wheel goes to the focused
+//! window and the item never sees it. Horizontal wheels (`WM_MOUSEHWHEEL`) are not used. A notch is 120 units and
+//! moves the volume 2 %; a precision wheel's smaller steps add up ([`Wheel`]) and are forgotten when the pointer
+//! leaves the item. Over the open popover the wheel moves its slider the same way.
 
 use dbb_win::glyph::Glyph;
 

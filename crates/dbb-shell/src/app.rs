@@ -1251,6 +1251,8 @@ impl App {
             crate::volume::stop();
         }
         self.top.on_audio(&mut self.top_bars, &self.settings);
+        // An open volume popover closes when the item went off (it sees the device is gone).
+        crate::popup::content_changed();
     }
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).
@@ -1317,6 +1319,8 @@ impl App {
 
     /// Everything that must end before the process does: watchers, bars (each takes its reservation back), windows.
     fn shutdown(&mut self) {
+        // First: the popup's windows must go while the thread's state is alive, not in its destructor.
+        crate::popup::dismiss();
         self.watchers.stop();
         self.follow = Follow::default();
         self.apps = None;

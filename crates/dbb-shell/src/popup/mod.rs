@@ -45,7 +45,7 @@ use windows::{
                 DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, KillTimer,
                 SetForegroundWindow, SetTimer, GWL_EXSTYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE,
                 WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
                 WS_EX_NOACTIVATE,
             },
         },
@@ -79,6 +79,9 @@ pub enum Event {
     /// `primary`: the left button.
     MouseDown { x: i32, y: i32, primary: bool },
     MouseUp { x: i32, y: i32, primary: bool },
+    /// The wheel turned with the pointer at (`x`, `y`): `delta` in wheel units (120 per notch, positive away from the
+    /// user).
+    Wheel { x: i32, y: i32, delta: i32 },
     /// A key went down: the virtual-key code (`VK_*`).
     Key(u32),
     /// A character was typed (not control characters).
@@ -335,11 +338,15 @@ fn restore_foreground(window: isize) {
 
 /// A popup is open (or being handled right now).
 pub fn is_open() -> bool {
-    HOST.with(|h| h.try_borrow().map_or(true, |slot| slot.is_some()))
+    // An error means the thread-local is being destroyed (the host's windows send messages while it drops): no popup.
+    HOST.try_with(|h| h.try_borrow().map_or(true, |slot| slot.is_some())).unwrap_or(false)
 }
 
 fn dispatch(raw: Raw) {
-    QUEUE.with(|q| q.borrow_mut().push_back(raw));
+    // The queue is gone during thread-local destruction: the message has nobody to handle it.
+    if QUEUE.try_with(|q| q.borrow_mut().push_back(raw)).is_err() {
+        return;
+    }
     pump();
 }
 
@@ -349,13 +356,16 @@ fn pump() {
     if PUMPING.replace(true) {
         return;
     }
-    while let Some(raw) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
-        let reason = HOST.with(|h| {
-            let mut slot = h.try_borrow_mut().ok()?;
-            slot.as_mut()?.handle(raw)
-        });
+    while let Some(raw) = QUEUE.try_with(|q| q.borrow_mut().pop_front()).ok().flatten() {
+        let reason = HOST
+            .try_with(|h| {
+                let mut slot = h.try_borrow_mut().ok()?;
+                slot.as_mut()?.handle(raw)
+            })
+            .ok()
+            .flatten();
         if let Some(reason) = reason {
-            let host = HOST.with(|h| h.borrow_mut().take());
+            let host = HOST.try_with(|h| h.borrow_mut().take()).ok().flatten();
             if let Some(host) = host {
                 host.close(reason);
             }
@@ -570,6 +580,14 @@ unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_MOUSEMOVE => {
             let (x, y) = point(window, lp);
             dispatch(Raw::Event(Event::MouseMove { x, y }));
+            LRESULT(0)
+        }
+        // The wheel message carries the pointer in screen coordinates and the delta in the high word of `wParam`.
+        WM_MOUSEWHEEL => {
+            let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let delta = i32::from((wp.0 >> 16) as u16 as i16);
+            dispatch(Raw::Event(Event::Wheel { x, y, delta }));
             LRESULT(0)
         }
         WM_LBUTTONDOWN => button(true, true),

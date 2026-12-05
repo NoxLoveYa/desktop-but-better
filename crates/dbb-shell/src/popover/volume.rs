@@ -7,7 +7,8 @@
 //!
 //! The slider answers a press anywhere on its band and a drag (the popup host captures the mouse, so the drag goes on
 //! outside the popover too), and the keys: arrows 2 %, Page Up and Down 10 %, Home 0 %, End 100 %. M mutes. Tab walks
-//! the slider, the mute button and the settings row; Enter or Space presses the one that has the focus. The state comes
+//! the slider, the mute button and the settings row; Enter or Space presses the one that has the focus. The wheel over
+//! the popover moves the slider by 2 % a notch (as over the bar item). The state comes
 //! from `dbb_win::audio` (read when the popover opens and again on every `external_changed`, which the app calls when
 //! the audio worker reports a change); what the popover changes goes through the injected `set_volume` and `set_muted`.
 //!
@@ -29,7 +30,7 @@ use super::{
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, faded, px, Hc};
 use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
-use crate::volume::glyph_for;
+use crate::volume::{glyph_for, stepped, Wheel};
 
 /// What the "Sound settings…" row opens: the Sound page of the Settings app.
 pub const SOUND_SETTINGS: &str = "ms-settings:sound";
@@ -234,6 +235,8 @@ pub struct Volume {
     /// The glyph and size the mute button's image holds.
     uploaded: Option<(Glyph, u32)>,
     check_uploaded: bool,
+    /// The wheel's added-up delta (the part of a notch that was turned).
+    wheel: Wheel,
     hooks: Hooks,
     measure: Measurer,
 }
@@ -263,6 +266,7 @@ impl Volume {
             pressed: None,
             uploaded: None,
             check_uploaded: false,
+            wheel: Wheel::default(),
             hooks,
             measure,
         }
@@ -536,6 +540,15 @@ impl Content for Volume {
                     }
                 }
             },
+            // The wheel over the popover moves the slider like the wheel over the bar item does: whole notches of
+            // `WHEEL_STEP_PERCENT`, a precision wheel adds up.
+            Event::Wheel { delta, .. } => {
+                let notches = self.wheel.push(delta);
+                if notches != 0 {
+                    let target = stepped(self.state.percent(), notches);
+                    changed |= self.set_volume(target as f32 / 100.0);
+                }
+            }
             Event::Char('m' | 'M') => changed |= self.toggle_mute(),
             Event::Char(_) | Event::Timer => {}
         }
@@ -833,6 +846,26 @@ mod tests {
         assert!(v.event(Event::Key(VK_ESCAPE)).close);
         let r = v.event(Event::Key(0x41));
         assert!(!r.close && !r.redraw);
+    }
+
+    #[test]
+    fn the_wheel_over_the_popover_moves_the_slider_by_notches() {
+        let mut v = popover(0.4, false);
+        let (x, y) = screen(&v, v.layout.settings);
+        assert!(v.event(Event::Wheel { x, y, delta: 120 }).redraw);
+        assert_eq!(calls(), ["volume 0.42"]);
+        v.event(Event::Wheel { x, y, delta: -240 });
+        assert_eq!(calls(), ["volume 0.38"]);
+        // A precision wheel: nothing until the deltas add up to a notch.
+        assert!(!v.event(Event::Wheel { x, y, delta: 60 }).redraw);
+        assert!(calls().is_empty());
+        assert!(v.event(Event::Wheel { x, y, delta: 60 }).redraw);
+        assert_eq!(calls(), ["volume 0.40"]);
+        // At the end nothing more is sent.
+        v.event(Event::Key(VK_END));
+        calls();
+        assert!(!v.event(Event::Wheel { x, y, delta: 120 }).redraw);
+        assert!(calls().is_empty());
     }
 
     #[test]

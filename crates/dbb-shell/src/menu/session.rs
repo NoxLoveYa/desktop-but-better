@@ -219,7 +219,7 @@ impl Content for Menu {
             }
             Event::Key(vk) => key_of(vk).map_or(Out::Idle, |k| self.nav.key(k)),
             Event::Char(c) if c.is_alphanumeric() => self.nav.char(c),
-            Event::Char(_) => Out::Idle,
+            Event::Char(_) | Event::Wheel { .. } => Out::Idle,
             Event::Timer => self.nav.fire_pending(),
         };
         self.reply(out)

@@ -261,7 +261,7 @@ impl Content for About {
                 }
                 _ => {}
             },
-            Event::Char(_) | Event::Timer => {}
+            Event::Char(_) | Event::Timer | Event::Wheel { .. } => {}
         }
         Reply { redraw: changed, close: false, timer: TimerRequest::Keep }
     }

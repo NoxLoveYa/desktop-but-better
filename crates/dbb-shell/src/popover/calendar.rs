@@ -670,7 +670,7 @@ impl Content for Calendar {
                 _ => {}
             },
             Event::Char('t' | 'T') => changed |= self.state.go_today(),
-            Event::Char(_) => {}
+            Event::Char(_) | Event::Wheel { .. } => {}
             // The timer is one-shot: it is armed again for the next midnight.
             Event::Timer => {}
         }
