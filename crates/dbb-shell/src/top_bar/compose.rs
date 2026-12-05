@@ -4,11 +4,11 @@
 //! rounded translucent plate behind the item the pointer is on.
 //!
 //! ```text
-//! [Windows] Finder  Documents - Projects…                [speaker] [network]  Fri 4 Dec 21:42  [bell]
-//!   logo    name    title (70 %, ellipsis)                volume    network     clock            notification icon
+//! [Windows] Finder  Documents - Projects…        [speaker] [network] [battery 83%]  Fri 4 Dec 21:42  [bell]
+//!   logo    name    title (70 %, ellipsis)         volume    network    battery          clock            notification icon
 //! ```
 //!
-//! The status items (M3: volume and network now; chevron and battery later) sit left of the clock, in the order of
+//! The status items (M3: volume, network and battery now; the chevron later) sit left of the clock, in the order of
 //! `visual-design.md` 4 (chevron, volume, network, battery).
 //!
 //! [`compose`] turns the texts and the strip size into a [`Frame`]: the glyph boxes, one label per text and the click
@@ -18,6 +18,7 @@
 use dbb_win::{glyph::Glyph, text::TextStyle};
 
 use crate::bar::{scale, Rect};
+use crate::battery;
 
 /// Transparent pixels `dbb_win::text` adds on every side of a label image.
 pub const TEXT_PAD: i32 = 2;
@@ -41,6 +42,10 @@ const BELL_PX: i32 = 16;
 const VOLUME_PX: i32 = 18;
 /// The network glyph's box.
 const NETWORK_PX: i32 = 18;
+/// The battery glyph's box (the outline is wider than tall: its drawing spans 84 % of the side).
+const BATTERY_PX: i32 = 20;
+/// Between the battery glyph's box and the percentage.
+const BATTERY_GAP: i32 = 2;
 /// The smallest gap between the left group and the clock.
 const GROUP_GAP: i32 = 12;
 /// A title narrower than this is dropped instead of cut; the same for the app name.
@@ -59,6 +64,8 @@ pub enum Item {
     Volume,
     /// The Wi-Fi fan, Ethernet or the crossed fan: a click opens the network popover.
     Network,
+    /// The battery and its percentage: a click opens the battery popover.
+    Battery,
 }
 
 /// How wide a line of text is drawn.
@@ -89,6 +96,9 @@ pub struct Inputs {
     /// The glyph the network item shows (`crate::network::glyph_for`); `None`: no network item (the setting is off, or
     /// the system's network service does not answer).
     pub network: Option<Glyph>,
+    /// The battery glyph and percentage (`crate::battery::item_for`); `None`: no battery item (the setting is off, or
+    /// the machine has no battery).
+    pub battery: Option<battery::Item>,
 }
 
 /// One line of text: the image's top-left corner in window pixels and its style (with the width limit that cuts it).
@@ -120,6 +130,10 @@ pub struct Frame {
     pub volume: Option<(Rect, Glyph)>,
     /// The network glyph's box (a square), window pixels, and the glyph it shows.
     pub network: Option<(Rect, Glyph)>,
+    /// The battery glyph's box (a square), window pixels, and the glyph it shows.
+    pub battery: Option<(Rect, Glyph)>,
+    /// The percentage beside the battery; `None` without a battery item, or when the text cannot be drawn.
+    pub battery_text: Option<Label>,
     /// Click and hover areas, left to right.
     pub areas: Vec<Area>,
 }
@@ -197,7 +211,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
     let Styles { name: name_style, text: text_style } = styles(i.dpi);
     let (edge, pad) = (s(EDGE), s(PAD_X));
-    let (logo_px, bell_px, volume_px, network_px) = (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX));
+    let (logo_px, bell_px, volume_px, network_px, battery_px) = (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX));
     let plate_inset = s(PLATE_INSET_Y).min(i.strip_h / 4);
     let plate = |left: i32, right: i32| Rect { left, top: plate_inset, right, bottom: i.strip_h - plate_inset };
     let glyph_box = |at: i32, px: i32| {
@@ -227,7 +241,21 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         right = left;
         label_at(left + pad, c, &i.clock, text_style, 1.0)
     });
-    // The status items left of the clock, from the clock outwards: network, then volume (`visual-design.md` 4).
+    // The status items left of the clock, from the clock outwards: battery, network, then volume (`visual-design.md` 4).
+    let mut battery_text = None;
+    let battery = i.battery.as_ref().map(|b| {
+        // The percentage is part of the item: its plate wraps the glyph and the text. Without a measurable text the
+        // item is the glyph alone.
+        let text = place(measure, &b.text, text_style);
+        let text_w = text.as_ref().map_or(0, |p| p.ink_w + s(BATTERY_GAP));
+        let left = right - battery_px - text_w - 2 * pad;
+        areas.push(Area { item: Item::Battery, rect: plate(left, right) });
+        right = left;
+        if let Some(p) = &text {
+            battery_text = Some(label_at(left + pad + battery_px + s(BATTERY_GAP), p, &b.text, text_style, 1.0));
+        }
+        (glyph_box(left + pad, battery_px), b.glyph)
+    });
     let network = i.network.map(|glyph| {
         let left = right - network_px - 2 * pad;
         areas.push(Area { item: Item::Network, rect: plate(left, right) });
@@ -241,7 +269,11 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         (glyph_box(left + pad, volume_px), glyph)
     });
     // `right` is now the left edge of the right group (the window's right edge minus the edge when it is empty).
-    let limit = if bell.is_some() || clock_label.is_some() || volume.is_some() || network.is_some() { right - s(GROUP_GAP) } else { i.window_w - edge };
+    let limit = if bell.is_some() || clock_label.is_some() || volume.is_some() || network.is_some() || battery.is_some() {
+        right - s(GROUP_GAP)
+    } else {
+        i.window_w - edge
+    };
 
     // --- left group: logo, name, title ----------------------------------------------------------------------------
     let logo_plate = plate(edge, edge + logo_px + 2 * pad);
@@ -263,7 +295,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let title = title_text.map(|(text, p, style)| label_at(x, &p, &text, style, super::style::TITLE_OPACITY));
 
     areas.sort_by_key(|a| a.rect.left);
-    Frame { logo, name, title, clock: clock_label, bell, volume, network, areas }
+    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, areas }
 }
 
 /// A fitted text: the text, its measure at the width it gets, and the style that cuts it.
@@ -356,7 +388,12 @@ mod tests {
             bell: true,
             volume: None,
             network: None,
+            battery: None,
         }
+    }
+
+    fn battery_item(text: &str) -> Option<battery::Item> {
+        Some(battery::Item { glyph: Glyph::Battery4, text: text.into() })
     }
 
     fn frame(i: &Inputs) -> Frame {
@@ -458,6 +495,81 @@ mod tests {
         let title = f.title.as_ref().unwrap();
         let width = Fake.image(&title.text, title.style).unwrap()[0];
         assert!(title.origin[0] as i32 + width - TEXT_PAD + PAD_X + GROUP_GAP <= f.area(Item::Network).unwrap().left);
+    }
+
+    #[test]
+    fn the_battery_item_sits_between_the_network_item_and_the_clock() {
+        let f = frame(&Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), battery: battery_item("83%"), ..inputs() });
+        let (clock, battery, network, volume) = (f.area(Item::Clock).unwrap(), f.area(Item::Battery).unwrap(), f.area(Item::Network).unwrap(), f.area(Item::Volume).unwrap());
+        // 20 (glyph) + 2 (gap) + 21 (three characters) + 2 * 7 wide, directly left of the clock's plate; then the network
+        // item and the speaker (`visual-design.md` 4: volume, network, battery).
+        assert_eq!(battery, Rect { left: clock.left - 57, top: 2, right: clock.left, bottom: 35 });
+        assert_eq!(network.right, battery.left);
+        assert_eq!(volume.right, network.left);
+        let (glyph_box, glyph) = f.battery.unwrap();
+        assert_eq!(glyph, Glyph::Battery4);
+        assert_eq!((glyph_box.width(), glyph_box.height()), (20, 20));
+        assert_eq!((glyph_box.left, glyph_box.top), (battery.left + 7, (37 - 20) / 2));
+        // The percentage follows the glyph box by the gap; text is centred vertically like the clock's.
+        let text = f.battery_text.as_ref().unwrap();
+        assert_eq!(text.text, "83%");
+        assert_eq!(text.origin, [(glyph_box.right + BATTERY_GAP - TEXT_PAD) as f32, 8.0]);
+        assert_eq!(text.opacity, 1.0);
+        // The ink of the text ends one padding before the plate's end.
+        assert_eq!(text.origin[0] as i32 + TEXT_PAD + 21 + PAD_X, battery.right);
+        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
+        assert_eq!(items, [Item::Logo, Item::AppName, Item::Volume, Item::Network, Item::Battery, Item::Clock, Item::Bell]);
+        // The battery item moves neither the clock nor the bell.
+        let without = frame(&Inputs { volume: Some(Glyph::Speaker2), network: Some(Glyph::Wifi3), ..inputs() });
+        assert_eq!(f.area(Item::Clock), without.area(Item::Clock));
+        assert_eq!(f.area(Item::Bell), without.area(Item::Bell));
+        assert!(without.battery.is_none() && without.battery_text.is_none() && without.area(Item::Battery).is_none());
+    }
+
+    #[test]
+    fn the_battery_item_alone_takes_the_far_edge_and_a_wider_text_widens_its_plate() {
+        let f = frame(&Inputs { battery: battery_item("100%"), bell: false, clock: String::new(), ..inputs() });
+        assert!(f.clock.is_none());
+        let plate = f.area(Item::Battery).unwrap();
+        assert_eq!(plate.right, 1920 - 8);
+        assert_eq!(plate.width(), 20 + 2 + 28 + 14, "four characters");
+        // 100 % is wider than 9 %: the item grows to the left only.
+        let nine = frame(&Inputs { battery: battery_item("9%"), bell: false, clock: String::new(), ..inputs() });
+        assert_eq!(nine.area(Item::Battery).unwrap().width(), 20 + 2 + 14 + 14);
+        assert_eq!(nine.area(Item::Battery).unwrap().right, plate.right);
+    }
+
+    #[test]
+    fn the_title_is_cut_before_the_battery_item_when_it_is_the_leftmost() {
+        let long = "x".repeat(1000);
+        let f = frame(&Inputs { battery: battery_item("83%"), title: Some(long), ..inputs() });
+        let title = f.title.as_ref().expect("a title with room is shown");
+        let width = Fake.image(&title.text, title.style).unwrap()[0];
+        assert!(title.origin[0] as i32 + width - TEXT_PAD + PAD_X + GROUP_GAP <= f.area(Item::Battery).unwrap().left);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_measured_leaves_the_glyph_alone_in_its_plate() {
+        struct NoText;
+        impl Measure for NoText {
+            fn image(&self, _: &str, _: TextStyle) -> Option<[i32; 2]> {
+                None
+            }
+        }
+        let f = compose(&Inputs { battery: battery_item("83%"), ..inputs() }, &NoText);
+        assert!(f.battery_text.is_none());
+        let plate = f.area(Item::Battery).expect("the glyph stays");
+        assert_eq!(plate.width(), 20 + 14);
+        assert_eq!(f.battery.unwrap().0.left, plate.left + 7);
+    }
+
+    #[test]
+    fn the_battery_item_scales_with_the_monitor() {
+        let one = frame(&Inputs { battery: battery_item("83%"), ..inputs() });
+        let two = frame(&Inputs { dpi: 192, strip_h: scale(37, 192), window_w: 3840, battery: battery_item("83%"), ..inputs() });
+        assert_eq!(two.battery.unwrap().0.width(), 2 * one.battery.unwrap().0.width());
+        // The Fake text does not scale: only the glyph, the gap and the paddings double.
+        assert_eq!(two.area(Item::Battery).unwrap().width(), 2 * (20 + 2 + 14) + 21);
     }
 
     #[test]

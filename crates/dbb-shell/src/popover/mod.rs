@@ -7,6 +7,7 @@
 //! about.rs      About       name, version, licence, links to CREDITS.md and the source
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
+//! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
 //! ```
 //!
 //! # Flow
@@ -17,6 +18,7 @@
 //! open: an open one only draws on input, and the calendar's one timer fires at midnight.
 
 pub mod about;
+pub mod battery;
 pub mod calendar;
 pub mod network;
 pub mod volume;
@@ -81,12 +83,18 @@ pub enum Request {
     Volume { anchor: Anchor },
     /// The connection and the Wi-Fi networks in range, under the network item.
     Network { anchor: Anchor },
+    /// The level, the time left and the power mode, under the battery item.
+    Battery { anchor: Anchor },
 }
 
 impl Request {
     pub fn anchor(&self) -> Anchor {
         match *self {
-            Request::Calendar { anchor } | Request::About { anchor } | Request::Volume { anchor } | Request::Network { anchor } => anchor,
+            Request::Calendar { anchor }
+            | Request::About { anchor }
+            | Request::Volume { anchor }
+            | Request::Network { anchor }
+            | Request::Battery { anchor } => anchor,
         }
     }
 }
@@ -133,6 +141,7 @@ pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), St
             Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, credits.clone())),
             Request::Volume { .. } => Box::new(volume::Volume::new(anchor, work, dpi)),
             Request::Network { .. } => Box::new(network::Network::new(anchor, work, dpi)),
+            Request::Battery { .. } => Box::new(battery::Battery::new(anchor, work, dpi)),
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
@@ -274,6 +283,7 @@ mod tests {
         assert_eq!(Request::About { anchor: a }.anchor(), a);
         assert_eq!(Request::Volume { anchor: a }.anchor(), a);
         assert_eq!(Request::Network { anchor: a }.anchor(), a);
+        assert_eq!(Request::Battery { anchor: a }.anchor(), a);
     }
 
     #[test]

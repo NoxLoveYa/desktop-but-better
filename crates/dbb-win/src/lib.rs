@@ -7,6 +7,7 @@
 //!
 //! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
+//! * [`power`]: the top bar's battery item (battery level, charging, time left, energy saver, effective power mode).
 //! * [`dpi`]: per-monitor DPI awareness v2, so every rectangle is in physical pixels.
 //! * [`window`]: window rectangles, cloak and hide, visibility, display affinity (read only),
 //!   the window under a point. Functions take an `HWND`, not a winit window; [`window::hwnd_of`]
@@ -38,6 +39,7 @@
 
 pub mod audio;
 pub mod network;
+pub mod power;
 pub mod backdrop;
 pub mod clock;
 pub mod comp;

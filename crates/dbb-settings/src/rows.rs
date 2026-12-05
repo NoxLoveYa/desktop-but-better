@@ -167,6 +167,7 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.network", "Network", "The Wi-Fi or Ethernet icon left of the clock: a click opens the connection and the Wi-Fi networks in range.", Control::Toggle),
+    row(Page::TopBar, "Items", "top_bar.battery", "Battery", "The battery icon and percentage left of the clock, on a PC that has a battery: a click opens the time left and the power mode.", Control::Toggle),
     row(
         Page::TopBar,
         "Clock",
@@ -274,6 +275,7 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.notification_icon" => Value::Bool(s.top_bar.notification_icon),
         "top_bar.volume" => Value::Bool(s.top_bar.volume),
         "top_bar.network" => Value::Bool(s.top_bar.network),
+        "top_bar.battery" => Value::Bool(s.top_bar.battery),
         "clock.format" => Value::Name(s.clock.format.clone()),
         "clock.seconds" => Value::Bool(s.clock.seconds),
         "dock.enabled" => Value::Bool(s.dock.enabled),
@@ -334,6 +336,7 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "top_bar.notification_icon" => flag(v).map(|b| s.top_bar.notification_icon = b).is_some(),
         "top_bar.volume" => flag(v).map(|b| s.top_bar.volume = b).is_some(),
         "top_bar.network" => flag(v).map(|b| s.top_bar.network = b).is_some(),
+        "top_bar.battery" => flag(v).map(|b| s.top_bar.battery = b).is_some(),
         "clock.format" => match v {
             Value::Name(n) if !n.trim().is_empty() => {
                 s.clock.format = n.trim().to_string();
@@ -485,6 +488,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_battery_row_is_a_toggle_of_the_top_bar_page_that_starts_on() {
+        let r = row_of("top_bar.battery").expect("a battery row");
+        assert_eq!((r.page, r.card), (Page::TopBar, "Items"));
+        assert!(matches!(r.control, Control::Toggle));
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "top_bar.battery"), Some(Value::Bool(true)));
+        assert!(set(&mut s, "top_bar.battery", &Value::Bool(false)));
+        assert!(!s.top_bar.battery && s.top_bar.volume && s.top_bar.network);
+        assert!(!set(&mut s, "top_bar.battery", &Value::Name("on".into())), "a wrong kind changes nothing");
+        assert!(!s.top_bar.battery);
     }
 
     #[test]

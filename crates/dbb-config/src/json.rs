@@ -201,6 +201,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         notification_icon: r.flag("notification_icon", d.notification_icon),
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
+        battery: r.flag("battery", d.battery),
     };
 
     let d = Dock::default();
@@ -280,6 +281,7 @@ pub fn to_value(s: &Settings) -> Value {
             "notification_icon": s.top_bar.notification_icon,
             "volume": s.top_bar.volume,
             "network": s.top_bar.network,
+            "battery": s.top_bar.battery,
         },
         "dock": {
             "enabled": s.dock.enabled,
@@ -383,7 +385,7 @@ mod tests {
         assert_eq!(s.glass.appearance, 0.5);
         assert_eq!(s.glass.scheme, Scheme::Auto);
         assert_eq!(s.glass.opacity, 1.0);
-        assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon && s.top_bar.volume && s.top_bar.network);
+        assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon && s.top_bar.volume && s.top_bar.network && s.top_bar.battery);
         assert_eq!(s.top_bar.height_px, 37);
         assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
         assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
@@ -403,6 +405,20 @@ mod tests {
         let p = parse("{}").unwrap();
         assert_eq!(p.settings, Settings::default());
         assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_battery_item_is_on_by_default_and_a_file_can_turn_it_off() {
+        // A settings file from before the battery item has no key for it: the item is on.
+        let old = parse(r#"{"top_bar": {"volume": false}}"#).unwrap();
+        assert!(old.settings.top_bar.battery && !old.settings.top_bar.volume && old.warnings.is_empty());
+        let off = parse(r#"{"top_bar": {"battery": false}}"#).unwrap();
+        assert!(!off.settings.top_bar.battery && off.warnings.is_empty());
+        assert_eq!(parse(&to_json(&off.settings)).unwrap().settings, off.settings, "round trip");
+        assert!(to_json(&off.settings).contains("\"battery\": false"));
+        assert_eq!(changed_keys(&Settings::default(), &off.settings), ["top_bar.battery"]);
+        let bad = parse(r#"{"top_bar": {"battery": "yes"}}"#).unwrap();
+        assert!(bad.settings.top_bar.battery && !bad.warnings.is_empty(), "a wrong kind keeps the default and warns");
     }
 
     #[test]
@@ -433,7 +449,7 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.glass.opacity = 0.8;
         s.glass.edge_dark = 0.3;
-        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false, volume: false, network: false };
+        s.top_bar = TopBar { enabled: false, scale: 1.25, height_px: 40, window_title: false, notification_icon: false, volume: false, network: false, battery: false };
         s.dock = Dock {
             enabled: false,
             scale: 0.9,

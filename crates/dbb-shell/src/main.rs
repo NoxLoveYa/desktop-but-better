@@ -12,6 +12,7 @@ mod appbar;
 mod apps;
 mod backdrop_timer;
 mod bar;
+mod battery;
 mod clock;
 mod dock;
 mod fullscreen;
