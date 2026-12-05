@@ -6,15 +6,21 @@
 //! `request_wallpaper` when the picture behind the bars may have changed, and `on_message` for the messages and timers
 //! of [`owns_message`]. Everything is event driven: the clock redraws once a minute (once a second with seconds) from a
 //! one-shot timer aligned to the boundary; hover and clicks come from the input windows; the wallpaper is read by a
-//! worker thread that posts its result.
+//! worker thread that posts its result. The worker prefers the captured desktop layer
+//! (`dbb_win::desktop_layer::layer_luma`: a wallpaper program renders it, or the reported file is a placeholder) and
+//! keeps the file's sample otherwise. The layer is read only when a read is requested (start, `SPI_SETDESKWALLPAPER`,
+//! monitor or DPI change, a new strip size, display change, session unlock), never on a timer: the luma of an
+//! animated or in-app slideshow wallpaper is that of those moments only.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 use dbb_config::Settings;
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::{
     glyph::{self, Glyph},
+    desktop_layer,
     text::{self, Shadow},
     wallpaper::{self, Sample},
 };
@@ -94,7 +100,39 @@ struct WallpaperRead {
     device: String,
     monitor: Rect,
     strip_h: i32,
-    sample: Sample,
+    reading: Reading,
+}
+
+/// Where the luma under a strip came from: the captured desktop layer (a wallpaper program renders it, or the reported
+/// file is a placeholder), or the decoded wallpaper file.
+#[derive(Debug, PartialEq)]
+enum Reading {
+    /// `file`: the name (no directory) of the file `IDesktopWallpaper` reported, for the log.
+    Layer { luma: f32, file: Option<String> },
+    File(Sample),
+}
+
+impl Reading {
+    fn luma(&self) -> Option<f32> {
+        match self {
+            Self::Layer { luma, .. } => Some(*luma),
+            Self::File(s) => s.luma(),
+        }
+    }
+}
+
+/// The layer's luma wins when `layer` has one (it is given the reported file, if any); otherwise the file's sample
+/// stays. `layer` is `dbb_win::desktop_layer::layer_luma` on the worker thread: it answers only for an app-rendered
+/// layer or a placeholder file, and `None` when the capture failed.
+fn select(file: Sample, layer: impl FnOnce(Option<&Path>) -> Option<f32>) -> Reading {
+    let path = match &file {
+        Sample::Picture { path, .. } => Some(path.as_path()),
+        _ => None,
+    };
+    match layer(path) {
+        Some(luma) => Reading::Layer { luma, file: path.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) },
+        None => Reading::File(file),
+    }
 }
 
 /// The worker's result, picked up when it posts [`WALLPAPER_READ`].
@@ -359,7 +397,11 @@ impl TopBars {
         let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
             let reads: Vec<WallpaperRead> = jobs
                 .into_iter()
-                .map(|(device, monitor, strip_h)| WallpaperRead { sample: wallpaper::sample(monitor, strip_h), device, monitor, strip_h })
+                .map(|(device, monitor, strip_h)| {
+                    // The file read is cheap for a placeholder and tells `layer_luma` which file is reported.
+                    let reading = select(wallpaper::sample(monitor, strip_h), |file| desktop_layer::layer_luma(monitor, strip_h, file));
+                    WallpaperRead { reading, device, monitor, strip_h }
+                })
                 .collect();
             if let Ok(mut slot) = WALLPAPER_RESULT.lock() {
                 *slot = reads;
@@ -385,13 +427,22 @@ impl TopBars {
                 self.resample = true;
                 continue;
             }
-            let ink = r.sample.luma().map(|l| style::choose(l, st.ink));
-            match &r.sample {
-                Sample::Picture { luma, path, position } => {
-                    log::info!("top bar on {}: wallpaper {} ({position:?}), luma {luma:.3} under the strip, text {ink:?}", r.device, path.display())
+            let ink = r.reading.luma().map(|l| style::choose(l, st.ink));
+            match &r.reading {
+                Reading::Layer { luma, file } => log::info!(
+                    "top bar on {}: desktop layer (reported file {}), luma {luma:.3} under the strip, text {ink:?}",
+                    r.device,
+                    file.as_deref().unwrap_or("none")
+                ),
+                Reading::File(Sample::Picture { luma, path, position }) => log::info!(
+                    "top bar on {}: file {} ({position:?}), luma {luma:.3} under the strip, text {ink:?}",
+                    r.device,
+                    path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+                ),
+                Reading::File(Sample::Colour { luma }) => {
+                    log::info!("top bar on {}: solid colour wallpaper, luma {luma:.3}, text {ink:?}", r.device)
                 }
-                Sample::Colour { luma } => log::info!("top bar on {}: solid colour wallpaper, luma {luma:.3}, text {ink:?}", r.device),
-                Sample::Unavailable(why) => {
+                Reading::File(Sample::Unavailable(why)) => {
                     failed = true;
                     log::info!("top bar on {}: wallpaper not readable ({why}); text follows the Windows theme", r.device);
                 }
@@ -736,6 +787,46 @@ fn arm_clock(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picture(name: &str, luma: f32) -> Sample {
+        Sample::Picture { luma, path: format!(r"C:\x\native-wallpaper\{name}").into(), position: wallpaper::Position::Fill }
+    }
+
+    #[test]
+    fn the_layer_wins_when_it_answers_and_names_only_the_file() {
+        let mut given = None;
+        let r = select(picture("black.bmp", 0.0), |f| {
+            given = f.map(Path::to_path_buf);
+            Some(0.13)
+        });
+        assert_eq!(r, Reading::Layer { luma: 0.13, file: Some("black.bmp".into()) });
+        assert_eq!(r.luma(), Some(0.13));
+        assert!(given.is_some_and(|p| p.ends_with("black.bmp")));
+    }
+
+    #[test]
+    fn the_file_stays_when_the_layer_has_no_answer() {
+        let file = picture("sky.jpg", 0.62);
+        let r = select(file.clone(), |f| {
+            assert!(f.is_some_and(|p| p.ends_with("sky.jpg")));
+            None
+        });
+        assert_eq!(r, Reading::File(file));
+        assert_eq!(r.luma(), Some(0.62));
+    }
+
+    #[test]
+    fn a_wallpaper_without_a_file_can_still_take_the_layer() {
+        // A solid colour or an unreadable file: the layer is asked without a path (it decides by the window tree).
+        let r = select(Sample::Colour { luma: 0.0 }, |f| {
+            assert!(f.is_none());
+            Some(0.4)
+        });
+        assert_eq!(r, Reading::Layer { luma: 0.4, file: None });
+        let r = select(Sample::Unavailable("x".into()), |_| None);
+        assert_eq!(r, Reading::File(Sample::Unavailable("x".into())));
+        assert_eq!(r.luma(), None);
+    }
 
     #[test]
     fn the_click_table() {

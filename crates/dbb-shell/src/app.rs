@@ -231,6 +231,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_DISPLAYCHANGE => {
             msgs::post_monitors();
             crate::glass_window::display_changed();
+            // The layer under the strips may look different now (resolution, arrangement): read it again.
+            post_wallpaper_changed();
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
@@ -311,6 +313,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         refraction_triggers::WM_WTSSESSION_CHANGE => {
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();
+                // An animated wallpaper has moved on while locked, and a capture that failed there is tried again.
+                post_wallpaper_changed();
             }
             LRESULT(0)
         }
