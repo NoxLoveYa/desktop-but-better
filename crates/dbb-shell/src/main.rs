@@ -27,6 +27,7 @@ mod popover;
 mod popup;
 mod reentry;
 mod refraction_triggers;
+mod network;
 mod volume;
 mod settings_watch;
 mod top_bar;
@@ -67,7 +68,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
     // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
-    // `--open-popover calendar|about|volume` (that popover opens under the first top bar once the bars are up).
+    // `--open-popover calendar|about|volume|network` (that popover opens under the first top bar once the bars are up).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
         let known = ["--only-monitor", "--run-secs", "--sim-cursor", "--show-label", "--open-popover"];
@@ -80,7 +81,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         } else if arg == "--show-label" {
             dev.show_label = Some(value.parse::<usize>().map_err(|_| format!("--show-label: {value:?} is not an item index"))?);
         } else if arg == "--open-popover" {
-            dev.open_popover = Some(app::DevPopover::parse(&value).ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about or volume"))?);
+            dev.open_popover = Some(app::DevPopover::parse(&value).ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume or network"))?);
         } else if arg == "--sim-cursor" {
             dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
         } else {
@@ -194,6 +195,8 @@ mod tests {
         assert_eq!(args(&["--standalone", "--open-popover", "about"]), Ok(Command::Run(Mode::Standalone, dev)));
         let dev = DevOpts { open_popover: Some(app::DevPopover::Volume), ..DevOpts::default() };
         assert_eq!(args(&["--standalone", "--open-popover", "volume"]), Ok(Command::Run(Mode::Standalone, dev)));
+        let dev = DevOpts { open_popover: Some(app::DevPopover::Network), ..DevOpts::default() };
+        assert_eq!(args(&["--standalone", "--open-popover", "network"]), Ok(Command::Run(Mode::Standalone, dev)));
         assert!(args(&["--standalone", "--open-popover", "menu"]).is_err());
         assert!(args(&["--guard", "1", "--open-popover", "about"]).is_err());
         assert!(args(&["--standalone", "--only-monitor"]).is_err());

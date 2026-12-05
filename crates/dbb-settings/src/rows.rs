@@ -166,6 +166,7 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
+    row(Page::TopBar, "Items", "top_bar.network", "Network", "The Wi-Fi or Ethernet icon left of the clock: a click opens the connection and the Wi-Fi networks in range.", Control::Toggle),
     row(
         Page::TopBar,
         "Clock",
@@ -272,6 +273,7 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.window_title" => Value::Bool(s.top_bar.window_title),
         "top_bar.notification_icon" => Value::Bool(s.top_bar.notification_icon),
         "top_bar.volume" => Value::Bool(s.top_bar.volume),
+        "top_bar.network" => Value::Bool(s.top_bar.network),
         "clock.format" => Value::Name(s.clock.format.clone()),
         "clock.seconds" => Value::Bool(s.clock.seconds),
         "dock.enabled" => Value::Bool(s.dock.enabled),
@@ -331,6 +333,7 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "top_bar.window_title" => flag(v).map(|b| s.top_bar.window_title = b).is_some(),
         "top_bar.notification_icon" => flag(v).map(|b| s.top_bar.notification_icon = b).is_some(),
         "top_bar.volume" => flag(v).map(|b| s.top_bar.volume = b).is_some(),
+        "top_bar.network" => flag(v).map(|b| s.top_bar.network = b).is_some(),
         "clock.format" => match v {
             Value::Name(n) if !n.trim().is_empty() => {
                 s.clock.format = n.trim().to_string();

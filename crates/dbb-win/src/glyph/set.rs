@@ -281,6 +281,74 @@ fn speaker(waves: u8, muted: bool) -> Vec<Op> {
     ops
 }
 
+/// The centre of the Wi-Fi arcs and its dot.
+const WIFI_BASE: Vec2 = [12.0, 19.0];
+
+/// The Wi-Fi fan: the dot, and `bars` arcs (0 to 3) above it, each a quarter turn wide around the dot.
+fn wifi(bars: u8) -> Vec<Op> {
+    let mut ops = vec![Op::Add(circle(WIFI_BASE, 2.0))];
+    for radius in [5.0, 9.0, 13.0].into_iter().take(usize::from(bars)) {
+        ops.push(Op::Add(Shape::Arc {
+            center: WIFI_BASE,
+            radius,
+            half_width: 1.0,
+            start_deg: -135.0,
+            sweep_deg: 90.0,
+        }));
+    }
+    ops
+}
+
+/// The Wi-Fi fan with all three arcs, cut by a slash (not connected).
+fn network_off() -> Vec<Op> {
+    let mut ops = wifi(3);
+    let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
+    ops.push(Op::Sub(Shape::Line { a, b, half_width: 2.2 }));
+    ops.push(line(a, b, 1.0));
+    ops
+}
+
+/// A wired network: a box on top, a bar under it and three boxes below, joined by lines.
+fn ethernet() -> Vec<Op> {
+    let mut ops = vec![
+        Op::Add(round_rect([12.0, 6.0], [3.6, 2.6], 1.0)),
+        line([12.0, 8.6], [12.0, 12.5], 0.9),
+        line([5.0, 12.5], [19.0, 12.5], 0.9),
+    ];
+    for x in [5.0, 12.0, 19.0] {
+        ops.push(line([x, 12.5], [x, 15.5], 0.9));
+        ops.push(Op::Add(round_rect([x, 18.0], [2.4, 2.4], 0.9)));
+    }
+    ops
+}
+
+/// A globe (ring, equator, meridian) with a badge carrying an exclamation mark: connected to a network that
+/// reaches no internet.
+fn no_internet() -> Vec<Op> {
+    let badge = [17.4, 17.4];
+    vec![
+        Op::Add(circle([11.0, 11.0], 8.8)),
+        Op::Sub(circle([11.0, 11.0], 7.0)),
+        line([2.8, 11.0], [19.2, 11.0], 0.8),
+        line([11.0, 2.8], [11.0, 19.2], 0.8),
+        // Room around the badge, then the badge, then its mark cut out.
+        Op::Sub(circle(badge, 5.6)),
+        Op::Add(circle(badge, 4.3)),
+        Op::Sub(Shape::Line { a: [badge[0], badge[1] - 2.3], b: [badge[0], badge[1] + 0.6], half_width: 0.65 }),
+        Op::Sub(circle([badge[0], badge[1] + 2.3], 0.8)),
+    ]
+}
+
+/// A padlock: a body and a shackle (an arc with two short legs).
+fn lock() -> Vec<Op> {
+    vec![
+        Op::Add(round_rect([12.0, 15.2], [5.6, 4.4], 1.3)),
+        Op::Add(Shape::Arc { center: [12.0, 10.4], radius: 3.6, half_width: 1.0, start_deg: 180.0, sweep_deg: 180.0 }),
+        line([8.4, 10.4], [8.4, 12.0], 1.0),
+        line([15.6, 10.4], [15.6, 12.0], 1.0),
+    ]
+}
+
 fn unpin() -> Vec<Op> {
     let mut ops = pin();
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
@@ -339,6 +407,14 @@ impl Glyph {
             Self::Speaker2 => speaker(2, false),
             Self::Speaker3 => speaker(3, false),
             Self::SpeakerMuted => speaker(0, true),
+            Self::Wifi0 => wifi(0),
+            Self::Wifi1 => wifi(1),
+            Self::Wifi2 => wifi(2),
+            Self::Wifi3 => wifi(3),
+            Self::Ethernet => ethernet(),
+            Self::NetworkOff => network_off(),
+            Self::NoInternet => no_internet(),
+            Self::Lock => lock(),
         }
     }
 }

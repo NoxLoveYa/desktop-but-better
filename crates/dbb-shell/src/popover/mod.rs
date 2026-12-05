@@ -6,6 +6,7 @@
 //! calendar.rs   Calendar    the clock's popover: month grid in the locale's week, today in the accent, previous/next
 //! about.rs      About       name, version, licence, links to CREDITS.md and the source
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
+//! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! ```
 //!
 //! # Flow
@@ -17,6 +18,7 @@
 
 pub mod about;
 pub mod calendar;
+pub mod network;
 pub mod volume;
 
 use std::cell::RefCell;
@@ -77,12 +79,14 @@ pub enum Request {
     About { anchor: Anchor },
     /// Mute, slider and output devices, under the volume item.
     Volume { anchor: Anchor },
+    /// The connection and the Wi-Fi networks in range, under the network item.
+    Network { anchor: Anchor },
 }
 
 impl Request {
     pub fn anchor(&self) -> Anchor {
         match *self {
-            Request::Calendar { anchor } | Request::About { anchor } | Request::Volume { anchor } => anchor,
+            Request::Calendar { anchor } | Request::About { anchor } | Request::Volume { anchor } | Request::Network { anchor } => anchor,
         }
     }
 }
@@ -128,6 +132,7 @@ pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), St
             Request::Calendar { .. } => Box::new(calendar::Calendar::new(anchor, work, dpi)),
             Request::About { .. } => Box::new(about::About::new(anchor, work, dpi, version, credits.clone())),
             Request::Volume { .. } => Box::new(volume::Volume::new(anchor, work, dpi)),
+            Request::Network { .. } => Box::new(network::Network::new(anchor, work, dpi)),
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
@@ -268,6 +273,7 @@ mod tests {
         assert_eq!(Request::Calendar { anchor: a }.anchor(), a);
         assert_eq!(Request::About { anchor: a }.anchor(), a);
         assert_eq!(Request::Volume { anchor: a }.anchor(), a);
+        assert_eq!(Request::Network { anchor: a }.anchor(), a);
     }
 
     #[test]

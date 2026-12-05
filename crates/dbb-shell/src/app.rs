@@ -107,6 +107,7 @@ pub enum DevPopover {
     Calendar,
     About,
     Volume,
+    Network,
 }
 
 impl DevPopover {
@@ -115,6 +116,7 @@ impl DevPopover {
             "calendar" => Some(Self::Calendar),
             "about" => Some(Self::About),
             "volume" => Some(Self::Volume),
+            "network" => Some(Self::Network),
             _ => None,
         }
     }
@@ -252,6 +254,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_RETRY_REFRACTION => with_app(tag, |a| a.retry_refraction()),
         // The volume, mute or output devices changed (`dbb_win::audio`'s worker).
         msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
+        // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
+        msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
         // Energy saver changed: the glass reads the system again (`Env::read`).
         refraction_triggers::WM_POWERBROADCAST => {
             if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
@@ -1222,8 +1226,9 @@ impl App {
         let (left, right) = match kind {
             DevPopover::Calendar => (strip.right - 140, strip.right - 10),
             DevPopover::About => (strip.left + 10, strip.left + 50),
-            // The speaker sits left of the clock ("Sat 5 Dec 12:05" is about 120 px) and the bell.
-            DevPopover::Volume => (strip.right - 200, strip.right - 168),
+            // The network glyph sits left of the clock ("Sat 5 Dec 12:05" is about 120 px) and the bell, the speaker left of it.
+            DevPopover::Network => (strip.right - 200, strip.right - 168),
+            DevPopover::Volume => (strip.right - 232, strip.right - 200),
         };
         let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
         let anchor = crate::popup::Anchor::Below(item);
@@ -1231,6 +1236,7 @@ impl App {
             DevPopover::Calendar => crate::popover::Request::Calendar { anchor },
             DevPopover::About => crate::popover::Request::About { anchor },
             DevPopover::Volume => crate::popover::Request::Volume { anchor },
+            DevPopover::Network => crate::popover::Request::Network { anchor },
         });
     }
 
@@ -1251,6 +1257,27 @@ impl App {
             crate::volume::stop();
         }
         self.top.on_audio(&mut self.top_bars, &self.settings);
+    }
+
+    // --- network (M3) --------------------------------------------------------------------------------------------
+
+    /// The network worker reported a change: the glyph on the bars and an open network popover follow.
+    fn on_network(&mut self) {
+        msgs::take_network();
+        self.top.on_network(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// `top_bar.network` decides whether the network worker runs: nothing listens to the network while the item is off.
+    /// An open network popover is told too (it closes when there is no state left).
+    fn sync_network(&mut self) {
+        if self.settings.top_bar.network {
+            crate::network::start();
+        } else {
+            crate::network::stop();
+        }
+        self.top.on_network(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
     }
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).
@@ -1286,6 +1313,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.volume") {
             self.sync_audio();
+        }
+        if keys.iter().any(|k| k == "top_bar.network") {
+            self.sync_network();
         }
         // What the top bar shows: the title, the notification icon, the clock format.
         if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
@@ -1328,6 +1358,7 @@ impl App {
         }
         crate::glass_window::release();
         crate::volume::stop();
+        crate::network::stop();
         self.watch = None;
         self._system = None;
         self.backdrop_timer = None;
@@ -1502,6 +1533,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.start_bars();
         a.arm_sim_cursor();
         a.sync_audio();
+        a.sync_network();
     });
     if let Some(secs) = dev.run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

@@ -205,7 +205,7 @@ fn png_writer_matches_a_known_crc() {
 /// label (white with a shadow).
 #[test]
 fn writes_the_glyph_sheet() {
-    let (w, h) = (780usize, 320usize);
+    let (w, h) = (780usize, 380usize);
     let mut sheet = Canvas::new(w, h, BG);
     let ink = [235, 238, 245];
 

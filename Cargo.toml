@@ -71,6 +71,9 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus", "Win32_System_Memory",
     # dbb-win audio (top bar volume: IMMDeviceEnumerator, IAudioEndpointVolume, the endpoints' friendly names).
     "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_Devices_FunctionDiscovery",
+    # dbb-win network (top bar network item: INetworkListManager and its events, the WLAN API for the Wi-Fi signal and list).
+    "Win32_Networking_NetworkListManager", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis",
+    "Win32_Security_ExtensibleAuthenticationProtocol", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;
