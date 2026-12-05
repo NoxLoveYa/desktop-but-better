@@ -208,6 +208,7 @@ pub const ROWS: &[Row] = &[
         )
     },
     row(Page::Dock, "Icons", "dock.show_running", "Unpinned running apps", "Show running apps that are not pinned.", Control::Toggle),
+    row(Page::Dock, "Icons", "dock.start_button", "Start button", "Show a Start button first in the dock, like the Windows taskbar's.", Control::Toggle),
     row(Page::Dock, "Name label", "dock.label", "Show", "Show the app name above the icon under the cursor.", Control::Toggle),
     when_label(row(Page::Dock, "Name label", "dock.label_weight", "Weight", "How heavy the letters are.", Control::Choice(LABEL_WEIGHTS))),
     when_label(row(
@@ -306,6 +307,7 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         "dock.label_style" => name(s.dock.label_style),
         "dock.label_offset_px" => Value::Num(f64::from(s.dock.label_offset_px)),
         "dock.show_running" => Value::Bool(s.dock.show_running),
+        "dock.start_button" => Value::Bool(s.dock.start_button),
         "dock.pinned" => Value::Pins(s.dock.pinned.clone()),
         _ => return None,
     })
@@ -375,6 +377,7 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         "dock.label_style" => choice::<LabelStyle>(v).map(|c| s.dock.label_style = c).is_some(),
         "dock.label_offset_px" => num_of(key, v).map(|n| s.dock.label_offset_px = n as u32).is_some(),
         "dock.show_running" => flag(v).map(|b| s.dock.show_running = b).is_some(),
+        "dock.start_button" => flag(v).map(|b| s.dock.start_button = b).is_some(),
         "dock.pinned" => match v {
             Value::Pins(p) => {
                 s.dock.pinned = p.clone();
@@ -531,6 +534,19 @@ mod tests {
         assert!(!s.top_bar.battery && s.top_bar.volume && s.top_bar.network);
         assert!(!set(&mut s, "top_bar.battery", &Value::Name("on".into())), "a wrong kind changes nothing");
         assert!(!s.top_bar.battery);
+    }
+
+    #[test]
+    fn the_start_button_row_is_a_toggle_of_the_dock_icons_card_that_starts_off() {
+        let r = row_of("dock.start_button").expect("a Start button row");
+        assert_eq!((r.page, r.card, r.label), (Page::Dock, "Icons", "Start button"));
+        assert!(matches!(r.control, Control::Toggle) && r.gate.is_none());
+        let mut s = Settings::default();
+        assert_eq!(get(&s, "dock.start_button"), Some(Value::Bool(false)), "off by default");
+        assert!(set(&mut s, "dock.start_button", &Value::Bool(true)));
+        assert!(s.dock.start_button);
+        assert!(!set(&mut s, "dock.start_button", &Value::Name("on".into())), "a wrong kind changes nothing");
+        assert!(s.dock.start_button);
     }
 
     #[test]

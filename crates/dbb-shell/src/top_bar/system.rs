@@ -5,6 +5,7 @@
 //!   When the post is refused, or when Start is not in front shortly after it, one tap of the Win key does it. The tap
 //!   is skipped when Start was already open at the click (the post then closed it).
 //! * Notification centre: `ms-actioncenter:` through `ShellExecuteW` [U]; Win+N when that fails.
+//! * Power user menu (the dock's Start button, right click): Win+X as input, no API exists; nothing when it fails.
 
 use windows::{
     core::{w, PCWSTR},
@@ -110,6 +111,17 @@ pub fn open_notification_centre() -> bool {
     false
 }
 
+/// The keys of the "power user" menu: Win+X.
+const WIN_X: [(VIRTUAL_KEY, bool); 4] = [(VK_LWIN, false), (VIRTUAL_KEY(b'X' as u16), false), (VIRTUAL_KEY(b'X' as u16), true), (VK_LWIN, true)];
+
+/// Opens the "power user" menu, which the real taskbar's Start button opens on a right click. Windows has no API for it:
+/// Win+X is sent as input, and only from the user's own right click on the dock's Start button. Whether the menu opened
+/// is not checked; when it did not, nothing else happens.
+pub fn open_power_menu() {
+    log::debug!("Start right click: sending Win+X");
+    send_keys(&WIN_X);
+}
+
 fn tap_win_key() {
     send_keys(&[(VK_LWIN, false), (VK_LWIN, true)]);
 }
@@ -143,6 +155,12 @@ mod tests {
         assert!(!is_start_host("Windows.UI.Core.CoreWindow", "C:\\Windows\\System32\\ShellExperienceHost.exe"));
         assert!(!is_start_host("Notepad", "C:\\Windows\\SystemApps\\StartMenuExperienceHost.exe"));
         assert!(!is_start_host("Windows.UI.Core.CoreWindow", ""));
+    }
+
+    #[test]
+    fn the_power_menu_keys_are_win_x_pressed_in_order_and_released_in_reverse() {
+        let keys: Vec<(u16, bool)> = WIN_X.iter().map(|(k, up)| (k.0, *up)).collect();
+        assert_eq!(keys, [(VK_LWIN.0, false), (u16::from(b'X'), false), (u16::from(b'X'), true), (VK_LWIN.0, true)]);
     }
 
     #[test]

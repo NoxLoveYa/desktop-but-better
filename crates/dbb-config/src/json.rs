@@ -227,6 +227,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         label_style: r.choice("label_style"),
         label_offset_px: r.px("label_offset_px", &range::DOCK_LABEL_OFFSET_PX),
         show_running: r.flag("show_running", d.show_running),
+        start_button: r.flag("start_button", d.start_button),
         pinned: r.pins("pinned"),
         pins_imported: r.flag("pins_imported", d.pins_imported),
         windows_pins: r.strings("windows_pins"),
@@ -306,6 +307,7 @@ pub fn to_value(s: &Settings) -> Value {
             "label_style": s.dock.label_style.name(),
             "label_offset_px": s.dock.label_offset_px,
             "show_running": s.dock.show_running,
+            "start_button": s.dock.start_button,
             "pinned": s.dock.pinned.iter().map(pin_value).collect::<Vec<_>>(),
             "pins_imported": s.dock.pins_imported,
             "windows_pins": s.dock.windows_pins,
@@ -392,6 +394,7 @@ mod tests {
         assert!(s.top_bar.enabled && s.top_bar.window_title && s.top_bar.notification_icon && s.top_bar.volume && s.top_bar.network && s.top_bar.battery);
         assert_eq!(s.top_bar.height_px, 37);
         assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
+        assert!(!s.dock.start_button, "the Start button is off by default");
         assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
         assert_eq!((s.dock.gap_px, s.dock.padding_px, s.dock.bottom_gap_px), (8, 18, 6));
         assert_eq!(s.dock.space, DockSpace::Reserve);
@@ -500,6 +503,7 @@ mod tests {
             label_style: LabelStyle::Pill,
             label_offset_px: 9,
             show_running: false,
+            start_button: true,
             pinned: vec![
                 Pin { aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()), name: Some("Terminal".into()), ..Pin::default() },
                 Pin { path: Some(r"C:\Program Files\App\app.exe".into()), args: Some("--x \"y\"".into()), ..Pin::default() },

@@ -424,7 +424,9 @@ bar window (HWND)
 
 Starting values at 100 % (all in `settings.json`): glass height 79 px, icon 56 px, spacing 8 px, side padding 12 px,
 bottom gap 6 px, corner radius from the look defaults. Layout is a pure function `(items, dpi, monitor) -> rects`,
-unit-tested. Pinned apps first, a separator, then running apps that are not pinned.
+unit-tested. Pinned apps first, a separator, then running apps that are not pinned. With `dock.start_button` a Start item
+comes before all of them (`dock::items::with_start`: first slot, no separator after it, no app, not pinned, key
+`dbb:start`, label "Start"); the pinned part (drag, `pin_slots`) is counted after it (`items::lead`).
 
 | Input | Action |
 |---|---|
@@ -434,7 +436,9 @@ unit-tested. Pinned apps first, a separator, then running apps that are not pinn
 | Left click, running, not foreground | Restore if minimised (`ShowWindowAsync(SW_RESTORE)`), then `SetForegroundWindow` on its most recent window |
 | Left click, running, foreground | Minimise all its windows (`ShowWindowAsync(SW_MINIMIZE)` each) |
 | Right click on an icon | Glass menu: window list (check on the active one), New window, Pin/Unpin, Show in Explorer, Close all windows, Quit (`visual-design.md` §3) |
-| Right click on the empty dock | Glass menu: Magnification, Appearance (submenu), Light/dark, Hide automatically (M3), Dock settings… |
+| Left click on the Start item | Open Start by the code of the top bar's Windows glyph (6.4: `SC_TASKLIST` post, then the Win key check) |
+| Right click on the Start item | Win+X as input (6.4); no menu of ours |
+| Right click on the empty dock | Glass menu: Magnification, Refraction, Appearance (submenu), Light/dark, Hide automatically, Start button (checked), Dock settings… |
 | Drag to reorder pinned | M3 |
 
 All calls into other processes are asynchronous (`ShowWindowAsync`, `PostMessageW`); nothing waits on another app.
@@ -482,7 +486,7 @@ windows and states out; unit-tested with event scripts.
 
 | Item | M | How |
 |---|---|---|
-| Windows glyph | M1 | Our own vector drawing of four flat squares (12a, `Glyph::Windows`); no "dbb" text on the bar. Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). |
+| Windows glyph | M1 | Our own vector drawing of four flat squares (12a, `Glyph::Windows`); no "dbb" text on the bar. Left click opens Start: `PostMessageW(Shell_TrayWnd, WM_SYSCOMMAND, SC_TASKLIST, 0)` [U]. Explorer re-shows its taskbar with Start; the guard re-hides it (phase 1 Q4). Start opens where explorer puts it [U]. Fallback if the post does nothing: a synthetic Win key tap on the user's click (owner decision 5). No separate search button: Start searches when typed into [U]. Right click: dbb menu (About, Appearance, Settings…, Show Windows taskbar (M1.5), Restart dbb, Quit dbb). The dock's optional Start button (6.1, `dock.start_button`) calls the same code on a left click (`top_bar::open_start`: the post, and the Win key tap when Start is not in front 450 ms later; the dock window is `WS_EX_NOACTIVATE` like the bar, so nothing here depends on our activation). On a right click it sends Win+X (`top_bar::open_power_menu`, `SendInput`): the real taskbar's Start right click opens the "power user" menu and no API opens it [U: Win+X reaches the shell hot key from `SendInput`]. Like the Win key fallback this is allowed only as a direct response to the user's click on the button, never otherwise. Whether the menu opened is not detected; if it did not, nothing else happens. No keyboard binding. |
 | App name + window title | M1 | Per monitor: the front app of that monitor (W5). Name (semibold) from the AUMID display name, else the exe's `FileDescription` [U]; title (regular, about 70 % opacity) of that app's last active window, updated on `EVENT_OBJECT_NAMECHANGE`, truncated with an ellipsis before the centred clock (`top_bar/compose.rs`: 12 px gap at scale 1.0). Click on the name: app menu (header, New window, Minimise, Hide others, Close window, Quit app). Global app menus: out of scope (no documented way to read another app's menus; UI Automation is slow and fragile [U]). |
 | Clock | M1 | Centred on the bar's width (owner, 2026-12-05; on a narrow bar the right group gives up items first, from the one nearest the clock; a clock that would touch the logo is left out), `GetDateFormatEx` short day + day + short month, then `GetTimeFormatEx` without seconds, user locale [U]; one text image per minute. Click: M1 opens the notification centre (it shows a calendar); M1.5 our calendar popover (W12). |
 | Notification icon | M1 | At the far right edge, right of the status items. Click: `ms-actioncenter:` [U]; fallback Win+N on the user's click (open question). No unread badge (no known source [U]). |
@@ -541,6 +545,7 @@ applies the difference. No polling.
 | `dock.hover_effect` | `"magnify"` | magnify \| lift \| grow \| none | Magnification on/off (magnify ↔ none) |
 | `dock.magnification` | 1.6 [U: tune] | 1.1..2.0 (max scale) | no |
 | `dock.label`, `dock.show_running` | true, true | bool | no |
+| `dock.start_button` | false | bool (a Start button first in the dock, 6.1) | Settings window, Dock > Icons ("Start button"); empty-dock menu "Start button" |
 | `dock.pinned` | `[]` | `[{ "aumid"?, "path"?, "args"?, "name"? }]` | Pin/Unpin in the item menu |
 | `dock.pins_imported` | false | bool (set by the first taskbar pin sync; the sync runs every start, `docs/taskbar-pins.md`) | no |
 | `dock.windows_pins` | `[]` | `[string]` keys of the Windows pins the last sync put in `dock.pinned` (record, not a preference) | no |

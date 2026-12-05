@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use dbb_config::{Dock, DockMonitor, HoverEffect, Pin};
 use dbb_glass::{Alpha, RectF};
 use dbb_win::frame_clock::{Frame as ClockFrame, FrameClock, FrameClockOptions};
+use dbb_win::glyph::{self, Glyph};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
@@ -229,7 +230,7 @@ struct Shared {
     settings: Dock,
     /// The running apps, from the model.
     apps: Vec<AppInfo>,
-    /// Pinned apps, divider, running apps.
+    /// The Start button (when `dock.start_button`), pinned apps, divider, running apps.
     slots: Vec<Slot>,
     /// A drag was dropped in a new order: the other docks have not seen it yet.
     reordered: bool,
@@ -242,7 +243,7 @@ struct Shared {
 
 impl Shared {
     fn rebuild(&mut self) {
-        self.slots = items::build(&self.settings.pinned, &self.apps, self.settings.show_running);
+        self.slots = items::with_start(items::build(&self.settings.pinned, &self.apps, self.settings.show_running), self.settings.start_button);
     }
 
     /// A new reading of the fronts: `true` when the docks have to judge it again. A `Keep` foreground says nothing about
@@ -303,6 +304,15 @@ pub struct DockUi {
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
     timer_at: Option<Instant>,
+}
+
+/// Does what a click on the Start button asks: the top bar's own paths (the post of `SC_TASKLIST` with the Win key as
+/// the fallback; Win+X as input). Only called from the user's click on the button.
+fn run_start(action: items::StartAction) {
+    match action {
+        items::StartAction::OpenStart => crate::top_bar::open_start(),
+        items::StartAction::PowerMenu => crate::top_bar::open_power_menu(),
+    }
 }
 
 /// The window `h` still exists.
@@ -1239,10 +1249,11 @@ impl View {
             self.bouncing.remove(&gone.hash());
         }
         self.kinds = new.iter().map(Slot::kind).collect();
+        let lead_changed = items::lead(&self.slots) != items::lead(&new);
         self.slots = new;
-        // A drag goes on while the pinned icons are the ones it began with (a running app may come and go after the
-        // divider); any other change ends it where it stands.
-        if self.drag.as_ref().is_some_and(|d| d.keys != self.pinned_keys()) {
+        // A drag goes on while the pinned icons are the ones it began with, at the same slots (a running app may come
+        // and go after the divider); any other change, the Start button included, ends it where it stands.
+        if self.drag.as_ref().is_some_and(|d| lead_changed || d.keys != self.pinned_keys()) {
             self.state.cancel_drag();
             self.end_drag(false);
         }
@@ -1310,6 +1321,17 @@ impl View {
         self.has_image.resize(self.slots.len(), false);
         for (i, slot) in self.slots.iter().enumerate() {
             let (Slot::Item(item), false) = (slot, self.has_image[i]) else { continue };
+            if item.start {
+                // Our own glyph, not an icon of the cache; it is rasterised at the size that fills its tile.
+                let side = render::start_glyph_px(px);
+                if let Some(img) = glyph::rasterize(Glyph::Windows, side) {
+                    match glass.set_image(i, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
+                        Ok(()) => self.has_image[i] = true,
+                        Err(e) => log::warn!("dock start glyph: {e}"),
+                    }
+                }
+                continue;
+            }
             let Some(target) = &item.target else { continue };
             if let Some(img) = sh.icons.get(target, px) {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {
@@ -1333,6 +1355,7 @@ impl View {
     /// The frame for the animated values now.
     fn compute_frame(&mut self) {
         let Some(g) = self.geom else { return };
+        let lead = items::lead(&self.slots);
         self.poses.clear();
         for (i, slot) in self.slots.iter().enumerate() {
             self.poses.push(match slot {
@@ -1344,7 +1367,7 @@ impl View {
                     pose.visual *= value(PRESS, 1.0);
                     pose.lift += value(BOUNCE, 0.0) * g.params.bounce();
                     pose.dx = value(SHIFT, 0.0);
-                    if let Some(d) = self.drag.as_ref().filter(|d| d.item == i) {
+                    if let Some(d) = self.drag.as_ref().filter(|d| d.item + lead == i) {
                         pose.dx = d.dx;
                         pose.lift += reorder::lift(self.dpi);
                     }
@@ -1376,7 +1399,7 @@ impl View {
                 has_image: &self.has_image,
                 scheme,
                 previous: self.drawn,
-                raised: self.drag.as_ref().map(|d| d.item),
+                raised: self.drag.as_ref().map(|d| d.item + items::lead(&self.slots)),
             },
         );
         self.drawn = self.slots.len();
@@ -1461,6 +1484,7 @@ impl View {
 
     /// The input rectangle for the aimed state: the glass and every icon where they are headed.
     fn target_bounds(&self, g: &Geometry) -> (i32, i32, i32, i32) {
+        let lead = items::lead(&self.slots);
         let poses: Vec<Pose> = self
             .slots
             .iter()
@@ -1470,7 +1494,7 @@ impl View {
                 Slot::Item(_) => {
                     let mut pose = magnify::pose(g.effect, *a, g.params.lift);
                     // The dragged icon is lifted and slides: the input region has to hold it.
-                    if let Some(d) = self.drag.as_ref().filter(|d| d.item == i) {
+                    if let Some(d) = self.drag.as_ref().filter(|d| d.item + lead == i) {
                         pose.dx = d.dx;
                         pose.lift += reorder::lift(self.dpi);
                         pose.visual *= reorder::DRAG_SCALE;
@@ -1510,7 +1534,11 @@ impl View {
         effects.clear();
         // With fewer than two pinned icons there is nothing to reorder: a press stays a click.
         let pinned = self.pinned_count();
-        let rule = input::DragRule { threshold: reorder::threshold(self.dpi), pinned: if pinned >= 2 { pinned } else { 0 } };
+        let rule = input::DragRule {
+            threshold: reorder::threshold(self.dpi),
+            first: items::lead(&self.slots),
+            pinned: if pinned >= 2 { pinned } else { 0 },
+        };
         self.state.apply_with(m, under, rule, &mut effects);
         for e in effects.drain(..) {
             self.effect(sh, bar, e, m);
@@ -1554,13 +1582,13 @@ impl View {
 
     // --- reordering ----------------------------------------------------------------------------------------------
 
-    /// The slots before the divider that are pinned items.
+    /// The slots before the divider that are pinned items (the Start button in front of them is not one).
     fn pinned_count(&self) -> usize {
-        self.slots.iter().take_while(|s| s.item().is_some_and(|i| i.pinned)).count()
+        self.slots.iter().skip(items::lead(&self.slots)).take_while(|s| s.item().is_some_and(|i| i.pinned)).count()
     }
 
     fn pinned_keys(&self) -> Vec<String> {
-        self.slots.iter().map_while(|s| s.item().filter(|i| i.pinned)).map(|i| i.key.clone()).collect()
+        self.slots.iter().skip(items::lead(&self.slots)).map_while(|s| s.item().filter(|i| i.pinned)).map(|i| i.key.clone()).collect()
     }
 
     /// The pinned icons at rest in window pixels.
@@ -1569,15 +1597,17 @@ impl View {
         let rest = layout::rest(&g.params, &self.kinds);
         let origin = g.metrics.window_w as f32 / 2.0 - rest.total / 2.0;
         Some(Strip {
-            first_left: origin + rest.left.first().copied().unwrap_or(0.0),
+            first_left: origin + rest.left.get(items::lead(&self.slots)).copied().unwrap_or(0.0),
             pitch: g.params.icon + g.params.gap,
             icon: g.params.icon,
             count: self.pinned_count(),
         })
     }
 
-    /// The press on pinned icon `item` became a drag: the icon lifts, the others stay put until it moves.
-    fn drag_start(&mut self, item: usize) {
+    /// The press on slot `slot` (a pinned icon) became a drag: the icon lifts, the others stay put until it moves. The
+    /// drag counts pinned icons only: its `item` is the place among them, the Start button in front not counted.
+    fn drag_start(&mut self, slot: usize) {
+        let Some(item) = slot.checked_sub(items::lead(&self.slots)) else { return };
         let keys = self.pinned_keys();
         let Some(key) = keys.get(item) else { return };
         // The pins of the settings must give these very items, or the drop could not write them back.
@@ -1720,6 +1750,10 @@ impl View {
     /// Left click: the rules of `apps::launch` (launch, activate, minimise all).
     fn click(&mut self, i: usize) {
         let Some(item) = self.slots.get(i).and_then(Slot::item) else { return };
+        if let Some(action) = item.start_action(false) {
+            run_start(action);
+            return;
+        }
         let (windows, foreground, starting) = match &item.app {
             Some(a) => (a.windows.iter().map(|w| AppWindow::probe(w.hwnd)).collect::<Vec<_>>(), a.foreground, a.starting),
             None => (Vec::new(), false, false),
@@ -1733,6 +1767,11 @@ impl View {
 
     /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
     fn context(&mut self, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
+        // The Start button has no menu of ours: the real taskbar's right click is the power user menu.
+        if let Some(action) = i.and_then(|i| self.slots.get(i)).and_then(Slot::item).and_then(|it| it.start_action(true)) {
+            run_start(action);
+            return;
+        }
         let window = bar.glass().rect();
         let at = |x: f32, y: f32| Anchor { x: window.left + x.round() as i32, y: window.top + y.round() as i32 };
         let request = match i.and_then(|i| self.slots.get(i).and_then(Slot::item).zip(self.frame.rects.get(i))) {
@@ -1842,6 +1881,56 @@ mod tests {
         assert!(sh.reordered, "the other docks are told");
         assert_eq!(keys(&sh), [before[1].clone(), before[0].clone()]);
         assert_eq!(sh.settings.pinned[0].path.as_deref(), Some("c:\\b.exe"), "the pins the docks copy are the new order");
+    }
+
+    /// A view without a window that took the items `sh` has, for the pinned apps in `sh` (a fake glass).
+    fn view_with_items(sh: &Shared) -> View {
+        let mut v = View::blank(0, Clock(Rc::new(None)), false, 1, 2);
+        v.settings = sh.settings.clone();
+        v.geom = Some(geometry(&v.settings, 96, &icons(sh.slots.len()), 2542.0));
+        assert!(v.sync_items(sh));
+        v
+    }
+
+    #[test]
+    fn the_start_button_is_the_first_slot_and_the_pinned_part_begins_after_it() {
+        let mut off = shared(&["c:\\a.exe", "c:\\b.exe"]);
+        let mut on = shared(&["c:\\a.exe", "c:\\b.exe"]);
+        on.settings.start_button = true;
+        on.rebuild();
+        off.rebuild();
+        let (v_off, v_on) = (view_with_items(&off), view_with_items(&on));
+        assert_eq!((v_off.slots.len(), v_on.slots.len()), (2, 3), "one item wider");
+        assert_eq!(v_on.kinds, icons(3));
+        assert!(v_on.slots[0].item().unwrap().start && v_on.slots[1..].iter().all(|s| !s.item().unwrap().start));
+        // The pins are the ones of the settings: the Start button is not among them.
+        assert_eq!((v_off.pinned_count(), v_on.pinned_count()), (2, 2));
+        assert_eq!(v_on.pinned_keys(), v_off.pinned_keys());
+        assert_eq!(v_on.settings.pinned, off.settings.pinned);
+        // The strip the pinned icons reorder in starts at the first pinned icon: relative to the glass centre it is half
+        // a pitch right of where it was (the dock is centred and one item wider).
+        let (s_off, s_on) = (v_off.strip().unwrap(), v_on.strip().unwrap());
+        assert_eq!((s_off.count, s_on.count), (2, 2));
+        let from_centre = |v: &View, s: &Strip| s.first_left - v.geom.unwrap().metrics.window_w as f32 / 2.0;
+        let shift = from_centre(&v_on, &s_on) - from_centre(&v_off, &s_off);
+        assert!((shift - s_on.pitch / 2.0).abs() < 0.01, "{shift} {}", s_on.pitch);
+        // Pressing Start never begins a drag, and the press on a pinned icon is slot 1.
+        let mut v = view_with_items(&on);
+        v.drag_start(0);
+        assert!(v.drag.is_none());
+    }
+
+    #[test]
+    fn toggling_the_start_button_ends_a_drag_that_counts_slots() {
+        let off = shared(&["c:\\a.exe", "c:\\b.exe"]);
+        let mut on = shared(&["c:\\a.exe", "c:\\b.exe"]);
+        on.settings.start_button = true;
+        on.rebuild();
+        let mut v = view_with_items(&off);
+        let keys = v.pinned_keys();
+        v.drag = Some(Drag { item: 1, to: 1, dx: 0.0, targets: vec![0.0; 2], keys });
+        assert!(v.sync_items(&on));
+        assert!(v.drag.is_none(), "the same pinned apps, but at other slots");
     }
 
     // --- the cover rule on a view without a window (a fake glass) ------------------------------------------------

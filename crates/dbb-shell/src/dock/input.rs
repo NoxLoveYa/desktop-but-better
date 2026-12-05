@@ -57,14 +57,22 @@ pub fn hit(frame: &Frame, kinds: &[super::layout::Kind], x: f32) -> Option<usize
 pub struct DragRule {
     /// Horizontal travel in px from where the button went down that starts the drag.
     pub threshold: i32,
-    /// Icons `0..pinned` can be dragged; the others (running apps after the divider) cannot.
+    /// The first draggable icon: the pinned icons come after the Start button when there is one (0 without).
+    pub first: usize,
+    /// Icons `first..first + pinned` can be dragged; the others (the Start button, running apps after the divider)
+    /// cannot.
     pub pinned: usize,
 }
 
 impl DragRule {
     /// Nothing can be dragged.
     #[cfg(test)]
-    pub const OFF: DragRule = DragRule { threshold: i32::MAX, pinned: 0 };
+    pub const OFF: DragRule = DragRule { threshold: i32::MAX, first: 0, pinned: 0 };
+
+    /// Whether the press on icon `i` can become a drag.
+    fn drags(&self, i: usize) -> bool {
+        i >= self.first && i - self.first < self.pinned
+    }
 }
 
 /// What a mouse message does, in the order to apply it.
@@ -156,7 +164,7 @@ impl State {
                     out.push(Effect::Enter);
                 }
                 if let Some(p) = self.pressed {
-                    if p < rule.pinned && (mouse.x.round() as i32 - self.press_x).abs() >= rule.threshold {
+                    if rule.drags(p) && (mouse.x.round() as i32 - self.press_x).abs() >= rule.threshold {
                         self.pressed = None;
                         self.dragging = Some(p);
                         if self.hover.take().is_some() {
@@ -343,7 +351,7 @@ mod tests {
         );
     }
 
-    const RULE: DragRule = DragRule { threshold: 4, pinned: 3 };
+    const RULE: DragRule = DragRule { threshold: 4, first: 0, pinned: 3 };
 
     fn at(s: &mut State, kind: Kind, x: f32, under: Option<usize>) -> Vec<Effect> {
         let mut out = Vec::new();
@@ -414,6 +422,30 @@ mod tests {
         assert_eq!(at(&mut s, Kind::Move, 130.0, Some(3)), vec![]);
         assert_eq!(s.dragging(), None);
         assert_eq!(at(&mut s, Kind::Move, 200.0, Some(4)), vec![Effect::Hover(Some(4)), Effect::Press { item: 3, down: false }]);
+    }
+
+    #[test]
+    fn the_start_button_in_front_of_the_pinned_icons_cannot_be_dragged() {
+        // Slot 0 is the Start button; the pinned icons are slots 1..=3.
+        let rule = DragRule { threshold: 4, first: 1, pinned: 3 };
+        let drag = |i: usize| {
+            let mut s = State::default();
+            s.apply_with(Mouse { kind: Kind::Move, x: 100.0, y: 0.0 }, Some(i), rule, &mut Vec::new());
+            s.apply_with(Mouse { kind: Kind::LeftDown, x: 100.0, y: 0.0 }, Some(i), rule, &mut Vec::new());
+            let mut out = Vec::new();
+            s.apply_with(Mouse { kind: Kind::Move, x: 120.0, y: 0.0 }, Some(i), rule, &mut out);
+            out
+        };
+        assert_eq!(drag(0), vec![], "the press stays a press: it can still click");
+        assert!(drag(1).contains(&Effect::DragStart(1)) && drag(3).contains(&Effect::DragStart(3)));
+        assert_eq!(drag(4), vec![], "running apps after the divider stay put");
+        // The click on Start is a plain click.
+        let mut s = State::default();
+        let mut out = Vec::new();
+        for kind in [Kind::Move, Kind::LeftDown, Kind::LeftUp] {
+            s.apply_with(Mouse { kind, x: 100.0, y: 0.0 }, Some(0), rule, &mut out);
+        }
+        assert!(out.contains(&Effect::Click(0)));
     }
 
     #[test]

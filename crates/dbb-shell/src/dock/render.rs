@@ -74,6 +74,21 @@ pub fn indicator_fill(ink: &Ink, foreground: bool, attention: bool) -> Fill {
     }
 }
 
+/// The Start item's Windows glyph is this percentage of the item's icon square, centred in it.
+const START_GLYPH_PCT: u32 = 60;
+
+/// The square the Windows glyph of the Start item fills inside its icon-sized tile at `r`.
+pub fn start_glyph_rect(r: RectF) -> RectF {
+    let k = START_GLYPH_PCT as f32 / 100.0;
+    let (w, h) = (r.w * k, r.h * k);
+    RectF { x: r.x + (r.w - w) / 2.0, y: r.y + (r.h - h) / 2.0, w, h }
+}
+
+/// The pixel size to rasterise the Windows glyph at for an icon asked at `icon_px` (the largest an icon gets drawn).
+pub fn start_glyph_px(icon_px: u32) -> u32 {
+    (icon_px * START_GLYPH_PCT).div_ceil(100).max(1)
+}
+
 /// What one frame draws.
 pub struct Drawing<'a> {
     pub frame: &'a Frame,
@@ -109,7 +124,10 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
             Slot::Item(item) => {
                 g.clear_quad(SLOT_DIVIDER + i);
                 let z = if d.raised == Some(i) { Z_RAISED } else { Z_ICON };
-                let quad = if d.has_image.get(i).copied().unwrap_or(false) {
+                let quad = if d.has_image.get(i).copied().unwrap_or(false) && item.start {
+                    // The glyph is white with its coverage as alpha: the ink tints it, as in the top bar.
+                    QuadSpec { z, rect: start_glyph_rect(r), radius: 0.0, fill: colour(ink.rgb, 1.0), image: Some(i), opacity: 1.0 }
+                } else if d.has_image.get(i).copied().unwrap_or(false) {
                     QuadSpec { z, rect: r, radius: 0.0, fill: Fill::Solid([1.0; 4]), image: Some(i), opacity: 1.0 }
                 } else {
                     QuadSpec {
@@ -264,6 +282,17 @@ mod tests {
         assert_eq!(r.y, 170.0);
         let f = indicator_rect(&p, 100.0, 200.0, true);
         assert_eq!((f.w, f.x + f.w / 2.0, f.y), (30.0, 200.0, 170.0));
+    }
+
+    #[test]
+    fn the_start_glyph_is_centred_in_its_tile_and_rasterised_to_match() {
+        let tile = RectF { x: 100.0, y: 40.0, w: 56.0, h: 56.0 };
+        let g = start_glyph_rect(tile);
+        assert!((g.w - 33.6).abs() < 1e-3 && (g.h - 33.6).abs() < 1e-3, "{g:?}");
+        assert!((g.x + g.w / 2.0 - 128.0).abs() < 1e-3 && (g.y + g.h / 2.0 - 68.0).abs() < 1e-3, "centred: {g:?}");
+        // Magnified, the tile is bigger and the glyph follows it.
+        assert!(start_glyph_rect(RectF { w: 90.0, h: 90.0, ..tile }).w > g.w);
+        assert_eq!((start_glyph_px(90), start_glyph_px(56), start_glyph_px(0)), (54, 34, 1));
     }
 
     #[test]

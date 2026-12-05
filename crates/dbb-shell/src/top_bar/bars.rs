@@ -497,11 +497,7 @@ impl TopBars {
     fn run(&mut self, a: Action, device: &str, item: Item) {
         let owner = msgs::app_hwnd();
         match a {
-            Action::Start => {
-                if system::open_start() == system::StartOutcome::Posted {
-                    set_timer(TIMER_START, system::START_CHECK_MS);
-                }
-            }
+            Action::Start => open_start(),
             Action::Notifications => {
                 system::open_notification_centre();
             }
@@ -682,6 +678,17 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
     let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
+}
+
+// --- Start ------------------------------------------------------------------------------------------------------------
+
+/// Opens Start for a click of the user (the top bar's Windows glyph, the dock's Start button): the post, and the check
+/// after [`system::START_CHECK_MS`] that taps the Win key when it did not come up (`WM_TIMER` of [`TIMER_START`], which
+/// [`owns_message`] routes to [`TopBars::on_message`] whether or not a top bar exists).
+pub fn open_start() {
+    if system::open_start() == system::StartOutcome::Posted {
+        set_timer(TIMER_START, system::START_CHECK_MS);
+    }
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------

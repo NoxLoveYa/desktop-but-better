@@ -250,6 +250,8 @@ pub struct Dock {
     pub label_offset_px: u32,
     /// Show running apps that are not pinned.
     pub show_running: bool,
+    /// A Start button (the Windows glyph) as the first item of the dock.
+    pub start_button: bool,
     pub pinned: Vec<Pin>,
     /// Set by the first taskbar pin sync (kept from the one-time import it replaced).
     pub pins_imported: bool,
@@ -331,6 +333,7 @@ impl Default for Dock {
             label_style: LabelStyle::default(),
             label_offset_px: range::DOCK_LABEL_OFFSET_PX.default as u32,
             show_running: true,
+            start_button: false,
             pinned: Vec::new(),
             pins_imported: false,
             windows_pins: Vec::new(),

@@ -43,7 +43,7 @@ pub fn plan(keys: &[String]) -> Apply {
             "top_bar.scale" | "dock.scale" | "top_bar.height_px" | "dock.height_px" | "dock.icon_px" | "dock.gap_px" | "dock.padding_px"
             | "dock.bottom_gap_px" | "dock.space" => a.layout = true,
             // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
-            "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" => {
+            "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" | "dock.start_button" => {
                 a.layout = true
             }
             // The label's look: its size and gap change the room above the icons, so the dock lays out again.
@@ -212,8 +212,8 @@ mod tests {
     #[test]
     fn the_dock_content_keys_relayout_the_dock() {
         for k in [
-            "dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running", "dock.label_weight",
-            "dock.label_px", "dock.label_shadow", "dock.label_style", "dock.label_offset_px",
+            "dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running", "dock.start_button",
+            "dock.label_weight", "dock.label_px", "dock.label_shadow", "dock.label_style", "dock.label_offset_px",
         ] {
             assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
         }

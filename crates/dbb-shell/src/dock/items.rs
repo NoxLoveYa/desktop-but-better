@@ -19,11 +19,36 @@ pub struct Item {
     /// The running app this item stands for, as the model has it (windows, foreground, attention, starting).
     pub app: Option<AppInfo>,
     pub pinned: bool,
+    /// The Start button (`dock.start_button`): drawn with the Windows glyph, never pinned, never running.
+    pub start: bool,
     /// Label text.
     pub name: String,
 }
 
+/// Key of the Start item: no app identity has this form (`AppId::key` gives `path:`, `aumid:` or `pid:`).
+pub const START_KEY: &str = "dbb:start";
+
+/// What a click on the Start item asks of Windows (the dock only routes it; `top_bar::system` does it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartAction {
+    /// Left click: open Start, as the top bar's Windows glyph does.
+    OpenStart,
+    /// Right click: the "power user" menu, which Windows opens with Win+X.
+    PowerMenu,
+}
+
 impl Item {
+    /// The Start button item.
+    pub fn start() -> Self {
+        Self { key: START_KEY.to_string(), target: None, app: None, pinned: false, start: true, name: "Start".to_string() }
+    }
+
+    /// What a click with the left (`right` false) or right button does when this is the Start item; `None` for every
+    /// other item (its click launches or activates, its right click opens the icon menu).
+    pub fn start_action(&self, right: bool) -> Option<StartAction> {
+        self.start.then_some(if right { StartAction::PowerMenu } else { StartAction::OpenStart })
+    }
+
     pub fn running(&self) -> bool {
         self.app.as_ref().is_some_and(AppInfo::is_running)
     }
@@ -181,7 +206,7 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
         if out.iter().any(|s| s.item().is_some_and(|i| i.key == key)) {
             continue;
         }
-        out.push(Slot::Item(Item { key, target: Some(target), app, pinned: true, name }));
+        out.push(Slot::Item(Item { key, target: Some(target), app, pinned: true, start: false, name }));
     }
     if show_running {
         let rest: Vec<Item> = apps
@@ -193,6 +218,7 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
                 target: running_target(a),
                 app: Some(a.clone()),
                 pinned: false,
+                start: false,
                 name: name_of(None, Some(&a.id), None),
             })
             .collect();
@@ -204,6 +230,19 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
         }
     }
     out
+}
+
+/// `slots` with the Start item first (no divider after it) when `on` (`dock.start_button`).
+pub fn with_start(mut slots: Vec<Slot>, on: bool) -> Vec<Slot> {
+    if on {
+        slots.insert(0, Slot::Item(Item::start()));
+    }
+    slots
+}
+
+/// How many slots at the front are the Start item (0 or 1): the pinned items begin after them.
+pub fn lead(slots: &[Slot]) -> usize {
+    slots.iter().take_while(|s| s.item().is_some_and(|i| i.start)).count()
 }
 
 /// What a running app with no pin can be started and drawn from. An AUMID the apps folder does not list (Steam's
@@ -342,6 +381,41 @@ mod tests {
     fn the_same_app_pinned_twice_shows_once() {
         let p = pin(None, Some(r"C:\a.exe"), None);
         assert_eq!(build(&[p.clone(), p], &[], true).len(), 1);
+    }
+
+    #[test]
+    fn the_start_item_is_first_never_pinned_never_running_and_not_in_the_pins() {
+        let pins = [pin(None, Some(r"C:\a\one.exe"), None)];
+        let apps = [app(path_id(r"c:\a\one.exe"), 1, true, false), app(path_id(r"c:\b\two.exe"), 1, false, false)];
+        let without = with_start(build(&pins, &apps, true), false);
+        assert_eq!(without, build(&pins, &apps, true), "off: the items are what `build` gives");
+        assert!(without.iter().filter_map(Slot::item).all(|i| !i.start));
+        let with = with_start(build(&pins, &apps, true), true);
+        assert_eq!(kinds(&with), vec![Kind::Icon, Kind::Icon, Kind::Divider, Kind::Icon], "one icon wider, no divider after Start");
+        let start = with[0].item().unwrap();
+        assert!(start.start && !start.pinned && !start.running() && !start.foreground() && !start.attention() && !start.starting());
+        assert_eq!((start.key.as_str(), start.name.as_str()), (START_KEY, "Start"));
+        assert!(start.target.is_none() && start.app.is_none(), "no app to launch or match");
+        assert_eq!(lead(&with), 1);
+        assert_eq!(lead(&without), 0);
+        // The pinned items follow it unchanged, and the pins the dock saves are the ones without it.
+        let pinned: Vec<&Item> = with.iter().filter_map(Slot::item).filter(|i| i.pinned).collect();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pin_slots(&pins).len(), 1, "Start is no pin");
+        assert!(with.iter().filter_map(Slot::item).skip(1).all(|i| !i.start));
+        // With nothing else to show, the Start item is the whole dock.
+        assert_eq!(with_start(build(&[], &[], true), true).len(), 1);
+    }
+
+    #[test]
+    fn a_click_on_the_start_item_opens_start_and_a_right_click_the_power_menu() {
+        let start = Item::start();
+        assert_eq!(start.start_action(false), Some(StartAction::OpenStart));
+        assert_eq!(start.start_action(true), Some(StartAction::PowerMenu));
+        // Any other item keeps its own click (launch / activate) and its icon menu.
+        let s = build(&[pin(None, Some(r"C:\a.exe"), None)], &[], true);
+        let other = s[0].item().unwrap();
+        assert_eq!((other.start_action(false), other.start_action(true)), (None, None));
     }
 
     fn keys(pins: &[Pin]) -> Vec<String> {
