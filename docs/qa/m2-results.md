@@ -262,6 +262,20 @@ minimum.
 1. **Mode switching leaks.** +1 handle and +0.28 MB GPU dedicated per switch, linear over 60 switches, not freed when the source stops
    (table in 3). Not at fault: private bytes, threads, the wgpu allocator. Needs a look at what a source start creates that a stop
    does not close. Over a day of use at a few switches it is small; a settings slider that flips the mode repeatedly would add up.
+   **Follow-up (branch `m2-leak`).** Two causes, measured in a loop of mirror starts and stops and on the product (60 switches,
+   1 s apart, release build):
+   - *Handles: fixed.* The display driver leaks two kernel handles (a mutant and a section named `{GUID}_v23`) for every D3D11
+     device that made a shared NT-handle texture, and keeps them after the device is released (a device with a ring: +2 per device,
+     whatever number of textures; no leak without a shared texture; `Flush` does not help). The mirror made a capture device per
+     start. `backdrop/device_pool.rs` parks a stopped mirror's device for the next mirror and releases it after 60 s (its driver
+     thread wakes 72 times a second while it lives). Handles 830 to 892 before, 830 to 834 after; `dbb-win` test
+     `starting_and_stopping_a_mirror_again_and_again_leaks_no_handles` (ignored, needs the desktop): +0 over 30 rounds; with a device per mirror it grows by 2 a round.
+   - *GPU dedicated memory: not fixed, not ours.* +0.56 MB of non-local (system memory) dedicated memory per capture session, 0.28 MB
+     per switch as measured, `Local Usage` flat. A bare `Direct3D11CaptureFramePool` + `CreateCaptureSession` + `StartCapture` on any
+     window, closed and released in any order, with or without reading its frames, leaks it (30 sessions: +16.9 MB); the shared ring,
+     the pixel gate, the capture device and the wgpu allocator (flat after 40 switches) do not. It is paid at every session start: a
+     switch to refraction, a resume after a fullscreen app, a resize of the region. Open: keep one session alive across a stop (the
+     mirror window with its thumbnails removed produces no frames), a larger change.
 2. **Cold start blocks the UI thread 17.8 s.** With cold driver caches the GPU warm-up thread takes 17.5 s in adapter enumeration;
    after 4 s the windows "make their own device" on the UI thread and wait for the same slow call (`Render::new ... 17749 ms`, WARN
    `handler of message 0x113/0x6 took 17765 ms`). Four warm starts show none. The owner's own profile is warm, so this is probably
@@ -269,6 +283,18 @@ minimum.
 3. **Idle CPU in refraction is about 4.5 times dwm mode** (2.3 ms/s and 212 switches/s against 0.5 ms/s and 102/s; fresh runs 224/s
    against 102/s) and does not depend on what is behind the glass; 0 presents is met. Cause not found (five unnamed threads).
    Threads that live in a library (`dbb_win::backdrop`) have no names, which made the per-thread view unreadable.
+   **Follow-up (branch `m2-leak`, nothing changed in the code).** Per-thread cycles (`QueryThreadCycleTime`, 30 s, release build,
+   dock only; the 15.6 ms tick of the CPU times hid most of it) show two parts. *Floor:* the capture D3D11 device has a driver thread
+   (`nvwgf2umx.dll`) that wakes 72 times a second, as the glass's device has in dwm mode; with nothing changing behind the glass
+   (the one app that does excluded) refraction is 120 Mcycles and 176 switches/s against dwm 84 and 99/s (1.4 and 1.8 times).
+   *Content:* about 8 frames a second (pairs, every 250 ms) reach the handler although nothing the glass shows changes; each is dropped by
+   the pixel gate (1 to 2 published in 60 s: the first, and the clock's minute). They come from a text caret or spinner under the dock region (excluding the one window that owns it
+   brings them to 1 in 16 s; excluding the NVIDIA overlay does nothing; the capture reports the whole region as dirty). Each costs
+   about 1 Mcycle on three threads: the handler 0.32 (of which `ID3D11DeviceContext4::Signal`, which submits the gate's copies, is
+   0.22; skipping `GenerateMips` saves nothing), the capture's own thread 0.33, the driver's fence thread 0.36. That is the 350 to
+   435 Mcycles and 225 to 240 switches/s (about 4 times dwm) measured with the agent UI streaming behind the dock. Cutting it needs
+   a design choice: probe at most once per N ms after an "unchanged" (adds up to N ms to the first change after a quiet spell, against
+   the A3 bar), or a cheaper gate than a GPU round trip per frame. Not done.
 4. **A3 as worded cannot hold with the 60 fps cap** for a continuous change on a 280 Hz monitor (p95 2.8 to 4.5 frames); isolated
    changes are 1 frame. The doc bar (section 10, `live-backdrop.md` A3) was set for the uncapped glass. Decision for the owner or
    the design: state the bar in ms or in 60 Hz frames (p95 0.6 to 1.0 frames of 60 Hz here), or raise the cap while content moves.

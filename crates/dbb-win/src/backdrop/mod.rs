@@ -34,6 +34,7 @@
 
 pub mod anim;
 pub mod capture;
+mod device_pool;
 mod error;
 pub mod feed;
 pub mod fidelity;

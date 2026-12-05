@@ -678,6 +678,68 @@ mod tests {
         assert!(job_is_current(a, Region { x: 40, y: -8, ..a }, true, false));
     }
 
+    fn process_handles() -> u32 {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let mut n = 0;
+        // SAFETY: plain call with the pseudo handle and a live out pointer.
+        let _ = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+        n
+    }
+
+    /// `cargo test -p dbb-win --lib -- --ignored --nocapture starting_and_stopping`: a mirror made and stopped again and
+    /// again (what a switch of the glass mode does) leaves no handles behind once its first rounds have made what the
+    /// process keeps (the capture device, the thread pools, the window class). The display driver leaks two handles for
+    /// every capture device that made a shared texture, so a device per mirror grew this by two per round.
+    ///
+    /// Not measured here: every capture session (`StartCapture`) leaves about 0.56 MB of non-local GPU memory behind
+    /// that no `Close` or release gives back (a bare frame pool and session of ten lines show it too).
+    #[test]
+    #[ignore = "measurement; needs a DX12 adapter and the desktop compositor"]
+    fn starting_and_stopping_a_mirror_again_and_again_leaks_no_handles() {
+        let Ok(gpu) = dbb_glass::Gpu::new(wgpu::Backends::DX12) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let handles = GpuHandles { device: gpu.device.clone() };
+        let monitor = crate::monitor::monitor_at(0, 0).expect("a monitor");
+        let region = Region { x: monitor.x + 100, y: monitor.y + 100, w: 550, h: 225 };
+        let glass = crate::backdrop::mirror_window::create_hidden_window(region).expect("a window to stack under");
+        let round = || {
+            let mut mirror = ThumbnailMirror::new();
+            let ctx = SourceContext {
+                monitor,
+                glass_hwnd: glass.0 as isize,
+                own_windows: vec![glass.0 as isize],
+                hide: HideMode::Cloak,
+                wake: Wake::new(|| {}),
+                gpu: Some(handles.clone()),
+                options: MirrorOptions::default(),
+                tap: None,
+            };
+            mirror.start(&ctx, region).expect("start");
+            thread::sleep(Duration::from_millis(200));
+            mirror.stop();
+        };
+        let settle = || {
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            thread::sleep(Duration::from_millis(300));
+        };
+        for _ in 0..5 {
+            round();
+        }
+        settle();
+        let base = process_handles();
+        let rounds = 30;
+        for _ in 0..rounds {
+            round();
+        }
+        settle();
+        let grown = i64::from(process_handles()) - i64::from(base);
+        // SAFETY: made above on this thread.
+        let _ = unsafe { DestroyWindow(glass) };
+        eprintln!("handles after {rounds} more rounds: {grown:+}");
+        assert!(grown <= 4, "{grown} handles left behind by {rounds} mirrors");
+    }
     #[test]
     fn a_source_that_is_not_started_has_nothing_to_deliver_or_stop() {
         let mut mirror = ThumbnailMirror::new();

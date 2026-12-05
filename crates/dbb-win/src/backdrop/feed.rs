@@ -35,6 +35,7 @@ use super::{
     capture::{
         item_for_window, lock, CaptureSession, D3d, FrameView, LocalRect, Reader, SessionOptions,
     },
+    device_pool::{self, AdapterKey},
     error::{win32, Result},
     frame::BackdropFrame,
     gate::{gate_drops, gateable, remember, ChangeGate, Event, Seen},
@@ -71,11 +72,13 @@ impl Steps {
 /// (per region size). Making them is most of what a start costs, and a suspension or a move that keeps the size needs
 /// neither again.
 ///
-/// Never shared between mirrors: two rings on one D3D11 immediate context would order each other's `Wait` / `Signal`
-/// on one GPU queue, and the glass queue waits for both (a cycle is possible).
+/// Never shared between mirrors that run together: two rings on one D3D11 immediate context would order each other's
+/// `Wait` / `Signal` on one GPU queue, and the glass queue waits for both (a cycle is possible). A mirror that ends
+/// parks its device for the next one ([`device_pool`]: the driver leaks a pair of handles for every device it has seen
+/// make a shared texture, so a device per mirror leaked at every switch of the glass mode).
 #[derive(Default)]
 pub struct FeedKeep {
-    d3d: Option<((u32, i32), D3d)>,
+    d3d: Option<(AdapterKey, D3d)>,
     ring: Option<Arc<SharedRing>>,
 }
 
@@ -83,6 +86,22 @@ pub struct FeedKeep {
 // already shared with the capture pool's threads. A mirror hands this from the worker that made it to the UI thread
 // and back, never using it on two threads at once.
 unsafe impl Send for FeedKeep {}
+
+impl FeedKeep {
+    /// Drops the ring, then parks the device for the next mirror instead of releasing it.
+    fn release_device(&mut self) {
+        self.ring = None;
+        if let Some((key, d3d)) = self.d3d.take() {
+            device_pool::park(key, d3d);
+        }
+    }
+}
+
+impl Drop for FeedKeep {
+    fn drop(&mut self) {
+        self.release_device();
+    }
+}
 
 /// What [`WindowFeed::start`] needs.
 pub struct FeedParams {
@@ -335,9 +354,12 @@ impl WindowFeed {
                 let d3d = match keep.d3d.as_ref().filter(|(k, _)| *k == key) {
                     Some((_, d3d)) => d3d.clone(),
                     None => {
-                        // A ring belongs to its device.
-                        keep.ring = None;
-                        let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
+                        // A ring belongs to its device; a device of another adapter is parked.
+                        keep.release_device();
+                        let d3d = match device_pool::take(key) {
+                            Some(d3d) => d3d,
+                            None => steps.time("capture device", || D3d::on_adapter(luid))?,
+                        };
                         keep.d3d = Some((key, d3d.clone()));
                         d3d
                     }
