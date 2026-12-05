@@ -20,10 +20,26 @@
 //! owner adopts the result with [`ThumbnailMirror::poll_start`]. A command to the tracker (a new region, pause,
 //! resume) is posted and not waited for; a job that needs the tracker to have finished one waits itself.
 //!
-//! A job is made for a region: the feed it made is adopted only if the mirror still wants a session of that region
-//! (a suspend followed by a resume while it ran changes nothing, a resize or a stop does), and dropped otherwise. The
-//! capture device and the ring survive the sessions of one mirror ([`FeedKeep`]).
-
+//! # The capture session survives a fullscreen app
+//!
+//! Every `CreateCaptureSession` + `StartCapture` leaves about 0.56 MB of non-local GPU memory behind inside Windows
+//! (measured with a bare frame pool and session: nothing gives it back; a `Recreate` of the pool for another size
+//! leaves as much, so a new size gets a new session), and a fullscreen app that comes and goes would pay it every
+//! time. The [`WindowFeed`] therefore stays while the mirror is suspended, parked:
+//!
+//! * **Suspend**: the feed stops handling frames, the tracker drops its thumbnails and its WinEvent hooks go (nothing
+//!   wakes the hook thread), and the mirror window shrinks to one pixel. An empty window produces no frame: nothing
+//!   wakes anyone.
+//! * **Resume**: the hooks are on again and the tracker lays the thumbnails out (they are clipped by the one pixel
+//!   window, so nothing shows yet); a *settle job* waits for it and one `DwmFlush`; then the UI thread lets the feed
+//!   handle frames again and gives the window its size back. That change of size is what makes the next frame (a
+//!   frame pool delivers nothing while its window does not change), so the first frame after a resume always comes,
+//!   also over an empty desktop.
+//! * **A new size of the region** needs a new session (the pool's buffers and the ring's slots have the size of the
+//!   region): the old one ends and a job makes the next, as at the start; the capture device and the ring come along
+//!   ([`FeedKeep`]).
+//!
+//! A state that changed while a job ran (suspended again, resized) is settled when the job is adopted.
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -65,16 +81,34 @@ use crate::{
 /// How long a job waits for the tracker to finish a command.
 const ACK_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// The size of the mirror window while the feed is parked: a window of one pixel is composed to nothing.
+const PARKED_SIZE: (u32, u32) = (1, 1);
+
 /// A change of size needs a new capture session; a pure move does not.
 fn is_resize(old: Region, new: Region) -> bool {
     (old.w, old.h) != (new.w, new.h)
 }
-/// A finished job's feed is adopted when a session is still wanted, none runs and the ring of the job has the size of
-/// the region now (a move needs no new session, a suspend followed by a resume while the job ran needs no second one).
-fn job_is_current(job: Region, now: Region, want_feed: bool, has_feed: bool) -> bool {
-    want_feed && !has_feed && !is_resize(job, now)
+
+/// What the mirror asks of a worker thread to have its feed serve the region.
+#[derive(Debug, PartialEq, Eq)]
+enum Need {
+    /// The feed is live for the region, or no feed is wanted.
+    Nothing,
+    /// There is no session: a job makes it.
+    Session,
+    /// A parked session of the right size: a job waits for the thumbnails (a tracker acknowledgement and a `DwmFlush`).
+    Settle,
 }
 
+/// `feed` is the mirror's session, if it has one: whether it handles frames and its size.
+fn need_of(want_feed: bool, feed: Option<(bool, (u32, u32))>, region: Region) -> Need {
+    match feed {
+        _ if !want_feed => Need::Nothing,
+        Some((true, size)) if size == (region.w, region.h) => Need::Nothing,
+        Some((false, size)) if size == (region.w, region.h) => Need::Settle,
+        _ => Need::Session,
+    }
+}
 /// The thumbnail mirror's tracker thread and what it shares.
 struct Tracking {
     watcher: WinEventWatcher,
@@ -112,13 +146,13 @@ struct JobSpec {
     cfg: FeedConfig,
     counters: Arc<SourceCounters>,
     keep: FeedKeep,
+    /// Make the capture session; otherwise the mirror has a parked one and the job only waits for the thumbnails.
+    session: bool,
     cancelled: Arc<AtomicBool>,
 }
 
 /// What a worker thread made.
 struct JobDone {
-    /// The region the capture session was made for.
-    region: Region,
     tracking: Option<Result<WatcherBox>>,
     feed: Option<Result<FeedBox>>,
     keep: FeedKeep,
@@ -160,8 +194,10 @@ pub struct ThumbnailMirror {
     /// The capture session is wanted (false while suspended).
     want_feed: bool,
     job: Option<Job>,
-    /// The capture device and ring between sessions; with the worker while a job runs.
+    /// What the first session starts from (a device of the pool); with the worker while a job runs.
     keep: Option<FeedKeep>,
+    /// The size the mirror window has now (it is [`PARKED_SIZE`] while the feed is parked).
+    window_size: (u32, u32),
     /// The steps of the last job.
     last_steps: Steps,
 }
@@ -194,6 +230,7 @@ impl ThumbnailMirror {
             want_feed: false,
             job: None,
             keep: Some(FeedKeep::default()),
+            window_size: (0, 0),
             last_steps: Steps::default(),
         }
     }
@@ -239,10 +276,38 @@ impl ThumbnailMirror {
         self.job.is_some()
     }
 
-    /// Stops the capture session.
+    /// Ends the capture session (the mirror is stopping).
     fn stop_feed(&mut self) {
         if let Some(mut feed) = self.feed.take() {
             feed.stop();
+        }
+    }
+
+    /// Ends the capture session of another size and keeps its device and ring for the next one.
+    fn end_feed_keeping_device(&mut self) {
+        if let Some(feed) = self.feed.take() {
+            self.keep = Some(feed.finish());
+        }
+    }
+
+    /// Gives the mirror window `size`, keeping it under the glass. A session is made for the size the window has, and
+    /// the change of size is what makes a parked session deliver a frame again.
+    fn set_window_size(&mut self, size: (u32, u32)) {
+        let Some(hwnd) = self.hwnd else { return };
+        if self.window_size == size {
+            return;
+        }
+        self.window_size = size;
+        // SAFETY: plain call with window handles by value.
+        let _ = unsafe {
+            SetWindowPos(hwnd, Some(hwnd_of(self.glass)), 0, 0, size.0 as i32, size.1 as i32, SWP_NOACTIVATE | SWP_NOMOVE)
+        };
+    }
+
+    /// Hooks on or off for the tracker thread, in order with its commands.
+    fn hooks(&self, on: bool) {
+        if let Some(t) = self.tracking.as_ref() {
+            t.watcher.set_hooks(on);
         }
     }
 
@@ -255,10 +320,22 @@ impl ThumbnailMirror {
         }
     }
 
-    /// Starts a job that makes the capture session again, when one is wanted, none runs and the tracker exists.
+    /// Starts the job the feed needs for the region (a session, or the wait for the thumbnails of a parked one), when
+    /// none runs, a session is wanted and the tracker exists.
     fn ensure_job(&mut self) {
-        if self.job.is_some() || !self.want_feed || self.feed.is_some() || self.tracking.is_none() {
+        if self.job.is_some() || self.tracking.is_none() {
             return;
+        }
+        let feed = self.feed.as_ref().map(|f| (f.is_live(), f.size()));
+        let session = match need_of(self.want_feed, feed, self.region) {
+            Need::Nothing => return,
+            Need::Session => true,
+            Need::Settle => false,
+        };
+        // A session is made for the size the window has.
+        if session {
+            self.end_feed_keeping_device();
+            self.set_window_size((self.region.w, self.region.h));
         }
         let (Some(hwnd), Some(cfg), Some(shared)) = (self.hwnd, self.feed_config.clone(), self.shared.clone()) else {
             return;
@@ -272,6 +349,7 @@ impl ThumbnailMirror {
             cfg,
             counters: self.counters.clone(),
             keep: self.keep.take().unwrap_or_default(),
+            session,
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         self.spawn(spec);
@@ -330,19 +408,45 @@ impl ThumbnailMirror {
         if let Some(tracking) = done.tracking {
             self.adopt_tracking(tracking.map(|w| w.0)?);
         }
-        let current = job_is_current(done.region, self.region, self.want_feed, self.feed.is_some());
         match done.feed {
-            Some(Ok(feed)) if current => self.feed = Some(feed.0),
-            // Made for a state that is gone (suspended, resized, stopped meanwhile): dropped.
-            Some(Ok(mut feed)) => feed.0.stop(),
-            Some(Err(e)) if current => return Err(e),
+            Some(Ok(feed)) => self.adopt_feed(feed.0),
+            // A session that could not be made for the state of the mirror now is of no use when it is suspended: `resume`
+            // asks again.
+            Some(Err(e)) if self.want_feed => return Err(e),
             Some(Err(e)) => log::debug!("mirror: a capture start for a past state failed: {e}"),
-            None => {}
+            None => self.settle_parked_feed(),
         }
         self.ensure_job();
         Ok(())
     }
 
+    /// Settles a session a job made with the state of the mirror now: it is live (its window has the size) when a
+    /// session is still wanted for the size it was made for; parked when the mirror was suspended meanwhile; ended
+    /// (its device and ring come along to the next) when the region changed size meanwhile.
+    fn adopt_feed(&mut self, mut feed: WindowFeed) {
+        if feed.size() != (self.region.w, self.region.h) {
+            self.keep = Some(feed.finish());
+        } else if self.want_feed {
+            self.feed = Some(feed);
+        } else {
+            feed.pause();
+            self.feed = Some(feed);
+            self.set_window_size(PARKED_SIZE);
+        }
+    }
+
+    /// A settle job is done (the tracker laid the thumbnails out, DWM composed them into the one pixel window): the
+    /// parked session handles frames again and the window takes its size, which makes the first frame.
+    fn settle_parked_feed(&mut self) {
+        let size = (self.region.w, self.region.h);
+        if !self.want_feed {
+            return;
+        }
+        if let Some(feed) = self.feed.as_mut().filter(|f| !f.is_live() && f.size() == size) {
+            feed.resume();
+            self.set_window_size(size);
+        }
+    }
     /// The tracker thread exists now: tell it what changed since it was made.
     fn adopt_tracking(&mut self, watcher: WinEventWatcher) {
         let Some(shared) = self.shared.clone() else { return };
@@ -355,6 +459,7 @@ impl ThumbnailMirror {
         if !self.want_feed {
             // Suspended while the tracker was being made.
             self.post(Command::Pause);
+            self.hooks(false);
         }
     }
 
@@ -362,6 +467,7 @@ impl ThumbnailMirror {
     fn start_inner(&mut self, ctx: &SourceContext, region: Region) -> Result<()> {
         let hwnd = create_window(region, ctx.hide)?;
         self.hwnd = Some(hwnd);
+        self.window_size = (region.w, region.h);
         // Show it below the glass (which is still hidden), full opacity: the layered attribute
         // is what makes the window drawn at all.
         self.stack_under_glass();
@@ -403,6 +509,7 @@ impl ThumbnailMirror {
             cfg,
             counters: self.counters.clone(),
             keep: self.keep.take().unwrap_or_default(),
+            session: true,
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         self.spawn(spec);
@@ -451,7 +558,7 @@ impl ThumbnailMirror {
 /// The worker: what a start costs, off the UI thread. The first job also makes the tracker thread (its first window
 /// list is the slow part), the others wait for the tracker to have finished the commands the UI thread posted.
 fn run_job(spec: JobSpec) -> JobDone {
-    let JobSpec { hwnd, region, shared, tracker, ack, cfg, counters, mut keep, cancelled } = spec;
+    let JobSpec { hwnd, region, shared, tracker, ack, cfg, counters, mut keep, session, cancelled } = spec;
     let mut steps = Steps::default();
     let mut tracking = None;
     // A stopped mirror does not wait for its worker: every slow step checks the flag first.
@@ -461,12 +568,12 @@ fn run_job(spec: JobSpec) -> JobDone {
     if let Some(t) = tracker {
         steps.time("dwm flush (window)", dwm_flush);
         if stopped() {
-            return JobDone { region, tracking: None, feed: None, keep, steps };
+            return JobDone { tracking: None, feed: None, keep, steps };
         }
         let started = steps.time("tracker thread", || start_tracking(t, shared.clone()));
         match started {
             Ok(watcher) => tracking = Some(Ok(WatcherBox(watcher))),
-            Err(e) => return JobDone { region, tracking: Some(Err(e)), feed: None, keep, steps },
+            Err(e) => return JobDone { tracking: Some(Err(e)), feed: None, keep, steps },
         }
         if !stopped() {
             steps.time("dwm flush (thumbnails)", dwm_flush);
@@ -479,7 +586,8 @@ fn run_job(spec: JobSpec) -> JobDone {
             steps.time("dwm flush (thumbnails)", dwm_flush);
         }
     }
-    let feed = if stopped() {
+    // A parked session needs nothing else; a stopped mirror has nobody to take a new one.
+    let feed = if !session || stopped() {
         None
     } else {
         let params = FeedParams {
@@ -495,7 +603,7 @@ fn run_job(spec: JobSpec) -> JobDone {
         };
         Some(WindowFeed::start(params, counters, &mut keep, &mut steps).map(FeedBox))
     };
-    JobDone { region, tracking, feed, keep, steps }
+    JobDone { tracking, feed, keep, steps }
 }
 
 /// The tracker thread: WinEvent hooks and the thumbnails. It lays out for the region of `shared` as it is when the
@@ -534,8 +642,9 @@ impl BackdropSource for ThumbnailMirror {
     ///   mirror window, so its content follows the window). Frames carry the region
     ///   they were captured for: frames captured before the thumbnails were laid out keep the old
     ///   region (the owner drops them as stale), later ones get the new one (the tracker's `laid_out`).
-    /// * **New size**: a new capture session (the GPU ring's textures have the size of the
-    ///   region), started by a job that waits for the tracker and one `DwmFlush`. The next frame has the new region.
+    /// * **New size**: a new capture session (the GPU ring's textures and the frame pool's buffers have the size of
+    ///   the region), started by a job that waits for the tracker and one `DwmFlush`, on a window that has the new
+    ///   size by then. The next frame has the new region. While suspended nothing is made: `resume` does.
     fn set_region(&mut self, region: Region) -> Result<()> {
         if region == self.region {
             return Ok(());
@@ -546,31 +655,20 @@ impl BackdropSource for ThumbnailMirror {
             return Ok(());
         };
         let (x, y) = position(region, self.hide);
-        let flags = if resized {
-            SWP_NOACTIVATE
-        } else {
-            SWP_NOACTIVATE | SWP_NOSIZE
-        };
+        // The size of the window is set when a session is made for it (`ensure_job`) or, for a parked one, when it
+        // is resumed (`settle_parked_feed`).
         // SAFETY: plain call with window handles by value.
         let _ = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(hwnd_of(self.glass)),
-                x,
-                y,
-                region.w as i32,
-                region.h as i32,
-                flags,
-            )
+            SetWindowPos(hwnd, Some(hwnd_of(self.glass)), x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE)
         };
         if let Some(shared) = self.shared.as_ref() {
             *shared.region.lock().unwrap_or_else(|p| p.into_inner()) = region;
         }
         self.post(Command::Region);
         if resized {
-            // A running job (or session) was made for the old size (`job_is_current`).
-            self.stop_feed();
-            // Suspended: `resume` starts a session for `self.region`.
+            // The session has the old size (a running job made one for it too: `adopt_feed` sees that). Its device
+            // and ring go to the next one.
+            self.end_feed_keeping_device();
             self.ensure_job();
         }
         Ok(())
@@ -593,24 +691,31 @@ impl BackdropSource for ThumbnailMirror {
     }
 
     fn suspend(&mut self) {
-        // The capture session first (no more frames, the pool thread is gone when it returns),
-        // then the thumbnails: with nothing registered DWM has nothing to update for the mirror. The tracker is not
-        // waited for: its commands run in the order they were posted.
-        if !self.want_feed && self.feed.is_none() {
+        // The feed first (no frame is handled from here on), then the thumbnails: with nothing registered DWM has nothing
+        // to update for the mirror, and a window of one pixel is composed to nothing, so no frame comes and nobody wakes.
+        // The session stays. The tracker is not waited for: its commands run in the order they were posted, the hooks
+        // go after its `Pause`. A feed that a job holds is parked when the job is adopted.
+        if !self.want_feed {
             return;
         }
         self.want_feed = false;
-        self.stop_feed();
+        if let Some(feed) = self.feed.as_mut() {
+            feed.pause();
+            self.set_window_size(PARKED_SIZE);
+        }
         self.post(Command::Pause);
+        self.hooks(false);
     }
 
-    /// Posts `Resume` and makes the capture session again on a worker: the UI thread waits for nothing. The first
-    /// frame arrives through the wake-up.
+    /// Hooks on, posts `Resume` and has a worker wait for the thumbnails (a new session, if there is none): the UI
+    /// thread waits for nothing. The first frame arrives through the wake-up, once the window has taken its size back.
     fn resume(&mut self) -> Result<()> {
         if self.want_feed {
             return Ok(());
         }
         self.want_feed = true;
+        // In this order: the tracker seeds its window list on `Resume`, and must not miss an event after that.
+        self.hooks(true);
         self.post(Command::Resume);
         self.ensure_job();
         Ok(())
@@ -665,19 +770,22 @@ mod tests {
     }
 
     #[test]
-    fn a_job_is_adopted_unless_its_session_is_no_longer_wanted() {
+    fn a_session_is_made_only_when_there_is_none_for_the_size_and_a_parked_one_waits_for_the_thumbnails() {
         let a = Region { x: 0, y: 0, w: 300, h: 60 };
-        assert!(job_is_current(a, a, true, false));
-        // A suspend and a resume while the job ran leave the same want: no wasted start.
-        assert!(job_is_current(a, a, true, false));
-        // Suspended (or stopped) at the end, a session already running, or another size: dropped.
-        assert!(!job_is_current(a, a, false, false));
-        assert!(!job_is_current(a, a, true, true));
-        assert!(!job_is_current(a, Region { w: 301, ..a }, true, false));
-        // A move keeps the size: the ring of the job still fits.
-        assert!(job_is_current(a, Region { x: 40, y: -8, ..a }, true, false));
+        let size = (300, 60);
+        // Nothing wanted (suspended): nothing to do, whatever the feed is.
+        assert_eq!(need_of(false, None, a), Need::Nothing);
+        assert_eq!(need_of(false, Some((false, size)), a), Need::Nothing);
+        // Live for the size, also after a move: nothing.
+        assert_eq!(need_of(true, Some((true, size)), a), Need::Nothing);
+        assert_eq!(need_of(true, Some((true, size)), Region { x: 40, y: -8, ..a }), Need::Nothing);
+        // Parked for the size (a resume): wait for the thumbnails, no new session.
+        assert_eq!(need_of(true, Some((false, size)), a), Need::Settle);
+        // No session, or one of another size (live or parked): a new one.
+        assert_eq!(need_of(true, None, a), Need::Session);
+        assert_eq!(need_of(true, Some((true, size)), Region { w: 301, ..a }), Need::Session);
+        assert_eq!(need_of(true, Some((false, size)), Region { h: 59, ..a }), Need::Session);
     }
-
     fn process_handles() -> u32 {
         use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
         let mut n = 0;
@@ -717,7 +825,14 @@ mod tests {
                 tap: None,
             };
             mirror.start(&ctx, region).expect("start");
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(Duration::from_millis(100));
+            // The glass finds its region a little different right after the start (the dock's content is laid out).
+            mirror.set_region(Region { w: region.w - 80, h: region.h - 80, ..region }).expect("resize");
+            let until = std::time::Instant::now() + Duration::from_millis(300);
+            while std::time::Instant::now() < until {
+                let _ = mirror.poll_start();
+                thread::sleep(Duration::from_millis(5));
+            }
             mirror.stop();
         };
         let settle = || {
@@ -740,6 +855,83 @@ mod tests {
         eprintln!("handles after {rounds} more rounds: {grown:+}");
         assert!(grown <= 4, "{grown} handles left behind by {rounds} mirrors");
     }
+    /// `cargo test -p dbb-win --lib -- --ignored --nocapture one_session`: a mirror keeps its one capture session
+    /// across suspensions and a new size of the region. Every resume and every resize delivers a first frame of the right
+    /// region (also over an empty desktop: the window's change of size is what makes it), nothing is delivered while
+    /// suspended, and no handle is left behind.
+    #[test]
+    #[ignore = "measurement; needs a DX12 adapter and the desktop compositor"]
+    fn one_session_serves_suspensions_and_resizes() {
+        let Ok(gpu) = dbb_glass::Gpu::new(wgpu::Backends::DX12) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        let handles = GpuHandles { device: gpu.device.clone() };
+        let monitor = crate::monitor::monitor_at(0, 0).expect("a monitor");
+        let region = Region { x: monitor.x + 100, y: monitor.y + 100, w: 550, h: 225 };
+        let glass = crate::backdrop::mirror_window::create_hidden_window(region).expect("a window to stack under");
+        let ctx = SourceContext {
+            monitor,
+            glass_hwnd: glass.0 as isize,
+            own_windows: vec![glass.0 as isize],
+            hide: HideMode::Cloak,
+            wake: Wake::new(|| {}),
+            gpu: Some(handles),
+            options: MirrorOptions::default(),
+            tap: None,
+        };
+        let mut mirror = ThumbnailMirror::new();
+        mirror.start(&ctx, region).expect("start");
+        // The first frame whose region is `want`, taken; `None` after two seconds.
+        let frame_for = |mirror: &mut ThumbnailMirror, want: Region| -> Option<Region> {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < until {
+                let _ = mirror.poll_start();
+                if let Some(frame) = mirror.take() {
+                    if frame.region == want {
+                        return Some(frame.region);
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            None
+        };
+        assert!(frame_for(&mut mirror, region).is_some(), "the first frame");
+        let rounds = 10;
+        let mut handles_before = 0;
+        for round in 0..rounds {
+            if round == 2 {
+                handles_before = process_handles();
+            }
+            mirror.suspend();
+            thread::sleep(Duration::from_millis(400));
+            let os_frames = mirror.counters().os_frames();
+            thread::sleep(Duration::from_millis(600));
+            assert_eq!(mirror.counters().os_frames(), os_frames, "round {round}: a frame came while suspended");
+            assert!(mirror.take().is_none(), "round {round}: nothing to take while suspended");
+            mirror.resume().expect("resume");
+            assert!(frame_for(&mut mirror, region).is_some(), "round {round}: no frame after the resume");
+        }
+        let grown = i64::from(process_handles()) - i64::from(handles_before);
+        eprintln!("handles after {} suspend/resume rounds: {grown:+}", rounds - 2);
+        assert!(grown <= 2, "{grown} handles left behind");
+        // A new size, then a suspension that ends with another new size.
+        let wider = Region { w: region.w + 40, ..region };
+        mirror.set_region(wider).expect("resize");
+        assert!(frame_for(&mut mirror, wider).is_some(), "no frame after the resize");
+        mirror.suspend();
+        mirror.set_region(region).expect("resize while suspended");
+        mirror.resume().expect("resume");
+        assert!(frame_for(&mut mirror, region).is_some(), "no frame after resuming into another size");
+        // Two resizes in a row while the first job runs: the last one wins.
+        mirror.set_region(wider).expect("resize");
+        mirror.set_region(Region { h: region.h + 30, ..region }).expect("resize again");
+        assert!(frame_for(&mut mirror, Region { h: region.h + 30, ..region }).is_some(), "no frame after two resizes");
+        mirror.stop();
+        // SAFETY: made above on this thread.
+        let _ = unsafe { DestroyWindow(glass) };
+    }
+
     #[test]
     fn a_source_that_is_not_started_has_nothing_to_deliver_or_stop() {
         let mut mirror = ThumbnailMirror::new();

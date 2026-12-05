@@ -125,15 +125,32 @@ pub struct FeedParams {
     pub pixel_gate: bool,
 }
 
+/// Whether the pool thread handles frames, and the ring it writes. Changed while the session lives: a parked session
+/// handles nothing.
+struct Target {
+    /// The GPU path's ring; `None` on the CPU path.
+    ring: Option<Arc<SharedRing>>,
+    /// The epoch of `ring` the handler writes for ([`SharedRing::discard_pending`]): a frame whose handler started
+    /// before a pause is refused by the ring.
+    epoch: u64,
+    /// Frames are handled. False while the session is parked (nothing is behind the mirror; a frame that was already
+    /// on its way is ignored).
+    live: bool,
+}
+
 /// What the pool thread and the UI thread share.
 struct Shared {
     region: Arc<Mutex<Region>>,
+    target: Mutex<Target>,
     slot: Mutex<Option<BackdropFrame>>,
     spare: Mutex<Vec<u8>>,
     seq: AtomicU64,
     /// The owner dropped a published frame: the handler forgets what it published last
     /// ([`WindowFeed::forget_published`]).
     forget: AtomicBool,
+    /// The session goes live again after a pause: the handler counts its frames from the first again (the first
+    /// frame is handled whatever it reports as dirty).
+    restart: AtomicBool,
 }
 
 /// Owns the pool-thread side: everything the per-frame closure touches.
@@ -144,11 +161,6 @@ struct Handler {
     monitor: MonitorInfo,
     reader: Reader,
     published: u64,
-    /// The GPU path: frames go into the shared ring instead of a CPU buffer.
-    ring: Option<Arc<SharedRing>>,
-    /// The epoch of `ring` this session writes for: a ring that a later session reuses refuses what this one still
-    /// writes after it was stopped.
-    epoch: u64,
     /// The copy plan of the GPU path for the region it was made for.
     plan: Option<(Region, Vec<CopyOp>)>,
     tap: Option<Arc<dyn FrameTap>>,
@@ -189,6 +201,19 @@ impl Handler {
         if self.stop.is_set() {
             return;
         }
+        let (ring, epoch, live) = {
+            let t = lock(&self.shared.target);
+            (t.ring.clone(), t.epoch, t.live)
+        };
+        // A parked session (no thumbnails behind the mirror), or one waiting for its window to take its size: a frame
+        // that was already on its way is of no use.
+        if !live {
+            return;
+        }
+        if self.shared.restart.swap(false, Ordering::Acquire) {
+            self.published = 0;
+            self.last_seen = None;
+        }
         self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
         self.counters
             .skipped
@@ -207,7 +232,7 @@ impl Handler {
         if !size_ok {
             self.counters.size_mismatch.fetch_add(1, Ordering::Relaxed);
         }
-        match self.ring.clone() {
+        match ring {
             Some(ring) if size_ok => {
                 // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
                 // the pixels of the region before a frame is published and the glass redraws.
@@ -218,7 +243,7 @@ impl Handler {
                     return;
                 }
                 let before = self.published;
-                self.on_frame_gpu(d3d, frame, &ring, region);
+                self.on_frame_gpu(d3d, frame, &ring, epoch, region);
                 // Only a frame that was published is what the glass shows.
                 self.last_seen = remember(self.published != before, seen, self.last_seen.take());
             }
@@ -237,14 +262,14 @@ impl Handler {
     /// One frame through the shared GPU ring. No pixel leaves the GPU: the per-frame work is the
     /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up. A tap reads the slot back
     /// afterwards, once the frame is published.
-    fn on_frame_gpu(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, region: Region) {
+    fn on_frame_gpu(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, epoch: u64, region: Region) {
         if !matches!(&self.plan, Some((r, _)) if *r == region) {
             let ops = valid_rect(region, &self.monitor)
                 .map_or_else(Vec::new, |v| plan_copies(region.w, region.h, v));
             self.plan = Some((region, ops));
         }
         let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region, self.epoch) else {
+        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region, epoch) else {
             return;
         };
         self.published += 1;
@@ -312,10 +337,20 @@ impl Handler {
 }
 
 /// The capture session of one window and its mailbox.
+///
+/// A session lives as long as the region keeps its size: every `CreateCaptureSession` + `StartCapture` leaves about
+/// 0.56 MB of GPU memory behind that nothing gives back (and so does a `Recreate` of the pool for another size, which
+/// is why a new size gets a new session). A fullscreen app [`pause`](Self::pause)s it and the end of the app
+/// [`resume`](Self::resume)s it; the thumbnails are gone meanwhile, so the window is empty and no frame comes.
 pub struct WindowFeed {
     shared: Arc<Shared>,
     session: Option<CaptureSession>,
     ring: Option<Arc<SharedRing>>,
+    /// The capture device and the ring: released (parked) with the feed, or handed to the next session by
+    /// [`finish`](Self::finish).
+    keep: FeedKeep,
+    /// The size of the region the session was made for.
+    size: (u32, u32),
     /// The item and the token of its `Closed` handler (`SourceCounters::closed`).
     closed_hook: Option<(GraphicsCaptureItem, i64)>,
     /// Set before the session is dropped: the handler that is running leaves its wait for the GPU, so dropping the
@@ -337,10 +372,12 @@ impl WindowFeed {
         let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate } = params;
         let shared = Arc::new(Shared {
             region: tag,
+            target: Mutex::new(Target { ring: None, epoch: 0, live: true }),
             slot: Mutex::new(None),
             spare: Mutex::new(Vec::new()),
             seq: AtomicU64::new(0),
             forget: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
         });
         let stop = Arc::new(Event::new(true).map_err(win32("CreateEventW"))?);
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
@@ -382,6 +419,7 @@ impl WindowFeed {
             None => (steps.time("capture device", D3d::new)?, None),
         };
         counters.reset_closed();
+        *lock(&shared.target) = Target { ring: ring.clone(), epoch, live: true };
         let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
         let mut handler = Handler {
             shared: shared.clone(),
@@ -390,8 +428,6 @@ impl WindowFeed {
             monitor,
             reader: Reader::default(),
             published: 0,
-            ring: ring.clone(),
-            epoch,
             plan: None,
             tap,
             pixel_gate,
@@ -428,11 +464,53 @@ impl WindowFeed {
             shared,
             session: Some(session),
             ring,
+            // The device and the ring belong to the feed from here on: they are parked with it.
+            keep: std::mem::take(keep),
+            size,
             closed_hook,
             stop,
         })
     }
 
+    /// The size of the region the session was made for: its pool's buffers, the ring's slots and the frames it
+    /// delivers have this size.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The session handles frames (false while parked).
+    pub fn is_live(&self) -> bool {
+        lock(&self.shared.target).live
+    }
+
+    /// Stops handling frames and drops the unread one (the thumbnails behind the mirror are going away): the session
+    /// and the device stay. A frame whose handler already started is refused by the ring (a new epoch). Never blocks.
+    pub fn pause(&mut self) {
+        lock(&self.shared.target).live = false;
+        match &self.ring {
+            Some(ring) => {
+                let epoch = ring.discard_pending();
+                lock(&self.shared.target).epoch = epoch;
+            }
+            None => *lock(&self.shared.slot) = None,
+        }
+    }
+
+    /// Handles frames again, counting from the first (a frame is handled whatever it reports as dirty and whatever the
+    /// last published one looked like). Call it just before the mirror window takes the size the session was made
+    /// for: that change of size is what makes the next frame (a frame pool delivers nothing while its window does not
+    /// change, also not at a `Recreate`). Never blocks.
+    pub fn resume(&mut self) {
+        self.shared.restart.store(true, Ordering::Release);
+        lock(&self.shared.target).live = true;
+    }
+
+    /// Ends the session and hands back the capture device and the ring, for the next session of the mirror (a new
+    /// size needs a new session: the ring's slots and the pool's buffers have the size of the region).
+    pub fn finish(mut self) -> FeedKeep {
+        self.stop();
+        std::mem::take(&mut self.keep)
+    }
     /// The owner dropped a frame it took (stale region, failed upload): the next frame is published whatever it
     /// looks like. Never blocks.
     pub fn forget_published(&self) {
