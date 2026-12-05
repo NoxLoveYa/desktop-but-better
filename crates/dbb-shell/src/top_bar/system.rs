@@ -22,7 +22,7 @@ use windows::{
             },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_SYSCOMMAND,
+                FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_SYSCOMMAND,
             },
         },
     },
@@ -129,7 +129,7 @@ fn foreground() -> isize {
 /// The window to post `SC_TASKLIST` to: the `Shell_SecondaryTrayWnd` on `monitor`'s monitor when there is one, else the
 /// primary taskbar [U: with explorer's taskbar hidden by the guard, the secondary window may be gone or may still route
 /// Start to the primary monitor].
-fn tray_for(monitor: Option<Rect>) -> windows::core::Result<HWND> {
+fn tray_for(monitor: Option<Rect>) -> Option<HWND> {
     // SAFETY: plain calls with handles by value; a missing window is an error value or a null handle.
     unsafe {
         if let Some(m) = monitor {
@@ -137,13 +137,14 @@ fn tray_for(monitor: Option<Rect>) -> windows::core::Result<HWND> {
             let mut after = None;
             while let Ok(tray) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
                 if !target.is_invalid() && MonitorFromWindow(tray, MONITOR_DEFAULTTONULL) == target {
-                    return Ok(tray);
+                    return Some(tray);
                 }
                 after = Some(tray);
             }
         }
-        FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
     }
+    // Not `FindWindowW`: it returns the topmost window of the class, which is ours when the tray host runs (S3).
+    dbb_taskbar::os::windows::explorer_primary_taskbar().map(|h| HWND(h as *mut std::ffi::c_void))
 }
 
 /// Opens Start for a click on the monogram or on a dock whose monitor is `monitor` (`None`: the primary taskbar). The post goes to that
@@ -154,7 +155,7 @@ pub fn open_start_on(monitor: Option<Rect>) -> StartOutcome {
     let was_open = start_is_front();
     let fg = foreground();
     // SAFETY: plain calls; a missing window or a refused post is an error value, not a fault.
-    let posted = unsafe { tray_for(monitor).and_then(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0))).is_ok() };
+    let posted = unsafe { tray_for(monitor).is_some_and(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()) };
     let keys_free = !modifier_held();
     if !keys_free {
         log::debug!("a modifier key is held at the Start click: no synthetic Win key");
@@ -182,7 +183,7 @@ pub fn open_start_on(monitor: Option<Rect>) -> StartOutcome {
 pub fn close_start_on(monitor: Option<Rect>) -> bool {
     cancel_start();
     // SAFETY: plain calls; a missing window or a refused post is an error value, not a fault.
-    unsafe { tray_for(monitor).and_then(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0))).is_ok() }
+    unsafe { tray_for(monitor).is_some_and(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()) }
 }
 
 /// The check after [`START_CHECK_MS`]: taps the Win key when the post did not bring Start up and the user has not moved

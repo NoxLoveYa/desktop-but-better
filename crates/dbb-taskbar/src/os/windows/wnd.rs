@@ -200,6 +200,33 @@ pub fn is_taskbar_candidate(h: isize, check_process: bool) -> bool {
     !check_process || is_explorer_process(pid_tid(h).0)
 }
 
+/// The first pid, in z-order, that is no dead window (0) and whose image is explorer's: a taskbar-class window of
+/// another process (ours, once we host the tray) in front of it must not hide it.
+fn pick_explorer_pid(pids: impl IntoIterator<Item = u32>, is_explorer: impl Fn(u32) -> bool) -> Option<u32> {
+    pids.into_iter().find(|pid| *pid != 0 && is_explorer(*pid))
+}
+
+/// The first `(hwnd, pid)` in z-order whose pid is `shell_pid`.
+fn pick_owned(candidates: impl IntoIterator<Item = (isize, u32)>, shell_pid: u32) -> Option<isize> {
+    candidates.into_iter().find(|(_, pid)| *pid == shell_pid).map(|(h, _)| h)
+}
+
+/// The primary taskbar window that explorer owns: the `Shell_TrayWnd` with an empty title whose pid is the shell
+/// window's (when there is none, the first whose image is `explorer.exe`, as [`discover`]). `None` when explorer has
+/// none. Never a window of another process with the same class, which `FindWindowW` would return first if it is in
+/// front in z-order (our own tray host window).
+pub fn explorer_primary_taskbar() -> Option<isize> {
+    let windows: Vec<(isize, u32)> = find_all(PRIMARY_CLASS)
+        .into_iter()
+        .filter(|h| title(*h).is_empty())
+        .map(|h| (h, pid_tid(h).0))
+        .collect();
+    let shell_hwnd = shell_window();
+    let shell_pid = if shell_hwnd != 0 { Some(pid_tid(shell_hwnd).0).filter(|p| *p != 0) } else { None }
+        .or_else(|| pick_explorer_pid(windows.iter().map(|w| w.1), is_explorer_process))?;
+    pick_owned(windows, shell_pid)
+}
+
 /// Result of one discovery pass.
 pub struct Discovery {
     pub shell_hwnd: isize,
@@ -217,12 +244,8 @@ pub fn discover() -> Discovery {
     found.extend(find_all(SECONDARY_CLASS).into_iter().map(|h| (h, SECONDARY_CLASS)));
 
     if shell_pid.is_none() {
-        // No desktop window (explorer starting or gone): trust the first primary taskbar if its image is explorer.
-        shell_pid = found
-            .iter()
-            .find(|(_, c)| *c == PRIMARY_CLASS)
-            .map(|(h, _)| pid_tid(*h).0)
-            .filter(|pid| *pid != 0 && is_explorer_process(*pid));
+        // No desktop window (explorer starting or gone): the first primary taskbar whose image is explorer.
+        shell_pid = pick_explorer_pid(found.iter().filter(|(_, c)| *c == PRIMARY_CLASS).map(|(h, _)| pid_tid(*h).0), is_explorer_process);
     }
 
     let candidates = found
@@ -250,4 +273,28 @@ pub fn discover() -> Discovery {
         })
         .collect();
     Discovery { shell_hwnd, shell_pid, candidates }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_foreign_taskbar_class_window_in_front_does_not_hide_explorers() {
+        // pid 7 is ours (in front in z-order), 0 a dead window, 42 explorer's.
+        assert_eq!(pick_explorer_pid([7, 0, 42], |p| p == 42), Some(42));
+        assert_eq!(pick_explorer_pid([42, 7], |p| p == 42), Some(42));
+        assert_eq!(pick_explorer_pid([7, 8], |p| p == 42), None);
+        assert_eq!(pick_explorer_pid([], |_| true), None);
+        // A dead window (pid 0) is never explorer, whatever the image check says.
+        assert_eq!(pick_explorer_pid([0], |_| true), None);
+    }
+
+    #[test]
+    fn the_explorer_owned_taskbar_is_picked_by_pid_not_by_z_order() {
+        assert_eq!(pick_owned([(0x10, 7), (0x20, 42)], 42), Some(0x20));
+        assert_eq!(pick_owned([(0x10, 42), (0x20, 42)], 42), Some(0x10));
+        assert_eq!(pick_owned([(0x10, 7)], 42), None);
+        assert_eq!(pick_owned([], 42), None);
+    }
 }
