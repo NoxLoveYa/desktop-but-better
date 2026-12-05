@@ -1676,7 +1676,11 @@ impl App {
         crate::volume::stop();
         crate::network::stop();
         crate::battery::stop();
+        // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo.
         crate::tray::shutdown();
+        if let Some(g) = &self.guard {
+            g.tray_hosting(false);
+        }
         self.watch = None;
         self._system = None;
         self.backdrop_timer = None;
