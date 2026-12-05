@@ -8,7 +8,7 @@
 //!   logo    name    title (70 %, ellipsis)      clock, centred on the bar   volume    network    battery    notification icon
 //! ```
 //!
-//! The clock is centred on the bar. The status items (M3: volume, network and battery now; the chevron later) sit in the
+//! The clock is centred on the bar. The status items (M3: the tray chevron, volume, network and battery) sit in the
 //! right group with the bell at the far edge, in the order of `visual-design.md` 4 (chevron, volume, network, battery).
 //! On a narrow bar the left text is cut first; then the right group gives up items, from the one nearest the clock,
 //! so it never reaches the clock; a clock that would touch the logo is left out.
@@ -48,6 +48,8 @@ const NETWORK_PX: i32 = 18;
 const BATTERY_PX: i32 = 20;
 /// Between the battery glyph's box and the percentage.
 const BATTERY_GAP: i32 = 2;
+/// The tray chevron's box (the drawing inside it spans about 60 % of the side).
+const TRAY_PX: i32 = 16;
 /// The smallest gap between the clock and what is left of it (the logo, the left text) and right of it (the right group).
 const GROUP_GAP: i32 = 12;
 /// Space between the glass strip (`top_bar.background`) and the edges of the window, and the strip's corner radius.
@@ -71,6 +73,8 @@ pub enum Item {
     Network,
     /// The battery and its percentage: a click opens the battery popover.
     Battery,
+    /// The `^` chevron: a click opens the popover with the tray icons of the background apps (`top_bar.tray`).
+    Tray,
 }
 
 /// How wide a line of text is drawn.
@@ -104,6 +108,8 @@ pub struct Inputs {
     /// The battery glyph and percentage (`crate::battery::item_for`); `None`: no battery item (the setting is off, or
     /// the machine has no battery).
     pub battery: Option<battery::Item>,
+    /// The tray chevron is shown: `top_bar.tray` is on and at least one tray icon is visible.
+    pub tray: bool,
 }
 
 /// One line of text: the image's top-left corner in window pixels and its style (with the width limit that cuts it).
@@ -139,6 +145,8 @@ pub struct Frame {
     pub battery: Option<(Rect, Glyph)>,
     /// The percentage beside the battery; `None` without a battery item, or when the text cannot be drawn.
     pub battery_text: Option<Label>,
+    /// The tray chevron's box (a square), window pixels.
+    pub tray: Option<Rect>,
     /// Click and hover areas, left to right.
     pub areas: Vec<Area>,
 }
@@ -252,7 +260,8 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let s = |px: i32| scale(px, i.dpi);
     let Styles { name: name_style, text: text_style } = styles(i.dpi);
     let (edge, pad) = (s(EDGE), s(PAD_X));
-    let (logo_px, bell_px, volume_px, network_px, battery_px) = (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX));
+    let (logo_px, bell_px, volume_px, network_px, battery_px, tray_px) =
+        (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX), s(TRAY_PX));
     let plate_inset = s(PLATE_INSET_Y).min(i.strip_h / 4);
     let plate = |left: i32, right: i32| Rect { left, top: plate_inset, right, bottom: i.strip_h - plate_inset };
     let glyph_box = |at: i32, px: i32| {
@@ -331,7 +340,12 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         areas.push(Area { item: Item::Volume, rect: plate(left, left + width) });
         Some((glyph_box(left + pad, volume_px), glyph))
     });
-    let right_group = bell.is_some() || volume.is_some() || network.is_some() || battery.is_some();
+    // The tray chevron is the innermost item of the group, left of the speaker.
+    let tray = i.tray.then(|| take(tray_px + 2 * pad)).flatten().map(|left| {
+        areas.push(Area { item: Item::Tray, rect: plate(left, left + tray_px + 2 * pad) });
+        glyph_box(left + pad, tray_px)
+    });
+    let right_group = bell.is_some() || tray.is_some() || volume.is_some() || network.is_some() || battery.is_some();
 
     // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
     let limit = match clock_plate {
@@ -355,7 +369,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let title = title_text.map(|(text, p, style)| label_at(x, &p, &text, style, super::style::TITLE_OPACITY));
 
     areas.sort_by_key(|a| a.rect.left);
-    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, areas }
+    Frame { logo, name, title, clock: clock_label, bell, volume, network, battery, battery_text, tray, areas }
 }
 
 /// A fitted text: the text, its measure at the width it gets, and the style that cuts it.
@@ -449,6 +463,7 @@ mod tests {
             volume: None,
             network: None,
             battery: None,
+            tray: false,
         }
     }
 
@@ -639,6 +654,52 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_chevron_is_the_innermost_item_left_of_the_speaker() {
+        let f = frame(&Inputs { tray: true, ..all_on() });
+        let (tray, volume) = (f.area(Item::Tray).unwrap(), f.area(Item::Volume).unwrap());
+        assert_eq!(tray, Rect { left: volume.left - 30, top: 2, right: volume.left, bottom: 35 }, "16 + 2 * 7 wide, touching the speaker's plate");
+        let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
+        assert_eq!(items, [Item::Logo, Item::AppName, Item::Clock, Item::Tray, Item::Volume, Item::Network, Item::Battery, Item::Bell]);
+        let glyph_box = f.tray.unwrap();
+        assert_eq!((glyph_box.width(), glyph_box.height(), glyph_box.left, glyph_box.top), (16, 16, tray.left + 7, (37 - 16) / 2));
+        // The chevron moves neither the clock, nor the bell, nor the other status items.
+        let without = frame(&all_on());
+        assert!(without.tray.is_none() && without.area(Item::Tray).is_none());
+        for item in [Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery] {
+            assert_eq!(f.area(item), without.area(item), "{item:?}");
+        }
+        // Alone, it takes the far edge.
+        let alone = frame(&Inputs { tray: true, bell: false, clock: String::new(), ..inputs() });
+        assert_eq!(alone.area(Item::Tray).unwrap().right, 1920 - 8);
+        // It scales with the monitor.
+        let big = frame(&Inputs { tray: true, dpi: 192, strip_h: scale(37, 192), window_w: 3840, ..inputs() });
+        assert_eq!(big.tray.unwrap().width(), 32);
+    }
+
+    #[test]
+    fn the_tray_chevron_is_the_first_item_a_narrow_bar_gives_up() {
+        let i = Inputs { tray: true, title: Some("x".repeat(100)), ..all_on() };
+        let (mut saw_all, mut saw_partial) = (false, false);
+        for w in 100..=1400 {
+            let f = frame(&Inputs { window_w: w, ..i.clone() });
+            let group = [Item::Tray, Item::Volume, Item::Network, Item::Battery, Item::Bell];
+            let shown: Vec<bool> = group.iter().map(|g| f.area(*g).is_some()).collect();
+            for k in 0..group.len() - 1 {
+                assert!(!shown[k] || shown[k + 1], "w {w}: {shown:?}");
+            }
+            saw_all |= shown.iter().all(|s| *s);
+            saw_partial |= shown[0] != shown[4];
+            if let Some(c) = f.area(Item::Clock) {
+                assert!((c.left + c.right - w).abs() <= 1, "w {w}: the clock stays centred");
+                if let Some(t) = f.area(Item::Tray) {
+                    assert!(t.left >= c.right + GROUP_GAP, "w {w}: the chevron reaches the clock");
+                }
+            }
+        }
+        assert!(saw_all && saw_partial);
+    }
+
+    #[test]
     fn the_network_item_alone_takes_the_far_edge() {
         let f = frame(&Inputs { network: Some(Glyph::NetworkOff), bell: false, clock: String::new(), ..inputs() });
         assert!(f.clock.is_none());
@@ -777,6 +838,9 @@ mod tests {
             let r = f.area(item).unwrap();
             ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
         };
+        let with_tray = frame(&Inputs { tray: true, ..inputs() });
+        let t = with_tray.area(Item::Tray).unwrap();
+        assert_eq!(with_tray.item_at((t.left + t.right) / 2, 20), Some(Item::Tray));
         for item in [Item::Logo, Item::AppName, Item::Clock, Item::Bell] {
             let (x, y) = centre(item);
             assert_eq!(f.item_at(x, y), Some(item));

@@ -21,6 +21,10 @@ pub const MSG_REVEAL_TASKBAR: &str = "DBB_REVEAL_TASKBAR";
 /// Windows taskbar shown (3.7). `wParam` = the HWND of the UI's hidden app window (`App::hwnd`, not a bar; the guard
 /// checks its process).
 pub const MSG_UI_READY: &str = "DBB_UI_READY";
+/// Posted by the UI when it starts or stops hosting the notification area (`top_bar.tray`, docs/shell-design.md 6.5):
+/// wParam 1 = it owns a `Shell_TrayWnd` now, 0 = it does not (any more). A UI that dies while it is 1 cannot tell the apps
+/// to go back to explorer, so the guard does (`TrayHosting`).
+pub const MSG_TRAY_HOSTING: &str = "DBB_TRAY_HOSTING";
 
 /// File name of the UI, looked up next to `dbb.exe`.
 pub const SHELL_EXE: &str = "dbb-shell.exe";
@@ -85,6 +89,7 @@ pub struct UiMessageIds {
     pub quit_all: u32,
     pub reveal_taskbar: u32,
     pub ui_ready: u32,
+    pub tray_hosting: u32,
 }
 
 /// `wParam` of `DBB_REVEAL_TASKBAR` for "show, and focus the taskbar on the monitor of the point in `lParam`". 1 is
@@ -135,6 +140,8 @@ pub enum UiMsg {
     HangResult { pid: u32, hung: bool },
     /// Ctrl+Shift+Win+F5: restart the UI now.
     Hotkey,
+    /// `DBB_TRAY_HOSTING`: `wParam` 1 = the UI hosts the notification area, 0 = it does not.
+    TrayHosting(bool),
 }
 
 /// Turns a window message into a [`UiMsg`]; `None` means "not ours".
@@ -153,6 +160,8 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
         Some(UiMsg::RevealTaskbar { on: wparam != 0, point })
     } else if is(ids.ui_ready) {
         Some(UiMsg::UiReady(wparam as isize))
+    } else if is(ids.tray_hosting) {
+        Some(UiMsg::TrayHosting(wparam != 0))
     } else if msg == WM_APP_FOREGROUND {
         Some(UiMsg::Foreground(wparam as isize))
     } else if msg == WM_APP_UI_HANG_RESULT {
@@ -161,6 +170,26 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
         Some(UiMsg::Hotkey)
     } else {
         None
+    }
+}
+
+/// Whether the UI hosts the notification area, as it last said (`DBB_TRAY_HOSTING`). When the UI process ends with it on,
+/// the apps' icons are in a table that died with it, and explorer's tray may have missed some: the guard broadcasts
+/// `TaskbarCreated` once ([`on_ui_exit`](Self::on_ui_exit)) so every app adds its icons to explorer again.
+#[derive(Debug, Default)]
+pub struct TrayHosting {
+    on: bool,
+}
+
+impl TrayHosting {
+    pub fn set(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// The UI process ended: whether to broadcast. The flag is cleared, so a respawned UI starts from "off"; it says
+    /// "on" again when it hosts again.
+    pub fn on_ui_exit(&mut self) -> bool {
+        std::mem::take(&mut self.on)
     }
 }
 
@@ -326,10 +355,23 @@ mod tests {
     use super::*;
 
     const IDS: UiMessageIds =
-        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005, ui_ready: 0xC006 };
+        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005, ui_ready: 0xC006, tray_hosting: 0xC007 };
 
     fn respawn(delay_ms: u64) -> Action {
         Action::Respawn { delay_ms, counted: true }
+    }
+
+    #[test]
+    fn a_ui_that_dies_while_it_hosts_the_tray_gets_one_broadcast() {
+        let mut t = TrayHosting::default();
+        assert!(!t.on_ui_exit(), "never hosted: nothing to undo");
+        t.set(true);
+        assert!(t.on_ui_exit(), "the UI died with the host window");
+        assert!(!t.on_ui_exit(), "once: a respawned UI starts from off");
+        // The UI turned it off (and broadcast itself) before it left: nothing for the guard to do.
+        t.set(true);
+        t.set(false);
+        assert!(!t.on_ui_exit());
     }
 
     #[test]
@@ -429,7 +471,9 @@ mod tests {
         assert_eq!(decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0), Some(UiMsg::Foreground(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC006, 0x1234, 0), Some(UiMsg::UiReady(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC007, 1, 0), None);
+        assert_eq!(decode_ui_message(IDS, 0xC007, 1, 0), Some(UiMsg::TrayHosting(true)));
+        assert_eq!(decode_ui_message(IDS, 0xC007, 0, 0), Some(UiMsg::TrayHosting(false)));
+        assert_eq!(decode_ui_message(IDS, 0xC008, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
     }
 

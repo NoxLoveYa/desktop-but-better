@@ -8,6 +8,7 @@
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
+//! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (	op_bar.tray, crate::tray)
 //! pin.rs        Pin<C>      the pin button of every popover and the `P` key: pinned, a popover stays open (see below)
 //! ```
 //!
@@ -32,6 +33,7 @@ pub mod battery;
 pub mod calendar;
 pub mod network;
 pub mod pin;
+pub mod tray;
 pub mod volume;
 
 use std::cell::RefCell;
@@ -96,6 +98,8 @@ pub enum Request {
     Network { anchor: Anchor },
     /// The level, the time left and the power mode, under the battery item.
     Battery { anchor: Anchor },
+    /// The icons of the background apps, under the tray chevron.
+    Tray { anchor: Anchor },
 }
 
 impl Request {
@@ -105,7 +109,8 @@ impl Request {
             | Request::About { anchor }
             | Request::Volume { anchor }
             | Request::Network { anchor }
-            | Request::Battery { anchor } => anchor,
+            | Request::Battery { anchor }
+            | Request::Tray { anchor } => anchor,
         }
     }
 
@@ -117,6 +122,7 @@ impl Request {
             Request::Volume { .. } => "volume",
             Request::Network { .. } => "network",
             Request::Battery { .. } => "battery",
+            Request::Tray { .. } => "tray",
         }
     }
 }
@@ -240,6 +246,7 @@ fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool, ful
             Request::Volume { .. } => Box::new(pin::Pin::new(volume::Volume::new(anchor, work, dpi), pinned)),
             Request::Network { .. } => Box::new(pin::Pin::new(network::Network::new(anchor, work, dpi), pinned)),
             Request::Battery { .. } => Box::new(pin::Pin::new(battery::Battery::new(anchor, work, dpi), pinned)),
+            Request::Tray { .. } => Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned)),
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
@@ -421,6 +428,7 @@ mod tests {
         assert_eq!(Request::Volume { anchor: a }.anchor(), a);
         assert_eq!(Request::Network { anchor: a }.anchor(), a);
         assert_eq!(Request::Battery { anchor: a }.anchor(), a);
+        assert_eq!(Request::Tray { anchor: a }.anchor(), a);
     }
 
     #[test]
@@ -432,8 +440,9 @@ mod tests {
             Request::Volume { anchor: a }.id(),
             Request::Network { anchor: a }.id(),
             Request::Battery { anchor: a }.id(),
+            Request::Tray { anchor: a }.id(),
         ];
-        assert_eq!(ids, ["calendar", "about", "volume", "network", "battery"]);
+        assert_eq!(ids, ["calendar", "about", "volume", "network", "battery", "tray"]);
         for id in ids {
             assert!(crate::app::DevPopover::parse(id).is_some(), "--pin-popover {id}");
         }

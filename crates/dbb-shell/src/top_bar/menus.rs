@@ -76,6 +76,12 @@ pub fn open_battery(anchor: Anchor) {
     popover::submit(popover::Request::Battery { anchor: centred(&anchor) });
 }
 
+/// Click on the tray chevron: the tray popover, centred under the chevron. Opens on the app's next turn of the loop.
+pub fn open_tray(anchor: Anchor) {
+    log::debug!("tray popover requested under {:?} on {}", anchor.rect, anchor.device);
+    popover::submit(popover::Request::Tray { anchor: centred(&anchor) });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's (macOS menus).
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
@@ -116,6 +122,13 @@ mod tests {
         let rect = Rect { left: 1690, top: 4, right: 1750, bottom: 28 };
         open_battery(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
         assert_eq!(popover::take_pending(), Some(popover::Request::Battery { anchor: popup::Anchor::BelowCentred(rect) }));
+    }
+
+    #[test]
+    fn the_tray_popover_is_asked_for_under_the_chevron() {
+        let rect = Rect { left: 1600, top: 4, right: 1630, bottom: 28 };
+        open_tray(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
+        assert_eq!(popover::take_pending(), Some(popover::Request::Tray { anchor: popup::Anchor::BelowCentred(rect) }));
     }
 
     #[test]

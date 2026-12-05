@@ -52,6 +52,9 @@ pub const WM_APP_BATTERY: u32 = WM_APP + 17;
 /// The foreground window changed, or moved, hid or showed (the fullscreen watcher's hooks post it): an auto-hiding dock
 /// reads the foreground window and judges whether it covers the dock (`dock::dodge`).
 pub const WM_APP_FOREGROUND: u32 = WM_APP + 18;
+/// The tray host (`crate::tray`) changed what it holds: an icon came, went or changed, or its app died (the host's thread
+/// posts it): the chevron on the bars and an open tray popover read the icons again.
+pub const WM_APP_TRAY: u32 = WM_APP + 19;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -83,6 +86,7 @@ static NETWORK_PENDING: AtomicBool = AtomicBool::new(false);
 static BATTERY_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_SETTLE: AtomicBool = AtomicBool::new(false);
+static TRAY_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -166,6 +170,16 @@ pub fn post_battery() {
 /// The handler calls this first, so a change during the handler queues the next message.
 pub fn take_battery() {
     BATTERY_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_TRAY`] unless one is already queued. Callable from any thread (the tray host's).
+pub fn post_tray() {
+    post_once(&TRAY_PENDING, WM_APP_TRAY);
+}
+
+/// The handler calls this first, so a change during the handler queues the next message.
+pub fn take_tray() {
+    TRAY_PENDING.store(false, Ordering::Release);
 }
 
 /// Posts [`WM_APP_FOREGROUND`] unless one is already queued. Callable from any thread (the fullscreen watcher's).
@@ -350,6 +364,7 @@ mod tests {
             WM_APP_NETWORK,
             WM_APP_BATTERY,
             WM_APP_FOREGROUND,
+            WM_APP_TRAY,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));
