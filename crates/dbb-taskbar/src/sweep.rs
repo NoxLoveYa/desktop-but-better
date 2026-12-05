@@ -643,12 +643,13 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         all_visible
     }
 
-    /// 3.6: the focus to the primary taskbar. Skipped while it is hung (the call would wait for it).
-    pub fn focus_taskbar(&mut self) {
-        let Some(primary) = self.primary() else { return };
-        if self.shell.is_hung(&primary) {
-            log::warn!("reveal: the taskbar is hung; no focus request");
-        } else if let Err(e) = self.shell.focus_taskbar() {
+    /// 3.6: the focus to the taskbar on the monitor of `point` (the primary one without it). The shell skips a taskbar
+    /// that is hung (the call would wait for it).
+    pub fn focus_taskbar(&mut self, point: Option<crate::reveal::Point>) {
+        if self.primary().is_none() {
+            return;
+        }
+        if let Err(e) = self.shell.focus_taskbar(point) {
             log::warn!("reveal: {e}");
         }
     }
@@ -787,7 +788,7 @@ mod tests {
             w.foreground_taskbar = false;
             Ok(())
         }
-        fn focus_taskbar(&self) -> Result<()> {
+        fn focus_taskbar(&self, _point: Option<crate::reveal::Point>) -> Result<()> {
             Ok(())
         }
     }

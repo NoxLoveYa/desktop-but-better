@@ -21,6 +21,7 @@ use crate::events::{
 use crate::events::{FAULT_TIMER_ID, WM_TIMER};
 use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RESPAWNS, SHARED};
 use crate::reactor::{Effects, Reactor};
+use crate::reveal::Surface;
 use crate::supervise::{
     accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, UiMessageIds, UiMsg, MAX_CRASHES,
     MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, SPI_SETWORKAREA,
@@ -339,7 +340,7 @@ impl Ctx {
                 self.shutdown(true);
                 return Flow::Quit;
             }
-            UiMsg::RevealTaskbar(on) => self.reveal_taskbar(on),
+            UiMsg::RevealTaskbar { on, point } => self.reveal_taskbar(on, point),
             UiMsg::Foreground(h) => self.foreground_changed(h),
             UiMsg::HangResult { pid, hung } => {
                 self.hang.finish();
@@ -354,7 +355,7 @@ impl Ctx {
 
     /// `DBB_REVEAL_TASKBAR` (3.6). Ignored once the guard gave up (the taskbar is restored and stays so), while it
     /// shuts down, and while explorer has no taskbar.
-    fn reveal_taskbar(&mut self, on: bool) {
+    fn reveal_taskbar(&mut self, on: bool, point: Option<crate::reveal::Point>) {
         if self.retired || self.closed {
             log::info!("DBB_REVEAL_TASKBAR({on}): ignored (the guard is not hiding)");
             return;
@@ -369,9 +370,9 @@ impl Ctx {
             // the safety timeout to end the reveal.
             self.set_fg_hook(true);
         }
-        let on_taskbar = on && wnd::foreground_is_taskbar_surface();
+        let on_taskbar = on && wnd::foreground_surface() == Surface::Taskbar;
         let fx = match self.reactor.as_mut() {
-            Some(r) if on => r.reveal_start(now, on_taskbar),
+            Some(r) if on => r.reveal_start(now, on_taskbar, point),
             Some(r) => r.reveal_stop(),
             None => return,
         };
@@ -383,10 +384,12 @@ impl Ctx {
         if hwnd == 0 || !self.reactor.as_ref().is_some_and(Reactor::reveal_active) {
             return;
         }
-        let on_taskbar = wnd::is_taskbar_surface(hwnd);
-        log::debug!("reveal: foreground {hwnd:#x} ({}) is on the taskbar: {on_taskbar}", wnd::class_name(hwnd));
+        // Read now, not when the hook saw it: an app that gets ready for its tray menu gives a hidden window the
+        // foreground, and the window may be gone by the time this runs.
+        let surface = wnd::surface(hwnd);
+        log::debug!("reveal: foreground {hwnd:#x} ({}): {surface:?}", wnd::class_name(hwnd));
         let now = now_ms();
-        let fx = self.reactor.as_mut().map(|r| r.foreground_changed(on_taskbar)).unwrap_or_default();
+        let fx = self.reactor.as_mut().map(|r| r.foreground_changed(now, surface)).unwrap_or_default();
         self.apply(fx, now);
     }
 

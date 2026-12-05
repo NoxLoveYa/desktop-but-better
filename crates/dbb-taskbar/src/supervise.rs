@@ -7,6 +7,7 @@
 //! - [`HangGate`]: at most one hang check at a time, and not more often than every few seconds (3.4).
 
 use crate::events::{Event, WM_APP_FOREGROUND, WM_APP_UI_HANG_RESULT, WM_HOTKEY};
+use crate::reveal::Point;
 
 /// Registered window message names (`RegisterWindowMessageW`), posted by the UI to the guard's hidden window (3.3).
 pub const MSG_APPBAR_ADD: &str = "DBB_APPBAR_ADD";
@@ -81,6 +82,20 @@ pub struct UiMessageIds {
     pub reveal_taskbar: u32,
 }
 
+/// `wParam` of `DBB_REVEAL_TASKBAR` for "show, and focus the taskbar on the monitor of the point in `lParam`". 1 is
+/// "show, focus the primary taskbar" (the first version of the message); 0 is "hide again".
+pub const REVEAL_ON_POINT: usize = 2;
+
+/// A screen point (physical pixels) in an `lParam`: `x` in the low 32 bits, `y` in the high 32 bits.
+pub fn pack_point((x, y): Point) -> isize {
+    (i64::from(y) << 32 | i64::from(x as u32)) as isize
+}
+
+/// The inverse of [`pack_point`].
+pub fn unpack_point(l: isize) -> Point {
+    (l as i64 as i32, (l as i64 >> 32) as i32)
+}
+
 /// `wParam` of `WM_SETTINGCHANGE` when the work area changed.
 pub const SPI_SETWORKAREA: usize = 0x2F;
 
@@ -101,8 +116,10 @@ pub enum UiMsg {
     WorkAreaChanged,
     /// `DBB_QUIT_ALL`: restore, stop the UI, exit.
     QuitAll,
-    /// `DBB_REVEAL_TASKBAR` (T4, 3.6): `wParam` 1 = show the Windows taskbar, 0 = hide it again.
-    RevealTaskbar(bool),
+    /// `DBB_REVEAL_TASKBAR` (T4, 3.6): `wParam` 0 = hide it again, 1 = show the Windows taskbar (the primary one gets
+    /// the focus), [`REVEAL_ON_POINT`] = show it and focus the taskbar on the monitor of the point in `lParam`
+    /// ([`pack_point`]).
+    RevealTaskbar { on: bool, point: Option<Point> },
     /// Not a message of the UI: the foreground hook (installed only during a reveal) saw this window take the
     /// foreground. Posted by the hook callback, so it never touches the guard's state itself.
     Foreground(isize),
@@ -124,7 +141,8 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
     } else if is(ids.quit_all) {
         Some(UiMsg::QuitAll)
     } else if is(ids.reveal_taskbar) {
-        Some(UiMsg::RevealTaskbar(wparam != 0))
+        let point = (wparam == REVEAL_ON_POINT).then(|| unpack_point(lparam));
+        Some(UiMsg::RevealTaskbar { on: wparam != 0, point })
     } else if msg == WM_APP_FOREGROUND {
         Some(UiMsg::Foreground(wparam as isize))
     } else if msg == WM_APP_UI_HANG_RESULT {
@@ -310,12 +328,32 @@ mod tests {
         assert_eq!(decode_ui_message(IDS, 0xC001, 0x1234, 0), Some(UiMsg::AppBarAdd(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC002, 0x1234, 0), Some(UiMsg::AppBarDel(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC003, 0, 0), Some(UiMsg::QuitAll));
-        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar(true)));
-        assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar(false)));
+        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar { on: true, point: None }));
+        assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar { on: false, point: None }));
+        // wParam 1 ignores lParam (the old message); wParam 2 carries the monitor point.
+        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 77), Some(UiMsg::RevealTaskbar { on: true, point: None }));
+        let l = pack_point((2_500, -40));
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, REVEAL_ON_POINT, l),
+            Some(UiMsg::RevealTaskbar { on: true, point: Some((2_500, -40)) })
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, REVEAL_ON_POINT, 0),
+            Some(UiMsg::RevealTaskbar { on: true, point: Some((0, 0)) })
+        );
+        // A wParam the message does not define still means "show", on the primary taskbar.
+        assert_eq!(decode_ui_message(IDS, 0xC004, 9, l), Some(UiMsg::RevealTaskbar { on: true, point: None }));
         assert_eq!(decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0), Some(UiMsg::Foreground(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
         assert_eq!(decode_ui_message(IDS, 0xC006, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
+    }
+
+    #[test]
+    fn a_screen_point_round_trips_through_an_lparam() {
+        for p in [(0, 0), (1, 1), (-1, -1), (2_560, 1_440), (-1_920, 300), (-3, 4_000), (i32::MAX, i32::MIN), (i32::MIN, i32::MAX)] {
+            assert_eq!(unpack_point(pack_point(p)), p, "{p:?}");
+        }
     }
 
     #[test]

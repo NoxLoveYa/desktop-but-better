@@ -101,6 +101,8 @@ pub struct Policy {
     backoff_until: Option<u64>,
     backoff_timer_armed: bool,
     last_focus_move: Option<u64>,
+    /// The last focus request of a reveal (3.6): its own limit, so a reveal and a hide sweep never block each other.
+    last_reveal_focus: Option<u64>,
     /// End of the grace window after our own auto-hide write (5.6).
     grace_until: Option<u64>,
     /// When the current run of grace extensions began (`extend_grace`), for `layout_grace_max`.
@@ -123,6 +125,7 @@ impl Policy {
             backoff_until: None,
             backoff_timer_armed: false,
             last_focus_move: None,
+            last_reveal_focus: None,
             grace_until: None,
             grace_started: None,
             absorbed: 0,
@@ -291,6 +294,16 @@ impl Policy {
             return false;
         }
         self.last_focus_move = Some(now);
+        true
+    }
+
+    /// The same rate limit for the focus request of "Show Windows taskbar" (3.6): repeated `DBB_REVEAL_TASKBAR(1)`
+    /// cannot take the focus in a loop. `true` means "request the focus now" and records it.
+    pub fn try_reveal_focus(&mut self, now: u64) -> bool {
+        if self.last_reveal_focus.is_some_and(|l| now.saturating_sub(l) < self.t.focus_move_min_interval) {
+            return false;
+        }
+        self.last_reveal_focus = Some(now);
         true
     }
 }
@@ -731,6 +744,17 @@ mod tests {
         assert!(!p.try_focus_move(5999));
         assert!(p.try_focus_move(6000));
         assert!(!p.try_focus_move(6001));
+    }
+
+    #[test]
+    fn reveal_focus_has_its_own_limit_once_per_interval() {
+        let mut p = policy();
+        assert!(p.try_focus_move(5000));
+        assert!(p.try_reveal_focus(5000), "a sweep's focus move does not block a reveal");
+        assert!(!p.try_reveal_focus(5999));
+        assert!(!p.try_focus_move(5500));
+        assert!(p.try_reveal_focus(6000));
+        assert!(!p.try_reveal_focus(6001));
     }
 
     // ---- AutohideTracker

@@ -3,14 +3,18 @@
 //! taskbar, the UI leaves). The names and the restart exit code come from `dbb_taskbar::supervise`, so the two sides
 //! cannot drift.
 
-use dbb_taskbar::supervise::{MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR};
+use dbb_taskbar::supervise::{
+    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, REVEAL_ON_POINT,
+};
 use std::sync::OnceLock;
 use windows::{
     core::PCWSTR,
     Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
         System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE},
-        UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW},
+        UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW,
+        },
     },
 };
 
@@ -49,6 +53,8 @@ pub struct GuardLink {
     del: u32,
     quit_all: u32,
     reveal: u32,
+    /// The guard's process id (0 when its window is gone), for `AllowSetForegroundWindow`.
+    pid: u32,
     process: Option<HANDLE>,
 }
 
@@ -79,6 +85,7 @@ impl GuardLink {
             del: register(MSG_APPBAR_DEL),
             quit_all: register(MSG_QUIT_ALL),
             reveal: register(MSG_REVEAL_TASKBAR),
+            pid,
             process,
         }
     }
@@ -88,35 +95,57 @@ impl GuardLink {
         self.process
     }
 
-    fn post(&self, msg: u32, w: usize) {
+    fn post(&self, msg: u32, w: usize, l: isize) {
         if msg == 0 {
             return;
         }
         // SAFETY: a plain call with values only.
-        if let Err(e) = unsafe { PostMessageW(Some(self.hwnd), msg, WPARAM(w), LPARAM(0)) } {
+        if let Err(e) = unsafe { PostMessageW(Some(self.hwnd), msg, WPARAM(w), LPARAM(l)) } {
             log::debug!("guard post {msg:#x}: {e}");
         }
     }
 
     /// `DBB_APPBAR_ADD`: a bar window that was registered with `ABM_NEW`.
     pub fn bar_added(&self, bar: isize) {
-        self.post(self.add, bar as usize);
+        self.post(self.add, bar as usize, 0);
     }
 
     /// `DBB_APPBAR_DEL`: the bar is going away.
     pub fn bar_removed(&self, bar: isize) {
-        self.post(self.del, bar as usize);
+        self.post(self.del, bar as usize, 0);
     }
 
     /// `DBB_QUIT_ALL`: the menu's "Quit". The guard restores the taskbar and waits for the UI to leave.
     pub fn quit_all(&self) {
-        self.post(self.quit_all, 0);
+        self.post(self.quit_all, 0, 0);
     }
 
     /// `DBB_REVEAL_TASKBAR`: the dbb menu's "Show Windows taskbar" (docs/shell-design.md 3.6). The guard shows the
-    /// taskbar and hides it again when the foreground leaves it (or on `on == false`).
-    pub fn reveal_taskbar(&self, on: bool) {
-        self.post(self.reveal, usize::from(on));
+    /// taskbar and hides it again when the foreground leaves it. `point`: a point on the monitor whose taskbar gets
+    /// the focus (`None`: the primary one).
+    ///
+    /// The menu click just made this process the foreground one, so it may hand the foreground over: without that,
+    /// `SetForegroundWindow` in the guard fails while an elevated app (which the guard may not take the foreground
+    /// from) is in front.
+    pub fn reveal_taskbar(&self, point: Option<(i32, i32)>) {
+        if self.pid != 0 {
+            // SAFETY: a plain call with a process id; a failure (no right to hand over) only leaves the guard's own
+            // fallbacks to work.
+            if let Err(e) = unsafe { AllowSetForegroundWindow(self.pid) } {
+                log::debug!("AllowSetForegroundWindow(guard {}): {e}", self.pid);
+            }
+        }
+        let (w, l) = reveal_args(point);
+        self.post(self.reveal, w, l);
+    }
+}
+
+/// `(wParam, lParam)` of `DBB_REVEAL_TASKBAR` for "show": 1 for the primary taskbar, [`REVEAL_ON_POINT`] with the
+/// point in `lParam` for the taskbar of a monitor.
+fn reveal_args(point: Option<(i32, i32)>) -> (usize, isize) {
+    match point {
+        Some(p) => (REVEAL_ON_POINT, pack_point(p)),
+        None => (1, 0),
     }
 }
 
@@ -126,5 +155,19 @@ impl Drop for GuardLink {
             // SAFETY: opened by `OpenProcess` above and not used again.
             let _ = unsafe { CloseHandle(h) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbb_taskbar::supervise::unpack_point;
+
+    #[test]
+    fn a_reveal_request_names_the_monitor_or_the_primary() {
+        assert_eq!(reveal_args(None), (1, 0), "wParam 1 is the old message: the primary taskbar");
+        let (w, l) = reveal_args(Some((2_560, 40)));
+        assert_eq!(w, REVEAL_ON_POINT);
+        assert_eq!(unpack_point(l), (2_560, 40));
     }
 }
