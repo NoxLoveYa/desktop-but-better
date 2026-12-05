@@ -18,14 +18,16 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, Quad, Scene, SceneOutput};
+use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, PrepareStats, Quad, RectF, Scene, SceneOutput};
 use dbb_win::{
+    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuHandles},
     comp::OverlayTarget,
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
 
-use super::content::{Content, Slot};
+use super::content::{Content, PieceData, Slot};
 use super::look::{overlay_params, Look, Snapped};
+use super::refraction::{piece_params, reserve_of};
 
 /// The device and what is built on it once.
 pub struct Shared {
@@ -308,6 +310,14 @@ fn clear() -> wgpu::Color {
     wgpu::Color::TRANSPARENT
 }
 
+/// Where the model is drawn: a window of `window` px, and in refraction the canvas reaches `grow` px beyond it on every side
+/// (`None` in option B, where the canvas is the window).
+#[derive(Clone, Copy, Debug)]
+struct Canvas {
+    window: [u32; 2],
+    grow: Option<u32>,
+}
+
 /// The scene items made from the model, by slot. `sync` is the whole contract between the model and the scene: it
 /// leaves the scene untouched (so `prepare` says "nothing to draw") when the model did not change.
 #[derive(Default)]
@@ -319,27 +329,56 @@ struct Items {
 }
 
 impl Items {
-    fn sync(&mut self, scene: &mut Scene, gpu: &Gpu, content: &Content, look: &Look, dpi: u32, canvas: [u32; 2]) {
-        self.sync_glass(scene, content, look, dpi, canvas);
+    /// `window`: the size of the window (the layer). `grow`: `None` in option B, where the canvas is the window and the
+    /// glass is overlay-only; `Some(g)` in refraction, where the canvas is the window grown by `g` on every side and
+    /// everything the model places (glass, quads) moves by `(g, g)` into canvas coordinates.
+    fn sync(&mut self, scene: &mut Scene, gpu: &Gpu, content: &Content, look: &Look, dpi: u32, canvas: Canvas) {
+        self.sync_glass(scene, content, look, dpi, canvas.window, canvas.grow);
         self.sync_images(scene, gpu, content);
-        self.sync_quads(scene, content);
+        self.sync_quads(scene, content, canvas.grow.map_or(0.0, |g| g as f32));
     }
 
-    fn sync_glass(&mut self, scene: &mut Scene, content: &Content, look: &Look, dpi: u32, canvas: [u32; 2]) {
+    /// Removes every glass item: the next `sync` makes them again as the other kind (overlay-only or full glass).
+    fn reset_glass(&mut self, scene: &mut Scene) {
+        for id in self.glass.drain(..).flatten() {
+            scene.remove(id);
+        }
+    }
+
+    fn sync_glass(&mut self, scene: &mut Scene, content: &Content, look: &Look, dpi: u32, window: [u32; 2], grow: Option<u32>) {
         if self.glass.len() < content.pieces.len() {
             self.glass.resize(content.pieces.len(), None);
         }
+        let off = grow.map_or(0, |g| g as i32);
         for (i, p) in content.pieces.iter().enumerate() {
             let s = Snapped::of(p.rect);
-            let params = overlay_params(look, [s.w as f32, s.h as f32], p.radius, dpi, s.room(canvas));
+            // The room to the edge of the canvas: the window's own, plus the growth in refraction.
+            let room = s.room(window) + off;
+            let size = [s.w as f32, s.h as f32];
+            let c = s.centre();
+            let centre = [c[0] + off, c[1] + off];
+            let (params, reserve) = match grow {
+                None => (overlay_params(look, size, p.radius, dpi, room), None),
+                Some(_) => {
+                    // The snapped piece: the glass edges fall on whole pixels, as the overlay's do.
+                    let snapped = PieceData { rect: RectF { x: s.left as f32, y: s.top as f32, w: size[0], h: size[1] }, ..*p };
+                    (piece_params(look, &snapped, dpi, room), reserve_of(look, &snapped, dpi, room))
+                }
+            };
             match (params, self.glass[i]) {
                 (Some(params), Some(id)) => {
-                    scene.set_glass(id, &GlassItem { centre: s.centre(), params });
+                    scene.set_glass(id, &GlassItem { centre, params });
                     scene.set_visible(id, true);
+                    if let Some(reserve) = reserve {
+                        scene.reserve_glass(id, reserve);
+                    }
                 }
                 (Some(params), None) => {
-                    let item = GlassItem { centre: s.centre(), params };
-                    self.glass[i] = Some(scene.insert(i as i32, ItemKind::Glass(item)));
+                    let id = scene.insert(i as i32, ItemKind::Glass(GlassItem { centre, params }));
+                    if let Some(reserve) = reserve {
+                        scene.reserve_glass(id, reserve);
+                    }
+                    self.glass[i] = Some(id);
                 }
                 // Too little room around the piece (or no area): the sprite shows alone.
                 (None, Some(id)) => scene.set_visible(id, false),
@@ -374,7 +413,7 @@ impl Items {
 
     /// Quads, then the removal of the quads and images the model no longer has (quads first: the scene refuses to
     /// free an image a quad still names).
-    fn sync_quads(&mut self, scene: &mut Scene, content: &Content) {
+    fn sync_quads(&mut self, scene: &mut Scene, content: &Content, off: f32) {
         for (slot, q) in &content.quads {
             // An image the model dropped is already gone from the quad, whatever the scene still holds.
             let image = q
@@ -382,7 +421,8 @@ impl Items {
                 .filter(|s| content.images.contains_key(s))
                 .and_then(|s| self.images.get(&s))
                 .map(|(id, _)| *id);
-            let quad = Quad { rect: q.rect, corner_radius_px: q.radius, fill: q.fill, image, opacity: q.opacity };
+            let rect = RectF { x: q.rect.x + off, y: q.rect.y + off, ..q.rect };
+            let quad = Quad { rect, corner_radius_px: q.radius, fill: q.fill, image, opacity: q.opacity };
             match self.quads.get(slot) {
                 Some(id) => {
                     scene.set_quad(*id, &quad);
@@ -425,6 +465,16 @@ pub struct Render {
     items: Items,
     /// Names this render in the memory trace.
     id: usize,
+    /// Refraction: the canvas is the live backdrop texture (the window grown by `grow`), not the overlay's empty one.
+    refraction: Option<Refracting>,
+}
+
+/// What a render in refraction mode adds to the overlay one.
+struct Refracting {
+    /// Pixels the canvas reaches beyond the window on every side.
+    grow: u32,
+    /// A source frame is in the texture: nothing is presented before that.
+    has_frame: bool,
 }
 
 impl Render {
@@ -438,11 +488,154 @@ impl Render {
         let scene = Scene::new(gpu, &shared.pipelines, &backdrop, SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         crate::memtrace::note_window(id, size, 0);
-        Ok(Self { shared, surface, scene, backdrop, size, items: Items::default(), id })
+        Ok(Self { shared, surface, scene, backdrop, size, items: Items::default(), id, refraction: None })
     }
 
     pub fn is_lost(&self) -> bool {
         self.shared.is_lost()
+    }
+
+    /// This render draws full glass over a live backdrop.
+    pub fn refracting(&self) -> bool {
+        self.refraction.is_some()
+    }
+
+    /// The device a backdrop source imports its textures into.
+    pub fn gpu_handles(&self) -> GpuHandles {
+        GpuHandles { device: self.shared.device.gpu.device.clone() }
+    }
+
+    /// What the last `present` prepared (allocation counters, passes): tests and the log.
+    pub fn stats(&self) -> PrepareStats {
+        self.scene.stats()
+    }
+
+    /// The present mode of the swap chain now.
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.surface.config.present_mode
+    }
+
+    /// The canvas of a window of `size` that reaches `grow` px beyond it.
+    fn canvas_of(size: [u32; 2], grow: u32) -> [u32; 2] {
+        [size[0] + 2 * grow, size[1] + 2 * grow]
+    }
+
+    /// Option B -> refraction (docs/shell-design.md 5.4): the canvas becomes a texture of the window grown by `grow`, which
+    /// the source's frames are copied into, the layer sits `grow` px inside it, the glass items are made again as full
+    /// glass, and the swap chain presents with `Mailbox`. Nothing is presented until the first frame is uploaded.
+    pub fn enter_refraction(&mut self, grow: u32) {
+        let shared = self.shared.clone();
+        let canvas = Self::canvas_of(self.size, grow);
+        self.backdrop = shared.device.gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
+        self.scene.set_backdrop(&self.backdrop);
+        let origin = [grow as i32; 2];
+        self.scene.set_output(SceneOutput::Layer { origin, size: self.size, clear: clear() });
+        self.items.reset_glass(&mut self.scene);
+        let choice = shared.device.set_present_mode(&mut self.surface, PresentRequest::Mailbox);
+        if choice.fell_back() {
+            log::warn!("glass GPU: Mailbox is not offered; refraction presents with {:?}", choice.used);
+        }
+        self.refraction = Some(Refracting { grow, has_frame: false });
+        crate::memtrace::note_window(self.id, canvas, 0);
+    }
+
+    /// Refraction -> option B: the empty overlay canvas, overlay-only glass, `AutoVsync`.
+    pub fn leave_refraction(&mut self) {
+        if self.refraction.take().is_none() {
+            return;
+        }
+        let shared = self.shared.clone();
+        self.backdrop = shared.device.gpu.target("dbb-shell overlay canvas", self.size[0], self.size[1]);
+        self.scene.set_backdrop(&self.backdrop);
+        self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size: self.size, clear: clear() });
+        self.items.reset_glass(&mut self.scene);
+        shared.device.set_present_mode(&mut self.surface, PresentRequest::AutoVsync);
+    }
+
+    /// Copies a source frame into the backdrop texture (a GPU copy for a frame of the shared ring, ordered by its fences;
+    /// `write_texture` for a CPU frame) and asks for a frame. `false` when the frame cannot be used.
+    pub fn upload(&mut self, mut frame: BackdropFrame) -> bool {
+        let Some(refracting) = self.refraction.as_mut() else { return false };
+        let shared = self.shared.clone();
+        let gpu = &shared.device.gpu;
+        let (w, h) = (frame.region.w, frame.region.h);
+        if [w, h] != [self.backdrop.width(), self.backdrop.height()] {
+            return false;
+        }
+        let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        match &mut frame.data {
+            FrameData::Cpu(bgra) => {
+                gpu.queue.write_texture(
+                    self.backdrop.as_image_copy(),
+                    bgra,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                    extent,
+                );
+            }
+            FrameData::Gpu(slot) => {
+                // The next submit waits for the capture device's copy, runs ours, then signals that the slot is free.
+                if let Err(e) = slot.wait_for_capture(&gpu.queue) {
+                    log::warn!("refraction: {e}");
+                    return false;
+                }
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
+                encoder.copy_texture_to_texture(slot.texture().as_image_copy(), self.backdrop.as_image_copy(), extent);
+                if let Err(e) = slot.done_reading(&gpu.queue) {
+                    log::warn!("refraction: {e}");
+                    return false;
+                }
+                gpu.queue.submit([encoder.finish()]);
+            }
+        }
+        refracting.has_frame = true;
+        self.scene.backdrop_changed();
+        true
+    }
+
+    /// The pixels of canvas rectangle `[x, y, w, h]` (BGRA, tightly packed), read back to the CPU: a few small
+    /// rectangles, a few times a second, for the scheme's luma. `None` when the rectangle is not inside the texture or
+    /// nothing was uploaded yet.
+    pub fn read_backdrop_rect(&self, rect: [i32; 4]) -> Option<Vec<u8>> {
+        self.refraction.as_ref().filter(|r| r.has_frame)?;
+        let [x, y, w, h] = rect;
+        let (cw, ch) = (self.backdrop.width() as i32, self.backdrop.height() as i32);
+        if x < 0 || y < 0 || w < 1 || h < 1 || x + w > cw || y + h > ch {
+            return None;
+        }
+        let (w, h) = (w as u32, h as u32);
+        let gpu = &self.shared.device.gpu;
+        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("luma readback"),
+            size: u64::from(padded) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.backdrop,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.wait();
+        let mapped = buffer.slice(..).get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in mapped.chunks(padded as usize).take(h as usize) {
+            out.extend_from_slice(&row[..(w * 4) as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        Some(out)
     }
 
     pub fn commit_visual(&self) {
@@ -459,16 +652,30 @@ impl Render {
         }
         let gpu = &self.shared.device.gpu;
         self.surface.resize(&gpu.device, size[0], size[1]);
-        self.backdrop = gpu.target("dbb-shell overlay canvas", size[0], size[1]);
-        self.scene.set_backdrop(&self.backdrop);
-        self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
         self.size = size;
+        match &mut self.refraction {
+            // The window changed size under a live backdrop: the texture must be the source's new region, which the
+            // owner sends the frames of after it handed over again. Until then nothing is drawn.
+            Some(r) => {
+                let canvas = Self::canvas_of(size, r.grow);
+                self.backdrop = gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
+                r.has_frame = false;
+                self.scene.set_backdrop(&self.backdrop);
+                self.scene.set_output(SceneOutput::Layer { origin: [r.grow as i32; 2], size, clear: clear() });
+            }
+            None => {
+                self.backdrop = gpu.target("dbb-shell overlay canvas", size[0], size[1]);
+                self.scene.set_backdrop(&self.backdrop);
+                self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
+            }
+        }
     }
 
     /// Copies the model into the scene. Everything the scene already has unchanged costs a comparison.
     pub fn sync(&mut self, content: &Content, look: &Look, dpi: u32) {
         let shared = self.shared.clone();
-        self.items.sync(&mut self.scene, &shared.device.gpu, content, look, dpi, self.size);
+        let canvas = Canvas { window: self.size, grow: self.refraction.as_ref().map(|r| r.grow) };
+        self.items.sync(&mut self.scene, &shared.device.gpu, content, look, dpi, canvas);
         if crate::trace::enabled() {
             crate::memtrace::note_window(self.id, self.size, content.images.values().map(|i| i.rgba.len()).sum());
         }
@@ -477,6 +684,10 @@ impl Render {
     /// Draws and presents a frame when the scene changed. Presenting is the first step of the frame tick (comp docs):
     /// the caller then sets the sprites and commits.
     pub fn present(&mut self) -> Result<Outcome, String> {
+        // Refraction draws over a source frame: before the first one (or after a resize) there is nothing to refract.
+        if self.refraction.as_ref().is_some_and(|r| !r.has_frame) {
+            return Ok(Outcome::Idle);
+        }
         let shared = self.shared.clone();
         let gpu = &shared.device.gpu;
         match self.scene.prepare(gpu) {
@@ -544,14 +755,33 @@ mod tests {
         items: Items,
         content: Content,
         look: Look,
+        window: [u32; 2],
+        grow: Option<u32>,
     }
 
     fn rig() -> Option<Rig> {
+        rig_sized(WINDOW, None)
+    }
+
+    /// A rig for a window of `window` px; with `grow` the canvas is the window grown by it on every side (refraction).
+    fn rig_sized(window: [u32; 2], grow: Option<u32>) -> Option<Rig> {
         let gpu = Gpu::new(wgpu::Backends::DX12).ok()?;
         let pipelines = LayerPipelines::new(&gpu.device, &gpu.queue);
-        let backdrop = gpu.target("test canvas", WINDOW[0], WINDOW[1]);
-        let scene = Scene::new(&gpu, &pipelines, &backdrop, SceneOutput::Layer { origin: [0, 0], size: WINDOW, clear: clear() });
-        Some(Rig { gpu, scene, items: Items::default(), content: Content::default(), look: Look::default() })
+        let g = grow.unwrap_or(0);
+        let backdrop = gpu.target("test canvas", window[0] + 2 * g, window[1] + 2 * g);
+        if grow.is_some() {
+            // A refraction canvas holds the backdrop: mid grey, opaque.
+            let grey = vec![128u8; ((window[0] + 2 * g) * (window[1] + 2 * g) * 4) as usize];
+            gpu.queue.write_texture(
+                backdrop.as_image_copy(),
+                &grey,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((window[0] + 2 * g) * 4), rows_per_image: Some(window[1] + 2 * g) },
+                wgpu::Extent3d { width: window[0] + 2 * g, height: window[1] + 2 * g, depth_or_array_layers: 1 },
+            );
+        }
+        let output = SceneOutput::Layer { origin: [g as i32; 2], size: window, clear: clear() };
+        let scene = Scene::new(&gpu, &pipelines, &backdrop, output);
+        Some(Rig { gpu, scene, items: Items::default(), content: Content::default(), look: Look::default(), window, grow })
     }
 
     fn rect(x: f32, w: f32) -> RectF {
@@ -560,7 +790,8 @@ mod tests {
 
     impl Rig {
         fn sync(&mut self) {
-            self.items.sync(&mut self.scene, &self.gpu, &self.content, &self.look, 96, WINDOW);
+            let canvas = Canvas { window: self.window, grow: self.grow };
+            self.items.sync(&mut self.scene, &self.gpu, &self.content, &self.look, 96, canvas);
         }
 
         /// Syncs, prepares, and says whether a frame is owed.
@@ -570,7 +801,7 @@ mod tests {
         }
 
         fn draw(&mut self) -> Vec<u8> {
-            let target = self.gpu.target("test layer", WINDOW[0], WINDOW[1]);
+            let target = self.gpu.target("test layer", self.window[0], self.window[1]);
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             self.scene.encode_layer(&mut enc, &view, None);
@@ -768,5 +999,104 @@ mod tests {
         assert_eq!(Rig::alpha(&px, 44, 14), 0);
         rig.gpu.wait();
         assert_eq!(rig.gpu.error_count(), 0, "wgpu reported errors");
+    }
+
+    // Refraction: full glass over a backdrop texture bigger than the window, and animated glass that allocates nothing.
+
+    const DOCK_WINDOW: [u32; 2] = [700, 150];
+    const GROW: u32 = 40;
+
+    /// The dock's glass at width `w`, `h` high, centred in the window and 6 px above its bottom edge; its bounds are the
+    /// widest the dock gets (what `dock::ui` gives `set_glass_bounds`).
+    fn dock_piece(rig: &mut Rig, w: f32, h: f32) {
+        let x = ((DOCK_WINDOW[0] as f32 - w) / 2.0).round();
+        rig.content.set_piece(0, RectF { x, y: 144.0 - h, w, h }, 20.0);
+        rig.content.set_piece_bounds(0, Some(RectF { x: 50.0, y: 90.0, w: 600.0, h: 54.0 }));
+    }
+
+    #[test]
+    fn the_magnifying_dock_in_refraction_allocates_nothing_after_its_first_frame() {
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        dock_piece(&mut rig, 400.0, 54.0);
+        assert!(rig.owed(), "the first frame is owed");
+        let first = rig.scene.stats();
+        assert!(first.textures_created > 0, "the blur chain is made once: {first:?}");
+        assert_eq!(first.dependent_glass, 0);
+
+        let mut retargeted = 0;
+        for w in (402..=600).step_by(2).chain((300..=598).rev().step_by(5)) {
+            dock_piece(&mut rig, w as f32, 54.0);
+            assert!(rig.owed(), "width {w}");
+            let s = rig.scene.stats();
+            assert_eq!((s.textures_created, s.gpu_objects_created), (0, 0), "width {w}: {s:?}");
+            retargeted += s.blur_retargeted;
+        }
+        assert!(retargeted > 100, "the chain followed the glass instead of being rebuilt: {retargeted}");
+        // Nothing moves: no frame at all.
+        assert!(!rig.owed());
+        rig.gpu.wait();
+        assert_eq!(rig.gpu.error_count(), 0, "wgpu reported errors");
+    }
+
+    #[test]
+    fn the_height_of_an_animated_glass_does_not_rebuild_the_blur_either() {
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        dock_piece(&mut rig, 400.0, 54.0);
+        assert!(rig.owed());
+        for h in [52.0, 50.0, 48.0, 54.0, 46.0] {
+            dock_piece(&mut rig, 400.0, h);
+            assert!(rig.owed(), "height {h}");
+            let s = rig.scene.stats();
+            assert_eq!((s.textures_created, s.gpu_objects_created), (0, 0), "height {h}: {s:?}");
+        }
+    }
+
+    /// The control of the two tests above: the same animation with the blur left to `resolve` (sigma follows the height)
+    /// rebuilds the chain, so the tests do see an allocation when there is one.
+    #[test]
+    fn unpinned_glass_rebuilds_its_blur_when_its_height_changes() {
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        let look = Look::default();
+        let unpinned = |h: f32| crate::glass_window::look::glass_params(&look, [400.0, h], 20.0, 96, 40).expect("fits");
+        let id = rig.scene.insert(0, ItemKind::Glass(GlassItem { centre: [GROW as i32 + 350, GROW as i32 + 117], params: unpinned(54.0) }));
+        assert!(rig.scene.prepare(&rig.gpu).unwrap());
+        let mut created = 0;
+        for h in [52.0, 50.0, 48.0] {
+            rig.scene.set_glass(id, &GlassItem { centre: [GROW as i32 + 350, GROW as i32 + 117], params: unpinned(h) });
+            assert!(rig.scene.prepare(&rig.gpu).unwrap());
+            created += rig.scene.stats().textures_created;
+        }
+        assert!(created > 0, "an unpinned height change makes new blur textures");
+    }
+
+    #[test]
+    fn refraction_draws_the_body_that_option_b_leaves_to_dwm() {
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        dock_piece(&mut rig, 400.0, 54.0);
+        assert!(rig.owed());
+        let px = rig.draw();
+        let at = |x: u32, y: u32| &px[((y * DOCK_WINDOW[0] + x) * 4) as usize..][..4];
+        // The middle of the glass (window pixels): drawn, over the grey backdrop, opaque.
+        assert_eq!(at(350, 117)[3], 255, "refraction draws the body");
+        assert!(at(350, 117)[0] > 40, "a veiled grey, not black: {:?}", at(350, 117));
+        // Outside the glass and its shadow, nothing.
+        assert_eq!(at(5, 5)[3], 0);
+        rig.gpu.wait();
+        assert_eq!(rig.gpu.error_count(), 0, "wgpu reported errors");
+    }
+
+    #[test]
+    fn switching_the_item_kind_makes_the_glass_again_without_leaking_items() {
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        for _ in 0..20 {
+            dock_piece(&mut rig, 400.0, 54.0);
+            assert!(rig.owed());
+            assert_eq!(rig.items.glass.iter().flatten().count(), 1);
+            rig.items.reset_glass(&mut rig.scene);
+            assert!(rig.items.glass.is_empty(), "every glass item is removed");
+        }
     }
 }

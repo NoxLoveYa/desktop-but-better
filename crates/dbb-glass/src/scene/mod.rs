@@ -288,6 +288,13 @@ impl Scene {
     /// while the new draw rect fits the reserve ([`reserve_glass`](Self::reserve_glass));
     /// changing the blur (sigma, decimation, source) rebuilds the chain. An unknown id or a
     /// non-glass item does nothing.
+    ///
+    /// **Animated glass must pin its blur.** The resolved sigma follows the glass size
+    /// (`GlassParams::resolve`: a fraction of the shorter side), so a glass that grows or
+    /// shrinks changes sigma, and with it the chain, on every frame. Pin the blur for the
+    /// whole animation (`GlassParams::with_blur`, or `blur_scale` and `blur_decimation`, taken
+    /// from the glass at rest or at its largest size) and reserve the largest size
+    /// ([`reserve_glass`](Self::reserve_glass)).
     pub fn set_glass(&mut self, id: ItemId, glass: &GlassItem) {
         let canvas = self.canvas;
         let Some(item) = self.item_mut(id) else {
@@ -319,7 +326,10 @@ impl Scene {
     /// reserve the textures fit the draw rect of the first `prepare`, and the first growth
     /// beyond them allocates once and keeps the larger size (the reserve never shrinks).
     /// Applied at the next `prepare`; a larger reserve than the textures hold allocates then.
-    /// An unknown id or a non-glass item does nothing.
+    /// The reserve is clamped to the canvas. An unknown id or a non-glass item does nothing.
+    ///
+    /// A reserve only helps while the blur stays the same: pin sigma and decimation for the
+    /// animation (see [`set_glass`](Self::set_glass)), or every frame rebuilds the chain.
     pub fn reserve_glass(&mut self, id: ItemId, size: [u32; 2]) {
         let Some(item) = self.item_mut(id) else {
             return;

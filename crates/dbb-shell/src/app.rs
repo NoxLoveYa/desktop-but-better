@@ -37,7 +37,9 @@ use windows::{
 
 use crate::appbar::{self, Placed, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::apps::{Delta as AppsDelta, Tracker};
+use crate::backdrop_timer::OneShot;
 use crate::bar::render;
+use crate::refraction_triggers::{self, Triggers};
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
 use crate::dock::follow::{self, Follow};
@@ -148,6 +150,10 @@ struct App {
     follow: Follow,
     exit_code: u32,
     only_monitor: Option<monitors::Only>,
+    /// The deadline of the refraction windows (60 fps cap, first-frame wait, scheme fade): armed only while one waits.
+    backdrop_timer: Option<OneShot>,
+    /// Energy saver and session notifications (refraction retries).
+    _triggers: Option<Triggers>,
     /// The first layout, one bar per message (`on_boot`); `None` once it is done.
     boot: Option<Boot>,
     /// `--open-popover`: opens when the first layout is done.
@@ -207,6 +213,24 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
         WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
         WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
+        // A refraction source has a frame, or its capture closed.
+        WM_APP_BACKDROP => with_app(tag, |a| a.on_backdrop()),
+        WM_APP_RETRY_REFRACTION => with_app(tag, |a| a.retry_refraction()),
+        // Energy saver changed: the glass reads the system again (`Env::read`).
+        refraction_triggers::WM_POWERBROADCAST => {
+            if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
+                msgs::post_system();
+            }
+            // SAFETY: forwarding the message this procedure was called with (the default result is TRUE).
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        // Unlock, console or remote connect: a refraction source that failed tries again.
+        refraction_triggers::WM_WTSSESSION_CHANGE => {
+            if refraction_triggers::is_retry_event(wp.0) {
+                msgs::post_retry_refraction();
+            }
+            LRESULT(0)
+        }
         WM_APP_BOOT => with_app(tag, |a| a.on_boot()),
         WM_APP_CURSOR => with_app(tag, |a| a.on_cursor_check()),
         WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
@@ -709,6 +733,72 @@ impl App {
             let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
             bar.set_topmost(!hidden);
         }
+        // A fullscreen app on a monitor sends its bars back to option B (refraction paused), and its end resumes it.
+        self.sync_refraction();
+    }
+
+    // --- refraction (M2) ----------------------------------------------------------------------------------------
+
+    /// Tells every bar what refraction depends on: the setting, the environment, whether a fullscreen app runs on its
+    /// monitor, and which monitor that is. A bar changes mode (starts, hands over, pauses, stops its source) only when
+    /// one of them changed. Menus and popovers are not bars: they never hear of it and stay option B.
+    fn sync_refraction(&mut self) {
+        let on = self.settings.glass.mode == dbb_config::GlassMode::Refraction;
+        let env_ok = self.glass_env.refraction_ok();
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
+            let monitor = self.monitors.iter().find(|m| m.device == bar.device).map(MonitorDesc::info);
+            let glass = bar.glass();
+            glass.set_monitor(monitor);
+            glass.set_fullscreen(hidden);
+            glass.set_refraction(on, env_ok);
+        }
+        self.after_backdrop();
+    }
+
+    /// A retry trigger (unlock, display change): a source that failed starts again.
+    fn retry_refraction(&mut self) {
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            bar.glass().retry_refraction();
+        }
+        self.after_backdrop();
+    }
+
+    /// A refraction source has a frame (or its capture closed): every bar takes the frame of its own source.
+    fn on_backdrop(&mut self) {
+        msgs::take_backdrop();
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            bar.glass().on_backdrop_wake();
+        }
+        self.after_backdrop();
+    }
+
+    /// The deadline timer fired: the capped frame, the first-frame wait or a fade step is due.
+    fn on_backdrop_timer(&mut self) {
+        if let Some(t) = self.backdrop_timer.as_mut() {
+            t.fired();
+        }
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            bar.glass().on_backdrop_deadline();
+        }
+        self.after_backdrop();
+    }
+
+    /// After anything that may have changed what a refraction window waits for: what depends on a scheme that followed
+    /// the backdrop is drawn again, and the one deadline timer is set for the earliest deadline (or cancelled).
+    fn after_backdrop(&mut self) {
+        let mut look_changed = false;
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            look_changed |= bar.glass().take_look_changed();
+        }
+        if look_changed {
+            self.top.refresh(&mut self.top_bars, &self.settings);
+            self.dock_ui.on_look(&mut self.docks);
+        }
+        let deadline = self.top_bars.iter_mut().chain(self.docks.iter_mut()).filter_map(|b| b.glass().backdrop_deadline()).min();
+        if let Some(t) = self.backdrop_timer.as_mut() {
+            t.set(deadline);
+        }
     }
 
     // --- handlers -----------------------------------------------------------------------------------------------
@@ -727,6 +817,8 @@ impl App {
         self.reconcile();
         self.restart_watchers();
         self.on_fullscreen();
+        // A display change is a retry trigger for a refraction source that failed.
+        self.retry_refraction();
     }
 
     fn on_relayout_timer(&mut self) {
@@ -878,6 +970,9 @@ impl App {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
         }
         let look = self.look();
+        // The environment first (transparency, high contrast, energy saver may end refraction), then each bar's refresh,
+        // which also retries a source that failed.
+        self.sync_refraction();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let what = crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
@@ -1023,6 +1118,8 @@ impl App {
             for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
                 bar.set_look(look);
             }
+            // `glass.mode` is one of the keys: refraction starts or stops here.
+            self.sync_refraction();
             self.top.refresh(&mut self.top_bars, &self.settings);
             self.dock_ui.on_look(&mut self.docks);
         }
@@ -1067,6 +1164,8 @@ impl App {
         crate::glass_window::release();
         self.watch = None;
         self._system = None;
+        self.backdrop_timer = None;
+        self._triggers = None;
     }
 }
 
@@ -1076,6 +1175,8 @@ const LOOP_WAKE: Tag = Tag(0, 0);
 enum Wake {
     Settings,
     Guard,
+    /// The refraction deadline timer fired.
+    Backdrop,
     Messages,
 }
 
@@ -1090,6 +1191,9 @@ fn wait_set() -> Vec<(Wake, HANDLE)> {
                 }
                 if let Some(h) = app.guard.as_ref().and_then(GuardLink::process) {
                     set.push((Wake::Guard, h));
+                }
+                if let Some(t) = &app.backdrop_timer {
+                    set.push((Wake::Backdrop, t.handle()));
                 }
                 set
             })
@@ -1131,6 +1235,7 @@ fn message_loop() {
             Wake::Messages => 0,
             Wake::Settings => 1,
             Wake::Guard => 2,
+            Wake::Backdrop => 3,
         });
         match wake {
             Wake::Messages => {
@@ -1140,6 +1245,12 @@ fn message_loop() {
             }
             Wake::Settings => {
                 with_app(LOOP_WAKE, |a| a.on_settings_signal());
+            }
+            Wake::Backdrop => {
+                with_app(LOOP_WAKE, |a| a.on_backdrop_timer());
+                if pump() {
+                    return;
+                }
             }
             Wake::Guard => {
                 // A `DBB_QUIT_ALL` we posted ourselves is already on its way; the guard handle only matters when it
@@ -1212,6 +1323,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         follow: Follow::new(dev.sim_cursor),
         exit_code: 0,
         only_monitor: dev.only_monitor,
+        backdrop_timer: OneShot::new().map_err(|e| log::warn!("refraction deadline timer: {e}")).ok(),
+        _triggers: Some(Triggers::register(hwnd)),
         boot: None,
         boot_popover: dev.open_popover,
     };

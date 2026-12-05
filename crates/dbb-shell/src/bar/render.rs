@@ -10,6 +10,7 @@ use dbb_glass::RectF;
 use dbb_win::comp::SystemSnapshot;
 use windows::Win32::{
     Graphics::Gdi::{GetSysColor, COLOR_WINDOW},
+    System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
     UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
         WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
@@ -28,11 +29,13 @@ pub struct Env {
     pub advanced_effects: bool,
     /// High contrast is on: the colour of `COLOR_WINDOW` (straight RGB).
     pub high_contrast: Option<[f32; 3]>,
+    /// Energy saver is on. Option B is unchanged by it; refraction is off while it is on (docs/shell-design.md 5.2).
+    pub energy_saver: bool,
 }
 
 impl Default for Env {
     fn default() -> Self {
-        Self { dark_theme: false, advanced_effects: true, high_contrast: None }
+        Self { dark_theme: false, advanced_effects: true, high_contrast: None, energy_saver: false }
     }
 }
 
@@ -41,8 +44,25 @@ impl Env {
     /// defaults: light theme, effects on.
     pub fn read(snapshot: Option<SystemSnapshot>) -> Self {
         let s = snapshot.unwrap_or(SystemSnapshot { advanced_effects: true, animations: true, dark_theme: false });
-        Self { dark_theme: s.dark_theme, advanced_effects: s.advanced_effects, high_contrast: high_contrast_colour() }
+        Self {
+            dark_theme: s.dark_theme,
+            advanced_effects: s.advanced_effects,
+            high_contrast: high_contrast_colour(),
+            energy_saver: energy_saver_on(),
+        }
     }
+
+    /// Refraction may run: transparency effects on, no high contrast, no energy saver.
+    pub fn refraction_ok(&self) -> bool {
+        self.advanced_effects && self.high_contrast.is_none() && !self.energy_saver
+    }
+}
+
+/// Energy saver (battery saver) is on: `SYSTEM_POWER_STATUS::SystemStatusFlag` is 1.
+fn energy_saver_on() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` is a live local the call writes into.
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.SystemStatusFlag == 1
 }
 
 /// `COLOR_WINDOW` when high contrast is on (`SPI_GETHIGHCONTRAST`), else `None`.
@@ -93,6 +113,7 @@ pub fn look(glass: &Glass, env: &Env) -> Look {
         opacity: glass.opacity,
         edge_dark: glass.edge_dark,
         paint,
+        scheme_auto: glass.scheme == Scheme::Auto,
     }
 }
 
@@ -132,6 +153,24 @@ mod tests {
         let g = Glass { appearance: 0.25, opacity: 0.8, edge_dark: 0.3, ..glass(Scheme::Dark) };
         let l = look(&g, &Env::default());
         assert_eq!((l.appearance, l.opacity, l.edge_dark, l.scheme, l.paint), (0.25, 0.8, 0.3, 0.0, Paint::Glass));
+    }
+
+    #[test]
+    fn only_the_auto_scheme_follows_the_backdrop_in_refraction() {
+        let env = Env::default();
+        assert!(look(&glass(Scheme::Auto), &env).scheme_auto);
+        assert!(!look(&glass(Scheme::Light), &env).scheme_auto);
+        assert!(!look(&glass(Scheme::Dark), &env).scheme_auto);
+    }
+
+    #[test]
+    fn refraction_needs_transparency_no_high_contrast_and_no_energy_saver() {
+        assert!(Env::default().refraction_ok());
+        assert!(!Env { advanced_effects: false, ..Env::default() }.refraction_ok());
+        assert!(!Env { high_contrast: Some([0.0; 3]), ..Env::default() }.refraction_ok());
+        assert!(!Env { energy_saver: true, ..Env::default() }.refraction_ok());
+        // Option B does not change with energy saver: only the transparency and high contrast pick its paint.
+        assert_eq!(look(&glass(Scheme::Auto), &Env { energy_saver: true, ..Env::default() }).paint, Paint::Glass);
     }
 
     #[test]

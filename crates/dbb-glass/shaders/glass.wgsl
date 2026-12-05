@@ -79,6 +79,9 @@ fn vert_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec
     return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// Reads stay within the draw rect: every caller passes a position inside it, and the blur region
+// covers it plus the blur's reach. A moved or resized glass (BlurChain::set_region) relies on
+// that: the blurred texture holds nothing beyond the region it was last set to.
 fn sample_backdrop(offset_from_centre: vec2f) -> vec3f {
     let centre_on_backdrop = glass.backdrop.xy + glass.target_rect.zw * 0.5;
     let uv = (centre_on_backdrop + offset_from_centre - glass.blur_region.xy) / glass.blur_region.zw;

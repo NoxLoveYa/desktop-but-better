@@ -1,7 +1,7 @@
 //! `Scene::prepare`: re-planning and everything it allocates or writes.
 
 use crate::{
-    blur::BlurChain,
+    blur::{BlurChain, RegionUpdate},
     content::{View, ViewBinding},
     geom::{is_empty, Rect},
     gpu::{Gpu, FORMAT},
@@ -374,7 +374,12 @@ impl Scene {
             source: glass_plan.source,
             snapshot: (glass_plan.source == Source::Snapshot).then_some(setup.footprint),
         };
-        let reserve = [reserve[0].max(setup.rect.w), reserve[1].max(setup.rect.h)];
+        // The reserve never goes below the rect, and never beyond the canvas: a blur region
+        // larger than its source cannot be read.
+        let reserve = [
+            reserve[0].min(self.canvas[0]).max(setup.rect.w),
+            reserve[1].min(self.canvas[1]).max(setup.rect.h),
+        ];
         // The reserve never shrinks: a rebuild for a larger rect keeps what the chain held.
         let held = old
             .as_ref()
@@ -384,12 +389,20 @@ impl Scene {
         let rebuilt = [reserve[0].max(held[0]), reserve[1].max(held[1])];
         let (mut state, mut fresh) = match old {
             Some(state) if state.key == key && state.fits(key.rect, reserve) => (state, false),
-            Some(mut state) if state.key.same_chain(&key) && state.fits(key.rect, reserve) => {
+            Some(mut state)
+                if state.key.same_chain(&key)
+                    && state.blur.is_some()
+                    && state.fits(key.rect, reserve) =>
+            {
                 // Only the draw rect changed: the chain's uniforms move, no texture is made.
-                let chain = state.blur.as_mut().expect("a blurred glass has a chain");
-                chain.set_region(gpu, key.rect);
-                stats.buffers_written += chain.texture_count();
-                stats.blur_retargeted += 1;
+                let chain = state.blur.as_mut().expect("checked by the guard");
+                if matches!(
+                    chain.set_region(gpu, key.rect),
+                    RegionUpdate::Moved | RegionUpdate::Resized
+                ) {
+                    stats.buffers_written += chain.texture_count();
+                    stats.blur_retargeted += 1;
+                }
                 state.blur_region = chain.output_region();
                 state.key = key;
                 (state, true)

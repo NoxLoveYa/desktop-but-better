@@ -6,7 +6,8 @@
 //!                                                    Force quit
 //! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
 //!                                                    Force quit (both menus: only for a running app that is not Explorer)
-//! empty-dock menu  right click between the icons     Magnification, Appearance >, Light/dark >, Dock settings…
+//! empty-dock menu  right click between the icons     Magnification, Refraction, Appearance >, Light/dark >,
+//!                                                    Dock settings…
 //! ```
 //!
 //! # Flow
@@ -24,7 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use dbb_config::{HoverEffect, Pin, Scheme, Settings};
+use dbb_config::{GlassMode, HoverEffect, Pin, Scheme, Settings};
 use dbb_win::glyph::Glyph;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -136,6 +137,8 @@ enum Cmd {
     /// `SCHEMES[i]`.
     Scheme(usize),
     Magnification,
+    /// `glass.mode`: option B <-> refraction.
+    Refraction,
     Restart,
     Quit,
     /// The About popover (not the settings window's About page).
@@ -155,6 +158,7 @@ const ID_RESTART: u32 = 0x131;
 const ID_QUIT: u32 = 0x132;
 const ID_ABOUT: u32 = 0x133;
 const ID_REVEAL: u32 = 0x134;
+const ID_REFRACTION: u32 = 0x135;
 const ID_APP: u32 = 0x140;
 const ID_WINDOW: u32 = 0x200;
 
@@ -165,6 +169,7 @@ impl Cmd {
             Cmd::Preset(i) => ID_PRESET + i as u32,
             Cmd::Scheme(i) => ID_SCHEME + i as u32,
             Cmd::Magnification => ID_MAGNIFICATION,
+            Cmd::Refraction => ID_REFRACTION,
             Cmd::Restart => ID_RESTART,
             Cmd::Quit => ID_QUIT,
             Cmd::About => ID_ABOUT,
@@ -189,6 +194,7 @@ impl Cmd {
         } else {
             match id {
                 ID_MAGNIFICATION => Some(Cmd::Magnification),
+                ID_REFRACTION => Some(Cmd::Refraction),
                 ID_RESTART => Some(Cmd::Restart),
                 ID_QUIT => Some(Cmd::Quit),
                 ID_ABOUT => Some(Cmd::About),
@@ -329,6 +335,7 @@ pub fn dock_empty_menu(settings: &Settings) -> MenuModel {
     grouped(vec![
         vec![
             row(Cmd::Magnification, "Magnification").checked(settings.dock.hover_effect == HoverEffect::Magnify),
+            row(Cmd::Refraction, "Refraction").checked(settings.glass.mode == GlassMode::Refraction),
             Row::submenu("Appearance", appearance),
             Row::submenu("Light/dark", scheme),
         ],
@@ -363,6 +370,7 @@ pub enum Edit {
     Appearance(f32),
     Scheme(Scheme),
     HoverEffect(HoverEffect),
+    GlassMode(GlassMode),
 }
 
 /// What a picked row does.
@@ -398,6 +406,10 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
             let on = settings.dock.hover_effect == HoverEffect::Magnify;
             Outcome::Edit(Edit::HoverEffect(if on { HoverEffect::None } else { HoverEffect::Magnify }))
         }
+        (Cmd::Refraction, _) => {
+            let on = settings.glass.mode == GlassMode::Refraction;
+            Outcome::Edit(Edit::GlassMode(if on { GlassMode::Dwm } else { GlassMode::Refraction }))
+        }
         (Cmd::App(c), Ctx::App(a) | Ctx::Dock(a)) => Outcome::Steps(app_steps(c, a, pins)),
         (Cmd::Window(i), Ctx::Dock(a)) => match a.app.windows.get(i) {
             Some(w) => Outcome::Steps(actions::plan(&Action::ActivateWindow(w.hwnd), &a.app, &[], pins)),
@@ -421,6 +433,7 @@ pub fn apply_edit(edit: &Edit, settings: &mut Settings) {
         Edit::Appearance(v) => settings.glass.appearance = v,
         Edit::Scheme(s) => settings.glass.scheme = s,
         Edit::HoverEffect(h) => settings.dock.hover_effect = h,
+        Edit::GlassMode(m) => settings.glass.mode = m,
     }
 }
 
@@ -715,7 +728,7 @@ mod tests {
 
     #[test]
     fn ids_round_trip_and_stay_apart() {
-        let mut all = vec![Cmd::Magnification, Cmd::Restart, Cmd::Quit, Cmd::About, Cmd::RevealTaskbar];
+        let mut all = vec![Cmd::Magnification, Cmd::Refraction, Cmd::Restart, Cmd::Quit, Cmd::About, Cmd::RevealTaskbar];
         all.extend(Page::ALL.map(Cmd::OpenSettings));
         all.extend((0..PRESETS.len()).map(Cmd::Preset));
         all.extend((0..SCHEMES.len()).map(Cmd::Scheme));
@@ -971,8 +984,12 @@ mod tests {
         s.glass.scheme = Scheme::Dark;
         s.dock.hover_effect = HoverEffect::Magnify;
         let m = dock_empty_menu(&s);
-        assert_eq!(labels(&m), ["Magnification", "Appearance", "Light/dark", "-", "Dock settings…"]);
+        assert_eq!(labels(&m), ["Magnification", "Refraction", "Appearance", "Light/dark", "-", "Dock settings…"]);
         assert!(is_checked(&m, "Magnification"));
+        assert!(!is_checked(&m, "Refraction"), "option B is the default");
+        s.glass.mode = GlassMode::Refraction;
+        assert!(is_checked(&dock_empty_menu(&s), "Refraction"));
+        s.glass.mode = GlassMode::Dwm;
         let appearance = sub(&m, "Appearance");
         assert_eq!(labels(appearance), ["Clear", "Light frost", "Medium frost", "Heavy frost", "Frosted"]);
         assert_eq!(PRESETS.map(|(v, _)| v), [0.0, 0.25, 0.5, 0.75, 1.0]);
@@ -1005,6 +1022,20 @@ mod tests {
         assert_eq!(pick(&s, &m, None, "Magnification"), Outcome::Edit(Edit::HoverEffect(HoverEffect::None)));
         s.dock.hover_effect = HoverEffect::Lift;
         assert_eq!(pick(&s, &m, None, "Magnification"), Outcome::Edit(Edit::HoverEffect(HoverEffect::Magnify)));
+        // Refraction toggles dwm <-> refraction.
+        assert_eq!(pick(&s, &m, None, "Refraction"), Outcome::Edit(Edit::GlassMode(GlassMode::Refraction)));
+        s.glass.mode = GlassMode::Refraction;
+        assert_eq!(pick(&s, &m, None, "Refraction"), Outcome::Edit(Edit::GlassMode(GlassMode::Dwm)));
+    }
+
+    #[test]
+    fn the_refraction_row_writes_glass_mode_and_nothing_else() {
+        let mut s = Settings::default();
+        let before = s.clone();
+        apply_edit(&Edit::GlassMode(GlassMode::Refraction), &mut s);
+        assert_eq!(s.glass.mode, GlassMode::Refraction);
+        apply_edit(&Edit::GlassMode(GlassMode::Dwm), &mut s);
+        assert_eq!(s, before, "toggling back leaves the settings as they were");
     }
 
     #[test]

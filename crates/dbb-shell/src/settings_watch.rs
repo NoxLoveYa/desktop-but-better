@@ -178,6 +178,18 @@ mod tests {
         assert_eq!(plan(&keys(&["glass.scheme", "glass.opacity"])), Apply { look: true, ..Apply::default() });
     }
 
+    /// `glass.mode` is a `glass.*` key: switching it re-applies the look, and the app's look pass tells every bar whether
+    /// refraction is wanted (`App::sync_refraction`), so a toggle in the menu or the settings window takes effect live.
+    #[test]
+    fn switching_the_glass_mode_is_a_live_look_change() {
+        assert_eq!(plan(&keys(&["glass.mode"])), Apply { look: true, ..Apply::default() });
+        // And it is a key of the file: an edit of `glass.mode` becomes exactly that key.
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.glass.mode = dbb_config::GlassMode::Refraction;
+        assert_eq!(changed_keys(&old, &new), keys(&["glass.mode"]));
+    }
+
     #[test]
     fn keys_nobody_reads_yet_and_an_empty_list_apply_nothing() {
         assert!(!plan(&keys(&["clock.format", "start_at_signin"])).any());

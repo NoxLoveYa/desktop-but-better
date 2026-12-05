@@ -35,6 +35,10 @@ pub const WM_APP_WAKE: u32 = WM_APP + 10;
 pub const WM_APP_REVEAL: u32 = WM_APP + 11;
 /// The next step of the first layout of the bars (`App::on_boot`): one bar per turn of the message loop.
 pub const WM_APP_BOOT: u32 = WM_APP + 12;
+/// A refraction source has a frame, or its capture closed (any thread posts it, `post_backdrop`): the glass windows take it.
+pub const WM_APP_BACKDROP: u32 = WM_APP + 13;
+/// The session was unlocked or a user came back (`WM_WTSSESSION_CHANGE`): a refraction source that failed tries again.
+pub const WM_APP_RETRY_REFRACTION: u32 = WM_APP + 14;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -54,6 +58,7 @@ static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static BACKDROP_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -96,6 +101,22 @@ pub fn post_fullscreen() {
 
 pub fn take_fullscreen() {
     FULLSCREEN_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_BACKDROP`] unless one is already queued. Callable from any thread (the capture pool's): a source that
+/// delivers 280 frames a second still queues one message until the handler runs.
+pub fn post_backdrop() {
+    post_once(&BACKDROP_PENDING, WM_APP_BACKDROP);
+}
+
+/// The handler calls this first, so a frame that arrives during the handler queues the next message.
+pub fn take_backdrop() {
+    BACKDROP_PENDING.store(false, Ordering::Release);
+}
+
+/// A retry trigger for refraction sources (unlock, console reconnect).
+pub fn post_retry_refraction() {
+    post(WM_APP_RETRY_REFRACTION, 0, 0);
 }
 
 pub fn post_appbar(code: u32, value: isize, bar: isize) {
@@ -199,6 +220,18 @@ mod tests {
     }
 
     #[test]
+    fn a_source_that_delivers_many_frames_queues_one_backdrop_message() {
+        // No app window exists in a test: the post fails and clears the flag; with the flag set nothing is posted.
+        post_backdrop();
+        assert!(!BACKDROP_PENDING.load(Ordering::Acquire));
+        BACKDROP_PENDING.store(true, Ordering::Release);
+        post_backdrop();
+        assert!(BACKDROP_PENDING.load(Ordering::Acquire), "a queued message is not posted again");
+        take_backdrop();
+        assert!(!BACKDROP_PENDING.load(Ordering::Acquire), "the handler clears it first");
+    }
+
+    #[test]
     fn a_reveal_request_carries_the_monitor_point_or_none() {
         for p in [(0, 0), (2_560, 40), (-1_920, 1_000)] {
             assert_eq!(decode_reveal(1, dbb_taskbar::supervise::pack_point(p)), Some(p));
@@ -229,6 +262,8 @@ mod tests {
             WM_APP_WAKE,
             WM_APP_REVEAL,
             WM_APP_BOOT,
+            WM_APP_BACKDROP,
+            WM_APP_RETRY_REFRACTION,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

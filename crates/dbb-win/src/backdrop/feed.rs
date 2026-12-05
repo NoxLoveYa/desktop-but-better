@@ -22,6 +22,12 @@ use std::sync::{
     Arc, Mutex,
 };
 
+use windows::{
+    core::IInspectable,
+    Foundation::TypedEventHandler,
+    Graphics::Capture::GraphicsCaptureItem,
+};
+
 use super::{
     capture::{
         item_for_window, lock, CaptureSession, D3d, FrameView, LocalRect, Reader, SessionOptions,
@@ -176,6 +182,8 @@ pub struct WindowFeed {
     shared: Arc<Shared>,
     session: Option<CaptureSession>,
     ring: Option<Arc<SharedRing>>,
+    /// The item and the token of its `Closed` handler (`SourceCounters::closed`).
+    closed_hook: Option<(GraphicsCaptureItem, i64)>,
 }
 
 impl WindowFeed {
@@ -207,6 +215,8 @@ impl WindowFeed {
             }
             None => (D3d::new()?, None),
         };
+        counters.reset_closed();
+        let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
         let mut handler = Handler {
             shared: shared.clone(),
             counters,
@@ -219,6 +229,16 @@ impl WindowFeed {
             tap,
         };
         let item = item_for_window(hwnd)?;
+        // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session
+        // then delivers nothing more, and the owner needs to hear of it (it cannot tell that from an idle desktop).
+        let closed_hook = item
+            .Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                closed_counters.closed.store(true, Ordering::Release);
+                closed_wake.call();
+                Ok(())
+            }))
+            .ok()
+            .map(|token| (item.clone(), token));
         let session = CaptureSession::start(
             d3d,
             item,
@@ -234,6 +254,7 @@ impl WindowFeed {
             shared,
             session: Some(session),
             ring,
+            closed_hook,
         })
     }
 
@@ -267,5 +288,14 @@ impl WindowFeed {
     /// stays available.
     pub fn stop(&mut self) {
         self.session = None;
+        if let Some((item, token)) = self.closed_hook.take() {
+            let _ = item.RemoveClosed(token);
+        }
+    }
+}
+
+impl Drop for WindowFeed {
+    fn drop(&mut self) {
+        self.stop();
     }
 }

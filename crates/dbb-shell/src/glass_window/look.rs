@@ -31,11 +31,14 @@ pub struct Look {
     /// `glass.edge_dark`.
     pub edge_dark: f32,
     pub paint: Paint,
+    /// `glass.scheme` is `auto`: in refraction the scheme follows the luma of the backdrop under the glass instead of
+    /// the Windows theme (`dbb_glass::scheme`), and `scheme` above then holds the value in use.
+    pub scheme_auto: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { appearance: 0.5, scheme: 1.0, opacity: 1.0, edge_dark: 0.5, paint: Paint::Glass }
+        Self { appearance: 0.5, scheme: 1.0, opacity: 1.0, edge_dark: 0.5, paint: Paint::Glass, scheme_auto: false }
     }
 }
 
@@ -108,10 +111,22 @@ pub fn base_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32) -> GlassP
 /// glass, the top bar 4), so the shadow gives way first: its reach shrinks to the room, then it goes, then the dark
 /// line.
 pub fn overlay_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
+    fit_params(GlassParams { overlay: true, ..base_params(look, size, radius, dpi) }, room)
+}
+
+/// The full glass of a piece (refraction): [`base_params`] fitted into `room` px the same way as the overlay. The room is
+/// the distance to the edge of the backdrop texture, which the window grows by the blur reach, so the glass almost always
+/// fits whole.
+pub fn glass_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
+    fit_params(base_params(look, size, radius, dpi), room)
+}
+
+/// `p` degraded until its draw rect fits `room` (see [`overlay_params`]).
+fn fit_params(mut p: GlassParams, room: i32) -> Option<GlassParams> {
+    let size = p.size_px;
     if !(size[0] >= 1.0 && size[1] >= 1.0) {
         return None;
     }
-    let mut p = GlassParams { overlay: true, ..base_params(look, size, radius, dpi) };
     let fits = |p: &GlassParams| i64::from(p.resolve().margin) <= i64::from(room);
     if fits(&p) {
         return Some(p);
