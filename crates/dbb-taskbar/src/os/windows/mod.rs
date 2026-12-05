@@ -16,6 +16,8 @@ pub mod ui;
 pub mod wait;
 mod wnd;
 
+pub use wnd::explorer_primary_taskbar;
+
 use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVersion};
 use crate::reveal::{pick_target, Point};
 use crate::{Error, Result};

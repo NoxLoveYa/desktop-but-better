@@ -70,16 +70,24 @@ pub(super) fn disable_transitions(hwnd: isize) {
     };
 }
 
-/// Turns the raw lines of the frames of a run into points, times in ms after `call`.
-pub(super) fn analyse(frames: &[LineFrame], plan: &ProbePlan, call: i64, thumbs: bool) -> Vec<Point> {
+/// Turns the raw lines of the frames of a run into points, times in ms after `call`. The boxes are measured in
+/// monitor-local pixels; the points hold screen pixels (`origin` is the monitor's top-left corner), like the
+/// rectangles the run is compared with.
+pub(super) fn analyse(
+    frames: &[LineFrame],
+    plan: &ProbePlan,
+    call: i64,
+    thumbs: bool,
+    origin: (i32, i32),
+) -> Vec<Point> {
     frames
         .iter()
         .map(|f| {
             let raw = RawLines::new(plan, &f.data);
             Point {
                 t_ms: (f.time - call) as f64 / 10_000.0,
-                win: measure_group(&raw, 0),
-                thumb: if thumbs { measure_group(&raw, 1) } else { None },
+                win: measure_group(&raw, 0).map(|b| b.to_screen(origin)),
+                thumb: if thumbs { measure_group(&raw, 1).map(|b| b.to_screen(origin)) } else { None },
             }
         })
         .filter(|p| p.t_ms > -25.0)
@@ -159,7 +167,13 @@ impl Session<'_> {
             before,
             after,
             recorded_ms: spec.after_ms as f64,
-            points: analyse(&frames, &plan, times.call, spec.thumbs),
+            points: analyse(
+                &frames,
+                &plan,
+                times.call,
+                spec.thumbs,
+                (self.geo.monitor.x, self.geo.monitor.y),
+            ),
             thumbs: spec.thumbs,
             window,
             frame,

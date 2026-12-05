@@ -16,7 +16,6 @@
 use std::mem::size_of;
 
 use windows::{
-    core::{w, PCWSTR},
     Win32::{
         Foundation::{HWND, RECT},
         UI::{
@@ -24,7 +23,7 @@ use windows::{
                 SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
                 ABM_WINDOWPOSCHANGED, APPBARDATA,
             },
-            WindowsAndMessaging::{FindWindowW, IsHungAppWindow},
+            WindowsAndMessaging::IsHungAppWindow,
         },
     },
 };
@@ -89,12 +88,10 @@ fn data(hwnd: HWND, edge: Edge, rc: Rect) -> APPBARDATA {
 /// `IsHungAppWindow` of explorer's primary tray window (a missing window is not hung: explorer is down and the
 /// calls return at once).
 pub fn explorer_hung() -> bool {
-    // SAFETY: plain calls with a literal class name; `IsHungAppWindow` does not wait on the window.
-    unsafe {
-        FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
-            .map(|h| IsHungAppWindow(h).as_bool())
-            .unwrap_or(false)
-    }
+    // The window explorer owns, not the topmost of the class (ours, once the tray host runs).
+    // SAFETY: `IsHungAppWindow` accepts any handle value and does not wait on the window.
+    dbb_taskbar::os::windows::explorer_primary_taskbar()
+        .is_some_and(|h| unsafe { IsHungAppWindow(HWND(h as *mut std::ffi::c_void)) }.as_bool())
 }
 
 impl AppBar {

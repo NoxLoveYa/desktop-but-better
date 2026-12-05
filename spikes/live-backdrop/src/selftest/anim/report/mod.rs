@@ -129,6 +129,52 @@ mod tests {
         }
     }
 
+    /// A window left of the primary monitor (monitor at x -2560) hides shrinking about a point `P`; the boxes
+    /// are measured in monitor-local pixels and `analyse` shifts them to screen pixels, as here.
+    #[test]
+    fn the_scale_anchor_is_right_on_a_monitor_at_negative_x() {
+        let origin = (-2560, 0);
+        let rest = rect(-1930, 400, -1830, 480);
+        let (c0, p) = ((-1880.0f32, 440.0f32), (-1900.0f32, 520.0f32));
+        let points = (0..20)
+            .map(|i| {
+                let s = 1.0 - 0.02 * (i + 1) as f32;
+                let (cx, cy) = (p.0 + s * (c0.0 - p.0), p.1 + s * (c0.1 - p.1));
+                let local = BoxMeasure {
+                    left: cx - 50.0 * s - origin.0 as f32,
+                    right: cx + 50.0 * s - origin.0 as f32,
+                    top: cy - 40.0 * s - origin.1 as f32,
+                    bottom: cy + 40.0 * s - origin.1 as f32,
+                    opacity: 1.0,
+                    rows: 5,
+                    cols: 5,
+                    clipped: [false; 4],
+                };
+                Point {
+                    t_ms: f64::from(i) * 4.0,
+                    win: Some(local.to_screen(origin)),
+                    thumb: None,
+                }
+            })
+            .collect();
+        let t = RunTrace {
+            run: 0,
+            hook_ms: None,
+            hook_kind: None,
+            call_ms: 0.4,
+            before: Some(rest),
+            after: None,
+            recorded_ms: 100.0,
+            points,
+            thumbs: false,
+            window: Some(rest),
+            frame: None,
+            cursor: None,
+        };
+        let (ax, ay) = anchor_of(Event::Hide, &t).expect("an anchor");
+        assert!((ax - f64::from(p.0)).abs() < 1.0 && (ay - f64::from(p.1)).abs() < 1.0, "({ax}, {ay})");
+    }
+
     #[test]
     fn an_open_run_gives_an_opacity_and_a_scale_signal_with_the_right_ends() {
         let t = open_run(0, 0.0);

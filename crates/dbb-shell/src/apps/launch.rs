@@ -11,8 +11,8 @@ use windows::{
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindowAsync, ASFW_ANY, SW_MINIMIZE, SW_RESTORE,
-                SW_SHOWNORMAL,
+                AllowSetForegroundWindow, GetForegroundWindow, GetMessageTime, IsHungAppWindow, IsIconic, ShowWindowAsync,
+                ASFW_ANY, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
             },
         },
     },
@@ -141,17 +141,43 @@ pub fn click_action(windows: &[AppWindow], foreground: bool, starting: bool) -> 
     ClickAction::Activate { hwnd: first.hwnd, restore: first.minimized }
 }
 
-/// Restores (only when minimised: `SW_RESTORE` would un-maximise a maximised window) and foregrounds a window.
+/// What bringing a window to the front takes, decided from the state at the click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaisePlan {
+    /// Restore it first (it is minimised; only then: `SW_RESTORE` would un-maximise a maximised window).
+    pub restore: bool,
+    /// The fallback may borrow the foreground thread's input state ([`crate::glass_window::raise_foreground`]).
+    pub attach: bool,
+}
+
+/// Pure decision of [`activate`]. `None`: nothing to do (the window is in front already and not minimised: the click
+/// rules chose to activate it anyway, for example after a stale probe). `click_is_last_input`: the user gave no input
+/// since the click, so it still entitles us to the foreground; with other input since, Windows is left to flash the
+/// taskbar button instead of pulling the app in front of what the user types in. `target_hung`: a hung window never
+/// reads its queue, so no attachment (the foreground window's hang is checked at the call, where it is known).
+pub fn raise_plan(minimized: bool, already_front: bool, click_is_last_input: bool, target_hung: bool) -> Option<RaisePlan> {
+    if already_front && !minimized {
+        return None;
+    }
+    Some(RaisePlan { restore: minimized, attach: click_is_last_input && !target_hung })
+}
+
+/// Brings a window of another app to the front on the monitor it is on (it is never moved): restores it when
+/// `restore` (minimised), then raises it. Call it on the UI thread while handling the user's click: our input
+/// windows are `WS_EX_NOACTIVATE`, so the process is never the foreground one, and a bare `SetForegroundWindow`
+/// later only flashes the taskbar button. The click is the last input then, which is what Windows asks for.
 pub fn activate(hwnd: isize, restore: bool) {
     let h = HWND(hwnd as *mut _);
-    // SAFETY: plain calls on a handle that may be stale; failure is fine. `ShowWindowAsync` posts to the window's
-    // thread; `SetForegroundWindow` does not wait for it.
-    unsafe {
-        if restore {
-            let _ = ShowWindowAsync(h, SW_RESTORE);
-        }
-        let _ = SetForegroundWindow(h);
+    // SAFETY: plain calls with a handle by value (it may be stale: the calls then fail or answer false), and a read of
+    // the time of the message being handled.
+    let (front, hung, click) = unsafe { (GetForegroundWindow(), IsHungAppWindow(h).as_bool(), GetMessageTime() as u32) };
+    let click_is_last_input = super::hook::last_input_tick().is_some_and(|last| !super::pending::input_after_click(last, click));
+    let Some(plan) = raise_plan(restore, front == h, click_is_last_input, hung) else { return };
+    if plan.restore {
+        // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window.
+        let _ = unsafe { ShowWindowAsync(h, SW_RESTORE) };
     }
+    crate::glass_window::raise_foreground(h, plan.attach);
 }
 
 /// Minimises windows, each asynchronously.
@@ -296,6 +322,29 @@ mod tests {
             click_action(&[w(5, false)], false, true),
             ClickAction::Activate { hwnd: 5, restore: false }
         );
+    }
+
+    #[test]
+    fn a_minimised_window_is_restored_then_raised() {
+        assert_eq!(raise_plan(true, false, true, false), Some(RaisePlan { restore: true, attach: true }));
+        // Never in front while minimised, but a stale foreground answer still restores.
+        assert_eq!(raise_plan(true, true, true, false), Some(RaisePlan { restore: true, attach: true }));
+    }
+
+    #[test]
+    fn a_background_window_is_raised_without_a_restore() {
+        assert_eq!(raise_plan(false, false, true, false), Some(RaisePlan { restore: false, attach: true }));
+    }
+
+    #[test]
+    fn a_window_that_is_in_front_already_is_left_alone() {
+        assert_eq!(raise_plan(false, true, true, false), None);
+    }
+
+    #[test]
+    fn no_attachment_after_other_input_or_to_a_hung_window() {
+        assert_eq!(raise_plan(false, false, false, false), Some(RaisePlan { restore: false, attach: false }));
+        assert_eq!(raise_plan(true, false, true, true), Some(RaisePlan { restore: true, attach: false }));
     }
 
     #[test]

@@ -89,7 +89,7 @@ pub enum Step {
     ForceQuit(Vec<isize>),
     /// `ShowWindowAsync(hwnd, SW_MINIMIZE)`.
     Minimise(isize),
-    /// `ShowWindowAsync(hwnd, SW_RESTORE)` when `restore`, then `SetForegroundWindow` (the 6.1 rule for a click).
+    /// `ShowWindowAsync(hwnd, SW_RESTORE)` when `restore`, then the raise of `apps::launch::activate` (the 6.1 rule for a click).
     Activate { hwnd: isize, restore: bool },
     Launch(Launch),
     /// Open the folder of this file with it selected (`explorer.exe /select,`).
