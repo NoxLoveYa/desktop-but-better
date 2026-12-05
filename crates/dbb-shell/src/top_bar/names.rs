@@ -197,6 +197,13 @@ mod tests {
     }
 
     #[test]
+    fn our_own_image_carries_its_file_description() {
+        // `build.rs` embeds the version resource; Windows' own parser must read it back.
+        let exe = std::env::current_exe().expect("the test executable");
+        assert_eq!(file_description(&exe.to_string_lossy()).as_deref(), Some("dbb shell"));
+    }
+
+    #[test]
     fn a_missing_image_has_none_and_the_name_falls_back_once() {
         assert!(file_description("C:\\no\\such\\file.exe").is_none());
         let mut names = Names::default();

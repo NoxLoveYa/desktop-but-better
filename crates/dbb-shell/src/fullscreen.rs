@@ -5,8 +5,6 @@
 //! While a monitor runs a fullscreen app its bars drop out of topmost; leaving waits [`RESTORE_DELAY_MS`] before they
 //! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise).
 
-use std::collections::HashMap;
-
 use dbb_win::backdrop::{fullscreen, FullscreenWatcher};
 
 use crate::monitors::MonitorDesc;
@@ -84,29 +82,30 @@ pub fn is_fullscreen_now(monitor: &MonitorDesc, ignore: &[isize]) -> bool {
     fullscreen::current(&monitor.info(), ignore).is_some()
 }
 
-/// One `FullscreenWatcher` (a WinEvent hook thread, asleep while idle) per monitor. Each change only posts
-/// `WM_APP_FULLSCREEN`; the UI thread re-evaluates every monitor.
+/// One `FullscreenWatcher` (a WinEvent hook thread, asleep while idle) for all monitors: it hears the foreground
+/// window only (`dbb_win::backdrop::win_events::Scope::Foreground`). Each change only posts `WM_APP_FULLSCREEN`;
+/// the UI thread re-evaluates every monitor.
 #[derive(Default)]
 pub struct Watchers {
-    by_device: HashMap<String, FullscreenWatcher>,
+    watcher: Option<FullscreenWatcher>,
 }
 
 impl Watchers {
-    /// Replaces the watchers: one per monitor, ignoring `ours` (the bar windows).
+    /// Replaces the watcher: it covers every monitor, ignoring `ours` (the bar windows).
     pub fn restart(&mut self, monitors: &[MonitorDesc], ours: &[isize]) {
-        self.by_device.clear();
-        for m in monitors {
-            match FullscreenWatcher::start(m.info(), ours.to_vec(), |_| msgs::post_fullscreen()) {
-                Ok(w) => {
-                    self.by_device.insert(m.device.clone(), w);
-                }
-                Err(e) => log::warn!("fullscreen watcher for {}: {e} (only ABN_FULLSCREENAPP will tell)", m.device),
-            }
+        self.watcher = None;
+        if monitors.is_empty() {
+            return;
+        }
+        let infos = monitors.iter().map(MonitorDesc::info).collect();
+        match FullscreenWatcher::start_many(infos, ours.to_vec(), |_| msgs::post_fullscreen()) {
+            Ok(w) => self.watcher = Some(w),
+            Err(e) => log::warn!("fullscreen watcher: {e} (only ABN_FULLSCREENAPP will tell)"),
         }
     }
 
     pub fn stop(&mut self) {
-        self.by_device.clear();
+        self.watcher = None;
     }
 }
 

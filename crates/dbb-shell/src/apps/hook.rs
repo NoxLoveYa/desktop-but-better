@@ -19,7 +19,7 @@ use windows::{
             Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, EnumWindows, GetAncestor,
-                GetDesktopWindow, GetForegroundWindow, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
+                GetDesktopWindow, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
                 RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
                 WS_POPUP,
             },
@@ -156,6 +156,7 @@ fn take_queue() -> (Vec<Raw>, bool) {
 unsafe extern "system" fn hook_window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let shell = SHARED.with(|s| s.try_borrow().map_or(0, |s| s.shellhook_msg));
     if msg != 0 && msg == shell {
+        crate::trace::count("shellhook", wp.0 as u32);
         push(Raw::Shell { code: wp.0 as u32, hwnd: lp.0 });
         return LRESULT(0);
     }
@@ -172,9 +173,11 @@ unsafe extern "system" fn on_win_event(
     _thread: u32,
     _time: u32,
 ) {
+    crate::trace::count("winevent", event);
     if id_object != OBJID_WINDOW || id_child != 0 || h.0.is_null() {
         return;
     }
+    crate::trace::count("winevent-window", event);
     push(Raw::Win { event, hwnd: h.0 as isize });
 }
 
@@ -208,8 +211,33 @@ pub struct Tracker {
     model: Model,
     window: HWND,
     hooks: Vec<HWINEVENTHOOK>,
+    /// `EVENT_OBJECT_NAMECHANGE` hooks, one per thread of a front window (see [`Tracker::sync_name_hooks`]).
+    name_hooks: Vec<ScopedHook>,
     started: Instant,
     our_pid: u32,
+}
+
+/// A WinEvent hook that only hears one thread: (process, thread) and its handle.
+struct ScopedHook {
+    scope: Scope,
+    hook: HWINEVENTHOOK,
+}
+
+/// (process id, thread id) of a window.
+type Scope = (u32, u32);
+
+/// The scopes to hook and the scopes to unhook so that `have` becomes `wanted` (both without duplicates).
+fn scope_diff(wanted: &[Scope], have: &[Scope]) -> (Vec<Scope>, Vec<Scope>) {
+    let add = wanted.iter().copied().filter(|s| !have.contains(s)).collect();
+    let remove = have.iter().copied().filter(|s| !wanted.contains(s)).collect();
+    (add, remove)
+}
+
+fn thread_of(h: Hwnd) -> Option<Scope> {
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a live local the call writes through.
+    let tid = unsafe { GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid)) };
+    (tid != 0 && pid != 0).then_some((pid, tid))
 }
 
 impl Tracker {
@@ -227,12 +255,14 @@ impl Tracker {
         if !unsafe { RegisterShellHookWindow(window) }.as_bool() {
             log::warn!("RegisterShellHookWindow failed: the WinEvent hooks are the only source");
         }
+        // `EVENT_OBJECT_NAMECHANGE` is not here: it comes from every object of every process (browsers and chat apps
+        // report tens per second, 99 % of them for child objects), so it is hooked per front window's thread
+        // ([`Tracker::sync_name_hooks`]).
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ];
         let hooks: Vec<HWINEVENTHOOK> = ranges
@@ -242,7 +272,7 @@ impl Tracker {
             .map(|&(lo, hi)| unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT) })
             .collect();
         if hooks.iter().any(|h| h.0.is_null()) {
-            let mut t = Tracker { model: Model::new(), window, hooks, started: Instant::now(), our_pid: 0 };
+            let mut t = Tracker { model: Model::new(), window, hooks, name_hooks: Vec::new(), started: Instant::now(), our_pid: 0 };
             t.stop();
             return Err("SetWinEventHook failed".into());
         }
@@ -250,6 +280,7 @@ impl Tracker {
             model: Model::new(),
             window,
             hooks,
+            name_hooks: Vec::new(),
             started: Instant::now(),
             // SAFETY: no preconditions.
             our_pid: unsafe { GetCurrentProcessId() },
@@ -286,6 +317,47 @@ impl Tracker {
                 }
             }
             delta.merge(self.run(action, now));
+        }
+        self.sync_name_hooks();
+        delta
+    }
+
+    /// Title changes are heard only from the threads of the front windows (one per monitor), the ones the top bars
+    /// show; a hook for every thread of the system would wake us for every name change of every object of every app.
+    /// Other windows' titles come from `HSHELL_REDRAW` and are read again when the window comes to the front or when
+    /// a menu lists them ([`Tracker::refresh_titles`]).
+    fn sync_name_hooks(&mut self) {
+        let mut wanted: Vec<Scope> =
+            self.model.front_windows().into_iter().filter_map(thread_of).filter(|(pid, _)| *pid != self.our_pid).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let have: Vec<Scope> = self.name_hooks.iter().map(|h| h.scope).collect();
+        let (add, remove) = scope_diff(&wanted, &have);
+        for scope in remove {
+            if let Some(i) = self.name_hooks.iter().position(|h| h.scope == scope) {
+                let old = self.name_hooks.swap_remove(i);
+                // SAFETY: the handle came from `SetWinEventHook` on this thread.
+                let _ = unsafe { UnhookWinEvent(old.hook) };
+            }
+        }
+        for scope in add {
+            // SAFETY: as the hooks in `start`; the process and thread ids scope the hook to that one thread.
+            let hook = unsafe {
+                SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_win_event), scope.0, scope.1, WINEVENT_OUTOFCONTEXT)
+            };
+            if !hook.0.is_null() {
+                self.name_hooks.push(ScopedHook { scope, hook });
+            }
+        }
+    }
+
+    /// Reads the title of every tracked window now. For a menu that lists windows: titles of windows that are not in
+    /// front are not followed event by event.
+    pub fn refresh_titles(&mut self) -> Delta {
+        let now = self.now();
+        let mut delta = Delta::default();
+        for h in self.model.hwnds() {
+            delta.merge(self.model.apply(Event::Title { hwnd: h, title: identity::title(h) }, now));
         }
         delta
     }
@@ -362,6 +434,7 @@ impl Tracker {
         // SAFETY: no preconditions.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;
         delta.merge(self.run(Action::Activated(fg), now));
+        self.sync_name_hooks();
         delta
     }
 
@@ -394,7 +467,8 @@ impl Tracker {
     }
 
     fn stop(&mut self) {
-        for hook in self.hooks.drain(..).filter(|h| !h.0.is_null()) {
+        let scoped = self.name_hooks.drain(..).map(|h| h.hook);
+        for hook in self.hooks.drain(..).chain(scoped).filter(|h| !h.0.is_null()) {
             // SAFETY: the handle came from `SetWinEventHook` on this thread.
             let _ = unsafe { UnhookWinEvent(hook) };
         }
@@ -496,6 +570,16 @@ mod tests {
     fn a_hook_range_never_includes_the_noisy_location_change() {
         // EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE is the only object range with more than one event.
         assert!((EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE).all(|e| e != 0x800B && e != 0x8004));
+    }
+
+    #[test]
+    fn name_hooks_follow_the_front_threads() {
+        let (add, remove) = scope_diff(&[(1, 10), (2, 20)], &[(2, 20), (3, 30)]);
+        assert_eq!((add, remove), (vec![(1, 10)], vec![(3, 30)]));
+        let (add, remove) = scope_diff(&[(1, 10)], &[(1, 10)]);
+        assert!(add.is_empty() && remove.is_empty(), "nothing changed: no hook is touched");
+        let (add, remove) = scope_diff(&[], &[(1, 10)]);
+        assert_eq!((add, remove), (vec![], vec![(1, 10)]));
     }
 
     #[test]

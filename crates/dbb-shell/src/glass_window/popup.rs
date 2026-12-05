@@ -12,9 +12,14 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{
-            DestroyWindow, SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow, LWA_ALPHA, SW_HIDE, SW_SHOW,
-            SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        System::Threading::{AttachThreadInput, GetCurrentThreadId},
+        UI::{
+            Input::KeyboardAndMouse::SetFocus,
+            WindowsAndMessaging::{
+                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+                SetLayeredWindowAttributes, ShowWindow, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            },
         },
     },
 };
@@ -23,6 +28,77 @@ use super::{
     native::{self, default_proc, Pair, WndProc},
     GlassWindow,
 };
+
+/// How [`take_foreground`] got the foreground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// `SetForegroundWindow` was enough: our process had the last input.
+    Plain,
+    /// It needed our thread to share the input state of the foreground thread for the call.
+    Attached,
+    /// Neither worked: the keyboard will not reach the window.
+    Failed,
+}
+
+/// `true` when the call has to be made from the foreground thread's input state: there is another thread in front.
+fn needs_attach(foreground_thread: u32, our_thread: u32) -> bool {
+    foreground_thread != 0 && foreground_thread != our_thread
+}
+
+fn is_foreground(h: HWND) -> bool {
+    // SAFETY: a plain call.
+    let front = unsafe { GetForegroundWindow() };
+    front == h
+}
+
+fn set_foreground(h: HWND) -> bool {
+    // SAFETY: plain calls on our own window.
+    unsafe {
+        let _ = SetForegroundWindow(h);
+    }
+    is_foreground(h)
+}
+
+/// Makes `h` (one of our visible, activatable windows) the foreground window and gives it the keyboard focus.
+///
+/// Windows only lets a process take the foreground when it received the last input event (the user's click on one
+/// of our bars is that event), or when it already is the foreground process; any other call is turned into a flashing
+/// taskbar button. 1. The plain call, made at once, while the click is still the last input. 2. When that is refused
+/// (another process got input in between, or the foreground lock is held), the last resort documented for the
+/// restriction: join the input state of the foreground thread with `AttachThreadInput` for the length of one
+/// `SetForegroundWindow` call, so that the system sees the request from the thread that owns the foreground.
+/// The result is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
+pub fn take_foreground(h: HWND) -> Way {
+    let way = if set_foreground(h) { Way::Plain } else { attach_and_set(h) };
+    if way != Way::Failed {
+        // SAFETY: a plain call on our own window, which is now the active one.
+        unsafe {
+            let _ = SetFocus(Some(h));
+        }
+    }
+    log::debug!("popup foreground: {way:?}");
+    way
+}
+
+fn attach_and_set(h: HWND) -> Way {
+    // SAFETY: plain calls; the attachment is undone before returning, whatever the result.
+    unsafe {
+        let ours = GetCurrentThreadId();
+        let front = GetForegroundWindow();
+        let theirs = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
+        if !needs_attach(theirs, ours) || !AttachThreadInput(ours, theirs, true).as_bool() {
+            return Way::Failed;
+        }
+        let _ = BringWindowToTop(h);
+        let taken = set_foreground(h);
+        let _ = AttachThreadInput(ours, theirs, false);
+        if taken {
+            Way::Attached
+        } else {
+            Way::Failed
+        }
+    }
+}
 
 /// The class of the visible window of every popup: composition only, never activates.
 const CLASS_POPUP: PCWSTR = w!("DesktopButBetter.Popup");
@@ -73,21 +149,24 @@ impl GlassWindow {
         self.pair.input.0 as isize
     }
 
-    /// Shows the popup above the bars. The visible window never activates; the input window does when `activate`
-    /// (and is then made the foreground window: allowed, the user's click was the last input our process got).
-    pub fn show_popup(&mut self, activate: bool) {
+    /// Shows the popup above the bars. The visible window never activates; the input window becomes the foreground
+    /// window when `activate` (the keyboard goes to it), by [`take_foreground`]. Returns `false` when the foreground
+    /// could not be taken.
+    ///
+    /// The input window is shown without activation first, and the foreground is asked for explicitly after it is
+    /// on screen: `ShowWindow(SW_SHOW)` makes its own, silent activation attempt under the same foreground-lock rules,
+    /// and a window that is not yet visible cannot take the foreground at all.
+    pub fn show_popup(&mut self, activate: bool) -> bool {
         // Above bars that re-asserted their own z-order since this window was made.
         self.pair.set_topmost(true);
         self.topmost = true;
-        // SAFETY: our windows; the visible one never activates, the input one only when asked.
+        // SAFETY: our windows; neither is activated by the show.
         unsafe {
             let _ = ShowWindow(self.pair.visible, SW_SHOWNOACTIVATE);
-            let _ = ShowWindow(self.pair.input, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
-            if activate {
-                let _ = SetForegroundWindow(HWND(self.pair.input.0));
-            }
+            let _ = ShowWindow(self.pair.input, SW_SHOWNOACTIVATE);
         }
         self.shown = true;
+        !activate || take_foreground(self.pair.input) != Way::Failed
     }
 
     /// Takes the popup off the screen (a cascade's window that is not needed now). It can be shown again.
@@ -98,5 +177,17 @@ impl GlassWindow {
             let _ = ShowWindow(self.pair.visible, SW_HIDE);
         }
         self.shown = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attaching_needs_another_thread_in_front() {
+        assert!(needs_attach(7, 3), "another program's thread is in front");
+        assert!(!needs_attach(3, 3), "our own thread is in front: nothing to join");
+        assert!(!needs_attach(0, 3), "no foreground window: nothing to join");
     }
 }

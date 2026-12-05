@@ -266,11 +266,6 @@ impl Host {
             captured: false,
         };
         host.sync(plans);
-        // SAFETY: a plain call on our window; the first input window is the one that took the foreground.
-        let taken = unsafe { GetForegroundWindow() }.0 as isize == host.windows[0].input_hwnd();
-        if !taken {
-            log::warn!("popup: the foreground was not given to the popup; keyboard input will not reach it");
-        }
         // SAFETY: our window; the capture is released by `close`.
         unsafe { SetCapture(hwnd(host.windows[0].input_hwnd())) };
         host.captured = true;
@@ -294,7 +289,9 @@ impl Host {
             self.content.paint(i, window, plan.glass_in_window(), &self.look);
             window.draw();
             if !self.visible[i] {
-                window.show_popup(i == 0);
+                if !window.show_popup(i == 0) {
+                    log::warn!("popup: the foreground was not given to the popup, not even by joining the foreground thread; keyboard input will not reach it");
+                }
                 self.visible[i] = true;
             }
         }

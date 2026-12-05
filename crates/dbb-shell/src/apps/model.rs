@@ -239,6 +239,17 @@ impl Model {
         })
     }
 
+    /// Every tracked window.
+    pub fn hwnds(&self) -> Vec<Hwnd> {
+        self.wins.keys().copied().collect()
+    }
+
+    /// The front window of every monitor that has one: the windows whose title the top bars show.
+    pub fn front_windows(&self) -> Vec<Hwnd> {
+        let monitors: BTreeSet<&str> = self.wins.values().map(|w| w.monitor.as_str()).collect();
+        monitors.into_iter().filter_map(|m| self.front_on(m).map(|f| f.hwnd)).collect()
+    }
+
     // --- internals ----------------------------------------------------------------------------------------------
 
     fn touch_order(&mut self, id: &AppId) {
@@ -456,6 +467,19 @@ mod tests {
         assert!(m.app(&id("c:\\a.exe")).unwrap().attention);
         m.apply(Event::Destroyed(2), 0);
         assert!(!m.app(&id("c:\\a.exe")).unwrap().attention);
+    }
+
+    #[test]
+    fn the_front_windows_are_one_per_monitor() {
+        let mut m = Model::new();
+        seen(&mut m, 1, "c:\\a.exe", "a", D1);
+        seen(&mut m, 2, "c:\\b.exe", "b", D1);
+        seen(&mut m, 3, "c:\\c.exe", "c", D2);
+        m.apply(Event::Activated(2), 0);
+        let mut fronts = m.front_windows();
+        fronts.sort_unstable();
+        assert_eq!(fronts, [2, 3]);
+        assert!(Model::new().front_windows().is_empty());
     }
 
     #[test]

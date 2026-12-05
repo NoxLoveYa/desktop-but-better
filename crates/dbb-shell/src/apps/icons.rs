@@ -233,6 +233,7 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
             o.push(Done { key: job.key, image });
             first
         };
+        crate::trace::count("icon-job", 0);
         if first && notify.hwnd != 0 {
             // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
             let _ = unsafe { PostMessageW(Some(HWND(notify.hwnd as *mut _)), notify.msg, WPARAM(0), LPARAM(0)) };

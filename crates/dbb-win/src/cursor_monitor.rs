@@ -146,6 +146,9 @@ pub fn monitor_at<M>(rects: impl IntoIterator<Item = (M, i32, i32, i32, i32)>, x
 /// One-shot timer id of the trailing check, on the source's own window.
 const CHECK_TIMER: usize = 1;
 
+/// How many `WM_INPUT` messages the source has received (for the shell's `DBB_TRACE` wake-up counts).
+pub static WM_INPUT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct Inner {
     armed: Cell<bool>,
     delay_ms: u32,
@@ -166,6 +169,7 @@ unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     if let Some(inner) = inner {
         match msg {
             WM_INPUT => {
+                WM_INPUT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !inner.armed.replace(true) {
                     // SAFETY: our own window and timer id; a failure only means no check this time.
                     if unsafe { SetTimer(Some(hwnd), CHECK_TIMER, inner.delay_ms, None) } == 0 {

@@ -22,6 +22,7 @@ mod msgs;
 mod popup;
 mod settings_watch;
 mod top_bar;
+mod trace;
 
 use std::process::ExitCode;
 
@@ -126,6 +127,7 @@ fn main() -> ExitCode {
         // A guard that starts a second UI must see a failure, a user who double-clicked must not.
         return if matches!(mode, Mode::Guard(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS };
     };
+    trace::init();
     log::info!("dbb-shell starts ({mode:?}, {dev:?})");
     let code = match app::run(mode, dev) {
         Ok(code) => code,

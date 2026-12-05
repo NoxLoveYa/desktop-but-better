@@ -13,7 +13,7 @@
 //! between watchers.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc,
@@ -27,8 +27,8 @@ use windows::Win32::{
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            DispatchMessageW, GetAncestor, GetDesktopWindow, GetMessageW, PostThreadMessageW,
-            TranslateMessage, GA_PARENT, MSG, WM_APP, WM_QUIT,
+            DispatchMessageW, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+            PostThreadMessageW, TranslateMessage, GA_PARENT, MSG, WM_APP, WM_QUIT,
         },
     },
 };
@@ -133,9 +133,96 @@ pub struct EventStats {
 
 type Handler = Box<dyn FnMut(Event)>;
 
+/// Which windows the watcher hears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every window of the system (`EVENT_OBJECT_LOCATIONCHANGE` alone is hundreds of callbacks a second).
+    All,
+    /// The foreground change from everywhere; everything else (show, hide, destroy, cloak, minimise, location) only
+    /// from the thread of the foreground window. The hooks for that thread are made again at every foreground
+    /// change. For a watcher that cares about the foreground window alone (fullscreen detection).
+    Foreground,
+}
+
 thread_local! {
     /// The hook callback runs on the hook thread, so its state lives here.
     static STATE: RefCell<Option<(Handler, Arc<EventStats>)>> = const { RefCell::new(None) };
+    /// [`Scope::Foreground`]: the thread the scoped hooks listen to and the hooks.
+    static FOLLOW: RefCell<Option<Follow>> = const { RefCell::new(None) };
+    /// The watcher of this thread is a [`Scope::Foreground`] one.
+    static FOLLOW_MODE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The scoped hooks of a [`Scope::Foreground`] watcher.
+struct Follow {
+    scope: (u32, u32),
+    hooks: Vec<HWINEVENTHOOK>,
+}
+
+/// Event ranges that only the foreground thread's windows report to a [`Scope::Foreground`] watcher.
+const FOREGROUND_RANGES: [(u32, u32); 4] = [
+    (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+    (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+    (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+    (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+];
+
+/// (process id, thread id) of the thread that owns `h`.
+fn thread_scope(h: HWND) -> Option<(u32, u32)> {
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a live local the call writes through.
+    let tid = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (tid != 0 && pid != 0).then_some((pid, tid))
+}
+
+/// Hooks [`FOREGROUND_RANGES`] for the thread of `h` instead of the one heard so far (hook thread only). Does
+/// nothing when it is the same thread.
+fn follow_window(h: HWND) {
+    let Some(scope) = thread_scope(h) else { return };
+    FOLLOW.with(|f| {
+        let Ok(mut f) = f.try_borrow_mut() else { return };
+        if f.as_ref().is_some_and(|c| c.scope == scope) {
+            return;
+        }
+        if let Some(old) = f.take() {
+            unhook_all(&old.hooks);
+        }
+        let hooks: Vec<HWINEVENTHOOK> = FOREGROUND_RANGES
+            .iter()
+            .map(|&(lo, hi)| {
+                // SAFETY: as the hooks of `hook_thread`; the ids scope the hook to one thread.
+                unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), scope.0, scope.1, WINEVENT_OUTOFCONTEXT) }
+            })
+            .collect();
+        *f = Some(Follow { scope, hooks });
+    });
+}
+
+fn unhook_all(hooks: &[HWINEVENTHOOK]) {
+    for hook in hooks.iter().filter(|h| !h.0.is_null()) {
+        // SAFETY: the handle came from `SetWinEventHook` on this thread.
+        let _ = unsafe { UnhookWinEvent(*hook) };
+    }
+}
+
+/// Callbacks of all watchers of the process by event (system events `0x0000..0x0020`, object events `0x8000..0x8020`),
+/// for the shell's `DBB_TRACE` wake-up counts. Read with [`callback_counts`].
+static CALLBACKS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+
+fn callback_slot(event: u32) -> usize {
+    (event & 0x1F) as usize + if event >= 0x8000 { 32 } else { 0 }
+}
+
+/// How many callbacks each event had so far: `(event, count)` for the events that had any.
+pub fn callback_counts() -> Vec<(u32, u64)> {
+    CALLBACKS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let n = n.load(Ordering::Relaxed);
+            (n != 0).then_some(((if i >= 32 { 0x8000 } else { 0 }) | (i as u32 & 0x1F), n))
+        })
+        .collect()
 }
 
 /// True when `h` is a top-level window (its parent is the desktop).
@@ -157,6 +244,10 @@ unsafe extern "system" fn on_win_event(
     // Before anything else (`EnumWindows`, `GetAncestor` and the handler come later): the time the
     // callback was entered is what the animations count from.
     let at = qpc_100ns();
+    CALLBACKS[callback_slot(event)].fetch_add(1, Ordering::Relaxed);
+    if event == EVENT_SYSTEM_FOREGROUND && FOLLOW_MODE.with(Cell::get) {
+        follow_window(h);
+    }
     STATE.with(|s| {
         // The handler is already running (it pumped messages): drop the event.
         let Ok(mut s) = s.try_borrow_mut() else {
@@ -217,12 +308,21 @@ impl WinEventWatcher {
         H: FnMut(Event) + 'static,
         F: FnOnce() -> Result<H> + Send + 'static,
     {
+        Self::start_scoped(Scope::All, make_handler)
+    }
+
+    /// [`WinEventWatcher::start`] with a choice of which windows are heard ([`Scope`]).
+    pub fn start_scoped<H, F>(scope: Scope, make_handler: F) -> Result<Self>
+    where
+        H: FnMut(Event) + 'static,
+        F: FnOnce() -> Result<H> + Send + 'static,
+    {
         let stats = Arc::new(EventStats::default());
         let thread_stats = stats.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
         let thread = thread::Builder::new()
             .name("win-events".into())
-            .spawn(move || hook_thread(make_handler, thread_stats, ready_tx))
+            .spawn(move || hook_thread(scope, make_handler, thread_stats, ready_tx))
             .map_err(BackdropError::Thread)?;
         let thread_id = ready_rx
             .recv()
@@ -255,7 +355,7 @@ impl Drop for WinEventWatcher {
     }
 }
 
-fn hook_thread<H, F>(make_handler: F, stats: Arc<EventStats>, ready: mpsc::Sender<Result<u32>>)
+fn hook_thread<H, F>(scope: Scope, make_handler: F, stats: Arc<EventStats>, ready: mpsc::Sender<Result<u32>>)
 where
     H: FnMut(Event) + 'static,
     F: FnOnce() -> Result<H>,
@@ -268,7 +368,7 @@ where
         }
     };
     STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
-    let ranges = [
+    let all_ranges = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
         (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -276,6 +376,10 @@ where
         (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
     ];
+    let ranges: &[(u32, u32)] = match scope {
+        Scope::All => &all_ranges,
+        Scope::Foreground => &all_ranges[..1],
+    };
     let hooks: Vec<HWINEVENTHOOK> = ranges
         .iter()
         .map(|&(lo, hi)| {
@@ -287,16 +391,22 @@ where
         })
         .collect();
     let unhook = |hooks: &[HWINEVENTHOOK]| {
-        for hook in hooks.iter().filter(|h| !h.0.is_null()) {
-            // SAFETY: the handle came from `SetWinEventHook` on this thread.
-            let _ = unsafe { UnhookWinEvent(*hook) };
+        unhook_all(hooks);
+        if let Some(f) = FOLLOW.with(|f| f.borrow_mut().take()) {
+            unhook_all(&f.hooks);
         }
+        FOLLOW_MODE.with(|m| m.set(false));
     };
     if hooks.iter().any(|h| h.0.is_null()) {
         unhook(&hooks);
         STATE.with(|s| *s.borrow_mut() = None);
         let _ = ready.send(Err(BackdropError::Unsupported("SetWinEventHook failed")));
         return;
+    }
+    if scope == Scope::Foreground {
+        FOLLOW_MODE.with(|m| m.set(true));
+        // SAFETY: no preconditions.
+        follow_window(unsafe { GetForegroundWindow() });
     }
     // SAFETY: no preconditions.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
@@ -362,6 +472,29 @@ mod tests {
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(7));
         watcher.stop();
         watcher.stop();
+    }
+
+    #[test]
+    fn a_foreground_scoped_watcher_starts_takes_a_command_and_stops() {
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = WinEventWatcher::start_scoped(Scope::Foreground, move || {
+            Ok(move |event: Event| {
+                if let Event::Command(c) = event {
+                    let _ = tx.send(c);
+                }
+            })
+        })
+        .expect("hook thread");
+        watcher.post(9);
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(9));
+        watcher.stop();
+    }
+
+    #[test]
+    fn callback_slots_keep_system_and_object_events_apart() {
+        assert_ne!(callback_slot(EVENT_SYSTEM_FOREGROUND), callback_slot(0x8003));
+        assert_eq!(callback_slot(EVENT_OBJECT_LOCATIONCHANGE), 32 + 0x0B);
+        assert!(callback_slot(EVENT_OBJECT_UNCLOAKED) < 64);
     }
 
     #[test]

@@ -351,6 +351,7 @@ impl GlassWindow {
             match render.present() {
                 Ok(Outcome::Drawn) => {
                     self.presents += 1;
+                    crate::trace::count("present", 0);
                     log::debug!("glass window {:#x}: present #{}", self.hwnd(), self.presents);
                     return true;
                 }

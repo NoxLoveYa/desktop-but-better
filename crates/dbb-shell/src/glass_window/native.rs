@@ -104,6 +104,7 @@ fn arm_leave(hwnd: HWND) {
 
 /// The procedure of the input windows: [`default_proc`] plus the forwarding of mouse moves, buttons and leave.
 pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::trace::count("input", msg);
     let window = u64::from(hwnd.0 as usize as u32);
     match msg {
         WM_MOUSEMOVE => {
@@ -143,6 +144,7 @@ const CLASS_INPUT: PCWSTR = w!("DesktopButBetter.Input");
 
 /// The procedure of a window that does nothing special: never activates, paints nothing.
 pub unsafe extern "system" fn default_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::trace::count("barwnd", msg);
     match msg {
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         WM_ERASEBKGND => LRESULT(1),

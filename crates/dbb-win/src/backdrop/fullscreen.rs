@@ -1,9 +1,10 @@
 //! Fullscreen detection: is an app covering the glass's monitor? If so the glass switches to
 //! option B (DWM glass, no lens) and the mirror is suspended while the app runs.
 //!
-//! **Trigger: WinEvents, no polling.** A [`WinEventWatcher`] on a thread of its own: foreground
-//! change, show / hide / destroy, minimise, cloak, move / size end, and the location change of the
-//! window that is fullscreen or in the foreground. Anything else is dropped without a look.
+//! **Trigger: WinEvents, no polling.** A [`WinEventWatcher`] on a thread of its own ([`Scope::Foreground`]):
+//! the foreground change from everywhere, and show / hide / destroy, minimise, cloak and location change
+//! from the thread of the foreground window only, for the window that is fullscreen or in the foreground.
+//! Anything else is dropped without a look.
 //!
 //! **Decision: a rectangle test on the foreground window**, not `SHQueryUserNotificationState`: that
 //! call has no monitor parameter (a game on a second monitor reads busy and would switch the bar of
@@ -24,7 +25,7 @@ use windows::Win32::{
 use super::{
     error::Result,
     geometry::Rect,
-    win_events::{Event, Kind, WinEventWatcher},
+    win_events::{Event, Kind, Scope, WinEventWatcher},
     windows_set::{class_name, frame_bounds, window_rect},
 };
 use crate::{
@@ -91,17 +92,17 @@ pub fn current(monitor: &MonitorInfo, ignore: &[isize]) -> Option<App> {
     is_fullscreen_window(frame, Rect::of_monitor(monitor), style, ex).then_some(App { hwnd: h, class })
 }
 
-/// True for the events that can change the answer. A location change only counts for the window
-/// that is fullscreen or in the foreground.
+/// True for the events that can change the answer: a foreground change, or any other change of the window
+/// that is fullscreen or in the foreground (a child object of another window cannot change the rule).
 fn relevant(kind: Kind, hwnd_of_event: isize, candidate: Option<isize>) -> bool {
     match kind {
-        Kind::Location => {
+        Kind::Foreground => true,
+        Kind::Reorder => false,
+        _ => {
             // SAFETY: no preconditions.
             candidate == Some(hwnd_of_event)
                 || unsafe { GetForegroundWindow() }.0 as isize == hwnd_of_event
         }
-        Kind::Reorder => false,
-        _ => true,
     }
 }
 
@@ -128,23 +129,40 @@ impl FullscreenWatcher {
         ignore: Vec<isize>,
         on_change: impl Fn(FullscreenChange) + Send + 'static,
     ) -> Result<Self> {
-        let watcher = WinEventWatcher::start(move || {
-            let mut state: Option<isize> = current(&monitor, &ignore).map(|a| a.hwnd);
+        Self::start_many(vec![monitor], ignore, on_change)
+    }
+
+    /// One watcher (one thread) for several monitors: `on_change` runs when the answer of any of them flips,
+    /// with the new state of that monitor.
+    ///
+    /// The hooks hear the foreground window alone ([`Scope::Foreground`]): the rule is about the foreground
+    /// window, so a system-wide hook for show, hide, location and the rest only costs wake-ups.
+    pub fn start_many(
+        monitors: Vec<MonitorInfo>,
+        ignore: Vec<isize>,
+        on_change: impl Fn(FullscreenChange) + Send + 'static,
+    ) -> Result<Self> {
+        let watcher = WinEventWatcher::start_scoped(Scope::Foreground, move || {
+            let mut states: Vec<Option<isize>> =
+                monitors.iter().map(|m| current(m, &ignore).map(|a| a.hwnd)).collect();
             Ok(move |event: Event| {
                 let Event::Window { kind, hwnd: h, .. } = event else {
                     return;
                 };
-                if !relevant(kind, h, state) {
+                // The fullscreen window of any monitor, or the foreground window, is the candidate of this event.
+                if !states.iter().any(|s| relevant(kind, h, *s)) {
                     return;
                 }
-                let now = current(&monitor, &ignore).map(|a| a.hwnd);
-                let changed = now.is_some() != state.is_some();
-                state = now;
-                if changed {
-                    on_change(FullscreenChange {
-                        on: now.is_some(),
-                        at: qpc_100ns(),
-                    });
+                for (monitor, state) in monitors.iter().zip(states.iter_mut()) {
+                    let now = current(monitor, &ignore).map(|a| a.hwnd);
+                    let changed = now.is_some() != state.is_some();
+                    *state = now;
+                    if changed {
+                        on_change(FullscreenChange {
+                            on: now.is_some(),
+                            at: qpc_100ns(),
+                        });
+                    }
                 }
             })
         })?;
@@ -213,7 +231,9 @@ mod tests {
     #[test]
     fn only_the_foreground_or_the_fullscreen_window_reports_a_move() {
         assert!(relevant(Kind::Foreground, 1, None));
-        assert!(relevant(Kind::Hide, 1, Some(2)));
+        // Another window's show or hide cannot change which window is in front.
+        assert!(!relevant(Kind::Hide, 1, Some(2)));
+        assert!(relevant(Kind::Hide, 2, Some(2)));
         assert!(!relevant(Kind::Reorder, 1, None));
         assert!(relevant(Kind::Location, 7, Some(7)));
         // 0x1 is no foreground window in this process and not the candidate.

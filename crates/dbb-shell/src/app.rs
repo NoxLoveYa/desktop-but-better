@@ -126,6 +126,11 @@ struct App {
 }
 
 unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_TIMER {
+        crate::trace::count("timer", wp.0 as u32);
+    } else {
+        crate::trace::count("msg", msg);
+    }
     match msg {
         WM_DISPLAYCHANGE => {
             msgs::post_monitors();
@@ -720,6 +725,12 @@ impl App {
     /// A bar or the dock asked for a menu: build it from the settings and the window model and open it.
     fn on_menu_open(&mut self) {
         let Some(pending) = crate::menus::take_pending() else { return };
+        // Titles of windows that are not in front are not followed event by event: read them now, for the window list.
+        if let Some(delta) = self.apps.as_mut().map(Tracker::refresh_titles) {
+            if delta.front {
+                self.sync_fronts();
+            }
+        }
         let model = self.apps.as_ref().map(Tracker::model);
         let Some(opened) = crate::menus::build(pending, &self.settings, model, env!("CARGO_PKG_VERSION")) else { return };
         let ctx = crate::menu::Context { host: &self.host, look: self.look() };
@@ -740,6 +751,7 @@ impl App {
 
     /// The settings folder changed: re-read the file and apply the difference (7.1).
     fn on_settings_signal(&mut self) {
+        crate::trace::count("settings-signal", 0);
         let Some(watch) = &self.watch else { return };
         let keys = watch.on_signal(&mut self.settings);
         self.apply_settings(&keys);
@@ -857,6 +869,11 @@ fn message_loop() {
             Some(i) if i < set.len() => &set[i].0,
             _ => &Wake::Messages,
         };
+        crate::trace::count("loop", match wake {
+            Wake::Messages => 0,
+            Wake::Settings => 1,
+            Wake::Guard => 2,
+        });
         match wake {
             Wake::Messages => {
                 if pump() {
