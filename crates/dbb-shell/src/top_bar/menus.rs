@@ -64,6 +64,12 @@ pub fn open_volume(anchor: Anchor) {
     popover::submit(popover::Request::Volume { anchor: below(&anchor) });
 }
 
+/// Click on the network item: the network popover, hung below the glyph. Opens on the app's next turn of the loop.
+pub fn open_network(anchor: Anchor) {
+    log::debug!("network popover requested under {:?} on {}", anchor.rect, anchor.device);
+    popover::submit(popover::Request::Network { anchor: below(&anchor) });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's.
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)
@@ -85,6 +91,13 @@ mod tests {
         let rect = Rect { left: 1640, top: 4, right: 1672, bottom: 28 };
         open_volume(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
         assert_eq!(popover::take_pending(), Some(popover::Request::Volume { anchor: popup::Anchor::Below(rect) }));
+    }
+
+    #[test]
+    fn the_network_popover_is_asked_for_under_the_network_glyph() {
+        let rect = Rect { left: 1670, top: 4, right: 1702, bottom: 28 };
+        open_network(Anchor { rect, device: r"\\.\DISPLAY1".into(), dpi: 96 });
+        assert_eq!(popover::take_pending(), Some(popover::Request::Network { anchor: popup::Anchor::Below(rect) }));
     }
 
     #[test]

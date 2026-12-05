@@ -199,6 +199,8 @@ pub struct TopBar {
     pub notification_icon: bool,
     /// The volume status item (speaker icon, wheel, popover) in the right group.
     pub volume: bool,
+    /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
+    pub network: bool,
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -289,6 +291,7 @@ impl Default for TopBar {
             window_title: true,
             notification_icon: true,
             volume: true,
+            network: true,
         }
     }
 }

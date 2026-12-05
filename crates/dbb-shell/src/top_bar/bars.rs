@@ -58,23 +58,26 @@ const WALLPAPER_RETRY_MS: u32 = 1500;
 const TEXT_NAME: usize = 0;
 const TEXT_TITLE: usize = 1;
 const TEXT_CLOCK: usize = 2;
-/// Quad slots 0 to 4 are the plates, in [`ITEMS`] order.
-const QUAD_LOGO: usize = 5;
-const QUAD_BELL: usize = 6;
-const QUAD_LOGO_SHADOW: usize = 7;
-const QUAD_BELL_SHADOW: usize = 8;
-const QUAD_VOLUME: usize = 9;
-const QUAD_VOLUME_SHADOW: usize = 10;
+/// Quad slots 0 to 5 are the plates, in [`ITEMS`] order.
+const QUAD_LOGO: usize = 6;
+const QUAD_BELL: usize = 7;
+const QUAD_LOGO_SHADOW: usize = 8;
+const QUAD_BELL_SHADOW: usize = 9;
+const QUAD_VOLUME: usize = 10;
+const QUAD_VOLUME_SHADOW: usize = 11;
+const QUAD_NETWORK: usize = 12;
+const QUAD_NETWORK_SHADOW: usize = 13;
 const IMAGE_LOGO: usize = 0;
 const IMAGE_BELL: usize = 1;
 const IMAGE_VOLUME: usize = 2;
+const IMAGE_NETWORK: usize = 3;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
 /// The soft shadow of the text; the glyphs get the same shift as a hard copy.
 const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
 
-const ITEMS: [Item; 5] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume];
+const ITEMS: [Item; 6] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
@@ -121,13 +124,16 @@ enum Action {
     Calendar,
     Notifications,
     VolumePopover,
+    NetworkPopover,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
-/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover (M3).
+/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover and the network glyph
+/// the network popover (M3).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
+        (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
         (Button::Right, Item::Logo) => Some(Action::DbbMenu),
         (Button::Left, Item::AppName) => Some(Action::AppMenu),
@@ -156,6 +162,9 @@ struct GlyphPx {
     volume: u32,
     /// The speaker the volume image holds (its size is `volume`): another variant is rasterised again.
     volume_glyph: Option<Glyph>,
+    network: u32,
+    /// The glyph the network image holds (its size is `network`): another one is rasterised again.
+    network_glyph: Option<Glyph>,
 }
 
 struct BarState {
@@ -185,6 +194,8 @@ pub struct TopBars {
     volume: Option<Glyph>,
     /// The wheel's leftover over the volume item (a high-precision wheel sends parts of a notch).
     wheel: volume::Wheel,
+    /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
+    network: Option<Glyph>,
     /// A wallpaper worker is running.
     sampling: bool,
     /// Another read was asked for while the worker ran.
@@ -225,7 +236,7 @@ impl TopBars {
         }
         st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
-        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
+        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
         arm_clock(settings);
         placed
     }
@@ -244,7 +255,7 @@ impl TopBars {
     pub fn refresh(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         for bar in bars {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
             }
         }
     }
@@ -254,7 +265,7 @@ impl TopBars {
     pub fn refresh_of(&mut self, bars: &mut [BarWindow], settings: &Settings, only: &[isize]) {
         for bar in bars.iter_mut().filter(|b| only.contains(&b.hwnd())) {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), self.volume, self.network);
             }
         }
     }
@@ -405,7 +416,7 @@ impl TopBars {
         let device = device.clone();
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), self.volume);
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), self.volume, self.network);
             }
         }
         if let Some((Item::Volume, delta)) = outcome.wheel {
@@ -445,6 +456,16 @@ impl TopBars {
         }
     }
 
+    /// The connection or the Wi-Fi signal changed (or the setting did): the glyph is chosen again, and the bars are drawn
+    /// again only when it differs from the one shown.
+    pub fn on_network(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let view = if settings.top_bar.network { crate::network::glyph_for(&dbb_win::network::state()) } else { None };
+        if view != self.network {
+            self.network = view;
+            self.refresh(bars, settings);
+        }
+    }
+
     fn run(&mut self, a: Action, device: &str, item: Item) {
         let owner = msgs::app_hwnd();
         match a {
@@ -456,7 +477,7 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover => {
+            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover => {
                 let Some(st) = self.states.get(device) else { return };
                 let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
                 let anchor = Anchor {
@@ -473,6 +494,7 @@ impl TopBars {
                     (Action::DbbMenu, _) => menus::open_dbb_menu(anchor, owner),
                     (Action::Calendar, _) => menus::open_calendar(anchor),
                     (Action::VolumePopover, _) => menus::open_volume(anchor),
+                    (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
                     _ => {}
                 }
@@ -485,7 +507,7 @@ impl TopBars {
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
 /// the window with the mouse areas of the items.
-fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, volume: Option<Glyph>) {
+fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, volume: Option<Glyph>, network: Option<Glyph>) {
     let Some(g) = st.geometry else { return };
     let (name, title) = compose::left_text(front.map(|f| f.name.as_str()), front.map(|f| f.title.as_str()), settings.top_bar.window_title);
     let inputs = Inputs {
@@ -497,6 +519,7 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         clock: clock_text.to_string(),
         bell: settings.top_bar.notification_icon,
         volume,
+        network,
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -611,6 +634,14 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     }
     let (which, rect) = frame.volume.map_or((Glyph::Speaker0, None), |(rect, g)| (g, Some(rect)));
     glyph_quads(glass, which, rect, (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW), &mut glyphs.volume, colour, glyph_shadow);
+    // The network glyph changes with the connection and the signal, as the speaker does with the level.
+    let connection = frame.network.map(|(_, g)| g);
+    if glyphs.network_glyph != connection {
+        glyphs.network = 0;
+        glyphs.network_glyph = connection;
+    }
+    let (which, rect) = frame.network.map_or((Glyph::NetworkOff, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(glass, which, rect, (IMAGE_NETWORK, QUAD_NETWORK, QUAD_NETWORK_SHADOW), &mut glyphs.network, colour, glyph_shadow);
 }
 
 // --- timers -----------------------------------------------------------------------------------------------------------
@@ -662,19 +693,23 @@ mod tests {
         assert_eq!(action(Right, Item::Bell), None);
         assert_eq!(action(Left, Item::Volume), Some(Action::VolumePopover));
         assert_eq!(action(Right, Item::Volume), None);
+        assert_eq!(action(Left, Item::Network), Some(Action::NetworkPopover));
+        assert_eq!(action(Right, Item::Network), None);
     }
 
     #[test]
     fn every_item_has_its_own_plate_and_the_slots_do_not_overlap() {
         // The plates take the quad slots 0.. in the order of ITEMS; the glyphs and their shadows come after them.
-        let glyph_slots = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_VOLUME_SHADOW];
+        let glyph_slots = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_VOLUME_SHADOW, QUAD_NETWORK, QUAD_NETWORK_SHADOW];
         assert!(glyph_slots.iter().all(|s| *s >= ITEMS.len()));
         for (i, a) in glyph_slots.iter().enumerate() {
             assert!(glyph_slots[i + 1..].iter().all(|b| a != b));
         }
-        assert!(ITEMS.contains(&Item::Volume));
-        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME];
-        assert!(images[0] != images[1] && images[1] != images[2] && images[0] != images[2]);
+        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network));
+        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK];
+        for (i, a) in images.iter().enumerate() {
+            assert!(images[i + 1..].iter().all(|b| a != b));
+        }
     }
 
     #[test]

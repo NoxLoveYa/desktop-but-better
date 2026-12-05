@@ -85,11 +85,27 @@ pub enum Glyph {
     Speaker3,
     /// A loudspeaker with a cross (muted).
     SpeakerMuted,
+    /// A Wi-Fi dot without arcs (the network item, connected, no signal).
+    Wifi0,
+    /// A Wi-Fi dot with one arc.
+    Wifi1,
+    /// A Wi-Fi dot with two arcs.
+    Wifi2,
+    /// A Wi-Fi dot with three arcs.
+    Wifi3,
+    /// A box over a bar over three boxes (a wired connection).
+    Ethernet,
+    /// The Wi-Fi fan crossed out (no connection).
+    NetworkOff,
+    /// A globe with an exclamation badge (connected, no internet).
+    NoInternet,
+    /// A padlock (a secured Wi-Fi network).
+    Lock,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 34] = [
+    pub const ALL: [Glyph; 42] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -124,6 +140,14 @@ impl Glyph {
         Self::Speaker2,
         Self::Speaker3,
         Self::SpeakerMuted,
+        Self::Wifi0,
+        Self::Wifi1,
+        Self::Wifi2,
+        Self::Wifi3,
+        Self::Ethernet,
+        Self::NetworkOff,
+        Self::NoInternet,
+        Self::Lock,
     ];
 }
 
