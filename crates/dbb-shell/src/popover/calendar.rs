@@ -676,19 +676,22 @@ impl Content for Calendar {
                 }
             }
             Event::MouseDown { x, y, primary } => {
-                self.pressed = self.target_at(x, y).filter(|_| primary);
-                // The plate takes its pressed colour.
-                changed |= self.pressed.is_some();
+                let before = self.pressed;
+                // A day does nothing on a click: it keeps its hover plate, with no pressed colour.
+                self.pressed = self.target_at(x, y).filter(|t| primary && !matches!(t, Target::Day(..)));
+                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
+                changed |= self.pressed.is_some() || before.is_some();
             }
             Event::MouseUp { x, y, primary } => {
-                if let Some(pressed) = self.pressed.take().filter(|_| primary) {
-                    // The pressed plate goes back to the hover one.
+                if let Some(pressed) = self.pressed.take() {
+                    // The pressed plate goes back to the hover one, whatever the button.
                     changed = true;
-                    if self.target_at(x, y) == Some(pressed) {
+                    if primary && self.target_at(x, y) == Some(pressed) {
                         changed |= self.activate(pressed);
                     }
                 }
             }
+            Event::CaptureLost => changed |= self.pressed.take().is_some(),
             Event::Key(vk) => match vk {
                 VK_ESCAPE => close = true,
                 VK_LEFT | VK_UP | VK_PRIOR => changed |= self.state.step(-1),
@@ -1135,6 +1138,14 @@ mod tests {
         c.event(Event::MouseDown { x: px_, y: py_, primary: false });
         assert!(!c.event(Event::MouseUp { x: px_, y: py_, primary: false }).redraw, "only the primary button clicks");
         assert_eq!(c.state.shown, m(2026, 12));
+        // The pressed plate never stays: the other button's release and a lost capture both clear it.
+        c.event(Event::MouseDown { x: px_, y: py_, primary: true });
+        assert!(c.event(Event::MouseUp { x: px_, y: py_, primary: false }).redraw);
+        assert_eq!((c.pressed, c.state.shown), (None, m(2026, 12)), "the other button does not click");
+        c.event(Event::MouseDown { x: px_, y: py_, primary: true });
+        assert!(c.event(Event::CaptureLost).redraw);
+        assert_eq!(c.pressed, None);
+        assert!(!c.event(Event::CaptureLost).redraw);
     }
 
     #[test]
@@ -1168,16 +1179,17 @@ mod tests {
         assert_eq!(l.target_at(l.w - l.pad, l.grid_y + 5), None, "right of the grid");
         assert_eq!(l.target_at(l.pad + 5, l.grid_y - 1), None, "the weekday names are no target");
         assert_eq!(l.target_at(l.pad + 5, l.grid_y + ROWS as i32 * l.row_h), None, "below the grid");
-        // Hover, press, release: lights, goes stronger, goes back; the month does not move.
+        // Hover, press, release: lights and stays the hover plate (a day does nothing, so it never goes "pressed"); the
+        // month does not move.
         let (x, y) = {
             let [cx, cy] = l.cell(2, 3).centre();
             (c.glass.left + cx as i32, c.glass.top + cy as i32)
         };
         assert!(c.event(Event::MouseMove { x, y }).redraw);
         assert_eq!(c.hover, Some(target(2, 3)));
-        assert!(c.event(Event::MouseDown { x, y, primary: true }).redraw);
-        assert_eq!(c.pressed, Some(target(2, 3)));
-        assert!(c.event(Event::MouseUp { x, y, primary: true }).redraw);
+        assert!(!c.event(Event::MouseDown { x, y, primary: true }).redraw, "no pressed colour on a day");
+        assert_eq!(c.pressed, None);
+        assert!(!c.event(Event::MouseUp { x, y, primary: true }).redraw);
         assert_eq!((c.pressed, c.state.shown), (None, m(2026, 12)));
         // The buttons keep their own boxes where they overlap nothing of the grid.
         assert_eq!(l.target_at(l.rect(Target::Next).x + 1, l.rect(Target::Next).y + 1), Some(Target::Next));

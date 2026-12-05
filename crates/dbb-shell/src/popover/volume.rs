@@ -516,9 +516,11 @@ impl Content for Volume {
                 }
             }
             Event::MouseDown { x, y, primary } => {
-                self.pressed = self.target_at(x, y).filter(|_| primary);
-                // The plate takes its pressed colour.
-                changed |= self.pressed.is_some();
+                let before = self.pressed;
+                // A device row does nothing on a click: it keeps its hover plate, with no pressed colour.
+                self.pressed = self.target_at(x, y).filter(|t| primary && !matches!(t, Target::Device(_)));
+                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
+                changed |= self.pressed.is_some() || before.is_some();
                 if self.pressed == Some(Target::Track) {
                     self.dragging = true;
                     self.focus = Some(Target::Track);
@@ -532,10 +534,10 @@ impl Content for Volume {
                     self.dragging = false;
                     changed = true;
                 }
-                if let Some(pressed) = self.pressed.take().filter(|_| primary) {
-                    // The pressed plate goes back to the hover one.
+                if let Some(pressed) = self.pressed.take() {
+                    // The pressed plate goes back to the hover one, whatever the button.
                     changed = true;
-                    if self.target_at(x, y) == Some(pressed) {
+                    if primary && self.target_at(x, y) == Some(pressed) {
                         match pressed {
                             Target::Mute => changed |= self.toggle_mute(),
                             Target::Settings => return self.open_settings(),
@@ -543,6 +545,10 @@ impl Content for Volume {
                         }
                     }
                 }
+            }
+            // Nobody will release the button: the press and the slider drag end here.
+            Event::CaptureLost => {
+                changed |= self.pressed.take().is_some() | std::mem::take(&mut self.dragging);
             }
             Event::Key(vk) => match vk {
                 VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
@@ -849,17 +855,38 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_a_device_row_only_draws_its_plate() {
+    fn a_press_on_a_device_row_keeps_the_hover_plate_and_does_nothing() {
         let mut v = popover(0.4, false);
         let row = v.layout.devices[1];
         let (x, y) = screen(&v, row);
         assert!(v.event(Event::MouseMove { x, y }).redraw);
         assert_eq!(v.hover, Some(Target::Device(1)));
-        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw, "the pressed plate");
+        assert!(!v.event(Event::MouseDown { x, y, primary: true }).redraw, "no pressed colour on a row that does nothing");
+        assert_eq!(v.pressed, None);
         let r = v.event(Event::MouseUp { x, y, primary: true });
-        assert!(r.redraw && !r.close, "the hover plate again");
+        assert!(!r.redraw && !r.close);
         assert!(calls().is_empty());
         assert_eq!((v.state.percent(), v.state.muted), (40, false));
+    }
+
+    #[test]
+    fn a_press_never_stays_drawn_after_any_button_up_and_a_lost_capture_ends_a_drag() {
+        let mut v = popover(0.4, false);
+        let (x, y) = screen(&v, v.layout.settings);
+        v.event(Event::MouseDown { x, y, primary: true });
+        let r = v.event(Event::MouseUp { x, y, primary: false });
+        assert!(r.redraw && !r.close);
+        assert_eq!(v.pressed, None, "the other button's release clears the plate");
+        // A drag on the slider: the capture goes, the button-up never comes.
+        let (tx, ty) = at_track(&v, 75);
+        v.event(Event::MouseDown { x: tx, y: ty, primary: true });
+        assert!(v.dragging);
+        calls();
+        assert!(v.event(Event::CaptureLost).redraw);
+        assert!(!v.dragging && v.pressed.is_none());
+        v.event(Event::MouseMove { x: v.glass.left - 300, y: v.glass.bottom + 50 });
+        assert!(calls().is_empty(), "the thumb no longer follows the pointer");
+        assert!(!v.event(Event::CaptureLost).redraw);
     }
 
     #[test]

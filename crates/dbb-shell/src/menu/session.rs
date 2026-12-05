@@ -229,6 +229,8 @@ impl Content for Menu {
             Event::Char(c) if c.is_alphanumeric() => self.nav.char(c),
             Event::Char(_) | Event::Wheel { .. } => Out::Idle,
             Event::Timer => self.nav.fire_pending(),
+            // The button-up of a press in progress will not come: the plate goes back to the hover one.
+            Event::CaptureLost => self.pressed.take().map_or(Out::Idle, |_| Out::Changed),
         };
         self.reply(out)
     }
@@ -367,6 +369,18 @@ mod tests {
         let r = m.event(Event::MouseUp { x: x2, y: y2, primary: true });
         assert!(r.redraw && !r.close);
         assert!(m.pressed.is_none());
+    }
+
+    #[test]
+    fn a_lost_capture_lets_a_press_go() {
+        let mut m = menu();
+        let (x, y) = centre(&m, 0, 1);
+        m.event(Event::MouseDown { x, y, primary: true });
+        assert!(m.pressed.is_some());
+        let r = m.event(Event::CaptureLost);
+        assert!(r.redraw && !r.close);
+        assert!(m.pressed.is_none() && m.picked.is_none());
+        assert!(!m.event(Event::CaptureLost).redraw, "nothing pressed, nothing to draw");
     }
 
     #[test]

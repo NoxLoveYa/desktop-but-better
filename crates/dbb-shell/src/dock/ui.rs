@@ -34,7 +34,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE},
-        WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer},
+        WindowsAndMessaging::{IsWindow, KillTimer, PostMessageW, SetTimer},
     },
 };
 
@@ -250,13 +250,30 @@ impl Shared {
     /// but its front windows of the monitors are news (a window closed from a dock menu while a menu of ours has the
     /// focus), and the same reading twice changes nothing.
     fn take_front(&mut self, front: dodge::Fronts) -> bool {
+        self.take_front_with(front, window_exists)
+    }
+
+    /// [`take_front`](Self::take_front) with the test for "this window still exists" given (the tests have no window).
+    /// The stored foreground is dropped, as a `Clear` focus that is nowhere, when its window is gone: it was closed
+    /// while a window of ours had the focus, and its frame must not go on covering a dock.
+    fn take_front_with(&mut self, front: dodge::Fronts, exists: impl Fn(isize) -> bool) -> bool {
         if front.foreground == dodge::Front::Keep {
             // Before the first real reading the docks have nothing to judge.
-            if self.front.foreground == dodge::Front::Keep || front.behind == self.front.behind {
+            if self.front.foreground == dodge::Front::Keep {
                 return false;
             }
-            self.front.behind = front.behind;
-            return true;
+            let mut changed = false;
+            if self.front.window != 0 && !exists(self.front.window) {
+                self.front.foreground = dodge::Front::Clear;
+                self.front.window = 0;
+                self.front.clear_at = None;
+                changed = true;
+            }
+            if front.behind != self.front.behind {
+                self.front.behind = front.behind;
+                changed = true;
+            }
+            return changed;
         }
         if front == self.front {
             return false;
@@ -286,6 +303,12 @@ pub struct DockUi {
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
     timer_at: Option<Instant>,
+}
+
+/// The window `h` still exists.
+fn window_exists(h: isize) -> bool {
+    // SAFETY: a plain call with a handle by value; a stale handle fails.
+    unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()
 }
 
 /// The view of the bar `bar` and that bar, for every view that has one.
@@ -1859,6 +1882,26 @@ mod tests {
         // Before the first real reading there is nothing to judge.
         let mut fresh = shared(&[]);
         assert!(!fresh.take_front(dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Keep) }));
+    }
+
+    #[test]
+    fn a_foreground_window_that_was_closed_under_a_menu_stops_covering_the_dock() {
+        let mut sh = shared(&[]);
+        let frame = Rect { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let w = dodge::Fronts { window: 0x77, ..dodge::Fronts::window(frame) };
+        assert!(sh.take_front_with(w.clone(), |_| true));
+        // A menu of ours has the focus; the window is still there: nothing changes.
+        assert!(!sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |h| h == 0x77));
+        assert_eq!(sh.front, w);
+        // The window was closed (from a dock menu): the stored foreground is dropped and the docks judge again.
+        assert!(sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false));
+        assert_eq!(sh.front, dodge::Fronts::of(dodge::Front::Clear), "no cover, no place, no window to ask about again");
+        assert!(!sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false), "dropped once");
+        // A reading without a handle (a window that was never asked about) is never dropped.
+        let mut other = shared(&[]);
+        assert!(other.take_front_with(dodge::Fronts::window(frame), |_| false));
+        assert!(!other.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false));
+        assert_eq!(other.front, dodge::Fronts::window(frame));
     }
 
     #[test]

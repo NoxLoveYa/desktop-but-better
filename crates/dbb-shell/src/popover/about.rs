@@ -237,19 +237,21 @@ impl Content for About {
                 }
             }
             Event::MouseDown { x, y, primary } => {
+                let before = self.pressed;
                 self.pressed = self.link_at(x, y).filter(|_| primary);
-                // The plate takes its pressed colour.
-                changed = self.pressed.is_some();
+                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
+                changed = self.pressed.is_some() || before.is_some();
             }
             Event::MouseUp { x, y, primary } => {
-                if let Some(pressed) = self.pressed.take().filter(|_| primary) {
-                    // The pressed plate goes back to the hover one.
+                if let Some(pressed) = self.pressed.take() {
+                    // The pressed plate goes back to the hover one, whatever the button.
                     changed = true;
-                    if self.link_at(x, y) == Some(pressed) {
+                    if primary && self.link_at(x, y) == Some(pressed) {
                         return self.activate(pressed);
                     }
                 }
             }
+            Event::CaptureLost => changed = self.pressed.take().is_some(),
             Event::Key(vk) => match vk {
                 VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
                 VK_DOWN | VK_TAB => {
@@ -433,6 +435,22 @@ mod tests {
         assert_eq!(a.pressed, None);
         assert!(opened().is_empty());
         assert!(!a.event(Event::MouseDown { x, y, primary: false }).redraw, "a secondary button draws nothing");
+    }
+
+    #[test]
+    fn a_press_never_stays_drawn_after_any_button_up_or_a_lost_capture() {
+        let mut a = about(None);
+        let (x, y) = centre(&a, 0);
+        a.event(Event::MouseDown { x, y, primary: true });
+        // The other button's release ends the press too: the plate goes back to the hover one.
+        let r = a.event(Event::MouseUp { x, y, primary: false });
+        assert!(r.redraw && !r.close);
+        assert_eq!(a.pressed, None);
+        // The capture is lost while pressed: nothing will release it.
+        a.event(Event::MouseDown { x, y, primary: true });
+        assert!(a.event(Event::CaptureLost).redraw);
+        assert_eq!(a.pressed, None);
+        assert!(!a.event(Event::CaptureLost).redraw, "nothing pressed, nothing to draw");
     }
 
     #[test]

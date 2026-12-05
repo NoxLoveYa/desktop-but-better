@@ -58,11 +58,17 @@ impl Default for LandingProbe {
 }
 
 impl LandingProbe {
-    /// Waits for the first mirror frame at or after `posted_at`. Replaces an arm that was not used.
-    /// `posted_at` must be above 0.
+    /// Waits for the first mirror frame at or after `posted_at`. Replaces an arm that was not used, and forgets the
+    /// sample it left. `posted_at` must be above 0.
     pub fn arm(&self, tick_at: i64, posted_at: i64) {
+        // Disarmed first: the capture thread that is in `on_frame` with the old arm loses its disarming race and
+        // cannot pair the old `posted_at` with the new `tick_at`, and a sample it stores later for the old tick is
+        // caught by its own `tick_at` check.
+        self.posted_at.store(0, Ordering::Release);
+        // A sample of the previous arm that nobody took is not the landing of this one.
+        self.result.store(NONE, Ordering::Relaxed);
         self.tick_at.store(tick_at, Ordering::Relaxed);
-        // Release: the capture thread that sees `posted_at` sees `tick_at` too.
+        // Release: the capture thread that sees `posted_at` sees `tick_at` (and the cleared result) too.
         self.posted_at.store(posted_at.max(1), Ordering::Release);
     }
 
@@ -191,6 +197,19 @@ mod tests {
         p.arm(120 * MS, 124 * MS);
         p.on_frame(125 * MS, 0);
         assert_eq!(p.take(), Some(5 * MS), "counted from the second tick");
+    }
+
+    #[test]
+    fn a_new_arm_forgets_the_sample_of_the_old_one() {
+        let p = LandingProbe::default();
+        p.arm(100 * MS, 104 * MS);
+        p.on_frame(105 * MS, 0);
+        // The sample waits to be taken; the tracker arms again first (a tick that took none).
+        p.arm(120 * MS, 124 * MS);
+        assert!(p.is_armed());
+        assert_eq!(p.take(), None, "the old landing is not the new arm's");
+        p.on_frame(127 * MS, 0);
+        assert_eq!(p.take(), Some(7 * MS));
     }
 
     #[test]

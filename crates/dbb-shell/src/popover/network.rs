@@ -535,22 +535,24 @@ impl Content for Network {
                 }
             }
             Event::MouseDown { x, y, primary } => {
+                let before = self.pressed.is_some();
                 self.pressed = self.target_at(x, y).filter(|_| primary).map(|t| (t, key_of(&self.state.networks, t)));
-                // The plate takes its pressed colour.
-                changed |= self.pressed.is_some();
+                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
+                changed |= self.pressed.is_some() || before;
             }
             Event::MouseUp { x, y, primary } => {
-                if let Some((pressed, key)) = self.pressed.take().filter(|_| primary) {
-                    // The pressed plate goes back to the hover one.
+                if let Some((pressed, key)) = self.pressed.take() {
+                    // The pressed plate goes back to the hover one, whatever the button.
                     changed = true;
                     // The same row and the same network: a re-sort between the press and the release cancels the click.
                     let up = self.target_at(x, y);
-                    if up == Some(pressed) && up.and_then(|t| key_of(&self.state.networks, t)) == key {
+                    if primary && up == Some(pressed) && up.and_then(|t| key_of(&self.state.networks, t)) == key {
                         let reply = self.activate(pressed);
                         return Reply { redraw: true, ..reply };
                     }
                 }
             }
+            Event::CaptureLost => changed |= self.pressed.take().is_some(),
             Event::Key(vk) => match vk {
                 VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
                 VK_TAB | VK_DOWN | VK_UP => {
@@ -957,6 +959,19 @@ mod tests {
         assert!(v.pressed.is_none() && calls().is_empty());
         // A secondary button draws nothing.
         assert!(!v.event(Event::MouseDown { x, y, primary: false }).redraw);
+    }
+
+    #[test]
+    fn a_press_never_stays_drawn_after_any_button_up_or_a_lost_capture() {
+        let mut v = popover(wifi_state(three()));
+        let (x, y) = screen(&v, v.layout.rows[1]);
+        v.event(Event::MouseDown { x, y, primary: true });
+        let r = v.event(Event::MouseUp { x, y, primary: false });
+        assert!(r.redraw && !r.close && v.pressed.is_none(), "the other button's release clears the plate, no connect");
+        v.event(Event::MouseDown { x, y, primary: true });
+        assert!(v.event(Event::CaptureLost).redraw);
+        assert!(v.pressed.is_none() && calls().is_empty());
+        assert!(!v.event(Event::CaptureLost).redraw);
     }
 
     #[test]

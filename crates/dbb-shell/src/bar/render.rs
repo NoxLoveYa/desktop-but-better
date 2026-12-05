@@ -129,10 +129,12 @@ pub fn top_bar_look(look: Look, background_opacity: u32) -> Look {
 /// `glass.*` settings give the same glass everywhere (`base_params` is the one mapping to the glass parameters). The one
 /// difference is the scheme under `glass.scheme = auto`: in refraction the dock's scheme follows the luma of the backdrop
 /// under it, not the Windows theme, and a popup (option B, which cannot read its backdrop) takes the scheme the dock is
-/// showing at that moment instead of the theme's, so it is not a light grey frost over a dock that went dark.
+/// showing at that moment instead of the theme's, so it is not a light grey frost over a dock that went dark. The dock's
+/// scheme is rounded to 0 or 1 (a popup opened in the middle of a cross-fade would be half grey, and the app would draw
+/// it again at every 16 ms step): the popup changes once, when the fade passes the middle.
 pub fn popup_look(look: Look, dock: Option<&Look>) -> Look {
     match dock {
-        Some(dock) if look.scheme_auto && look.paint == Paint::Glass => Look { scheme: dock.scheme, ..look },
+        Some(dock) if look.scheme_auto && look.paint == Paint::Glass => Look { scheme: if dock.scheme < 0.5 { 0.0 } else { 1.0 }, ..look },
         _ => look,
     }
 }
@@ -241,6 +243,10 @@ mod tests {
         assert_eq!(Look { scheme: l.scheme, ..popup }, l, "only the scheme differs");
         // No dock: the theme's scheme.
         assert_eq!(popup_look(l, None), l);
+        // A dock in the middle of a cross-fade: the popup is never a half grey, it takes the nearer end.
+        assert_eq!(popup_look(l, Some(&Look { scheme: 0.3, ..l })).scheme, 0.0);
+        assert_eq!(popup_look(l, Some(&Look { scheme: 0.7, ..l })).scheme, 1.0);
+        assert_eq!(popup_look(l, Some(&Look { scheme: 0.5, ..l })).scheme, 1.0);
         // A fixed scheme is not touched, nor is a tint or high contrast.
         let fixed = look(&glass(Scheme::Light), &Env::default());
         assert_eq!(popup_look(fixed, Some(&dock)), fixed);

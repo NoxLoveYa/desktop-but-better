@@ -106,6 +106,10 @@ pub struct Behind {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Fronts {
     pub foreground: Front,
+    /// The handle of the foreground window when `foreground` is a [`Front::Window`], else 0 (also in readings made
+    /// without a system call, the tests'). A later `Keep` reading asks whether it still exists: a window closed while a
+    /// menu of ours had the focus must not go on covering the dock.
+    pub window: isize,
     /// Where a [`Front::Clear`] focus is (the Start flyout, a taskbar): the docks on the monitors it touches are shown.
     /// `None` (the desktop, a window that is minimised, hidden or cloaked): the focus says nothing about a monitor.
     pub clear_at: Option<Rect>,
@@ -131,7 +135,7 @@ pub fn assemble(f: &Facts, behind: Vec<Behind>) -> Fronts {
     let foreground = classify(f);
     // The desktop windows span every monitor: their frame says nothing about where the focus is.
     let clear_at = (foreground == Front::Clear && f.on_screen && !matches!(f.class, "Progman" | "WorkerW")).then_some(f.frame).flatten();
-    Fronts { foreground, clear_at, behind }
+    Fronts { foreground, window: 0, clear_at, behind }
 }
 
 /// Does the front window of the dock's monitor cover the dock whose glass is `glass` (screen pixels, at rest, not
@@ -168,25 +172,26 @@ fn shown(h: isize) -> Shown {
     }
 }
 
-/// The front window of each monitor that has one, as the apps model says ([`Model::front_on`](crate::apps::Model::front_on)):
-/// `monitors` pairs a monitor's rectangle with the handle of its front window. One query per monitor, and no walk of the
-/// z-order: an always-on-top window (picture in picture, a sticky note) is the front of a monitor only when it was the
-/// last one active there. A window that is no longer on the screen, or has no frame, is no front.
-fn behind_of(monitors: &[(Rect, Option<isize>)]) -> Vec<Behind> {
-    monitors
-        .iter()
-        .filter_map(|&(monitor, front)| {
-            let s = shown(front?);
-            s.on_screen.then_some(s.frame).flatten().map(|frame| Behind { monitor, frame })
-        })
-        .collect()
+/// The frame of `h` when it is on the screen (visible, not minimised, not cloaked) and has one.
+fn on_screen_frame(h: isize) -> Option<Rect> {
+    let s = shown(h);
+    s.on_screen.then_some(s.frame).flatten()
+}
+
+/// The front window of each monitor that has one, as the apps model says ([`Model::windows_on`](crate::apps::Model::windows_on)):
+/// `monitors` pairs a monitor's rectangle with the handles of its windows, the most recently active first. The front is
+/// the first of them that is on the screen with a frame (`frame_of`): a window that was hidden or cloaked since is
+/// passed over for the one that was active before it. No walk of the z-order: an always-on-top window (picture in
+/// picture, a sticky note) is the front of a monitor only when it was the last one active there.
+fn behind_of(monitors: &[(Rect, Vec<isize>)], frame_of: impl Fn(isize) -> Option<Rect>) -> Vec<Behind> {
+    monitors.iter().filter_map(|(monitor, windows)| windows.iter().find_map(|&h| frame_of(h)).map(|frame| Behind { monitor: *monitor, frame })).collect()
 }
 
 /// Reads the foreground window and the front window of each of `monitors` now (a handful of calls; once per
 /// `WM_APP_FOREGROUND`). A window of ours, the Alt+Tab host or no foreground window at all gives a [`Front::Keep`]
 /// reading that still carries the fronts of the monitors.
-pub fn read(monitors: &[(Rect, Option<isize>)]) -> Fronts {
-    let behind = behind_of(monitors);
+pub fn read(monitors: &[(Rect, Vec<isize>)]) -> Fronts {
+    let behind = behind_of(monitors, on_screen_frame);
     // SAFETY: plain window queries on handles that may have gone away (they then fail).
     let (fg, root, pid) = unsafe {
         let fg = GetForegroundWindow();
@@ -204,7 +209,10 @@ pub fn read(monitors: &[(Rect, Option<isize>)]) -> Fronts {
     // SAFETY: no preconditions.
     let ours = pid == unsafe { GetCurrentProcessId() };
     let facts = Facts { ours, on_screen: me.on_screen, class: &class, frame: me.frame, owner };
-    let fronts = assemble(&facts, behind);
+    let mut fronts = assemble(&facts, behind);
+    if matches!(fronts.foreground, Front::Window { .. }) {
+        fronts.window = h;
+    }
     log::debug!("dock cover: foreground {class:?} (owner {:?}) -> {fronts:?}", owner.map(|o| o.frame));
     fronts
 }
@@ -443,6 +451,25 @@ mod tests {
         assert_eq!(classify(&Facts { frame: None, ..app(GLASS) }), Front::Keep);
         assert_eq!(classify(&Facts { ours: true, class: "XamlExplorerHostIslandWindow", ..app(GLASS) }), Front::Keep);
         assert_eq!(judge(&Fronts::default(), GLASS, MON_A), None, "nothing read yet");
+    }
+
+    #[test]
+    fn the_front_of_a_monitor_is_the_first_window_in_activation_order_that_is_on_the_screen() {
+        let frames = |h: isize| match h {
+            // 10: the last active window, hidden since; 11: the one before, on the screen; 12: older still.
+            11 => Some(r(0, 0, 800, 600)),
+            12 => Some(MON_A),
+            20 => Some(r(-2560, 0, 0, 1440)),
+            _ => None,
+        };
+        let monitors = [(MON_A, vec![10, 11, 12]), (MON_B, vec![30]), (MON_C, Vec::new()), (MON_B, vec![30, 20])];
+        let behind = behind_of(&monitors, frames);
+        assert_eq!(
+            behind,
+            [Behind { monitor: MON_A, frame: r(0, 0, 800, 600) }, Behind { monitor: MON_B, frame: r(-2560, 0, 0, 1440) }],
+            "a hidden front is passed over for the window active before it; none on screen, none at all: no front"
+        );
+        assert!(behind_of(&[], frames).is_empty());
     }
 
     #[test]

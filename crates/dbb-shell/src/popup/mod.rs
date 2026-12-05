@@ -88,6 +88,9 @@ pub enum Event {
     Char(char),
     /// The timer the content armed ran out.
     Timer,
+    /// The mouse capture or the focus was lost while the popup keeps the foreground: a press or a drag in progress
+    /// will not get its button-up, so the content lets it go.
+    CaptureLost,
 }
 
 /// What the content wants done with the popup's one timer.
@@ -196,6 +199,8 @@ enum Raw {
     Redraw,
     /// What the content shows changed outside (`Content::external_changed`).
     External,
+    /// The look the bars have changed (`set_look`).
+    Look(Look),
 }
 
 struct Host {
@@ -295,6 +300,14 @@ pub fn time_changed() {
 pub fn content_changed() {
     if is_open() {
         dispatch(Raw::External);
+    }
+}
+
+/// The look the open popup, if any, is drawn with changed (a system setting, the scheme its dock follows from the
+/// backdrop). Drawn again only when it differs from the one in use.
+pub fn set_look(look: Look) {
+    if is_open() {
+        dispatch(Raw::Look(look));
     }
 }
 
@@ -454,7 +467,14 @@ impl Host {
     fn handle(&mut self, raw: Raw) -> Option<CloseReason> {
         let reply = match raw {
             Raw::Dismiss => return Some(CloseReason::Dismissed),
-            Raw::Lost => return (!self.foreground_is_ours()).then_some(CloseReason::Dismissed),
+            Raw::Lost => {
+                if !self.foreground_is_ours() {
+                    return Some(CloseReason::Dismissed);
+                }
+                // The popup keeps the foreground but lost the mouse capture (or focus): the button-up that would end a
+                // press or a drag may never arrive.
+                self.content.event(Event::CaptureLost)
+            }
             Raw::Event(Event::MouseDown { x, y, .. }) if !self.over_glass(x, y) => return Some(CloseReason::Dismissed),
             Raw::Event(event) => {
                 if event == Event::Timer {
@@ -471,6 +491,14 @@ impl Host {
                     window.draw();
                 }
                 return None;
+            }
+            Raw::Look(look) => {
+                if look != self.look {
+                    self.look = look;
+                    Reply { redraw: true, ..Reply::IDLE }
+                } else {
+                    return None;
+                }
             }
         };
         if reply.close {
@@ -734,6 +762,13 @@ mod tests {
         restore_foreground(0);
         // SAFETY: our window.
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
+    }
+
+    #[test]
+    fn a_new_look_without_an_open_popup_is_dropped_and_not_queued() {
+        assert!(!is_open());
+        set_look(Look { scheme: 0.0, ..Look::default() });
+        assert!(QUEUE.with(|q| q.borrow().is_empty()), "nobody would ever take it off the queue");
     }
 
     #[test]

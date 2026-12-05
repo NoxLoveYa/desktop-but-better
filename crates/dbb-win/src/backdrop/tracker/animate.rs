@@ -216,6 +216,11 @@ impl ThumbTracker {
     /// frame shows, ends the animations that are over.
     pub(super) fn on_tick(&mut self) {
         if self.animator.is_empty() {
+            // An animation that ended without a last tick of its own (the set was rebuilt, the window went away) leaves
+            // the probe armed and samples in the burst: they end here, not at the start of the next burst.
+            if self.last_arm.is_some() || self.estimate.burst_len() > 0 {
+                self.end_burst();
+            }
             self.sync_clock();
             return;
         }

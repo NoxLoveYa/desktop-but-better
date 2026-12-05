@@ -250,6 +250,12 @@ impl Model {
         })
     }
 
+    /// The windows of a monitor (device name) that are not minimised, the most recently active first: `front_on` is the
+    /// first one. For a reader that must skip a front window that is not on the screen any more (hidden, cloaked).
+    pub fn windows_on(&self, monitor: &str) -> Vec<Hwnd> {
+        self.mru.iter().copied().filter(|h| self.wins.get(h).is_some_and(|w| w.monitor == monitor && !w.minimized)).collect()
+    }
+
     /// Every tracked window.
     pub fn hwnds(&self) -> Vec<Hwnd> {
         self.wins.keys().copied().collect()
@@ -503,6 +509,24 @@ mod tests {
         fronts.sort_unstable();
         assert_eq!(fronts, [2, 3]);
         assert!(Model::new().front_windows().is_empty());
+    }
+
+    #[test]
+    fn the_windows_of_a_monitor_come_in_activation_order_without_the_minimised_ones() {
+        let mut m = Model::new();
+        seen(&mut m, 1, "c:\\a.exe", "a", D1);
+        seen(&mut m, 2, "c:\\b.exe", "b", D1);
+        seen(&mut m, 3, "c:\\c.exe", "c", D2);
+        seen(&mut m, 4, "c:\\d.exe", "d", D1);
+        for h in [1, 2, 4] {
+            m.apply(Event::Activated(h), 0);
+        }
+        assert_eq!(m.windows_on(D1), [4, 2, 1]);
+        assert_eq!(m.windows_on(D1).first().copied(), m.front_on(D1).map(|f| f.hwnd), "the first is the front window");
+        m.apply(Event::Minimized { hwnd: 4, minimized: true }, 0);
+        assert_eq!(m.windows_on(D1), [2, 1]);
+        assert_eq!(m.windows_on(D2), [3]);
+        assert!(m.windows_on("\\\\.\\DISPLAY9").is_empty());
     }
 
     #[test]

@@ -320,18 +320,20 @@ impl Content for Battery {
                 }
             }
             Event::MouseDown { x, y, primary } => {
+                let before = self.pressed;
                 self.pressed = primary && self.on_settings(x, y);
-                // The plate takes its pressed colour.
-                changed = self.pressed;
+                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
+                changed = self.pressed || before;
             }
             Event::MouseUp { x, y, primary } => {
                 let pressed = std::mem::take(&mut self.pressed);
                 if primary && pressed && self.on_settings(x, y) {
                     return self.open_settings();
                 }
-                // The pressed plate goes back to the hover one.
-                changed = pressed && primary;
+                // The pressed plate goes back to the hover one, whatever the button.
+                changed = pressed;
             }
+            Event::CaptureLost => changed = std::mem::take(&mut self.pressed),
             Event::Key(vk) => match vk {
                 VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
                 // The settings row is the only control: every walking key lands on it.
@@ -520,6 +522,19 @@ mod tests {
         assert!(r.redraw && !r.close);
         assert!(!v.pressed && calls().is_empty());
         assert!(!v.event(Event::MouseDown { x, y, primary: false }).redraw, "a secondary button draws nothing");
+    }
+
+    #[test]
+    fn a_press_never_stays_drawn_after_any_button_up_or_a_lost_capture() {
+        let mut v = popover(laptop(83, None));
+        let (x, y) = screen(&v, v.layout.settings);
+        v.event(Event::MouseDown { x, y, primary: true });
+        let r = v.event(Event::MouseUp { x, y, primary: false });
+        assert!(r.redraw && !r.close && !v.pressed, "the other button's release clears the plate");
+        v.event(Event::MouseDown { x, y, primary: true });
+        assert!(v.event(Event::CaptureLost).redraw);
+        assert!(!v.pressed && calls().is_empty());
+        assert!(!v.event(Event::CaptureLost).redraw);
     }
 
     #[test]

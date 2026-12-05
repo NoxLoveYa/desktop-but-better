@@ -175,6 +175,14 @@ struct App {
     warm_slow_seen: bool,
     /// Whether the guard was told that a bar is visible (`DBB_UI_READY`, once).
     ready: ReadyGate,
+    /// The dock (its window) whose scheme the open menu or popover follows: the one on the monitor of its anchor, set
+    /// when it opened. `None`: that monitor has no dock.
+    popup_dock: Option<isize>,
+}
+
+/// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.
+fn monitor_at(monitors: &[MonitorDesc], x: i32, y: i32) -> Option<&str> {
+    monitors.iter().find(|m| x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom).map(|m| m.device.as_str())
 }
 
 /// When the guard may hide the Windows taskbar, and that it is told once.
@@ -892,6 +900,10 @@ impl App {
             // Timed under `DBB_TRACE`: what a fade step costs the UI thread (16 ms apart for 250 ms).
             crate::trace::timed("scheme step: top bars", || self.top.refresh_of(&mut self.top_bars, &self.settings, &changed));
             crate::trace::timed("scheme step: docks", || self.dock_ui.on_look_of(&mut self.docks, &changed));
+            // An open menu or popover follows the scheme of its dock (rounded to 0 or 1: it draws once per flip).
+            if self.popup_dock.is_some_and(|h| changed.contains(&h)) {
+                self.sync_popup_look();
+            }
         }
         let deadline = self.top_bars.iter_mut().chain(self.docks.iter_mut()).filter_map(|b| b.glass().backdrop_deadline()).min();
         if let Some(t) = self.backdrop_timer.as_mut() {
@@ -982,11 +994,15 @@ impl App {
         // is a handful of calls (the foreground window, and the front window of each monitor from the apps model).
         if !self.docks.is_empty() {
             let model = self.apps.as_ref().map(Tracker::model);
-            let monitors: Vec<(Rect, Option<isize>)> = self
-                .monitors
-                .iter()
-                .map(|m| (m.rect, model.and_then(|model| model.front_on(&m.device)).map(|f| f.hwnd)))
-                .collect();
+            if model.is_none() {
+                // Without the tracker there is no front window for a monitor the focus is not on: a dock there is judged
+                // by the foreground window alone. Said once, not at every read.
+                static NO_TRACKER: std::sync::Once = std::sync::Once::new();
+                NO_TRACKER.call_once(|| log::warn!("dock cover: no window tracker; only the foreground window decides when a dock hides"));
+            }
+            // Each monitor's windows in activation order: the reader takes the first one that is on the screen.
+            let monitors: Vec<(Rect, Vec<isize>)> =
+                self.monitors.iter().map(|m| (m.rect, model.map(|model| model.windows_on(&m.device)).unwrap_or_default())).collect();
             self.dock_ui.set_front(&mut self.docks, dodge::read(&monitors));
         }
     }
@@ -1104,9 +1120,27 @@ impl App {
         }
     }
 
-    /// The look of menus and popovers: the dock's look (`render::popup_look`).
-    fn popup_look(&self) -> crate::glass_window::Look {
-        render::popup_look(self.look(), self.docks.first().map(BarWindow::look))
+    /// The look of a menu or popover opening at `anchor`: the look of the dock on that anchor's monitor
+    /// (`render::popup_look`). Remembers the dock, so the popup follows its scheme while it is open (`sync_popup_look`).
+    fn popup_look(&mut self, anchor: crate::popup::Anchor) -> crate::glass_window::Look {
+        let (x, y) = crate::popup::screen::anchor_point(anchor);
+        let device = monitor_at(&self.monitors, x, y);
+        self.popup_dock = device.and_then(|device| self.docks.iter().find(|d| d.device == device)).map(BarWindow::hwnd);
+        self.popup_look_now()
+    }
+
+    /// The look the open popup should have now: that of its dock (`popup_dock`), the bars' own without one.
+    fn popup_look_now(&self) -> crate::glass_window::Look {
+        let dock = self.popup_dock.and_then(|h| self.docks.iter().find(|d| d.hwnd() == h));
+        render::popup_look(self.look(), dock.map(BarWindow::look))
+    }
+
+    /// An open popup takes the look it should have now (it draws again only if that differs from the one it has). Only
+    /// where the look may have changed: after a system or settings change, and when the scheme of its dock moved.
+    fn sync_popup_look(&self) {
+        if crate::popup::is_open() {
+            crate::popup::set_look(self.popup_look_now());
+        }
     }
 
     /// A system setting changed (transparency, theme, high contrast, animations) or the GPU device was lost: every bar
@@ -1156,6 +1190,8 @@ impl App {
         crate::trace::timed("top.refresh", || self.top.refresh(&mut self.top_bars, &self.settings));
         crate::trace::timed("dock on_look", || self.dock_ui.on_look(&mut self.docks));
         self.sync_animations();
+        // A system change (theme, transparency, high contrast) reaches an open popup too.
+        self.sync_popup_look();
         // The end of the GPU warm-up lands here too: a popup opened meanwhile draws its overlay now.
         crate::popup::redraw();
         self.report_ready();
@@ -1274,7 +1310,8 @@ impl App {
             self.dock_ui.menu_closed(&mut self.docks);
             return;
         };
-        let ctx = crate::menu::Context { host: &self.host, look: self.popup_look() };
+        let look = self.popup_look(opened.anchor);
+        let ctx = crate::menu::Context { host: &self.host, look };
         let hands_over = opened.hands_over();
         match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd, hands_over) {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
@@ -1299,7 +1336,8 @@ impl App {
     }
 
     fn open_popover(&mut self, request: crate::popover::Request) {
-        let ctx = crate::popover::Context { host: &self.host, look: self.popup_look() };
+        let look = self.popup_look(request.anchor());
+        let ctx = crate::popover::Context { host: &self.host, look };
         if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
             log::warn!("popover: {e}");
             // The menu that asked for it left the foreground to be handed over: nobody will take it, so give it back.
@@ -1437,6 +1475,7 @@ impl App {
             self.sync_refraction();
             self.top.refresh(&mut self.top_bars, &self.settings);
             self.dock_ui.on_look(&mut self.docks);
+            self.sync_popup_look();
         }
         if keys.iter().any(|k| k == "top_bar.volume") {
             self.sync_audio();
@@ -1660,6 +1699,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         boot_popover: dev.open_popover,
         warm_slow_seen: false,
         ready: ReadyGate::default(),
+        popup_dock: None,
     };
     APP.with(|serial| serial.set(app));
     with_app(LOOP_WAKE, move |a| {
@@ -1729,6 +1769,21 @@ mod tests {
         assert!(!gate.poll(false, false, 2));
     }
 
+
+    fn monitor(device: &str, left: i32, right: i32) -> MonitorDesc {
+        MonitorDesc { device: device.into(), handle: 1, rect: Rect { left, top: 0, right, bottom: 1080 }, dpi: 96, refresh_hz: 60, primary: left == 0 }
+    }
+
+    #[test]
+    fn a_popup_takes_the_dock_of_the_monitor_its_anchor_is_on() {
+        let monitors = [monitor(r"\\.\DISPLAY1", 0, 1920), monitor(r"\\.\DISPLAY2", 1920, 3840)];
+        assert_eq!(monitor_at(&monitors, 100, 10), Some(r"\\.\DISPLAY1"));
+        assert_eq!(monitor_at(&monitors, 1919, 1079), Some(r"\\.\DISPLAY1"), "the last pixel");
+        assert_eq!(monitor_at(&monitors, 1920, 10), Some(r"\\.\DISPLAY2"), "the right edge is exclusive");
+        assert_eq!(monitor_at(&monitors, 3000, 500), Some(r"\\.\DISPLAY2"));
+        assert_eq!(monitor_at(&monitors, 5000, 10), None, "off every monitor: the bars' own look");
+        assert_eq!(monitor_at(&[], 0, 0), None);
+    }
 
     #[test]
     fn a_fatal_exit_is_an_abnormal_one_for_the_guard() {
