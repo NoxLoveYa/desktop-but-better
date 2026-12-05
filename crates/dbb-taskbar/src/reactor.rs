@@ -101,6 +101,17 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
         fx
     }
 
+    /// The UI registered or moved an app bar, or the work area changed (5.6): explorer re-lays out and re-shows the
+    /// taskbar for a while; hides inside the grace window hide again but do not count towards the breaker.
+    pub fn layout_changed(&mut self, now: u64) {
+        self.guard.policy_mut().extend_grace(now);
+    }
+
+    /// The UI process (re)started by us: its fight history and back-off level start from zero (5.6).
+    pub fn ui_started(&mut self) {
+        self.guard.policy_mut().reset_fight();
+    }
+
     /// 5.8: the timers are dropped first, then the guard restores. The OS layer has unhooked already.
     pub fn shutdown(&mut self) -> Result<RestoreReport> {
         self.timers.clear();
@@ -526,6 +537,72 @@ mod tests {
             t += 10;
         }
         assert!(tripped, "9 counted hides in a second enter back-off");
+    }
+
+    /// The UI's app-bar calls (ABM_NEW / QUERYPOS / SETPOS on each monitor) make explorer re-show its taskbar many times
+    /// with no write of ours before: inside the layout grace window these never back off, and each work-area change
+    /// pushes the window on.
+    #[test]
+    fn app_bar_layout_burst_never_backs_off() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.handle(Event::Sweep, 1000);
+        let mut t = 2000;
+        for i in 0..40u64 {
+            if i % 8 == 0 {
+                r.layout_changed(t); // an ABM_* call or SPI_SETWORKAREA
+            }
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            assert!(all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t), "show {i}");
+            t += 100; // 10 hides a second: more than the breaker allows, over 4 s
+        }
+        assert!(!r.timers.is_armed(TimerKind::Backoff));
+    }
+
+    /// A loop that goes on after the layout window is a real fight: the breaker trips as before.
+    #[test]
+    fn a_loop_after_the_layout_window_still_trips_the_breaker() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        r.layout_changed(1000); // window until 2500
+        let mut t = 2500;
+        let mut tripped = false;
+        for _ in 0..9 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            tripped |= r.guard_mut().policy_mut().in_backoff(t);
+            t += 10;
+        }
+        assert!(tripped);
+    }
+
+    /// A respawned UI does not inherit the back-off of the process before it.
+    #[test]
+    fn ui_start_resets_the_back_off() {
+        let w = world(true, 1);
+        let mut r = reactor(&w);
+        r.start();
+        let mut t = 1000;
+        for _ in 0..9 {
+            w.borrow_mut().visible[0] = true;
+            r.handle(Event::Show, t);
+            r.handle(Event::Sweep, t);
+            t += 10;
+        }
+        assert!(r.guard_mut().policy_mut().in_backoff(t));
+        assert_eq!(r.guard_mut().policy_mut().backoff_level(), 1);
+        r.ui_started();
+        assert!(!r.guard_mut().policy_mut().in_backoff(t));
+        assert_eq!(r.guard_mut().policy_mut().backoff_level(), 0);
+        w.borrow_mut().visible[0] = true;
+        r.handle(Event::Show, t);
+        r.handle(Event::Sweep, t);
+        assert!(all_hidden(&w), "sweeps run again at once");
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! taskbar, the UI leaves). The names and the restart exit code come from `dbb_taskbar::supervise`, so the two sides
 //! cannot drift.
 
-use dbb_taskbar::supervise::{MSG_APPBAR_ADD, MSG_APPBAR_DEL, MSG_QUIT_ALL};
+use dbb_taskbar::supervise::{MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL};
+use std::sync::OnceLock;
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -23,6 +24,22 @@ fn register(name: &str) -> u32 {
         log::warn!("RegisterWindowMessageW({name}) failed: the guard cannot be told");
     }
     id
+}
+
+/// The guard window and the id of `DBB_APPBAR_CHANGED`, for [`appbar_changing`] (called from `appbar.rs`, which has no
+/// `GuardLink`). Set once by [`GuardLink::connect`].
+static CHANGED: OnceLock<(isize, u32)> = OnceLock::new();
+
+/// `DBB_APPBAR_CHANGED`: the UI is about to register, move or remove the app bar `bar` (`ABM_NEW`, `ABM_SETPOS`,
+/// `ABM_REMOVE`). Explorer re-lays out and re-shows its taskbar meanwhile; the guard must not count that as a fight with
+/// explorer. Posted before the call, so it is in the guard's queue ahead of the show events. A no-op without a guard.
+pub fn appbar_changing(bar: isize) {
+    let Some(&(hwnd, msg)) = CHANGED.get() else { return };
+    if msg == 0 {
+        return;
+    }
+    // SAFETY: a plain call with values only; a dead guard window makes it fail harmlessly.
+    let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(bar as usize), LPARAM(0)) };
 }
 
 /// The guard's mailbox. All posts are fire and forget; a guard that is gone makes them fail harmlessly.
@@ -54,6 +71,7 @@ impl GuardLink {
                 }
             }
         };
+        let _ = CHANGED.set((guard_hwnd, register(MSG_APPBAR_CHANGED)));
         Self { hwnd, add: register(MSG_APPBAR_ADD), del: register(MSG_APPBAR_DEL), quit_all: register(MSG_QUIT_ALL), process }
     }
 

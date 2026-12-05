@@ -120,6 +120,7 @@ impl AppBar {
             return Placed::ExplorerHung;
         }
         if !self.registered {
+            crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, monitor);
             // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as `ABM_NEW` requires.
             if unsafe { SHAppBarMessage(ABM_NEW, &mut d) } == 0 {
@@ -135,6 +136,7 @@ impl AppBar {
         let strip = cut(self.edge, queried, thickness);
         let committed_now = needs_setpos(self.committed, strip);
         if committed_now {
+            crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, strip);
             // SAFETY: as above.
             unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
@@ -146,6 +148,7 @@ impl AppBar {
     /// `ABM_REMOVE`; the window is destroyed right after. A no-op when the bar is not registered.
     pub fn remove(&mut self) {
         if self.registered && !explorer_hung() {
+            crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
             // SAFETY: as above.
             unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };

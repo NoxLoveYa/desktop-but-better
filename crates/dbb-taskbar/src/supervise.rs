@@ -11,6 +11,9 @@ use crate::events::{Event, WM_APP_UI_HANG_RESULT, WM_HOTKEY};
 /// Registered window message names (`RegisterWindowMessageW`), posted by the UI to the guard's hidden window (3.3).
 pub const MSG_APPBAR_ADD: &str = "DBB_APPBAR_ADD";
 pub const MSG_APPBAR_DEL: &str = "DBB_APPBAR_DEL";
+/// Posted by the UI just before it registers or moves an app bar (`ABM_NEW`, `ABM_SETPOS`, `ABM_REMOVE`): explorer
+/// re-lays out and re-shows its taskbar, which the fight breaker must not count (5.6). `wParam` = the bar's HWND.
+pub const MSG_APPBAR_CHANGED: &str = "DBB_APPBAR_CHANGED";
 pub const MSG_QUIT_ALL: &str = "DBB_QUIT_ALL";
 pub const MSG_REVEAL_TASKBAR: &str = "DBB_REVEAL_TASKBAR";
 
@@ -68,14 +71,18 @@ impl Supervisor {
     }
 }
 
-/// The ids returned by `RegisterWindowMessageW` for the four names above. 0 = registration failed: never matches.
+/// The ids returned by `RegisterWindowMessageW` for the names above. 0 = registration failed: never matches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UiMessageIds {
     pub appbar_add: u32,
     pub appbar_del: u32,
+    pub appbar_changed: u32,
     pub quit_all: u32,
     pub reveal_taskbar: u32,
 }
+
+/// `wParam` of `WM_SETTINGCHANGE` when the work area changed.
+pub const SPI_SETWORKAREA: usize = 0x2F;
 
 /// `wParam` of `WM_HOTKEY` for the guard's one hotkey (Ctrl+Shift+Win+F5, 3.4).
 pub const HOTKEY_ID: usize = 0xDB05;
@@ -87,6 +94,11 @@ pub enum UiMsg {
     AppBarAdd(isize),
     /// `DBB_APPBAR_DEL`: `wParam` = HWND.
     AppBarDel(isize),
+    /// `DBB_APPBAR_CHANGED`: `wParam` = HWND of a bar the UI is about to register, move or remove.
+    AppBarChanged(isize),
+    /// Not a message of the UI: `WM_SETTINGCHANGE` with `SPI_SETWORKAREA`, which explorer broadcasts after every
+    /// reservation change. Made by the window procedure, never decoded.
+    WorkAreaChanged,
     /// `DBB_QUIT_ALL`: restore, stop the UI, exit.
     QuitAll,
     /// `DBB_REVEAL_TASKBAR` (M3): `wParam` 1 = show the Windows taskbar, 0 = hide it again.
@@ -104,6 +116,8 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
         Some(UiMsg::AppBarAdd(wparam as isize))
     } else if is(ids.appbar_del) {
         Some(UiMsg::AppBarDel(wparam as isize))
+    } else if is(ids.appbar_changed) {
+        Some(UiMsg::AppBarChanged(wparam as isize))
     } else if is(ids.quit_all) {
         Some(UiMsg::QuitAll)
     } else if is(ids.reveal_taskbar) {
@@ -205,7 +219,8 @@ impl HangGate {
 mod tests {
     use super::*;
 
-    const IDS: UiMessageIds = UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004 };
+    const IDS: UiMessageIds =
+        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005 };
 
     fn respawn(delay_ms: u64) -> Action {
         Action::Respawn { delay_ms, counted: true }
@@ -292,7 +307,8 @@ mod tests {
         assert_eq!(decode_ui_message(IDS, 0xC003, 0, 0), Some(UiMsg::QuitAll));
         assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar(true)));
         assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar(false)));
-        assert_eq!(decode_ui_message(IDS, 0xC005, 1, 0), None);
+        assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
+        assert_eq!(decode_ui_message(IDS, 0xC006, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
     }
 

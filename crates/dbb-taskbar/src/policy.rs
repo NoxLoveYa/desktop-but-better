@@ -29,6 +29,12 @@ pub struct Timings {
     /// After our own `ABM_SETSTATE` returned, explorer re-shows the taskbar several times; hides inside this window do
     /// not count towards the fight breaker.
     pub autohide_grace: u64,
+    /// The UI registers or moves an app bar, or the work area changes: explorer re-lays out and re-shows the taskbar for
+    /// this long after the last such event; hides inside it do not count (5.6).
+    pub layout_grace: u64,
+    /// Upper bound of one run of extensions of the layout grace, counted from its first event: a stream of work-area
+    /// broadcasts cannot switch the breaker off for good.
+    pub layout_grace_max: u64,
 }
 
 impl Default for Timings {
@@ -45,6 +51,8 @@ impl Default for Timings {
             adopt_reassert_delay: 3000,
             focus_move_min_interval: 1000,
             autohide_grace: 300,
+            layout_grace: 1500,
+            layout_grace_max: 6000,
         }
     }
 }
@@ -95,6 +103,8 @@ pub struct Policy {
     last_focus_move: Option<u64>,
     /// End of the grace window after our own auto-hide write (5.6).
     grace_until: Option<u64>,
+    /// When the current run of grace extensions began (`extend_grace`), for `layout_grace_max`.
+    grace_started: Option<u64>,
     /// Hiding sweeps absorbed by the grace window since it opened.
     absorbed: u32,
 }
@@ -114,6 +124,7 @@ impl Policy {
             backoff_timer_armed: false,
             last_focus_move: None,
             grace_until: None,
+            grace_started: None,
             absorbed: 0,
         }
     }
@@ -187,8 +198,36 @@ impl Policy {
     /// Our `ABM_SETSTATE` returned at `returned_at` (a clock reading taken after the call, which can block for about
     /// 400 ms): hiding sweeps for `autohide_grace` from then on are explorer applying our change (5.6).
     pub fn open_grace(&mut self, returned_at: u64) {
-        self.grace_until = Some(returned_at.saturating_add(self.t.autohide_grace));
+        let until = returned_at.saturating_add(self.t.autohide_grace);
+        if !self.in_grace(returned_at) {
+            self.grace_started = Some(returned_at);
+        }
+        self.grace_until = Some(self.grace_until.map_or(until, |u| u.max(until)));
         self.absorbed = 0;
+    }
+
+    /// The UI registered or moved an app bar, or the work area changed, at `now`: explorer re-lays out and re-shows the
+    /// taskbar (5.6). Opens the grace window, or pushes its end to `layout_grace` after `now`; a run of extensions
+    /// ends `layout_grace_max` after its first event, so a stream of events cannot keep the breaker off.
+    pub fn extend_grace(&mut self, now: u64) {
+        if !self.in_grace(now) {
+            self.grace_started = Some(now);
+        }
+        let started = self.grace_started.unwrap_or(now);
+        let until = now.saturating_add(self.t.layout_grace).min(started.saturating_add(self.t.layout_grace_max));
+        if self.grace_until.is_none_or(|u| until > u) {
+            self.grace_until = Some(until);
+        }
+    }
+
+    /// The UI process (re)started, which is our own doing: forget the fight history and the back-off level, so a
+    /// respawn never inherits the back-off of the process before it (5.6).
+    pub fn reset_fight(&mut self) {
+        self.hides.clear();
+        self.last_hide = None;
+        self.backoff_level = 0;
+        self.backoff_until = None;
+        self.backoff_timer_armed = false;
     }
 
     pub fn in_grace(&self, now: u64) -> bool {
@@ -541,6 +580,56 @@ mod tests {
         p.note_absorbed();
         p.open_grace(5000); // a new write starts a new count
         assert_eq!(p.take_absorbed(6000), None);
+    }
+
+    #[test]
+    fn layout_grace_opens_extends_and_is_capped() {
+        let mut p = policy();
+        p.extend_grace(1000);
+        assert!(p.in_grace(1000) && p.in_grace(2499));
+        assert!(!p.in_grace(2500));
+        p.extend_grace(2000); // a later event pushes the end
+        assert!(p.in_grace(3499) && !p.in_grace(3500));
+        // a stream of events stops at 6000 ms after the first one (1000 + 6000)
+        for t in (3000..7000).step_by(500) {
+            p.extend_grace(t);
+        }
+        assert!(p.in_grace(6999) && !p.in_grace(7000));
+        // the window is over: the next event starts a new run
+        p.extend_grace(7000);
+        assert!(p.in_grace(8499) && !p.in_grace(8500));
+    }
+
+    #[test]
+    fn layout_grace_never_shortens_the_autohide_grace() {
+        let mut p = policy();
+        p.open_grace(1000); // until 1300
+        p.extend_grace(1100); // until 2600
+        assert!(p.in_grace(2599));
+        let mut p = policy();
+        p.extend_grace(1000); // until 2500
+        p.open_grace(1100); // a write: until 1400, the longer window stays
+        assert!(p.in_grace(2499) && !p.in_grace(2500));
+    }
+
+    #[test]
+    fn reset_fight_clears_the_hides_and_the_backoff_level() {
+        let mut p = policy();
+        let mut now = 0;
+        for _ in 0..2 {
+            while p.note_hide(now).backoff.is_none() {}
+            now += 100;
+        }
+        assert_eq!(p.backoff_level(), 2);
+        assert!(p.in_backoff(now));
+        p.reset_fight();
+        assert_eq!(p.backoff_level(), 0);
+        assert!(!p.in_backoff(now));
+        // the next entry starts at the first delay again and needs a full set of hides
+        for i in 0..8 {
+            assert_eq!(p.note_hide(now + i).backoff, None);
+        }
+        assert_eq!(p.note_hide(now + 8).backoff.map(|b| b.delay_ms), Some(250));
     }
 
     #[test]

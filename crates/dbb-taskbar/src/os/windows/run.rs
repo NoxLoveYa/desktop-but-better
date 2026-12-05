@@ -22,7 +22,7 @@ use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RE
 use crate::reactor::{Effects, Reactor};
 use crate::supervise::{
     accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, UiMessageIds, UiMsg, MAX_CRASHES,
-    MSG_APPBAR_ADD, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR,
+    MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, SPI_SETWORKAREA,
 };
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
@@ -64,7 +64,7 @@ thread_local! {
     static HIDDEN_HWND: Cell<isize> = const { Cell::new(0) };
     /// The registered ids of the `DBB_*` messages (3.3); 0 = registration failed.
     static UI_IDS: Cell<UiMessageIds> =
-        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, quit_all: 0, reveal_taskbar: 0 }) };
+        const { Cell::new(UiMessageIds { appbar_add: 0, appbar_del: 0, appbar_changed: 0, quit_all: 0, reveal_taskbar: 0 }) };
     /// Messages from the UI, the hang check worker and the hotkey, waiting for the context (like `DEFERRED`).
     static UI_QUEUE: RefCell<Vec<UiMsg>> = const { RefCell::new(Vec::new()) };
     /// An error to return from `run` (an incomplete restore on the way out).
@@ -188,6 +188,10 @@ impl Ctx {
                 self.ui = Some(child);
                 self.ui_started = now;
                 self.hang.reset();
+                // Our own doing: the fight history and back-off level of the UI before it do not carry over (5.6).
+                if let Some(r) = self.reactor.as_mut() {
+                    r.ui_started();
+                }
                 true
             }
             Err(e) => {
@@ -299,6 +303,13 @@ impl Ctx {
         }
     }
 
+    /// The UI is placing an app bar, or the work area changed: explorer re-shows the taskbar meanwhile (5.6).
+    fn layout_changed(&mut self) {
+        if let Some(r) = self.reactor.as_mut() {
+            r.layout_changed(now_ms());
+        }
+    }
+
     /// A message from the UI, the hang check worker or the hotkey (3.3, 3.4).
     fn handle_ui(&mut self, m: UiMsg) -> Flow {
         match m {
@@ -311,6 +322,13 @@ impl Ctx {
                 }
             }
             UiMsg::AppBarDel(h) => self.bars.remove(h),
+            UiMsg::AppBarChanged(h) => {
+                // Same trust as `AppBarAdd`: only a window of the UI child opens the grace window.
+                if accept_bar(h, wnd::pid_tid(h).0, self.ui.as_ref().map(ui::UiChild::pid)) {
+                    self.layout_changed();
+                }
+            }
+            UiMsg::WorkAreaChanged => self.layout_changed(),
             UiMsg::QuitAll => {
                 log::info!("DBB_QUIT_ALL: restoring and exiting");
                 self.ui_grace_ms = QUIT_GRACE_MS;
@@ -777,6 +795,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         Some(ev) => {
             if msg == WM_SETTINGCHANGE {
                 log_setting_change(wparam, lparam);
+                if wparam.0 == SPI_SETWORKAREA {
+                    // Queued ahead of the event below, so the grace window is open when its sweep runs.
+                    dispatch_ui(UiMsg::WorkAreaChanged);
+                }
             }
             if ev == Event::Timer {
                 // `SetTimer` repeats: this one is one-shot. The reactor re-arms if deadlines remain.
@@ -873,7 +895,7 @@ fn create_window() -> Result<isize> {
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
     let ids = UI_IDS.get();
-    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.quit_all, ids.reveal_taskbar] {
+    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar] {
         if msg == 0 {
             continue;
         }
@@ -989,6 +1011,7 @@ pub fn run(cfg: Config) -> Result<()> {
     UI_IDS.set(UiMessageIds {
         appbar_add: register_message(MSG_APPBAR_ADD),
         appbar_del: register_message(MSG_APPBAR_DEL),
+        appbar_changed: register_message(MSG_APPBAR_CHANGED),
         quit_all: register_message(MSG_QUIT_ALL),
         reveal_taskbar: register_message(MSG_REVEAL_TASKBAR),
     });
