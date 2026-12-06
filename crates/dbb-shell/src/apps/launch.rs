@@ -137,13 +137,18 @@ pub fn activate_entitled(source: Source, hwnd: super::Hwnd, e: focus::Entitlemen
     activate_with(source, hwnd, e, key, focus::bring_to_front_keyed);
 }
 
-/// The mask key a source may send over a fullscreen app (`allowed`: `switcher.in_fullscreen`): one pair for a dock click,
-/// none for a menu row.
+/// The mask key a source may send over a fullscreen app (`allowed`: `switcher.in_fullscreen`): one pair for a dock click
+/// and the media popover's open row (the same click), none for a menu row.
 fn key_for(source: Source, allowed: bool) -> Option<focus::MaskKey> {
     match source {
-        Source::DockClick => focus::dock_key(allowed),
+        Source::DockClick | Source::Media => focus::dock_key(allowed),
         Source::Menu => None,
     }
+}
+
+/// One `info` line for a click action that touches no window (a launch, or nothing to do), named by `source`.
+pub fn note(source: Source, what: &str) {
+    log::info!("{}", report::noted(source, what));
 }
 
 /// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry, key)`), for the tests. The retry gets no key

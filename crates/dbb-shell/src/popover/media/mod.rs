@@ -69,6 +69,9 @@ pub struct Media {
     /// The armed one-shot is due for the timeline tick (not only for a fade frame).
     tick_timer: bool,
     pending: Option<Pending>,
+    /// The event in hand pressed "Open <app>": the app is raised or started and the popup must not give the foreground back
+    /// to the window the user had ([`Content::gives_foreground`]).
+    gave_foreground: bool,
     /// Between `opened` and `closed`.
     open: bool,
     /// Pinned and off the screen (a fullscreen app on its monitor, `Content::visibility`): no timeline, no cover, no tick.
@@ -126,6 +129,7 @@ impl Media {
             lit: None,
             tick_timer: false,
             pending: None,
+            gave_foreground: false,
             open: false,
             hidden: false,
             armed: false,
@@ -246,6 +250,11 @@ impl Content for Media {
             close: false,
             timer: TimerRequest::Keep,
         }
+    }
+
+    /// "Open <app>" raised or started the app: it keeps the foreground (a restore to the user's window would undo the raise).
+    fn gives_foreground(&self) -> bool {
+        self.gave_foreground
     }
 
     /// On screen: the worker reads the timeline and the large cover from now on, and the tick starts when it applies.

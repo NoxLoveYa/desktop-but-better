@@ -2,9 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::apps::launch::Target;
 use crate::apps::AppId;
-use crate::media::source::{
-    find_running, open_way, plain_name, resolve, Open, RunningApp, Sources,
-};
+use crate::media::source::{find_running, plain_name, resolve, RunningApp, Sources};
 
 fn app(id: AppId) -> RunningApp {
     RunningApp { id }
@@ -148,16 +146,4 @@ fn the_running_apps_change_the_source() {
     let s = sources.source("Spotify.exe");
     assert!(s.running.is_some());
     assert_eq!(s.icon, Some(Target::from_path(SPOTIFY)));
-}
-
-#[test]
-fn open_brings_a_running_app_forward_else_launches() {
-    let spotify = AppId::from_path(SPOTIFY).unwrap();
-    let other = AppId::from_path(r"c:\tools\other.exe").unwrap();
-    let fronts = [(other.clone(), 7), (spotify.clone(), 42)];
-    assert_eq!(open_way(Some(&spotify), &fronts), Open::Focus(42));
-    assert_eq!(open_way(Some(&other), &fronts), Open::Focus(7));
-    // Not running: the source has no app. Running by the source's word but gone from the snapshot: launch too.
-    assert_eq!(open_way(None, &fronts), Open::Launch);
-    assert_eq!(open_way(Some(&spotify), &[]), Open::Launch);
 }

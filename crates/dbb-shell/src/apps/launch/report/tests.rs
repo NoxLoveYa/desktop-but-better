@@ -21,6 +21,15 @@ fn the_line_names_who_asked() {
     let a = Activated::of(Way::Plain);
     assert!(activated(Source::DockClick, 1, &a, None, 0).starts_with("dock click: activate "));
     assert!(activated(Source::Menu, 1, &a, None, 0).starts_with("menu: activate "));
+    assert!(activated(Source::Media, 1, &a, None, 0).starts_with("media: activate "));
+}
+
+#[test]
+fn a_note_is_the_source_and_what_was_done() {
+    assert_eq!(
+        noted(Source::Media, "open Spotify: launch"),
+        "media: open Spotify: launch"
+    );
 }
 
 #[test]

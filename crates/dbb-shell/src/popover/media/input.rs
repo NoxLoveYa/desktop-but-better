@@ -112,6 +112,7 @@ impl Media {
             },
         };
         let closes = target == Target::Open;
+        self.gave_foreground |= closes;
         (self.hooks.act)(act);
         closes
     }
@@ -122,6 +123,8 @@ impl Media {
     }
 
     pub(super) fn on_event(&mut self, event: Event) -> Reply {
+        // Only the event that pressed "Open" gives the foreground away (a pinned popover stays open after it).
+        self.gave_foreground = false;
         let mut changed = false;
         let mut force = false;
         match event {

@@ -155,6 +155,12 @@ fn a_dock_click_with_the_setting_on_offers_one_pair_and_a_menu_row_never_a_key()
         "menu rows never inject"
     );
     assert!(key_for(Source::Menu, false).is_none());
+    assert_eq!(
+        key_for(Source::Media, true).map(|k| k.left),
+        Some(1),
+        "the open row of the media popover is a dock click"
+    );
+    assert!(key_for(Source::Media, false).is_none());
 }
 
 #[test]

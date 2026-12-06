@@ -12,6 +12,7 @@ use dbb_win::media::{Command, Controls, Repeat, Session, Status, Timeline};
 mod buttons;
 mod keys;
 mod layout;
+mod open;
 mod others;
 mod paint;
 mod pointer;
