@@ -61,6 +61,7 @@ impl Running {
         let desktop_watch = watch_desktop(proxy);
         window.request_redraw();
         let mut me = Self {
+            flavor,
             window,
             gfx,
             ctx,

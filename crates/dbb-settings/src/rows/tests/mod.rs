@@ -1,10 +1,11 @@
 use super::*;
 use dbb_config::{
     range, to_value, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, SettingsApp,
 };
 
 mod keys;
+mod settings_app;
 
 /// True when the dotted key (`dock.icon_px`) is in the settings JSON.
 fn in_json(v: &serde_json::Value, key: &str) -> bool {
@@ -15,6 +16,7 @@ fn in_json(v: &serde_json::Value, key: &str) -> bool {
 fn names_of(key: &str) -> &'static [&'static str] {
     match key {
         "monitors" => Monitors::NAMES,
+        "settings_app" => SettingsApp::NAMES,
         "glass.mode" => GlassMode::NAMES,
         "glass.scheme" => Scheme::NAMES,
         "dock.space" => DockSpace::NAMES,
@@ -50,10 +52,17 @@ fn keys_are_unique_and_every_key_is_in_the_settings_file() {
 
 #[test]
 fn pages_with_rows_and_pages_drawn_by_hand() {
-    for p in [Page::General, Page::Appearance, Page::TopBar, Page::Dock] {
+    // Advanced has one table card (the settings window) next to its hand-drawn ones.
+    for p in [
+        Page::General,
+        Page::Appearance,
+        Page::TopBar,
+        Page::Dock,
+        Page::Advanced,
+    ] {
         assert!(rows_of(p).next().is_some(), "{p:?}");
     }
-    for p in [Page::Presets, Page::Pinned, Page::Advanced, Page::About] {
+    for p in [Page::Presets, Page::Pinned, Page::About] {
         assert!(rows_of(p).next().is_none(), "{p:?}");
     }
     // Rows of one card are next to each other, so the window can draw card after card.

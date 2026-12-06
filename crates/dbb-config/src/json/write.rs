@@ -147,6 +147,7 @@ pub fn to_value(s: &Settings) -> Value {
             "in_fullscreen": s.switcher.in_fullscreen,
         },
         "monitors": s.monitors.name(),
+        "settings_app": s.settings_app.name(),
         "start_at_signin": s.start_at_signin,
     })
 }

@@ -67,4 +67,30 @@ impl Flavor {
             Flavor::Glass => "dbb-settings-glass",
         }
     }
+
+    /// The other app: the one "Open the other settings window" starts.
+    pub fn other(self) -> Flavor {
+        match self {
+            Flavor::Classic => Flavor::Glass,
+            Flavor::Glass => Flavor::Classic,
+        }
+    }
+
+    /// The file name of the exe (`dbb-settings.exe`).
+    pub fn exe_name(self) -> String {
+        format!("{}.exe", self.log_name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Flavor;
+
+    #[test]
+    fn the_other_flavor_and_the_exe_names() {
+        assert_eq!(Flavor::Classic.other(), Flavor::Glass);
+        assert_eq!(Flavor::Glass.other(), Flavor::Classic);
+        assert_eq!(Flavor::Classic.exe_name(), "dbb-settings.exe");
+        assert_eq!(Flavor::Glass.exe_name(), "dbb-settings-glass.exe");
+    }
 }

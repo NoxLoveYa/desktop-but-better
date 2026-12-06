@@ -1,6 +1,6 @@
 //! What a picked row does: the menu's context, the settings edits and the outcomes.
 
-use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings};
+use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings, SettingsApp};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
@@ -165,22 +165,53 @@ pub fn perform(outcome: Outcome) {
     }
 }
 
-/// `dbb-settings.exe` in the folder of `current` (the running `dbb-shell.exe`).
-pub fn settings_exe(current: &Path) -> PathBuf {
-    current.with_file_name("dbb-settings.exe")
+/// The exe of the settings app `app` (`dbb-settings.exe` or `dbb-settings-glass.exe`) in the folder of `current` (the
+/// running `dbb-shell.exe`).
+pub fn settings_exe(current: &Path, app: SettingsApp) -> PathBuf {
+    current.with_file_name(match app {
+        SettingsApp::Classic => "dbb-settings.exe",
+        SettingsApp::Glass => "dbb-settings-glass.exe",
+    })
 }
 
-/// Starts `dbb-settings.exe --page <page>` (a second start brings the open window forward and changes its page).
+/// The exe to start for `app`, and whether it is the classic one instead of the glass one that was asked for (the glass
+/// exe is missing: an older install, or a build without it). `exists` tells whether a file is there.
+pub fn choose_settings_exe(
+    current: &Path,
+    app: SettingsApp,
+    exists: impl Fn(&Path) -> bool,
+) -> (PathBuf, bool) {
+    let wanted = settings_exe(current, app);
+    if app == SettingsApp::Glass && !exists(&wanted) {
+        return (settings_exe(current, SettingsApp::Classic), true);
+    }
+    (wanted, false)
+}
+
+/// `settings_app` as it is in the file now. A missing or unreadable file means classic.
+fn settings_app() -> SettingsApp {
+    dbb_config::settings_path()
+        .and_then(|p| dbb_config::load(&p).ok())
+        .map_or_else(SettingsApp::default, |p| p.settings.settings_app)
+}
+
+/// Starts the settings app the `settings_app` key names, with `--page <page>` (a second start brings the open window
+/// forward and changes its page). The classic app starts when the glass exe is missing.
 pub fn launch_settings(page: Page) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let exe = match std::env::current_exe() {
-        Ok(c) => settings_exe(&c),
+    let (exe, fell_back) = match std::env::current_exe() {
+        Ok(c) => choose_settings_exe(&c, settings_app(), |p| p.is_file()),
         Err(e) => {
             log::warn!("settings: cannot find our own exe: {e}");
             return;
         }
     };
+    if fell_back {
+        log::warn!(
+            "settings: dbb-settings-glass.exe is missing; starting the classic settings window"
+        );
+    }
     match std::process::Command::new(&exe)
         .args(["--page", page.arg()])
         .creation_flags(CREATE_NO_WINDOW)

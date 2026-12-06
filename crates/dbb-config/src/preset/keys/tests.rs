@@ -87,6 +87,7 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "dock.windows_pins",
         "dock.unpinned",
         "monitors",
+        "settings_app",
         "start_at_signin",
         // docs/window-switching.md: the switcher keys are never part of a shared preset.
         "switcher.enabled",

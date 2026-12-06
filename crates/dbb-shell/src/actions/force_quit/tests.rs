@@ -34,6 +34,7 @@ fn our_processes_and_explorer_never_die() {
         plain(8, r"C:\Windows\Explorer.EXE"),
         plain(9, r"C:\other\whatever.exe"),
         plain(10, r"C:\other\ours.exe"),
+        plain(11, r"C:\dbb\dbb-settings-glass.exe"),
     ];
     assert_eq!(kill_set(&owners, 10), [9]);
 }

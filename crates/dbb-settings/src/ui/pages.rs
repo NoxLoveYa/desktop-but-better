@@ -126,6 +126,34 @@ fn pinned(ui: &mut Ui, view: &View, out: &mut Vec<Action>) {
     });
 }
 
+/// Which settings window opens (a row of the table), and the button that opens the other one now.
+fn settings_window_cards(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>) {
+    let pal = &view.pal;
+    let rows: Vec<&Row> = rows_of(Page::Advanced).collect();
+    table_card(
+        ui,
+        pal,
+        state,
+        view.settings,
+        "Settings window",
+        &rows,
+        None,
+        out,
+    );
+    card(ui, pal, "", |ui| {
+        let spec = RowSpec::new(
+            "Open the other settings window",
+            "Both windows edit the same settings, so you can compare them.",
+            90.0,
+        );
+        row_frame(ui, pal, true, spec, |ui| {
+            if action_button(ui, pal, "Open", false).clicked() {
+                out.push(Action::OpenOtherApp);
+            }
+        });
+    });
+}
+
 fn advanced(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>) {
     let pal = &view.pal;
     let logs = view
@@ -140,6 +168,7 @@ fn advanced(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    settings_window_cards(ui, state, view, out);
     card(ui, pal, "Files", |ui| {
         let spec = RowSpec::new("Log folder", &logs, 90.0).enabled(view.env.logs_dir.is_some());
         row_frame(ui, pal, true, spec, |ui| {

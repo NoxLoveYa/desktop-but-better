@@ -19,10 +19,11 @@ use windows::{
 use crate::apps::{identity, AppId};
 
 /// Image names (lower case) never killed, whatever window they own.
-const PROTECTED: [&str; 4] = [
+const PROTECTED: [&str; 5] = [
     "dbb.exe",
     "dbb-shell.exe",
     "dbb-settings.exe",
+    "dbb-settings-glass.exe",
     "explorer.exe",
 ];
 /// The frame host of packaged apps: never killed itself; its child windows' processes are the app.
