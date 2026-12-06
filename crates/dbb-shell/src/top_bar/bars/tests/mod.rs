@@ -1,0 +1,87 @@
+use super::*;
+
+use crate::msgs;
+
+mod plates;
+mod tray;
+mod wallpaper;
+
+#[test]
+fn the_click_table() {
+    use Button::{Left, Right};
+    assert_eq!(action(Left, Item::Logo), Some(Action::Start));
+    assert_eq!(action(Right, Item::Logo), Some(Action::DbbMenu));
+    assert_eq!(action(Left, Item::AppName), Some(Action::AppMenu));
+    assert_eq!(action(Right, Item::AppName), None);
+    assert_eq!(action(Left, Item::Clock), Some(Action::Calendar));
+    assert_eq!(action(Right, Item::Clock), None);
+    assert_eq!(action(Left, Item::Bell), Some(Action::Notifications));
+    assert_eq!(action(Right, Item::Bell), None);
+    assert_eq!(action(Left, Item::Volume), Some(Action::VolumePopover));
+    assert_eq!(action(Right, Item::Volume), None);
+    assert_eq!(action(Left, Item::Network), Some(Action::NetworkPopover));
+    assert_eq!(action(Right, Item::Network), None);
+    assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
+    assert_eq!(action(Right, Item::Battery), None);
+    // The chevron shows or hides the icons; the popover with all of them is behind a right click and the "more" item.
+    assert_eq!(action(Left, Item::Tray), Some(Action::TrayToggle));
+    assert_eq!(action(Right, Item::Tray), Some(Action::TrayPopover));
+    assert_eq!(action(Left, Item::TrayMore), Some(Action::TrayPopover));
+    assert_eq!(action(Right, Item::TrayMore), None);
+    // An icon's clicks are the app's: they are not in the table.
+    assert_eq!(action(Left, Item::TrayIcon(0)), None);
+    assert_eq!(action(Right, Item::TrayIcon(0)), None);
+}
+
+#[test]
+fn the_status_items_start_hidden() {
+    let s = Status::default();
+    assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
+    assert!(TopBars::new().status == s);
+}
+
+#[test]
+fn the_messages_of_the_top_bar_are_recognised() {
+    assert!(owns_message(WM_APP_CLOCK, 0) && owns_message(WM_APP_WALLPAPER, WALLPAPER_READ));
+    assert!(
+        owns_message(WM_TIMER, TIMER_CLOCK)
+            && owns_message(WM_TIMER, TIMER_START)
+            && owns_message(WM_TIMER, TIMER_WALLPAPER)
+    );
+    assert!(owns_message(WM_TIMER, TIMER_TRAY_DWELL));
+    assert!(!owns_message(WM_TIMER, 1) && !owns_message(WM_TIMER, 2));
+    assert!(!owns_message(msgs::WM_APP_SYSTEM, TIMER_CLOCK));
+}
+
+#[test]
+fn the_ids_do_not_clash_with_the_skeleton_or_the_dock() {
+    for taken in [
+        msgs::WM_APP_ABN,
+        msgs::WM_APP_APPBAR,
+        msgs::WM_APP_MONITORS,
+        msgs::WM_APP_FULLSCREEN,
+        msgs::WM_APP_QUIT,
+        msgs::WM_APP_SYSTEM,
+        msgs::WM_APP_TASKBAR,
+        msgs::WM_APP_RESTART,
+    ] {
+        assert!(taken != WM_APP_CLOCK && taken != WM_APP_WALLPAPER);
+    }
+    let own = [WM_APP_CLOCK, WM_APP_WALLPAPER];
+    assert_ne!(own[0], own[1]);
+    assert!(!crate::dock::wm::owns(WM_APP_CLOCK) && !crate::dock::wm::owns(WM_APP_WALLPAPER));
+    for taken in [
+        msgs::TIMER_RELAYOUT,
+        msgs::TIMER_FULLSCREEN_RESTORE,
+        crate::dock::wm::TIMER_STARTING,
+    ] {
+        assert!(![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER, TIMER_TRAY_DWELL].contains(&taken));
+    }
+}
+
+#[test]
+fn forgetting_a_bar_that_never_existed_is_harmless() {
+    let mut t = TopBars::new();
+    t.forget("\\\\.\\DISPLAY9");
+    assert!(t.states.is_empty());
+}
