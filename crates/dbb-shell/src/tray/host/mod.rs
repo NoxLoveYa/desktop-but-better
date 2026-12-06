@@ -63,7 +63,7 @@ mod taskbar_pos;
 mod win32;
 
 pub use explorer::find_explorer_tray;
-use steps::{run_steps, RaiseLimiter, RebroadcastGate};
+use steps::{run_steps, OncePerPid, RaiseLimiter, RebroadcastGate};
 
 pub use messages::set_window_rect;
 use std::cell::RefCell;
@@ -361,10 +361,16 @@ struct Watch {
 struct State {
     ours: isize,
     explorer: isize,
+    /// Explorer's taskbar window and process as the start or the last restart saw them (`(0, 0)`: none). Unlike `explorer`
+    /// (a cache a forward refreshes), only a restart changes it: a `TaskbarCreated` is explorer's when this is not what
+    /// `find_explorer_tray` returns (`explorer::is_restart`).
+    seen_explorer: (isize, u32),
     cache: Cache,
     watches: HashMap<u32, Watch>,
     limiter: RaiseLimiter,
     gate: RebroadcastGate,
+    /// The processes whose adopted icon already got its own `TaskbarCreated` in this start.
+    reannounced: OncePerPid,
     /// The re-add window of a broadcast is open: the index in `steps::SETTLE_CHECKS_MS` of the check the timer runs next.
     settle: Option<usize>,
     parse_errors: u32,

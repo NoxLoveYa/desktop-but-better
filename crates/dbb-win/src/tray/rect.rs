@@ -83,29 +83,21 @@ pub fn reply(op: Op, rect: (i32, i32, i32, i32)) -> isize {
     }
 }
 
-/// The strip a monitor gives to a bar of ours, as `(left, top, right, bottom)`: what the work area `work` lost against the
-/// whole monitor `monitor`, on the edge where it lost the most. `None`: the work area is the monitor (no bar there).
+/// The strip the **top bar** reserved on a monitor, as `(left, top, right, bottom)`: what the work area `work` lost against
+/// the whole monitor `monitor` on its top edge. `None`: nothing was lost there (no top bar on that monitor).
 ///
 /// Apps that do not ask `Shell_NotifyIconGetRect` look the taskbar window up (`FindWindow("Shell_TrayWnd")`), read its
 /// rectangle and compare it with the screen to learn the edge it is on and where to open their menu. Our window is that
-/// taskbar for them, so it must have the rectangle of a taskbar: the strip of the bar they clicked.
+/// taskbar for them, and the host tells `ABM_GETTASKBARPOS` callers the edge is the top, so its rectangle must be the top
+/// bar's. Only the top edge counts: a dock that reserves more at the bottom (85 px against the bar's 37) is not the taskbar,
+/// and describing it would send those apps' menus to the bottom while the other answer says top.
 pub fn strip_of(
     monitor: (i32, i32, i32, i32),
     work: (i32, i32, i32, i32),
 ) -> Option<(i32, i32, i32, i32)> {
-    let (ml, mt, mr, mb) = monitor;
-    let (wl, wt, wr, wb) = work;
-    let edges = [
-        (wt - mt, (ml, mt, mr, wt)),
-        (mb - wb, (ml, wb, mr, mb)),
-        (wl - ml, (ml, mt, wl, mb)),
-        (mr - wr, (wr, mt, mr, mb)),
-    ];
-    edges
-        .into_iter()
-        .filter(|(lost, _)| *lost > 0)
-        .max_by_key(|(lost, _)| *lost)
-        .map(|(_, strip)| strip)
+    let (ml, mt, mr, _) = monitor;
+    let wt = work.1;
+    (wt > mt).then_some((ml, mt, mr, wt))
 }
 
 /// The request shell32 makes, for the tests of the host (they send it to a window of their own).

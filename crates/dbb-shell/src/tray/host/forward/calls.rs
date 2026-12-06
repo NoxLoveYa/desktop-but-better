@@ -35,7 +35,8 @@ impl Seen {
     }
 }
 
-fn allowed(pid: u32, kind: Kind) -> bool {
+/// Whether a line about a call of `kind` from process `pid` (0: unknown) may be written now (the per-sender limiter).
+pub(in crate::tray::host) fn allowed(pid: u32, kind: Kind) -> bool {
     CALL_LOG.with(|c| {
         let Ok(mut c) = c.try_borrow_mut() else {
             return false;

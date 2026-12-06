@@ -99,6 +99,8 @@ mod fake_explorer {
     pub static COPYDATA: AtomicUsize = AtomicUsize::new(0);
     pub static CLOSES: AtomicUsize = AtomicUsize::new(0);
     pub static RE_ENTER: AtomicBool = AtomicBool::new(false);
+    /// Answer every `WM_COPYDATA` with `FALSE` (0).
+    pub static FALSE_ANSWER: AtomicBool = AtomicBool::new(false);
 
     pub const ANSWER: isize = 42;
     pub const NESTED_ANSWER: isize = 7;
@@ -107,7 +109,10 @@ mod fake_explorer {
         match msg {
             policy::WM_COPYDATA => {
                 let n = COPYDATA.fetch_add(1, Ordering::SeqCst);
-                if n == 0 && RE_ENTER.load(Ordering::SeqCst) {
+                if FALSE_ANSWER.load(Ordering::SeqCst) {
+                    // Explorer does not hold what the call names.
+                    LRESULT(0)
+                } else if n == 0 && RE_ENTER.load(Ordering::SeqCst) {
                     // Explorer sends to the host while the host's call waits for this very answer.
                     let bytes = [0u8; 8];
                     let cds = COPYDATASTRUCT {
@@ -235,6 +240,7 @@ fn forwarding_inside_a_forward_is_bounded_and_a_foreign_close_or_end_of_session_
 
     nested_forwards_are_bounded(ours, &host);
     explorers_answer_is_the_apps_answer_only_for_what_the_host_does_not_hold(ours);
+    an_update_is_adopted_only_when_explorer_holds_the_icon(ours);
     a_foreign_close_goes_to_explorer(ours, &host);
     a_bare_end_of_session_is_not_the_systems(ours);
     a_process_exit_message_is_believed_only_for_a_process_that_ended(ours, &host);
@@ -326,6 +332,50 @@ fn explorers_answer_is_the_apps_answer_only_for_what_the_host_does_not_hold(ours
         "explorer got every call"
     );
     assert_eq!(crate::tray::snapshot().len(), 1);
+}
+
+/// 2b. A `NIM_MODIFY` for an icon the host does not hold (from a window of a live process: ours here) is adopted only when
+///     explorer's reply to the same call is `TRUE`: `FALSE` (it holds nothing) leaves no ghost icon, and neither does an
+///     update that comes after the app's own delete.
+fn an_update_is_adopted_only_when_explorer_holds_the_icon(ours: HWND) {
+    use dbb_win::tray::payload::{NIM_DELETE, NIM_MODIFY};
+    // SAFETY: a stock icon handle needs no cleanup.
+    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }
+        .expect("a stock icon")
+        .0 as isize;
+    let call = |message, uid| Spec {
+        message,
+        hwnd: raw(ours),
+        uid,
+        hicon: icon,
+        ..Spec::default()
+    };
+    let held = crate::tray::snapshot().len();
+    let send = |message, uid| send_copydata(ours, DW_DATA_TRAY, &build(&call(message, uid)));
+
+    // Explorer says FALSE: the update is explorer's and ours is not a held icon; the app is told explorer's answer.
+    fake_explorer::FALSE_ANSWER.store(true, Ordering::SeqCst);
+    assert_eq!(send(NIM_MODIFY, 60), 0, "explorer's FALSE reaches the app");
+    assert_eq!(crate::tray::snapshot().len(), held, "no ghost icon");
+    fake_explorer::FALSE_ANSWER.store(false, Ordering::SeqCst);
+
+    // Explorer holds it: the update comes to us as an add; the app is told TRUE.
+    assert_eq!(send(NIM_MODIFY, 60), 1, "a held icon is answered TRUE");
+    assert_eq!(crate::tray::snapshot().len(), held + 1, "adopted");
+
+    // The app deletes it, and a late update (explorer still says TRUE) does not bring it back.
+    send(NIM_DELETE, 60);
+    assert_eq!(crate::tray::snapshot().len(), held, "deleted");
+    assert_eq!(
+        send(NIM_MODIFY, 60),
+        fake_explorer::NESTED_ANSWER,
+        "explorer's answer: the icon is not ours"
+    );
+    assert_eq!(
+        crate::tray::snapshot().len(),
+        held,
+        "no ghost after a delete"
+    );
 }
 
 #[test]

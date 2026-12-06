@@ -93,6 +93,11 @@ pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied 
     model().apply(p, image, pid, &host::process_alive)
 }
 
+/// The icon of an adoptable `NIM_MODIFY` that explorer holds, taken as an add (from a window of process `pid`).
+pub(crate) fn adopt(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
+    model().adopt(p, image, pid)
+}
+
 /// Whether process `pid` owns an icon the host holds (the rebroadcast leaves such a process alone).
 pub(crate) fn holds_pid(pid: u32) -> bool {
     lock(&MODEL).owns(pid)

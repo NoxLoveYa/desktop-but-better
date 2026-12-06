@@ -62,6 +62,25 @@ fn senders_beyond_the_table_share_one_budget() {
 }
 
 #[test]
+fn a_sender_idle_for_five_minutes_is_forgotten_and_a_busy_one_is_kept() {
+    let mut log = CallLog::default();
+    for pid in 1..=MAX_SENDERS as u32 {
+        assert!(log.allow(pid, Kind::Chatter, 1_000));
+    }
+    assert_eq!(log.senders.len(), MAX_SENDERS);
+    // Process 1 keeps calling; the others fall silent.
+    for t in [100_000, 200_000, 300_000] {
+        log.allow(1, Kind::Chatter, t);
+    }
+    let later = 1_000 + IDLE_MS + SWEEP_EVERY_MS;
+    log.allow(1, Kind::Chatter, later);
+    assert_eq!(log.senders.len(), 1, "only the sender that still calls");
+    // A new process gets a budget of its own: the table has room again.
+    assert!(log.allow(9_999, Kind::Chatter, later));
+    assert_eq!(log.senders.len(), 2);
+}
+
+#[test]
 fn only_a_modify_is_chatter() {
     assert_eq!(Kind::of_message(NIM_MODIFY), Kind::Chatter);
     assert_eq!(Kind::of_message(NIM_ADD), Kind::Structural);

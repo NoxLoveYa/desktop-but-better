@@ -14,6 +14,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE,
 };
 
+use dbb_win::tray::trace::Kind;
+
+use super::forward::calls;
 use super::settle;
 use super::steps::{
     broadcast_target, check_when, needs_raise, raise_verdict, window_target, CheckWhen,
@@ -86,15 +89,18 @@ pub(super) fn raise_if_needed() {
             );
         }
         Verdict::Raise => {
-            let owner = super::forward::calls::who(pid_of(first));
+            // The program's name costs a process lookup: asked only when the line is written (the log macros do not
+            // evaluate their arguments for a level that is off).
             if in_settle {
                 // A handful per start at most: it names the program whose taskbar window got above ours.
                 log::info!(
-                    "tray host: {first:#x} ({owner}) was found before our window {ours:#x} in the re-add window: raising it"
+                    "tray host: {first:#x} ({}) was found before our window {ours:#x} in the re-add window: raising it",
+                    super::forward::calls::who(pid_of(first))
                 );
             } else {
                 log::debug!(
-                    "tray host: {first:#x} ({owner}) was found before our window {ours:#x}: raising it"
+                    "tray host: {first:#x} ({}) was found before our window {ours:#x}: raising it",
+                    super::forward::calls::who(pid_of(first))
                 );
             }
             raise_to_top(ours);
@@ -342,25 +348,49 @@ unsafe extern "system" fn post_to(h: HWND, lp: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Explorer restarted (`TaskbarCreated` reached our window): its new taskbar may be above ours, so ours goes up at once;
-/// explorer's window is looked up again; and one timer later the window is raised again and the other programs are told
-/// once more (apps first re-added their icons to explorer's new taskbar).
+/// Whether a `TaskbarCreated` is explorer's: its taskbar window (`found`, `None`: there is none) is not the one the last start
+/// or restart saw (`seen`, window and process; `(0, 0)`: none). Any program can send the message (apps that lost their tray,
+/// ones that answer it with their own); only a new explorer taskbar window means a restart. No window: nothing to follow.
+pub(super) fn is_restart(seen: (isize, u32), found: Option<(isize, u32)>) -> bool {
+    found.is_some_and(|f| f != seen)
+}
+
+/// `TaskbarCreated` reached our window. Only when explorer's taskbar is a new one (`is_restart`, against the window the host
+/// saw at its start or at the last restart: not the cache of `forward`, which a call may have refreshed already) it is a
+/// restart: its new taskbar may be above ours, so ours goes up at once; explorer's window is looked up again; and one timer
+/// later the window is raised again and the other programs are told once more (apps first re-added their icons to explorer's
+/// new taskbar). Another program's `TaskbarCreated` changes nothing.
 pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
+    let Some((real, ours, seen)) = with_state(|s| (s.real, s.ours, s.seen_explorer)) else {
+        return LRESULT(0);
+    };
+    // An isolated host (tests) has no explorer to compare with: every message counts, as there is nothing else to do.
+    let found = real.then(|| find_explorer_tray(ours)).flatten();
+    if real && !is_restart(seen, found) {
+        if calls::allowed(0, Kind::Chatter) {
+            log::info!(
+                "tray host: TaskbarCreated from another program; explorer's taskbar window is still {:#x}, not a restart",
+                seen.0
+            );
+        }
+        return LRESULT(0);
+    }
     bump(|c| &c.restarts);
-    let (real, allowed) = with_state(|s| {
-        s.explorer = 0;
-        (
-            s.real,
-            s.limiter.allow(s.start.elapsed().as_millis() as u64),
-        )
+    let allowed = with_state(|s| {
+        s.explorer = found.map_or(0, |(hwnd, _)| hwnd);
+        s.seen_explorer = found.unwrap_or((0, 0));
+        s.limiter.allow(s.start.elapsed().as_millis() as u64)
     })
-    .unwrap_or((false, false));
+    .unwrap_or(false);
     if real {
         // The new explorer has its own pid: the reorder hook listens to it from now on.
         follow_explorer();
-        log::info!(
-            "tray host: explorer restarted (TaskbarCreated): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms"
-        );
+        if calls::allowed(0, Kind::Structural) {
+            log::info!(
+                "tray host: explorer restarted (TaskbarCreated, taskbar window now {:#x}): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms",
+                found.map_or(0, |(hwnd, _)| hwnd)
+            );
+        }
         // Through the same limiter as every raise: a program that sends `TaskbarCreated` in a loop cannot make us raise in one.
         if allowed {
             raise_to_top(raw(h));

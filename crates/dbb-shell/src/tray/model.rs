@@ -165,6 +165,22 @@ impl Model {
         pid: u32,
         alive: &dyn Fn(u32) -> bool,
     ) -> Applied {
+        self.run(p, image, |t| t.apply_from(p, pid, alive))
+    }
+
+    /// Adopts the icon of a `NIM_MODIFY` the table found [`Outcome::Adoptable`], once explorer said it holds the icon (see
+    /// `IconTable::adopt`). Arguments as for [`apply`](Self::apply); `image` is the picture of the call.
+    pub fn adopt(&mut self, p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
+        self.run(p, image, |t| t.adopt(p, pid))
+    }
+
+    /// One call on the table (`act`) and what follows for the pictures and the report.
+    fn run(
+        &mut self,
+        p: &Packet,
+        image: Option<Arc<Image>>,
+        act: impl FnOnce(&mut IconTable) -> Outcome,
+    ) -> Applied {
         let before = self.views();
         let key = self.table.key_for(p);
         let owner_before = self
@@ -172,7 +188,7 @@ impl Model {
             .get(&key)
             .map(|i| i.owner_pid)
             .filter(|o| *o != 0);
-        let outcome = self.table.apply_from(p, pid, alive);
+        let outcome = act(&mut self.table);
         match outcome {
             Outcome::Added | Outcome::Modified => {
                 // A replaced icon (its owner was gone) starts without the old picture.
@@ -262,6 +278,8 @@ impl Model {
     pub fn remove_pid(&mut self, pid: u32) -> bool {
         let before = self.views();
         self.table.retain(|i| i.owner_pid != pid);
+        // What it said about icons we never got (`NIM_SETVERSION` calls) goes with it.
+        self.table.forget_pid(pid);
         self.after_removal();
         self.views() != before
     }

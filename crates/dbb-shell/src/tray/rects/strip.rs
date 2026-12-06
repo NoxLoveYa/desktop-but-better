@@ -4,7 +4,8 @@
 //! `FindWindow`, reads its rectangle and compares it with the screen to learn the edge it is on. Our window is that
 //! taskbar for it and was 1 x 1 at the origin of the primary monitor, so such a menu went to the corner of the virtual screen
 //! (observed 2026-12-06, Logitech G HUB). The window now has the strip of the bar the pointer is on (`dbb_win::tray::rect::
-//! strip_of`: what the monitor's work area lost to our app bar), set when the pointer reaches an icon and again at each click.
+//! strip_of`: what the monitor's work area lost on its top edge to our top bar; a dock's strip at another edge never counts),
+//! set when the pointer reaches an icon and again at each click.
 
 use dbb_win::tray::rect::strip_of;
 use windows::Win32::Foundation::POINT;
