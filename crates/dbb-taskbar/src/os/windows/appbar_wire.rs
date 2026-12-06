@@ -69,15 +69,15 @@ pub fn send(explorer: isize, wparam: usize, msg: &[u32; 16], timeout_ms: u32) ->
     (sent.0 != 0).then_some(result)
 }
 
-/// A message without shared data (`ABM_SETSTATE`, `ABM_GETSTATE`, ...) straight to explorer's own taskbar window, bounded
-/// by [`SEND_TIMEOUT_MS`]. `None` when explorer has no such window (the caller falls back to `SHAppBarMessage`); `Some(0)`
-/// when explorer did not answer in time.
-pub fn call_without_data(message: u32, d: &APPBARDATA) -> Option<usize> {
+/// A message without shared data (`ABM_SETSTATE`, `ABM_GETSTATE`, ...) straight to `explorer`'s own taskbar window (the
+/// caller looked it up with [`wnd::explorer_primary_taskbar`] and falls back to `SHAppBarMessage` when there is none),
+/// bounded by [`SEND_TIMEOUT_MS`]. `None` when the send failed (timeout, hung or gone window): that is "no answer", never
+/// a `0` that a caller could read as a state.
+pub fn call_without_data(explorer: isize, message: u32, d: &APPBARDATA) -> Option<usize> {
     debug_assert!(!has_shared_data(message));
-    let explorer = wnd::explorer_primary_taskbar()?;
     let pid = wnd::pid_tid(explorer).0;
     let msg = wire_message(message, d, 0, pid);
-    Some(send(explorer, d.hWnd.0 as usize, &msg, SEND_TIMEOUT_MS).unwrap_or(0))
+    send(explorer, d.hWnd.0 as usize, &msg, SEND_TIMEOUT_MS)
 }
 
 #[cfg(test)]

@@ -133,12 +133,14 @@ fn fit_to_dpi(hwnd: HWND, dpi: u32) {
             0,
             dpi,
         );
-        let font = if got.is_ok() { CreateFontIndirectW(&metrics.lfStatusFont).0 as isize } else { 0 };
-        if font != 0 {
-            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font as usize)), Some(LPARAM(0)));
+        let made = if got.is_ok() { CreateFontIndirectW(&metrics.lfStatusFont).0 as isize } else { 0 };
+        // A font that could not be made leaves the old one in the control (and in `LOOK`): it is neither deleted nor lost.
+        let font = if made != 0 { made } else { old };
+        if made != 0 {
+            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(made as usize)), Some(LPARAM(0)));
         }
         SendMessageW(hwnd, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(scaled(MAX_WIDTH, dpi) as isize)));
-        if old != 0 {
+        if made != 0 && old != 0 {
             let _ = DeleteObject(HGDIOBJ(old as *mut _));
         }
         LOOK.with(|l| l.set((dpi, font)));

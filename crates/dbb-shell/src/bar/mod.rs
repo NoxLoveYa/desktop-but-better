@@ -46,6 +46,11 @@ pub fn reserve(bar: &mut window::BarWindow, monitor: Rect, thickness: i32, reser
                 log::warn!("explorer refused the app bar of {}; the bar floats without a reservation", bar.device);
                 Placed::Strip { rect: appbar::cut(edge, monitor, thickness), committed_now: false }
             }
+            // No retry: `TaskbarCreated` lays the bars out again, and `place` registers then.
+            Placed::NoExplorer => {
+                log::info!("explorer has no taskbar window; the bar of {} floats until TaskbarCreated", bar.device);
+                Placed::Strip { rect: appbar::cut(edge, monitor, thickness), committed_now: false }
+            }
             other => other,
         }
     } else {

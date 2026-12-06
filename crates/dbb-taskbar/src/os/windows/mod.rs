@@ -110,12 +110,13 @@ impl Shell for WinShell {
         if self.cache.is_empty() {
             return None;
         }
-        Some(abm_state() & ABS_AUTOHIDE as usize != 0)
+        autohide_of(abm_state())
     }
 
     /// `ABM_SETSTATE` on the primary taskbar (3.2). Synchronous call into explorer: the caller checks `is_hung` first.
     /// `ABS_ALWAYSONTOP` is always set (always on since Windows 7); only `ABS_AUTOHIDE` follows `on`. The call always
-    /// returns TRUE, so its result says nothing; the confirm check reads the state later.
+    /// returns TRUE, so its answer says nothing; the confirm check reads the state later. `Err` when the send itself failed
+    /// (explorer did not answer in time), so the caller keeps the state file.
     fn set_autohide(&self, on: bool) -> Result<()> {
         let primary = self
             .cache
@@ -129,8 +130,7 @@ impl Shell for WinShell {
             lParam: LPARAM(flags as isize),
             ..Default::default()
         };
-        app_bar_call(ABM_SETSTATE, &mut data);
-        Ok(())
+        sent_ok(app_bar_call(ABM_SETSTATE, &mut data))
     }
 
     /// `ShowWindowAsync(SW_HIDE)`: posts the request to the window's thread, never blocks on explorer (5.7 rule 4).
@@ -255,38 +255,49 @@ pub fn process_created(pid: u32) -> Option<u64> {
     }
 }
 
-/// Raw `ABM_GETSTATE` value. Needs only `cbSize` (3.2); since Windows 7 it never reports always-on-top.
-fn abm_state() -> usize {
+/// Raw `ABM_GETSTATE` value. Needs only `cbSize` (3.2); since Windows 7 it never reports always-on-top. `None` when the
+/// send failed: a timeout is no state, and must not read as "auto-hide off".
+fn abm_state() -> Option<usize> {
     let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
     app_bar_call(ABM_GETSTATE, &mut data)
+}
+
+/// The auto-hide flag of a raw `ABM_GETSTATE` answer; `None` (no answer) stays `None`.
+fn autohide_of(state: Option<usize>) -> Option<bool> {
+    state.map(|s| s & ABS_AUTOHIDE as usize != 0)
+}
+
+/// A send that got no answer is an error.
+fn sent_ok(answer: Option<usize>) -> Result<()> {
+    answer.map(|_| ()).ok_or(Error::Os { code: 0, op: "ABM_SETSTATE (explorer did not answer)" })
 }
 
 /// An app bar message without shared data, sent straight to explorer's own taskbar window with a timeout
 /// (`appbar_wire`): `SHAppBarMessage` would send to whatever `FindWindow("Shell_TrayWnd")` finds first, which is our shell's
 /// tray host while it runs, and wait for it without limit. `SHAppBarMessage` stays the fallback when explorer has no
 /// such window, and is used as is whenever `FindWindow` finds explorer's own window (nobody hosts the tray): the restore
-/// path keeps the documented call unless it would reach a host. `0` when explorer did not answer in time.
-fn app_bar_call(message: u32, data: &mut APPBARDATA) -> usize {
-    if someone_else_hosts_the_tray() {
-        if let Some(answer) = appbar_wire::call_without_data(message, data) {
-            return answer;
+/// path keeps the documented call unless it would reach a host. `None` when the direct send failed (explorer did not
+/// answer in time): that is an error, never an answer.
+fn app_bar_call(message: u32, data: &mut APPBARDATA) -> Option<usize> {
+    // One lookup per call: the same window decides and receives.
+    let explorer = wnd::explorer_primary_taskbar();
+    if let Some(explorer) = explorer {
+        if someone_else_hosts_the_tray(explorer) {
+            return appbar_wire::call_without_data(explorer, message, data);
         }
     }
     // SAFETY: `data` outlives the call and `cbSize` is set (and `hWnd` where the message needs it).
-    unsafe { SHAppBarMessage(message, data) }
+    Some(unsafe { SHAppBarMessage(message, data) })
 }
 
-/// Whether `FindWindow("Shell_TrayWnd")`, which `SHAppBarMessage` uses, finds a window other than explorer's own taskbar:
-/// a tray host (our shell's) registered first.
-fn someone_else_hosts_the_tray() -> bool {
+/// Whether `FindWindow("Shell_TrayWnd")`, which `SHAppBarMessage` uses, finds a window other than `explorer`'s own
+/// taskbar: a tray host (our shell's) registered first.
+fn someone_else_hosts_the_tray(explorer: isize) -> bool {
     use ::windows::core::w;
     use ::windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     // SAFETY: plain lookup with static strings.
     let found = unsafe { FindWindowW(w!("Shell_TrayWnd"), ::windows::core::PCWSTR::null()) }.ok().map(|h| h.0 as isize);
-    match (found, wnd::explorer_primary_taskbar()) {
-        (Some(found), Some(explorer)) => found != explorer,
-        _ => false,
-    }
+    found.is_some_and(|found| found != explorer)
 }
 
 /// Windows version from `RtlGetVersion` (14): independent of the application manifest.
@@ -361,7 +372,7 @@ pub fn snapshot() -> Result<Snapshot> {
         shell_hwnd: d.shell_hwnd,
         shell_pid: d.shell_pid,
         taskbars: d.candidates,
-        abm_state: abm_state(),
+        abm_state: abm_state().unwrap_or(0), // diagnostics only: a failed read shows as 0
         monitors: monitors(),
         foreground: foreground(),
         instance_running: instance_running(),
@@ -404,5 +415,26 @@ unsafe fn has_handle(which: STD_HANDLE) -> bool {
     match unsafe { GetStdHandle(which) } {
         Ok(h) => h != HANDLE::default() && h != INVALID_HANDLE_VALUE,
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_send_that_got_no_answer_is_no_state_and_an_error() {
+        // The timeout of `SendMessageTimeoutW` reaches here as `None`; it must not read as "auto-hide off".
+        assert_eq!(autohide_of(None), None);
+        assert!(sent_ok(None).is_err());
+    }
+
+    #[test]
+    fn an_answer_gives_the_autohide_flag_and_a_successful_send() {
+        assert_eq!(autohide_of(Some(0)), Some(false));
+        assert_eq!(autohide_of(Some(ABS_AUTOHIDE as usize)), Some(true));
+        assert_eq!(autohide_of(Some((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as usize)), Some(true));
+        // `ABM_SETSTATE` answers TRUE or 0; neither is a failure of the send.
+        assert!(sent_ok(Some(0)).is_ok() && sent_ok(Some(1)).is_ok());
     }
 }

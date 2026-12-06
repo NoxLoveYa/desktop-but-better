@@ -35,7 +35,7 @@ use windows::{
     },
 };
 
-use crate::appbar::{self, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::appbar::{self, RelayoutBackoff, Stall, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::backdrop_timer::OneShot;
 use crate::bar::render;
@@ -66,8 +66,6 @@ const SPI_SETHIGHCONTRAST: usize = 0x43;
 const SPI_SETDESKWALLPAPER: usize = 0x14;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
-/// While explorer's tray window is hung nothing can be reserved: one bounded retry per second until it answers.
-const HUNG_RETRY_MS: u32 = 1000;
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// The bars registered with explorer, for `WM_ENDSESSION`, which arrives as a sent message while the app may be busy.
@@ -187,6 +185,8 @@ struct App {
     /// The dock (its window) whose scheme the open menu or popover follows: the one on the monitor of its anchor, set
     /// when it opened. `None`: that monitor has no dock.
     popup_dock: Option<isize>,
+    /// How far the retry of a layout that explorer did not answer has got (`finish_layout`).
+    relayout: RelayoutBackoff,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.
@@ -744,16 +744,19 @@ impl App {
     }
 
     /// Reserves and places every bar. Cheap when nothing changed: one `QUERYPOS` per bar, no `SETPOS`.
+    ///
+    /// Once explorer did not answer one bar (hung, or no answer in time), the other bars of the pass do not call it: they
+    /// keep their windows as placed and wait for the retry ([`Stall`]).
     fn layout_all(&mut self) {
-        let mut hung = false;
+        let mut stall = Stall::default();
         for i in 0..self.top_bars.len() {
-            hung |= self.layout_top(i);
+            stall.run(|| self.layout_top(i));
         }
         self.prepare_docks();
         for i in 0..self.docks.len() {
-            hung |= self.layout_dock(i);
+            stall.run(|| self.layout_dock(i));
         }
-        self.finish_layout(hung);
+        self.finish_layout(stall.stalled());
     }
 
     /// Reserves and places top bar `i`; `true` when explorer's tray window is hung.
@@ -777,11 +780,21 @@ impl App {
         crate::trace::timed(&what, || self.dock_ui.layout(dock, m)).wants_retry()
     }
 
-    /// What follows the layout of the bars: the retry when explorer hung, the guard's list, the z-order.
+    /// What follows the layout of the bars: the retry when explorer hung or did not answer (backing off: 1, 2, 4, 8, 16, 30 s,
+    /// then it waits for `ABN_POSCHANGED`, `TaskbarCreated` or a work-area change), the guard's list, the z-order.
     fn finish_layout(&mut self, hung: bool) {
         if hung {
-            log::warn!("explorer's tray window is hung or did not answer: reservations wait, retrying in {HUNG_RETRY_MS} ms");
-            arm_relayout(self.hwnd, HUNG_RETRY_MS);
+            match self.relayout.next_delay() {
+                Some(ms) => {
+                    log::warn!("explorer's tray window is hung or did not answer: reservations wait, retrying in {ms} ms");
+                    arm_relayout(self.hwnd, ms);
+                }
+                None => log::warn!(
+                    "explorer still does not answer: no more retries; waiting for ABN_POSCHANGED, TaskbarCreated or a work-area change"
+                ),
+            }
+        } else {
+            self.relayout.reset();
         }
         self.sync_guard();
         self.apply_z_order();
@@ -796,14 +809,16 @@ impl App {
     fn on_boot(&mut self) {
         let Some(mut boot) = self.boot.take() else { return };
         let (tops, bars) = (self.top_bars.len(), self.top_bars.len() + self.docks.len());
+        let mut stall = Stall::new(boot.hung);
         if boot.next < tops {
-            boot.hung |= self.layout_top(boot.next);
+            stall.run(|| self.layout_top(boot.next));
         } else if boot.next < bars {
             if boot.next == tops {
                 self.prepare_docks();
             }
-            boot.hung |= self.layout_dock(boot.next - tops);
+            stall.run(|| self.layout_dock(boot.next - tops));
         }
+        boot.hung = stall.stalled();
         // This bar is registered with explorer now (`ABM_NEW`): the guard and `WM_ENDSESSION` must know it before the
         // next step, not only after the last one.
         self.sync_guard();
@@ -1027,6 +1042,7 @@ impl App {
     fn on_taskbar_created(&mut self) {
         let explorer = appbar::explorer_id();
         log::info!("TaskbarCreated: explorer is {explorer:?}; the bars register again unless it is the one they registered with");
+        self.relayout.reset(); // a new explorer: the retries start from the short wait again
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.appbar.taskbar_created(explorer);
         }
@@ -1897,6 +1913,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         warm_slow_seen: false,
         ready: ReadyGate::default(),
         popup_dock: None,
+        relayout: RelayoutBackoff::default(),
     };
     APP.with(|serial| serial.set(app));
     with_app(LOOP_WAKE, move |a| {

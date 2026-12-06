@@ -696,6 +696,10 @@ mod tests {
         foreground_taskbar: bool,
         /// A policy that ignores our write.
         ignore_set: bool,
+        /// `ABM_GETSTATE` fails (explorer did not answer): `autohide()` is `None`.
+        fail_get: bool,
+        /// `ABM_SETSTATE` fails (explorer did not take the message).
+        fail_set: bool,
         /// `ShowWindowAsync` fails (window gone).
         fail_hide: bool,
         file: Option<String>,
@@ -715,6 +719,8 @@ mod tests {
             hung: false,
             foreground_taskbar: false,
             ignore_set: false,
+            fail_get: false,
+            fail_set: false,
             fail_hide: false,
             file: None,
             fail_state_write: false,
@@ -750,11 +756,17 @@ mod tests {
                 return None;
             }
             w.events.push(Ev::GetState);
+            if w.fail_get {
+                return None;
+            }
             Some(w.autohide)
         }
         fn set_autohide(&self, on: bool) -> Result<()> {
             let mut w = self.w.borrow_mut();
             w.events.push(Ev::SetAutohide(on));
+            if w.fail_set {
+                return Err(Error::Os { code: 0, op: "ABM_SETSTATE (no answer)" });
+            }
             if !w.ignore_set {
                 w.autohide = on;
             }
@@ -1500,6 +1512,97 @@ mod tests {
         let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).unwrap();
         assert_eq!(r, AppBarRestore { target: false, confirmed: false });
         assert!(w.borrow().file.is_some());
+    }
+
+    #[test]
+    fn end_session_keeps_the_file_when_the_state_cannot_be_read() {
+        // A read that got no answer must not look like "auto-hide off": nothing is written, the file stays.
+        let w = world(true, 1);
+        put_file(&w, false);
+        w.borrow_mut().fail_get = true;
+        assert!(matches!(
+            end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false),
+            Err(Error::Incomplete(_))
+        ));
+        assert!(w.borrow().file.is_some());
+        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_) | Ev::StateDelete)), 0);
+    }
+
+    #[test]
+    fn end_session_keeps_the_file_when_the_setstate_send_fails() {
+        let w = world(true, 1);
+        put_file(&w, false);
+        w.borrow_mut().fail_set = true;
+        assert!(end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).is_err());
+        assert!(w.borrow().file.is_some());
+        assert!(w.borrow().autohide);
+    }
+
+    #[test]
+    fn end_session_keeps_the_file_when_the_confirming_read_fails() {
+        // The write lands but the second read gets no answer: not confirmed, file kept.
+        // A shell whose reads fail from the second one on models it.
+        let w2 = world(true, 1);
+        put_file(&w2, false);
+        struct FailSecondRead(FakeShell, std::cell::Cell<u32>);
+        impl Shell for FailSecondRead {
+            fn taskbars(&mut self) -> &[Taskbar] {
+                self.0.taskbars()
+            }
+            fn invalidate(&mut self) {}
+            fn is_visible(&self, t: &Taskbar) -> bool {
+                self.0.is_visible(t)
+            }
+            fn is_hung(&self, t: &Taskbar) -> bool {
+                self.0.is_hung(t)
+            }
+            fn autohide(&self) -> Option<bool> {
+                self.1.set(self.1.get() + 1);
+                if self.1.get() > 1 { None } else { self.0.autohide() }
+            }
+            fn set_autohide(&self, on: bool) -> Result<()> {
+                self.0.set_autohide(on)
+            }
+            fn hide_async(&self, t: &Taskbar) -> Result<()> {
+                self.0.hide_async(t)
+            }
+            fn show_async(&self, t: &Taskbar) -> Result<()> {
+                self.0.show_async(t)
+            }
+            fn taskbar_is_foreground(&self) -> bool {
+                false
+            }
+            fn move_focus_to_desktop(&self) -> Result<()> {
+                Ok(())
+            }
+            fn focus_taskbar(&self, _point: Option<crate::reveal::Point>) -> Result<()> {
+                Ok(())
+            }
+            fn foreground_surface(&self) -> crate::reveal::Surface {
+                crate::reveal::Surface::Ignored
+            }
+        }
+        let mut s = FailSecondRead(FakeShell::new(&w2), std::cell::Cell::new(0));
+        let r = end_session_restore(&mut s, &FakeStore(w2.clone()), false).unwrap();
+        assert_eq!(r, AppBarRestore { target: false, confirmed: false });
+        assert!(w2.borrow().file.is_some());
+    }
+
+    #[test]
+    fn a_failed_read_adopts_nothing_and_a_failed_start_read_starts_no_guard() {
+        let w = world(true, 1);
+        let mut g = start(&w);
+        take(&w);
+        w.borrow_mut().autohide = false;
+        w.borrow_mut().fail_get = true;
+        assert!(g.check_autohide(10_000).unwrap().is_none());
+        assert!(g.restore_autohide(), "no adoption from a read that failed");
+
+        let w = world(false, 1);
+        w.borrow_mut().fail_get = true;
+        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
+        assert!(matches!(r, Ok(Started::NoTaskbar)));
+        assert!(w.borrow().file.is_none());
     }
 
     #[test]

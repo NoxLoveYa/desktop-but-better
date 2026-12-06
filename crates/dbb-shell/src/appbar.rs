@@ -165,6 +165,9 @@ pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
     let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else { return 0 };
     let mut shared = HANDLE::default();
     if has_shared_data(message) {
+        // A block made for our own process is not a handle in explorer's: `find_explorer_tray(0)` must not return our window.
+        // SAFETY: no arguments.
+        debug_assert!(pid != unsafe { windows::Win32::System::Threading::GetCurrentProcessId() });
         let abd = wire_message(message, d, 0, 0);
         // SAFETY: the first 40 bytes of `abd` are the data to copy; the block is made for explorer's process.
         shared = unsafe { SHAllocShared(Some(abd.as_ptr().cast()), WIRE_ABD_SIZE as u32, pid) };
@@ -222,12 +225,71 @@ pub enum Placed {
     Retry,
     /// Explorer refused `ABM_NEW`.
     NotRegistered,
+    /// Explorer has no taskbar window (it is down or restarting); nothing was called. No retry: `TaskbarCreated` lays the bars
+    /// out again.
+    NoExplorer,
 }
 
 impl Placed {
     /// The caller lays the bars out again after a short wait (`App::finish_layout`).
     pub fn wants_retry(&self) -> bool {
         matches!(self, Placed::ExplorerHung | Placed::Retry)
+    }
+}
+
+/// What [`AppBar::place`] answers before any call: explorer has no taskbar window (`TaskbarCreated` will come), or its
+/// window is hung. `None`: go on.
+pub fn gate(explorer_present: bool, hung: bool) -> Option<Placed> {
+    if !explorer_present {
+        Some(Placed::NoExplorer)
+    } else if hung {
+        Some(Placed::ExplorerHung)
+    } else {
+        None
+    }
+}
+
+/// The waits between the retries of a layout that explorer did not answer, in ms.
+const RELAYOUT_STEPS_MS: [u32; 6] = [1000, 2000, 4000, 8000, 16_000, 30_000];
+
+/// The retry ladder of `App::finish_layout`: 1, 2, 4, 8, 16, 30 s, then none (the next `ABN_POSCHANGED`, `TaskbarCreated` or
+/// work-area change lays out again). Reset by a layout that went through, and by `TaskbarCreated`.
+#[derive(Debug, Default)]
+pub struct RelayoutBackoff {
+    used: usize,
+}
+
+impl RelayoutBackoff {
+    /// The wait before the next retry, or `None` once the ladder is used up.
+    pub fn next_delay(&mut self) -> Option<u32> {
+        let ms = RELAYOUT_STEPS_MS.get(self.used).copied()?;
+        self.used += 1;
+        Some(ms)
+    }
+
+    pub fn reset(&mut self) {
+        self.used = 0;
+    }
+}
+
+/// One layout pass over the bars: after a bar that explorer did not answer, the others skip their explorer calls.
+#[derive(Debug, Default)]
+pub struct Stall(bool);
+
+impl Stall {
+    pub fn new(stalled: bool) -> Self {
+        Self(stalled)
+    }
+
+    /// Runs `layout` (it returns `true` when explorer did not answer) unless the pass is stalled already.
+    pub fn run(&mut self, layout: impl FnOnce() -> bool) {
+        if !self.0 {
+            self.0 = layout();
+        }
+    }
+
+    pub fn stalled(&self) -> bool {
+        self.0
     }
 }
 
@@ -387,8 +449,8 @@ impl AppBar {
     /// cuts, and sends `SETPOS` when the strip is not the committed one. The same call moves a registered bar to
     /// another monitor (S1b approach A).
     pub fn place(&mut self, monitor: Rect, thickness: i32) -> Placed {
-        if explorer_hung() {
-            return Placed::ExplorerHung;
+        if let Some(early) = gate(explorer_id().is_some(), explorer_hung()) {
+            return early;
         }
         if !self.registered {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
@@ -525,8 +587,61 @@ mod tests {
         assert_eq!(queried(0, rc), None);
         assert_eq!(queried(1, rc), Some(r(0, 0, 2560, 1440)));
         assert!(Placed::Retry.wants_retry() && Placed::ExplorerHung.wants_retry());
-        assert!(!Placed::NotRegistered.wants_retry());
+        assert!(!Placed::NotRegistered.wants_retry() && !Placed::NoExplorer.wants_retry());
         assert!(!Placed::Strip { rect: r(0, 0, 1, 1), committed_now: true }.wants_retry());
+    }
+
+    #[test]
+    fn no_explorer_window_is_not_a_retry_and_a_hung_one_is() {
+        assert_eq!(gate(false, false), Some(Placed::NoExplorer));
+        assert_eq!(gate(false, true), Some(Placed::NoExplorer));
+        assert_eq!(gate(true, true), Some(Placed::ExplorerHung));
+        assert_eq!(gate(true, false), None);
+    }
+
+    #[test]
+    fn the_relayout_retry_backs_off_then_stops_and_a_success_starts_it_over() {
+        let mut b = RelayoutBackoff::default();
+        let waits: Vec<_> = std::iter::from_fn(|| b.next_delay()).collect();
+        assert_eq!(waits, [1000, 2000, 4000, 8000, 16_000, 30_000]);
+        assert_eq!(b.next_delay(), None, "stopped: the next trigger lays out again");
+        assert_eq!(b.next_delay(), None);
+        b.reset();
+        assert_eq!(b.next_delay(), Some(1000));
+        assert_eq!(b.next_delay(), Some(2000));
+    }
+
+    #[test]
+    fn after_one_bar_gets_no_answer_the_rest_of_the_pass_calls_nothing() {
+        let mut calls = Vec::new();
+        let mut stall = Stall::default();
+        for (i, answers) in [true, false, true, true].into_iter().enumerate() {
+            stall.run(|| {
+                calls.push(i);
+                !answers // explorer did not answer the second bar
+            });
+        }
+        assert_eq!(calls, [0, 1], "the third and fourth bar never call explorer");
+        assert!(stall.stalled());
+
+        let mut calls = 0;
+        let mut ok = Stall::default();
+        for _ in 0..3 {
+            ok.run(|| {
+                calls += 1;
+                false
+            });
+        }
+        assert_eq!((calls, ok.stalled()), (3, false));
+
+        // The first layout resumes a stall of an earlier step.
+        let mut calls = 0;
+        let mut resumed = Stall::new(true);
+        resumed.run(|| {
+            calls += 1;
+            false
+        });
+        assert_eq!((calls, resumed.stalled()), (0, true));
     }
 
     #[test]
