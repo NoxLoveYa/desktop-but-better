@@ -93,6 +93,11 @@ pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied 
     model().apply(p, image, pid, &host::process_alive)
 }
 
+/// Whether process `pid` owns an icon the host holds (the rebroadcast leaves such a process alone).
+pub(crate) fn holds_pid(pid: u32) -> bool {
+    lock(&MODEL).owns(pid)
+}
+
 /// The process `pid` ended. `true` when the visible list changed.
 pub(crate) fn remove_pid(pid: u32) -> bool {
     model().remove_pid(pid)

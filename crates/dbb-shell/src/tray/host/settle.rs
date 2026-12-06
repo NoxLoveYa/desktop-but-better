@@ -46,12 +46,15 @@ fn held() -> usize {
 
 /// Tells the other programs `TaskbarCreated` with our window first in z-order, then opens the watch of the re-add window.
 /// The caller decided the broadcast is allowed (`RebroadcastGate::allow` or `retry`). `why` is for the log.
-pub(super) fn broadcast(why: &str) {
+///
+/// `retry`: a repeat inside the re-add window, which leaves out the processes that own an icon we hold (they are fine; telling
+/// them again makes them delete and add their icons for nothing).
+pub(super) fn broadcast(why: &str, retry: bool) {
     let Some((ours, skip)) = with_state(|s| (s.ours, s.skip.clone())) else {
         return;
     };
     let first_before = ensure_first(ours);
-    let posted = broadcast_taskbar_created(&skip, ours);
+    let posted = broadcast_taskbar_created(&skip, ours, retry);
     let first_after = !needs_raise(first_tray(), ours);
     log::info!(
         "tray host: TaskbarCreated broadcast ({why}) {}; our window is the one FindWindow finds: before {first_before}, right after {first_after}; {} icons held so far",

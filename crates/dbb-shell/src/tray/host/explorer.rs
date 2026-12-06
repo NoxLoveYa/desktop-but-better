@@ -1,5 +1,6 @@
 //! Explorer's own tray window, the z-order of ours and the `TaskbarCreated` broadcast.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use windows::core::{w, BOOL, PCWSTR};
@@ -14,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::settle;
 use super::steps::{
-    broadcast_skip, broadcast_target, check_when, needs_raise, raise_verdict, CheckWhen,
+    broadcast_skip, check_when, needs_raise, raise_verdict, retry_target, CheckWhen,
     RebroadcastGate, Verdict,
 };
 use super::{
@@ -84,11 +85,22 @@ pub(super) fn raise_if_needed() {
             );
         }
         Verdict::Raise => {
-            log::debug!("tray host: {first:#x} was found before our window {ours:#x}: raising it");
+            let owner = super::forward::calls::who(pid_of(first));
+            if in_settle {
+                // A handful per start at most: it names the program whose taskbar window got above ours.
+                log::info!(
+                    "tray host: {first:#x} ({owner}) was found before our window {ours:#x} in the re-add window: raising it"
+                );
+            } else {
+                log::debug!(
+                    "tray host: {first:#x} ({owner}) was found before our window {ours:#x}: raising it"
+                );
+            }
             raise_to_top(ours);
             if in_settle && with_state(|s| s.gate.retry(now)) == Some(true) {
                 settle::broadcast(
                     "explorer's taskbar got above ours while the apps were re-adding their icons",
+                    true,
                 );
             }
         }
@@ -261,8 +273,9 @@ pub struct Posted {
 /// explorer's windows get nothing (its taskbar answering the message by taking the top of the z-order put it above ours
 /// right after every broadcast, so the apps' re-adds went to it). Not `HWND_BROADCAST`. `ours` (0: none, the last broadcast
 /// after our window is gone): before each post the lookup is checked and our window raised when another taskbar is first.
+/// `retry`: a repeat of a broadcast, which leaves out the processes that own an icon we hold ([`retry_target`]).
 /// `None` when the message is not registered or the enumeration failed.
-pub fn broadcast_taskbar_created(skip: &[u32], ours: isize) -> Option<Posted> {
+pub fn broadcast_taskbar_created(skip: &[u32], ours: isize, retry: bool) -> Option<Posted> {
     let msg = taskbar_created();
     if msg == 0 {
         return None;
@@ -271,13 +284,22 @@ pub fn broadcast_taskbar_created(skip: &[u32], ours: isize) -> Option<Posted> {
         msg: u32,
         skip: Vec<u32>,
         ours: isize,
+        retry: bool,
+        /// Per process: does it own an icon we hold (asked once).
+        held: HashMap<u32, bool>,
         posted: Posted,
     }
     unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
         // SAFETY: `lp` is the address of the `Args` the caller keeps alive during the synchronous enumeration; only this
         // callback touches it meanwhile.
         let args = unsafe { &mut *(lp.0 as *mut Args) };
-        if !broadcast_target(pid_of(raw(h)), &args.skip) {
+        let pid = pid_of(raw(h));
+        let held = args.retry
+            && *args
+                .held
+                .entry(pid)
+                .or_insert_with(|| crate::tray::holds_pid(pid));
+        if !retry_target(pid, &args.skip, held) {
             return BOOL(1);
         }
         if args.ours != 0 && needs_raise(first_tray(), args.ours) {
@@ -295,6 +317,8 @@ pub fn broadcast_taskbar_created(skip: &[u32], ours: isize) -> Option<Posted> {
         msg,
         skip: broadcast_skip(skip, explorer_pid),
         ours,
+        retry,
+        held: HashMap::new(),
         posted: Posted::default(),
     };
     // SAFETY: `args` outlives the call, which is synchronous; the callback is the only user of it meanwhile.
@@ -345,7 +369,7 @@ pub(super) fn on_restart_timer() {
         return;
     };
     if allowed {
-        settle::broadcast("after the restart");
+        settle::broadcast("after the restart", false);
     } else {
         log::warn!(
             "tray host: TaskbarCreated came again within {} ms; not telling the apps again",

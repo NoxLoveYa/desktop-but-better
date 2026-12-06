@@ -46,7 +46,7 @@ fn allowed(pid: u32, kind: Kind) -> bool {
 }
 
 /// `pid 5268 (lghub_system_tray.exe)`: the program is named so that nobody takes one process for another.
-fn who(pid: u32) -> String {
+pub(in crate::tray::host) fn who(pid: u32) -> String {
     let name = crate::apps::identity::image_path(pid)
         .and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_owned));
     match (pid, name) {

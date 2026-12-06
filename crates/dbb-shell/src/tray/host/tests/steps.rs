@@ -5,7 +5,8 @@ use crate::tray::host::explorer::{
     arms_check, explorer_hook_pid, needs_rehook, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
 };
 use crate::tray::host::steps::{
-    broadcast_skip, broadcast_target, needs_raise, run_steps, RaiseLimiter, RebroadcastGate, Steps,
+    broadcast_skip, broadcast_target, needs_raise, retry_target, run_steps, RaiseLimiter,
+    RebroadcastGate, Steps,
 };
 
 #[derive(Default)]
@@ -214,6 +215,17 @@ fn the_broadcast_leaves_out_this_process_and_the_guard() {
     assert!(!broadcast_target(10, &skip) && !broadcast_target(20, &skip));
     assert!(broadcast_target(30, &skip) && broadcast_target(0, &skip));
     assert!(broadcast_target(7, &[]));
+}
+
+#[test]
+fn a_retry_tells_only_the_processes_that_hold_no_icon_with_us() {
+    let skip = [10];
+    assert!(retry_target(30, &skip, false), "may have added to explorer");
+    assert!(!retry_target(30, &skip, true), "already with us: no churn");
+    assert!(
+        !retry_target(10, &skip, false),
+        "still not ours or the guard's"
+    );
 }
 
 #[test]

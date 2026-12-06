@@ -267,7 +267,6 @@ impl Model {
     }
 
     /// Whether process `pid` owns an icon.
-    #[cfg(test)]
     pub fn owns(&self, pid: u32) -> bool {
         self.table.owned_by(pid)
     }
