@@ -17,12 +17,8 @@ use std::sync::{
 };
 
 use super::{
-    error::Result,
-    frame::BackdropFrame,
-    geometry::Region,
-    options::MirrorOptions,
-    share::GpuHandles,
-    tap::FrameTap,
+    error::Result, frame::BackdropFrame, geometry::Region, options::MirrorOptions,
+    share::GpuHandles, tap::FrameTap,
 };
 use crate::monitor::MonitorInfo;
 

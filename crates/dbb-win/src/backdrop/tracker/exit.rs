@@ -10,7 +10,10 @@ use super::super::{anim::Animation, windows_set::WinEntry};
 /// Puts every animation that is leaving back into `list` (bottom to top), directly above the first
 /// window of its `under` that is in the list, at the bottom when none is. A window that is in the
 /// list already stays where it is.
-pub fn merge_exiting<'a>(list: &mut Vec<WinEntry>, exiting: impl IntoIterator<Item = &'a Animation>) {
+pub fn merge_exiting<'a>(
+    list: &mut Vec<WinEntry>,
+    exiting: impl IntoIterator<Item = &'a Animation>,
+) {
     for a in exiting {
         if list.iter().any(|e| e.hwnd == a.hwnd) {
             continue;
@@ -49,11 +52,19 @@ mod tests {
     use super::*;
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> Rect {
-        Rect { left: l, top: t, right: r, bottom: b }
+        Rect {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
     }
 
     fn entry(hwnd: isize) -> WinEntry {
-        WinEntry { hwnd, rect: rect(0, 0, 10, 10) }
+        WinEntry {
+            hwnd,
+            rect: rect(0, 0, 10, 10),
+        }
     }
 
     fn leaving(hwnd: isize, under: &[isize]) -> Animation {

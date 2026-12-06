@@ -15,11 +15,9 @@
 //! in F11 do not), and its frame bounds cover the whole monitor rectangle. Exclusive and borderless
 //! fullscreen both pass it.
 
-use windows::Win32::{
-    UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongPtrW, IsIconic, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
-        WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    },
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowLongPtrW, IsIconic, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 use super::{
@@ -53,7 +51,11 @@ const SHELL_CLASSES: [&str; 10] = [
 
 /// Classes of the Alt+Tab and Task View hosts (shell windows too, see [`is_shell_class`]). Switching apps passes through
 /// them: the focus is on a shell surface for a moment, but nothing is uncovered.
-const TASK_SWITCHER_CLASSES: [&str; 3] = ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"];
+const TASK_SWITCHER_CLASSES: [&str; 3] = [
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "TaskSwitcherWnd",
+];
 
 /// Is `class` a window of the shell, not of an app?
 pub fn is_shell_class(class: &str) -> bool {
@@ -111,7 +113,8 @@ pub fn current(monitor: &MonitorInfo, ignore: &[isize]) -> Option<App> {
             GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32,
         )
     };
-    is_fullscreen_window(frame, Rect::of_monitor(monitor), style, ex).then_some(App { hwnd: h, class })
+    is_fullscreen_window(frame, Rect::of_monitor(monitor), style, ex)
+        .then_some(App { hwnd: h, class })
 }
 
 /// True for the events that can change the answer: a foreground change, or any other change of the window
@@ -168,8 +171,10 @@ impl FullscreenWatcher {
         on_foreground: impl Fn() + Send + 'static,
     ) -> Result<Self> {
         let watcher = WinEventWatcher::start_scoped(Scope::Foreground, move || {
-            let mut states: Vec<Option<isize>> =
-                monitors.iter().map(|m| current(m, &ignore).map(|a| a.hwnd)).collect();
+            let mut states: Vec<Option<isize>> = monitors
+                .iter()
+                .map(|m| current(m, &ignore).map(|a| a.hwnd))
+                .collect();
             Ok(move |event: Event| {
                 let Event::Window { kind, hwnd: h, .. } = event else {
                     return;
@@ -222,21 +227,48 @@ mod tests {
 
     #[test]
     fn shell_classes_are_told_from_apps_and_the_task_switcher_from_the_rest_of_the_shell() {
-        for c in ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow", "ControlCenterWindow", "Shell_InputSwitchTopLevelWindow", "ForegroundStaging", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"] {
+        for c in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Windows.UI.Core.CoreWindow",
+            "ControlCenterWindow",
+            "Shell_InputSwitchTopLevelWindow",
+            "ForegroundStaging",
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+        ] {
             assert!(is_shell_class(c), "{c}");
         }
         assert!(!is_shell_class("Chrome_WidgetWin_1") && !is_shell_class("ApplicationFrameWindow"));
-        for c in ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd"] {
+        for c in [
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+        ] {
             assert!(is_task_switcher_class(c), "{c}");
         }
-        assert!(!is_task_switcher_class("Progman") && !is_task_switcher_class("ControlCenterWindow"));
+        assert!(
+            !is_task_switcher_class("Progman") && !is_task_switcher_class("ControlCenterWindow")
+        );
     }
 
     #[test]
     fn a_borderless_window_over_the_monitor_is_fullscreen() {
-        assert!(is_fullscreen_window(r(0, 0, 2560, 1440), MON, WS_POPUP.0, 0));
+        assert!(is_fullscreen_window(
+            r(0, 0, 2560, 1440),
+            MON,
+            WS_POPUP.0,
+            0
+        ));
         // A frame a little bigger than the monitor still covers it.
-        assert!(is_fullscreen_window(r(-1, -1, 2561, 1441), MON, WS_POPUP.0, 0));
+        assert!(is_fullscreen_window(
+            r(-1, -1, 2561, 1441),
+            MON,
+            WS_POPUP.0,
+            0
+        ));
     }
 
     #[test]
@@ -252,9 +284,24 @@ mod tests {
 
     #[test]
     fn a_window_that_stops_short_or_is_on_another_monitor_is_not() {
-        assert!(!is_fullscreen_window(r(0, 0, 2560, 1400), MON, WS_POPUP.0, 0));
-        assert!(!is_fullscreen_window(r(-2560, 0, 0, 1440), MON, WS_POPUP.0, 0));
-        assert!(!is_fullscreen_window(r(100, 100, 2400, 1300), MON, WS_POPUP.0, 0));
+        assert!(!is_fullscreen_window(
+            r(0, 0, 2560, 1400),
+            MON,
+            WS_POPUP.0,
+            0
+        ));
+        assert!(!is_fullscreen_window(
+            r(-2560, 0, 0, 1440),
+            MON,
+            WS_POPUP.0,
+            0
+        ));
+        assert!(!is_fullscreen_window(
+            r(100, 100, 2400, 1300),
+            MON,
+            WS_POPUP.0,
+            0
+        ));
     }
 
     #[test]
@@ -266,7 +313,12 @@ mod tests {
             WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0
         ));
         // Layered alone (a game with a layered window) still counts.
-        assert!(is_fullscreen_window(r(0, 0, 2560, 1440), MON, WS_POPUP.0, WS_EX_LAYERED.0));
+        assert!(is_fullscreen_window(
+            r(0, 0, 2560, 1440),
+            MON,
+            WS_POPUP.0,
+            WS_EX_LAYERED.0
+        ));
     }
 
     #[test]

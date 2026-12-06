@@ -2,8 +2,8 @@
 //! Pure: packets in, state and outcomes out.
 
 use super::payload::{
-    Nid, Packet, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIM_SETFOCUS, NIM_SETVERSION,
+    Nid, Packet, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
 };
 use std::collections::HashMap;
 
@@ -59,7 +59,10 @@ pub enum IconKey {
 pub fn key_of(nid: &Nid) -> IconKey {
     match nid.guid {
         Some(g) if nid.flags & NIF_GUID != 0 && g != [0; 16] => IconKey::Guid(g),
-        _ => IconKey::Id { hwnd: nid.hwnd, uid: nid.uid },
+        _ => IconKey::Id {
+            hwnd: nid.hwnd,
+            uid: nid.uid,
+        },
     }
 }
 
@@ -150,7 +153,11 @@ fn merge(icon: &mut Icon, nid: &Nid, caller: u32) {
 /// same window, an owner we do not know, or a caller we do not know is never foreign: the key already names the window, and
 /// a call whose window has no process we can read, such as a GUID call with a null `hWnd`, is not evidence of another one.)
 fn foreign(icon: &Icon, nid: &Nid, caller: u32, alive: &dyn Fn(u32) -> bool) -> bool {
-    caller != 0 && icon.owner_pid != 0 && caller != icon.owner_pid && nid.hwnd != icon.hwnd && alive(icon.owner_pid)
+    caller != 0
+        && icon.owner_pid != 0
+        && caller != icon.owner_pid
+        && nid.hwnd != icon.hwnd
+        && alive(icon.owner_pid)
 }
 
 impl IconTable {
@@ -225,7 +232,9 @@ impl IconTable {
                 match self.icons.get_mut(&key) {
                     None => Outcome::UnknownIcon,
                     Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
-                    Some(_) if !matches!(v, 0 | NOTIFYICON_VERSION | NOTIFYICON_VERSION_4) => Outcome::BadVersion(v),
+                    Some(_) if !matches!(v, 0 | NOTIFYICON_VERSION | NOTIFYICON_VERSION_4) => {
+                        Outcome::BadVersion(v)
+                    }
                     Some(icon) => {
                         icon.version = v;
                         Outcome::VersionSet(v)
@@ -365,7 +374,10 @@ mod tests {
     use crate::tray::payload::{parse, Tier, NIF_INFO};
 
     fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {
-        let mut s = Spec { message, ..Spec::default() };
+        let mut s = Spec {
+            message,
+            ..Spec::default()
+        };
         f(&mut s);
         parse(&build(&s)).unwrap()
     }
@@ -385,7 +397,10 @@ mod tests {
         });
         assert_eq!(t.apply(&m), Outcome::Modified);
         let icon = t.get(&key_of(&m.nid)).unwrap();
-        assert_eq!((icon.tip.as_str(), icon.callback_msg, icon.hicon), ("new", 0x401, 0x30ABC));
+        assert_eq!(
+            (icon.tip.as_str(), icon.callback_msg, icon.hicon),
+            ("new", 0x401, 0x30ABC)
+        );
         // Modify with NIF_ICON | NIF_MESSAGE changes those.
         let m2 = packet(NIM_MODIFY, |s| {
             s.flags = NIF_ICON | NIF_MESSAGE;
@@ -394,7 +409,10 @@ mod tests {
         });
         t.apply(&m2);
         let icon = t.get(&key_of(&m2.nid)).unwrap();
-        assert_eq!((icon.tip.as_str(), icon.callback_msg, icon.hicon), ("new", 0x999, 5));
+        assert_eq!(
+            (icon.tip.as_str(), icon.callback_msg, icon.hicon),
+            ("new", 0x999, 5)
+        );
         assert_eq!(t.apply(&packet(NIM_DELETE, |_| {})), Outcome::Deleted);
         assert_eq!(t.apply(&packet(NIM_DELETE, |_| {})), Outcome::UnknownIcon);
         assert_eq!(t.len(), 0);
@@ -478,10 +496,13 @@ mod tests {
         }
         t.apply(&packet(NIM_SETVERSION, |s| s.version_or_timeout = 4));
         assert_eq!(t.get(&key_of(&add.nid)).unwrap().version, 4);
-        assert_eq!(t.apply(&packet(NIM_SETVERSION, |s| {
-            s.uid = 77;
-            s.version_or_timeout = 4;
-        })), Outcome::UnknownIcon);
+        assert_eq!(
+            t.apply(&packet(NIM_SETVERSION, |s| {
+                s.uid = 77;
+                s.version_or_timeout = 4;
+            })),
+            Outcome::UnknownIcon
+        );
     }
 
     #[test]
@@ -505,10 +526,16 @@ mod tests {
         for i in 0..MAX_ICONS as u32 {
             assert_eq!(t.apply(&packet(NIM_ADD, |s| s.uid = i)), Outcome::Added);
         }
-        assert_eq!(t.apply(&packet(NIM_ADD, |s| s.uid = u32::MAX)), Outcome::TableFull);
+        assert_eq!(
+            t.apply(&packet(NIM_ADD, |s| s.uid = u32::MAX)),
+            Outcome::TableFull
+        );
         // A delete makes room again.
         t.apply(&packet(NIM_DELETE, |s| s.uid = 0));
-        assert_eq!(t.apply(&packet(NIM_ADD, |s| s.uid = u32::MAX)), Outcome::Added);
+        assert_eq!(
+            t.apply(&packet(NIM_ADD, |s| s.uid = u32::MAX)),
+            Outcome::Added
+        );
     }
 
     #[test]
@@ -522,8 +549,15 @@ mod tests {
                 s.state_mask = NIS_HIDDEN;
             }));
         }
-        assert_eq!(t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 2, 9], "the order of the adds, not the ids");
-        assert_eq!(t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 9]);
+        assert_eq!(
+            t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(),
+            [5, 2, 9],
+            "the order of the adds, not the ids"
+        );
+        assert_eq!(
+            t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(),
+            [5, 9]
+        );
         // The app shows the hidden one later, and hides another: the order does not change.
         t.apply(&packet(NIM_MODIFY, |s| {
             s.uid = 2;
@@ -537,12 +571,18 @@ mod tests {
             s.state = NIS_HIDDEN;
             s.state_mask = NIS_HIDDEN;
         }));
-        assert_eq!(t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(), [2, 9]);
+        assert_eq!(
+            t.visible().iter().map(|i| i.uid).collect::<Vec<_>>(),
+            [2, 9]
+        );
         assert_eq!(t.len(), 3);
         // A delete and a new add: the new one is last.
         t.apply(&packet(NIM_DELETE, |s| s.uid = 2));
         t.apply(&packet(NIM_ADD, |s| s.uid = 2));
-        assert_eq!(t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(), [5, 9, 2]);
+        assert_eq!(
+            t.ordered().iter().map(|i| i.uid).collect::<Vec<_>>(),
+            [5, 9, 2]
+        );
     }
 
     #[test]
@@ -584,16 +624,37 @@ mod tests {
     #[test]
     fn click_events_by_version_and_button() {
         for v in [0, 3] {
-            assert_eq!(click_events(v, Button::Left, false), [WM_LBUTTONDOWN, WM_LBUTTONUP]);
-            assert_eq!(click_events(v, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
-            assert_eq!(click_events(v, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP]);
+            assert_eq!(
+                click_events(v, Button::Left, false),
+                [WM_LBUTTONDOWN, WM_LBUTTONUP]
+            );
+            assert_eq!(
+                click_events(v, Button::Left, true),
+                [WM_LBUTTONDBLCLK, WM_LBUTTONUP]
+            );
+            assert_eq!(
+                click_events(v, Button::Right, false),
+                [WM_RBUTTONDOWN, WM_RBUTTONUP]
+            );
         }
         // Version 4: the plain mouse messages (in the version 4 encoding), then the documented event.
-        assert_eq!(click_events(4, Button::Left, false), [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
+        assert_eq!(
+            click_events(4, Button::Left, false),
+            [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]
+        );
         // A double click is the first click (down, up, `NIN_SELECT`) and then this one: `NIN_SELECT` once, not twice.
-        assert_eq!(click_events(4, Button::Left, true), [WM_LBUTTONDBLCLK, WM_LBUTTONUP]);
-        assert_eq!(click_events(4, Button::Right, false), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
-        assert_eq!(click_events(4, Button::Right, true), [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert_eq!(
+            click_events(4, Button::Left, true),
+            [WM_LBUTTONDBLCLK, WM_LBUTTONUP]
+        );
+        assert_eq!(
+            click_events(4, Button::Right, false),
+            [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
+        );
+        assert_eq!(
+            click_events(4, Button::Right, true),
+            [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]
+        );
         // A key is no mouse.
         assert_eq!(key_events(4, Button::Left), [NIN_KEYSELECT]);
         assert_eq!(key_events(4, Button::Right), [WM_CONTEXTMENU]);
@@ -616,7 +677,10 @@ mod tests {
         let mut t = IconTable::default();
         let (owner, spoofer) = (100u32, 200u32);
         let alive = |_: u32| true;
-        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), owner, &alive), Outcome::Added);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), owner, &alive),
+            Outcome::Added
+        );
         let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
 
         // The spoofer's own window (another hwnd, another process) names the owner's GUID.
@@ -625,18 +689,51 @@ mod tests {
             s.tip = "pwned".into();
         });
         assert_eq!(t.apply_from(&modify, spoofer, &alive), Outcome::Refused);
-        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0x20, |s| s.version_or_timeout = 4), spoofer, &alive), Outcome::Refused);
-        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), spoofer, &alive), Outcome::Refused);
+        assert_eq!(
+            t.apply_from(
+                &guid_call(NIM_SETVERSION, 0x20, |s| s.version_or_timeout = 4),
+                spoofer,
+                &alive
+            ),
+            Outcome::Refused
+        );
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), spoofer, &alive),
+            Outcome::Refused
+        );
         let icon = t.get(&key).unwrap();
-        assert_eq!((icon.hwnd, icon.owner_pid, icon.version, icon.tip.as_str()), (0x10, owner, 0, ""));
+        assert_eq!(
+            (icon.hwnd, icon.owner_pid, icon.version, icon.tip.as_str()),
+            (0x10, owner, 0, "")
+        );
         // An add of the same GUID is a duplicate, as before.
-        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x20, |_| {}), spoofer, &alive), Outcome::DuplicateAdd);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_ADD, 0x20, |_| {}), spoofer, &alive),
+            Outcome::DuplicateAdd
+        );
 
         // The owner itself (and its other windows) still can.
-        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0x10, |s| s.version_or_timeout = 4), owner, &alive), Outcome::VersionSet(4));
-        assert_eq!(t.apply_from(&guid_call(NIM_MODIFY, 0x11, |_| {}), owner, &alive), Outcome::Modified);
-        assert_eq!(t.get(&key).unwrap().hwnd, 0x11, "the owner moved the icon to another of its windows");
-        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x11, |_| {}), owner, &alive), Outcome::Deleted);
+        assert_eq!(
+            t.apply_from(
+                &guid_call(NIM_SETVERSION, 0x10, |s| s.version_or_timeout = 4),
+                owner,
+                &alive
+            ),
+            Outcome::VersionSet(4)
+        );
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_MODIFY, 0x11, |_| {}), owner, &alive),
+            Outcome::Modified
+        );
+        assert_eq!(
+            t.get(&key).unwrap().hwnd,
+            0x11,
+            "the owner moved the icon to another of its windows"
+        );
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_DELETE, 0x11, |_| {}), owner, &alive),
+            Outcome::Deleted
+        );
     }
 
     #[test]
@@ -645,19 +742,42 @@ mod tests {
         // GUID, not against spoofing, so the call is the owner's as far as we can tell and the owner is not even asked.
         let mut t = IconTable::default();
         let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
-        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true), Outcome::Added);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true),
+            Outcome::Added
+        );
         let modify = guid_call(NIM_MODIFY, 0, |s| {
             s.flags |= NIF_TIP;
             s.tip = "from nowhere".into();
         });
-        assert_eq!(t.apply_from(&modify, 0, &|_| panic!("an unknown caller asks nothing")), Outcome::Modified);
+        assert_eq!(
+            t.apply_from(&modify, 0, &|_| panic!("an unknown caller asks nothing")),
+            Outcome::Modified
+        );
         let icon = t.get(&key).unwrap();
-        assert_eq!((icon.owner_pid, icon.hwnd, icon.tip.as_str()), (100, 0x10, "from nowhere"), "the owner and its window are kept");
-        assert_eq!(t.apply_from(&guid_call(NIM_SETVERSION, 0, |s| s.version_or_timeout = 4), 0, &|_| true), Outcome::VersionSet(4));
-        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0, |_| {}), 0, &|_| true), Outcome::Deleted);
+        assert_eq!(
+            (icon.owner_pid, icon.hwnd, icon.tip.as_str()),
+            (100, 0x10, "from nowhere"),
+            "the owner and its window are kept"
+        );
+        assert_eq!(
+            t.apply_from(
+                &guid_call(NIM_SETVERSION, 0, |s| s.version_or_timeout = 4),
+                0,
+                &|_| true
+            ),
+            Outcome::VersionSet(4)
+        );
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_DELETE, 0, |_| {}), 0, &|_| true),
+            Outcome::Deleted
+        );
         // A known other process is still refused.
         t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
-        assert_eq!(t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), 200, &|_| true), Outcome::Refused);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_DELETE, 0x20, |_| {}), 200, &|_| true),
+            Outcome::Refused
+        );
     }
 
     #[test]
@@ -671,35 +791,60 @@ mod tests {
         };
         t.apply_from(&guid_call(NIM_MODIFY, 0x10, |_| {}), 100, &counting);
         t.apply_from(&guid_call(NIM_DELETE, 0x10, |_| {}), 100, &counting);
-        assert_eq!(asked.get(), 0, "the owner's own calls cost no process query");
+        assert_eq!(
+            asked.get(),
+            0,
+            "the owner's own calls cost no process query"
+        );
         // An owner we never knew (0) does not make a call foreign, and `apply` checks nothing.
         let mut u = IconTable::default();
         u.apply(&guid_call(NIM_ADD, 0x10, |_| {}));
-        assert_eq!(u.apply_from(&guid_call(NIM_MODIFY, 0x20, |_| {}), 300, &|_| panic!("no owner to ask")), Outcome::Modified);
-        assert_eq!(u.apply(&guid_call(NIM_DELETE, 0x20, |_| {})), Outcome::Deleted, "the window the icon moved to");
+        assert_eq!(
+            u.apply_from(&guid_call(NIM_MODIFY, 0x20, |_| {}), 300, &|_| panic!(
+                "no owner to ask"
+            )),
+            Outcome::Modified
+        );
+        assert_eq!(
+            u.apply(&guid_call(NIM_DELETE, 0x20, |_| {})),
+            Outcome::Deleted,
+            "the window the icon moved to"
+        );
     }
 
     #[test]
     fn an_owner_that_is_gone_gives_its_icon_up() {
         let mut t = IconTable::default();
-        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true), Outcome::Added);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true),
+            Outcome::Added
+        );
         t.apply_from(&packet(NIM_ADD, |s| s.uid = 5), 100, &|_| true);
         let dead = |pid: u32| pid != 100;
         let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
         let first_seq = t.get(&key).unwrap().seq;
 
         // The app started again (another process, the same GUID): its add replaces the dead one's entry, at the end.
-        assert_eq!(t.apply_from(&guid_call(NIM_ADD, 0x40, |_| {}), 300, &dead), Outcome::Added);
+        assert_eq!(
+            t.apply_from(&guid_call(NIM_ADD, 0x40, |_| {}), 300, &dead),
+            Outcome::Added
+        );
         let icon = t.get(&key).unwrap();
         assert_eq!((icon.hwnd, icon.owner_pid, icon.version), (0x40, 300, 0));
         assert!(icon.seq > first_seq);
         assert_eq!(t.len(), 2, "replaced, not duplicated");
-        assert!(t.owned_by(300) && t.owned_by(100), "the other icon of the dead process is still its own until the process end is seen");
+        assert!(
+            t.owned_by(300) && t.owned_by(100),
+            "the other icon of the dead process is still its own until the process end is seen"
+        );
 
         // A modify from another process takes a dead owner's icon over.
         let mut u = IconTable::default();
         u.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
-        assert_eq!(u.apply_from(&guid_call(NIM_MODIFY, 0x50, |_| {}), 400, &dead), Outcome::Modified);
+        assert_eq!(
+            u.apply_from(&guid_call(NIM_MODIFY, 0x50, |_| {}), 400, &dead),
+            Outcome::Modified
+        );
         let taken = u.get(&key).unwrap();
         assert_eq!((taken.hwnd, taken.owner_pid), (0x50, 400));
         assert!(!u.owned_by(100));
@@ -707,7 +852,19 @@ mod tests {
 
     #[test]
     fn every_event_a_click_or_a_hover_posts_has_a_name_for_the_log() {
-        for e in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU, NIN_SELECT, NIN_KEYSELECT, NIN_POPUPOPEN, NIN_POPUPCLOSE] {
+        for e in [
+            WM_MOUSEMOVE,
+            WM_LBUTTONDOWN,
+            WM_LBUTTONUP,
+            WM_LBUTTONDBLCLK,
+            WM_RBUTTONDOWN,
+            WM_RBUTTONUP,
+            WM_CONTEXTMENU,
+            NIN_SELECT,
+            NIN_KEYSELECT,
+            NIN_POPUPOPEN,
+            NIN_POPUPCLOSE,
+        ] {
             assert_ne!(event_name(e), "?", "{e:#x}");
         }
         assert_eq!(event_name(WM_CONTEXTMENU), "WM_CONTEXTMENU");
@@ -717,16 +874,25 @@ mod tests {
     #[test]
     fn popup_events_only_for_version_4_icons_that_draw_their_own_tip() {
         assert!(wants_popup_events(4, false));
-        assert!(!wants_popup_events(4, true), "the standard tooltip was asked for");
+        assert!(
+            !wants_popup_events(4, true),
+            "the standard tooltip was asked for"
+        );
         assert!(!wants_popup_events(3, false) && !wants_popup_events(0, false));
     }
 
     #[test]
     fn callback_versions_0_to_3() {
         for v in [0, 3] {
-            assert_eq!(callback_params(v, WM_LBUTTONUP, 7, 100, 200), (7, WM_LBUTTONUP as isize));
+            assert_eq!(
+                callback_params(v, WM_LBUTTONUP, 7, 100, 200),
+                (7, WM_LBUTTONUP as isize)
+            );
         }
-        assert_eq!(callback_params(3, NIN_SELECT, 70000, 0, 0), (70000, NIN_SELECT as isize));
+        assert_eq!(
+            callback_params(3, NIN_SELECT, 70000, 0, 0),
+            (70000, NIN_SELECT as isize)
+        );
     }
 
     #[test]

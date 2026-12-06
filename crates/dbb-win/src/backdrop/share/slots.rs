@@ -175,7 +175,10 @@ mod tests {
         let g = t.acquire().unwrap();
         assert_ne!(g.slot, a);
         assert!(!g.replaced);
-        assert!(t.publish(g.slot, 2, 0, 2), "the second frame replaced the first");
+        assert!(
+            t.publish(g.slot, 2, 0, 2),
+            "the second frame replaced the first"
+        );
         let free = t.slots.iter().filter(|s| s.phase == Phase::Free).count();
         assert_eq!(free, SLOTS - 1, "only the newest frame holds a slot");
     }
@@ -188,7 +191,10 @@ mod tests {
         // The glass holds one slot; the writer can still write SLOTS - 1 frames, then replaces.
         for seq in 2..=50 {
             let slot = write(&mut t, seq).unwrap();
-            assert_ne!(slot, held.slot, "the writer took the slot the glass is reading");
+            assert_ne!(
+                slot, held.slot,
+                "the writer took the slot the glass is reading"
+            );
         }
         // Released after a submit that signalled fence B at 7: whoever writes there waits for 7.
         t.release(held.slot, 7);
@@ -203,7 +209,11 @@ mod tests {
             }
         }
         assert!(waits.contains(&(held.slot, 7)), "{waits:?}");
-        assert_eq!(waits.iter().filter(|w| w.1 == 7).count(), 1, "the wait is owed once");
+        assert_eq!(
+            waits.iter().filter(|w| w.1 == 7).count(),
+            1,
+            "the wait is owed once"
+        );
     }
 
     #[test]
@@ -225,10 +235,20 @@ mod tests {
         assert!(t.is_current(old));
         write(&mut t, 1).unwrap();
         t.discard();
-        assert!(t.take().is_none(), "the frame of the old session is not the new session's first frame");
-        assert!(!t.is_current(old), "the old session's handler, still running, may not publish");
+        assert!(
+            t.take().is_none(),
+            "the frame of the old session is not the new session's first frame"
+        );
+        assert!(
+            !t.is_current(old),
+            "the old session's handler, still running, may not publish"
+        );
         assert!(t.is_current(t.epoch()));
-        assert_eq!(t.slots.iter().filter(|s| s.phase == Phase::Free).count(), SLOTS, "its slot is free again");
+        assert_eq!(
+            t.slots.iter().filter(|s| s.phase == Phase::Free).count(),
+            SLOTS,
+            "its slot is free again"
+        );
         // Each session has its own epoch, however often the ring is reused.
         let second = t.epoch();
         t.discard();

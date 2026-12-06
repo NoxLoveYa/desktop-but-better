@@ -40,12 +40,12 @@ use windows::{
 };
 
 use super::{
+    anim::probe::LandingProbe,
     capture::{
         item_for_window, lock, CaptureSession, D3d, FrameView, LocalRect, Reader, SessionOptions,
     },
     device_pool::{self, AdapterKey},
     error::{win32, Result},
-    anim::probe::LandingProbe,
     frame::BackdropFrame,
     gate::{gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen},
     geometry::{valid_rect, Region},
@@ -68,13 +68,18 @@ impl Steps {
     pub fn time<T>(&mut self, name: &'static str, f: impl FnOnce() -> T) -> T {
         let started = std::time::Instant::now();
         let out = f();
-        self.0.push((name, started.elapsed().as_secs_f64() * 1000.0));
+        self.0
+            .push((name, started.elapsed().as_secs_f64() * 1000.0));
         out
     }
 
     /// `name 1.2 ms, other 3.4 ms`.
     pub fn describe(&self) -> String {
-        self.0.iter().map(|(n, ms)| format!("{n} {ms:.1} ms")).collect::<Vec<_>>().join(", ")
+        self.0
+            .iter()
+            .map(|(n, ms)| format!("{n} {ms:.1} ms"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -246,7 +251,10 @@ struct Held {
 /// The kept frame can still be published: the session is live, no pause (a new `epoch`) or resume (`restart`) came after
 /// it, the glass still asks for the region it was taken for, and its size is that region's.
 fn held_is_current(held: &Held, epoch: u64, live: bool, region: Region, restart: bool) -> bool {
-    live && epoch == held.epoch && held.region == region && !restart && frame_fit(held.size, held.size, region) == Fit::Fits
+    live && epoch == held.epoch
+        && held.region == region
+        && !restart
+        && frame_fit(held.size, held.size, region) == Fit::Fits
 }
 
 /// The handler behind the mutex that the pool thread and the timer's thread share.
@@ -277,7 +285,9 @@ impl Handler {
         }
         // Only the part on the monitor counts: the rest of the region is the repeated edge in what the glass shows.
         let valid = valid_rect(region, &self.monitor);
-        self.gate.as_ref()?.probe(d3d, &frame.texture, region, valid, &self.stop)
+        self.gate
+            .as_ref()?
+            .probe(d3d, &frame.texture, region, valid, &self.stop)
     }
 
     fn on_frame(&mut self, d3d: &D3d, frame: &FrameView) {
@@ -335,11 +345,19 @@ impl Handler {
                 // A check said "same pixels" a moment ago: drop the frame unchecked until the recheck interval is over.
                 // The capture sends frames only on change, so the dropped frame is kept and checked when the
                 // interval is over, unless a newer frame is checked first.
-                if skips_probe(self.quiet, frame.time, region, first, self.tapping(), self.recheck_100ns)
-                    && self.hold_skipped(d3d, frame, region, epoch)
+                if skips_probe(
+                    self.quiet,
+                    frame.time,
+                    region,
+                    first,
+                    self.tapping(),
+                    self.recheck_100ns,
+                ) && self.hold_skipped(d3d, frame, region, epoch)
                 {
                     self.counters.clean.fetch_add(1, Ordering::Relaxed);
-                    self.counters.recheck_skipped.fetch_add(1, Ordering::Relaxed);
+                    self.counters
+                        .recheck_skipped
+                        .fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 // This frame shows newer pixels than the one that was kept.
@@ -354,9 +372,22 @@ impl Handler {
     }
 
     /// The pixel check and, unless the frame shows the picture published last, the publish.
-    fn check_and_publish(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, epoch: u64, region: Region, first: bool) {
+    fn check_and_publish(
+        &mut self,
+        d3d: &D3d,
+        frame: &FrameView,
+        ring: &Arc<SharedRing>,
+        epoch: u64,
+        region: Region,
+        first: bool,
+    ) {
         let seen = self.probe(d3d, frame, region);
-        if gate_drops(seen.as_ref(), self.last_seen.as_ref(), first, self.tapping()) {
+        if gate_drops(
+            seen.as_ref(),
+            self.last_seen.as_ref(),
+            first,
+            self.tapping(),
+        ) {
             self.counters.clean.fetch_add(1, Ordering::Relaxed);
             self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
             self.quiet = Some((frame.time, region));
@@ -378,7 +409,9 @@ impl Handler {
     /// when none is free, and nothing says it sends the latest one when one comes back). The copy costs a few
     /// microseconds of GPU time per dropped frame and only happens inside a quiet spell.
     fn hold_skipped(&mut self, d3d: &D3d, frame: &FrameView, region: Region, epoch: u64) -> bool {
-        let (Some(timer), Some((quiet_at, _))) = (self.timer, self.quiet) else { return false };
+        let (Some(timer), Some((quiet_at, _))) = (self.timer, self.quiet) else {
+            return false;
+        };
         if self.kept_texture.as_ref().map(|(size, _)| *size) != Some(frame.size) {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             // SAFETY: `desc` is a live local the call writes into.
@@ -395,11 +428,18 @@ impl Handler {
             let Some(texture) = texture else { return false };
             self.kept_texture = Some((frame.size, texture));
         }
-        let Some((_, kept)) = &self.kept_texture else { return false };
+        let Some((_, kept)) = &self.kept_texture else {
+            return false;
+        };
         // SAFETY: both textures are live, on this device, of the same size and format.
         unsafe { d3d.context.CopyResource(kept, &frame.texture) };
         let deadline = quiet_at.saturating_add(self.recheck_100ns);
-        let held = Held { time: frame.time, region, size: frame.size, epoch };
+        let held = Held {
+            time: frame.time,
+            region,
+            size: frame.size,
+            epoch,
+        };
         if let Some(delay) = self.held.on_skip(held, deadline, qpc_100ns()) {
             timer.arm(delay);
         }
@@ -442,13 +482,21 @@ impl Handler {
         let region = *lock(&self.shared.region);
         // A pause (new epoch), a resume (restart), a region change or a parked session make the kept frame stale.
         let restart = self.shared.restart.load(Ordering::Acquire);
-        let Some(ring) = ring.filter(|_| held_is_current(&held, epoch, live, region, restart)) else {
+        let Some(ring) = ring.filter(|_| held_is_current(&held, epoch, live, region, restart))
+        else {
             return;
         };
         let Some((_, texture)) = kept.filter(|(size, _)| *size == held.size) else {
             return;
         };
-        let view = FrameView { texture, size: held.size, content: held.size, time: held.time, dirty_count: None, skipped_before: 0 };
+        let view = FrameView {
+            texture,
+            size: held.size,
+            content: held.size,
+            time: held.time,
+            dirty_count: None,
+            skipped_before: 0,
+        };
         self.quiet = None;
         // The owner dropped what it was shown: the kept frame is published whatever it looks like.
         if self.shared.forget.swap(false, Ordering::Acquire) {
@@ -472,7 +520,14 @@ impl Handler {
     /// One frame through the shared GPU ring. No pixel leaves the GPU: the per-frame work is the
     /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up. A tap reads the slot back
     /// afterwards, once the frame is published.
-    fn on_frame_gpu(&mut self, d3d: &D3d, frame: &FrameView, ring: &Arc<SharedRing>, epoch: u64, region: Region) {
+    fn on_frame_gpu(
+        &mut self,
+        d3d: &D3d,
+        frame: &FrameView,
+        ring: &Arc<SharedRing>,
+        epoch: u64,
+        region: Region,
+    ) {
         if !matches!(&self.plan, Some((r, _)) if *r == region) {
             let ops = valid_rect(region, &self.monitor)
                 .map_or_else(Vec::new, |v| plan_copies(region.w, region.h, v));
@@ -491,9 +546,21 @@ impl Handler {
     }
 
     /// Reads the slot a frame was just copied into and hands it to the tap.
-    fn tap_gpu_slot(&mut self, d3d: &D3d, frame: &FrameView, ring: &SharedRing, slot: usize, region: Region) {
+    fn tap_gpu_slot(
+        &mut self,
+        d3d: &D3d,
+        frame: &FrameView,
+        ring: &SharedRing,
+        slot: usize,
+        region: Region,
+    ) {
         let spare = std::mem::take(&mut *lock(&self.shared.spare));
-        let rect = LocalRect { x: 0, y: 0, w: region.w, h: region.h };
+        let rect = LocalRect {
+            x: 0,
+            y: 0,
+            w: region.w,
+            h: region.h,
+        };
         let slot_texture = ring.slot_texture(slot);
         let Some(bgra) = self.reader.read(d3d, slot_texture, frame.size, rect, spare) else {
             return;
@@ -505,7 +572,13 @@ impl Handler {
     /// Hands pixels to the tap.
     fn show_tap(&self, time: i64, region: Region, gpu: bool, bgra: &[u8]) {
         if let Some(tap) = &self.tap {
-            tap.frame(&TapFrame { time, region, valid: valid_rect(region, &self.monitor), gpu, bgra });
+            tap.frame(&TapFrame {
+                time,
+                region,
+                valid: valid_rect(region, &self.monitor),
+                gpu,
+                bgra,
+            });
         }
     }
 
@@ -582,11 +655,26 @@ impl WindowFeed {
         keep: &mut FeedKeep,
         steps: &mut Steps,
     ) -> Result<Self> {
-        let FeedParams { hwnd, region, tag, monitor, wake, gpu, tap, interval_100ns, pixel_gate, recheck_100ns, probe } =
-            params;
+        let FeedParams {
+            hwnd,
+            region,
+            tag,
+            monitor,
+            wake,
+            gpu,
+            tap,
+            interval_100ns,
+            pixel_gate,
+            recheck_100ns,
+            probe,
+        } = params;
         let shared = Arc::new(Shared {
             region: tag,
-            target: Mutex::new(Target { ring: None, epoch: 0, live: true }),
+            target: Mutex::new(Target {
+                ring: None,
+                epoch: 0,
+                live: true,
+            }),
             slot: Mutex::new(None),
             spare: Mutex::new(Vec::new()),
             seq: AtomicU64::new(0),
@@ -622,7 +710,8 @@ impl WindowFeed {
                     }
                     None => {
                         keep.ring = None;
-                        let ring = steps.time("shared ring", || SharedRing::new(handles, &d3d, size))?;
+                        let ring =
+                            steps.time("shared ring", || SharedRing::new(handles, &d3d, size))?;
                         epoch = ring.epoch();
                         keep.ring = Some(ring.clone());
                         ring
@@ -633,7 +722,11 @@ impl WindowFeed {
             None => (steps.time("capture device", D3d::new)?, None),
         };
         counters.reset_closed();
-        *lock(&shared.target) = Target { ring: ring.clone(), epoch, live: true };
+        *lock(&shared.target) = Target {
+            ring: ring.clone(),
+            epoch,
+            live: true,
+        };
         let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
         // The timer that ends a quiet spell ([`Handler::hold_skipped`]): made once for the session, armed only while a
         // dropped frame waits. Without a timer no frame is ever dropped unchecked.
@@ -678,11 +771,13 @@ impl WindowFeed {
         // The item closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone: the session
         // then delivers nothing more, and the owner needs to hear of it (it cannot tell that from an idle desktop).
         let closed_hook = item
-            .Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-                closed_counters.closed.store(true, Ordering::Release);
-                closed_wake.call();
-                Ok(())
-            }))
+            .Closed(
+                &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                    closed_counters.closed.store(true, Ordering::Release);
+                    closed_wake.call();
+                    Ok(())
+                }),
+            )
             .ok()
             .map(|token| (item.clone(), token));
         let session = steps.time("capture session", || {
@@ -815,7 +910,12 @@ mod tests {
 
     #[test]
     fn a_frame_of_a_window_that_has_not_taken_its_size_is_not_a_frame_of_the_region() {
-        let region = Region { x: 0, y: 0, w: 300, h: 60 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 300,
+            h: 60,
+        };
         let size = (300, 60);
         assert_eq!(frame_fit(size, size, region), Fit::Fits);
         // The pool's buffers have the region's size while the window is still one pixel: the content tells.
@@ -829,15 +929,40 @@ mod tests {
 
     #[test]
     fn a_kept_frame_is_published_only_while_its_epoch_region_and_session_are_current() {
-        let region = Region { x: 10, y: 0, w: 300, h: 60 };
-        let held = Held { time: 5, region, size: (300, 60), epoch: 3 };
+        let region = Region {
+            x: 10,
+            y: 0,
+            w: 300,
+            h: 60,
+        };
+        let held = Held {
+            time: 5,
+            region,
+            size: (300, 60),
+            epoch: 3,
+        };
         assert!(held_is_current(&held, 3, true, region, false));
-        assert!(!held_is_current(&held, 4, true, region, false), "a pause since: a new epoch");
+        assert!(
+            !held_is_current(&held, 4, true, region, false),
+            "a pause since: a new epoch"
+        );
         assert!(!held_is_current(&held, 3, false, region, false), "parked");
-        assert!(!held_is_current(&held, 3, true, region, true), "resumed: restart pending");
-        assert!(!held_is_current(&held, 3, true, Region { x: 11, ..region }, false), "the glass moved");
-        let other = Held { size: (301, 60), ..held };
-        assert!(!held_is_current(&other, 3, true, region, false), "the copy has another size than the region");
+        assert!(
+            !held_is_current(&held, 3, true, region, true),
+            "resumed: restart pending"
+        );
+        assert!(
+            !held_is_current(&held, 3, true, Region { x: 11, ..region }, false),
+            "the glass moved"
+        );
+        let other = Held {
+            size: (301, 60),
+            ..held
+        };
+        assert!(
+            !held_is_current(&other, 3, true, region, false),
+            "the copy has another size than the region"
+        );
     }
 
     /// A measurement, not a check (`cargo test -p dbb-win -- --ignored --nocapture start_steps`): what the parts of a
@@ -849,12 +974,24 @@ mod tests {
             eprintln!("no DX12 adapter: skipped");
             return;
         };
-        let handles = GpuHandles { device: gpu.device.clone() };
+        let handles = GpuHandles {
+            device: gpu.device.clone(),
+        };
         let mut steps = Steps::default();
         let luid = handles.adapter_luid().expect("luid");
-        let d3d = steps.time("capture device", || D3d::on_adapter(luid)).expect("device");
-        let first = steps.time("shared ring (first)", || SharedRing::new(&handles, &d3d, (1920, 100))).expect("ring");
-        let second = steps.time("shared ring (second)", || SharedRing::new(&handles, &d3d, (1920, 100))).expect("ring");
+        let d3d = steps
+            .time("capture device", || D3d::on_adapter(luid))
+            .expect("device");
+        let first = steps
+            .time("shared ring (first)", || {
+                SharedRing::new(&handles, &d3d, (1920, 100))
+            })
+            .expect("ring");
+        let second = steps
+            .time("shared ring (second)", || {
+                SharedRing::new(&handles, &d3d, (1920, 100))
+            })
+            .expect("ring");
         assert_eq!(first.size(), second.size());
         steps.time("dwm flush", dwm_flush);
         steps.time("dwm flush", dwm_flush);

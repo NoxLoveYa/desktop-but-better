@@ -118,10 +118,8 @@ fn layered_alpha(hwnd: HWND) -> Option<u8> {
     let (mut key, mut alpha, mut flags) = (COLORREF(0), 0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
     // SAFETY: the three out pointers are live locals. The call fails for a window that is layered
     // through `UpdateLayeredWindow` (its alpha is per pixel): then there is no `LWA_ALPHA`.
-    unsafe {
-        GetLayeredWindowAttributes(hwnd, Some(&mut key), Some(&mut alpha), Some(&mut flags))
-    }
-    .ok()?;
+    unsafe { GetLayeredWindowAttributes(hwnd, Some(&mut key), Some(&mut alpha), Some(&mut flags)) }
+        .ok()?;
     (flags.0 & LWA_ALPHA.0 != 0).then_some(alpha)
 }
 
@@ -225,20 +223,37 @@ mod tests {
 
     #[test]
     fn windows_dwm_does_not_compose_are_skipped() {
-        let hidden = WindowFacts { visible: false, ..facts() };
+        let hidden = WindowFacts {
+            visible: false,
+            ..facts()
+        };
         assert_eq!(hidden.skip_reason(), Some(SkipReason::NotVisible));
-        let iconic = WindowFacts { minimised: true, ..facts() };
+        let iconic = WindowFacts {
+            minimised: true,
+            ..facts()
+        };
         assert_eq!(iconic.skip_reason(), Some(SkipReason::Minimised));
-        let cloaked = WindowFacts { cloaked: true, ..facts() };
+        let cloaked = WindowFacts {
+            cloaked: true,
+            ..facts()
+        };
         assert_eq!(cloaked.skip_reason(), Some(SkipReason::Cloaked));
         // Not visible wins over the other reasons (the order is the rule's).
-        let all = WindowFacts { visible: false, minimised: true, cloaked: true, ..facts() };
+        let all = WindowFacts {
+            visible: false,
+            minimised: true,
+            cloaked: true,
+            ..facts()
+        };
         assert_eq!(all.skip_reason(), Some(SkipReason::NotVisible));
     }
 
     #[test]
     fn a_layered_window_is_skipped_at_alpha_0_and_kept_with_its_opacity_otherwise() {
-        let layered = |alpha| WindowFacts { layered_alpha: Some(alpha), ..facts() };
+        let layered = |alpha| WindowFacts {
+            layered_alpha: Some(alpha),
+            ..facts()
+        };
         assert_eq!(layered(0).skip_reason(), Some(SkipReason::LayeredAlphaZero));
         assert_eq!(layered(0).opacity(), 0);
         for alpha in [1u8, 128, 254, 255] {
@@ -312,9 +327,15 @@ mod tests {
         // Everything opaque: the topmost cover (4) hides all below it.
         assert_eq!(hwnds(cull_occluded(list(), &visible, |_| true)), vec![4]);
         // 4 is translucent: the next cover down (2) is the cut.
-        assert_eq!(hwnds(cull_occluded(list(), &visible, |h| h != 4)), vec![2, 3, 4]);
+        assert_eq!(
+            hwnds(cull_occluded(list(), &visible, |h| h != 4)),
+            vec![2, 3, 4]
+        );
         // Nothing both covers and is opaque: nothing is culled.
-        assert_eq!(hwnds(cull_occluded(list(), &visible, |_| false)), vec![1, 2, 3, 4]);
+        assert_eq!(
+            hwnds(cull_occluded(list(), &visible, |_| false)),
+            vec![1, 2, 3, 4]
+        );
         // A window that stops one pixel short does not cover.
         let short = vec![e(1, 0, 0, 99, 40), e(2, 5, 5, 20, 20)];
         assert_eq!(hwnds(cull_occluded(short, &visible, |_| true)), vec![1, 2]);

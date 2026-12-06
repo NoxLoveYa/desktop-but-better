@@ -29,8 +29,8 @@ use std::{
 
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, PowerRegisterForEffectivePowerModeNotifications,
-    PowerUnregisterFromEffectivePowerModeNotifications, SystemPowerCapabilities, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
-    SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
+    PowerUnregisterFromEffectivePowerModeNotifications, SystemPowerCapabilities,
+    EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
 };
 
 /// `BatteryFlag` bit: no system battery.
@@ -132,10 +132,19 @@ fn has_system_battery() -> bool {
     let mut caps = SYSTEM_POWER_CAPABILITIES::default();
     // SAFETY: `caps` is a valid out structure of the size passed, alive for the call; there is no input buffer.
     let result = unsafe {
-        CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some((&mut caps as *mut SYSTEM_POWER_CAPABILITIES).cast()), size_of::<SYSTEM_POWER_CAPABILITIES>() as u32)
+        CallNtPowerInformation(
+            SystemPowerCapabilities,
+            None,
+            0,
+            Some((&mut caps as *mut SYSTEM_POWER_CAPABILITIES).cast()),
+            size_of::<SYSTEM_POWER_CAPABILITIES>() as u32,
+        )
     };
     if result.0 < 0 {
-        log::warn!("power: CallNtPowerInformation(SystemPowerCapabilities): {:#x}", result.0);
+        log::warn!(
+            "power: CallNtPowerInformation(SystemPowerCapabilities): {:#x}",
+            result.0
+        );
         return true;
     }
     system_battery(caps.SystemBatteriesPresent, caps.BatteriesAreShortTerm)
@@ -150,7 +159,16 @@ pub fn status() -> Status {
         log::warn!("power: GetSystemPowerStatus: {e}");
         return Status::default();
     }
-    let mut status = Status { mode: mode(), ..Status::from_raw(raw.ACLineStatus, raw.BatteryFlag, raw.BatteryLifePercent, raw.SystemStatusFlag, raw.BatteryLifeTime) };
+    let mut status = Status {
+        mode: mode(),
+        ..Status::from_raw(
+            raw.ACLineStatus,
+            raw.BatteryFlag,
+            raw.BatteryLifePercent,
+            raw.SystemStatusFlag,
+            raw.BatteryLifeTime,
+        )
+    };
     status.present = status.present && has_system_battery();
     status
 }
@@ -182,12 +200,20 @@ pub fn mode() -> Option<Mode> {
 
 /// Stores `mode` for `generation`; `false` when that generation is not the current one (a stale callback).
 fn store_mode(generation: u64, mode: i32) -> bool {
-    STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| (generation_of(cur) == generation).then(|| pack(generation, Some(mode)))).is_ok()
+    STATE
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            (generation_of(cur) == generation).then(|| pack(generation, Some(mode)))
+        })
+        .is_ok()
 }
 
 /// Opens a new generation with no mode, and returns it.
 fn next_generation() -> u64 {
-    let cur = STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(pack(generation_of(cur) + 1, None))).unwrap_or(0);
+    let cur = STATE
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            Some(pack(generation_of(cur) + 1, None))
+        })
+        .unwrap_or(0);
     generation_of(cur) + 1
 }
 
@@ -207,7 +233,9 @@ unsafe extern "system" fn on_mode(mode: EFFECTIVE_POWER_MODE, context: *const c_
 /// after the registration with the current one. Harmless when it runs already. An error leaves the mode unknown: the
 /// item shows without the mode line.
 pub fn start(notify: fn()) -> Result<(), String> {
-    let mut registration = REGISTRATION.lock().map_err(|_| "power: registration lock poisoned".to_string())?;
+    let mut registration = REGISTRATION
+        .lock()
+        .map_err(|_| "power: registration lock poisoned".to_string())?;
     if registration.is_some() {
         return Ok(());
     }
@@ -219,7 +247,12 @@ pub fn start(notify: fn()) -> Result<(), String> {
     // SAFETY: `on_mode` has the callback's signature and needs nothing but the generation passed as the context; the
     // handle is released in `stop`.
     let result = unsafe {
-        PowerRegisterForEffectivePowerModeNotifications(EFFECTIVE_POWER_MODE_V2, Some(on_mode), Some(generation as usize as *const c_void), &mut handle)
+        PowerRegisterForEffectivePowerModeNotifications(
+            EFFECTIVE_POWER_MODE_V2,
+            Some(on_mode),
+            Some(generation as usize as *const c_void),
+            &mut handle,
+        )
     };
     match result {
         Ok(()) if !handle.is_null() => {
@@ -227,7 +260,9 @@ pub fn start(notify: fn()) -> Result<(), String> {
             Ok(())
         }
         Ok(()) => Err("power: the mode notification gave no handle".into()),
-        Err(e) => Err(format!("power: PowerRegisterForEffectivePowerModeNotifications: {e}")),
+        Err(e) => Err(format!(
+            "power: PowerRegisterForEffectivePowerModeNotifications: {e}"
+        )),
     }
 }
 
@@ -239,7 +274,9 @@ pub fn stop() {
     if let Some(h) = handle {
         // SAFETY: the handle came from `PowerRegisterForEffectivePowerModeNotifications` and is released once; the
         // registration lock is not held, and the callback takes no lock of ours that this call could wait on.
-        if let Err(e) = unsafe { PowerUnregisterFromEffectivePowerModeNotifications(h as *const c_void) } {
+        if let Err(e) =
+            unsafe { PowerUnregisterFromEffectivePowerModeNotifications(h as *const c_void) }
+        {
             log::warn!("power: PowerUnregisterFromEffectivePowerModeNotifications: {e}");
         }
     }
@@ -256,7 +293,10 @@ mod tests {
         assert!(!Status::from_raw(255, 255, 255, 0, LIFE_TIME_UNKNOWN).present);
         // High, low, critical and charging are all "a battery".
         for flag in [1, 2, 4, 8, 9] {
-            assert!(Status::from_raw(1, flag, 50, 0, LIFE_TIME_UNKNOWN).present, "{flag}");
+            assert!(
+                Status::from_raw(1, flag, 50, 0, LIFE_TIME_UNKNOWN).present,
+                "{flag}"
+            );
         }
     }
 
@@ -264,34 +304,88 @@ mod tests {
     fn a_ups_is_no_battery_item() {
         assert!(system_battery(true, false), "a laptop battery");
         assert!(!system_battery(false, false), "no system battery");
-        assert!(!system_battery(true, true), "short-term batteries are a UPS");
+        assert!(
+            !system_battery(true, true),
+            "short-term batteries are a UPS"
+        );
         assert!(!system_battery(false, true));
     }
 
     #[test]
     fn the_fields_are_decoded() {
         let s = Status::from_raw(0, 1, 83, 0, 11_520);
-        assert_eq!((s.present, s.percent, s.ac_online, s.charging, s.seconds_left, s.energy_saver, s.mode), (true, Some(83), Some(false), false, Some(11_520), false, None));
+        assert_eq!(
+            (
+                s.present,
+                s.percent,
+                s.ac_online,
+                s.charging,
+                s.seconds_left,
+                s.energy_saver,
+                s.mode
+            ),
+            (
+                true,
+                Some(83),
+                Some(false),
+                false,
+                Some(11_520),
+                false,
+                None
+            )
+        );
         let s = Status::from_raw(1, 9, 40, 1, LIFE_TIME_UNKNOWN);
-        assert_eq!((s.ac_online, s.charging, s.seconds_left, s.energy_saver), (Some(true), true, None, true));
-        assert_eq!(Status::from_raw(255, 1, 50, 0, 0).ac_online, None, "the power source is unknown");
-        assert_eq!(Status::from_raw(0, 1, 255, 0, 0).percent, None, "the level is unknown");
-        assert_eq!(Status::from_raw(0, 1, 101, 0, 0).percent, None, "past 100 is no level");
+        assert_eq!(
+            (s.ac_online, s.charging, s.seconds_left, s.energy_saver),
+            (Some(true), true, None, true)
+        );
+        assert_eq!(
+            Status::from_raw(255, 1, 50, 0, 0).ac_online,
+            None,
+            "the power source is unknown"
+        );
+        assert_eq!(
+            Status::from_raw(0, 1, 255, 0, 0).percent,
+            None,
+            "the level is unknown"
+        );
+        assert_eq!(
+            Status::from_raw(0, 1, 101, 0, 0).percent,
+            None,
+            "past 100 is no level"
+        );
         assert_eq!(Status::from_raw(0, 1, 100, 0, 0).percent, Some(100));
-        assert!(!Status::from_raw(0, 255, 50, 0, 0).charging, "an unknown flag is not charging");
+        assert!(
+            !Status::from_raw(0, 255, 50, 0, 0).charging,
+            "an unknown flag is not charging"
+        );
     }
 
     #[test]
     fn the_effective_power_modes_are_the_documented_values() {
         use Mode::*;
-        let all = [BatterySaver, BetterBattery, Balanced, HighPerformance, MaxPerformance, GameMode, MixedReality];
+        let all = [
+            BatterySaver,
+            BetterBattery,
+            Balanced,
+            HighPerformance,
+            MaxPerformance,
+            GameMode,
+            MixedReality,
+        ];
         for (i, m) in all.into_iter().enumerate() {
             assert_eq!(Mode::from_raw(i as i32), Some(m));
         }
         assert_eq!((Mode::from_raw(7), Mode::from_raw(-1)), (None, None));
         // The `windows` crate's own constants agree.
-        assert_eq!(windows::Win32::System::Power::EffectivePowerModeBalanced.0, 2);
-        assert_eq!(windows::Win32::System::Power::EffectivePowerModeGameMode.0, 5);
+        assert_eq!(
+            windows::Win32::System::Power::EffectivePowerModeBalanced.0,
+            2
+        );
+        assert_eq!(
+            windows::Win32::System::Power::EffectivePowerModeGameMode.0,
+            5
+        );
     }
 
     /// One test for everything that touches the statics (tests run in parallel threads).
@@ -342,8 +436,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let s = status();
-        println!("power status: {s:?}; notified {} times", CALLS.load(Ordering::SeqCst));
-        assert!(s.mode.is_some(), "the registration reports the current mode at once");
+        println!(
+            "power status: {s:?}; notified {} times",
+            CALLS.load(Ordering::SeqCst)
+        );
+        assert!(
+            s.mode.is_some(),
+            "the registration reports the current mode at once"
+        );
         stop();
         assert_eq!(mode(), None);
     }

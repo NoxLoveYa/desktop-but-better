@@ -30,7 +30,9 @@ use windows::{
     core::Interface,
     Win32::{
         Foundation::S_OK,
-        Graphics::Direct3D11::{ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT},
+        Graphics::Direct3D11::{
+            ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+        },
     },
 };
 
@@ -157,7 +159,13 @@ struct Shared<T> {
 
 impl<T> Shared<T> {
     const fn new() -> Self {
-        Self { state: Mutex::new(State { pool: Pool::new(), reaper: false }), wake: Condvar::new() }
+        Self {
+            state: Mutex::new(State {
+                pool: Pool::new(),
+                reaper: false,
+            }),
+            wake: Condvar::new(),
+        }
     }
 }
 
@@ -191,7 +199,10 @@ pub fn park(key: AdapterKey, d3d: D3d) {
 /// Clears the context, ends an event query on it and flushes, so the flush submits the query (`take` asks without
 /// flushing). Direct3D 11 destroys a released resource only when its context runs again.
 fn end_queue(d3d: &D3d) -> Option<ID3D11Query> {
-    let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+    let desc = D3D11_QUERY_DESC {
+        Query: D3D11_QUERY_EVENT,
+        MiscFlags: 0,
+    };
     let mut query = None;
     // SAFETY: plain calls on a live, multithread protected device and context.
     unsafe {
@@ -225,7 +236,10 @@ fn park_into<T: Device + Send + 'static>(
     }
     // One thread for all parked devices, asleep until the oldest one is due, ended when none is parked: no timer.
     state.reaper = true;
-    if let Err(e) = thread::Builder::new().name("dbb-device-pool".into()).spawn(move || reap(shared, keep)) {
+    if let Err(e) = thread::Builder::new()
+        .name("dbb-device-pool".into())
+        .spawn(move || reap(shared, keep))
+    {
         // Nothing would ever release them: release them now.
         log::warn!("device pool: cannot start the release thread ({e}); the capture devices are released at once");
         state.reaper = false;
@@ -253,7 +267,11 @@ fn reap<T>(shared: &Shared<T>, keep: Duration) {
             }
             Some(since) => {
                 let wait = (since + keep).saturating_duration_since(Instant::now());
-                state = shared.wake.wait_timeout(state, wait).unwrap_or_else(|p| p.into_inner()).0;
+                state = shared
+                    .wake
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0;
             }
         }
     }
@@ -309,9 +327,14 @@ mod tests {
         let t0 = Instant::now();
         pool.park(A, 1, t0);
         pool.park(A, 2, t0 + Duration::from_secs(30));
-        assert!(pool.expire(t0 + KEEP - Duration::from_millis(1), KEEP).is_empty());
+        assert!(pool
+            .expire(t0 + KEEP - Duration::from_millis(1), KEEP)
+            .is_empty());
         assert_eq!(pool.expire(t0 + KEEP, KEEP), vec![1]);
-        assert_eq!(pool.expire(t0 + KEEP + Duration::from_secs(30), KEEP), vec![2]);
+        assert_eq!(
+            pool.expire(t0 + KEEP + Duration::from_secs(30), KEEP),
+            vec![2]
+        );
         assert!(pool.parked.is_empty());
         assert_eq!(pool.oldest(), None);
         pool.park(A, 3, t0 + Duration::from_secs(5));
@@ -328,7 +351,11 @@ mod tests {
 
     impl Fake {
         fn new(removed: bool, idle: bool, released: &Arc<AtomicUsize>) -> Self {
-            Self { removed, idle, released: released.clone() }
+            Self {
+                removed,
+                idle,
+                released: released.clone(),
+            }
         }
     }
 
@@ -362,10 +389,18 @@ mod tests {
         park_into(&SHARED, LONG, A, Fake::new(false, false, &released), now);
         park_into(&SHARED, LONG, A, Fake::new(false, true, &released), now);
         park_into(&SHARED, LONG, A, Fake::new(true, true, &released), now);
-        assert_eq!(released.load(Ordering::SeqCst), 2, "the removed one was refused at the park");
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            2,
+            "the removed one was refused at the park"
+        );
         let got = take_from(&SHARED, A).expect("the idle live device is found");
         assert!(got.idle && !got.removed);
-        assert_eq!(released.load(Ordering::SeqCst), 3, "the stuck one was released by the take");
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            3,
+            "the stuck one was released by the take"
+        );
         assert!(take_from(&SHARED, A).is_none());
         drop(got);
     }
@@ -376,15 +411,31 @@ mod tests {
         let released = Arc::new(AtomicUsize::new(0));
         let keep = Duration::from_millis(20);
         for round in 1..=2 {
-            park_into(&SHARED, keep, A, Fake::new(false, true, &released), Instant::now());
-            park_into(&SHARED, keep, B, Fake::new(false, true, &released), Instant::now());
+            park_into(
+                &SHARED,
+                keep,
+                A,
+                Fake::new(false, true, &released),
+                Instant::now(),
+            );
+            park_into(
+                &SHARED,
+                keep,
+                B,
+                Fake::new(false, true, &released),
+                Instant::now(),
+            );
             assert_eq!(released.load(Ordering::SeqCst), (round - 1) * 2);
             let deadline = Instant::now() + Duration::from_secs(10);
             while lock(&SHARED.state).reaper {
                 assert!(Instant::now() < deadline, "the release thread did not end");
                 thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(released.load(Ordering::SeqCst), round * 2, "both devices were released");
+            assert_eq!(
+                released.load(Ordering::SeqCst),
+                round * 2,
+                "both devices were released"
+            );
             assert!(lock(&SHARED.state).pool.parked.is_empty());
         }
     }

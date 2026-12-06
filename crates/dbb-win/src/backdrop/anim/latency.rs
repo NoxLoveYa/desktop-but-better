@@ -29,7 +29,12 @@ pub struct LatencyConfig {
 
 impl Default for LatencyConfig {
     fn default() -> Self {
-        Self { alpha: 0.5, min_samples: 3, range_frames: (0.25, 6.0), max_step_frames: 1.0 }
+        Self {
+            alpha: 0.5,
+            min_samples: 3,
+            range_frames: (0.25, 6.0),
+            max_step_frames: 1.0,
+        }
     }
 }
 
@@ -51,7 +56,14 @@ fn frame_100ns(frame_ms: f64) -> f64 {
 impl LatencyEstimate {
     /// An estimate with no value yet.
     pub fn new(config: LatencyConfig) -> Self {
-        Self { config, est: None, burst: [0; BURST_CAPACITY], n: 0, accepted: 0, rejected: 0 }
+        Self {
+            config,
+            est: None,
+            burst: [0; BURST_CAPACITY],
+            n: 0,
+            accepted: 0,
+            rejected: 0,
+        }
     }
 
     /// One landing sample (100 ns) of the running burst. False when it was rejected (out of range) or
@@ -82,7 +94,11 @@ impl LatencyEstimate {
         }
         let samples = &mut self.burst[..n];
         samples.sort_unstable();
-        let median = if n % 2 == 1 { samples[n / 2] } else { (samples[n / 2 - 1] + samples[n / 2]) / 2 };
+        let median = if n % 2 == 1 {
+            samples[n / 2]
+        } else {
+            (samples[n / 2 - 1] + samples[n / 2]) / 2
+        };
         self.est = Some(match self.est {
             None => median,
             Some(est) => {
@@ -172,14 +188,23 @@ mod tests {
         assert!((errors[0] - 1.5).abs() < 0.01, "{errors:?}");
         assert!(errors[2] <= 0.5, "{errors:?}");
         // And never more than a frame per burst.
-        assert!(errors.windows(2).all(|w| w[0] - w[1] <= 1.0 + 1e-9), "{errors:?}");
+        assert!(
+            errors.windows(2).all(|w| w[0] - w[1] <= 1.0 + 1e-9),
+            "{errors:?}"
+        );
     }
 
     #[test]
     fn samples_out_of_range_are_rejected_and_counted() {
         let mut e = estimate();
-        assert!(!e.sample(FRAME_MS as i64 * MS / 5, FRAME_MS), "under a quarter of a frame");
-        assert!(!e.sample((6.5 * FRAME_MS * 10_000.0) as i64, FRAME_MS), "over six frames");
+        assert!(
+            !e.sample(FRAME_MS as i64 * MS / 5, FRAME_MS),
+            "under a quarter of a frame"
+        );
+        assert!(
+            !e.sample((6.5 * FRAME_MS * 10_000.0) as i64, FRAME_MS),
+            "over six frames"
+        );
         assert!(!e.sample(-5, FRAME_MS));
         assert!(e.sample(2 * MS, FRAME_MS));
         assert_eq!((e.accepted(), e.rejected(), e.burst_len()), (1, 3, 1));
@@ -206,7 +231,10 @@ mod tests {
             let stored = e.sample(10 * MS, FRAME_MS);
             assert_eq!(stored, i < BURST_CAPACITY, "sample {i}");
         }
-        assert_eq!((e.burst_len(), e.accepted(), e.rejected()), (BURST_CAPACITY, BURST_CAPACITY as u64, 0));
+        assert_eq!(
+            (e.burst_len(), e.accepted(), e.rejected()),
+            (BURST_CAPACITY, BURST_CAPACITY as u64, 0)
+        );
         e.end_burst(FRAME_MS);
         assert_eq!(e.current(), Some(10 * MS));
     }

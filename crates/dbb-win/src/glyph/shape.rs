@@ -133,7 +133,11 @@ fn polygon_distance(p: Vec2, points: &[Vec2]) -> f32 {
         }
         j = i;
     }
-    if inside { -distance } else { distance }
+    if inside {
+        -distance
+    } else {
+        distance
+    }
 }
 
 #[cfg(test)]

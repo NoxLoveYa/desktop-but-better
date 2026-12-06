@@ -11,8 +11,8 @@ use std::{
 use windows::Win32::{
     Foundation::FILETIME,
     System::Threading::{
-        CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer, WaitForThreadpoolTimerCallbacks,
-        PTP_CALLBACK_INSTANCE, PTP_TIMER,
+        CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer,
+        WaitForThreadpoolTimerCallbacks, PTP_CALLBACK_INSTANCE, PTP_TIMER,
     },
 };
 
@@ -50,7 +50,11 @@ pub struct TimerHandle {
     closing: isize,
 }
 
-unsafe extern "system" fn run(_instance: PTP_CALLBACK_INSTANCE, context: *mut c_void, _timer: PTP_TIMER) {
+unsafe extern "system" fn run(
+    _instance: PTP_CALLBACK_INSTANCE,
+    context: *mut c_void,
+    _timer: PTP_TIMER,
+) {
     // SAFETY: `context` is the `Inner` box of the `OneShot`, alive until the timer is closed (after the callbacks
     // were waited for).
     let inner = unsafe { &*(context as *const Inner) };
@@ -61,7 +65,10 @@ unsafe extern "system" fn run(_instance: PTP_CALLBACK_INSTANCE, context: *mut c_
 impl OneShot {
     /// A disarmed timer that calls `f` on a pool thread each time it fires.
     pub fn new(f: impl Fn() + Send + Sync + 'static) -> Result<Self> {
-        let inner: *mut Inner = Box::into_raw(Box::new(Inner { callback: Box::new(f), closing: AtomicBool::new(false) }));
+        let inner: *mut Inner = Box::into_raw(Box::new(Inner {
+            callback: Box::new(f),
+            closing: AtomicBool::new(false),
+        }));
         // SAFETY: `run` matches the callback type; the context stays valid until `Drop`.
         match unsafe { CreateThreadpoolTimer(Some(run), Some(inner.cast()), None) } {
             Ok(timer) => Ok(Self { timer, inner }),
@@ -77,14 +84,20 @@ impl OneShot {
     pub fn handle(&self) -> TimerHandle {
         // SAFETY: `inner` is live until `Drop`; only the address of the flag is taken.
         let closing = unsafe { &(*self.inner).closing } as *const AtomicBool as isize;
-        TimerHandle { timer: self.timer.0, closing }
+        TimerHandle {
+            timer: self.timer.0,
+            closing,
+        }
     }
 }
 
 /// `delay_100ns` from now as a relative due time (a negative `FILETIME`), at least 1 (zero would mean "never").
 fn relative_due(delay_100ns: i64) -> FILETIME {
     let due = -delay_100ns.max(1);
-    FILETIME { dwLowDateTime: due as u64 as u32, dwHighDateTime: ((due as u64) >> 32) as u32 }
+    FILETIME {
+        dwLowDateTime: due as u64 as u32,
+        dwHighDateTime: ((due as u64) >> 32) as u32,
+    }
 }
 
 impl TimerHandle {
@@ -138,11 +151,20 @@ mod tests {
     #[test]
     fn the_due_time_is_negative_relative_and_never_zero() {
         let f = relative_due(1_000_000);
-        assert_eq!(((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64, -1_000_000);
+        assert_eq!(
+            ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64,
+            -1_000_000
+        );
         let f = relative_due(0);
-        assert_eq!(((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64, -1);
+        assert_eq!(
+            ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64,
+            -1
+        );
         let f = relative_due(-50);
-        assert_eq!(((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64, -1);
+        assert_eq!(
+            ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as i64,
+            -1
+        );
     }
 
     #[test]
@@ -156,13 +178,22 @@ mod tests {
         })
         .expect("timer");
         let handle = timer.handle();
-        assert!(rx.recv_timeout(Duration::from_millis(60)).is_err(), "not armed: nothing fires");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(60)).is_err(),
+            "not armed: nothing fires"
+        );
         handle.arm(100_000);
         rx.recv_timeout(Duration::from_secs(2)).expect("fires");
-        assert!(rx.recv_timeout(Duration::from_millis(60)).is_err(), "one shot");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(60)).is_err(),
+            "one shot"
+        );
         handle.arm(10_000_000);
         handle.disarm();
-        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "disarmed");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "disarmed"
+        );
         drop(timer);
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
@@ -180,7 +211,10 @@ mod tests {
             c.fetch_add(1, Ordering::SeqCst);
             let _ = entered_tx.send(());
             // Held here until the owner is dropping the timer, then re-arms like the feed's `on_deadline` does.
-            let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
             if let Some(handle) = *h.lock().unwrap() {
                 handle.arm(10_000);
             }
@@ -188,13 +222,19 @@ mod tests {
         .expect("timer");
         *handle_cell.lock().unwrap() = Some(timer.handle());
         timer.handle().arm(100_000);
-        entered_rx.recv_timeout(Duration::from_secs(2)).expect("the callback runs");
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the callback runs");
         let dropper = std::thread::spawn(move || drop(timer));
         // The drop is waiting for the callback; let the callback go on and re-arm.
         std::thread::sleep(Duration::from_millis(50));
         release_tx.send(()).unwrap();
         dropper.join().expect("the drop returns");
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(count.load(Ordering::SeqCst), 1, "the re-arm after the drop began did nothing");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the re-arm after the drop began did nothing"
+        );
     }
 }

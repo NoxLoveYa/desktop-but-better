@@ -3,12 +3,12 @@
 
 use std::sync::atomic::Ordering;
 
-use super::{is_zoomed, ThumbTracker};
 use super::super::{
     anim::{curves::curves_for, Kind as AnimKind},
     fidelity::WindowFacts,
     win_events::Kind,
 };
+use super::{is_zoomed, ThumbTracker};
 
 impl ThumbTracker {
     /// `at`: when the hook callback was entered ([`qpc_100ns`] units), the time an animation counts
@@ -45,7 +45,11 @@ impl ThumbTracker {
     /// its thumbnail); it is no longer in the window list, so the animation holds its slot.
     fn on_minimize_start(&mut self, h: isize, at: i64) {
         self.set.recheck(h);
-        if self.animator.get(h).is_some_and(|a| a.kind == AnimKind::Minimize) {
+        if self
+            .animator
+            .get(h)
+            .is_some_and(|a| a.kind == AnimKind::Minimize)
+        {
             // Found by the rebuild of the reorder that came first: this event is the time the
             // curves were measured from.
             let hook_ms = f64::from(curves_for(AnimKind::Minimize.event()).call_to_hook_ms);
@@ -79,7 +83,11 @@ impl ThumbTracker {
             return;
         }
         // A window that is minimising or being destroyed while minimised has no close animation.
-        if self.animator.get(h).is_some_and(|a| a.kind == AnimKind::Minimize) {
+        if self
+            .animator
+            .get(h)
+            .is_some_and(|a| a.kind == AnimKind::Minimize)
+        {
             self.animator.cancel(h);
             self.rebuild();
             return;
@@ -91,7 +99,9 @@ impl ThumbTracker {
             // close.
             if self.animator.retarget(h, AnimKind::Close) {
                 let s = &self.shared.stats;
-                let _ = s.hides.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                let _ = s
+                    .hides
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
                 s.closes.fetch_add(1, Ordering::Relaxed);
             }
             return;

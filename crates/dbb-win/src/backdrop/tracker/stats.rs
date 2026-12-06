@@ -101,7 +101,9 @@ pub struct TrackerShared {
 
 impl std::fmt::Debug for TrackerShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TrackerShared").field("stats", &self.stats).finish_non_exhaustive()
+        f.debug_struct("TrackerShared")
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
     }
 }
 
@@ -147,15 +149,28 @@ mod tests {
 
     #[test]
     fn a_new_tracker_has_no_landing_estimate() {
-        let shared = TrackerShared::new(Region { x: 0, y: 0, w: 10, h: 10 });
+        let shared = TrackerShared::new(Region {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 10,
+        });
         assert_eq!(shared.stats.landing_estimate(), None);
-        shared.stats.landing_est_100ns.store(42_000, Ordering::Relaxed);
+        shared
+            .stats
+            .landing_est_100ns
+            .store(42_000, Ordering::Relaxed);
         assert_eq!(shared.stats.landing_estimate(), Some(42_000));
     }
 
     #[test]
     fn waiting_for_an_acknowledgement_times_out_and_then_succeeds() {
-        let shared = TrackerShared::new(Region { x: 0, y: 0, w: 10, h: 10 });
+        let shared = TrackerShared::new(Region {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 10,
+        });
         assert!(!shared.wait_ack(1, Duration::from_millis(5)));
         shared.acknowledge();
         assert!(shared.wait_ack(1, Duration::from_millis(5)));

@@ -58,8 +58,14 @@ mod tests {
         ));
         // A popup, a tool window and a layered window do not.
         assert!(!animates_by_style(styles(WS_POPUP), 0));
-        assert!(!animates_by_style(styles(WS_OVERLAPPEDWINDOW), WS_EX_TOOLWINDOW.0));
-        assert!(!animates_by_style(styles(WS_OVERLAPPEDWINDOW), WS_EX_LAYERED.0));
+        assert!(!animates_by_style(
+            styles(WS_OVERLAPPEDWINDOW),
+            WS_EX_TOOLWINDOW.0
+        ));
+        assert!(!animates_by_style(
+            styles(WS_OVERLAPPEDWINDOW),
+            WS_EX_LAYERED.0
+        ));
         assert!(!animates_by_style(styles(WS_POPUP), WS_EX_LAYERED.0));
         // A window that is gone has no styles.
         assert!(!animates_by_style(0, 0));

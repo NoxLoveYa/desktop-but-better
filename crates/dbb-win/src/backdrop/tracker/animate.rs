@@ -4,22 +4,20 @@
 
 use std::sync::atomic::Ordering;
 
-use super::{
-    exit::{deferred_rebuild_due, under_of},
-    is_iconic, is_zoomed, ThumbTracker,
-};
-use crate::{clock::qpc_100ns, monitor::monitor_at};
 use super::super::{
     anim::{
-        curves::curves_for,
-        eligibility::animates,
-        probe::LandingRecord,
-        Animation, Kind as AnimKind,
+        curves::curves_for, eligibility::animates, probe::LandingRecord, Animation,
+        Kind as AnimKind,
     },
     geometry::{Margin, Rect},
     thumbs::Posing,
     windows_set::{frame_bounds, reach, visible_region, window_dpi, window_rect},
 };
+use super::{
+    exit::{deferred_rebuild_due, under_of},
+    is_iconic, is_zoomed, ThumbTracker,
+};
+use crate::{clock::qpc_100ns, monitor::monitor_at};
 
 /// The height of the Windows taskbar at 96 DPI: where a minimising window goes when the shell gave
 /// no answer (the measured anchor of the primary monitor is its top edge).
@@ -143,14 +141,27 @@ impl ThumbTracker {
         if old == visible || !animates(h) || !self.reaches(h, old.union(&new)) {
             return false;
         }
-        self.launch(kind, h, at, new, dpi_scale_of(h), Morph::From { old, visible }, None);
+        self.launch(
+            kind,
+            h,
+            at,
+            new,
+            dpi_scale_of(h),
+            Morph::From { old, visible },
+            None,
+        );
         true
     }
 
     /// Whether a window whose rectangle ranges over `r` (animating) touches the region; a window
     /// that does not costs a clock for nothing. The animated rectangle stays within a few px of `r`.
     fn reaches(&self, h: isize, r: Rect) -> bool {
-        let slack = Margin { left: 16, top: 16, right: 16, bottom: 16 };
+        let slack = Margin {
+            left: 16,
+            top: 16,
+            right: 16,
+            bottom: 16,
+        };
         slack
             .grow(reach(h, r, self.options.shadows))
             .intersect(&self.region().rect())
@@ -162,7 +173,8 @@ impl ThumbTracker {
     /// ([`fallback_button`]).
     fn button_for(&self, rect: Rect, dpi_scale: f32) -> (f32, f32) {
         let known = *self.shared.button.lock().unwrap_or_else(|p| p.into_inner());
-        known.unwrap_or_else(|| fallback_button(rect, if dpi_scale > 0.0 { dpi_scale } else { 1.0 }))
+        known
+            .unwrap_or_else(|| fallback_button(rect, if dpi_scale > 0.0 { dpi_scale } else { 1.0 }))
     }
 
     /// Starts the animation (the checks are done).
@@ -263,7 +275,10 @@ impl ThumbTracker {
             rebuild = true;
         }
         self.set.update_poses(&Posing::at(&self.animator, at));
-        self.shared.stats.thumbs.store(self.set.len(), Ordering::Relaxed);
+        self.shared
+            .stats
+            .thumbs
+            .store(self.set.len(), Ordering::Relaxed);
         if rebuild {
             self.rebuild();
         } else {
@@ -290,11 +305,17 @@ impl ThumbTracker {
         if let Some(l) = landing {
             self.estimate.sample(l, self.frame_ms);
             let s = &self.shared.stats;
-            s.landing_samples.store(self.estimate.accepted(), Ordering::Relaxed);
-            s.landing_rejected.store(self.estimate.rejected(), Ordering::Relaxed);
+            s.landing_samples
+                .store(self.estimate.accepted(), Ordering::Relaxed);
+            s.landing_rejected
+                .store(self.estimate.rejected(), Ordering::Relaxed);
         }
         if self.shared.probe.tracing() {
-            self.shared.probe.record(LandingRecord { tick_at, posted_at, landing });
+            self.shared.probe.record(LandingRecord {
+                tick_at,
+                posted_at,
+                landing,
+            });
         }
     }
 
@@ -304,10 +325,10 @@ impl ThumbTracker {
         self.take_landing();
         self.estimate.end_burst(self.frame_ms);
         self.shared.probe.clear();
-        self.shared
-            .stats
-            .landing_est_100ns
-            .store(self.estimate.current().unwrap_or(i64::MIN), Ordering::Relaxed);
+        self.shared.stats.landing_est_100ns.store(
+            self.estimate.current().unwrap_or(i64::MIN),
+            Ordering::Relaxed,
+        );
     }
 
     /// A window moved or resized: a maximise or restore-down morph starts, or its thumbnail is
@@ -330,7 +351,11 @@ impl ThumbTracker {
                 }
                 // A window dragged off its maximised state (or snapped by hand) is not morphed by
                 // DWM.
-                let kind = if zoomed { AnimKind::Maximize } else { AnimKind::RestoreDown };
+                let kind = if zoomed {
+                    AnimKind::Maximize
+                } else {
+                    AnimKind::RestoreDown
+                };
                 let free = !self.sizing.contains(&h) && !self.animator.is_exiting(h);
                 if free && self.begin_morph(kind, h, old_visible.or(old), (rect, visible), at) {
                     // The thumbnail is laid out with the first pose now, not at the next tick (it
@@ -343,7 +368,9 @@ impl ThumbTracker {
         }
         let clip = self.region().rect();
         // The shadow counts as part of the window.
-        let touches = reach(h, rect, self.options.shadows).intersect(&clip).is_some();
+        let touches = reach(h, rect, self.options.shadows)
+            .intersect(&clip)
+            .is_some();
         if self.set.contains(h) {
             // Still touching the region: two rectangles. Otherwise the list changes.
             if touches {
@@ -356,7 +383,10 @@ impl ThumbTracker {
             // A window that was elsewhere now reaches the region.
             self.rebuild();
         } else {
-            self.shared.stats.ignored_moves.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .stats
+                .ignored_moves
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -374,7 +404,12 @@ mod tests {
     use super::*;
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> Rect {
-        Rect { left: l, top: t, right: r, bottom: b }
+        Rect {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
     }
 
     #[test]
@@ -391,7 +426,13 @@ mod tests {
         // its bottom edge less the taskbar (48 px at 96 DPI, scaled by the window's DPI).
         let p = fallback_button(rect(100, 100, 400, 300), 1.0);
         let m = monitor_at(250, 200).expect("a monitor");
-        assert_eq!(p, (m.x as f32 + m.w as f32 / 2.0, (m.y + m.h as i32) as f32 - 48.0));
+        assert_eq!(
+            p,
+            (
+                m.x as f32 + m.w as f32 / 2.0,
+                (m.y + m.h as i32) as f32 - 48.0
+            )
+        );
         let big = fallback_button(rect(100, 100, 400, 300), 2.0);
         assert_eq!(big.1, (m.y + m.h as i32) as f32 - 96.0);
     }

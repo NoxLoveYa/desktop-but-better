@@ -10,7 +10,9 @@ const GAP: usize = 8;
 const ROW_GAP: usize = 3;
 
 fn main() {
-    let out = std::env::args().nth(1).unwrap_or_else(|| "target/text-sheet.png".into());
+    let out = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "target/text-sheet.png".into());
     let bg = [18u8, 18, 22];
     let fg = [247u8, 247, 250];
     // Light text at the title's 70 % opacity, as the bar draws it.
@@ -27,11 +29,22 @@ fn main() {
     };
     let rows: Vec<Vec<(TextImage, f32)>> = [10u32, 11, 12, 13, 14].into_iter().map(parts).collect();
     let face = rows[0][0].0.face;
-    let row_h: Vec<usize> = rows.iter().map(|r| r.iter().map(|p| p.0.size[1] as usize).max().unwrap()).collect();
-    let width = rows.iter().map(|r| r.iter().map(|p| p.0.size[0] as usize + GAP).sum::<usize>()).max().unwrap();
+    let row_h: Vec<usize> = rows
+        .iter()
+        .map(|r| r.iter().map(|p| p.0.size[1] as usize).max().unwrap())
+        .collect();
+    let width = rows
+        .iter()
+        .map(|r| r.iter().map(|p| p.0.size[0] as usize + GAP).sum::<usize>())
+        .max()
+        .unwrap();
     let height: usize = row_h.iter().map(|h| h + ROW_GAP).sum();
     let mut canvas = vec![0u8; width * height * 3];
-    canvas.as_chunks_mut::<3>().0.iter_mut().for_each(|px| *px = bg);
+    canvas
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .for_each(|px| *px = bg);
     let mut y0 = 0;
     for (row, h) in rows.iter().zip(&row_h) {
         let mut x0 = 0;
@@ -43,7 +56,8 @@ fn main() {
                     let a = f32::from(img.rgba[(y * w + x) * 4 + 3]) / 255.0 * opacity;
                     let o = ((top + y) * width + x0 + x) * 3;
                     for c in 0..3 {
-                        canvas[o + c] = (f32::from(bg[c]) * (1.0 - a) + f32::from(fg[c]) * a).round() as u8;
+                        canvas[o + c] =
+                            (f32::from(bg[c]) * (1.0 - a) + f32::from(fg[c]) * a).round() as u8;
                     }
                 }
             }
@@ -59,6 +73,13 @@ fn main() {
             big[d..d + 3].copy_from_slice(&canvas[s..s + 3]);
         }
     }
-    image::save_buffer(&out, &big, (width * ZOOM) as u32, (height * ZOOM) as u32, image::ColorType::Rgb8).expect("write png");
+    image::save_buffer(
+        &out,
+        &big,
+        (width * ZOOM) as u32,
+        (height * ZOOM) as u32,
+        image::ColorType::Rgb8,
+    )
+    .expect("write png");
     println!("wrote {out} (face {face:?}, row heights {row_h:?})");
 }

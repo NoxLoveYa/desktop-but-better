@@ -321,14 +321,25 @@ mod tests {
             let table = c.morph_table.expect("a table");
             assert_eq!(table.first().map(|p| p.1), Some(0.0), "{e:?}");
             assert_eq!(table.last().map(|p| p.1), Some(1.0), "{e:?}");
-            assert!(table.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 >= w[0].1), "{e:?}: not monotone");
+            assert!(
+                table
+                    .windows(2)
+                    .all(|w| w[1].0 > w[0].0 && w[1].1 >= w[0].1),
+                "{e:?}: not monotone"
+            );
             // The table is what the morph follows, and its end is the end of the animation.
             assert_eq!(c.morph_end_ms(), table.last().map(|p| p.0));
-            let steep = table.windows(2).map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0)).fold(0.0f32, f32::max);
+            let steep = table
+                .windows(2)
+                .map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0))
+                .fold(0.0f32, f32::max);
             // The knee: about 7 % of the travel per ms at 130 ms (README, "LB2b-2 results").
             assert!(steep > 0.02 && steep < 0.1, "{e:?}: {steep}");
             // Half way at about 130 ms, almost nothing before 90 ms.
-            assert!((c.morph_progress(130.0).unwrap() - 0.5).abs() < 0.1, "{e:?}");
+            assert!(
+                (c.morph_progress(130.0).unwrap() - 0.5).abs() < 0.1,
+                "{e:?}"
+            );
             assert!(c.morph_progress(90.0).unwrap() < 0.1, "{e:?}");
         }
         // An event without a table uses its Bezier or has no morph.
@@ -342,7 +353,11 @@ mod tests {
     #[test]
     fn only_restore_waits_for_its_window_to_appear() {
         for e in Event::ALL {
-            assert_eq!(curves_for(e).appears_ms.is_some(), e == Event::Restore, "{e:?}");
+            assert_eq!(
+                curves_for(e).appears_ms.is_some(),
+                e == Event::Restore,
+                "{e:?}"
+            );
         }
     }
 

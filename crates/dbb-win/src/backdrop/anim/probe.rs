@@ -91,13 +91,18 @@ impl LandingProbe {
         }
         // The landing frame may be one the capture closed unread: no sample.
         if skipped_before > 0 {
-            let _ = self.posted_at.compare_exchange(posted, 0, Ordering::AcqRel, Ordering::Relaxed);
+            let _ = self
+                .posted_at
+                .compare_exchange(posted, 0, Ordering::AcqRel, Ordering::Relaxed);
             return;
         }
         let tick = self.tick_at.load(Ordering::Relaxed);
         // Only the thread that disarms stores the sample, and not when the tracker armed again meanwhile
         // (`tick` may then belong to the new arm).
-        if self.posted_at.compare_exchange(posted, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+        if self
+            .posted_at
+            .compare_exchange(posted, 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
             && self.tick_at.load(Ordering::Relaxed) == tick
         {
             self.result.store(time - tick, Ordering::Release);
@@ -130,7 +135,10 @@ impl LandingProbe {
 
     /// Adds a record (the tracker; only while [`tracing`](Self::tracing)).
     pub fn record(&self, record: LandingRecord) {
-        self.trace.lock().unwrap_or_else(|p| p.into_inner()).push(record);
+        self.trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(record);
     }
 
     /// The records since the last call.
@@ -228,7 +236,11 @@ mod tests {
         let p = LandingProbe::default();
         assert!(!p.tracing());
         p.set_trace(true);
-        p.record(LandingRecord { tick_at: 1, posted_at: 2, landing: Some(3) });
+        p.record(LandingRecord {
+            tick_at: 1,
+            posted_at: 2,
+            landing: Some(3),
+        });
         assert_eq!(p.drain_trace().len(), 1);
         assert!(p.drain_trace().is_empty());
         p.set_trace(false);

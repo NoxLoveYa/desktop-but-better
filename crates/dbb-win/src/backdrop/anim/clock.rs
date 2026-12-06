@@ -67,14 +67,17 @@ type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32)
 /// `dcomp.dll` does not export would keep the whole program from starting. `None`: not there, the
 /// clock falls back to timed waits.
 fn compositor_clock_wait() -> Option<WaitForCompositorClock> {
-    static FUNCTION: std::sync::OnceLock<Option<WaitForCompositorClock>> = std::sync::OnceLock::new();
+    static FUNCTION: std::sync::OnceLock<Option<WaitForCompositorClock>> =
+        std::sync::OnceLock::new();
     *FUNCTION.get_or_init(|| {
         // SAFETY: plain calls with constant strings; the library stays loaded for the process.
         let lib = unsafe { LoadLibraryW(w!("dcomp.dll")) }.ok()?;
         let address = unsafe { GetProcAddress(lib, s!("DCompositionWaitForCompositorClock")) }?;
         // SAFETY: the exported function has this signature (dcomp.h).
         Some(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(address)
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(
+                address,
+            )
         })
     })
 }
@@ -148,10 +151,19 @@ impl AnimClock {
         // A timer that cannot be made leaves the post undelayed: the ticks still work, less steadily.
         // SAFETY: a plain call creating an unnamed timer.
         let timer = unsafe {
-            CreateWaitableTimerExW(None, PCWSTR::null(), TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
+            CreateWaitableTimerExW(
+                None,
+                PCWSTR::null(),
+                TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
         }
         .map_or(0, |t| t.0 as isize);
-        let delay = if timer == 0 { 0 } else { post_delay_100ns(frame_ms) };
+        let delay = if timer == 0 {
+            0
+        } else {
+            post_delay_100ns(frame_ms)
+        };
         let thread = thread::Builder::new()
             .name("anim-clock".into())
             .spawn(move || {
@@ -358,7 +370,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let target = thread::spawn(move || {
             use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
-            tx.send(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }).unwrap();
+            tx.send(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() })
+                .unwrap();
             let mut msg = MSG::default();
             let mut ticks = 0u32;
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -382,13 +395,19 @@ mod tests {
         // holds the next one back until the tracker has taken this one.
         clock.set_running(true);
         let started = Instant::now();
-        while shared.ticks.load(Ordering::Relaxed) == 0 && started.elapsed() < Duration::from_secs(2) {
+        while shared.ticks.load(Ordering::Relaxed) == 0
+            && started.elapsed() < Duration::from_secs(2)
+        {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(shared.ticks.load(Ordering::Relaxed) >= 1);
         let first = shared.ticks.load(Ordering::Relaxed);
         thread::sleep(Duration::from_millis(100));
-        assert_eq!(shared.ticks.load(Ordering::Relaxed), first, "no second tick while one is pending");
+        assert_eq!(
+            shared.ticks.load(Ordering::Relaxed),
+            first,
+            "no second tick while one is pending"
+        );
         shared.pending.store(false, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(100));
         assert!(shared.ticks.load(Ordering::Relaxed) > first);

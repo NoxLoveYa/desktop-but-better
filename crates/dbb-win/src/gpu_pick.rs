@@ -11,13 +11,11 @@
 //! ([`match_wgpu`]: the DX12 adapter wgpu wraps is a DXGI adapter, so `GetDesc1` gives the same LUID, which tells two
 //! identical cards apart). An adapter whose LUID wgpu cannot read is matched by vendor and device id, the first on a tie.
 
-use windows::{
-    Win32::{
-        Foundation::{LUID, POINT},
-        Graphics::{
-            Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE},
-            Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
-        },
+use windows::Win32::{
+    Foundation::{LUID, POINT},
+    Graphics::{
+        Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE},
+        Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY},
     },
 };
 
@@ -59,7 +57,10 @@ impl Why {
 
 /// The adapter of `adapters` the shell should use, and why: the one with the `primary` monitor, else the first one with
 /// the most monitors; `None` when no hardware adapter has a monitor.
-pub fn display_adapter(adapters: &[AdapterOutputs], primary: Option<isize>) -> Option<(usize, Why)> {
+pub fn display_adapter(
+    adapters: &[AdapterOutputs],
+    primary: Option<isize>,
+) -> Option<(usize, Why)> {
     let hardware = || adapters.iter().enumerate().filter(|(_, a)| !a.software);
     if let Some(primary) = primary {
         if let Some((i, _)) = hardware().find(|(_, a)| a.monitors.contains(&primary)) {
@@ -97,9 +98,9 @@ pub fn match_wgpu(wgpu_adapters: &[WgpuId], chosen: &AdapterOutputs) -> Option<u
         .iter()
         .position(|a| a.luid == Some(chosen.luid))
         .or_else(|| {
-            wgpu_adapters
-                .iter()
-                .position(|a| a.luid.is_none() && a.vendor == chosen.vendor && a.device == chosen.device)
+            wgpu_adapters.iter().position(|a| {
+                a.luid.is_none() && a.vendor == chosen.vendor && a.device == chosen.device
+            })
         })
 }
 
@@ -128,7 +129,10 @@ pub fn should_switch(current: Option<i64>, picked: Option<i64>) -> bool {
 
 /// The index in `types` (the device type of each adapter) of the adapter a `preference` asks for: the preferred kind
 /// first, a software adapter last, the first one on a tie.
-pub fn by_preference(types: &[wgpu::DeviceType], preference: wgpu::PowerPreference) -> Option<usize> {
+pub fn by_preference(
+    types: &[wgpu::DeviceType],
+    preference: wgpu::PowerPreference,
+) -> Option<usize> {
     use wgpu::{DeviceType::*, PowerPreference as P};
     let rank = |t: &wgpu::DeviceType| match (preference, t) {
         (_, Cpu) => 3,
@@ -137,7 +141,11 @@ pub fn by_preference(types: &[wgpu::DeviceType], preference: wgpu::PowerPreferen
         (P::None, _) => 0,
         _ => 2,
     };
-    types.iter().enumerate().min_by_key(|(_, t)| rank(t)).map(|(i, _)| i)
+    types
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, t)| rank(t))
+        .map(|(i, _)| i)
 }
 
 /// The adapters DXGI lists, with their desktop monitors; empty when DXGI fails.
@@ -149,13 +157,19 @@ pub fn dxgi_adapters() -> Vec<AdapterOutputs> {
     let mut out = Vec::new();
     for i in 0.. {
         // SAFETY: as above; the call fails with `DXGI_ERROR_NOT_FOUND` past the last adapter.
-        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else {
+            break;
+        };
         // SAFETY: a plain call on a live adapter.
-        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
         let mut monitors = Vec::new();
         for j in 0.. {
             // SAFETY: fails with `DXGI_ERROR_NOT_FOUND` past the last output.
-            let Ok(output) = (unsafe { adapter.EnumOutputs(j) }) else { break };
+            let Ok(output) = (unsafe { adapter.EnumOutputs(j) }) else {
+                break;
+            };
             // SAFETY: a plain call on a live output.
             if let Ok(d) = unsafe { output.GetDesc() } {
                 if d.AttachedToDesktop.as_bool() {
@@ -163,7 +177,11 @@ pub fn dxgi_adapters() -> Vec<AdapterOutputs> {
                 }
             }
         }
-        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let len = desc
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.Description.len());
         out.push(AdapterOutputs {
             name: String::from_utf16_lossy(&desc.Description[..len]),
             vendor: desc.VendorId,
@@ -192,33 +210,49 @@ pub fn request_shell_adapter(
     fallback: wgpu::PowerPreference,
 ) -> Result<wgpu::Adapter, String> {
     let dxgi = dxgi_adapters();
-    let mut usable: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
-        .into_iter()
-        .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-        .collect();
+    let mut usable: Vec<wgpu::Adapter> =
+        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+            .into_iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .collect();
     if let Some((index, why)) = display_adapter(&dxgi, primary_monitor()) {
         let chosen = &dxgi[index];
         let ids: Vec<WgpuId> = usable
             .iter()
             .map(|a| {
                 let info = a.get_info();
-                WgpuId { luid: wgpu_luid(a), vendor: info.vendor, device: info.device }
+                WgpuId {
+                    luid: wgpu_luid(a),
+                    vendor: info.vendor,
+                    device: info.device,
+                }
             })
             .collect();
         if let Some(i) = match_wgpu(&ids, chosen) {
-            log::info!("graphics adapter: {} ({}; {} adapter(s) seen)", chosen.name, why.describe(), dxgi.len());
+            log::info!(
+                "graphics adapter: {} ({}; {} adapter(s) seen)",
+                chosen.name,
+                why.describe(),
+                dxgi.len()
+            );
             return Ok(usable.swap_remove(i));
         }
         log::warn!("graphics adapter: {} drives the monitors but wgpu has no usable adapter for it; asking for {fallback:?}", chosen.name);
     } else {
-        log::info!("graphics adapter: no adapter with a monitor found ({} seen); asking for {fallback:?}", dxgi.len());
+        log::info!(
+            "graphics adapter: no adapter with a monitor found ({} seen); asking for {fallback:?}",
+            dxgi.len()
+        );
     }
     let types: Vec<wgpu::DeviceType> = usable.iter().map(|a| a.get_info().device_type).collect();
     let Some(i) = by_preference(&types, fallback) else {
         return Err("no adapter: wgpu lists no usable DX12 adapter".into());
     };
     let adapter = usable.swap_remove(i);
-    log::info!("graphics adapter: {} ({fallback:?} preference)", adapter.get_info().name);
+    log::info!(
+        "graphics adapter: {} ({fallback:?} preference)",
+        adapter.get_info().name
+    );
     Ok(adapter)
 }
 
@@ -227,7 +261,14 @@ mod tests {
     use super::*;
 
     fn adapter(name: &str, vendor: u32, device: u32, monitors: &[isize]) -> AdapterOutputs {
-        AdapterOutputs { name: name.into(), vendor, device, luid: i64::from(device), software: false, monitors: monitors.to_vec() }
+        AdapterOutputs {
+            name: name.into(),
+            vendor,
+            device,
+            luid: i64::from(device),
+            software: false,
+            monitors: monitors.to_vec(),
+        }
     }
 
     const INTEL: u32 = 0x8086;
@@ -236,28 +277,67 @@ mod tests {
     #[test]
     fn a_desktop_with_the_monitors_on_the_discrete_card_gets_the_discrete_card_not_the_igpu() {
         // The iGPU is enabled and listed first, with no monitor; both monitors are on the card.
-        let adapters = [adapter("iGPU", INTEL, 1, &[]), adapter("dGPU", NVIDIA, 2, &[10, 11])];
-        assert_eq!(display_adapter(&adapters, Some(10)), Some((1, Why::PrimaryMonitor)));
-        assert_eq!(display_adapter(&adapters, None), Some((1, Why::MostMonitors)));
+        let adapters = [
+            adapter("iGPU", INTEL, 1, &[]),
+            adapter("dGPU", NVIDIA, 2, &[10, 11]),
+        ];
+        assert_eq!(
+            display_adapter(&adapters, Some(10)),
+            Some((1, Why::PrimaryMonitor))
+        );
+        assert_eq!(
+            display_adapter(&adapters, None),
+            Some((1, Why::MostMonitors))
+        );
     }
 
     #[test]
-    fn a_hybrid_laptop_with_the_panel_on_the_igpu_gets_the_igpu_even_with_an_external_monitor_on_the_card() {
-        let adapters = [adapter("iGPU", INTEL, 1, &[10]), adapter("dGPU", NVIDIA, 2, &[11, 12])];
-        assert_eq!(display_adapter(&adapters, Some(10)), Some((0, Why::PrimaryMonitor)), "the primary (the panel) decides");
+    fn a_hybrid_laptop_with_the_panel_on_the_igpu_gets_the_igpu_even_with_an_external_monitor_on_the_card(
+    ) {
+        let adapters = [
+            adapter("iGPU", INTEL, 1, &[10]),
+            adapter("dGPU", NVIDIA, 2, &[11, 12]),
+        ];
+        assert_eq!(
+            display_adapter(&adapters, Some(10)),
+            Some((0, Why::PrimaryMonitor)),
+            "the primary (the panel) decides"
+        );
         // Without a known primary monitor the card with more monitors wins.
-        assert_eq!(display_adapter(&adapters, None), Some((1, Why::MostMonitors)));
+        assert_eq!(
+            display_adapter(&adapters, None),
+            Some((1, Why::MostMonitors))
+        );
         // A laptop whose card drives nothing: the iGPU.
-        let adapters = [adapter("iGPU", INTEL, 1, &[10]), adapter("dGPU", NVIDIA, 2, &[])];
-        assert_eq!(display_adapter(&adapters, Some(10)), Some((0, Why::PrimaryMonitor)));
+        let adapters = [
+            adapter("iGPU", INTEL, 1, &[10]),
+            adapter("dGPU", NVIDIA, 2, &[]),
+        ];
+        assert_eq!(
+            display_adapter(&adapters, Some(10)),
+            Some((0, Why::PrimaryMonitor))
+        );
     }
 
     #[test]
     fn a_primary_monitor_on_no_adapter_falls_back_to_the_most_monitors_and_a_tie_to_the_first() {
-        let adapters = [adapter("a", INTEL, 1, &[10]), adapter("b", NVIDIA, 2, &[11])];
-        assert_eq!(display_adapter(&adapters, Some(99)), Some((0, Why::MostMonitors)), "tie: the first");
-        let adapters = [adapter("a", INTEL, 1, &[10]), adapter("b", NVIDIA, 2, &[11, 12])];
-        assert_eq!(display_adapter(&adapters, Some(99)), Some((1, Why::MostMonitors)));
+        let adapters = [
+            adapter("a", INTEL, 1, &[10]),
+            adapter("b", NVIDIA, 2, &[11]),
+        ];
+        assert_eq!(
+            display_adapter(&adapters, Some(99)),
+            Some((0, Why::MostMonitors)),
+            "tie: the first"
+        );
+        let adapters = [
+            adapter("a", INTEL, 1, &[10]),
+            adapter("b", NVIDIA, 2, &[11, 12]),
+        ];
+        assert_eq!(
+            display_adapter(&adapters, Some(99)),
+            Some((1, Why::MostMonitors))
+        );
     }
 
     #[test]
@@ -266,13 +346,24 @@ mod tests {
         warp.software = true;
         assert_eq!(display_adapter(&[warp.clone()], Some(10)), None);
         let adapters = [warp, adapter("dGPU", NVIDIA, 2, &[11])];
-        assert_eq!(display_adapter(&adapters, Some(10)), Some((1, Why::MostMonitors)));
+        assert_eq!(
+            display_adapter(&adapters, Some(10)),
+            Some((1, Why::MostMonitors))
+        );
         assert_eq!(display_adapter(&[], Some(10)), None);
-        assert_eq!(display_adapter(&[adapter("idle", INTEL, 1, &[])], None), None, "no monitor anywhere");
+        assert_eq!(
+            display_adapter(&[adapter("idle", INTEL, 1, &[])], None),
+            None,
+            "no monitor anywhere"
+        );
     }
 
     fn wgpu_id(luid: Option<i64>, vendor: u32, device: u32) -> WgpuId {
-        WgpuId { luid, vendor, device }
+        WgpuId {
+            luid,
+            vendor,
+            device,
+        }
     }
 
     #[test]
@@ -292,45 +383,106 @@ mod tests {
     }
 
     #[test]
-    fn a_wgpu_adapter_without_a_readable_luid_is_matched_by_its_ids_and_a_known_other_luid_is_not() {
+    fn a_wgpu_adapter_without_a_readable_luid_is_matched_by_its_ids_and_a_known_other_luid_is_not()
+    {
         let chosen = adapter("dGPU", NVIDIA, 2, &[10]);
-        let unknown = [wgpu_id(None, INTEL, 1), wgpu_id(None, NVIDIA, 2), wgpu_id(None, NVIDIA, 2)];
-        assert_eq!(match_wgpu(&unknown, &chosen), Some(1), "ids, the first on a tie");
+        let unknown = [
+            wgpu_id(None, INTEL, 1),
+            wgpu_id(None, NVIDIA, 2),
+            wgpu_id(None, NVIDIA, 2),
+        ];
+        assert_eq!(
+            match_wgpu(&unknown, &chosen),
+            Some(1),
+            "ids, the first on a tie"
+        );
         assert_eq!(match_wgpu(&[wgpu_id(None, INTEL, 2)], &chosen), None);
         assert_eq!(match_wgpu(&[], &chosen), None);
         // Another card with the same ids but a known, different LUID is not this one.
         assert_eq!(match_wgpu(&[wgpu_id(Some(999), NVIDIA, 2)], &chosen), None);
         // A LUID match wins over an earlier id-only match.
-        assert_eq!(match_wgpu(&[wgpu_id(None, NVIDIA, 2), wgpu_id(Some(2), NVIDIA, 2)], &chosen), Some(1));
+        assert_eq!(
+            match_wgpu(
+                &[wgpu_id(None, NVIDIA, 2), wgpu_id(Some(2), NVIDIA, 2)],
+                &chosen
+            ),
+            Some(1)
+        );
     }
 
     #[test]
     fn a_luid_is_one_number_with_the_high_part_above() {
-        assert_eq!(luid_value(LUID { LowPart: 5, HighPart: 0 }), 5);
-        assert_eq!(luid_value(LUID { LowPart: u32::MAX, HighPart: 1 }), (1 << 32) | 0xFFFF_FFFF);
-        assert_ne!(luid_value(LUID { LowPart: 1, HighPart: 0 }), luid_value(LUID { LowPart: 1, HighPart: 1 }));
-        assert!(luid_value(LUID { LowPart: 1, HighPart: -1 }) < 0, "a negative high part stays distinct");
+        assert_eq!(
+            luid_value(LUID {
+                LowPart: 5,
+                HighPart: 0
+            }),
+            5
+        );
+        assert_eq!(
+            luid_value(LUID {
+                LowPart: u32::MAX,
+                HighPart: 1
+            }),
+            (1 << 32) | 0xFFFF_FFFF
+        );
+        assert_ne!(
+            luid_value(LUID {
+                LowPart: 1,
+                HighPart: 0
+            }),
+            luid_value(LUID {
+                LowPart: 1,
+                HighPart: 1
+            })
+        );
+        assert!(
+            luid_value(LUID {
+                LowPart: 1,
+                HighPart: -1
+            }) < 0,
+            "a negative high part stays distinct"
+        );
     }
 
     #[test]
     fn the_device_is_rebuilt_only_when_both_adapters_are_known_and_differ() {
         assert!(should_switch(Some(1), Some(2)));
         assert!(!should_switch(Some(1), Some(1)));
-        assert!(!should_switch(None, Some(2)), "the device's adapter is unknown");
-        assert!(!should_switch(Some(1), None), "no adapter drives the monitors: keep what works");
+        assert!(
+            !should_switch(None, Some(2)),
+            "the device's adapter is unknown"
+        );
+        assert!(
+            !should_switch(Some(1), None),
+            "no adapter drives the monitors: keep what works"
+        );
         assert!(!should_switch(None, None));
     }
 
     #[test]
-    fn the_fallback_prefers_the_igpu_for_low_power_the_card_for_high_performance_and_never_software_first() {
+    fn the_fallback_prefers_the_igpu_for_low_power_the_card_for_high_performance_and_never_software_first(
+    ) {
         use wgpu::{DeviceType::*, PowerPreference as P};
         let types = [DiscreteGpu, Cpu, IntegratedGpu];
         assert_eq!(by_preference(&types, P::LowPower), Some(2));
         assert_eq!(by_preference(&types, P::HighPerformance), Some(0));
         assert_eq!(by_preference(&types, P::None), Some(0));
-        assert_eq!(by_preference(&[Cpu, DiscreteGpu], P::LowPower), Some(1), "the discrete card beats software");
-        assert_eq!(by_preference(&[Cpu], P::LowPower), Some(0), "software when it is all there is");
-        assert_eq!(by_preference(&[IntegratedGpu, IntegratedGpu], P::LowPower), Some(0), "a tie: the first");
+        assert_eq!(
+            by_preference(&[Cpu, DiscreteGpu], P::LowPower),
+            Some(1),
+            "the discrete card beats software"
+        );
+        assert_eq!(
+            by_preference(&[Cpu], P::LowPower),
+            Some(0),
+            "software when it is all there is"
+        );
+        assert_eq!(
+            by_preference(&[IntegratedGpu, IntegratedGpu], P::LowPower),
+            Some(0),
+            "a tie: the first"
+        );
         assert_eq!(by_preference(&[], P::LowPower), None);
     }
 }

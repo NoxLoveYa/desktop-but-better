@@ -32,17 +32,18 @@ use windows::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::PROPERTYKEY,
         Media::Audio::{
-            eConsole, eRender,
+            eConsole, eRender, EDataFlow, ERole,
             Endpoints::{
-                IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+                IAudioEndpointVolume, IAudioEndpointVolumeCallback,
+                IAudioEndpointVolumeCallback_Impl,
             },
             IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
             MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE,
-            EDataFlow, ERole,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            StructuredStorage::PropVariantToStringAlloc, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+            StructuredStorage::PropVariantToStringAlloc, CLSCTX_ALL, COINIT_MULTITHREADED,
+            STGM_READ,
         },
     },
 };
@@ -79,9 +80,14 @@ impl State {
 
 enum Job {
     /// Read the state again; `devices`: and the device list (and follow the default device).
-    Refresh { devices: bool },
+    Refresh {
+        devices: bool,
+    },
     /// The system reported this volume and mute for the default device (a change by hardware keys or another program).
-    Level { volume: f32, muted: bool },
+    Level {
+        volume: f32,
+        muted: bool,
+    },
     SetVolume(f32),
     SetMuted(bool),
     Stop,
@@ -140,8 +146,15 @@ impl Shared {
 
 /// Lock order: `SERVICE`, then `STATE`.
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
-static STATE: Mutex<Shared> =
-    Mutex::new(Shared { state: State { available: false, volume: 0.0, muted: false, devices: Vec::new() }, pending: 0 });
+static STATE: Mutex<Shared> = Mutex::new(Shared {
+    state: State {
+        available: false,
+        volume: 0.0,
+        muted: false,
+        devices: Vec::new(),
+    },
+    pending: 0,
+});
 /// Which worker is the current one: [`start`] and [`stop`] move it on; a worker publishes only while its own is current.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -275,7 +288,10 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
         let job = match unsafe { data.as_ref() } {
             // The echo of our own change: the worker reads after applying it anyway.
             Some(d) if d.guidEventContext == EVENT_CONTEXT => return Ok(()),
-            Some(d) => Job::Level { volume: d.fMasterVolume, muted: d.bMuted.as_bool() },
+            Some(d) => Job::Level {
+                volume: d.fMasterVolume,
+                muted: d.bMuted.as_bool(),
+            },
             None => Job::Refresh { devices: false },
         };
         let _ = self.jobs.send(job);
@@ -314,7 +330,13 @@ impl Core {
         let client: IMMNotificationClient = DeviceEvents { jobs: jobs.clone() }.into();
         // SAFETY: as above.
         unsafe { enumerator.RegisterEndpointNotificationCallback(&client)? };
-        Ok(Self { enumerator, client, jobs, endpoint: None, devices: Vec::new() })
+        Ok(Self {
+            enumerator,
+            client,
+            jobs,
+            endpoint: None,
+            devices: Vec::new(),
+        })
     }
 
     /// Follows the default output device: the callback moves to the new one when it changed.
@@ -335,16 +357,26 @@ impl Core {
                 let Some((device, id)) = found else { return };
                 // SAFETY: as above; the callback stays registered until `Endpoint::release`.
                 let bound = unsafe {
-                    device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).and_then(|volume| {
-                        let callback: IAudioEndpointVolumeCallback =
-                            VolumeEvents { jobs: self.jobs.clone() }.into();
-                        volume.RegisterControlChangeNotify(&callback)?;
-                        Ok(Endpoint { id, volume, callback })
-                    })
+                    device
+                        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                        .and_then(|volume| {
+                            let callback: IAudioEndpointVolumeCallback = VolumeEvents {
+                                jobs: self.jobs.clone(),
+                            }
+                            .into();
+                            volume.RegisterControlChangeNotify(&callback)?;
+                            Ok(Endpoint {
+                                id,
+                                volume,
+                                callback,
+                            })
+                        })
                 };
                 match bound {
                     Ok(e) => self.endpoint = Some(e),
-                    Err(e) => log::warn!("audio: the default output device has no volume control: {e}"),
+                    Err(e) => {
+                        log::warn!("audio: the default output device has no volume control: {e}")
+                    }
                 }
             }
         }
@@ -353,7 +385,10 @@ impl Core {
     fn list(&self) -> Vec<Device> {
         // SAFETY: plain COM calls.
         unsafe {
-            let Ok(all) = self.enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            let Ok(all) = self
+                .enumerator
+                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            else {
                 return Vec::new();
             };
             let count = all.GetCount().unwrap_or(0);
@@ -362,7 +397,11 @@ impl Core {
                 .filter_map(|d| {
                     let id = device_id(&d)?;
                     let name = friendly_name(&d).unwrap_or_else(|| id.clone());
-                    Some(Device { id, name, is_default: false })
+                    Some(Device {
+                        id,
+                        name,
+                        is_default: false,
+                    })
                 })
                 .collect()
         }
@@ -399,9 +438,15 @@ impl Core {
         }
         // SAFETY: plain COM calls on the endpoint's interface.
         let levels = self.with_endpoint("reading the volume", |e| unsafe {
-            Ok((e.volume.GetMasterVolumeLevelScalar()?, e.volume.GetMute()?.as_bool()))
+            Ok((
+                e.volume.GetMasterVolumeLevelScalar()?,
+                e.volume.GetMute()?.as_bool(),
+            ))
         });
-        let mut state = State { devices: self.devices.clone(), ..State::default() };
+        let mut state = State {
+            devices: self.devices.clone(),
+            ..State::default()
+        };
         if let Some((volume, muted)) = levels {
             state.available = true;
             state.volume = volume.clamp(0.0, 1.0);
@@ -418,7 +463,8 @@ impl Core {
     fn set_volume(&mut self, volume: f32) {
         // SAFETY: plain COM calls; the event context marks them as ours.
         let _ = self.with_endpoint("setting the volume", |e| unsafe {
-            e.volume.SetMasterVolumeLevelScalar(volume, &EVENT_CONTEXT)?;
+            e.volume
+                .SetMasterVolumeLevelScalar(volume, &EVENT_CONTEXT)?;
             if volume > 0.0 && e.volume.GetMute()?.as_bool() {
                 e.volume.SetMute(false, &EVENT_CONTEXT)?;
             }
@@ -428,7 +474,9 @@ impl Core {
 
     fn set_muted(&mut self, muted: bool) {
         // SAFETY: as in `set_volume`.
-        let _ = self.with_endpoint("setting the mute", |e| unsafe { e.volume.SetMute(muted, &EVENT_CONTEXT) });
+        let _ = self.with_endpoint("setting the mute", |e| unsafe {
+            e.volume.SetMute(muted, &EVENT_CONTEXT)
+        });
     }
 }
 
@@ -438,7 +486,10 @@ impl Drop for Core {
             e.release();
         }
         // SAFETY: unregisters the client registered by `Core::new`.
-        let _ = unsafe { self.enumerator.UnregisterEndpointNotificationCallback(&self.client) };
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.client)
+        };
     }
 }
 
@@ -573,8 +624,17 @@ mod tests {
 
     #[test]
     fn the_percent_is_rounded_and_clamped() {
-        let at = |volume: f32| State { volume, ..State::default() }.percent();
-        assert_eq!((at(0.0), at(0.004), at(0.005), at(0.426), at(1.0)), (0, 0, 1, 43, 100));
+        let at = |volume: f32| {
+            State {
+                volume,
+                ..State::default()
+            }
+            .percent()
+        };
+        assert_eq!(
+            (at(0.0), at(0.004), at(0.005), at(0.426), at(1.0)),
+            (0, 0, 1, 43, 100)
+        );
         assert_eq!((at(-3.0), at(7.0)), (0, 100));
     }
 
@@ -585,7 +645,11 @@ mod tests {
             muted,
             devices: devices
                 .iter()
-                .map(|n| Device { id: n.to_string(), name: n.to_string(), is_default: *n == "A" })
+                .map(|n| Device {
+                    id: n.to_string(),
+                    name: n.to_string(),
+                    is_default: *n == "A",
+                })
                 .collect(),
         }
     }
@@ -647,7 +711,10 @@ mod tests {
         jobs.send(Job::SetVolume(0.9)).unwrap();
         let mut next = None;
         assert_eq!(coalesce(&queue, 0.1, &mut next), (0.4, 4));
-        assert!(matches!(next, Some(Job::SetMuted(true))), "the first job of another kind is kept, in order");
+        assert!(
+            matches!(next, Some(Job::SetMuted(true))),
+            "the first job of another kind is kept, in order"
+        );
         // The rest is still queued behind it.
         assert!(matches!(queue.try_recv(), Ok(Job::SetVolume(v)) if v == 0.9));
         let mut next = None;
@@ -688,7 +755,11 @@ mod tests {
         let s = state();
         if s.available {
             assert!((0.0..=1.0).contains(&s.volume));
-            assert_eq!(s.devices.iter().filter(|d| d.is_default).count(), 1, "{s:?}");
+            assert_eq!(
+                s.devices.iter().filter(|d| d.is_default).count(),
+                1,
+                "{s:?}"
+            );
         } else {
             assert_eq!(s.volume, 0.0);
         }
@@ -708,7 +779,10 @@ mod tests {
         lock(&SERVICE).as_mut().unwrap().done = done;
         let before = GENERATION.load(Ordering::SeqCst);
         start(|| {}).expect("starts again");
-        assert!(GENERATION.load(Ordering::SeqCst) > before, "a new worker, a new generation");
+        assert!(
+            GENERATION.load(Ordering::SeqCst) > before,
+            "a new worker, a new generation"
+        );
         assert!(running());
         stop();
         assert!(!running());

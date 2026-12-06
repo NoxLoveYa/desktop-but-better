@@ -73,7 +73,12 @@ pub fn plan_copies(w: u32, h: u32, valid: (u32, u32, u32, u32)) -> Vec<CopyOp> {
         let mut filled = 1;
         while x1 + filled < w {
             let n = filled.min(w - x1 - filled);
-            ops.push(op(CopySource::Slot, (x1, y0), (x1 + n, y1), (x1 + filled, y0)));
+            ops.push(op(
+                CopySource::Slot,
+                (x1, y0),
+                (x1 + n, y1),
+                (x1 + filled, y0),
+            ));
             filled += n;
         }
     }
@@ -213,7 +218,8 @@ mod tests {
         let ops = plan_copies(200, 60, (13, 9, 170, 41));
         for op in ops.iter().filter(|o| o.from == CopySource::Slot) {
             let (w, h) = (op.x1 - op.x0, op.y1 - op.y0);
-            let disjoint = op.dx + w <= op.x0 || op.x1 <= op.dx || op.dy + h <= op.y0 || op.y1 <= op.dy;
+            let disjoint =
+                op.dx + w <= op.x0 || op.x1 <= op.dx || op.dy + h <= op.y0 || op.y1 <= op.dy;
             assert!(disjoint, "{op:?}");
         }
     }

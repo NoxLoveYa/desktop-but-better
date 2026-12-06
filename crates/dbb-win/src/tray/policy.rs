@@ -19,7 +19,8 @@ pub const REGISTERED_FIRST: u32 = 0xC000;
 
 /// Forward this message to explorer's tray window?
 pub fn should_forward(msg: u32) -> bool {
-    matches!(msg, WM_COPYDATA | WM_COMMAND | WM_SYSCOMMAND) || (WM_USER..=WM_APP_LAST).contains(&msg)
+    matches!(msg, WM_COPYDATA | WM_COMMAND | WM_SYSCOMMAND)
+        || (WM_USER..=WM_APP_LAST).contains(&msg)
 }
 
 /// Worth a line in the log the first time it is seen (everything that is not plain window housekeeping).
@@ -33,7 +34,16 @@ mod tests {
 
     #[test]
     fn forwarded_set() {
-        for m in [WM_COPYDATA, WM_COMMAND, WM_SYSCOMMAND, WM_USER, 0x05B4, 0x7FFF, 0x8000, WM_APP_LAST] {
+        for m in [
+            WM_COPYDATA,
+            WM_COMMAND,
+            WM_SYSCOMMAND,
+            WM_USER,
+            0x05B4,
+            0x7FFF,
+            0x8000,
+            WM_APP_LAST,
+        ] {
             assert!(should_forward(m), "{m:#x}");
         }
     }
@@ -42,7 +52,22 @@ mod tests {
     fn housekeeping_and_registered_messages_stay_here() {
         // WM_NCCREATE, WM_CREATE, WM_DESTROY, WM_PAINT, WM_TIMER, WM_CLOSE, WM_SETTINGCHANGE, WM_DISPLAYCHANGE,
         // WM_WINDOWPOSCHANGING, WM_QUERYENDSESSION, WM_ENDSESSION, then the registered range (TaskbarCreated).
-        for m in [0x81, 0x01, 0x02, 0x0F, 0x113, 0x10, 0x1A, 0x7E, 0x46, 0x11, 0x16, REGISTERED_FIRST, 0xC123, 0xFFFF] {
+        for m in [
+            0x81,
+            0x01,
+            0x02,
+            0x0F,
+            0x113,
+            0x10,
+            0x1A,
+            0x7E,
+            0x46,
+            0x11,
+            0x16,
+            REGISTERED_FIRST,
+            0xC123,
+            0xFFFF,
+        ] {
             assert!(!should_forward(m), "{m:#x}");
         }
     }

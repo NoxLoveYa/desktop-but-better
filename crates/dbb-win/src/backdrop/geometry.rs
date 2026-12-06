@@ -243,7 +243,10 @@ mod tests {
     fn intersection_clips_and_rejects() {
         let clip = r(0, 0, 100, 50);
         assert_eq!(r(-10, -10, 20, 20).intersect(&clip), Some(r(0, 0, 20, 20)));
-        assert_eq!(r(90, 40, 200, 200).intersect(&clip), Some(r(90, 40, 100, 50)));
+        assert_eq!(
+            r(90, 40, 200, 200).intersect(&clip),
+            Some(r(90, 40, 100, 50))
+        );
         assert_eq!(r(100, 0, 200, 50).intersect(&clip), None);
         assert_eq!(r(0, 50, 10, 60).intersect(&clip), None);
         assert_eq!(r(10, 10, 10, 20).intersect(&clip), None);
@@ -280,7 +283,12 @@ mod tests {
 
     #[test]
     fn the_margin_scales_with_dpi_and_rounds_up() {
-        let m = |left, top, right, bottom| Margin { left, top, right, bottom };
+        let m = |left, top, right, bottom| Margin {
+            left,
+            top,
+            right,
+            bottom,
+        };
         assert_eq!(shadow_margin(120), m(60, 50, 60, 110));
         assert_eq!(shadow_margin(144), m(72, 60, 72, 132));
         assert_eq!(shadow_margin(192), m(96, 80, 96, 176));
@@ -307,7 +315,12 @@ mod tests {
 
     #[test]
     fn the_source_is_negative_on_the_left_and_top_and_past_the_window_on_the_right_and_bottom() {
-        let m = Margin { left: 48, top: 16, right: 48, bottom: 88 };
+        let m = Margin {
+            left: 48,
+            top: 16,
+            right: 48,
+            bottom: 88,
+        };
         let (src, dst) = layout_thumbnail(r(150, 60, 300, 140), m, region()).unwrap();
         assert_eq!(src, r(-48, -16, 198, 168));
         // The destination is the grown rectangle in mirror coordinates, same size as the source.
@@ -317,7 +330,12 @@ mod tests {
 
     #[test]
     fn a_window_sticking_out_keeps_its_whole_rectangle_and_leaves_the_clipping_to_dwm() {
-        let region = Region { x: 0, y: 0, w: 200, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 200,
+            h: 50,
+        };
         // Starts 30 px left of the region and ends 100 px below it: the destination is
         // partly negative and partly past the mirror, the source is the whole window.
         let (src, dst) = layout_thumbnail(r(-30, 10, 120, 150), Margin::ZERO, region).unwrap();
@@ -327,8 +345,18 @@ mod tests {
 
     #[test]
     fn only_a_shadow_in_the_region_is_enough() {
-        let region = Region { x: 0, y: 0, w: 200, h: 50 };
-        let m = Margin { left: 48, top: 16, right: 48, bottom: 88 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 200,
+            h: 50,
+        };
+        let m = Margin {
+            left: 48,
+            top: 16,
+            right: 48,
+            bottom: 88,
+        };
         // The window starts 10 px below the region: its top shadow (16 px) reaches 6 rows in.
         let (src, dst) = layout_thumbnail(r(20, 60, 120, 200), m, region).unwrap();
         assert_eq!(src.top, -16);
@@ -339,14 +367,24 @@ mod tests {
         assert!(layout_thumbnail(r(-100, 0, -40, 50), m, region).is_some());
         assert!(layout_thumbnail(r(-100, 0, -48, 50), m, region).is_none());
         // Below the window: its bottom shadow (88 px) falls into a region under it.
-        let under = Region { x: 0, y: 200, w: 200, h: 50 };
+        let under = Region {
+            x: 0,
+            y: 200,
+            w: 200,
+            h: 50,
+        };
         assert!(layout_thumbnail(r(20, 10, 120, 150), m, under).is_some());
         assert!(layout_thumbnail(r(20, 10, 120, 110), m, under).is_none());
     }
 
     #[test]
     fn a_window_outside_the_region_has_no_thumbnail() {
-        let region = Region { x: 0, y: 0, w: 200, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 200,
+            h: 50,
+        };
         assert!(layout_thumbnail(r(0, 50, 100, 100), Margin::ZERO, region).is_none());
         assert!(layout_thumbnail(r(-100, 0, 0, 50), Margin::ZERO, region).is_none());
     }
@@ -354,13 +392,28 @@ mod tests {
     #[test]
     fn valid_part_of_a_top_bar_region() {
         // Region 2580x57 at (-10, -10): 10 px stick out left, right and above.
-        let top_bar = Region { x: -10, y: -10, w: 2580, h: 57 };
+        let top_bar = Region {
+            x: -10,
+            y: -10,
+            w: 2580,
+            h: 57,
+        };
         assert_eq!(valid_rect(top_bar, &monitor()), Some((10, 10, 2570, 57)));
         // Fully on the monitor: everything is valid.
-        let inside = Region { x: 100, y: 100, w: 50, h: 20 };
+        let inside = Region {
+            x: 100,
+            y: 100,
+            w: 50,
+            h: 20,
+        };
         assert_eq!(valid_rect(inside, &monitor()), Some((0, 0, 50, 20)));
         // Fully off the monitor: nothing to repeat.
-        let off = Region { x: -500, y: 0, w: 100, h: 10 };
+        let off = Region {
+            x: -500,
+            y: 0,
+            w: 100,
+            h: 10,
+        };
         assert_eq!(valid_rect(off, &monitor()), None);
     }
 }

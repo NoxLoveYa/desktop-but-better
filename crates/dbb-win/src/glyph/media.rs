@@ -3,9 +3,9 @@
 //! round caps and a half width of 1.0 to 1.2.
 
 use super::{
-    Glyph,
-    set::{GRID, circle, line, path, round_rect},
+    set::{circle, line, path, round_rect, GRID},
     shape::{Op, Shape, Vec2},
+    Glyph,
 };
 
 /// Half width of the thin strokes (shuffle, repeat, the flag of the note), as in the speaker waves.

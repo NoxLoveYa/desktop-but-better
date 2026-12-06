@@ -53,7 +53,9 @@ pub enum Lead {
 }
 
 /// The lead the product uses: the fixed one.
-pub const DEFAULT_LEAD: Lead = Lead::Fixed { frames: DEFAULT_LEAD_FRAMES };
+pub const DEFAULT_LEAD: Lead = Lead::Fixed {
+    frames: DEFAULT_LEAD_FRAMES,
+};
 
 /// Which animation kinds play.
 ///
@@ -162,7 +164,12 @@ pub struct AnimOptions {
 
 impl Default for AnimOptions {
     fn default() -> Self {
-        Self { enabled: true, kinds: KindSwitches::default(), fps_cap: 60, lead: DEFAULT_LEAD }
+        Self {
+            enabled: true,
+            kinds: KindSwitches::default(),
+            fps_cap: 60,
+            lead: DEFAULT_LEAD,
+        }
     }
 }
 
@@ -183,7 +190,10 @@ impl AnimOptions {
         let frames = |f: f64| (f * frame_ms * 10_000.0).round() as i64;
         match self.lead {
             Lead::Fixed { frames: f } => frames(f),
-            Lead::Measured { offset_ms, seed_frames } => match landing {
+            Lead::Measured {
+                offset_ms,
+                seed_frames,
+            } => match landing {
                 Some(l) => l + (offset_ms * 10_000.0).round() as i64,
                 None => frames(seed_frames),
             },
@@ -236,7 +246,10 @@ impl AnimationSettings {
         }
         .ok()
         .map(|()| client.as_bool());
-        Self { min_animate, client_area }
+        Self {
+            min_animate,
+            client_area,
+        }
     }
 
     /// `iMinAnimate=1 clientArea=1`, or `?` for a value that could not be read.
@@ -294,7 +307,10 @@ mod tests {
     use super::*;
 
     fn settings(min_animate: Option<bool>, client_area: Option<bool>) -> AnimationSettings {
-        AnimationSettings { min_animate, client_area }
+        AnimationSettings {
+            min_animate,
+            client_area,
+        }
     }
 
     #[test]
@@ -312,7 +328,10 @@ mod tests {
     #[test]
     fn only_the_two_settings_make_a_read() {
         assert!(!is_animation_setting(0) && !is_animation_setting(0x0001));
-        assert!(is_animation_setting(SPI_SETANIMATION) && is_animation_setting(SPI_SETCLIENTAREAANIMATION));
+        assert!(
+            is_animation_setting(SPI_SETANIMATION)
+                && is_animation_setting(SPI_SETCLIENTAREAANIMATION)
+        );
         let before = reads();
         on_setting_change(SPI_SETANIMATION);
         assert!(reads() > before);
@@ -342,13 +361,19 @@ mod tests {
 
     #[test]
     fn the_master_switch_wins_over_the_kinds() {
-        let off = AnimOptions { enabled: false, ..AnimOptions::default() };
+        let off = AnimOptions {
+            enabled: false,
+            ..AnimOptions::default()
+        };
         assert!(!off.active() && !off.plays(Kind::Open));
     }
 
     #[test]
     fn the_lead_is_in_compositor_frames() {
-        let options = AnimOptions { lead: Lead::Fixed { frames: 1.0 }, ..AnimOptions::default() };
+        let options = AnimOptions {
+            lead: Lead::Fixed { frames: 1.0 },
+            ..AnimOptions::default()
+        };
         assert_eq!(options.lead_100ns(1000.0 / 280.0, None), 35_714);
         assert!((frame_ms(144) - 6.944).abs() < 1e-3);
         // A display that reports no refresh rate is not a division by zero.
@@ -358,7 +383,12 @@ mod tests {
     #[test]
     fn the_product_lead_is_the_fixed_constant_and_ignores_an_estimate() {
         let options = AnimOptions::default();
-        assert_eq!(options.lead, Lead::Fixed { frames: DEFAULT_LEAD_FRAMES });
+        assert_eq!(
+            options.lead,
+            Lead::Fixed {
+                frames: DEFAULT_LEAD_FRAMES
+            }
+        );
         assert_eq!(DEFAULT_LEAD_FRAMES, 1.5);
         let frame = 1000.0 / 240.0;
         let fixed = options.lead_100ns(frame, None);
@@ -369,15 +399,22 @@ mod tests {
     }
 
     #[test]
-    fn a_measured_lead_is_the_seed_until_an_estimate_exists_and_then_the_estimate_plus_the_offset() {
+    fn a_measured_lead_is_the_seed_until_an_estimate_exists_and_then_the_estimate_plus_the_offset()
+    {
         let options = AnimOptions {
-            lead: Lead::Measured { offset_ms: -9.0, seed_frames: -1.0 },
+            lead: Lead::Measured {
+                offset_ms: -9.0,
+                seed_frames: -1.0,
+            },
             ..AnimOptions::default()
         };
         let frame = 4.0;
         assert_eq!(options.lead_100ns(frame, None), -40_000);
         // 12 ms estimated landing, minus 9 ms of offset.
         assert_eq!(options.lead_100ns(frame, Some(120_000)), 30_000);
-        assert!(options.lead_100ns(frame_ms(0), None) < 0, "a zero refresh rate is the 1 Hz frame, not a division by zero");
+        assert!(
+            options.lead_100ns(frame_ms(0), None) < 0,
+            "a zero refresh rate is the 1 Hz frame, not a division by zero"
+        );
     }
 }

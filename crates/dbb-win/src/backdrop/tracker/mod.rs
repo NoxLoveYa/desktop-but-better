@@ -51,8 +51,7 @@ use super::{
     anim::{
         clock::{AnimClock, ClockShared},
         latency::{LatencyConfig, LatencyEstimate},
-        settings,
-        Animator, Kind as AnimKind,
+        settings, Animator, Kind as AnimKind,
     },
     fidelity::hwnd,
     geometry::Region,
@@ -143,7 +142,12 @@ impl ThumbTracker {
         let frame_ms = settings::frame_ms(refresh_hz);
         // SAFETY: no preconditions.
         let thread_id = unsafe { GetCurrentThreadId() };
-        let clock = match AnimClock::start(thread_id, Command::Tick.code(), options.anim.fps_cap, frame_ms) {
+        let clock = match AnimClock::start(
+            thread_id,
+            Command::Tick.code(),
+            options.anim.fps_cap,
+            frame_ms,
+        ) {
             Ok(c) => Some(c),
             Err(e) => {
                 *shared.clock_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
@@ -214,7 +218,9 @@ impl ThumbTracker {
 
     /// The lead in 100 ns: fixed, or the landing estimate plus the offset (`Lead`).
     fn lead_100ns(&self) -> i64 {
-        self.options.anim.lead_100ns(self.frame_ms, self.estimate.current())
+        self.options
+            .anim
+            .lead_100ns(self.frame_ms, self.estimate.current())
     }
 
     /// The time the next change shows: now plus the lead.
@@ -227,7 +233,11 @@ impl ThumbTracker {
         let at = self.frame_time();
         let animator = &self.animator;
         let animating = |h: isize| animator.get(h).is_some();
-        let include = self.options.window_filter.as_ref().map(|f| &**f as &dyn Fn(isize) -> bool);
+        let include = self
+            .options
+            .window_filter
+            .as_ref()
+            .map(|f| &**f as &dyn Fn(isize) -> bool);
         let rules = Rules {
             animating: &animating,
             occlusion_cull: self.options.occlusion_cull,
@@ -262,14 +272,16 @@ impl ThumbTracker {
             .set
             .windows()
             .filter(|&h| {
-                self.animator.get(h).is_none()
-                    && !list.iter().any(|e| e.hwnd == h)
-                    && is_iconic(h)
+                self.animator.get(h).is_none() && !list.iter().any(|e| e.hwnd == h) && is_iconic(h)
             })
             .collect();
         if !minimised.is_empty() {
             let now = qpc_100ns();
-            let at = if now - self.event_at < 500_000 { self.event_at } else { now };
+            let at = if now - self.event_at < 500_000 {
+                self.event_at
+            } else {
+                now
+            };
             for h in minimised {
                 self.begin(AnimKind::Minimize, h, at);
             }
@@ -281,7 +293,10 @@ impl ThumbTracker {
         // window and the fade is gone. The list waits for the end of the exit animations (the
         // thumbnails keep their poses meanwhile; a window that opens or moves in that time shows
         // when they are over).
-        if self.set.would_drop_leaving(&list, |h| self.animator.is_exiting(h)) {
+        if self
+            .set
+            .would_drop_leaving(&list, |h| self.animator.is_exiting(h))
+        {
             self.dirty = true;
             self.sync_clock();
             return;
@@ -292,7 +307,11 @@ impl ThumbTracker {
         s.rebuilds.fetch_add(1, Ordering::Relaxed);
         s.registered.fetch_add(registered as u64, Ordering::Relaxed);
         s.thumbs.store(self.set.len(), Ordering::Relaxed);
-        *self.shared.last_list.lock().unwrap_or_else(|p| p.into_inner()) = list;
+        *self
+            .shared
+            .last_list
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = list;
         self.sync_clock();
     }
 
@@ -309,7 +328,8 @@ impl ThumbTracker {
         let cycles = thread_cycles();
         self.dispatch(event, started);
         let s = &self.shared.stats;
-        s.busy_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        s.busy_ns
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         s.busy_cycles
             .fetch_add(thread_cycles().saturating_sub(cycles), Ordering::Relaxed);
     }
@@ -327,7 +347,14 @@ impl ThumbTracker {
             Event::Window { .. } if self.paused => {}
             Event::Window { kind, hwnd, at } => {
                 // Ours never reach the list, so their events (a popup shown or hidden) rebuild nothing.
-                if hwnd == self.mirror || windows_set::is_left_out(hwnd, &self.own, self.skip_process, windows_set::window_process) {
+                if hwnd == self.mirror
+                    || windows_set::is_left_out(
+                        hwnd,
+                        &self.own,
+                        self.skip_process,
+                        windows_set::window_process,
+                    )
+                {
                     return;
                 }
                 self.event_at = at;
@@ -348,7 +375,8 @@ impl ThumbTracker {
                 }
                 let s = &self.shared.stats;
                 s.ticks.fetch_add(1, Ordering::Relaxed);
-                s.tick_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                s.tick_ns
+                    .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
             }
             Some(Command::Region) => {
                 let region = *self.shared.region.lock().unwrap_or_else(|p| p.into_inner());
@@ -356,7 +384,11 @@ impl ThumbTracker {
                 if !self.paused {
                     self.rebuild();
                 }
-                *self.shared.laid_out.lock().unwrap_or_else(|p| p.into_inner()) = region;
+                *self
+                    .shared
+                    .laid_out
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = region;
                 self.shared.acknowledge();
             }
             Some(Command::Pause) => {
@@ -392,8 +424,8 @@ impl Drop for ThumbTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::win_events::Kind;
+    use super::*;
 
     fn options(enabled: bool) -> MirrorOptions {
         let mut o = MirrorOptions::default();
@@ -404,17 +436,29 @@ mod tests {
     fn tracker(own: Vec<isize>, region: Region) -> (ThumbTracker, Arc<TrackerShared>) {
         let shared = Arc::new(TrackerShared::new(region));
         // Mirror handle 1 is not in the z-order: every rebuild finds an empty list.
-        (ThumbTracker::new(1, own, region, shared.clone(), options(true), 60), shared)
+        (
+            ThumbTracker::new(1, own, region, shared.clone(), options(true), 60),
+            shared,
+        )
     }
 
     #[test]
     fn pause_and_resume_are_acknowledged_without_a_mirror_window() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 50,
+        };
         let (mut tracker, shared) = tracker(vec![], region);
         tracker.handle(Event::Command(Command::Pause.code()));
         assert!(tracker.paused);
         // Window events are ignored while paused.
-        tracker.handle(Event::Window { kind: Kind::Show, hwnd: 5, at: 0 });
+        tracker.handle(Event::Window {
+            kind: Kind::Show,
+            hwnd: 5,
+            at: 0,
+        });
         assert_eq!(shared.stats.rebuilds.load(Ordering::Relaxed), 1);
         tracker.handle(Event::Command(Command::Resume.code()));
         assert!(!tracker.paused);
@@ -424,7 +468,12 @@ mod tests {
 
     #[test]
     fn a_resync_lists_the_windows_again_unless_the_tracker_is_paused() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 50,
+        };
         let (mut tracker, shared) = tracker(vec![], region);
         let rebuilds = || shared.stats.rebuilds.load(Ordering::Relaxed);
         let before = rebuilds();
@@ -433,31 +482,66 @@ mod tests {
         tracker.handle(Event::Command(Command::Pause.code()));
         let paused = rebuilds();
         tracker.handle(Event::Resync);
-        assert_eq!(rebuilds(), paused, "a paused tracker keeps nothing: its Resume lists");
+        assert_eq!(
+            rebuilds(),
+            paused,
+            "a paused tracker keeps nothing: its Resume lists"
+        );
         assert!(tracker.paused);
     }
 
     #[test]
     fn a_region_command_takes_the_new_region_and_is_acknowledged() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 50,
+        };
         let (mut tracker, shared) = tracker(vec![], region);
-        let moved = Region { x: 10, y: 20, w: 200, h: 60 };
+        let moved = Region {
+            x: 10,
+            y: 20,
+            w: 200,
+            h: 60,
+        };
         *shared.region.lock().unwrap() = moved;
         tracker.handle(Event::Command(Command::Region.code()));
         assert_eq!(tracker.set.region(), moved);
-        assert_eq!(*shared.laid_out.lock().unwrap(), moved, "the capture tags its frames with the new region");
+        assert_eq!(
+            *shared.laid_out.lock().unwrap(),
+            moved,
+            "the capture tags its frames with the new region"
+        );
         assert!(shared.wait_ack(1, std::time::Duration::from_millis(5)));
     }
 
     #[test]
     fn events_of_our_own_windows_change_nothing() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 50,
+        };
         let (mut tracker, shared) = tracker(vec![7], region);
-        tracker.handle(Event::Window { kind: Kind::Show, hwnd: 7, at: 0 });
-        tracker.handle(Event::Window { kind: Kind::Reorder, hwnd: 1, at: 0 });
+        tracker.handle(Event::Window {
+            kind: Kind::Show,
+            hwnd: 7,
+            at: 0,
+        });
+        tracker.handle(Event::Window {
+            kind: Kind::Reorder,
+            hwnd: 1,
+            at: 0,
+        });
         assert_eq!(shared.stats.rebuilds.load(Ordering::Relaxed), 1);
         // A structural event of another window rebuilds.
-        tracker.handle(Event::Window { kind: Kind::Show, hwnd: 8, at: 0 });
+        tracker.handle(Event::Window {
+            kind: Kind::Show,
+            hwnd: 8,
+            at: 0,
+        });
         assert_eq!(shared.stats.rebuilds.load(Ordering::Relaxed), 2);
     }
 
@@ -465,14 +549,27 @@ mod tests {
     /// writes the clock's `tick_at` itself and plays the mirror's frames into the probe).
     fn animating() -> (ThumbTracker, Arc<TrackerShared>, Arc<ClockShared>) {
         use super::super::{anim::Animation, geometry::Rect};
-        let (mut tracker, shared) = tracker(vec![], Region { x: 0, y: 0, w: 100, h: 50 });
+        let (mut tracker, shared) = tracker(
+            vec![],
+            Region {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 50,
+            },
+        );
         let clock = tracker.clock_state.clone().expect("a clock state");
         tracker.clock = None;
         tracker.animator.start(Animation {
             hwnd: 5,
             kind: AnimKind::Open,
             t0: qpc_100ns() + 100_000_000,
-            rect: Rect { left: 0, top: 0, right: 10, bottom: 10 },
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            },
             dpi_scale: 1.0,
             under: Vec::new(),
             from: None,
@@ -497,24 +594,44 @@ mod tests {
         assert_eq!(tracker.lead_100ns(), lead);
         for i in 0..6 {
             tick_and_land(&mut tracker, &shared, &clock);
-            assert_eq!(shared.stats.landing_estimate(), None, "tick {i}: still the same burst");
+            assert_eq!(
+                shared.stats.landing_estimate(),
+                None,
+                "tick {i}: still the same burst"
+            );
             assert_eq!(tracker.estimate.current(), None);
         }
         assert_eq!(shared.stats.probe_arms.load(Ordering::Relaxed), 6);
-        assert_eq!(shared.stats.landing_samples.load(Ordering::Relaxed), 5, "the sixth is taken at the next tick");
+        assert_eq!(
+            shared.stats.landing_samples.load(Ordering::Relaxed),
+            5,
+            "the sixth is taken at the next tick"
+        );
         // The window's animation is over now: this tick is the last of the burst.
         tracker.animator.retime(5, 0);
         clock.tick_at.store(qpc_100ns(), Ordering::SeqCst);
         tracker.on_tick();
         assert!(tracker.animator.is_empty());
-        let est = shared.stats.landing_estimate().expect("an estimate after the burst");
+        let est = shared
+            .stats
+            .landing_estimate()
+            .expect("an estimate after the burst");
         assert_eq!(tracker.estimate.current(), Some(est));
         assert!((40_000..200_000).contains(&est), "about 5 ms: {est}");
         assert_eq!(shared.stats.landing_samples.load(Ordering::Relaxed), 6);
-        assert_eq!(shared.stats.probe_arms.load(Ordering::Relaxed), 6, "the last tick arms nothing");
+        assert_eq!(
+            shared.stats.probe_arms.load(Ordering::Relaxed),
+            6,
+            "the last tick arms nothing"
+        );
         assert!(!shared.probe.is_armed());
         // The product's lead is the fixed one: an estimate does not move it.
-        assert_eq!(tracker.options.anim.lead, settings::Lead::Fixed { frames: settings::DEFAULT_LEAD_FRAMES });
+        assert_eq!(
+            tracker.options.anim.lead,
+            settings::Lead::Fixed {
+                frames: settings::DEFAULT_LEAD_FRAMES
+            }
+        );
         assert_eq!(tracker.lead_100ns(), lead);
     }
 
@@ -532,8 +649,14 @@ mod tests {
         assert_eq!(shared.stats.landing_estimate(), None);
         assert!(!shared.probe.is_armed());
         let trace = shared.probe.drain_trace();
-        assert_eq!(trace.len(), 4, "the arms of ticks 1 to 4 were looked at by the ticks after them");
-        assert!(trace.iter().all(|r| r.landing.is_none() && r.posted_at >= r.tick_at));
+        assert_eq!(
+            trace.len(),
+            4,
+            "the arms of ticks 1 to 4 were looked at by the ticks after them"
+        );
+        assert!(trace
+            .iter()
+            .all(|r| r.landing.is_none() && r.posted_at >= r.tick_at));
     }
 
     #[test]
@@ -544,17 +667,33 @@ mod tests {
         }
         assert_eq!(shared.stats.landing_estimate(), None);
         tracker.handle(Event::Command(Command::Pause.code()));
-        assert!(shared.stats.landing_estimate().is_some(), "five samples fold in at the pause");
+        assert!(
+            shared.stats.landing_estimate().is_some(),
+            "five samples fold in at the pause"
+        );
         assert!(!shared.probe.is_armed());
     }
 
     #[test]
     fn a_window_that_is_gone_never_starts_an_animation() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 50,
+        };
         let (mut tracker, shared) = tracker(vec![], region);
         // The handle 9 does not exist: it is not drawn, so its first show is not an open.
-        tracker.handle(Event::Window { kind: Kind::Show, hwnd: 9, at: qpc_100ns() });
-        tracker.handle(Event::Window { kind: Kind::Destroy, hwnd: 9, at: qpc_100ns() });
+        tracker.handle(Event::Window {
+            kind: Kind::Show,
+            hwnd: 9,
+            at: qpc_100ns(),
+        });
+        tracker.handle(Event::Window {
+            kind: Kind::Destroy,
+            hwnd: 9,
+            at: qpc_100ns(),
+        });
         assert_eq!(shared.stats.opens.load(Ordering::Relaxed), 0);
         assert!(tracker.animator.is_empty());
     }

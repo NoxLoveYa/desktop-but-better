@@ -35,30 +35,34 @@ use windows::{
         Foundation::{E_FAIL, HANDLE},
         NetworkManagement::{
             IpHelper::{
-                CancelMibChangeNotify2, GetAdaptersAddresses, NotifyNetworkConnectivityHintChange, GAA_FLAG_SKIP_ANYCAST,
-                GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH,
+                CancelMibChangeNotify2, GetAdaptersAddresses, NotifyNetworkConnectivityHintChange,
+                GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+                GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH,
             },
             WiFi::{
-                dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_connected,
-                wlan_intf_opcode_current_connection, WlanCloseHandle, WlanConnect, WlanEnumInterfaces, WlanFreeMemory,
-                WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification, WlanScan,
-                L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-                WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_NOTIFICATION_DATA,
-                WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCES,
-                WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
+                dot11_BSS_type_infrastructure, wlan_connection_mode_profile,
+                wlan_interface_state_connected, wlan_intf_opcode_current_connection,
+                WlanCloseHandle, WlanConnect, WlanEnumInterfaces, WlanFreeMemory,
+                WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface,
+                WlanRegisterNotification, WlanScan, L2_NOTIFICATION_DATA,
+                WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
+                WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES,
+                WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_CONNECTION_PARAMETERS,
+                WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCES, WLAN_NOTIFICATION_SOURCE_ACM,
+                WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
             },
         },
         Networking::{
             NetworkListManager::{
-                INetworkConnection, INetworkConnectionEvents, INetworkConnectionEvents_Impl, INetworkListManager,
-                INetworkListManagerEvents, INetworkListManagerEvents_Impl, NetworkListManager, NLM_CONNECTION_PROPERTY_CHANGE,
-                NLM_CONNECTIVITY,
+                INetworkConnection, INetworkConnectionEvents, INetworkConnectionEvents_Impl,
+                INetworkListManager, INetworkListManagerEvents, INetworkListManagerEvents_Impl,
+                NetworkListManager, NLM_CONNECTION_PROPERTY_CHANGE, NLM_CONNECTIVITY,
             },
             WinSock::{AF_UNSPEC, NL_NETWORK_CONNECTIVITY_HINT},
         },
         System::Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, IConnectionPoint, IConnectionPointContainer, CLSCTX_ALL,
-            COINIT_MULTITHREADED,
+            CoCreateInstance, CoInitializeEx, CoUninitialize, IConnectionPoint,
+            IConnectionPointContainer, CLSCTX_ALL, COINIT_MULTITHREADED,
         },
     },
 };
@@ -207,7 +211,10 @@ struct Candidate {
 fn pick(candidates: &[Candidate]) -> Option<&Candidate> {
     let key = |c: &Candidate| (c.connectivity, c.physical, c.kind == Kind::Wired);
     let mut best: Option<&Candidate> = None;
-    for c in candidates.iter().filter(|c| c.connectivity != Connectivity::None) {
+    for c in candidates
+        .iter()
+        .filter(|c| c.connectivity != Connectivity::None)
+    {
         if best.is_none_or(|b| key(c) > key(b)) {
             best = Some(c);
         }
@@ -228,9 +235,17 @@ pub fn arrange(list: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
             None => unique.push(n),
         }
     }
-    unique.sort_by(|a, b| b.quality.cmp(&a.quality).then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase())));
+    unique.sort_by(|a, b| {
+        b.quality
+            .cmp(&a.quality)
+            .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
+    });
     if unique.len() > MAX_NETWORKS {
-        let connected = unique.iter().position(|n| n.connected).filter(|i| *i >= MAX_NETWORKS).map(|i| unique[i].clone());
+        let connected = unique
+            .iter()
+            .position(|n| n.connected)
+            .filter(|i| *i >= MAX_NETWORKS)
+            .map(|i| unique[i].clone());
         unique.truncate(MAX_NETWORKS);
         if let Some(c) = connected {
             unique[MAX_NETWORKS - 1] = c;
@@ -250,7 +265,9 @@ fn guid_string(g: &GUID) -> String {
 
 /// An SSID as text (lossy: an SSID is bytes, mostly UTF-8).
 fn ssid_text(len: u32, bytes: &[u8; 32]) -> String {
-    String::from_utf8_lossy(&bytes[..(len as usize).min(32)]).trim().to_string()
+    String::from_utf8_lossy(&bytes[..(len as usize).min(32)])
+        .trim()
+        .to_string()
 }
 
 /// What a WLAN notification means for the worker.
@@ -311,12 +328,20 @@ fn resolve(wake: Wake, payload: Option<u32>, shown_bars: u8) -> Wake {
 
 /// `attempt` once the system said a connection attempt completed.
 fn attempt_done(attempt: Attempt) -> Attempt {
-    if attempt == Attempt::Connecting { Attempt::None } else { attempt }
+    if attempt == Attempt::Connecting {
+        Attempt::None
+    } else {
+        attempt
+    }
 }
 
 /// `attempt` once the system said a connection attempt failed (an attempt nobody here asked for is not shown).
 fn attempt_failed(attempt: Attempt) -> Attempt {
-    if attempt == Attempt::Connecting { Attempt::Failed } else { attempt }
+    if attempt == Attempt::Connecting {
+        Attempt::Failed
+    } else {
+        attempt
+    }
 }
 
 // --- the service --------------------------------------------------------------------------------------------------
@@ -327,7 +352,10 @@ enum Job {
     Scan,
     /// The popover closed.
     ScanDone,
-    Connect { interface: GUID, profile: String },
+    Connect {
+        interface: GUID,
+        profile: String,
+    },
     /// The connectivity changed (a source that does not depend on the network list manager's service): bind its objects
     /// again, then read.
     Backup,
@@ -430,7 +458,9 @@ pub fn running() -> bool {
 }
 
 fn send(job: Job) -> bool {
-    lock(&SERVICE).as_ref().is_some_and(|s| s.jobs.send(job).is_ok())
+    lock(&SERVICE)
+        .as_ref()
+        .is_some_and(|s| s.jobs.send(job).is_ok())
 }
 
 /// The popover opened: the worker reads the list of Wi-Fi networks and asks the adapters for a scan, and keeps the list
@@ -453,7 +483,10 @@ pub fn scan_done() {
 /// a profile or while the worker does not run.
 pub fn connect(network: &WifiNetwork) -> bool {
     match &network.profile {
-        Some(profile) => send(Job::Connect { interface: network.interface, profile: profile.clone() }),
+        Some(profile) => send(Job::Connect {
+            interface: network.interface,
+            profile: profile.clone(),
+        }),
         None => false,
     }
 }
@@ -478,7 +511,11 @@ impl INetworkConnectionEvents_Impl for NetworkEvents_Impl {
         let _ = self.jobs.send(Job::Refresh);
         Ok(())
     }
-    fn NetworkConnectionPropertyChanged(&self, _: &GUID, _: NLM_CONNECTION_PROPERTY_CHANGE) -> Result<()> {
+    fn NetworkConnectionPropertyChanged(
+        &self,
+        _: &GUID,
+        _: NLM_CONNECTION_PROPERTY_CHANGE,
+    ) -> Result<()> {
         let _ = self.jobs.send(Job::Refresh);
         Ok(())
     }
@@ -497,10 +534,15 @@ unsafe extern "system" fn on_wlan(data: *mut L2_NOTIFICATION_DATA, context: *mut
     // SAFETY: `pData` holds `dwDataSize` bytes for the duration of the call; a signal change carries the quality (a
     // `WLAN_SIGNAL_QUALITY`, a ULONG), a completion a `WLAN_CONNECTION_NOTIFICATION_DATA`.
     let payload = match wake {
-        Wake::Signal if has(size_of::<u32>()) => Some(unsafe { (n.pData as *const u32).read_unaligned() }),
-        Wake::Done if has(size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>()) => {
-            Some(unsafe { std::ptr::addr_of!((*(n.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA)).wlanReasonCode).read_unaligned() })
+        Wake::Signal if has(size_of::<u32>()) => {
+            Some(unsafe { (n.pData as *const u32).read_unaligned() })
         }
+        Wake::Done if has(size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>()) => Some(unsafe {
+            std::ptr::addr_of!(
+                (*(n.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA)).wlanReasonCode
+            )
+            .read_unaligned()
+        }),
         _ => None,
     };
     let job = match resolve(wake, payload, SHOWN_BARS.load(Ordering::Acquire)) {
@@ -536,9 +578,19 @@ impl Backup {
         let context = Box::into_raw(Box::new(jobs.clone()));
         let mut handle = HANDLE::default();
         // SAFETY: `context` stays valid until `Drop` cancels the notification; no initial notification is asked for.
-        let rc = unsafe { NotifyNetworkConnectivityHintChange(Some(on_hint), Some(context as *const c_void), false, &mut handle) };
+        let rc = unsafe {
+            NotifyNetworkConnectivityHintChange(
+                Some(on_hint),
+                Some(context as *const c_void),
+                false,
+                &mut handle,
+            )
+        };
         if rc.0 != 0 {
-            log::warn!("network: NotifyNetworkConnectivityHintChange failed ({}); no backup wake", rc.0);
+            log::warn!(
+                "network: NotifyNetworkConnectivityHintChange failed ({}); no backup wake",
+                rc.0
+            );
             // SAFETY: nothing registered the pointer.
             drop(unsafe { Box::from_raw(context) });
             return None;
@@ -575,11 +627,26 @@ impl Wlan {
             return None;
         }
         let context = Box::into_raw(Box::new(jobs.clone()));
-        let sources = WLAN_NOTIFICATION_SOURCES(WLAN_NOTIFICATION_SOURCE_ACM.0 | WLAN_NOTIFICATION_SOURCE_MSM.0);
+        let sources = WLAN_NOTIFICATION_SOURCES(
+            WLAN_NOTIFICATION_SOURCE_ACM.0 | WLAN_NOTIFICATION_SOURCE_MSM.0,
+        );
         // SAFETY: `context` stays valid until `Drop`, which unregisters and closes the handle before freeing it.
-        let registered =
-            unsafe { WlanRegisterNotification(handle, sources, true, Some(on_wlan), Some(context as *const c_void), None, None) };
-        let wlan = Self { handle, context, interfaces: Vec::new() };
+        let registered = unsafe {
+            WlanRegisterNotification(
+                handle,
+                sources,
+                true,
+                Some(on_wlan),
+                Some(context as *const c_void),
+                None,
+                None,
+            )
+        };
+        let wlan = Self {
+            handle,
+            context,
+            interfaces: Vec::new(),
+        };
         if registered != 0 {
             log::warn!("network: WlanRegisterNotification failed ({registered}); the Wi-Fi signal is read on connectivity changes only");
         }
@@ -596,8 +663,14 @@ impl Wlan {
             if WlanEnumInterfaces(self.handle, None, &mut list) != 0 || list.is_null() {
                 return false;
             }
-            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize);
-            self.interfaces = items.iter().map(|i| (i.InterfaceGuid, i.isState == wlan_interface_state_connected)).collect();
+            let items = std::slice::from_raw_parts(
+                (*list).InterfaceInfo.as_ptr(),
+                (*list).dwNumberOfItems as usize,
+            );
+            self.interfaces = items
+                .iter()
+                .map(|i| (i.InterfaceGuid, i.isState == wlan_interface_state_connected))
+                .collect();
             WlanFreeMemory(list as *const c_void);
         }
         true
@@ -605,21 +678,35 @@ impl Wlan {
 
     /// The SSID and the signal quality of the first connected adapter.
     fn link(&self) -> Option<(String, u32)> {
-        self.interfaces.iter().filter(|(_, connected)| *connected).find_map(|(guid, _)| {
-            let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
-            // SAFETY: the returned block is a `WLAN_CONNECTION_ATTRIBUTES` for this opcode, read once and freed.
-            unsafe {
-                let rc = WlanQueryInterface(self.handle, guid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None);
-                if rc != 0 || data.is_null() {
-                    return None;
+        self.interfaces
+            .iter()
+            .filter(|(_, connected)| *connected)
+            .find_map(|(guid, _)| {
+                let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
+                // SAFETY: the returned block is a `WLAN_CONNECTION_ATTRIBUTES` for this opcode, read once and freed.
+                unsafe {
+                    let rc = WlanQueryInterface(
+                        self.handle,
+                        guid,
+                        wlan_intf_opcode_current_connection,
+                        None,
+                        &mut size,
+                        &mut data,
+                        None,
+                    );
+                    if rc != 0 || data.is_null() {
+                        return None;
+                    }
+                    let a = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                    let ssid = &a.wlanAssociationAttributes.dot11Ssid;
+                    let link = (
+                        ssid_text(ssid.uSSIDLength, &ssid.ucSSID),
+                        a.wlanAssociationAttributes.wlanSignalQuality,
+                    );
+                    WlanFreeMemory(data);
+                    Some(link)
                 }
-                let a = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
-                let ssid = &a.wlanAssociationAttributes.dot11Ssid;
-                let link = (ssid_text(ssid.uSSIDLength, &ssid.ucSSID), a.wlanAssociationAttributes.wlanSignalQuality);
-                WlanFreeMemory(data);
-                Some(link)
-            }
-        })
+            })
     }
 
     /// The visible networks of every adapter, unsorted.
@@ -629,13 +716,26 @@ impl Wlan {
             let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
             // SAFETY: the list is allocated by the system, read inside its `dwNumberOfItems` and freed.
             unsafe {
-                if WlanGetAvailableNetworkList(self.handle, guid, 0, None, &mut list) != 0 || list.is_null() {
+                if WlanGetAvailableNetworkList(self.handle, guid, 0, None, &mut list) != 0
+                    || list.is_null()
+                {
                     continue;
                 }
-                let items = std::slice::from_raw_parts((*list).Network.as_ptr(), (*list).dwNumberOfItems as usize);
-                for n in items.iter().filter(|n| n.dot11BssType == dot11_BSS_type_infrastructure) {
-                    let profile_len = n.strProfileName.iter().position(|c| *c == 0).unwrap_or(n.strProfileName.len());
-                    let profile = (n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 && profile_len > 0)
+                let items = std::slice::from_raw_parts(
+                    (*list).Network.as_ptr(),
+                    (*list).dwNumberOfItems as usize,
+                );
+                for n in items
+                    .iter()
+                    .filter(|n| n.dot11BssType == dot11_BSS_type_infrastructure)
+                {
+                    let profile_len = n
+                        .strProfileName
+                        .iter()
+                        .position(|c| *c == 0)
+                        .unwrap_or(n.strProfileName.len());
+                    let profile = (n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0
+                        && profile_len > 0)
                         .then(|| String::from_utf16_lossy(&n.strProfileName[..profile_len]));
                     all.push(WifiNetwork {
                         ssid: ssid_text(n.dot11Ssid.uSSIDLength, &n.dot11Ssid.ucSSID),
@@ -688,7 +788,15 @@ impl Drop for Wlan {
     fn drop(&mut self) {
         // SAFETY: unregisters, then closes the handle (no callback runs after that), then frees what the callback read.
         unsafe {
-            let _ = WlanRegisterNotification(self.handle, WLAN_NOTIFICATION_SOURCE_NONE, true, None, None, None, None);
+            let _ = WlanRegisterNotification(
+                self.handle,
+                WLAN_NOTIFICATION_SOURCE_NONE,
+                true,
+                None,
+                None,
+                None,
+                None,
+            );
             WlanCloseHandle(self.handle, None);
             drop(Box::from_raw(self.context));
         }
@@ -710,11 +818,15 @@ impl Core {
     /// subscription worked (it would answer reads but never wake the worker).
     fn new(jobs: Sender<Job>) -> Result<Self> {
         // SAFETY: plain COM calls on this MTA thread; the subscriptions are undone by `Drop`.
-        let manager: INetworkListManager = unsafe { CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)? };
+        let manager: INetworkListManager =
+            unsafe { CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)? };
         let sink: INetworkListManagerEvents = NetworkEvents { jobs: jobs.clone() }.into();
         let container: IConnectionPointContainer = manager.cast()?;
         let mut subscriptions = Vec::new();
-        for iid in [INetworkListManagerEvents::IID, INetworkConnectionEvents::IID] {
+        for iid in [
+            INetworkListManagerEvents::IID,
+            INetworkConnectionEvents::IID,
+        ] {
             // SAFETY: as above; the sink implements both interfaces, the connection point asks for the one it needs.
             let point = unsafe { container.FindConnectionPoint(&iid) };
             match point {
@@ -728,7 +840,13 @@ impl Core {
         if subscriptions.is_empty() {
             return Err(E_FAIL.into());
         }
-        Ok(Self { manager, subscriptions, jobs, wlan: None, synced: false })
+        Ok(Self {
+            manager,
+            subscriptions,
+            jobs,
+            wlan: None,
+            synced: false,
+        })
     }
 
     /// The Wi-Fi side: opened when it was not (a service that started late, an adapter plugged in), its adapters read.
@@ -751,23 +869,41 @@ impl Core {
         let mut out = Vec::new();
         // SAFETY: plain COM calls; every interface is owned by this scope.
         unsafe {
-            let Ok(connections) = self.manager.GetNetworkConnections() else { return out };
+            let Ok(connections) = self.manager.GetNetworkConnections() else {
+                return out;
+            };
             loop {
                 let mut item: [Option<INetworkConnection>; 1] = [None];
                 let mut fetched = 0u32;
                 if connections.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
                     break;
                 }
-                let Some(connection) = item[0].take() else { break };
+                let Some(connection) = item[0].take() else {
+                    break;
+                };
                 let connectivity = connectivity_of(connection.GetConnectivity().map_or(0, |c| c.0));
                 let if_type = connection
                     .GetAdapterId()
                     .ok()
                     .map(|g| guid_string(&g))
-                    .and_then(|id| adapters.iter().find(|(name, _)| name.eq_ignore_ascii_case(&id)).map(|(_, t)| *t));
+                    .and_then(|id| {
+                        adapters
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&id))
+                            .map(|(_, t)| *t)
+                    });
                 let (kind, physical) = if_type.map_or((Kind::Wired, false), classify);
-                let name = connection.GetNetwork().and_then(|n| n.GetName()).map(|n| n.to_string()).unwrap_or_default();
-                out.push(Candidate { connectivity, kind, physical, name });
+                let name = connection
+                    .GetNetwork()
+                    .and_then(|n| n.GetName())
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                out.push(Candidate {
+                    connectivity,
+                    kind,
+                    physical,
+                    name,
+                });
             }
         }
         out
@@ -825,14 +961,19 @@ impl Drop for Core {
 
 /// The adapters of the system: `AdapterName` (the guid in braces) and `IfType`.
 fn adapter_types() -> Vec<(String, u32)> {
-    let flags = GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let flags = GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
     // The buffer is as large as the system says; the table can grow between the two calls, so it is asked a few times.
     let mut size = 16 * 1024u32;
     for _ in 0..3 {
         let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
         let head = buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
         // SAFETY: `buffer` is `size` bytes (8-aligned, as the structure wants); the list it holds is read inside it.
-        let rc = unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC.0), flags, None, Some(head), &mut size) };
+        let rc = unsafe {
+            GetAdaptersAddresses(u32::from(AF_UNSPEC.0), flags, None, Some(head), &mut size)
+        };
         match rc {
             0 => {
                 let mut out = Vec::new();
@@ -877,7 +1018,11 @@ struct System {
 impl System {
     fn new(jobs: Sender<Job>) -> Self {
         let backup = Backup::new(&jobs);
-        Self { jobs, core: None, _backup: backup }
+        Self {
+            jobs,
+            core: None,
+            _backup: backup,
+        }
     }
 }
 
@@ -913,7 +1058,10 @@ impl Backend for System {
     }
 
     fn connect(&mut self, interface: &GUID, profile: &str) -> bool {
-        self.core.as_ref().and_then(|c| c.wlan.as_ref()).is_some_and(|w| w.connect(interface, profile))
+        self.core
+            .as_ref()
+            .and_then(|c| c.wlan.as_ref())
+            .is_some_and(|w| w.connect(interface, profile))
     }
 }
 
@@ -948,7 +1096,11 @@ fn run(generation: u64, queue: &Receiver<Job>, backend: &mut impl Backend, notif
                     published.attempt = Attempt::None;
                 }
                 Job::Connect { interface, profile } => {
-                    attempt = if backend.connect(&interface, &profile) { Attempt::Connecting } else { Attempt::Failed };
+                    attempt = if backend.connect(&interface, &profile) {
+                        Attempt::Connecting
+                    } else {
+                        Attempt::Failed
+                    };
                 }
                 Job::Done => attempt = attempt_done(attempt),
                 Job::Failed => attempt = attempt_failed(attempt),
@@ -1015,17 +1167,41 @@ mod tests {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     fn wifi(ssid: &str, quality: u32) -> WifiNetwork {
-        WifiNetwork { ssid: ssid.into(), quality, secured: true, connected: false, profile: None, interface: GUID::zeroed() }
+        WifiNetwork {
+            ssid: ssid.into(),
+            quality,
+            secured: true,
+            connected: false,
+            profile: None,
+            interface: GUID::zeroed(),
+        }
     }
 
     fn candidate(connectivity: Connectivity, kind: Kind, physical: bool, name: &str) -> Candidate {
-        Candidate { connectivity, kind, physical, name: name.into() }
+        Candidate {
+            connectivity,
+            kind,
+            physical,
+            name: name.into(),
+        }
     }
 
     #[test]
     fn the_quality_maps_to_bars_in_thirds_with_a_dot_for_a_weak_signal() {
         let at = |q| bars(q);
-        assert_eq!((at(0), at(19), at(20), at(44), at(45), at(69), at(70), at(100)), (0, 0, 1, 1, 2, 2, 3, 3));
+        assert_eq!(
+            (
+                at(0),
+                at(19),
+                at(20),
+                at(44),
+                at(45),
+                at(69),
+                at(70),
+                at(100)
+            ),
+            (0, 0, 1, 1, 2, 2, 3, 3)
+        );
         assert_eq!(bars(1000), 3, "a value over 100 is still the top");
     }
 
@@ -1036,9 +1212,16 @@ mod tests {
         assert_eq!(connectivity_of(1024), Connectivity::Internet);
         assert_eq!(connectivity_of(64 | 32), Connectivity::Internet);
         assert_eq!(connectivity_of(32), Connectivity::Local);
-        assert_eq!(connectivity_of(16 | 256), Connectivity::Local, "subnet only");
+        assert_eq!(
+            connectivity_of(16 | 256),
+            Connectivity::Local,
+            "subnet only"
+        );
         assert_eq!(connectivity_of(1), Connectivity::Local, "no traffic");
-        assert!(Connectivity::None < Connectivity::Local && Connectivity::Local < Connectivity::Internet);
+        assert!(
+            Connectivity::None < Connectivity::Local
+                && Connectivity::Local < Connectivity::Internet
+        );
     }
 
     #[test]
@@ -1056,33 +1239,66 @@ mod tests {
     fn the_shown_connection_reaches_farthest_then_is_physical_then_wired() {
         use Connectivity::{Internet, Local, None as Off};
         assert!(pick(&[]).is_none());
-        assert!(pick(&[candidate(Off, Kind::Wired, true, "x")]).is_none(), "nothing connected");
+        assert!(
+            pick(&[candidate(Off, Kind::Wired, true, "x")]).is_none(),
+            "nothing connected"
+        );
         let wifi_net = candidate(Internet, Kind::WiFi, true, "home");
         let wired = candidate(Internet, Kind::Wired, true, "Network");
         let vpn = candidate(Internet, Kind::Wired, false, "vpn");
         let local = candidate(Local, Kind::Wired, true, "lab");
-        assert_eq!(pick(&[wifi_net.clone(), wired.clone()]), Some(&wired), "wired over Wi-Fi");
+        assert_eq!(
+            pick(&[wifi_net.clone(), wired.clone()]),
+            Some(&wired),
+            "wired over Wi-Fi"
+        );
         assert_eq!(pick(&[wired.clone(), wifi_net.clone()]), Some(&wired));
-        assert_eq!(pick(&[vpn.clone(), wifi_net.clone()]), Some(&wifi_net), "a virtual adapter loses");
-        assert_eq!(pick(&[local.clone(), wifi_net.clone()]), Some(&wifi_net), "internet over local");
+        assert_eq!(
+            pick(&[vpn.clone(), wifi_net.clone()]),
+            Some(&wifi_net),
+            "a virtual adapter loses"
+        );
+        assert_eq!(
+            pick(&[local.clone(), wifi_net.clone()]),
+            Some(&wifi_net),
+            "internet over local"
+        );
         assert_eq!(pick(std::slice::from_ref(&local)), Some(&local));
     }
 
     #[test]
     fn the_list_is_strongest_first_one_per_name_and_limited() {
-        let list = vec![wifi("b", 40), wifi("a", 40), wifi("far", 5), wifi("near", 90), wifi("", 99), wifi("a", 10)];
+        let list = vec![
+            wifi("b", 40),
+            wifi("a", 40),
+            wifi("far", 5),
+            wifi("near", 90),
+            wifi("", 99),
+            wifi("a", 10),
+        ];
         let names: Vec<_> = arrange(list).into_iter().map(|n| n.ssid).collect();
-        assert_eq!(names, ["near", "a", "b", "far"], "ties by name; the hidden network is out; one entry per name");
+        assert_eq!(
+            names,
+            ["near", "a", "b", "far"],
+            "ties by name; the hidden network is out; one entry per name"
+        );
 
-        let many: Vec<_> = (0..25).map(|i| wifi(&format!("net{i:02}"), 100 - i)).collect();
+        let many: Vec<_> = (0..25)
+            .map(|i| wifi(&format!("net{i:02}"), 100 - i))
+            .collect();
         let out = arrange(many);
         assert_eq!(out.len(), MAX_NETWORKS);
-        assert_eq!((out[0].ssid.as_str(), out[9].ssid.as_str()), ("net00", "net09"));
+        assert_eq!(
+            (out[0].ssid.as_str(), out[9].ssid.as_str()),
+            ("net00", "net09")
+        );
     }
 
     #[test]
     fn the_connected_network_survives_the_limit_and_duplicates_keep_the_best() {
-        let mut many: Vec<_> = (0..25).map(|i| wifi(&format!("net{i:02}"), 100 - i)).collect();
+        let mut many: Vec<_> = (0..25)
+            .map(|i| wifi(&format!("net{i:02}"), 100 - i))
+            .collect();
         many[24].connected = true;
         let out = arrange(many);
         assert_eq!(out.len(), MAX_NETWORKS);
@@ -1116,9 +1332,16 @@ mod tests {
         bytes[4..8].copy_from_slice(b"JUNK");
         assert_eq!(ssid_text(4, &bytes), "home");
         assert_eq!(ssid_text(0, &bytes), "");
-        assert_eq!(ssid_text(99, &[b'a'; 32]).len(), 32, "a length past the buffer is cut");
+        assert_eq!(
+            ssid_text(99, &[b'a'; 32]).len(),
+            32,
+            "a length past the buffer is cut"
+        );
         bytes[..2].copy_from_slice(&[0xff, 0xfe]);
-        assert!(!ssid_text(2, &bytes).is_empty(), "invalid UTF-8 is replaced, not dropped");
+        assert!(
+            !ssid_text(2, &bytes).is_empty(),
+            "invalid UTF-8 is replaced, not dropped"
+        );
     }
 
     #[test]
@@ -1128,7 +1351,10 @@ mod tests {
         for code in [21, 13, 14] {
             assert_eq!(wake_for(acm, code), Wake::Link, "acm {code}");
         }
-        assert_eq!((wake_for(acm, 10), wake_for(acm, 11)), (Wake::Done, Wake::Failed));
+        assert_eq!(
+            (wake_for(acm, 10), wake_for(acm, 11)),
+            (Wake::Done, Wake::Failed)
+        );
         for code in [7, 8, 18, 19] {
             assert_eq!(wake_for(acm, code), Wake::List, "acm {code}");
         }
@@ -1149,8 +1375,14 @@ mod tests {
         stop();
         scan();
         scan_done();
-        assert!(!connect(&WifiNetwork { profile: Some("p".into()), ..wifi("x", 50) }));
-        assert!(!connect(&wifi("x", 50)), "no profile: nothing to connect with");
+        assert!(!connect(&WifiNetwork {
+            profile: Some("p".into()),
+            ..wifi("x", 50)
+        }));
+        assert!(
+            !connect(&wifi("x", 50)),
+            "no profile: nothing to connect with"
+        );
         assert_eq!(state(), State::default());
         assert!(!running());
     }
@@ -1173,7 +1405,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let s = state();
-        println!("network state: {s:?}\nwoke the UI {} times", count.load(Ordering::SeqCst));
+        println!(
+            "network state: {s:?}\nwoke the UI {} times",
+            count.load(Ordering::SeqCst)
+        );
         assert!(s.networks.len() <= MAX_NETWORKS);
         if s.wifi_adapter {
             assert!(s.listed, "the list was read");
@@ -1211,7 +1446,10 @@ mod tests {
             assert!(!running());
             return;
         }
-        assert!(s.networks.is_empty() && !s.listed, "no list before a scan was asked for");
+        assert!(
+            s.networks.is_empty() && !s.listed,
+            "no list before a scan was asked for"
+        );
         assert!(s.bars <= 3);
         if s.connectivity == Connectivity::None {
             assert_eq!(s.kind, None);
@@ -1229,8 +1467,16 @@ mod tests {
         assert_eq!(resolve(Wake::Signal, Some(60), 2), Wake::No);
         assert_eq!(resolve(Wake::Signal, Some(80), 2), Wake::Link);
         assert_eq!(resolve(Wake::Signal, Some(10), 2), Wake::Link);
-        assert_eq!(resolve(Wake::Signal, Some(60), u8::MAX), Wake::Link, "nothing shown yet");
-        assert_eq!(resolve(Wake::Signal, None, 2), Wake::Link, "no data: read to be safe");
+        assert_eq!(
+            resolve(Wake::Signal, Some(60), u8::MAX),
+            Wake::Link,
+            "nothing shown yet"
+        );
+        assert_eq!(
+            resolve(Wake::Signal, None, 2),
+            Wake::Link,
+            "no data: read to be safe"
+        );
     }
 
     #[test]
@@ -1245,16 +1491,41 @@ mod tests {
     #[test]
     fn an_attempt_only_follows_what_was_asked_for_here() {
         use Attempt::{Connecting, Failed, None as Idle};
-        assert_eq!((attempt_done(Connecting), attempt_done(Idle), attempt_done(Failed)), (Idle, Idle, Failed));
-        assert_eq!((attempt_failed(Connecting), attempt_failed(Idle), attempt_failed(Failed)), (Failed, Idle, Failed));
+        assert_eq!(
+            (
+                attempt_done(Connecting),
+                attempt_done(Idle),
+                attempt_done(Failed)
+            ),
+            (Idle, Idle, Failed)
+        );
+        assert_eq!(
+            (
+                attempt_failed(Connecting),
+                attempt_failed(Idle),
+                attempt_failed(Failed)
+            ),
+            (Failed, Idle, Failed)
+        );
     }
 
     fn up(bars: u8) -> State {
-        State { available: true, connectivity: Connectivity::Internet, kind: Some(Kind::WiFi), wifi_adapter: true, bars, ..State::default() }
+        State {
+            available: true,
+            connectivity: Connectivity::Internet,
+            kind: Some(Kind::WiFi),
+            wifi_adapter: true,
+            bars,
+            ..State::default()
+        }
     }
 
     fn listed(bars: u8) -> State {
-        State { listed: true, networks: vec![wifi("a", 50)], ..up(bars) }
+        State {
+            listed: true,
+            networks: vec![wifi("a", 50)],
+            ..up(bars)
+        }
     }
 
     /// The loop's system: scripted answers, and the jobs it sends itself after each read (so every job is a batch of
@@ -1292,12 +1563,27 @@ mod tests {
 
     /// Runs the loop on a fake as generation `generation` (`None`: the current one); returns the fake and the states
     /// that the loop announced (as the shared state read at each `notify`).
-    fn run_fake(script: Vec<Job>, reads: Vec<Option<State>>, binds: Vec<bool>, connect_ok: bool, generation: Option<u64>) -> (Fake, Vec<State>) {
+    fn run_fake(
+        script: Vec<Job>,
+        reads: Vec<Option<State>>,
+        binds: Vec<bool>,
+        connect_ok: bool,
+        generation: Option<u64>,
+    ) -> (Fake, Vec<State>) {
         let (jobs, queue) = channel();
-        let mut fake = Fake { jobs, script: script.into(), reads: reads.into(), binds: binds.into(), connect_ok, log: Vec::new() };
+        let mut fake = Fake {
+            jobs,
+            script: script.into(),
+            reads: reads.into(),
+            binds: binds.into(),
+            connect_ok,
+            log: Vec::new(),
+        };
         let announced = std::cell::RefCell::new(Vec::new());
         let generation = generation.unwrap_or_else(|| GENERATION.load(Ordering::Acquire));
-        run(generation, &queue, &mut fake, &|| announced.borrow_mut().push(state()));
+        run(generation, &queue, &mut fake, &|| {
+            announced.borrow_mut().push(state())
+        });
         (fake, announced.into_inner())
     }
 
@@ -1318,9 +1604,25 @@ mod tests {
         jobs.send(Job::Backup).unwrap();
         drop(jobs);
         let (keep, _) = channel();
-        let mut fake = Fake { jobs: keep, script: Default::default(), reads: Default::default(), binds: Default::default(), connect_ok: true, log: Vec::new() };
-        run(GENERATION.load(Ordering::Acquire), &queue, &mut fake, &|| {});
-        assert_eq!(fake.log, ["bind", "read"], "one bind for the backup wake, one read for all");
+        let mut fake = Fake {
+            jobs: keep,
+            script: Default::default(),
+            reads: Default::default(),
+            binds: Default::default(),
+            connect_ok: true,
+            log: Vec::new(),
+        };
+        run(
+            GENERATION.load(Ordering::Acquire),
+            &queue,
+            &mut fake,
+            &|| {},
+        );
+        assert_eq!(
+            fake.log,
+            ["bind", "read"],
+            "one bind for the backup wake, one read for all"
+        );
     }
 
     #[test]
@@ -1334,7 +1636,11 @@ mod tests {
         let (fake, announced) = run_fake(script, reads, vec![false, true], true, None);
         assert_eq!(fake.log, ["read", "bind", "read", "read", "bind", "read"]);
         let shown: Vec<_> = announced.iter().map(|s| (s.available, s.bars)).collect();
-        assert_eq!(shown, [(true, 3), (false, 0), (true, 2)], "visible, hidden, visible again");
+        assert_eq!(
+            shown,
+            [(true, 3), (false, 0), (true, 2)],
+            "visible, hidden, visible again"
+        );
         assert_eq!(announced[1], State::default());
     }
 
@@ -1342,7 +1648,13 @@ mod tests {
     fn a_read_that_fails_gets_one_bind_and_one_new_read() {
         let _one = lock(&ONE_AT_A_TIME);
         fresh();
-        let (fake, announced) = run_fake(vec![Job::Stop], vec![None, Some(up(1))], vec![true], true, None);
+        let (fake, announced) = run_fake(
+            vec![Job::Stop],
+            vec![None, Some(up(1))],
+            vec![true],
+            true,
+            None,
+        );
         assert_eq!(fake.log, ["read", "bind", "read"]);
         assert_eq!(announced.len(), 1);
         assert_eq!(announced[0].bars, 1);
@@ -1354,8 +1666,18 @@ mod tests {
         fresh();
         set_wanted(true);
         let reads = vec![Some(up(3)), Some(listed(3)), Some(up(3))];
-        let (fake, announced) = run_fake(vec![Job::Scan, Job::ScanDone, Job::Stop], reads, vec![], true, None);
-        assert_eq!(fake.log, ["read", "scan", "read", "read"], "one scan, and the close does not scan");
+        let (fake, announced) = run_fake(
+            vec![Job::Scan, Job::ScanDone, Job::Stop],
+            reads,
+            vec![],
+            true,
+            None,
+        );
+        assert_eq!(
+            fake.log,
+            ["read", "scan", "read", "read"],
+            "one scan, and the close does not scan"
+        );
         // The close drops the list without a wake: the read without it equals what was kept.
         assert_eq!(announced.len(), 2);
         assert!(announced[1].listed);
@@ -1367,13 +1689,33 @@ mod tests {
         let _one = lock(&ONE_AT_A_TIME);
         fresh();
         set_wanted(true);
-        let connect = || Job::Connect { interface: GUID::zeroed(), profile: "p".into() };
-        let script = vec![Job::Scan, connect(), Job::Failed, connect(), Job::Done, connect(), Job::Failed, Job::Stop];
+        let connect = || Job::Connect {
+            interface: GUID::zeroed(),
+            profile: "p".into(),
+        };
+        let script = vec![
+            Job::Scan,
+            connect(),
+            Job::Failed,
+            connect(),
+            Job::Done,
+            connect(),
+            Job::Failed,
+            Job::Stop,
+        ];
         let (_, announced) = run_fake(script, vec![Some(listed(3)); 8], vec![], true, None);
         let seen: Vec<_> = announced.iter().map(|s| s.attempt).collect();
         assert_eq!(
             seen,
-            [Attempt::None, Attempt::Connecting, Attempt::Failed, Attempt::Connecting, Attempt::None, Attempt::Connecting, Attempt::Failed]
+            [
+                Attempt::None,
+                Attempt::Connecting,
+                Attempt::Failed,
+                Attempt::Connecting,
+                Attempt::None,
+                Attempt::Connecting,
+                Attempt::Failed
+            ]
         );
         set_wanted(false);
     }
@@ -1383,8 +1725,17 @@ mod tests {
         let _one = lock(&ONE_AT_A_TIME);
         fresh();
         set_wanted(true);
-        let connect = Job::Connect { interface: GUID::zeroed(), profile: "p".into() };
-        let (_, announced) = run_fake(vec![Job::Scan, connect, Job::Stop], vec![Some(listed(3)); 3], vec![], false, None);
+        let connect = Job::Connect {
+            interface: GUID::zeroed(),
+            profile: "p".into(),
+        };
+        let (_, announced) = run_fake(
+            vec![Job::Scan, connect, Job::Stop],
+            vec![Some(listed(3)); 3],
+            vec![],
+            false,
+            None,
+        );
         assert_eq!(announced.last().map(|s| s.attempt), Some(Attempt::Failed));
         set_wanted(false);
     }
@@ -1395,8 +1746,18 @@ mod tests {
         fresh();
         let old = GENERATION.load(Ordering::Acquire);
         stop();
-        let (fake, announced) = run_fake(vec![Job::Refresh], vec![Some(up(3))], vec![], true, Some(old));
-        assert_eq!(fake.log, ["read"], "it read once, found itself stopped and left");
+        let (fake, announced) = run_fake(
+            vec![Job::Refresh],
+            vec![Some(up(3))],
+            vec![],
+            true,
+            Some(old),
+        );
+        assert_eq!(
+            fake.log,
+            ["read"],
+            "it read once, found itself stopped and left"
+        );
         assert!(announced.is_empty());
         assert_eq!(state(), State::default());
     }
@@ -1407,7 +1768,14 @@ mod tests {
         fresh();
         let generation = GENERATION.load(Ordering::Acquire);
         set_wanted(true);
-        let shown = publish(generation, State { attempt: Attempt::Connecting, ..listed(2) }).unwrap();
+        let shown = publish(
+            generation,
+            State {
+                attempt: Attempt::Connecting,
+                ..listed(2)
+            },
+        )
+        .unwrap();
         assert!(shown.listed && shown.attempt == Attempt::Connecting);
         assert_eq!(SHOWN_BARS.load(Ordering::Acquire), 2);
         assert_eq!(state(), shown);
@@ -1416,7 +1784,14 @@ mod tests {
         assert!(state().networks.is_empty() && !state().listed && state().attempt == Attempt::None);
         assert!(state().available, "the rest of the state stays");
         // ... and a read that began before it cannot write them back.
-        let late = publish(generation, State { attempt: Attempt::Connecting, ..listed(2) }).unwrap();
+        let late = publish(
+            generation,
+            State {
+                attempt: Attempt::Connecting,
+                ..listed(2)
+            },
+        )
+        .unwrap();
         assert!(late.networks.is_empty() && !late.listed && late.attempt == Attempt::None);
         assert_eq!(state(), late);
         // A worker of an older generation writes nothing.

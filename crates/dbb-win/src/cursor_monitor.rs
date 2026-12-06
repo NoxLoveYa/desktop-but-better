@@ -21,10 +21,14 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_INPUTSINK, RIDEV_REMOVE},
+            Input::{
+                RegisterRawInputDevices, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_INPUTSINK,
+                RIDEV_REMOVE,
+            },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, RegisterClassExW, SetTimer,
-                SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WM_INPUT, WM_TIMER, WNDCLASSEXW, WINDOW_EX_STYLE, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
+                RegisterClassExW, SetTimer, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE,
+                WINDOW_EX_STYLE, WM_INPUT, WM_TIMER, WNDCLASSEXW, WS_POPUP,
             },
         },
     },
@@ -66,7 +70,11 @@ pub struct Dwell<M> {
 
 impl<M: Copy + PartialEq> Dwell<M> {
     pub fn new(dwell_ms: u32) -> Self {
-        Self { dwell_ms, home: None, pending: None }
+        Self {
+            dwell_ms,
+            home: None,
+            pending: None,
+        }
     }
 
     /// The monitor the watched thing is on now; ends any dwell in progress. Returns [`Wake::Cancel`] when a timer may
@@ -112,7 +120,9 @@ impl<M: Copy + PartialEq> Dwell<M> {
     /// The timer fired at `now` and the cursor is on `over`. `held`: something forbids a move now (a mouse button is
     /// down: the user is dragging a window or an icon); the check repeats until it ends.
     pub fn due(&mut self, now: u64, over: Option<M>, held: bool) -> Due<M> {
-        let Some((m, since)) = self.pending else { return Due::Nothing };
+        let Some((m, since)) = self.pending else {
+            return Due::Nothing;
+        };
         if over != Some(m) {
             // Left the monitor (or went to a third one) while the timer ran.
             return match self.on_cursor(now, over) {
@@ -137,8 +147,15 @@ impl<M: Copy + PartialEq> Dwell<M> {
 }
 
 /// The monitor of `rects` (`(id, left, top, right, bottom)`) that holds the point, or `None` when it is on none.
-pub fn monitor_at<M>(rects: impl IntoIterator<Item = (M, i32, i32, i32, i32)>, x: i32, y: i32) -> Option<M> {
-    rects.into_iter().find(|r| x >= r.1 && x < r.3 && y >= r.2 && y < r.4).map(|r| r.0)
+pub fn monitor_at<M>(
+    rects: impl IntoIterator<Item = (M, i32, i32, i32, i32)>,
+    x: i32,
+    y: i32,
+) -> Option<M> {
+    rects
+        .into_iter()
+        .find(|r| x >= r.1 && x < r.3 && y >= r.2 && y < r.4)
+        .map(|r| r.0)
 }
 
 // --- the wake-up source ----------------------------------------------------------------------------------------------
@@ -194,7 +211,12 @@ unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 fn device(hwnd: HWND, flags: RAWINPUTDEVICE_FLAGS) -> RAWINPUTDEVICE {
     // Generic desktop, mouse.
-    RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, hwndTarget: hwnd }
+    RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 2,
+        dwFlags: flags,
+        hwndTarget: hwnd,
+    }
 }
 
 impl CursorWake {
@@ -230,13 +252,22 @@ impl CursorWake {
             )
             .map_err(|e| format!("CreateWindowExW(cursor wake): {e}"))?
         };
-        let inner = Box::into_raw(Box::new(Inner { armed: Cell::new(false), delay_ms, notify: Box::new(notify) }));
+        let inner = Box::into_raw(Box::new(Inner {
+            armed: Cell::new(false),
+            delay_ms,
+            notify: Box::new(notify),
+        }));
         // SAFETY: our window; the pointer stays valid until `drop` clears it.
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize) };
         let this = Self { hwnd, inner };
         // SAFETY: a live one-element array with its size; the window is ours.
-        unsafe { RegisterRawInputDevices(&[device(hwnd, RIDEV_INPUTSINK)], size_of::<RAWINPUTDEVICE>() as u32) }
-            .map_err(|e| format!("RegisterRawInputDevices: {e}"))?;
+        unsafe {
+            RegisterRawInputDevices(
+                &[device(hwnd, RIDEV_INPUTSINK)],
+                size_of::<RAWINPUTDEVICE>() as u32,
+            )
+        }
+        .map_err(|e| format!("RegisterRawInputDevices: {e}"))?;
         Ok(this)
     }
 }
@@ -246,7 +277,10 @@ impl Drop for CursorWake {
         // SAFETY: our window and the pointer made in `start`, freed once after the window cannot call the procedure
         // again. `RIDEV_REMOVE` takes a null target.
         unsafe {
-            let _ = RegisterRawInputDevices(&[device(HWND::default(), RIDEV_REMOVE)], size_of::<RAWINPUTDEVICE>() as u32);
+            let _ = RegisterRawInputDevices(
+                &[device(HWND::default(), RIDEV_REMOVE)],
+                size_of::<RAWINPUTDEVICE>() as u32,
+            );
             let _ = KillTimer(Some(self.hwnd), CHECK_TIMER);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
@@ -352,7 +386,11 @@ mod tests {
         let mut d = d();
         d.on_cursor(0, Some(2));
         assert_eq!(d.set_home(Some(2)), Wake::Cancel);
-        assert_eq!(d.on_cursor(10, Some(2)), Wake::None, "the cursor is on the home monitor now");
+        assert_eq!(
+            d.on_cursor(10, Some(2)),
+            Wake::None,
+            "the cursor is on the home monitor now"
+        );
         assert_eq!(d.set_home(Some(2)), Wake::None, "nothing to cancel");
     }
 
@@ -368,7 +406,11 @@ mod tests {
         let rects = [(1u8, 0, 0, 2560, 1440), (2, -2560, 0, 0, 1440)];
         assert_eq!(monitor_at(rects, 10, 10), Some(1));
         assert_eq!(monitor_at(rects, -1, 700), Some(2));
-        assert_eq!(monitor_at(rects, 0, 700), Some(1), "the right and bottom edges belong to the next one");
+        assert_eq!(
+            monitor_at(rects, 0, 700),
+            Some(1),
+            "the right and bottom edges belong to the next one"
+        );
         assert_eq!(monitor_at(rects, 100, 1440), None);
         assert_eq!(monitor_at(rects, -3000, 0), None);
     }

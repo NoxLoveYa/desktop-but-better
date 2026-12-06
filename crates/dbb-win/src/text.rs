@@ -26,17 +26,18 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows::{
+    core::{w, PCWSTR},
     Win32::{
         Foundation::{COLORREF, SIZE},
         Graphics::Gdi::{
-            AddFontMemResourceEx, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS,
-            CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, FONT_QUALITY, FW_BOLD, FW_REGULAR, FW_SEMIBOLD, GdiFlush,
-            GetTextExtentExPointW, GetTextExtentPoint32W, GetTextFaceW, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
-            SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+            AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
+            DeleteObject, GdiFlush, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextFaceW,
+            SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+            DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, FW_BOLD, FW_REGULAR, FW_SEMIBOLD, HDC,
+            HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT,
         },
     },
-    core::{PCWSTR, w},
 };
 
 /// Transparent pixels around the glyphs, so antialiased edges and overhangs are not clipped.
@@ -131,7 +132,8 @@ fn load_mono() -> Result<(), String> {
         let len = u32::try_from(bytes.len()).map_err(|_| format!("{name}: too big"))?;
         // SAFETY: `bytes` is static data that lives as long as the process; the call registers it for this process and
         // writes the number of fonts found into `count`.
-        let handle = unsafe { AddFontMemResourceEx(bytes.as_ptr().cast(), len, None, &raw mut count) };
+        let handle =
+            unsafe { AddFontMemResourceEx(bytes.as_ptr().cast(), len, None, &raw mut count) };
         if handle.is_invalid() || count == 0 {
             return Err(format!("AddFontMemResourceEx refused {name}"));
         }
@@ -360,7 +362,10 @@ fn create_font_in(family: PCWSTR, weight: Weight, px: u32) -> Option<Owned> {
 /// the system's default face at the same height, so a label still follows the layout.
 fn create_font(px: u32, weight: Weight) -> Option<(Owned, Face)> {
     let mono = mono_available().then(|| (mono_family(weight), Face::JetBrainsMono));
-    let faces = mono.into_iter().chain([(w!("Segoe UI"), Face::SegoeUi), (w!(""), Face::SystemDefault)]);
+    let faces = mono.into_iter().chain([
+        (w!("Segoe UI"), Face::SegoeUi),
+        (w!(""), Face::SystemDefault),
+    ]);
     for (family, which) in faces {
         if let Some(font) = create_font_in(family, weight, px) {
             return Some((font, which));
@@ -735,7 +740,11 @@ mod tests {
         let (regular, r) = ink(TextStyle::regular(14));
         let (semibold, s) = ink(TextStyle::semibold(14));
         let (bold, b) = ink(TextStyle::new(14, Weight::Bold));
-        assert_eq!(regular.face, Face::JetBrainsMono, "the font files must load (else Segoe UI would draw)");
+        assert_eq!(
+            regular.face,
+            Face::JetBrainsMono,
+            "the font files must load (else Segoe UI would draw)"
+        );
         assert_eq!([semibold.face, bold.face], [Face::JetBrainsMono; 2]);
         // Monospaced: every weight has the same advance, and heavier weights put more ink on it.
         assert_eq!([semibold.size, bold.size], [regular.size; 2]);
@@ -746,11 +755,15 @@ mod tests {
     fn a_monospaced_line_is_as_wide_as_its_characters() {
         for px in [10u32, 12, 13, 16] {
             let one = measure("0", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
-            let ten = measure("0123456789", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+            let ten =
+                measure("0123456789", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
             assert!(one >= 5, "{px}px: {one}");
             assert_eq!(ten, 10 * one, "{px}px");
             // A space and an "i" take the same room as a "0".
-            let spaced = measure("0 i0 i0 i0 i0 i", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+            let spaced = measure("0 i0 i0 i0 i0 i", TextStyle::regular(px))
+                .unwrap()
+                .size[0] as i32
+                - 2 * PAD;
             assert_eq!(spaced, 15 * one, "{px}px");
         }
     }
@@ -764,8 +777,11 @@ mod tests {
                 std::thread::spawn(|| {
                     for _ in 0..200 {
                         for px in [10u32, 12, 13, 16] {
-                            let one = measure("0", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
-                            let ten = measure("0123456789", TextStyle::regular(px)).unwrap().size[0] as i32 - 2 * PAD;
+                            let one = measure("0", TextStyle::regular(px)).unwrap().size[0] as i32
+                                - 2 * PAD;
+                            let ten = measure("0123456789", TextStyle::regular(px)).unwrap().size[0]
+                                as i32
+                                - 2 * PAD;
                             assert!((5..=20).contains(&one), "{px}px: one {one}");
                             assert_eq!(ten, 10 * one, "{px}px");
                         }

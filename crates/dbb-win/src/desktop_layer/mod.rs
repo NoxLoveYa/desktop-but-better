@@ -85,7 +85,9 @@ impl Layer {
 fn is_ancestor(nodes: &[Node], ancestor: isize, mut hwnd: isize) -> bool {
     // The tree is a few levels deep; the bound keeps a cycle in a bad snapshot from looping.
     for _ in 0..16 {
-        let Some(n) = nodes.iter().find(|n| n.hwnd == hwnd) else { return false };
+        let Some(n) = nodes.iter().find(|n| n.hwnd == hwnd) else {
+            return false;
+        };
         if n.parent == ancestor {
             return true;
         }
@@ -99,8 +101,15 @@ fn is_ancestor(nodes: &[Node], ancestor: isize, mut hwnd: isize) -> bool {
 
 /// Finds the desktop layer in a window tree. `shell` is `GetShellWindow()` (`Progman`). `None` without a `Progman`.
 pub fn detect(nodes: &[Node], shell: isize) -> Option<Layer> {
-    let progman = nodes.iter().find(|n| n.hwnd == shell).or_else(|| nodes.iter().find(|n| n.parent == 0 && n.class == "Progman"))?;
-    let has_icons = |w: &Node| nodes.iter().any(|n| n.class == "SHELLDLL_DefView" && is_ancestor(nodes, w.hwnd, n.hwnd));
+    let progman = nodes
+        .iter()
+        .find(|n| n.hwnd == shell)
+        .or_else(|| nodes.iter().find(|n| n.parent == 0 && n.class == "Progman"))?;
+    let has_icons = |w: &Node| {
+        nodes
+            .iter()
+            .any(|n| n.class == "SHELLDLL_DefView" && is_ancestor(nodes, w.hwnd, n.hwnd))
+    };
     let worker = nodes
         .iter()
         .find(|n| n.class == "WorkerW" && n.visible && n.parent == progman.hwnd)
@@ -116,15 +125,33 @@ pub fn detect(nodes: &[Node], shell: isize) -> Option<Layer> {
         None => (LayerKind::Progman, progman),
     };
     let app_rendered = kind != LayerKind::Progman
-        && nodes.iter().any(|n| n.visible && n.pid != progman.pid && n.pid != 0 && n.hwnd != window.hwnd && is_ancestor(nodes, window.hwnd, n.hwnd));
-    Some(Layer { kind, window: window.hwnd, progman: progman.hwnd, app_rendered })
+        && nodes.iter().any(|n| {
+            n.visible
+                && n.pid != progman.pid
+                && n.pid != 0
+                && n.hwnd != window.hwnd
+                && is_ancestor(nodes, window.hwnd, n.hwnd)
+        });
+    Some(Layer {
+        kind,
+        window: window.hwnd,
+        progman: progman.hwnd,
+        app_rendered,
+    })
 }
 
 /// A file name that stands for "no picture": what a wallpaper program (or Windows) leaves where the picture is drawn
 /// by something else.
 pub fn is_placeholder_file(path: &Path) -> bool {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(stem.as_str(), "black" | "blank" | "empty" | "transparent" | "placeholder")
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "black" | "blank" | "empty" | "transparent" | "placeholder"
+    )
 }
 
 /// Whether the captured layer, not the decoded file, tells what the wallpaper looks like: a program renders the
@@ -139,13 +166,21 @@ pub fn source_rect(window: Rect, monitor: Rect, region: [f32; 4]) -> Rect {
     let to_x = |v: f32| (monitor.left as f32 + v - window.left as f32).round() as i32;
     let to_y = |v: f32| (monitor.top as f32 + v - window.top as f32).round() as i32;
     let (left, top) = (to_x(region[0]), to_y(region[1]));
-    Rect { left, top, right: to_x(region[2]).max(left + 1), bottom: to_y(region[3]).max(top + 1) }
+    Rect {
+        left,
+        top,
+        right: to_x(region[2]).max(left + 1),
+        bottom: to_y(region[3]).max(top + 1),
+    }
 }
 
 /// The window's rectangle holds the whole wanted area (a source that does not is not a full picture of it).
 pub fn covers(window: Rect, monitor: Rect, region: [f32; 4]) -> bool {
     let r = source_rect(window, monitor, region);
-    r.left >= 0 && r.top >= 0 && r.right <= window.right - window.left && r.bottom <= window.bottom - window.top
+    r.left >= 0
+        && r.top >= 0
+        && r.right <= window.right - window.left
+        && r.bottom <= window.bottom - window.top
 }
 
 /// Mean luma (0 to 1) of straight RGBA8 pixels.
@@ -154,7 +189,12 @@ pub fn mean_luma(rgba: &[u8]) -> f32 {
     if n == 0 {
         return 0.0;
     }
-    let sum: f64 = rgba.as_chunks::<4>().0.iter().map(|p| f64::from(crate::wallpaper::luma([p[0], p[1], p[2]]))).sum();
+    let sum: f64 = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| f64::from(crate::wallpaper::luma([p[0], p[1], p[2]])))
+        .sum();
     (sum / n as f64) as f32
 }
 
@@ -176,8 +216,12 @@ pub struct Captured {
 /// Blocks; call it from a worker thread.
 pub fn capture_crop(monitor: Rect, out: [u32; 2], width_frac: f32) -> Result<Captured, String> {
     let layer = os::detect_now().ok_or("no desktop window (Progman)")?;
-    let mon = [monitor.width().max(1) as u32, monitor.height().max(1) as u32];
-    let region = crate::wallpaper::crop_area(mon, out[0].max(1) as f32 / out[1].max(1) as f32, width_frac);
+    let mon = [
+        monitor.width().max(1) as u32,
+        monitor.height().max(1) as u32,
+    ];
+    let region =
+        crate::wallpaper::crop_area(mon, out[0].max(1) as f32 / out[1].max(1) as f32, width_frac);
     os::capture_region(layer, monitor, region, out)
 }
 
@@ -190,7 +234,12 @@ pub fn layer_luma(monitor: Rect, strip_h: i32, file: Option<&Path>) -> Option<f3
     if !prefers_layer(&layer, file) {
         return None;
     }
-    let region = [0.0, 0.0, monitor.width().max(1) as f32, strip_h.max(1) as f32];
+    let region = [
+        0.0,
+        0.0,
+        monitor.width().max(1) as f32,
+        strip_h.max(1) as f32,
+    ];
     // The strip's average needs no more than a few samples per axis; DWM scales the thumbnail down for us.
     match os::capture_region(layer, monitor, region, [160, 4]) {
         Ok(c) => Some(mean_luma(&c.rgba)),
@@ -237,7 +286,13 @@ mod tests {
     use super::*;
 
     fn n(hwnd: isize, parent: isize, class: &str, pid: u32, visible: bool) -> Node {
-        Node { hwnd, parent, class: class.into(), pid, visible }
+        Node {
+            hwnd,
+            parent,
+            class: class.into(),
+            pid,
+            visible,
+        }
     }
 
     const EXPLORER: u32 = 100;
@@ -275,7 +330,10 @@ mod tests {
     #[test]
     fn the_24h2_layout_finds_the_child_worker_without_the_icons() {
         let l = detect(&tree_24h2(true), 1).unwrap();
-        assert_eq!((l.kind, l.window, l.progman), (LayerKind::WorkerChild, 4, 1));
+        assert_eq!(
+            (l.kind, l.window, l.progman),
+            (LayerKind::WorkerChild, 4, 1)
+        );
         assert!(l.app_rendered && !l.icons_excluded());
         // A child window cannot be a thumbnail source: Progman is.
         assert_eq!(l.candidates(), vec![1]);
@@ -294,7 +352,10 @@ mod tests {
         assert!(l.app_rendered && l.icons_excluded());
         assert_eq!(l.candidates(), vec![12, 1]);
         // The icon worker is the only visible one: nothing to capture but Progman.
-        let only_icons: Vec<Node> = tree_legacy(false).into_iter().filter(|n| n.hwnd != 12).collect();
+        let only_icons: Vec<Node> = tree_legacy(false)
+            .into_iter()
+            .filter(|n| n.hwnd != 12)
+            .collect();
         let l = detect(&only_icons, 1).unwrap();
         assert_eq!((l.kind, l.window), (LayerKind::Progman, 1));
         assert!(!l.icons_excluded() && l.candidates() == vec![1]);
@@ -323,12 +384,19 @@ mod tests {
 
     #[test]
     fn placeholder_files_and_the_choice_of_the_layer() {
-        assert!(is_placeholder_file(Path::new(r"C:\x\native-wallpaper\black.bmp")));
+        assert!(is_placeholder_file(Path::new(
+            r"C:\x\native-wallpaper\black.bmp"
+        )));
         assert!(is_placeholder_file(Path::new("Blank.PNG")));
-        assert!(!is_placeholder_file(Path::new("sunset.jpg")) && !is_placeholder_file(Path::new("TranscodedWallpaper")));
+        assert!(
+            !is_placeholder_file(Path::new("sunset.jpg"))
+                && !is_placeholder_file(Path::new("TranscodedWallpaper"))
+        );
         let plain = detect(&tree_24h2(false), 1).unwrap();
         let app = detect(&tree_24h2(true), 1).unwrap();
-        assert!(!prefers_layer(&plain, Some(Path::new("sunset.jpg"))) && !prefers_layer(&plain, None));
+        assert!(
+            !prefers_layer(&plain, Some(Path::new("sunset.jpg"))) && !prefers_layer(&plain, None)
+        );
         assert!(prefers_layer(&plain, Some(Path::new("black.bmp"))));
         assert!(prefers_layer(&app, Some(Path::new("sunset.jpg"))) && prefers_layer(&app, None));
     }
@@ -336,8 +404,18 @@ mod tests {
     #[test]
     fn the_source_rect_is_the_crop_in_the_windows_own_coordinates() {
         // Two monitors side by side; the desktop window spans both from x = -1920.
-        let desktop = Rect { left: -1920, top: 0, right: 1920, bottom: 1080 };
-        let primary = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let desktop = Rect {
+            left: -1920,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let primary = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         let r = source_rect(desktop, primary, [480.0, 100.0, 1440.0, 180.0]);
         assert_eq!((r.left, r.top, r.right, r.bottom), (2400, 100, 3360, 180));
         // A child window that starts at the monitor: same origin as the monitor.
@@ -350,13 +428,45 @@ mod tests {
 
     #[test]
     fn a_window_that_misses_part_of_the_area_does_not_cover_it() {
-        let monitor = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let monitor = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         let region = [480.0, 900.0, 1440.0, 1056.0];
         assert!(covers(monitor, monitor, region));
-        assert!(covers(Rect { left: -1920, top: 0, right: 1920, bottom: 1080 }, monitor, region));
+        assert!(covers(
+            Rect {
+                left: -1920,
+                top: 0,
+                right: 1920,
+                bottom: 1080
+            },
+            monitor,
+            region
+        ));
         // A worker window that is only 1000 px tall, or that starts to the right of the area.
-        assert!(!covers(Rect { left: 0, top: 0, right: 1920, bottom: 1000 }, monitor, region));
-        assert!(!covers(Rect { left: 600, top: 0, right: 2520, bottom: 1080 }, monitor, region));
+        assert!(!covers(
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1000
+            },
+            monitor,
+            region
+        ));
+        assert!(!covers(
+            Rect {
+                left: 600,
+                top: 0,
+                right: 2520,
+                bottom: 1080
+            },
+            monitor,
+            region
+        ));
     }
 
     #[test]
@@ -369,17 +479,35 @@ mod tests {
     #[test]
     fn the_fallback_order_is_layer_then_file_then_sample() {
         let mut seen = Vec::new();
-        let (v, s) = pick(|| Ok(1), || -> Result<i32, String> { panic!("file must not run") }, |s, e| seen.push((s, e.to_string())));
+        let (v, s) = pick(
+            || Ok(1),
+            || -> Result<i32, String> { panic!("file must not run") },
+            |s, e| seen.push((s, e.to_string())),
+        );
         assert_eq!((v, s), (Some(1), Source::Layer));
         assert!(seen.is_empty());
 
-        let (v, s) = pick(|| Err("no layer".into()), || Ok(2), |s, e| seen.push((s, e.to_string())));
+        let (v, s) = pick(
+            || Err("no layer".into()),
+            || Ok(2),
+            |s, e| seen.push((s, e.to_string())),
+        );
         assert_eq!((v, s), (Some(2), Source::File));
         assert_eq!(seen, vec![(Source::Layer, "no layer".to_string())]);
 
         seen.clear();
-        let (v, s) = pick(|| Err::<i32, _>("a".into()), || Err("b".into()), |s, e| seen.push((s, e.to_string())));
+        let (v, s) = pick(
+            || Err::<i32, _>("a".into()),
+            || Err("b".into()),
+            |s, e| seen.push((s, e.to_string())),
+        );
         assert_eq!((v, s), (None, Source::Sample));
-        assert_eq!(seen, vec![(Source::Layer, "a".to_string()), (Source::File, "b".to_string())]);
+        assert_eq!(
+            seen,
+            vec![
+                (Source::Layer, "a".to_string()),
+                (Source::File, "b".to_string())
+            ]
+        );
     }
 }

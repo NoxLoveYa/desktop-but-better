@@ -20,12 +20,14 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, RECT},
         System::Com::{
-            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+            COINIT_APARTMENTTHREADED,
         },
         UI::{
             Shell::{DesktopWallpaper, IDesktopWallpaper},
             WindowsAndMessaging::{
-                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN,
             },
         },
     },
@@ -77,7 +79,12 @@ pub trait Pixels {
 /// Where a point of the area the picture is laid over falls in the picture, in picture pixels; `None` where the
 /// picture does not reach and the background colour shows. `area` is the monitor, or the virtual desktop for
 /// [`Position::Span`]; `p` is relative to its top-left corner.
-pub fn source_point(position: Position, image: [u32; 2], area: [u32; 2], p: [f32; 2]) -> Option<[f32; 2]> {
+pub fn source_point(
+    position: Position,
+    image: [u32; 2],
+    area: [u32; 2],
+    p: [f32; 2],
+) -> Option<[f32; 2]> {
     let (iw, ih) = (image[0].max(1) as f32, image[1].max(1) as f32);
     let (aw, ah) = (area[0].max(1) as f32, area[1].max(1) as f32);
     // The picture drawn at scale `s`, its top-left at `o` in the area.
@@ -119,7 +126,9 @@ pub fn strip_luma(
 ) -> f32 {
     let [x0, y0, x1, y1] = strip;
     let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
-    let Some(pixels) = pixels else { return background };
+    let Some(pixels) = pixels else {
+        return background;
+    };
     let image = pixels.size();
     if image[0] == 0 || image[1] == 0 {
         return background;
@@ -132,7 +141,9 @@ pub fn strip_luma(
         for c in 0..cols {
             let x = x0 as f32 + (c as f32 + 0.5) * w as f32 / cols as f32;
             sum += f64::from(match source_point(position, image, area, [x, y]) {
-                Some([u, v]) => pixels.luma_at((u as u32).min(image[0] - 1), (v as u32).min(image[1] - 1)),
+                Some([u, v]) => {
+                    pixels.luma_at((u as u32).min(image[0] - 1), (v as u32).min(image[1] - 1))
+                }
                 None => background,
             });
         }
@@ -154,7 +165,11 @@ pub struct Wallpaper {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sample {
     /// A picture was read: the mean luma under the strip.
-    Picture { luma: f32, path: PathBuf, position: Position },
+    Picture {
+        luma: f32,
+        path: PathBuf,
+        position: Position,
+    },
     /// A solid colour wallpaper.
     Colour { luma: f32 },
     /// The wallpaper could not be read; the caller falls back to the Windows theme.
@@ -195,20 +210,34 @@ pub fn sample(monitor: Rect, strip_h: i32) -> Sample {
         Err(e) => return Sample::Unavailable(e),
     };
     let background = luma(info.background);
-    let Some(path) = info.path else { return Sample::Colour { luma: background } };
+    let Some(path) = info.path else {
+        return Sample::Colour { luma: background };
+    };
     let grey = match decode(&path) {
         Ok(g) => g,
         Err(e) => return Sample::Unavailable(format!("{}: {e}", path.display())),
     };
     let desktop = virtual_desktop();
     let (area, origin) = match info.position {
-        Position::Span => (desktop, [monitor.left - desktop.left, monitor.top - desktop.top]),
+        Position::Span => (
+            desktop,
+            [monitor.left - desktop.left, monitor.top - desktop.top],
+        ),
         _ => (monitor, [0, 0]),
     };
     let area_size = [area.width().max(1) as u32, area.height().max(1) as u32];
-    let strip = [origin[0], origin[1], origin[0] + monitor.width(), origin[1] + strip_h.max(1)];
+    let strip = [
+        origin[0],
+        origin[1],
+        origin[0] + monitor.width(),
+        origin[1] + strip_h.max(1),
+    ];
     let luma = strip_luma(Some(&grey), info.position, background, area_size, strip);
-    Sample::Picture { luma, path, position: info.position }
+    Sample::Picture {
+        luma,
+        path,
+        position: info.position,
+    }
 }
 
 /// The part of a monitor [`crop`] shows, as `[x0, y0, x1, y1]` in monitor pixels: centred, `width_frac` of the monitor
@@ -216,7 +245,11 @@ pub fn sample(monitor: Rect, strip_h: i32) -> Sample {
 /// sits. The height is capped at the monitor's.
 pub fn crop_area(monitor: [u32; 2], aspect: f32, width_frac: f32) -> [f32; 4] {
     let (mw, mh) = (monitor[0].max(1) as f32, monitor[1].max(1) as f32);
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    };
     let mut w = mw * width_frac.clamp(0.05, 1.0);
     let mut h = w / aspect;
     if h > mh {
@@ -237,17 +270,25 @@ pub fn crop(monitor: Rect, out: [u32; 2], width_frac: f32) -> Result<Vec<u8>, St
     let info = read(monitor)?;
     let desktop = virtual_desktop();
     let (area, origin) = match info.position {
-        Position::Span => (desktop, [monitor.left - desktop.left, monitor.top - desktop.top]),
+        Position::Span => (
+            desktop,
+            [monitor.left - desktop.left, monitor.top - desktop.top],
+        ),
         _ => (monitor, [0, 0]),
     };
     let area_size = [area.width().max(1) as u32, area.height().max(1) as u32];
     let picture = match &info.path {
-        Some(path) => {
-            Some(decode_rgba(path).map_err(|e| format!("{}: {e}", path.display()))?)
-        }
+        Some(path) => Some(decode_rgba(path).map_err(|e| format!("{}: {e}", path.display()))?),
         None => None,
     };
-    let region = crop_area([monitor.width().max(1) as u32, monitor.height().max(1) as u32], ow as f32 / oh as f32, width_frac);
+    let region = crop_area(
+        [
+            monitor.width().max(1) as u32,
+            monitor.height().max(1) as u32,
+        ],
+        ow as f32 / oh as f32,
+        width_frac,
+    );
     let mut rgba = Vec::with_capacity((ow * oh * 4) as usize);
     for y in 0..oh {
         for x in 0..ow {
@@ -255,17 +296,29 @@ pub fn crop(monitor: Rect, out: [u32; 2], width_frac: f32) -> Result<Vec<u8>, St
             let mut sum = [0.0f32; 3];
             for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
                 let p = [
-                    origin[0] as f32 + region[0] + (x as f32 + dx) * (region[2] - region[0]) / ow as f32,
-                    origin[1] as f32 + region[1] + (y as f32 + dy) * (region[3] - region[1]) / oh as f32,
+                    origin[0] as f32
+                        + region[0]
+                        + (x as f32 + dx) * (region[2] - region[0]) / ow as f32,
+                    origin[1] as f32
+                        + region[1]
+                        + (y as f32 + dy) * (region[3] - region[1]) / oh as f32,
                 ];
                 let c = match &picture {
-                    Some(img) => match source_point(info.position, [img.width(), img.height()], area_size, p) {
-                        Some([u, v]) => {
-                            let px = img.get_pixel((u as u32).min(img.width() - 1), (v as u32).min(img.height() - 1)).0;
-                            [px[0], px[1], px[2]]
+                    Some(img) => {
+                        match source_point(info.position, [img.width(), img.height()], area_size, p)
+                        {
+                            Some([u, v]) => {
+                                let px = img
+                                    .get_pixel(
+                                        (u as u32).min(img.width() - 1),
+                                        (v as u32).min(img.height() - 1),
+                                    )
+                                    .0;
+                                [px[0], px[1], px[2]]
+                            }
+                            None => info.background,
                         }
-                        None => info.background,
-                    },
+                    }
                     None => info.background,
                 };
                 for (s, v) in sum.iter_mut().zip(c) {
@@ -298,7 +351,10 @@ fn decode(path: &std::path::Path) -> Result<Grey, String> {
         .decode()
         .map_err(|e| e.to_string())?;
     let g = img.to_luma8();
-    Ok(Grey { size: [g.width(), g.height()], data: g.into_raw() })
+    Ok(Grey {
+        size: [g.width(), g.height()],
+        data: g.into_raw(),
+    })
 }
 
 fn virtual_desktop() -> Rect {
@@ -311,7 +367,12 @@ fn virtual_desktop() -> Rect {
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         )
     };
-    Rect { left: x, top: y, right: x + w, bottom: y + h }
+    Rect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
 /// Balances `CoInitializeEx` when it succeeded.
@@ -357,27 +418,47 @@ fn read(monitor: Rect) -> Result<Wallpaper, String> {
     let _com = Com::enter();
     // SAFETY: COM calls on an interface made here; strings are freed by `take_string`.
     unsafe {
-        let wp: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).map_err(|e| format!("IDesktopWallpaper: {e}"))?;
+        let wp: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)
+            .map_err(|e| format!("IDesktopWallpaper: {e}"))?;
         let mut best: Option<(i64, String)> = None;
         for i in 0..wp.GetMonitorDevicePathCount().unwrap_or(0) {
-            let Ok(id) = wp.GetMonitorDevicePathAt(i) else { continue };
+            let Ok(id) = wp.GetMonitorDevicePathAt(i) else {
+                continue;
+            };
             let id = take_string(id);
             let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
-            let Ok(r) = wp.GetMonitorRECT(PCWSTR(wide.as_ptr())) else { continue };
+            let Ok(r) = wp.GetMonitorRECT(PCWSTR(wide.as_ptr())) else {
+                continue;
+            };
             let o = overlap(monitor, &r);
             if o > 0 && best.as_ref().is_none_or(|(b, _)| o > *b) {
                 best = Some((o, id));
             }
         }
-        let wide: Option<Vec<u16>> = best.map(|(_, id)| id.encode_utf16().chain(std::iter::once(0)).collect());
+        let wide: Option<Vec<u16>> =
+            best.map(|(_, id)| id.encode_utf16().chain(std::iter::once(0)).collect());
         let id = wide.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
-        let path = take_string(wp.GetWallpaper(id).map_err(|e| format!("GetWallpaper: {e}"))?);
+        let path = take_string(
+            wp.GetWallpaper(id)
+                .map_err(|e| format!("GetWallpaper: {e}"))?,
+        );
         let position = wp.GetPosition().map_err(|e| format!("GetPosition: {e}"))?;
-        let COLORREF(bg) = wp.GetBackgroundColor().map_err(|e| format!("GetBackgroundColor: {e}"))?;
-        let position = Position::from_raw(position.0).ok_or_else(|| format!("unknown wallpaper position {}", position.0))?;
-        let background = [(bg & 0xFF) as u8, ((bg >> 8) & 0xFF) as u8, ((bg >> 16) & 0xFF) as u8];
+        let COLORREF(bg) = wp
+            .GetBackgroundColor()
+            .map_err(|e| format!("GetBackgroundColor: {e}"))?;
+        let position = Position::from_raw(position.0)
+            .ok_or_else(|| format!("unknown wallpaper position {}", position.0))?;
+        let background = [
+            (bg & 0xFF) as u8,
+            ((bg >> 8) & 0xFF) as u8,
+            ((bg >> 16) & 0xFF) as u8,
+        ];
         let path = (!path.is_empty()).then(|| PathBuf::from(path));
-        Ok(Wallpaper { path, position, background })
+        Ok(Wallpaper {
+            path,
+            position,
+            background,
+        })
     }
 }
 
@@ -397,7 +478,8 @@ mod tests {
         }
 
         fn luma_at(&self, x: u32, _: u32) -> f32 {
-            self.bands[(x as usize * self.bands.len() / self.size[0] as usize).min(self.bands.len() - 1)]
+            self.bands
+                [(x as usize * self.bands.len() / self.size[0] as usize).min(self.bands.len() - 1)]
         }
     }
 
@@ -414,7 +496,11 @@ mod tests {
     #[test]
     fn crop_area_is_centred_has_the_aspect_and_stays_on_the_monitor() {
         let [x0, y0, x1, y1] = crop_area([1920, 1080], 8.0, 0.5);
-        assert!(near((x0 + x1) / 2.0, 960.0) && near(x1 - x0, 960.0) && near((x1 - x0) / (y1 - y0), 8.0));
+        assert!(
+            near((x0 + x1) / 2.0, 960.0)
+                && near(x1 - x0, 960.0)
+                && near((x1 - x0) / (y1 - y0), 8.0)
+        );
         assert!(near(y1, 1056.0) && y0 >= 0.0);
         // A tall aspect is capped by the monitor's height, a bad one counts as square.
         let [_, y0, _, y1] = crop_area([1920, 1080], 0.5, 1.0);
@@ -447,8 +533,15 @@ mod tests {
         assert!(near(mid[0], 50.0) && near(mid[1], 50.0));
         // A tall picture on a wide monitor, and the other way round: always inside the picture.
         for (img, area) in [([50, 200], [400, 100]), ([400, 100], [100, 400])] {
-            for p in [[0.0, 0.0], [area[0] as f32 - 0.5, area[1] as f32 - 0.5], [3.0, 90.0]] {
-                assert!(source_point(Position::Fill, img, area, p).is_some(), "{img:?} {area:?} {p:?}");
+            for p in [
+                [0.0, 0.0],
+                [area[0] as f32 - 0.5, area[1] as f32 - 0.5],
+                [3.0, 90.0],
+            ] {
+                assert!(
+                    source_point(Position::Fill, img, area, p).is_some(),
+                    "{img:?} {area:?} {p:?}"
+                );
             }
         }
     }
@@ -481,9 +574,20 @@ mod tests {
     #[test]
     fn the_strip_average_follows_the_placement() {
         // Left half black, right half white.
-        let pic = Bands { size: [200, 100], bands: vec![0.0, 1.0] };
+        let pic = Bands {
+            size: [200, 100],
+            bands: vec![0.0, 1.0],
+        };
         // Stretched over a 400x300 monitor, a strip over the left quarter is black, over the right quarter white.
-        let s = |x0, x1| strip_luma(Some(&pic), Position::Stretch, 0.5, [400, 300], [x0, 0, x1, 28]);
+        let s = |x0, x1| {
+            strip_luma(
+                Some(&pic),
+                Position::Stretch,
+                0.5,
+                [400, 300],
+                [x0, 0, x1, 28],
+            )
+        };
         assert!(near(s(0, 100), 0.0) && near(s(300, 400), 1.0));
         let all = s(0, 400);
         assert!((all - 0.5).abs() < 0.03, "{all}");
@@ -491,26 +595,46 @@ mod tests {
 
     #[test]
     fn what_the_picture_does_not_cover_is_the_background() {
-        let pic = Bands { size: [100, 100], bands: vec![1.0] };
+        let pic = Bands {
+            size: [100, 100],
+            bands: vec![1.0],
+        };
         // Fit: 100 px of white in the middle of 400, black background elsewhere.
         let all = strip_luma(Some(&pic), Position::Fit, 0.0, [400, 100], [0, 0, 400, 20]);
         assert!((all - 0.25).abs() < 0.03, "{all}");
         let left = strip_luma(Some(&pic), Position::Fit, 0.0, [400, 100], [0, 0, 100, 20]);
         assert!(near(left, 0.0));
-        assert!(near(strip_luma(None, Position::Fill, 0.8, [400, 100], [0, 0, 400, 20]), 0.8));
+        assert!(near(
+            strip_luma(None, Position::Fill, 0.8, [400, 100], [0, 0, 400, 20]),
+            0.8
+        ));
     }
 
     #[test]
     fn a_strip_on_the_second_monitor_of_a_span_reads_its_own_part() {
         // One picture over two 200 px monitors: black on the first, white on the second.
-        let pic = Bands { size: [400, 100], bands: vec![0.0, 1.0] };
-        let on = |origin: i32| strip_luma(Some(&pic), Position::Span, 0.5, [400, 100], [origin, 0, origin + 200, 20]);
+        let pic = Bands {
+            size: [400, 100],
+            bands: vec![0.0, 1.0],
+        };
+        let on = |origin: i32| {
+            strip_luma(
+                Some(&pic),
+                Position::Span,
+                0.5,
+                [400, 100],
+                [origin, 0, origin + 200, 20],
+            )
+        };
         assert!(near(on(0), 0.0) && near(on(200), 1.0));
     }
 
     #[test]
     fn the_sample_grid_is_bounded_for_odd_strips() {
-        let pic = Bands { size: [10, 10], bands: vec![0.5] };
+        let pic = Bands {
+            size: [10, 10],
+            bands: vec![0.5],
+        };
         for strip in [[0, 0, 1, 1], [0, 0, 7680, 90], [5, 5, 5, 5], [0, 0, 3, 200]] {
             let v = strip_luma(Some(&pic), Position::Fill, 0.0, [7680, 400], strip);
             assert!(near(v, 0.5), "{strip:?}: {v}");
@@ -520,9 +644,16 @@ mod tests {
     /// The real call on this PC: whatever the wallpaper is, it returns something sensible and never panics.
     #[test]
     fn the_real_wallpaper_reads_or_says_why_not() {
-        let r = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let r = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         match sample(r, 28) {
-            Sample::Picture { luma, .. } | Sample::Colour { luma } => assert!((0.0..=1.0).contains(&luma)),
+            Sample::Picture { luma, .. } | Sample::Colour { luma } => {
+                assert!((0.0..=1.0).contains(&luma))
+            }
             Sample::Unavailable(why) => assert!(!why.is_empty()),
         }
     }

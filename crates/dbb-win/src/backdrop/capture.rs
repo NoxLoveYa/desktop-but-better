@@ -23,9 +23,9 @@ use windows::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
             Direct3D11::{
                 D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-                ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_STAGING,
+                ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
             },
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
@@ -121,8 +121,12 @@ impl D3d {
             )
         }
         .map_err(win32("D3D11CreateDevice"))?;
-        let device: ID3D11Device = device.ok_or(BackdropError::Missing("D3D11CreateDevice returned no device"))?;
-        let context = context.ok_or(BackdropError::Missing("D3D11CreateDevice returned no context"))?;
+        let device: ID3D11Device = device.ok_or(BackdropError::Missing(
+            "D3D11CreateDevice returned no device",
+        ))?;
+        let context = context.ok_or(BackdropError::Missing(
+            "D3D11CreateDevice returned no context",
+        ))?;
         // The capture runtime and our handler both use the immediate context: serialise them.
         if let Ok(mt) = context.cast::<ID3D11Multithread>() {
             // SAFETY: a plain call on a live context.
@@ -151,7 +155,8 @@ pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .map_err(win32("GraphicsCaptureItem factory"))?;
     // SAFETY: a plain call with a monitor handle by value; a stale handle makes it fail.
-    unsafe { interop.CreateForMonitor(HMONITOR(handle as *mut _)) }.map_err(win32("CreateForMonitor"))
+    unsafe { interop.CreateForMonitor(HMONITOR(handle as *mut _)) }
+        .map_err(win32("CreateForMonitor"))
 }
 
 /// `IGraphicsCaptureItemInterop::CreateForWindow`: the window alone, as DWM renders it.
@@ -416,7 +421,12 @@ pub fn sessions_started() -> u64 {
 
 /// Takes every queued frame and calls the handler with the newest (closing an older one returns it
 /// to the pool), or with every one when `every_frame` is set.
-fn on_frames(pool: &Direct3D11CaptureFramePool, state: &StateCell, every_frame: bool, dirty_report: bool) {
+fn on_frames(
+    pool: &Direct3D11CaptureFramePool,
+    state: &StateCell,
+    every_frame: bool,
+    dirty_report: bool,
+) {
     let mut frames: Vec<Direct3D11CaptureFrame> = Vec::new();
     let mut skipped = 0u32;
     while let Ok(frame) = pool.TryGetNextFrame() {

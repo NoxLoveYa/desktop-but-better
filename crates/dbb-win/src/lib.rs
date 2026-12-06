@@ -44,9 +44,6 @@
 #![cfg(windows)]
 
 pub mod audio;
-pub mod media;
-pub mod network;
-pub mod power;
 pub mod backdrop;
 pub mod clock;
 pub mod comp;
@@ -59,7 +56,10 @@ pub mod gpu_pick;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;
+pub mod media;
 pub mod monitor;
+pub mod network;
+pub mod power;
 pub mod surface;
 pub mod text;
 pub mod tray;

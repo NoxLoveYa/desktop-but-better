@@ -47,8 +47,8 @@ use windows::Win32::{
     UI::{
         Accessibility::{SetWinEventHook, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG, PM_NOREMOVE,
-            WM_APP, WM_QUIT,
+            DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
+            PM_NOREMOVE, WM_APP, WM_QUIT,
         },
     },
 };
@@ -56,7 +56,8 @@ use windows::Win32::{
 use super::{
     error::{BackdropError, Result},
     win_events::{
-        classify, count_callback, unhook_all, EventStats, Kind, ALL_RANGES, WINEVENT_OUTOFCONTEXT, WM_RESYNC,
+        classify, count_callback, unhook_all, EventStats, Kind, ALL_RANGES, WINEVENT_OUTOFCONTEXT,
+        WM_RESYNC,
     },
     windows_set::window_process,
 };
@@ -106,7 +107,11 @@ pub(super) struct Intake {
 
 impl Intake {
     pub(super) fn new(stats: Arc<EventStats>) -> Self {
-        Self { in_flight: AtomicU32::new(0), overflowed: AtomicBool::new(false), stats }
+        Self {
+            in_flight: AtomicU32::new(0),
+            overflowed: AtomicBool::new(false),
+            stats,
+        }
     }
 
     /// Hub side, before a post: takes a place in the queue. False when the message is not to be posted: a location
@@ -125,7 +130,11 @@ impl Intake {
 
     /// Hub side: the post after `admit` failed (a full queue, or the thread is gone). Counts it and owes a resync.
     fn post_failed(&self) {
-        let _ = self.in_flight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        let _ = self
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.saturating_sub(1))
+            });
         self.overflowed.store(true, Ordering::Release);
         if self.stats.post_failed() {
             log::warn!("win event hub: a window event could not be posted to a subscriber (queue full or gone)");
@@ -134,7 +143,11 @@ impl Intake {
 
     /// Subscriber side: a message of the hub left the queue. Whether a resync is due.
     pub(super) fn received(&self) -> bool {
-        let _ = self.in_flight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        let _ = self
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.saturating_sub(1))
+            });
         self.resync_due()
     }
 
@@ -171,7 +184,13 @@ impl Registry {
     /// A new subscriber, active.
     fn add(&mut self, thread: u32, skip_process: Option<u32>, intake: Arc<Intake>) -> u64 {
         self.next_id += 1;
-        self.subs.push(Sub { id: self.next_id, thread, skip_process, active: true, intake });
+        self.subs.push(Sub {
+            id: self.next_id,
+            thread,
+            skip_process,
+            active: true,
+            intake,
+        });
         self.next_id
     }
 
@@ -241,7 +260,9 @@ impl Shared {
     /// Posts the event to every subscriber that hears it. Runs in the hook callback of the hub thread.
     fn fan_out(&self, kind: Kind, hwnd: isize, at: i64) {
         let registry = lock(&self.registry);
-        registry.route(hwnd, &window_process, |sub| self.post_to(sub, Some(kind), kind.message(), hwnd as usize, at as isize));
+        registry.route(hwnd, &window_process, |sub| {
+            self.post_to(sub, Some(kind), kind.message(), hwnd as usize, at as isize)
+        });
     }
 
     /// Tells every active subscriber to read the windows again ([`Event::Resync`](super::win_events::Event::Resync)):
@@ -260,7 +281,8 @@ impl Shared {
             return;
         }
         // SAFETY: a plain call with values only; it fails when the thread has no queue (any more) or its queue is full.
-        let posted = unsafe { PostThreadMessageW(sub.thread, message, WPARAM(wparam), LPARAM(lparam)) };
+        let posted =
+            unsafe { PostThreadMessageW(sub.thread, message, WPARAM(wparam), LPARAM(lparam)) };
         if posted.is_ok() {
             self.posted.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -305,7 +327,17 @@ fn install_hooks() -> Vec<HWINEVENTHOOK> {
         .map(|&(lo, hi)| {
             // SAFETY: `on_hub_event` has the `WINEVENTPROC` signature and only touches this thread's `HUB`;
             // out-of-context hooks run it from this thread's message loop.
-            unsafe { SetWinEventHook(lo, hi, None, Some(on_hub_event), 0, 0, WINEVENT_OUTOFCONTEXT) }
+            unsafe {
+                SetWinEventHook(
+                    lo,
+                    hi,
+                    None,
+                    Some(on_hub_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            }
         })
         .collect();
     if hooks.iter().any(|h| h.0.is_null()) {
@@ -400,8 +432,14 @@ impl EventHub {
             .name("win-event-hub".into())
             .spawn(move || hub_thread(thread_shared, ready_tx))
             .map_err(BackdropError::Thread)?;
-        let thread_id = ready_rx.recv().map_err(|_| BackdropError::Missing("the hub thread ended early"))?;
-        Ok(Arc::new(Self { shared, thread_id, thread: Mutex::new(Some(thread)) }))
+        let thread_id = ready_rx
+            .recv()
+            .map_err(|_| BackdropError::Missing("the hub thread ended early"))?;
+        Ok(Arc::new(Self {
+            shared,
+            thread_id,
+            thread: Mutex::new(Some(thread)),
+        }))
     }
 
     /// The hub thread's id (what a measurement reads the cycles of).
@@ -464,10 +502,21 @@ impl EventHub {
     /// It always waits for a pass of the hub thread, also when the hooks look installed: a pass that removes them may be
     /// running (the last subscriber suspended a moment ago), and a list of the windows made before the hooks are back
     /// would miss events. The pass that installs them posts a resync to this subscriber too.
-    pub(super) fn subscribe(self: &Arc<Self>, thread: u32, skip_process: Option<u32>, stats: Arc<EventStats>) -> Result<Subscription> {
+    pub(super) fn subscribe(
+        self: &Arc<Self>,
+        thread: u32,
+        skip_process: Option<u32>,
+        stats: Arc<EventStats>,
+    ) -> Result<Subscription> {
         let intake = Arc::new(Intake::new(stats));
         let id = self.change(|r| r.add(thread, skip_process, intake.clone()));
-        let subscription = Subscription { control: Control { hub: self.clone(), id }, intake };
+        let subscription = Subscription {
+            control: Control {
+                hub: self.clone(),
+                id,
+            },
+            intake,
+        };
         let epoch = self.request_sync();
         if !self.wait_sync(epoch) {
             // Dropping the subscription takes the thread out again.
@@ -584,7 +633,10 @@ mod tests {
         r.remove(a);
         assert!(!r.hooks_wanted(), "only a suspended one is left");
         r.remove(b);
-        assert!(!r.set_active(b, true), "a subscriber that left cannot come back");
+        assert!(
+            !r.set_active(b, true),
+            "a subscriber that left cannot come back"
+        );
         assert!(!r.hooks_wanted());
     }
 
@@ -599,7 +651,11 @@ mod tests {
         assert_eq!(routed(&r, 100, &process_of), vec![10, 12]);
         assert_eq!(routed(&r, 200, &process_of), vec![10, 11, 12]);
         r.set_active(a, false);
-        assert_eq!(routed(&r, 200, &process_of), vec![11, 12], "a suspended subscriber hears nothing");
+        assert_eq!(
+            routed(&r, 200, &process_of),
+            vec![11, 12],
+            "a suspended subscriber hears nothing"
+        );
         r.remove(b);
         assert_eq!(routed(&r, 200, &process_of), vec![12]);
     }
@@ -639,22 +695,36 @@ mod tests {
     }
 
     /// A watcher in the shared hearing of `hub` that sends the hwnd of every window event to the channel.
-    fn listener(hub: &Arc<EventHub>, skip_process: Option<u32>) -> (WinEventWatcher, mpsc::Receiver<(Kind, isize)>) {
+    fn listener(
+        hub: &Arc<EventHub>,
+        skip_process: Option<u32>,
+    ) -> (WinEventWatcher, mpsc::Receiver<(Kind, isize)>) {
         let (tx, rx) = mpsc::channel();
-        let watcher = WinEventWatcher::start_in(Scope::Shared { skip_process }, Some(hub.clone()), move || {
-            Ok(move |event: Event| {
-                if let Event::Window { kind, hwnd, .. } = event {
-                    let _ = tx.send((kind, hwnd));
-                }
-            })
-        })
+        let watcher = WinEventWatcher::start_in(
+            Scope::Shared { skip_process },
+            Some(hub.clone()),
+            move || {
+                Ok(move |event: Event| {
+                    if let Event::Window { kind, hwnd, .. } = event {
+                        let _ = tx.send((kind, hwnd));
+                    }
+                })
+            },
+        )
         .expect("shared watcher");
         (watcher, rx)
     }
 
     /// Makes a window (shown: a `Show` event) and returns it; the caller destroys it.
     fn make_window() -> isize {
-        create_hidden_window(Region { x: 0, y: 0, w: 32, h: 32 }).expect("a window").0 as isize
+        create_hidden_window(Region {
+            x: 0,
+            y: 0,
+            w: 32,
+            h: 32,
+        })
+        .expect("a window")
+        .0 as isize
     }
 
     fn destroy(h: isize) {
@@ -696,7 +766,10 @@ mod tests {
         assert!(hub.hooks_on(), "a resumed");
         a.stop();
         hub.settle();
-        assert!(!hub.hooks_on(), "the last active one ended; b is only suspended");
+        assert!(
+            !hub.hooks_on(),
+            "the last active one ended; b is only suspended"
+        );
         b.stop();
     }
 
@@ -714,7 +787,10 @@ mod tests {
         destroy(h);
         assert!(hears(&ra, Kind::Destroy, h, WAIT));
         assert!(hears(&rb, Kind::Destroy, h, WAIT));
-        assert!(!hears(&rc, Kind::Show, h, Duration::from_millis(200)), "c is suspended");
+        assert!(
+            !hears(&rc, Kind::Show, h, Duration::from_millis(200)),
+            "c is suspended"
+        );
         // A resumed subscriber hears again.
         c.set_hooks(true);
         let h2 = make_window();
@@ -739,7 +815,10 @@ mod tests {
         while let Ok((_, w)) = rs.try_recv() {
             ours |= w == h;
         }
-        assert!(!ours, "a window of our process reached a subscriber that skips it");
+        assert!(
+            !ours,
+            "a window of our process reached a subscriber that skips it"
+        );
         skipping.stop();
         plain.stop();
     }
@@ -764,7 +843,10 @@ mod tests {
         }
         stopper.join().expect("the leavers ended");
         let last = make_window();
-        assert!(hears(&rk, Kind::Show, last, WAIT), "the one that stayed hears on");
+        assert!(
+            hears(&rk, Kind::Show, last, WAIT),
+            "the one that stayed hears on"
+        );
         destroy(last);
         keep.stop();
         hub.settle();
@@ -774,9 +856,11 @@ mod tests {
     #[test]
     fn a_handler_that_fails_to_build_leaves_no_subscriber_and_no_hooks() {
         let hub = EventHub::start().expect("hub");
-        let failed = WinEventWatcher::start_in(Scope::Shared { skip_process: None }, Some(hub.clone()), || -> Result<fn(Event)> {
-            Err(BackdropError::Unsupported("test"))
-        });
+        let failed = WinEventWatcher::start_in(
+            Scope::Shared { skip_process: None },
+            Some(hub.clone()),
+            || -> Result<fn(Event)> { Err(BackdropError::Unsupported("test")) },
+        );
         assert!(matches!(failed, Err(BackdropError::Unsupported("test"))));
         hub.settle();
         assert!(!hub.hooks_on());
@@ -787,13 +871,17 @@ mod tests {
     fn commands_reach_a_shared_watcher_and_it_stops() {
         let hub = EventHub::start().expect("hub");
         let (tx, rx) = mpsc::channel();
-        let mut watcher = WinEventWatcher::start_in(Scope::Shared { skip_process: None }, Some(hub.clone()), move || {
-            Ok(move |event: Event| {
-                if let Event::Command(c) = event {
-                    let _ = tx.send(c);
-                }
-            })
-        })
+        let mut watcher = WinEventWatcher::start_in(
+            Scope::Shared { skip_process: None },
+            Some(hub.clone()),
+            move || {
+                Ok(move |event: Event| {
+                    if let Event::Command(c) = event {
+                        let _ = tx.send(c);
+                    }
+                })
+            },
+        )
         .expect("shared watcher");
         watcher.post(7);
         assert_eq!(rx.recv_timeout(WAIT), Ok(7));
@@ -812,7 +900,10 @@ mod tests {
         assert!(!intake.admit(Some(Kind::Location)));
         assert!(!intake.admit(Some(Kind::Location)));
         assert_eq!(stats.dropped.load(Ordering::Relaxed), 2);
-        assert!(intake.admit(Some(Kind::Show)), "a structural event is never dropped");
+        assert!(
+            intake.admit(Some(Kind::Show)),
+            "a structural event is never dropped"
+        );
         assert!(intake.admit(None), "neither is a resync");
         // The subscriber takes messages: no resync while more than `RESYNC_BELOW` wait, then exactly one.
         let mut resyncs = 0;
@@ -820,7 +911,10 @@ mod tests {
         for taken in 1..=waiting {
             if intake.received() {
                 resyncs += 1;
-                assert!(waiting - taken < RESYNC_BELOW, "not before the queue has drained");
+                assert!(
+                    waiting - taken < RESYNC_BELOW,
+                    "not before the queue has drained"
+                );
             }
         }
         assert_eq!(resyncs, 1);
@@ -838,19 +932,33 @@ mod tests {
         intake.post_failed();
         intake.post_failed();
         assert_eq!(stats.failed_posts.load(Ordering::Relaxed), 2);
-        assert_eq!(intake.in_flight.load(Ordering::Relaxed), 0, "the count does not underflow");
+        assert_eq!(
+            intake.in_flight.load(Ordering::Relaxed),
+            0,
+            "the count does not underflow"
+        );
         assert!(intake.resync_due(), "a lost event is made up for");
         assert!(!intake.resync_due());
     }
 
     #[test]
-    fn the_first_install_gets_longer_to_finish_and_a_failed_one_is_tried_again_by_the_next_change() {
+    fn the_first_install_gets_longer_to_finish_and_a_failed_one_is_tried_again_by_the_next_change()
+    {
         assert!(sync_timeout(false) > sync_timeout(true));
         assert!(needs_sync(true, true, true), "the hooks became wanted");
         assert!(needs_sync(true, false, true), "the hooks became unwanted");
-        assert!(!needs_sync(false, true, true), "nothing changed and the hooks are as wanted");
-        assert!(!needs_sync(false, false, false), "unwanted hooks need no retry");
-        assert!(needs_sync(false, true, false), "wanted, and the last pass failed to make them");
+        assert!(
+            !needs_sync(false, true, true),
+            "nothing changed and the hooks are as wanted"
+        );
+        assert!(
+            !needs_sync(false, false, false),
+            "unwanted hooks need no retry"
+        );
+        assert!(
+            needs_sync(false, true, false),
+            "wanted, and the last pass failed to make them"
+        );
     }
 
     /// Waits for `what` to hold, for at most `WAIT`.
@@ -896,7 +1004,10 @@ mod tests {
         // The next resume asks again, though the subscriber was active already (nothing flipped).
         fail.store(false, Ordering::SeqCst);
         control.set_active(true);
-        assert!(eventually(|| hub.hooks_on()), "the retry installed the hooks");
+        assert!(
+            eventually(|| hub.hooks_on()),
+            "the retry installed the hooks"
+        );
         assert!(lock(&hub.shared.sync).hooks_ok);
     }
 
@@ -905,13 +1016,17 @@ mod tests {
         let hub = EventHub::start().expect("hub");
         let (resyncs_tx, resyncs) = mpsc::channel();
         let make = |tx: mpsc::Sender<&'static str>, name: &'static str| {
-            WinEventWatcher::start_in(Scope::Shared { skip_process: None }, Some(hub.clone()), move || {
-                Ok(move |event: Event| {
-                    if matches!(event, Event::Resync) {
-                        let _ = tx.send(name);
-                    }
-                })
-            })
+            WinEventWatcher::start_in(
+                Scope::Shared { skip_process: None },
+                Some(hub.clone()),
+                move || {
+                    Ok(move |event: Event| {
+                        if matches!(event, Event::Resync) {
+                            let _ = tx.send(name);
+                        }
+                    })
+                },
+            )
             .expect("shared watcher")
         };
         let mut a = make(resyncs_tx.clone(), "a");
@@ -926,7 +1041,10 @@ mod tests {
         // `a` comes back: the hooks go in and `a` is told; `b` is suspended and is not.
         a.set_hooks(true);
         assert_eq!(resyncs.recv_timeout(WAIT), Ok("a"));
-        assert!(resyncs.recv_timeout(Duration::from_millis(200)).is_err(), "b is suspended");
+        assert!(
+            resyncs.recv_timeout(Duration::from_millis(200)).is_err(),
+            "b is suspended"
+        );
         // `b` comes back while the hooks are in: nothing was lost for `a`, so only a hub that installs resyncs.
         b.set_hooks(true);
         assert!(resyncs.recv_timeout(Duration::from_millis(200)).is_err());
@@ -944,6 +1062,10 @@ mod tests {
         let shared = hub.shared.clone();
         drop(hub);
         assert!(!shared.hooks_on.load(Ordering::SeqCst));
-        assert_eq!(Arc::strong_count(&shared), 1, "the hub thread let go of the state");
+        assert_eq!(
+            Arc::strong_count(&shared),
+            1,
+            "the hub thread let go of the state"
+        );
     }
 }
