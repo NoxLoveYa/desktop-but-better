@@ -3,7 +3,7 @@
 Status 2026-12-04: WP0-WP7 done (commits cc4b9ba WP1, eefb6f0 WP2c, 150a236 WP5b, a35a209 WP2a, a9244ab WP4,
 35c7294 WP2b, 78e89ee WP5a, a95a1de DX12 default, 7c805a2 WP3a, 9ee3690 WP3b, 535e26d WP6a, f297636 WP6b, e1da77f WP7);
 WP8 verified except the desktop `--snapshot` run (the owner runs it); WP-L done (L1, L2 and L3; L3 uncommitted). See "As built" for the deviations
-from the plan below.
+from the plan below. Next: "Style pass 2026-12" (planned 2026-12-06, at the end of this file).
 
 The sections below are the plan as written on 2026-12-04, before the work; the layout and commands of the finished tree
 are in the READMEs, `AGENTS.md` and "As built". Line numbers below come from the tree as it was before the work and are
@@ -938,3 +938,631 @@ The owner answered the list below:
 | `dbb-glass` + `dbb-win` + a third `dbb-capture` crate now | rejected for now: capture is still being designed in live-backdrop; it becomes `dbb_win::capture` when it settles |
 | Keep old module paths as deprecated aliases after WP3 | rejected: every consumer is in this workspace and is fixed in the same package; aliases would only add clutter |
 | Move the CPU pixel helpers into a shared module | deferred: each check relies on its own exact rounding; merging them risks changing check results for no runtime gain |
+
+## Style pass 2026-12
+
+Status 2026-12-06: planned, not started. It runs after the next release. Measured on `main` at 61e40e6; another agent
+was still editing `dbb-taskbar/src/{sweep.rs, os/windows/run.rs}` and `dbb-shell/src/appbar.rs`, so their numbers will
+move a little. **Move code by item name; line numbers are hints only.**
+
+### Decided by the owner
+
+- Scope: every `.rs` file in `crates/` and `tools/` (sources, integration tests, examples). `spikes/` stay as they are.
+- A file has about 500 lines at most, tests included. A function over about 80 lines is split too.
+- Unit tests leave the code file: `foo.rs` keeps `#[cfg(test)] mod tests;` and the tests go to `foo/tests.rs`
+  (`mod.rs`, `lib.rs` and `main.rs` use the `tests.rs` beside them), so they keep their private access.
+- Every crate touched is `cargo fmt` clean and `cargo clippy --all-targets` clean.
+- No behaviour change. Public APIs stay the same unless a rename is necessary (this plan needs none).
+
+### Measured (2026-12-06)
+
+The file measure is the one of the brief: `(Get-Content f | Measure-Object -Line).Lines`, which skips blank lines.
+The function measure is raw lines from the `fn` line to its closing brace (`fnlen.py` below).
+
+- 51 files are over 500 lines. 202 files hold an inline `mod tests { }`; 4 already use `mod tests;`.
+- After moving the tests out, 33 code files are still over 500, and 7 test files are over 500: the new
+  `tests.rs` of `dbb-taskbar` `sweep` (949) and `reactor` (942), `dbb-shell` `top_bar/compose` (797),
+  `popover/calendar` (559) and `glass_window/gpu` (558), plus the existing `dbb-glass/src/scene/plan/tests.rs` (528)
+  and `dbb-glass/tests/scene/support.rs` (549).
+- 52 non-test functions are over 80 lines (the longest: `dbb-shell` `app_proc` 201, glass-lab `checks::edge::run`
+  195, `dbb-win` example `comp_glass::run` 176). 5 test functions are over 80.
+- Every other file is at or under 500 after the tests move out. The closest: `dbb-win/src/backdrop/win_event_hub.rs`
+  498, `backdrop/share/ring.rs` 490, `dbb-glass/src/params/tests.rs` 494.
+
+### Rules for the dev agents
+
+**Limits.**
+
+- A file has at most 500 lines (the measure above). Aim for 450 or less in every new file, so the next edit does not
+  push it over.
+- A function has at most 80 lines (`fnlen.py`). Aim for 60 or less per piece.
+- Test functions may keep up to 120 lines: a test reads as one scenario. Above 120, move the setup and the repeated
+  asserts into helpers in the same tests file.
+- A file that cannot get under 500 without splitting one type's data in two: stop and report. Do not invent a
+  layout the plan does not list.
+
+**Layout and names.**
+
+- A module that gets code children becomes a folder: `git mv foo.rs foo/mod.rs`, then cut the parts into
+  `foo/<part>.rs`. This is the convention of `popup/mod.rs` and `scene/mod.rs`. The parent's `mod foo;` line does not
+  change, so no package edits a parent `mod.rs`, `lib.rs` or `main.rs` it does not own.
+- A module whose only child is `tests` stays `foo.rs`, with its tests in `foo/tests.rs`. After `git mv foo.rs
+  foo/mod.rs`, the tests path `foo/tests.rs` stays the same.
+- Tests over 500 lines become `foo/tests/mod.rs` (shared fakes and helpers, plus one topic) and
+  `foo/tests/<topic>.rs`. Topic files start with `use super::*;`.
+- New files are named after their domain, in snake case: `layout.rs`, `paint.rs`, `warm.rs`. Never `utils`,
+  `helpers`, `misc` or `common`. Never `foo/foo.rs` (clippy `module_inception`).
+- A new child must not take a name the file already uses for something else (a `use crate::dock::follow;` makes
+  `follow` taken; that is why `app/` has `cursor.rs`, not `follow.rs`). If a planned name is taken, pick another
+  domain name and say so in the commit body.
+- New child modules are private (`mod paint;`). `pub mod` only where the plan says so (`tray/payload/synth.rs`).
+- Inside a new file, items keep their old order.
+
+**Visibility.**
+
+- An item keeps its visibility. A private item, field or method that a sibling file or the parent now needs becomes
+  `pub(super)`, never more. A child module sees its ancestors' private items, so code that moves down needs no edit to
+  use them.
+- An item that was `pub(crate)` or `pub` stays so, and the module root re-exports it at its old path with the same
+  visibility (`pub(crate) use paint::glyph_quads;`). Callers outside the package's files do not change.
+- No `pub(in path)`, no `#[allow(dead_code)]`, no glob re-exports (`pub use x::*`). Write the names out.
+- Struct fields: keep a type in the file that reads its fields. When fields must still cross files, they become
+  `pub(super)`.
+
+**Moving code.**
+
+- Move whole items with their doc comments, attributes (`#[cfg(..)]`, `#[allow(..)]`, `#[inline]`), `// SAFETY:`
+  comments and plain comments. Each new file starts with one `//!` line saying what it holds.
+- Change no function body, except for paths, `use` lines and the splits of long functions below. Do not rename,
+  reformat by hand, reorder statements or "tidy" anything.
+- Fix relative `include_str!` / `include_bytes!` paths when the file goes one folder down:
+  `dbb-glass/src/blur.rs` (`../shaders/blur.wgsl` becomes `../../shaders/blur.wgsl`) and `dbb-win/src/text.rs`
+  (`../fonts/...` becomes `../../fonts/...`).
+- Test files get only `use` edits: `use super::*;` sees the parent's items and its private `use` imports. When a
+  test needs an item that moved into a sibling, import it from there (`use super::paint::glyph_quads;`).
+- `#[cfg(test)]` items in code files (for example `FORWARD_LOG` and `WM_APP_TEST_PANIC` in `tray/host.rs`) stay with
+  the code they serve.
+- `CREDITS.md`: no change. Nothing here comes from another project. `THIRD_PARTY_NOTICES.md`: no change either; no
+  file it lists is split. If a package finds it must split one, the new file gets the same MIT header and the package
+  stops and reports, so the notices are updated once.
+- READMEs and `docs/`: no edits in the packages (several packages share one README). Package Z updates the "Files"
+  sections once. Line references in dated design docs stay stale.
+
+**Splitting a long function.** A long function becomes a short one that calls private helpers, in the same order, with
+the same arguments. Recipes:
+
+- **`match` dispatch** (window procedures, `Host::handle`, `Ctx::handle`): group the arms into helpers that return
+  `Option<LRESULT>` (or `Option<Outcome>`), and call them in the original arm order. `None` falls through to the next
+  group. Guards (`WM_TIMER if wp.0 == ...`, `m if owns(m)`) keep their order, so a message still meets the same arm
+  first.
+- **Paint / layout functions**: one helper per drawn element or group, in drawing order. Ids, z values and the order
+  of `set_quad` / `set_text` calls stay the same.
+- **Setup functions** (`new`, `start`, `run`, thread bodies): one helper per stage (open, create, wire, loop body,
+  teardown). The stages return what the next one needs.
+- **Linear check or bench code** (glass-lab, glass-preview self-tests): one helper per case or per printed block; the
+  printed text stays the same byte for byte.
+
+Hazards. Stop and report instead of forcing it:
+
+- **Drop order.** A guard (`Finisher`, `DepthGuard`, `Selection`, `Dc`, a lock or a `scopeguard`) made inside an
+  extracted helper drops when the helper returns. Never move a guard's creation into a helper unless the whole guarded
+  scope moves with it.
+- **Early exits.** A `return`, `break`, `continue` or `?` inside the moved block changes meaning in a helper. Carry it
+  out as a value (`Option`, `ControlFlow`, `Result`).
+- **Borrows.** If the borrow checker forces a clone, a new allocation in a per-frame path, or a change in what is
+  borrowed when, leave the function whole and report it.
+- **`unsafe`.** A helper stays a safe `fn` that holds the `unsafe` block and its `// SAFETY:` comment. No new
+  `unsafe fn`.
+- No `#[inline]` and no new generics on helpers. Performance is unchanged by construction; nothing is measured.
+
+**Builds.** As in `AGENTS.md`: idle priority and 2 jobs (`cmd /c "start /low /b /wait cargo ... -j 2"`), `cargo check -p`
+while editing, the package's checks once at the end, no `--release`, no `cargo update`, no `cargo clean`, foreground
+shell with a 900000 ms timeout (300000 ms is not enough for a worktree's first build). No desktop tests.
+
+**Commits** (Conventional Commits, as in the log): one commit per split source file, so a bisect lands on one file.
+
+- `test(<crate>): move unit tests into tests.rs files` (package T, one per crate), and `style(<crate>): cargo fmt`
+  before it when fmt changed anything.
+- `refactor(<crate>): split <path> into <folder>/ (moves only)`, with the long-function splits of that file in the
+  same commit. Body: one line per new file with what it holds.
+- `refactor(<crate>): split <fn> into steps (no behaviour change)` for a function split in a file that is not split.
+- `test(<crate>): split <path> tests by topic` for test-only splits.
+- Commit with `git commit -- <paths>` after `git add` of the new files.
+
+### Where the agents work: one worktree per package
+
+Packages of one wave share crates (`dbb-shell` has seven packages). In one working tree, an agent's half-done move
+breaks the other agents' `cargo check` of the same crate and of every crate above it. Options:
+
+| option | cost | risk | verdict |
+|---|---|---|---|
+| **A worktree per running package** (4 worktrees, reused across waves), each with its own `target/` (the `.cargo/config.toml` default, nothing set) | one cold build per worktree (a few minutes at idle, 2 jobs); disk about the size of today's `target/` per worktree | none: every agent builds and tests only its own tree; merges are trivial because the files are disjoint | **recommended** |
+| Same worktrees, `CARGO_TARGET_DIR` pointed at the main `target/` | no cold builds, less disk | breaks the `AGENTS.md` rule "never set `CARGO_TARGET_DIR`"; cargo's lock makes the four agents wait on each other | only with the owner's OK |
+| One tree, one package per crate per wave | no setup | `dbb-shell` alone needs seven waves; upstream edits (`dbb-win`) still break downstream builds mid-move | rejected |
+
+Setup and merge (coordinator):
+
+```powershell
+# Before wave 2, once (check free disk first):
+git worktree add ..\dbb-style-1 -b style/A main      # and dbb-style-2..4 for the other packages of the wave
+# Next wave, in a worktree whose branch is merged (its target/ stays warm):
+git -C ..\dbb-style-1 switch -c style/B main
+# End of a wave, one branch after the other:
+git -C ..\dbb-style-1 rebase main; git merge --ff-only style/A
+cmd /c "start /low /b /wait cargo check --workspace --all-targets -j 2"   # once per wave, on main
+# After wave 4: git worktree remove ..\dbb-style-N, then delete its target/ if left.
+```
+
+### Split maps
+
+Format: **target file**: what it holds (types and functions by name). The line counts are targets after the move. "Tests"
+means the `tests.rs` that package T made.
+
+#### Package A: `dbb-shell` `app.rs`, `menus.rs`
+
+`app.rs` (1843 code + 56 tests) → `app/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | module doc, `mod` lines, constants, `TASKBAR_CREATED`, `REGISTERED`, `Mode`, `DevOpts`, `DevPopover`, `Quit`, `App`, `monitor_at`, `ReadyGate`, `Boot`, `with_app`, `wake_app`, `wake_later`, `arm_relayout`, `is_intl_change`, `post_clock`, `post_wallpaper_changed`, `create_app_window` | 330 |
+| `proc.rs` | `app_proc`, split by the dispatch recipe: `os_message` (display, setting, time, app bar, power broadcast, WTS session, end session, `TaskbarCreated`), `app_message` (the `WM_APP_*` posts), `timer_message` (the `WM_TIMER` arms), `routed_message` (top bar, input, dock, hot key, menus, popovers), tried in today's arm order | 220 |
+| `layout.rs` | `impl App`: `dock_message`, `sync_fronts`, `sync_animations`, `sync_follow_after_slide`, `start_bars`, `policy`, `monitor`, `reconcile`, `reconcile_bars`, `reconcile_docks`, `create_bar`, `retire`, `layout_all`, `layout_top`, `prepare_docks`, `layout_dock`, `finish_layout` | 270 |
+| `boot.rs` | `impl App`: `on_boot`, `open_boot_popover`, `sync_guard`, `publish_registered`, `our_windows`, `restart_watchers`, `apply_z_order`, `report_ready`, `on_warm_deadline`, `on_power_change` | 190 |
+| `look.rs` | `impl App`: `sync_refraction`, `retry_refraction`, `on_backdrop`, `on_backdrop_timer`, `after_backdrop`, `look`, `look_of`, `popup_look`, `popup_look_now`, `sync_popup_look`, `on_energy_saver` | 150 |
+| `shell.rs` | `impl App`: `on_monitors`, `on_relayout_timer`, `on_explorer_answered`, `on_taskbar_created`, `on_fullscreen`, `on_foreground`, `sync_start_open`, `on_foreground_settle_timer`, `read_foreground`, `on_restore_timer`, `on_system`, `on_settings_signal`, `apply_settings`, `reveal_taskbar` | 280 |
+| `cursor.rs` | `impl App`: `update_follow`, `apply_follow_wake`, `on_cursor_check`, `on_follow_timer`, `on_sim_cursor_timer`, `arm_sim_cursor`, `on_input` | 120 |
+| `popovers.rs` | `impl App`: `sync_top_fronts`, `on_menu_open`, `on_menu_pick`, `on_popover_open`, `open_popover`, `open_popover_as`, `sync_pinned`, `fullscreen_devices`, `refresh_pinned`, `open_dev_popover`, `on_audio`, `sync_audio`, `on_network`, `sync_network`, `on_battery`, `listen_battery`, `sync_battery`, `on_tray`, `sync_tray`, `on_tray_host` | 230 |
+| `run.rs` | `impl App`: `quit`, `shutdown`; `LOOP_WAKE`, `Wake`, `wait_set`, `pump`, `message_loop`, `run` (98 lines: one helper per start-up stage) | 270 |
+
+`menus.rs` (626 + 439 tests) → `menus/`: `mod.rs` (constants, `Page`, `AppCmd`, `Cmd`, `row`, `grouped`, `clip`,
+`dbb_menu`, `app_menu`, `dock_icon_menu`, `dock_empty_menu`; 330), `pick.rs` (`AppCtx`, `Ctx`, `Edit`, `Outcome`,
+`resolve`, `app_steps`, `apply_edit`, `perform`, `settings_exe`, `launch_settings`; 150), `open.rs` (`Pending`,
+`submit`, `dbb_anchor_point`, `take_pending`, `set_active`, `take_active`, `Opened`, `build`, `other_apps`,
+`window_refs`, `identity_of`, `app_ref`; 150).
+
+#### Package B: `dbb-shell` `dock/ui.rs`, `dock/input.rs`, `menu/paint.rs`, `menu/layout.rs`
+
+`dock/ui.rs` (1699 + 265 tests) → `dock/ui/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | constants, `anim_id`, `Clock` + `ClockControl` impl, `DockUi`, `run_start`, `window_exists`, `each`, `View` (the struct) | 170 |
+| `shared.rs` | `Label`, `label_changed`, `Drag`, `SlidePhase`, `Slide`, `SlideEnd`, `SlideCheck`, `slide_end`, `LAUNCHED`, `take_launched`, `launch_done`, `icon_request_px`, `Shared` + impl | 190 |
+| `dock_ui.rs` | `impl DockUi` (all of it) | 350 |
+| `view.rs` | `impl View`: `new`, `blank`, `layout`, `offset`, `is_hidden`, `rest_glass`, `covered_by`, `sync_cover`, `cover_out`, `update_geometry`, `glass_piece`, `replace`, `after_place`, `refresh_content`, `compute_frame`, `render`, `on_frame`, `set_animations`, `retarget`, `target_bounds`, `update_input` | 380 |
+| `hide.rs` | `impl View`: `new_machine`, `sync_autohide`, `leave_after`, `sync_trigger`, `apply_out`, `finish_hide`, `step_hide`, `cursor_on_glass`, `sync_over`, `sync_hold`, `leave_due` | 170 |
+| `slide.rs` | `impl View`: `sliding_to`, `move_to`, `end_slide`, `cut_slide`, `step_slide`, `apply_slide` | 110 |
+| `icons.rs` | `impl View`: `sync_items`, `sync_bounce`, `apps_changed`, `ensure_images`, `on_icons` | 150 |
+| `pointer.rs` | `impl View`: `on_mouse`, `effect`, `pinned_count`, `pinned_keys`, `strip`, `drag_start`, `drag_move`, `end_drag`, `save_order`, `cancel_drag`, `arm_escape`, `set_hover`, `click`, `context` | 290 |
+
+Function splits, files stay whole: `dock/input.rs` `apply_with` (88), `menu/paint.rs` `paint` (117, one helper per row
+part), `menu/layout.rs` `layout` (108, one helper per pass).
+
+#### Package C: `dbb-shell` `glass_window/{mod.rs, gpu.rs, refraction.rs}`
+
+`glass_window/mod.rs` (516) keeps `GlassWindow` and its setters (370). New `glass_window/draw.rs` (`impl GlassWindow`:
+`draw`, `draw_frame`, `commit_sprites`, `refresh`, `check_device`, `draw_overlay`, `sync_sprites`, `report`; 170)
+and its `mod draw;` line.
+
+`glass_window/gpu.rs` (1024 + 558 tests) → `glass_window/gpu/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | `clear`, `Outcome`, `Render`, `READ_*`, `Refracting`, `impl Render`, `Drop for Render` | 360 |
+| `device.rs` | `Shared`, `Active`, `ACTIVE`, `DISPLAY_CHECK*`, `track`, `display_changed`, `recheck_adapter`, `impl Shared`, `release`, `device_lost`, `build_shared`, `new_shared`, `ErrorsOnce` | 190 |
+| `warm.rs` | `Warm`, `WARM*` statics, `WarmStep`, `warm_step`, `warm_restart`, `store`, `is_running`, `abandon`, `take`, `WarmFailure`, `failure`, `Finisher`, `warm_up`, `start_worker`, `warming`, `has_failed`, `settle_warm_failure`, `abandon_warm_up`, `acquire` | 260 |
+| `items.rs` | `Canvas`, `Items` + impl | 140 |
+| `readback.rs` | `ReadPart`, `Readback`, `rects_fit`, `begin_read`, `ReadLook`, `look_at_read`, `finish_read`, `ReadState` | 120 |
+| `tests/mod.rs` | `Rig`, `rig`, `rig_sized`, `rect`, `impl Rig`, `alpha`, `gradient`, `collect`, the two readback tests | 150 |
+| `tests/warm.rs` | `running` and the tests from `a_running_warm_up_...` to `an_uncaptured_error_is_logged_once_...` | 165 |
+| `tests/scene.rs` | the tests from `two_islands_draw_in_one_pass_...` to the end, with `top_bar_pieces`, `Ruler`, `plan_top_bar`, `dock_piece` | 260 |
+
+`glass_window/refraction.rs` (1155 + 406 tests) → `glass_window/refraction/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | constants, `Stats`, `Refraction`, `Default for Refraction`, `impl Refraction` | 260 |
+| `throttle.rs` | `Go`, `Throttle`, `Animating` | 125 |
+| `geometry.rs` | `pinned_blur`, `pin_size`, `piece_params`, `reserve_of`, `reach_px`, `grow_for`, `has_glass`, `luma_pieces`, `region_of`, `clamp_to_strip`, `frame_delay_for`, `paused`, `combine_luma` | 110 |
+| `control.rs` | `impl GlassWindow`: `set_refraction` … `backdrop_deadline` (the setters and getters), `refraction_sync`, `grow_now`, `wanted_region`, `follow_region` | 190 |
+| `source.rs` | `impl GlassWindow`: `on_backdrop_wake`, `poll_source_start`, `note_worker`, `on_backdrop_deadline`, `refraction_device_gone`, `run`, `start_source`, `resume_source`, `describe_source`, `describe_windows`, `stop_source` | 320 |
+| `frames.rs` | `impl GlassWindow`: `take_and_draw`, `drop_source_frame`, `frame_delay`, `hand_over`, `present_first`, `hide_sprites`, `show_dwm`, `leave_overlay`, `note_backdrop_changed` | 160 |
+| `scheme.rs` | `impl GlassWindow`: `measure_scheme`, `start_measure`, `poll_luma`, `finish_first`, `abandon_luma`, `step_fade`, `apply_scheme` | 130 |
+
+#### Package D: `dbb-shell` `popup/mod.rs`, `apps/hook.rs`, `apps/identity.rs`
+
+`popup/mod.rs` (1387 + 143 tests) stays the module root; the public functions are re-exported, so `crate::popup::open`
+and the others keep their paths:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | module doc, `mod` lines, constants, `Context`, `Event`, `TimerRequest`, `Reply`, `Plan`, `CloseReason`, trait `Content`, `Raw`, `Msg`, `Host`, the `Tagged` / `Windowed` impls, `Outcome`, `FAR`, `Timer`, `HANDOVER_MS` | 330 |
+| `control.rs` | `open`, `open_pinned`, `dismiss`, `dismiss_all`, `clear_pool`, `sweep_pool`, `release`, `close_pinned`, `pinned_ids`, `sync_pinned`, `time_changed`, `content_changed`, `set_look`, `redraw`, `set_backdrop_facts`, `on_backdrop_wake`, `on_backdrop_deadline`, `backdrop_deadline`, `retry_refraction` | 210 |
+| `dispatch.rs` | `hwnd`, `held`, `holds_capture`, `release_capture_of`, `foreground_now`, `pinned_previous`, `take_handover`, `return_handover`, `restore_foreground`, `is_open`, `any_open`, `dispatch`, `dispatch_from`, `pump`, `step` | 180 |
+| `host.rs` | `impl Host` except `handle` | 360 |
+| `handle.rs` | `Host::handle` (103, dispatch recipe by `Raw` variant), `cancel_tracking`, `forget_messages_of` | 140 |
+| `window.rs` | `park_windows`, `store_closed`, `Parkable for GlassWindow`, `take_parked`, `wake_parked`, `Gone` + `Content` impl, `feed`, `rounded_spans`, `point`, `input_proc` (84, dispatch recipe) and the items between `point` and the tests | 240 |
+
+`apps/identity.rs` (638 + 357 tests) → `apps/identity/`: `mod.rs` (`TITLE_UNITS`, `is_explorer_class`, `resolve`,
+`hwnd`, `process_id`, `class_name`, `title`, `is_cloaked`, `aumid`, `process_aumid`, `window_aumid`, `Aumid`, `probe`,
+`image_path`, `monitor_device`, `candidate`, `read`; 280), `late.rs` (`AUMID_WAIT` … `SLOW_KEEP`, `Key`, `Slot`,
+`Meeting`, `SlowSince`, `Begin`, `Late` + impl, `LATE`, `late`, `set_notify`, `take_ready`, `forget`, `tell`,
+`finish`, `worker`, `worker_loop`, `watch`, `start_watcher`, `window_aumid_probe`; 370).
+
+`apps/hook.rs` (671 + 101 tests) → `apps/hook/`: `mod.rs` (constants, `Raw`, `Action`, `classify`, `Shared`, `push`,
+`take_queue`, `changes_placement` and the helpers after it, `is_top_level`, `root_owner`, `top_level_windows`,
+`is_topmost`, `last_input_tick`, `bring_forward`, `create_hook_window`; 290), `tracker.rs` (`Tracker`, `ScopedHook`,
+`Scope`, `scope_diff`, `thread_of`, `impl Tracker` with `run` (81) split in two, `Drop`; 400).
+
+#### Package E: `dbb-shell` `popover/{calendar, volume, network, tray}.rs`, `top_bar/compose.rs`
+
+`popover/calendar.rs` (667 + 559 tests) → `popover/calendar/`: `mod.rs` (constants, `Now`, `system_now`, the
+`QUAD_*` / `IMAGE_*` / `TEXT_*` ids, `Calendar` + impl, `Content for Calendar` with `paint` (85) split into header and
+grid helpers, `Pinnable`; 330), `date.rs` (`Date`, `Month`, `days_from_civil`, `civil_from_days`, `weekday`, `Cell`,
+`month_grid`, `ms_until_midnight`, `State`; 150), `layout.rs` (`Target`, `Layout`; 80), `locale.rs` (today's inline
+`mod locale { }`; 110). Tests: `tests/mod.rs` (`d`, `is_leap`, `days_in_month`, `m`, `days` and the date, grid and
+navigation tests up to `the_midnight_timer_lands_just_after_the_boundary`; 180), `tests/layout.rs` (layout and locale
+tests, from `the_layout_has_seven_columns_...` to `a_locale_with_its_own_calendar_...`; 115), `tests/popover.rs`
+(`fixed_now` … `click` and the tests after them; 260).
+
+`popover/volume.rs` (565 + 450) → `popover/volume/`: `mod.rs` (constants, ids, `Hooks`, `Volume` + impls,
+`capped`, `styles`, `layout_of`, `open_sound_settings`, `Content` with `paint` (105) split into slider, device rows and
+footer helpers, `Pinnable`; 400), `layout.rs` (`Target`, `Widths`, `Layout`, `volume_at`, `thumb_x`, `key_target`,
+`thumb_size`, `next_focus`; 170).
+
+`popover/network.rs` (558 + 440) → `popover/network/`: `mod.rs` (constants, ids, `Hooks`, `Network` + impl,
+`capped`, `styles`, `layout_of`, `Content` with `paint` (110) split into connection, list and footer helpers,
+`Pinnable`; 400), `layout.rs` (`Target`, `Widths`, `Layout`, `pressable`, `Key`, `key_of`, `find`, `header_text`,
+`order`, `step_focus`; 150).
+
+`popover/tray.rs` (534 + 438) → `popover/tray/`: `mod.rs` (everything else; 465), `layout.rs` (`columns`, `Layout`,
+`Step`; 70).
+
+`top_bar/compose.rs` (512 + 797 tests) → `top_bar/compose/`: `mod.rs` (everything but the fitting, with `compose`
+(137) split into left group, centre, right group and plates helpers; 445), `fit.rs` (`Cursor`, `Fitted`,
+`fit_texts`; 75). Tests: `tests/mod.rs` (`Fake`, `inputs`, `row`, `battery_item`, `frame`, `ink_end`, `all_on` and the
+placement tests up to `the_volume_item_alone_takes_the_far_edge` /
+`without_the_bell_the_clock_stays_in_the_middle_...`; 400), `tests/cuts.rs` (from `a_long_title_is_cut_before_the_clock`
+to `the_strip_grows_to_hold_text_that_cannot_shrink`; 170), `tests/plates.rs` (from
+`the_background_strip_is_the_whole_window_...` to the end, with `only`, `every_element`, `Proportional`; 220).
+
+#### Package F: `dbb-shell` `top_bar/bars.rs`, `tray/host.rs`
+
+`top_bar/bars.rs` (1174 + 278 tests) → `top_bar/bars/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | constants and ids, `owns_message`, `WallpaperRead`, `Reading`, `select`, `WALLPAPER_RESULT`, `Gdi`, `FrontView`, `Action`, `action`, `Geometry`, `GlyphPx`, `TrayView`, `TrayDraw`, `draw_key`, `Status`, `BarState`, `TopBars` | 320 |
+| `top_bars.rs` | `impl TopBars`: `new`, `layout`, `forget`, `refresh`, `refresh_of`, `on_settings`, `sync_fronts`, `take_names`, `front_of`, `on_message`, `request_wallpaper`, `on_wallpaper_read`, `on_clock`, `on_audio`, `on_network`, `on_battery`, `run` | 290 |
+| `pointer.rs` | `impl TopBars`: `on_mouse`, `plate_on_screen`, `tray_send`, `tray_hover`, `on_tray_dwell`, `tray_click`, `toggle_tray`, `drawn_icons`, `current_draw_key`, `take_tray`, `tray_leave`, `rehover`, `wheel_volume`, `on_tray` | 240 |
+| `paint.rs` | `follow_setting`, `present`, `ink_of`, `strip_line`, `rect_f`, `glyph_quads`, `TrayPaint`, `tray_icon_quads`, `plate_quad`, `paint` (111, one helper per element group), `TIP_GAP` | 300 |
+| `platform.rs` | `tick_ms`, `double_click_ms`, `open_start`, `start_is_front`, `close_start`, `open_power_menu`, `set_timer`, `post_to_app`, `kill_timer`, `arm_clock` | 70 |
+
+`tray/host.rs` (1054 + 472 tests) → `tray/host/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | constants and statics, `guarded`, `end_session`, `wide`, `hwnd_of`, `raw`, `pid_of`, `process_alive`, `process_has_ended`, `Options`, `Counters`, `Shared`, `HostHandle` + impl, `EndedOnDrop`, `spawn`, `Watch`, `State`, `with_state`, `bump` | 300 |
+| `steps.rs` | trait `Steps`, `run_steps`, `needs_raise`, `RaiseLimiter`, `RebroadcastGate`, `broadcast_target` | 110 |
+| `forward.rs` | `SendMode`, `ForwardPlan`, `MAX_FORWARD_DEPTH`, `Payload`, `forward_plan`, `DepthGuard`, `FORWARD_LOG`, `forward`, `on_copydata`, `note_parse_error`, `handle_packet` | 190 |
+| `win32.rs` | `Win32Steps` + `Steps` impl (`create` (87) split: class, window, announce), `find_explorer_tray`, `explorer_tray_not`, `first_tray`, `raise_to_top`, `raise_if_needed`, the WinEvent constants, `reorder_event`, `taskbar_created`, `broadcast_taskbar_created`, `on_taskbar_created`, `on_restart_timer` | 300 |
+| `messages.rs` | `watch_process`, `unwatch_process`, `end_watch`, `on_process_ended`, `on_other`, `WM_APP_TEST_PANIC`, `handle_message` | 150 |
+
+#### Package G: `dbb-taskbar` `os/windows/run.rs`, `sweep.rs`, `reactor.rs`; `dbb-shell` `appbar.rs`
+
+These are the files the other agent edits. Re-measure them at the start and map new items by their neighbours.
+
+`os/windows/run.rs` (1230 + 72 tests) → `os/windows/run/`:
+
+| file | content | ≈ lines |
+|---|---|---:|
+| `mod.rs` | constants, `Flow`, `StartResult`, `retries_start`, `retries_restore`, `unanswered_after`, `START_RETRY_STEPS_MS`, `StartBackoff`, `Ctx`, `QUIT_GRACE_MS`, `set_exit_error`, `kill_timer`, `post`, `post_with`, `defer`, `pop_deferred` | 230 |
+| `ui.rs` | `impl Ctx`: `start_ui`, `spawn_ui`, `ui_exited`, `after_ui_exit`, `respawn_if_due`, `give_up`, `release_hotkey`, `undo_tray_hosting`, `remove_stale_bars`, `stop_ui`, `maybe_hang_check`, `kill_ui`, `handle_ui` | 220 |
+| `lifecycle.rs` | `impl Ctx`: `new`, `layout_changed`, `reveal_taskbar`, `foreground_changed`, `set_fg_hook`, `quiesce`, `restore_taskbar`, `spawn_watchdog`, `watchdog_exited`, `publish`, `arm_debug_fault`, `begin`, `try_start`, `resync`, `set_hook_mode`, `set_wait_pid`, `shutdown` | 340 |
+| `dispatch.rs` | `impl Ctx`: `handle`, `apply`; `dispatch`, `dispatch_ui`, `pop_ui`, `run_deferred` | 190 |
+| `window.rs` | `log_setting_change`, `fire_debug_fault`, `wndproc`, `win_event_proc`, `foreground_event_proc`, `create_window`, `allow_messages`, `register_message` | 210 |
+| `message_loop.rs` | `wait_handles`, `wait`, `pump`, `message_loop`, `run`, `teardown`, `request_quit` | 140 |
+
+`sweep.rs` (634 + 949 tests, growing) → `sweep/`: `mod.rs` (`StateStore`, `FileStore` + impls, `Identity`, `Started`,
+`SweepOutcome`, `SweepReport`, `RestoreReport`, `on_off`; 210), `restore.rs` (`restore_taskbars`,
+`restore_from_store`, `restore_with_wait`, `WatchdogOutcome`, `watchdog_restore`, `AppBarRestore`,
+`end_session_restore`; 220), `guard.rs` (`Guard` + impl, `sweep_inner` (98) split into check, hide and focus
+steps; 300). Tests: `tests/mod.rs` (`Ev`, `Win`, `World`, `world`, `FakeShell`, `FakeStore`, `start`, `take`,
+`count`, `pos`, `put_file`, `add_taskbar`, `watchdog`; 200), `tests/guard.rs` (the sweep and guard tests, from
+`state_file_is_written_before_the_first_change` to `fight_breaker_backs_off`; 270), `tests/restore.rs` (the
+`restore_*`, `guard_restore_*` and `persisted_*` tests; 250), `tests/end_session.rs` (the `watchdog_*`,
+`end_session_*`, `a_failed_read_*`, `restore_with_an_unanswered_get_state_*` and `file_store_*` tests; 280). A new
+test goes to the file of its name prefix.
+
+`reactor.rs` (344 + 942 tests) keeps its code. Tests: `reactor/tests/mod.rs` (`World`, `flush`, `FakeShell`,
+`FakeStore`, `world`, `reactor`, `all_hidden`; 130), `tests/sweeps.rs` (from `start_requests_one_sweep_...` to
+`incomplete_restore_is_an_error_...`; 350), `tests/reveal.rs` (`hidden_guard` and the reveal and focus tests up to
+`explorer_restarting_ends_a_reveal`; 300), `tests/ui_wait.rs` (`waiting_guard` and the tests after it; 130).
+
+`appbar.rs` (567 + 293 tests) → `appbar/`: `mod.rs` (the pure rules `cut` … `strip_reserved`, `call`, `Placed`,
+`AppBar` + impl, `data`, `explorer_hung`, `remove_all_bounded`, `activate`, `window_pos_changed`, `notify`; 400),
+`relayout.rs` (`gate`, `RELAYOUT_STEPS_MS`, `RelayoutStep`, `RelayoutBackoff`, `probe_explorer`, `Stall`,
+`WORK_AREA_CHECK_MS`, `WorkAreaCheck`, `WORK_AREA_CHECK`, `check_work_area_reserved`; 170).
+
+#### Package H: `dbb-win` `backdrop/{mirror, feed, win_events}.rs`, `backdrop/share/ring.rs`
+
+`backdrop/mirror.rs` (869 + 258) → `backdrop/mirror/`: `mod.rs` (constants, `is_resize`, `Need`, `need_of`,
+`Tracking`, `FeedConfig`, `TrackerSpec`, `JobSpec`, `JobDone`, `FeedBox`, `WatcherBox`, `Job`, `feed_may_go_live`,
+`Unposted`, `ThumbnailMirror`, `Default`, `impl ThumbnailMirror`: `new`, the getters, `stop_feed`,
+`end_feed_keeping_device`, `set_window_size`, `hooks`, `post`, `retry_unposted`, `post_now`, `stack_under_glass`;
+400), `start.rs` (`impl ThumbnailMirror`: `ensure_job`, `spawn`, `poll_start`, `wait_start`, `adopt`, `adopt_feed`,
+`settle_parked_feed`, `adopt_tracking`, `start_inner`, `stop_in_background`, `start_async`; `end_pieces`, `run_job`,
+`start_tracking`, `finish_stop_in_background`; 340), `source.rs` (`BackdropSource for ThumbnailMirror`, `Drop`; 150).
+
+`backdrop/feed.rs` (763 + 50) → `backdrop/feed/`: `mod.rs` (`POOL_BUFFERS`, `Steps`, `FeedKeep`, `FeedParams`,
+`Target`, `Shared`, `Fit`, `frame_fit`, `WindowFeed`, `impl WindowFeed` except `start`, `Drop`; 330), `start.rs`
+(`WindowFeed::start` (134) split into stages; 160), `handler.rs` (`Handler`, `Held`, `held_is_current`,
+`HandlerCell` and its `Send` / `Sync` impls, `impl Handler`; 330).
+
+`backdrop/win_events.rs` (718 + 295) → `backdrop/win_events/`: `mod.rs` (`Scope`, `Follow`, `FOREGROUND_RANGES`,
+`thread_scope`, `follow_window`, `unhook_all`, `CALLBACKS`, `callback_slot`, `count_callback`, `callback_counts`,
+`is_top_level`, `classify`, the `WM_*` and quit constants, `post_command`, `quit_retry_wanted`, `WinEventWatcher` +
+impl + `Drop`; 300), `kind.rs` (`Kind`, the `EVENT_*` / `OBJID_*` / `WINEVENT_*` constants, `ALL_RANGES`,
+`WM_EVENT_BASE`, `impl Kind`, `Event`, `EventStats`, `Handler`; 170), `threads.rs` (`shared_thread` (88) and
+`hook_thread` (102), each split into setup, loop body and teardown; 230). Test `what_idle_hook_threads_cost` (134):
+helpers for the setup and the per-thread measurement.
+
+`backdrop/share/ring.rs` (490 + 146): split `make_slot` (88) into texture, shared handle and fence steps. The file
+grows to about 495, so move `GpuFrame` (+ `Debug`, impl, `Drop`) to `ring/frame.rs` (75) with `git mv ring.rs
+ring/mod.rs`, re-exported at its old path (420 left).
+
+#### Package I: `dbb-win` `network.rs`, `text.rs`, `tray/payload.rs`, `frame_clock.rs`, `audio.rs`, examples, `glyph/tests.rs`
+
+`network.rs` (933 + 385) → `network/`: `mod.rs` (`Job`, `Service`, the statics, `lock`, `state`, `start`, `stop`,
+`set_wanted`, `publish`, `running`, `send`, `scan`, `scan_done`, `connect`, `NetworkEvents` and its two COM impls, the
+re-exports of the public types; 200), `state.rs` (`MAX_NETWORKS`, `Connectivity`, `Kind`, `WifiNetwork`, `Attempt`,
+`State` + impls, `bars`, `connectivity_of`, `classify`, `Candidate`, `pick`, `arrange`, `guid_string`, `ssid_text`,
+`Wake`, `wake_for`, `resolve`, `attempt_done`, `attempt_failed`; 250), `wlan.rs` (`Backup`, `Wlan` + `Drop`s; 190),
+`core.rs` (`Core` + `Drop`, `adapter_types`, trait `Backend`, `System`, `Backend for System`, `run`, `worker`; 300).
+
+`text.rs` (622 + 190) → `text/`: `mod.rs` (constants, `Face`, `Weight`, the font files (fix the `include_bytes!`
+paths), `mono_family`, `mono_available`, `load_mono`, `Shadow`, `TextStyle`, `TextImage`, `ShadowImage`,
+`TextMetrics`, `TextError`, `measure`, `rasterize`; 320), `gdi.rs` (`Dc`, `Owned`, `Selection` and their `Drop`s,
+`create_font_in`, `create_font`, `Context` + impl, `GDI_TEXT`; 150), `layout.rs` (`Layout`, `layout`, `trim_cut`;
+80), `shadow.rs` (`white_with_alpha`, `shadow_image`, `gaussian_kernel`, `blur_axis`; 75).
+
+`tray/payload.rs` (530 + 257) → `tray/payload/`: `mod.rs` (375), `synth.rs` (today's `pub mod synth { }`, still
+`pub mod synth;`; 150).
+
+`frame_clock.rs` (574 + 198) → `frame_clock/`: `mod.rs` (constants, `FrameClockOptions`, `Frame`, `Stats`, `Shared`,
+`FrameClock` + impl + `Drop`; 290), `pacing.rs` (`PeriodEstimator`, `Pacer`, `RunCount`, `post_delay_100ns`,
+`AckState`, `ack_state`; 140), `thread.rs` (`WaitForCompositorClock`, `compositor_clock_wait`, `ThreadContext`,
+`wait_delay`, `clock_thread` (107) split into setup, one wait-and-post step, teardown; 160).
+
+`audio.rs` (518 + 144) → `audio/`: `mod.rs` (`Device`, `State`, `Job`, `Service`, `Shared`, the statics, `lock`,
+`state`, `start`, `stop`, `running`, `submit`, `set_volume`, `set_muted`, `DeviceEvents`, `VolumeEvents` and their COM
+impls; 270), `core.rs` (`Endpoint`, `Core` + `Drop`, `coalesce`, `worker`, `device_id`, `friendly_name`; 250).
+
+Function splits: `examples/comp_glass.rs` `run` (176), `examples/frame_clock.rs` `main` (94); test
+`glyph/tests.rs` `writes_the_glyph_sheet` (125).
+
+#### Package J: `dbb-glass` and `glass-lab`
+
+`blur.rs` (688 + 75) → `blur/`: `mod.rs` (constants, `supported_decimation`, `max_sigma_px`, `pad_px`,
+`source_reads`, `SLOT_*`, `Kernel`, `discrete_weights`, `BlurPass`, `BlurPipeline` (fix the `include_str!` path),
+re-exports; 180), `plan.rs` (`RegionUpdate`, `UNIFORM_WORDS`, `PassGeometry`, `pack_head`, `pack_linear`,
+`pack_downsample`, `Shape`, `TargetSizes`, `PassPlan`, `ChainPlan`, `plan_chain`, `span_writes`; 200), `chain.rs`
+(`BlurChain` + impl, `build` (81) split in two; 310). Every `pub` path under `dbb_glass::blur::` stays.
+
+`scene/prepare.rs` (515): `build_glass`, `create_glass`, `dest_binding`, `write_glass_uniforms` move to a new
+`scene/glass.rs` (165; `mod glass;` in `scene/mod.rs`, which J owns).
+
+`scene/plan/tests.rs` (528) → `scene/plan/tests/mod.rs` (helpers and the tests up to
+`independent_blurs_go_first`; 340) and `tests/footprint.rs` (the `footprint_*`, `overlay_glass_*` and
+`a_glass_that_reads_the_backdrop_*` tests; 190).
+
+`tests/scene/support.rs` (549) → `tests/scene/support/`: `mod.rs` (constants, `Ctx` + impl, `make_backdrop`,
+`view_of`, `glass`, `pair`, explicit `pub use` of the two children; 230), `layout.rs` (`QuadSpec`, `Spec`, `Layout` +
+impl, `quad_of`, `MAGENTA`, `WHITE`, `flat`, `textured`, `BAND_QUAD`, `checker`, `icon`, `dock`, `sandwich`; 200),
+`pixels.rs` (`differing`, `max_diff`, `over_on_cpu`, `LayerStats`, `layer_stats`, `crop`, `px`, `inside`,
+`paint_rect`, `paint_checker`, `MAGENTA8`, `check_zone`, `solid_image`; 120).
+
+Function splits: `scene::plan::plan` (130: one helper per phase), `params/pack.rs` `pack` (104: one helper per group
+of `vec4`s, same write order), `params/resolve.rs` `resolve` (81), `renderer.rs` `with_pipelines` (81),
+`examples/render_png.rs` `main` (82); test `tests/scene/images.rs` `quad_changes_cost_what_the_dirty_table_says` (157).
+glass-lab: `checks/edge.rs` `run` (195), `bench/single.rs` `run` (139), `bench/layers.rs` `run_layers` (137),
+`checks/look/sweep.rs` `appearance_sweep` (112), `layers_demo/verify.rs` `check_scene` (104),
+`layers_demo/layout.rs` `populate` (100), `main.rs` `run` (96), `bench/mod.rs` `measure_timed` (92). The printed
+tables and verdict lines stay the same byte for byte.
+
+#### Package K: `glass-preview`, `dbb-settings`, `dbb-config`, `dbb`
+
+`tools/glass-preview/src/panel.rs` (520) → `panel/`: `mod.rs` (`Action`, the stats structs, `READ_ONLY_KEYS`,
+`PanelOut`, `show`; 170), `stats.rs` (`stats_block` (109) split by block, `backdrop_block`; 170), `controls.rs`
+(`switches` (105) split by group, `demo_block`, `buttons`, `slider`, `ms`; 200).
+
+glass-preview function splits: `running/selftest/snapshot_files.rs` `finish_snapshot_frozen` (174), `click_check.rs`
+`run` (119), `running/panel_window.rs` `render_panel` (118), `running/startup.rs` `new` (116), `running/bubble.rs`
+`draw_bubble` (112) and `input_event` (81), `running/selftest/drop_test.rs` `collect_drop_run` (102) and
+`finish_drop_test` (93), `running/selftest/click.rs` `on_click_check_done` (98), `running/selftest/snapshot_checks.rs`
+`check_demo` (84). Files that pass 500 after the split move the new helpers to a sibling file in the same folder.
+
+`crates/dbb-settings/src/app.rs` (627, no tests) → `app/`: `mod.rs` (`UserEvent`, `WRITE_DELAY`, `RELOAD_DELAY`,
+`App` + its two impls, `Running`; 190), `running.rs` (`impl Running`: `new` (107, split into window, settings and
+preview stages), `start_wallpaper`, `check_monitor`, `window_event`, `close`, `user_event`, `update_preview`, `due`,
+`render`; 300), `actions.rs` (`impl Running`: `select`, `set_status`, `perform`, `change`, `flush`, `reload`,
+`apply_look`, `open_settings_file`, `reset`, `pick_program`, `pin_program`; 220). Function split: `ui/dropdown.rs`
+`show` (153).
+
+Function splits: `dbb-config/src/json.rs` `parse` (82), `dbb/src/diag.rs` `report` (99).
+
+### Work packages and waves
+
+| pkg | wave | owns (files and the folders they become) | crates checked |
+|---|---|---|---|
+| **T** tests out | 1 | every file with an inline `mod tests { }` in `crates/` and `tools/` (202) and the new `tests.rs` files; `cargo fmt` of the 9 crates | all 9: `dbb`, `dbb-config`, `dbb-glass`, `dbb-settings`, `dbb-shell`, `dbb-taskbar`, `dbb-win`, `glass-lab`, `glass-preview` |
+| **A** app | 2 | `dbb-shell/src/{app.rs, menus.rs}` | `dbb-shell` |
+| **C** glass window | 2 | `dbb-shell/src/glass_window/{mod.rs, gpu.rs, refraction.rs}`, new `draw.rs` | `dbb-shell` |
+| **H** backdrop | 2 | `dbb-win/src/backdrop/{mirror.rs, feed.rs, win_events.rs}`, `backdrop/share/ring.rs` | `dbb-win`, then `cargo check --workspace --all-targets` |
+| **J** glass | 2 | `crates/dbb-glass/**` (the files listed), `tools/glass-lab/src/**` (the functions listed) | `dbb-glass`, `glass-lab`, PNG check, `cargo doc -p dbb-glass --no-deps` with `RUSTDOCFLAGS=-D warnings`, then `cargo check --workspace --all-targets` |
+| **B** dock | 3 | `dbb-shell/src/dock/{ui.rs, input.rs}`, `dbb-shell/src/menu/{paint.rs, layout.rs}` | `dbb-shell` |
+| **D** popup, apps | 3 | `dbb-shell/src/popup/mod.rs` (+ new children), `dbb-shell/src/apps/{hook.rs, identity.rs}` | `dbb-shell` |
+| **I** dbb-win rest | 3 | `dbb-win/src/{network.rs, text.rs, frame_clock.rs, audio.rs}`, `dbb-win/src/tray/payload.rs`, `dbb-win/examples/{comp_glass.rs, frame_clock.rs}`, `dbb-win/src/glyph/tests.rs` | `dbb-win`, then `cargo check --workspace --all-targets` |
+| **K** tools and small crates | 3 | `tools/glass-preview/src/**` (the files listed), `crates/dbb-settings/src/{app.rs, ui/dropdown.rs}`, `crates/dbb-config/src/json.rs`, `crates/dbb/src/diag.rs` | `glass-preview`, `dbb-settings`, `dbb-config`, `dbb`, then `cargo check --workspace --all-targets` |
+| **E** popovers, compose | 4 | `dbb-shell/src/popover/{calendar.rs, volume.rs, network.rs, tray.rs}`, `dbb-shell/src/top_bar/compose.rs` | `dbb-shell` |
+| **F** bars, tray host | 4 | `dbb-shell/src/top_bar/bars.rs`, `dbb-shell/src/tray/host.rs` | `dbb-shell` |
+| **G** taskbar | 4 | `dbb-taskbar/src/{sweep.rs, reactor.rs, os/windows/run.rs}`, `dbb-shell/src/appbar.rs` | `dbb-taskbar`, `dbb-shell`, then `cargo check --workspace --all-targets` |
+| **Z** final | 5 | `crates/dbb-glass/README.md`, `tools/glass-lab/README.md`, `tools/glass-preview/README.md` ("Files" sections only), this section's status line | the final check below |
+
+Why this order:
+
+- T touches 202 files in every crate, so it runs alone. It goes first, so every later split works on code-only
+  files and the test counts are taken once.
+- Every split keeps the old paths (re-exports in the module root), so no package depends on another one's moved
+  items. The waves only keep the files disjoint and the load even (about 2,000 to 3,300 moved lines per package).
+- No package edits a `lib.rs`, `main.rs` or a parent `mod.rs` it does not own. The only module roots edited are
+  `glass_window/mod.rs` (C), `popup/mod.rs` (D) and `dbb-glass/src/scene/mod.rs` (J), one package each.
+- G holds the files the other agent is editing, so it runs last among the splits. Its agent starts from that work
+  merged.
+- Upstream crates (`dbb-glass`, `dbb-win`, `dbb-taskbar`) end with a workspace `cargo check`, so a path that a
+  downstream crate or `spikes/live-backdrop` uses cannot break unseen.
+
+**Package T in detail.** Preconditions: the release is out, the other agent's work is committed, `git status` is
+clean. Then:
+
+1. For each of the 9 crates: save the test list (below) to `target\style-pass\tests-<crate>-before.txt`, and run
+   `cargo clippy -p <crate> --all-targets`. A crate that warns before the pass: stop and report.
+2. `cargo fmt -p <crate>` for each of the 9 crates (never `--all`: that would format `spikes/`); commit
+   `style(<crate>): cargo fmt` where it changed anything.
+3. A throwaway script in the agent's scratchpad (not committed): for every `.rs` file, find the top-level
+   `#[cfg(test)] mod tests {` (or `pub(crate) mod tests {`, as in `actions/lnk.rs`) and its matching brace, write the
+   body without one indent level to `<folder>/<stem>/tests.rs` (`<folder>/tests.rs` for `mod.rs`, `lib.rs`,
+   `main.rs`), and leave `#[cfg(test)] mod tests;` (same visibility, same outer attributes) in its place. Inner
+   attributes (`#![allow(..)]`) stay first in the new file. Nested modules (`mod fake_explorer` in `tray/host.rs`)
+   move with the body. Only the 4 files that already use `mod tests;` are left alone.
+4. `cargo fmt -p`, `cargo check -p`, then the per-package check for each crate. The test lists must be **equal**
+   to the before lists, full names included (the module paths do not change).
+5. One commit per crate: `test(<crate>): move unit tests into tests.rs files`.
+
+### The check per package
+
+At the start, in the package's worktree, before any edit: save the test list of each crate the package touches. At the
+end, once:
+
+```powershell
+# Test names of one crate, module path stripped (splits of test files change the path, not the name);
+# doc tests are counted, since their names hold line numbers.
+function Save-TestList([string]$crate, [string]$file) {
+  cmd /c "start /low /b /wait cargo test -p $crate -j 2 -- --list" 2>$null |
+    Where-Object { $_ -match ': test$' } |
+    ForEach-Object { if ($_ -match ' - ') { 'doctest' } else { ($_ -replace ': test$', '') -replace '^.*::', '' } } |
+    Sort-Object | Set-Content $file
+}
+$s = 'target\style-pass'; New-Item -ItemType Directory -Force $s | Out-Null
+foreach ($c in $crates) {                                    # the package's crates, from the table
+  cmd /c "start /low /b /wait cargo fmt -p $c --check"       # prints nothing
+  cmd /c "start /low /b /wait cargo clippy -p $c --all-targets -j 2"   # 0 warnings
+  cmd /c "start /low /b /wait cargo test -p $c -j 2"         # all pass
+  Save-TestList $c "$s\tests-$c-after.txt"
+  Compare-Object (Get-Content "$s\tests-$c-before.txt") (Get-Content "$s\tests-$c-after.txt")   # prints nothing
+}
+# Limits on the package's files (fnlen.py below, saved in the agent's scratchpad):
+Get-ChildItem crates,tools -Recurse -Filter *.rs | Where-Object FullName -notmatch '\\target\\' |
+  Where-Object { (Get-Content $_.FullName | Measure-Object -Line).Lines -gt 500 } | ForEach-Object FullName
+python -I <scratchpad>\fnlen.py
+```
+
+The line and function lists may still name files of packages that have not run yet, but none of this package's
+files. GPU tests (`dbb-glass`, `dbb-shell` `glass_window`) need the owner's adapter, as today.
+
+**PNG check** (package J only, the hash function of "Migration plan", check P): before the first edit, run the three
+glass-lab runs into `target\style-pass\png-before\out`; at the end, into `target\style-pass\png-after\out`;
+`Compare-Object` of the two hash lists prints nothing. `target\restructure-baseline\nondeterministic.txt` lists no file
+today, so every PNG must match.
+
+`fnlen.py` (rough: counts braces outside comments, strings and chars; run from the repo root):
+
+```python
+# fnlen.py [LIMIT]: functions longer than LIMIT lines (default 80) in crates/ and tools/, longest first.
+import os, re, sys
+
+LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 80
+FN = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+"\w+")\s+)*fn\s+(\w+)')
+TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|\'(?:\\.|[^\\\'\n])\'|[{}\n]', re.S)
+found = []
+for base in ("crates", "tools"):
+    for folder, _, files in os.walk(base):
+        if "target" in folder.split(os.sep):
+            continue
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(folder, name)
+            text = open(path, encoding="utf-8").read()
+            depth, starts = 0, [0]  # starts[i]: brace depth at the start of line i + 1
+            for m in TOKEN.finditer(text):
+                t = m.group(0)
+                if t == "{":
+                    depth += 1
+                elif t == "}":
+                    depth -= 1
+                else:
+                    starts.extend([depth] * t.count("\n"))
+            lines = text.split("\n")
+            test_from = next((i for i, l in enumerate(lines) if re.match(r"\s*(pub(\(crate\))? )?mod tests\b", l)), len(lines))
+            is_test = name == "tests.rs" or os.sep + "tests" + os.sep in path
+            for i, line in enumerate(lines):
+                m = FN.match(line)
+                if not m:
+                    continue
+                d, opened = starts[i], False
+                for k in range(i + 1, len(starts)):
+                    opened = opened or starts[k] > d
+                    if opened and starts[k] <= d:
+                        if k - i > LIMIT:
+                            kind = "test" if is_test or i > test_from else "code"
+                            found.append((k - i, kind, f"{path}:{i + 1}", m.group(1)))
+                        break
+                    if not opened and lines[k - 1].rstrip().endswith(";"):
+                        break
+for n, kind, where, fn in sorted(found, reverse=True):
+    print(f"{n:4} {kind} {where} {fn}")
+print(f"{len(found)} functions over {LIMIT} lines")
+```
+
+### Final check (package Z, on `main` after wave 4)
+
+```powershell
+foreach ($c in 'dbb','dbb-config','dbb-glass','dbb-settings','dbb-shell','dbb-taskbar','dbb-win','glass-lab','glass-preview') {
+  cmd /c "start /low /b /wait cargo fmt -p $c --check"
+}
+cmd /c "start /low /b /wait cargo test --workspace -j 2"
+cmd /c "start /low /b /wait cargo clippy --workspace --all-targets -j 2"
+# The test lists of all 9 crates equal T's before lists (Save-TestList, module paths stripped on both sides).
+# PNG check as in package J, against J's png-before hashes.
+# No file over 500 lines:
+$over = Get-ChildItem crates,tools -Recurse -Filter *.rs | Where-Object FullName -notmatch '\\target\\' |
+  ForEach-Object { [pscustomobject]@{ Lines = (Get-Content $_.FullName | Measure-Object -Line).Lines; File = $_.FullName } } |
+  Where-Object Lines -gt 500 | Sort-Object Lines -Descending
+if ($over) { $over | Format-Table -AutoSize; "FAIL: $(@($over).Count) files over 500 lines" } else { 'OK: no file over 500 lines' }
+python -I <scratchpad>\fnlen.py 80     # only test functions of 120 lines or less, and the exceptions a package reported
+python -I <scratchpad>\fnlen.py 120    # 0 functions
+git status --short                     # clean
+```
+
+`spikes/live-backdrop` is in the workspace and is checked by the two workspace commands, unchanged. Desktop
+self-tests are not needed for moves; one normal start of the shell by the owner (bars, dock, taskbar hidden and given
+back on exit) is the smoke test, when the owner is at the PC.
+
+### Risks and open questions
+
+- **Owner decision: worktrees.** The plan assumes one worktree per running package with its own `target/`. The
+  alternative (a shared `CARGO_TARGET_DIR`) needs an exception to `AGENTS.md`.
+- **Hidden behaviour changes in function splits.** Arm order in window procedures, drop order of guards and early
+  exits are the three ways a "move" changes behaviour. The rules above forbid each; the tests cover the logic, not the
+  window procedures. Package Z's smoke start covers those.
+- **Concurrent work.** T and G touch the files the other agent edits. Both wait until that work is committed; G
+  re-measures and maps new items by their neighbours.
+- **Line counts in this plan are estimates** (blank lines dropped, a few lines of `use` and `//!` per new file). A
+  file that lands over 500 moves its last group to a sibling, as `ring.rs` does in H.
+- **Git history.** `git mv foo.rs foo/mod.rs` keeps history for the part that stays; the moved parts start new
+  history. `git log --follow -M` and `git blame -C` still find their origin.
+- **Docs that cite `file.rs:line`** (design records in `docs/`) go stale. They are dated records; Z does not rewrite
+  them.
+- **Recommended over the limit: none.** Every file over 500 has a split above. Left as they are because they are
+  under 500: `backdrop/win_event_hub.rs` (498), `params/tests.rs` (494), `backdrop/share/ring.rs` until its split.
