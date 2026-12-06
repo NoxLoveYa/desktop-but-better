@@ -89,6 +89,16 @@ pub fn report(why: &str) {
 }
 
 fn process(why: &str) {
+    if !log_counters(why) {
+        return;
+    }
+    let (private, image, mapped, groups) = scan_regions();
+    log_heaps(why);
+    log_regions(why, private, image, mapped, groups);
+}
+
+/// The process counters line. False when the call failed.
+fn log_counters(why: &str) -> bool {
     let mut c = PROCESS_MEMORY_COUNTERS_EX {
         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
@@ -105,7 +115,7 @@ fn process(why: &str) {
     .is_ok();
     if !ok {
         log::warn!("trace mem {why}: GetProcessMemoryInfo failed");
-        return;
+        return false;
     }
     log::info!(
         "trace mem {why}: private {} working set {} (peak {}) pagefile {}",
@@ -114,9 +124,13 @@ fn process(why: &str) {
         mb(c.PeakWorkingSetSize as u64),
         mb(c.PagefileUsage as u64)
     );
+    true
+}
 
-    // The committed regions, grouped by allocation: private ones are the process's own memory (the Rust heap, the
-    // driver's, wgpu's blocks), image ones are DLLs (mostly shared), mapped ones are sections.
+/// The committed regions, grouped by allocation: private ones are the process's own memory (the Rust heap, the
+/// driver's, wgpu's blocks), image ones are DLLs (mostly shared), mapped ones are sections. Returns the private, image
+/// and mapped totals and the per-allocation (committed, reserved) sizes.
+fn scan_regions() -> (u64, u64, u64, BTreeMap<usize, (u64, u64)>) {
     let (mut private, mut image, mut mapped) = (0u64, 0u64, 0u64);
     let mut groups: BTreeMap<usize, (u64, u64)> = BTreeMap::new();
     let mut addr = 0usize;
@@ -151,7 +165,11 @@ fn process(why: &str) {
             break;
         }
     }
-    // The process heaps (the Rust allocator is the default one): allocated by the program against committed by the heap.
+    (private, image, mapped, groups)
+}
+
+/// The process heaps (the Rust allocator is the default one): allocated by the program against committed by the heap.
+fn log_heaps(why: &str) {
     let mut handles = [windows::Win32::Foundation::HANDLE::default(); 64];
     // SAFETY: a plain call filling a live array.
     let n = (unsafe { GetProcessHeaps(&mut handles) } as usize).min(handles.len());
@@ -177,7 +195,16 @@ fn process(why: &str) {
         "trace mem {why}: {} heaps, committed/used: {heap_list}",
         heaps.len()
     );
+}
 
+/// The committed totals and the private regions of 4 MB or more.
+fn log_regions(
+    why: &str,
+    private: u64,
+    image: u64,
+    mapped: u64,
+    groups: BTreeMap<usize, (u64, u64)>,
+) {
     let mut big: Vec<_> = groups
         .into_iter()
         .filter(|(_, (commit, _))| *commit >= 4 << 20)

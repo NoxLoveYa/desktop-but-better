@@ -11,7 +11,7 @@ use dbb_config::{Dock, LabelStyle, LabelWeight};
 use dbb_glass::{Fill, RectF};
 use dbb_win::text::{self, Shadow, TextStyle, Weight};
 
-use super::items::Slot;
+use super::items::{Item, Slot};
 use super::layout::{Frame, Params};
 use crate::bar::scale;
 use crate::glass_window::{GlassWindow, QuadSpec, TextSpec};
@@ -132,78 +132,8 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
     for (i, slot) in d.slots.iter().enumerate() {
         let r = d.frame.rects[i];
         match slot {
-            Slot::Divider => {
-                g.clear_quad(i);
-                g.clear_quad(SLOT_INDICATOR + i);
-                g.clear_image(i);
-                g.set_quad(
-                    SLOT_DIVIDER + i,
-                    QuadSpec {
-                        z: Z_ICON,
-                        rect: r,
-                        radius: 0.0,
-                        fill: colour(ink.rgb, DIVIDER_ALPHA),
-                        image: None,
-                        opacity: 1.0,
-                    },
-                );
-            }
-            Slot::Item(item) => {
-                g.clear_quad(SLOT_DIVIDER + i);
-                let z = if d.raised == Some(i) {
-                    Z_RAISED
-                } else {
-                    Z_ICON
-                };
-                let quad = if d.has_image.get(i).copied().unwrap_or(false) && item.start {
-                    // The glyph is white with its coverage as alpha: the ink tints it, as in the top bar.
-                    QuadSpec {
-                        z,
-                        rect: start_glyph_rect(r),
-                        radius: 0.0,
-                        fill: colour(ink.rgb, 1.0),
-                        image: Some(i),
-                        opacity: 1.0,
-                    }
-                } else if d.has_image.get(i).copied().unwrap_or(false) {
-                    QuadSpec {
-                        z,
-                        rect: r,
-                        radius: 0.0,
-                        fill: Fill::Solid([1.0; 4]),
-                        image: Some(i),
-                        opacity: 1.0,
-                    }
-                } else {
-                    QuadSpec {
-                        z,
-                        rect: r,
-                        radius: r.w * 0.22,
-                        fill: colour(ink.rgb, PLACEHOLDER_ALPHA),
-                        image: None,
-                        opacity: 1.0,
-                    }
-                };
-                g.set_quad(i, quad);
-                if item.running() {
-                    // Under the icon's slot, not under the raised icon: the bar stays on the glass.
-                    let cx = d.frame.slots.left[i] + d.frame.slots.width[i] / 2.0;
-                    let rect = indicator_rect(d.params, d.frame.glass.y, cx, item.foreground());
-                    g.set_quad(
-                        SLOT_INDICATOR + i,
-                        QuadSpec {
-                            z: Z_INDICATOR,
-                            rect,
-                            radius: d.params.indicator_h / 2.0,
-                            fill: indicator_fill(&ink, item.foreground(), item.attention()),
-                            image: None,
-                            opacity: 1.0,
-                        },
-                    );
-                } else {
-                    g.clear_quad(SLOT_INDICATOR + i);
-                }
-            }
+            Slot::Divider => draw_divider(g, i, r, &ink),
+            Slot::Item(item) => draw_item(g, d, i, r, item, &ink),
         }
     }
     for i in d.slots.len()..d.previous {
@@ -211,6 +141,82 @@ pub fn draw(g: &mut GlassWindow, d: &Drawing) {
         g.clear_quad(SLOT_INDICATOR + i);
         g.clear_quad(SLOT_DIVIDER + i);
         g.clear_image(i);
+    }
+}
+
+/// The divider of slot `i`.
+fn draw_divider(g: &mut GlassWindow, i: usize, r: RectF, ink: &Ink) {
+    g.clear_quad(i);
+    g.clear_quad(SLOT_INDICATOR + i);
+    g.clear_image(i);
+    g.set_quad(
+        SLOT_DIVIDER + i,
+        QuadSpec {
+            z: Z_ICON,
+            rect: r,
+            radius: 0.0,
+            fill: colour(ink.rgb, DIVIDER_ALPHA),
+            image: None,
+            opacity: 1.0,
+        },
+    );
+}
+
+/// The icon of slot `i` and its running indicator.
+fn draw_item(g: &mut GlassWindow, d: &Drawing, i: usize, r: RectF, item: &Item, ink: &Ink) {
+    g.clear_quad(SLOT_DIVIDER + i);
+    let z = if d.raised == Some(i) {
+        Z_RAISED
+    } else {
+        Z_ICON
+    };
+    let quad = if d.has_image.get(i).copied().unwrap_or(false) && item.start {
+        // The glyph is white with its coverage as alpha: the ink tints it, as in the top bar.
+        QuadSpec {
+            z,
+            rect: start_glyph_rect(r),
+            radius: 0.0,
+            fill: colour(ink.rgb, 1.0),
+            image: Some(i),
+            opacity: 1.0,
+        }
+    } else if d.has_image.get(i).copied().unwrap_or(false) {
+        QuadSpec {
+            z,
+            rect: r,
+            radius: 0.0,
+            fill: Fill::Solid([1.0; 4]),
+            image: Some(i),
+            opacity: 1.0,
+        }
+    } else {
+        QuadSpec {
+            z,
+            rect: r,
+            radius: r.w * 0.22,
+            fill: colour(ink.rgb, PLACEHOLDER_ALPHA),
+            image: None,
+            opacity: 1.0,
+        }
+    };
+    g.set_quad(i, quad);
+    if item.running() {
+        // Under the icon's slot, not under the raised icon: the bar stays on the glass.
+        let cx = d.frame.slots.left[i] + d.frame.slots.width[i] / 2.0;
+        let rect = indicator_rect(d.params, d.frame.glass.y, cx, item.foreground());
+        g.set_quad(
+            SLOT_INDICATOR + i,
+            QuadSpec {
+                z: Z_INDICATOR,
+                rect,
+                radius: d.params.indicator_h / 2.0,
+                fill: indicator_fill(ink, item.foreground(), item.attention()),
+                image: None,
+                opacity: 1.0,
+            },
+        );
+    } else {
+        g.clear_quad(SLOT_INDICATOR + i);
     }
 }
 

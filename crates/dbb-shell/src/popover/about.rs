@@ -237,39 +237,27 @@ fn styles(dpi: u32) -> (TextStyle, TextStyle, TextStyle, TextStyle) {
     )
 }
 
-impl Content for About {
-    fn max_levels(&self) -> usize {
-        1
-    }
+/// The text of a row: its left edge `inset` in, centred on the row's height. A line is cut where the row ends.
+fn text_at(origin: [f32; 2], inset: f32, r: IRect, h: i32) -> [f32; 2] {
+    [
+        origin[0] + r.x as f32 + inset,
+        origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0,
+    ]
+}
 
-    fn plan(&mut self) -> Vec<Plan> {
-        vec![plan_of(self.glass, self.dpi)]
-    }
-
-    fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
-        if level != 0 {
-            return;
-        }
-        let dpi = self.dpi;
-        let pal = style::palette(look, &self.hc);
-        let origin = [glass.x, glass.y];
-        win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
+impl About {
+    /// The name, the version and the licence.
+    fn paint_head(
+        &self,
+        win: &mut GlassWindow,
+        pal: &style::Palette,
+        origin: [f32; 2],
+        inset: f32,
+        title_style: TextStyle,
+        line_style: TextStyle,
+    ) {
         let measure = self.measure;
-        let (title_style, line_style, label_style, hint_style) = styles(dpi);
-        // The text of a row: its left edge `inset` in, centred on the row's height. A line is cut where the row ends.
-        let inset = px(style::ROW_PAD_X, dpi) as f32;
-        let at = |r: IRect, h: i32| {
-            [
-                origin[0] + r.x as f32 + inset,
-                origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0,
-            ]
-        };
-        let room = (self.layout.title.w - 2 * inset as i32).max(1) as u32;
-        let (title_style, line_style) = (
-            title_style.with_max_width(room),
-            line_style.with_max_width(room),
-        );
-
+        let at = |r: IRect, h: i32| text_at(origin, inset, r, h);
         put_text(
             win,
             TEXT_TITLE,
@@ -294,7 +282,17 @@ impl Content for About {
             at(self.layout.licence, measure("0", &line_style).1),
             pal.dim,
         );
+    }
 
+    /// The line between the head and the links.
+    fn paint_separator(
+        &self,
+        win: &mut GlassWindow,
+        pal: &style::Palette,
+        origin: [f32; 2],
+        inset: f32,
+    ) {
+        let dpi = self.dpi;
         let sep = self.layout.separator;
         let line = IRect {
             x: sep.x + inset as i32,
@@ -313,7 +311,21 @@ impl Content for About {
                 opacity: 1.0,
             },
         );
+    }
 
+    /// The plate of the selected link, and the label and hint of every link.
+    fn paint_links(
+        &self,
+        win: &mut GlassWindow,
+        pal: &style::Palette,
+        origin: [f32; 2],
+        inset: f32,
+        label_style: TextStyle,
+        hint_style: TextStyle,
+    ) {
+        let dpi = self.dpi;
+        let measure = self.measure;
+        let at = |r: IRect, h: i32| text_at(origin, inset, r, h);
         match self.selected {
             Some(i) => win.set_quad(
                 QUAD_PLATE,
@@ -351,6 +363,37 @@ impl Content for About {
             ];
             put_text(win, TEXT_LINK + 2 * i + 1, hint, hint_style, hint_at, dim);
         }
+    }
+}
+
+impl Content for About {
+    fn max_levels(&self) -> usize {
+        1
+    }
+
+    fn plan(&mut self) -> Vec<Plan> {
+        vec![plan_of(self.glass, self.dpi)]
+    }
+
+    fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
+        if level != 0 {
+            return;
+        }
+        let dpi = self.dpi;
+        let pal = style::palette(look, &self.hc);
+        let origin = [glass.x, glass.y];
+        win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
+        let (title_style, line_style, label_style, hint_style) = styles(dpi);
+        let inset = px(style::ROW_PAD_X, dpi) as f32;
+        let room = (self.layout.title.w - 2 * inset as i32).max(1) as u32;
+        let (title_style, line_style) = (
+            title_style.with_max_width(room),
+            line_style.with_max_width(room),
+        );
+
+        self.paint_head(win, &pal, origin, inset, title_style, line_style);
+        self.paint_separator(win, &pal, origin, inset);
+        self.paint_links(win, &pal, origin, inset, label_style, hint_style);
     }
 
     fn event(&mut self, event: Event) -> Reply {

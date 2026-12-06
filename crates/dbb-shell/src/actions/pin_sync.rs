@@ -79,6 +79,18 @@ fn same(a: &Pin, b: &Pin) -> bool {
     x.iter().any(|id| y.contains(id))
 }
 
+/// The Windows pins without repeats, with their keys.
+fn windows_without_repeats(windows: &[Pin]) -> Vec<(String, &Pin)> {
+    let mut win: Vec<(String, &Pin)> = Vec::new();
+    for w in windows {
+        let Some(key) = key_of(w) else { continue };
+        if !win.iter().any(|(_, x)| same(x, w)) {
+            win.push((key, w));
+        }
+    }
+    win
+}
+
 /// Brings `pinned` in line with `windows` (the taskbar's pins in its order) as the module doc says, and updates the
 /// record (`synced`, `unpinned`). `windows` must be what the taskbar really has: an empty list means "nothing pinned".
 pub fn sync(
@@ -89,14 +101,7 @@ pub fn sync(
 ) -> Sync {
     let mut out = Sync::default();
 
-    // The Windows pins without repeats, with their keys.
-    let mut win: Vec<(String, &Pin)> = Vec::new();
-    for w in windows {
-        let Some(key) = key_of(w) else { continue };
-        if !win.iter().any(|(_, x)| same(x, w)) {
-            win.push((key, w));
-        }
-    }
+    let win = windows_without_repeats(windows);
     let first = synced.is_empty();
 
     // What the user and Windows did since the last sync.
@@ -156,22 +161,28 @@ pub fn sync(
     }
 
     if first {
-        let before = pinned.clone();
-        let mut rest = std::mem::take(pinned);
-        let mut ordered = Vec::with_capacity(rest.len());
-        for (_, w) in &wanted {
-            if let Some(i) = rest.iter().position(|d| same(d, w)) {
-                ordered.push(rest.remove(i));
-            }
-        }
-        ordered.extend(rest);
-        out.reordered = ordered.iter().zip(&before).any(|(a, b)| a != b);
-        *pinned = ordered;
+        out.reordered = put_in_windows_order(pinned, &wanted);
     }
 
     *synced = wanted.iter().map(|(k, _)| k.clone()).collect();
     *unpinned = next_unpinned;
     out
+}
+
+/// The first sync: the Windows pins in Windows' order, the dock-only pins after them. Whether the order changed.
+fn put_in_windows_order(pinned: &mut Vec<Pin>, wanted: &[&(String, &Pin)]) -> bool {
+    let before = pinned.clone();
+    let mut rest = std::mem::take(pinned);
+    let mut ordered = Vec::with_capacity(rest.len());
+    for (_, w) in wanted {
+        if let Some(i) = rest.iter().position(|d| same(d, w)) {
+            ordered.push(rest.remove(i));
+        }
+    }
+    ordered.extend(rest);
+    let reordered = ordered.iter().zip(&before).any(|(a, b)| a != b);
+    *pinned = ordered;
+    reordered
 }
 
 /// Where the Windows pin `w` goes in `pinned`: after the dock pin of the nearest earlier Windows pin, else before the

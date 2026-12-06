@@ -151,7 +151,13 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
     out.name = non_empty(name);
     out.args = non_empty(args);
 
-    // Extra data blocks until the terminal block (size below 4).
+    read_blocks(b, pos, &mut out);
+    Some(out)
+}
+
+/// The extra data blocks from `pos` until the terminal block (size below 4): the environment block's target when the
+/// link has none, and the AUMID of the property store.
+fn read_blocks(b: &[u8], mut pos: usize, out: &mut ParsedLink) {
     while let Some(size) = u32_at(b, pos) {
         let size = size as usize;
         if size < 4 {
@@ -175,7 +181,6 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
         }
         pos += size;
     }
-    Some(out)
 }
 
 /// The UTF-16 text runs of `list` with the byte offset each starts at, at either byte parity (the shell items are not
