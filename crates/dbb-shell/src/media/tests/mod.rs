@@ -58,31 +58,43 @@ fn media() -> Media {
 fn the_worker_is_told_the_shown_session_once_per_change() {
     let mut m = media();
     let s = state(vec![playing(1, 10)], None);
-    let first = m.update(s.clone(), vec![], 100);
+    let first = m.update(s.clone(), 100);
     assert!(first.update.changed);
     assert_eq!(first.shown, Some(Some(1)));
-    let again = m.update(s, vec![], 200);
+    let again = m.update(s, 200);
     assert!(!again.update.changed, "the same state changes nothing");
     assert_eq!(again.shown, None, "and the worker is not told again");
-    let other = m.update(
-        state(vec![playing(1, 10), playing(2, 50)], None),
-        vec![],
-        300,
-    );
+    let other = m.update(state(vec![playing(1, 10), playing(2, 50)], None), 300);
     assert!(other.update.changed);
     assert_eq!(other.shown, Some(Some(2)));
 }
 
 #[test]
+fn a_change_of_the_running_apps_is_reported_once_by_the_next_update() {
+    let mut m = media();
+    let app = RunningApp {
+        id: AppId::from_path("c:\\a.exe").unwrap(),
+    };
+    m.update(state(vec![], None), 0);
+    m.set_apps(vec![app.clone()]);
+    assert!(m.update(state(vec![], None), 10).update.changed);
+    m.set_apps(vec![app]);
+    assert!(
+        !m.update(state(vec![], None), 20).update.changed,
+        "the same apps change nothing"
+    );
+}
+
+#[test]
 fn a_session_that_left_is_not_shown_to_the_worker_but_stays_on_the_bar_for_the_grace() {
     let mut m = media();
-    m.update(state(vec![playing(1, 10)], None), vec![], 100);
-    let gone = m.update(state(vec![], None), vec![], 200);
+    m.update(state(vec![playing(1, 10)], None), 100);
+    let gone = m.update(state(vec![], None), 200);
     assert_eq!(gone.shown, Some(None), "no timeline or large cover for it");
     assert_eq!(gone.update.wake_in, Some(GRACE_MS as u32));
     assert!(gone.update.changed);
     assert!(m.chooser.view().is_some_and(|v| !v.live));
-    let later = m.update(state(vec![], None), vec![], 200 + GRACE_MS);
+    let later = m.update(state(vec![], None), 200 + GRACE_MS);
     assert!(later.update.changed);
     assert!(m.chooser.view().is_none(), "the item goes");
 }
@@ -90,9 +102,9 @@ fn a_session_that_left_is_not_shown_to_the_worker_but_stays_on_the_bar_for_the_g
 #[test]
 fn an_unavailable_service_shows_nothing_after_the_grace() {
     let mut m = media();
-    m.update(state(vec![playing(1, 10)], None), vec![], 0);
-    m.update(State::default(), vec![], 10);
-    m.update(State::default(), vec![], 10 + GRACE_MS);
+    m.update(state(vec![playing(1, 10)], None), 0);
+    m.update(State::default(), 10);
+    m.update(State::default(), 10 + GRACE_MS);
     assert!(m.chooser.view().is_none());
     assert!(m.others_of_state().is_empty());
 }
@@ -101,7 +113,7 @@ fn an_unavailable_service_shows_nothing_after_the_grace() {
 fn the_other_players_are_everything_but_the_shown_one() {
     let mut m = media();
     let s = state(vec![playing(1, 10), paused(2, 5), playing(3, 20)], None);
-    m.update(s, vec![], 100);
+    m.update(s, 100);
     let ids: Vec<u64> = m.others_of_state().iter().map(|s| s.id).collect();
     assert_eq!(ids, [1, 2], "3 is shown; 1 plays, 2 played earlier");
 }
@@ -109,7 +121,7 @@ fn the_other_players_are_everything_but_the_shown_one() {
 #[test]
 fn a_resolved_name_replaces_the_plain_one() {
     let mut m = media();
-    m.update(state(vec![playing(1, 10)], None), vec![], 0);
+    m.update(state(vec![playing(1, 10)], None), 0);
     let before = m.sources.source("App1.exe");
     assert_eq!(before.name, "App1");
     m.sources

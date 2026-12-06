@@ -5,16 +5,23 @@
 //! The worker starts with the first request and parks on its channel (no timers, no polling); dropping the
 //! [`IconCache`] ends it. Shell calls can be slow (disk, network shortcuts), so nothing on the UI thread waits for them.
 //!
+//! **One cache for the whole app** ([`shared`]): the dock, the popovers, the Alt+Tab cards and the top bars ask the same
+//! cache on the UI thread, so one worker serves them all and an icon read for one is there for the others (a popover
+//! that opens again finds its icons). The worker posts [`WM_APP_ICONS`] once per batch; the app pumps the cache and tells
+//! every user (`App::on_icons`), so no user pumps it.
+//!
 //! UI-thread use:
-//! 1. `let mut icons = IconCache::new(Notify { hwnd, msg })` (the message is the app's own `WM_APP_*`).
-//! 2. `icons.get(&target, px)` while laying out: `Some(image)` when ready, `None` while the first request runs (the
-//!    dock draws a placeholder); the request is made once per key.
-//! 3. On the message: `for key in icons.pump() { ... }` then `icons.image(&key)`; upload with `Alpha::Premultiplied`.
-//! 4. On a DPI change ask for the new size and `icons.retain_px(&[new_px])`.
+//! 1. `let icons = shared();` (`Rc<RefCell<IconCache>>`); or `IconCache::new(Notify { hwnd, msg })` for a cache of one's own.
+//! 2. `icons.borrow_mut().get(&target, px)` while laying out: `Some(image)` when ready, `None` while the first request
+//!    runs (the dock draws a placeholder); the request is made once per key.
+//! 3. On the message the app calls `pump()` and the users draw again, asking `get` once more.
+//! 4. On a DPI change ask for the new size and `icons.forget_px(&[old_px])`.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, VecDeque},
     panic::AssertUnwindSafe,
+    rc::Rc,
     sync::{
         mpsc::{self, RecvTimeoutError, Sender},
         Arc, Mutex,
@@ -35,12 +42,15 @@ use windows::{
             Shell::{
                 IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
             },
-            WindowsAndMessaging::PostMessageW,
+            WindowsAndMessaging::{PostMessageW, WM_APP},
         },
     },
 };
 
 use super::launch::Target;
+
+/// The worker of the [`shared`] cache has results (the message carries no data): `App::on_icons` pumps the cache.
+pub const WM_APP_ICONS: u32 = WM_APP + 0x42;
 
 /// Where the worker posts "results are waiting": the app window and the `WM_APP_*` message that drains them
 /// ([`IconCache::pump`]). The message carries no data and is posted once per batch.
@@ -66,10 +76,6 @@ impl IconKey {
             id: first.file.to_lowercase(),
             px,
         })
-    }
-
-    pub fn px(&self) -> u32 {
-        self.px
     }
 }
 
@@ -157,6 +163,7 @@ impl Cache {
         }
     }
 
+    #[cfg(test)]
     fn ready(&self, key: &IconKey) -> Option<Arc<IconImage>> {
         match self.map.get(key) {
             Some(State::Ready(i)) => Some(i.clone()),
@@ -164,16 +171,9 @@ impl Cache {
         }
     }
 
-    /// Keeps only the listed pixel sizes (DPI change: the old sizes are dead weight).
-    fn retain_px(&mut self, keep: &[u32]) {
-        self.map.retain(|k, _| keep.contains(&k.px));
-    }
-
-    /// Drops the failed entries so that the next `lookup` asks again; returns how many.
-    fn retry_failed(&mut self) -> usize {
-        let before = self.map.len();
-        self.map.retain(|_, s| !matches!(s, State::Failed));
-        before - self.map.len()
+    /// Drops the listed pixel sizes (DPI change: the old sizes are dead weight).
+    fn forget_px(&mut self, gone: &[u32]) {
+        self.map.retain(|k, _| !gone.contains(&k.px));
     }
 }
 
@@ -451,7 +451,7 @@ impl IconCache {
     }
 
     /// The icon of `target` at `px`, or `None` while it is not ready (the first call starts the request; failed
-    /// keys stay `None` until [`Self::retry_failed`]).
+    /// keys stay `None`).
     pub fn get(&mut self, target: &Target, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::new(target, px)?;
         match self.cache.lookup(&key) {
@@ -469,11 +469,6 @@ impl IconCache {
         }
     }
 
-    /// A ready icon by key (after [`Self::pump`]).
-    pub fn image(&self, key: &IconKey) -> Option<Arc<IconImage>> {
-        self.cache.ready(key)
-    }
-
     /// Moves the worker's results into the cache; call on the notify message. Returns the keys that became ready.
     pub fn pump(&mut self) -> Vec<IconKey> {
         let done =
@@ -488,15 +483,24 @@ impl IconCache {
         ready
     }
 
-    /// Keeps only these pixel sizes (call after a DPI change once the new size is requested).
-    pub fn retain_px(&mut self, keep: &[u32]) {
-        self.cache.retain_px(keep);
+    /// Drops these pixel sizes, results and failures (a DPI change: the dock no longer draws them). Sizes of other users
+    /// are not named, so they stay.
+    pub fn forget_px(&mut self, gone: &[u32]) {
+        self.cache.forget_px(gone);
     }
+}
 
-    /// Forgets failures so that the next `get` asks again (apps were installed, a share came back).
-    pub fn retry_failed(&mut self) -> usize {
-        self.cache.retry_failed()
-    }
+thread_local! {
+    /// The app's one cache (UI thread). Made on first use, when the app window exists: the worker posts to it.
+    static SHARED: Rc<RefCell<IconCache>> = Rc::new(RefCell::new(IconCache::new(Notify {
+        hwnd: crate::msgs::app_hwnd(),
+        msg: WM_APP_ICONS,
+    })));
+}
+
+/// The icon cache of the whole app (UI thread). The worker starts with its first request and ends with the thread.
+pub fn shared() -> Rc<RefCell<IconCache>> {
+    SHARED.with(Rc::clone)
 }
 
 #[cfg(test)]

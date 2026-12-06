@@ -106,6 +106,8 @@ pub struct DockUi {
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
     timer_at: Option<Instant>,
+    /// The icon sizes the docks asked the shared cache for at the last `retain_icons`.
+    icon_sizes: Vec<u32>,
 }
 
 /// Does what a click on the Start button asks: the top bar's own paths (the post of `SC_TASKLIST` with the Win key as

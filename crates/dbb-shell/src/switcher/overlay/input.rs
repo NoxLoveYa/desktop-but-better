@@ -1,13 +1,10 @@
 //! What the overlay does with the popup host's events: keys, the pointer, the wheel, the timer.
 
-use super::{redraw, Overlay, Pressed, KEY_COMMIT, KEY_NEXT, KEY_PREV};
+use super::{redraw, Overlay, KEY_COMMIT, KEY_NEXT, KEY_PREV};
 use crate::popup::{Event, Reply};
 use crate::switcher::keys::VK_TAB;
 use crate::switcher::session::Input;
-use crate::window_cards::Hit;
-
-/// Wheel units of one notch.
-const NOTCH: i32 = 120;
+use crate::window_cards::{hover_of, Button, Click, Hit};
 
 impl Overlay {
     pub(super) fn on_event(&mut self, event: Event) -> Reply {
@@ -16,13 +13,17 @@ impl Overlay {
             Event::AltUp => self.apply(Input::Commit),
             Event::Timer => self.apply(Input::Timer),
             Event::MouseMove { x, y } => self.point(x, y),
-            Event::MouseDown { x, y, primary } => self.press(x, y, primary),
-            Event::MouseUp { x, y, primary } => self.release(x, y, primary),
-            Event::MiddleDown { x, y } => self.press(x, y, false),
-            Event::MiddleUp { x, y } => self.release_middle(x, y),
+            Event::MouseDown { x, y, primary } => {
+                self.press(x, y, primary.then_some(Button::Primary))
+            }
+            Event::MouseUp { x, y, primary } => {
+                self.release(x, y, primary.then_some(Button::Primary))
+            }
+            Event::MiddleDown { x, y } => self.press(x, y, Some(Button::Middle)),
+            Event::MiddleUp { x, y } => self.release(x, y, Some(Button::Middle)),
             Event::Wheel { delta, .. } => self.wheel(delta),
             Event::CaptureLost => {
-                self.pressed = None;
+                self.mouse.cancel();
                 Reply::IDLE
             }
             Event::Char(_) => Reply::IDLE,
@@ -53,8 +54,12 @@ impl Overlay {
 
     /// The pointer moved: the card under it is selected and shows its close glyph.
     fn point(&mut self, x: i32, y: i32) -> Reply {
-        let hit = self.hit(x, y);
-        let (hover, close) = (hit.map(|h| h.index), hit.is_some_and(|h| h.close));
+        match self.rest {
+            // The move the window's own appearance caused: not the user's.
+            Some(at) if at == (x, y) => return Reply::IDLE,
+            _ => self.rest = None,
+        }
+        let (hover, close) = hover_of(self.hit(x, y));
         let marks_changed = (hover, close) != (self.hover, self.hover_close);
         self.hover = hover;
         self.hover_close = close;
@@ -71,47 +76,32 @@ impl Overlay {
         moved
     }
 
-    fn press(&mut self, x: i32, y: i32, primary: bool) -> Reply {
-        self.pressed = self.hit(x, y).map(|h| Pressed {
-            index: h.index,
-            close: h.close,
-            primary,
-        });
+    /// A button went down (`None`: a button that picks nothing: the press that waited is forgotten).
+    fn press(&mut self, x: i32, y: i32, button: Option<Button>) -> Reply {
+        match button {
+            Some(b) => self.mouse.press(self.hit(x, y), b),
+            None => self.mouse.cancel(),
+        }
         Reply::IDLE
     }
 
-    /// A click: the release is on the card the press went down on.
-    fn release(&mut self, x: i32, y: i32, primary: bool) -> Reply {
-        let pressed = self.pressed.take();
-        let (Some(p), Some(hit)) = (pressed, self.hit(x, y)) else {
+    /// A release: a click on the card the press went down on switches to it, its glyph or a middle click closes its window.
+    fn release(&mut self, x: i32, y: i32, button: Option<Button>) -> Reply {
+        let hit = self.hit(x, y);
+        let Some(button) = button else {
+            self.mouse.cancel();
             return Reply::IDLE;
         };
-        if !(primary && p.primary) || p.index != hit.index {
-            return Reply::IDLE;
-        }
-        self.apply(if p.close && hit.close {
-            Input::CloseClick(hit.index)
-        } else {
-            Input::Click(hit.index)
-        })
-    }
-
-    /// A middle click closes the card's window.
-    fn release_middle(&mut self, x: i32, y: i32) -> Reply {
-        let pressed = self.pressed.take();
-        match (pressed, self.hit(x, y)) {
-            (Some(p), Some(hit)) if !p.primary && p.index == hit.index => {
-                self.apply(Input::CloseClick(hit.index))
-            }
-            _ => Reply::IDLE,
+        match self.mouse.release(hit, button) {
+            Some(Click::Pick(i)) => self.apply(Input::Click(i)),
+            Some(Click::Close(i)) => self.apply(Input::CloseClick(i)),
+            None => Reply::IDLE,
         }
     }
 
     /// The wheel scrolls by whole rows (a notch is a row), toward the user is down.
     fn wheel(&mut self, delta: i32) -> Reply {
-        self.wheel += delta;
-        let rows = -(self.wheel / NOTCH);
-        self.wheel %= NOTCH;
+        let rows = self.mouse.scroll_rows(delta);
         if rows != 0 && self.layout.scroll(rows) {
             redraw()
         } else {

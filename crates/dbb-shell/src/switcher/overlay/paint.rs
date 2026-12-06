@@ -9,11 +9,10 @@ use dbb_glass::RectF;
 use super::Overlay;
 use crate::apps::{
     icons::{IconCache, IconImage},
-    identity,
     launch::Target,
-    AppId, Hwnd, SwitchEntry,
+    targets::running_target,
+    Hwnd, SwitchEntry,
 };
-use crate::dock::items::target_of;
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style;
 use crate::window_cards::{CardView, Marks, ThumbSource, View};
@@ -80,22 +79,7 @@ fn icon_for(
     let entry = entries.get(i)?;
     let target = targets
         .entry(entry.hwnd)
-        .or_insert_with(|| target_for(&entry.app, entry.hwnd))
+        .or_insert_with(|| running_target(&entry.app, Some(entry.hwnd)))
         .as_ref()?;
     icons.borrow_mut().get(target, px)
-}
-
-/// What an app's icon is drawn from, as the dock does for a running app: its identity, and the image of the window's
-/// process when the identity has no path (an AUMID the apps folder does not list, a process-only identity).
-fn target_for(app: &AppId, hwnd: Hwnd) -> Option<Target> {
-    let mut target = target_of(app);
-    if target.as_ref().is_none_or(|t| t.path.is_none()) {
-        let pid = identity::process_id(windows::Win32::Foundation::HWND(hwnd as *mut _));
-        match (&mut target, identity::image_path(pid)) {
-            (Some(t), path) => t.path = path,
-            (None, Some(path)) => target = Some(Target::from_path(path)),
-            (None, None) => {}
-        }
-    }
-    target
 }

@@ -12,8 +12,7 @@ use super::present::present;
 use super::{
     select, BarState, FrontView, Gdi, Geometry, GlyphPx, Reading, TopBars, WallpaperRead,
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WALLPAPER_CHANGED, WALLPAPER_READ,
-    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_MEDIA_ICON, WM_APP_TRAY_FRAME,
-    WM_APP_WALLPAPER,
+    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME, WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
 use crate::apps::Model;
@@ -181,7 +180,7 @@ impl TopBars {
         crate::trace::step("top draw");
     }
 
-    /// The names worker resolved some app names ([`super::names::WM_APP_NAMES`]): `true` when the fronts are to be
+    /// The names worker resolved some app names ([`crate::apps::names::WM_APP_NAMES`]): `true` when the fronts are to be
     /// synced again ([`TopBars::sync_fronts`]) so the bars show them.
     pub fn take_names(&mut self) -> bool {
         self.names.take_ready()
@@ -209,7 +208,6 @@ impl TopBars {
     ) {
         match msg {
             WM_APP_TRAY_FRAME => self.on_tray_frame(wp, lp, bars, settings),
-            WM_APP_MEDIA_ICON => self.on_media_icon(bars, settings),
             WM_APP_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_START => {

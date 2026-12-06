@@ -8,6 +8,11 @@
 //! A minimised window whose thumbnail is DWM's no-preview picture (`Thumbnail::is_placeholder`) is hidden; the painter
 //! draws the app icon in its box instead ([`Thumbs::placeholder`]). Asked once per window, again when it is restored or
 //! minimised.
+//!
+//! **No round trip to DWM on a paint that changes nothing.** A thumbnail is placed (its source size asked, its box set)
+//! when it is registered, when its box moves (a list or layout change, a scroll) or when the window's minimised state
+//! changes; a paint after a hover finds it placed already and does nothing. A layer window or a registration that failed
+//! is remembered for the life of the [`Thumbs`] (one popup), so a paint does not try and warn again.
 
 use dbb_win::{
     backdrop::Rect,
@@ -17,6 +22,7 @@ use dbb_win::{
 use windows::Win32::Foundation::HWND;
 
 use super::layout::{fit_thumb, CardsLayout, MAX_VISIBLE};
+use crate::popover::IRect;
 
 /// The window behind one card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,11 +36,37 @@ struct Entry {
     hwnd: isize,
     /// The card it is on now.
     index: usize,
-    /// The minimised state `placeholder` was asked for (`None`: not asked yet).
-    probed: Option<bool>,
+    /// What the thumbnail was placed for (`None`: not yet).
+    placed: Option<Placed>,
     /// The box shows the app icon instead of a thumbnail.
     placeholder: bool,
     thumb: Thumbnail,
+}
+
+/// What a thumbnail was placed for: where its box is and whether its window was minimised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Placed {
+    pub(super) thumb_box: IRect,
+    pub(super) minimized: bool,
+}
+
+/// What a paint owes DWM for a thumbnail that was placed for `before` and is wanted for `now`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Work {
+    /// Nothing changed: DWM has the placement already.
+    Nothing,
+    /// The box moved: ask the source size and place it again.
+    Place,
+    /// The minimised state changed (or it was never placed): tell a placeholder again, then place it.
+    ProbeAndPlace,
+}
+
+pub(super) fn work(before: Option<Placed>, now: Placed) -> Work {
+    match before {
+        Some(p) if p == now => Work::Nothing,
+        Some(p) if p.minimized == now.minimized => Work::Place,
+        _ => Work::ProbeAndPlace,
+    }
 }
 
 /// The thumbnails of a set of cards and the window they draw into.
@@ -43,6 +75,10 @@ pub struct Thumbs {
     /// Declared before `layer`: thumbnails unregister before their window is destroyed.
     entries: Vec<Entry>,
     layer: Option<ThumbLayer>,
+    /// The layer window could not be made: no thumbnails for this popup (the cards show their icons).
+    layer_failed: bool,
+    /// Windows whose thumbnail could not be registered: not asked again.
+    refused: Vec<isize>,
 }
 
 /// The visible cards that have a window: `(card index, hwnd)`, at most [`MAX_VISIBLE`]. Empty in list mode.
@@ -96,6 +132,9 @@ impl Thumbs {
     /// releases the others. `sources[i]` is the window of card `i`; `panel_at` the panel's top-left on the screen. The
     /// layer window is made and shown on the first call that has a card to draw, and sized to the panel.
     pub fn sync(&mut self, layout: &CardsLayout, sources: &[ThumbSource], panel_at: (i32, i32)) {
+        if self.layer_failed {
+            return;
+        }
         let want = wanted(layout, sources);
         if want.is_empty() {
             self.release();
@@ -110,15 +149,21 @@ impl Thumbs {
         }
         let dest = self.layer.as_ref().map_or(0, ThumbLayer::hwnd);
         for (index, hwnd) in added(&have, &want) {
+            if self.refused.contains(&hwnd) {
+                continue;
+            }
             match Thumbnail::register(dest, hwnd) {
                 Ok(thumb) => self.entries.push(Entry {
                     hwnd,
                     index,
-                    probed: None,
+                    placed: None,
                     placeholder: false,
                     thumb,
                 }),
-                Err(e) => log::warn!("window cards: thumbnail of {hwnd:#x}: {e}"),
+                Err(e) => {
+                    log::warn!("window cards: thumbnail of {hwnd:#x}: {e}");
+                    self.refused.push(hwnd);
+                }
             }
         }
         for (index, hwnd) in want {
@@ -148,6 +193,7 @@ impl Thumbs {
                 }
                 Err(e) => {
                     log::warn!("window cards: thumbnail layer: {e}");
+                    self.layer_failed = true;
                     return false;
                 }
             },
@@ -176,10 +222,15 @@ fn place(entry: &mut Entry, layout: &CardsLayout, minimized: bool) {
         entry.thumb.hide();
         return;
     };
-    // The round trip to DWM that tells a placeholder is made once per window and state.
-    if entry.probed != Some(minimized) {
-        entry.placeholder = probe(&entry.thumb, entry.hwnd, minimized);
-        entry.probed = Some(minimized);
+    let now = Placed {
+        thumb_box: rects.thumb_box,
+        minimized,
+    };
+    match work(entry.placed, now) {
+        Work::Nothing => return,
+        // The round trip to DWM that tells a placeholder is made once per window and state.
+        Work::ProbeAndPlace => entry.placeholder = probe(&entry.thumb, entry.hwnd, minimized),
+        Work::Place => {}
     }
     let Ok(size) = entry.thumb.source_size() else {
         // The window is gone: the card goes with the next list update; meanwhile it shows its icon.
@@ -187,6 +238,7 @@ fn place(entry: &mut Entry, layout: &CardsLayout, minimized: bool) {
         entry.thumb.hide();
         return;
     };
+    entry.placed = Some(now);
     if entry.placeholder || size.0 <= 0 || size.1 <= 0 {
         entry.thumb.hide();
         return;

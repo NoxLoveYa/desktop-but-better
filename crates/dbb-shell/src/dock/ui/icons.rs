@@ -155,7 +155,8 @@ impl View {
                 continue;
             }
             let Some(target) = &item.target else { continue };
-            if let Some(img) = sh.icons.get(target, px) {
+            let img = sh.icons.borrow_mut().get(target, px);
+            if let Some(img) = img {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {
                     Ok(()) => self.has_image[i] = true,
                     Err(e) => log::warn!("dock icon {}: {e}", item.name),
@@ -164,7 +165,7 @@ impl View {
         }
     }
 
-    /// The icon worker delivered (the cache was pumped once for all docks).
+    /// The icon worker delivered (the app pumped the cache once for all its users).
     pub(super) fn on_icons(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
         self.ensure_images(sh, bar.glass());
         if !self.animator.is_animating() {

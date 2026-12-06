@@ -244,7 +244,7 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             a.quit(Quit::All);
         }),
         // The names worker resolved the name of an app that became the front: the bars draw it.
-        top_bar::names::WM_APP_NAMES => with_app(tag, |a| {
+        crate::apps::names::WM_APP_NAMES => with_app(tag, |a| {
             if a.top.take_names() {
                 a.sync_fronts();
             }
@@ -274,6 +274,8 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
         WM_TIMER if wp.0 == dock_wm::TIMER_AUTOHIDE => with_app(tag, move |a| {
             a.dock_message(dock_wm::AUTOHIDE, wp, lp);
         }),
+        // The shared icon cache has results: the dock, the popovers, the Alt+Tab cards and the top bars draw them.
+        crate::apps::icons::WM_APP_ICONS => with_app(tag, |a| a.on_icons()),
         m if dock_wm::owns(m) => with_app(tag, move |a| {
             a.dock_message(m, wp, lp);
         }),

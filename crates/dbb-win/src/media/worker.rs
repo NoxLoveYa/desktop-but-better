@@ -21,8 +21,18 @@ use super::jobs::{coalesce, Job};
 use super::session::{filetime_now, Tracked};
 use super::state::{Session, State, Status};
 
-/// The service is asked for again at most this often after it went away.
+/// The service is asked for again this long after it went away, and after the first failures; it doubles with each
+/// failure up to [`RETRY_MAX`], so a service that stays away is not asked for every few seconds for ever.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// The longest wait between two asks.
+pub(super) const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// The wait before the next ask after `failures` failures in a row: 5 s, 10 s, 20 s, 40 s, then 60 s.
+pub(super) fn retry_delay(failures: u32) -> Duration {
+    RETRY_AFTER
+        .saturating_mul(1u32.checked_shl(failures).unwrap_or(u32::MAX))
+        .min(RETRY_MAX)
+}
 
 pub(super) struct Worker {
     pub(super) jobs: Sender<Job>,
@@ -37,6 +47,8 @@ pub(super) struct Worker {
     pub(super) warned: bool,
     /// The service went away: ask again at `retry_at`, and again at each failure, until it answers.
     pub(super) auto_retry: bool,
+    /// Asks that failed since the service last answered (they set the wait of [`retry_delay`]).
+    pub(super) failures: u32,
     pub(super) last_ask: Option<Instant>,
     pub(super) retry_at: Option<Instant>,
     pub(super) sessions: Vec<Tracked>,
@@ -96,6 +108,7 @@ impl Worker {
             ask_ops: Vec::new(),
             warned: false,
             auto_retry: false,
+            failures: 0,
             last_ask: None,
             retry_at: None,
             sessions: Vec::new(),

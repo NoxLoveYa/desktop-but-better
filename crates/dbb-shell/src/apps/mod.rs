@@ -15,9 +15,6 @@
 //! `Tracker::on_taskbar_created()`; after a launch call `Tracker::launched(id)`; arm a one-shot timer with
 //! `Tracker::next_timeout_ms()` after every call and run `Tracker::on_deadline()` when it fires.
 
-// Nothing outside this module consumes the model until the dock and the top bar are wired (W7a, W7b).
-#![allow(dead_code)]
-
 pub mod click;
 pub mod focus;
 pub mod hook;
@@ -25,12 +22,12 @@ pub mod icons;
 pub mod identity;
 pub mod launch;
 pub mod model;
+pub mod names;
 pub mod pending;
+pub mod targets;
 
-#[allow(unused_imports)]
 pub use hook::Tracker;
-#[allow(unused_imports)]
-pub use model::{Candidate, Event, Facts, Model};
+pub use model::Model;
 
 /// A top-level window (`HWND` as an integer).
 pub type Hwnd = isize;
@@ -99,6 +96,7 @@ impl AppId {
     }
 
     /// The inverse of [`AppId::key`]; the value is normalised again.
+    #[cfg(test)]
     pub fn parse_key(key: &str) -> Option<AppId> {
         if let Some(a) = key.strip_prefix("aumid:") {
             AppId::from_aumid(a)

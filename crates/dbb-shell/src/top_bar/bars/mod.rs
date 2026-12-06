@@ -51,7 +51,6 @@ use super::input::{self, Button};
 use super::style::Ink;
 use super::tray_motion::live;
 use super::tray_row::{Gestures, MAX_INLINE};
-use crate::apps::icons::IconCache;
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::tray::IconView;
@@ -73,10 +72,8 @@ pub const TIMER_TRAY_DWELL: usize = 0x63;
 /// is done (`wParam` = [`WALLPAPER_READ`]).
 pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x61;
 /// One frame of the top bars' clock (`WPARAM`/`LPARAM`: `dbb_win::frame_clock::Frame`), posted only while a tray row moves.
-/// (`WM_APP + 0x62` is `names::WM_APP_NAMES`.)
+/// (`WM_APP + 0x62` is `apps::names::WM_APP_NAMES`.)
 pub const WM_APP_TRAY_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x64;
-/// The icon worker of the media item has results (the icon of the app behind a session that has no cover).
-pub const WM_APP_MEDIA_ICON: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x65;
 pub const WALLPAPER_CHANGED: usize = 0;
 pub const WALLPAPER_READ: usize = 1;
 const WALLPAPER_RETRY_MS: u32 = 1500;
@@ -165,7 +162,6 @@ pub fn owns_message(msg: u32, wp: usize) -> bool {
     msg == WM_APP_CLOCK
         || msg == WM_APP_WALLPAPER
         || msg == WM_APP_TRAY_FRAME
-        || msg == WM_APP_MEDIA_ICON
         || (msg == WM_TIMER
             && (wp == TIMER_CLOCK
                 || wp == TIMER_START
@@ -448,7 +444,7 @@ pub struct TopBars {
     /// The front app of every monitor as of the last [`TopBars::sync_fronts`]; a bar that is made again (hot-plug,
     /// `top_bar.enabled` toggled) shows its monitor's front app at once.
     fronts: HashMap<String, FrontView>,
-    names: super::names::Names,
+    names: crate::apps::names::Names,
     clock_text: String,
     /// What the volume, network, battery and tray items show.
     status: Status,
@@ -473,8 +469,6 @@ pub struct TopBars {
     motion_clock: Option<TrayClock>,
     /// "Animation effects" is off in Windows: the rows change at once.
     animations_off: bool,
-    /// The icon worker of the media item, made when a session without a cover needs its app's icon.
-    icons: Option<IconCache>,
     /// The cover box last given to the media model, in physical pixels (`None`: no cover wanted).
     cover_px: Option<u32>,
     /// Where the hover tip of the media item stands.

@@ -64,6 +64,7 @@ pub fn ranked(sessions: &[Session], system_current: Option<u64>, pick: Option<Pi
 }
 
 /// The session to show: the first of [`ranked`].
+#[cfg(test)]
 pub fn select(
     sessions: &[Session],
     system_current: Option<u64>,

@@ -13,7 +13,7 @@
 //! **only when the published [`State`] differs** from the last one (a repeated event changes nothing the UI shows).
 //! One properties request and one cover chain run per session at a time; events that come meanwhile ask for one more
 //! run when it ends. Nothing runs while nothing changes; the one timer is armed only after the media service went
-//! away, to ask for it again every 5 s.
+//! away, to ask for it again (after 5 s, then after longer waits up to 60 s while it stays away).
 //!
 //! The UI calls [`state`], [`command`], [`set_shown`], [`set_timeline_wanted`], [`set_cover_px`] and [`refresh`]; all
 //! return at once. Which session is the *shown* one is the UI's rule (`docs/media-player.md` 3); the worker only needs
@@ -27,6 +27,7 @@ mod cover_load;
 mod flight;
 mod jobs;
 mod manager;
+mod rebind;
 mod session;
 mod state;
 mod worker;

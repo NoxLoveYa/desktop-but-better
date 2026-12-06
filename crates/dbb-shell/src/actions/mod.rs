@@ -228,7 +228,7 @@ pub fn window_rows(app: &AppRef, foreground: isize) -> Vec<WindowRow> {
 pub fn sync_pins() -> Option<pin_sync::Report> {
     let settings = dbb_config::settings_path()?;
     let windows = pin_sync::read_windows_pins(&process_env, &|aumid| {
-        crate::top_bar::names::apps_folder_name(aumid)
+        crate::apps::names::apps_folder_name(aumid)
     });
     match pin_sync::sync_file(&settings, windows.as_deref()) {
         Ok(Some(r)) => {

@@ -14,6 +14,26 @@ fn the_front_windows_are_one_per_monitor() {
 }
 
 #[test]
+fn one_app_is_the_same_as_its_entry_of_the_list_and_an_unknown_one_is_none() {
+    let mut m = Model::new();
+    seen(&mut m, 1, "c:\\a.exe", "a1", D1);
+    seen(&mut m, 2, "c:\\b.exe", "b", D2);
+    seen(&mut m, 3, "c:\\a.exe", "a2", D2);
+    m.apply(Event::Activated(3), 0);
+    m.apply(
+        Event::Minimized {
+            hwnd: 1,
+            minimized: true,
+        },
+        0,
+    );
+    for app in m.apps() {
+        assert_eq!(m.app(&app.id), Some(app));
+    }
+    assert_eq!(m.app(&id("c:\\none.exe")), None);
+}
+
+#[test]
 fn the_windows_of_a_monitor_come_in_activation_order_without_the_minimised_ones() {
     let mut m = Model::new();
     seen(&mut m, 1, "c:\\a.exe", "a", D1);

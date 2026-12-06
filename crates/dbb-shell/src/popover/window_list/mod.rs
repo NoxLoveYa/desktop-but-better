@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 
 pub use model::{List, Pick};
 pub use snapshot::{submit, update, Snapshot};
@@ -33,17 +32,17 @@ pub use snapshot::{submit, update, Snapshot};
 use super::{plan as plan_of, Anchor};
 use crate::apps::{
     focus::{self, Entitlement},
-    icons::{IconCache, IconImage, Notify},
+    icons::{self, IconImage},
     identity,
     launch::Target,
     Hwnd,
 };
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
-use crate::popup::{place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::popup::{self, place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 use crate::window_cards::{
-    layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Slots, ThumbSource, Thumbs,
-    View,
+    layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Pointer, Slots, ThumbSource,
+    Thumbs, View,
 };
 
 /// What the list does to the windows and reads from the system (injected in the tests).
@@ -72,18 +71,9 @@ impl Hooks {
             close: focus::close,
             minimized: |h| focus::probe(h).minimized,
             title: identity::title,
-            // SAFETY: a plain call.
-            shift: || unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0,
+            shift: popup::shift_down,
         }
     }
-}
-
-/// A button went down on a card and waits for its release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Press {
-    pub index: usize,
-    /// On the close glyph.
-    pub close: bool,
 }
 
 pub struct WindowList {
@@ -100,22 +90,25 @@ pub struct WindowList {
     hover_close: bool,
     /// The last pointer position (screen pixels), to find the hover again when the cards move.
     pointer: Option<(i32, i32)>,
-    pressed: Option<Press>,
-    pressed_middle: Option<usize>,
+    /// The press that may become a click, and the wheel units not yet worth a row.
+    mouse: Pointer,
     /// What the pick that closes the popup did.
     picked: Option<Pick>,
     painter: CardPainter,
     thumbs: Thumbs,
-    icons: Option<IconCache>,
     hooks: Hooks,
+    /// The number `snapshot::set_open` gave this list (0: none).
+    open: u64,
 }
 
 impl WindowList {
     /// The list asked for by `window_list::submit`, under `anchor` on the monitor with work area `work`.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
         let snapshot = snapshot::current();
-        snapshot::set_open(snapshot.app.clone());
-        Self::with(anchor, work, dpi, snapshot, Hooks::system())
+        let open = snapshot::set_open(snapshot.app.clone());
+        let mut this = Self::with(anchor, work, dpi, snapshot, Hooks::system());
+        this.open = open;
+        this
     }
 
     fn with(anchor: Anchor, work: Rect, dpi: u32, snapshot: Snapshot, hooks: Hooks) -> Self {
@@ -134,8 +127,7 @@ impl WindowList {
             hover: None,
             hover_close: false,
             pointer: None,
-            pressed: None,
-            pressed_middle: None,
+            mouse: Pointer::default(),
             picked: None,
             painter: CardPainter::new(Slots {
                 quad: 0,
@@ -143,8 +135,8 @@ impl WindowList {
                 text: 0,
             }),
             thumbs: Thumbs::new(),
-            icons: None,
             hooks,
+            open: 0,
         };
         this.layout.show(this.list.selected());
         this
@@ -231,16 +223,12 @@ impl Content for WindowList {
             marks: self.marks(),
             pal: &pal,
         };
-        let cache = self.icons.get_or_insert_with(|| {
-            IconCache::new(Notify {
-                hwnd: crate::msgs::app_hwnd(),
-                msg: super::WM_APP_POPOVER_TIME,
-            })
-        });
+        let cache = icons::shared();
         let target = &self.target;
-        let mut icons =
-            |_: usize, side: u32| -> Option<Arc<IconImage>> { cache.get(target.as_ref()?, side) };
-        self.painter.paint(win, &self.layout, &view, &mut icons);
+        let mut icon_of = |_: usize, side: u32| -> Option<Arc<IconImage>> {
+            cache.borrow_mut().get(target.as_ref()?, side)
+        };
+        self.painter.paint(win, &self.layout, &view, &mut icon_of);
     }
 
     fn event(&mut self, event: Event) -> Reply {
@@ -255,11 +243,11 @@ impl Content for WindowList {
         }
     }
 
-    /// The icon worker has an icon (`apps::icons` posts `WM_APP_POPOVER_TIME`, which the app turns into this).
+    /// The app pumped the shared icon cache (`App::on_icons`; a real time change comes the same way): the icons that
+    /// arrived are drawn.
     fn time_changed(&mut self) -> Reply {
-        let ready = self.icons.as_mut().is_some_and(|c| !c.pump().is_empty());
         Reply {
-            redraw: ready,
+            redraw: true,
             ..Reply::IDLE
         }
     }
@@ -286,7 +274,7 @@ impl Content for WindowList {
 
     fn closed(&mut self, _: CloseReason) {
         self.thumbs.release();
-        snapshot::set_open(None);
+        snapshot::set_closed(self.open);
     }
 }
 

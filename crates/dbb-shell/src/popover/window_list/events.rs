@@ -2,15 +2,13 @@
 //! and the close glyph close a window, the keys walk, pick and close. Positions are screen pixels.
 
 use super::model::Pick;
-use super::{Hooks, Press, WindowList};
+use super::{Hooks, WindowList};
 use crate::apps::AppInfo;
 use crate::popover::{VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB};
 use crate::popup::{Event, Reply, TimerRequest};
-use crate::window_cards::{Hit, Move};
+use crate::window_cards::{hover_of, Button, Click, Hit, Move};
 
 const VK_DELETE: u32 = 0x2E;
-/// One wheel notch.
-const NOTCH: i32 = 120;
 
 /// The reply for a pick or Escape: the popup is over.
 const CLOSE: Reply = Reply {
@@ -29,29 +27,17 @@ impl WindowList {
         match event {
             Event::MouseMove { x, y } => self.moved(x, y),
             Event::MouseDown { x, y, primary } => {
-                self.pressed = primary.then(|| self.hit(x, y)).flatten().map(|h| Press {
-                    index: h.index,
-                    close: h.close,
-                });
-                Reply::IDLE
+                self.press(x, y, primary.then_some(Button::Primary))
             }
-            Event::MouseUp { x, y, primary } => self.released(x, y, primary),
-            Event::MiddleDown { x, y } => {
-                self.pressed_middle = self.hit(x, y).map(|h| h.index);
-                Reply::IDLE
+            Event::MouseUp { x, y, primary } => {
+                self.released(x, y, primary.then_some(Button::Primary))
             }
-            Event::MiddleUp { x, y } => {
-                let down = self.pressed_middle.take();
-                match (down, self.hit(x, y)) {
-                    (Some(d), Some(up)) if d == up.index => self.close_window(d),
-                    _ => Reply::IDLE,
-                }
-            }
+            Event::MiddleDown { x, y } => self.press(x, y, Some(Button::Middle)),
+            Event::MiddleUp { x, y } => self.released(x, y, Some(Button::Middle)),
             Event::Wheel { delta, .. } => self.wheel(delta),
             Event::Key(vk) => self.key(vk),
             Event::CaptureLost => {
-                self.pressed = None;
-                self.pressed_middle = None;
+                self.mouse.cancel();
                 Reply::IDLE
             }
             Event::Char(_) | Event::Timer | Event::AltUp => Reply::IDLE,
@@ -80,31 +66,37 @@ impl WindowList {
 
     /// The hover from the last pointer position (the cards may have moved under it).
     pub(super) fn rehover(&mut self) {
-        let hit = self.pointer.and_then(|(x, y)| self.hit(x, y));
-        self.hover = hit.map(|h| h.index);
-        self.hover_close = hit.is_some_and(|h| h.close);
+        (self.hover, self.hover_close) = hover_of(self.pointer.and_then(|(x, y)| self.hit(x, y)));
     }
 
-    /// A release: on the card the press went down on, that is a click: the glyph closes the window, the rest picks it.
-    fn released(&mut self, x: i32, y: i32, primary: bool) -> Reply {
-        let down = self.pressed.take();
-        match (down, self.hit(x, y)) {
-            (Some(d), Some(up)) if primary && d.index == up.index && d.close == up.close => {
-                if d.close {
-                    self.close_window(d.index)
-                } else {
-                    self.pick(d.index)
-                }
-            }
-            _ => Reply::IDLE,
+    /// A button went down (`None`: a button that picks nothing: the press that waited is forgotten).
+    fn press(&mut self, x: i32, y: i32, button: Option<Button>) -> Reply {
+        match button {
+            Some(b) => self.mouse.press(self.hit(x, y), b),
+            None => self.mouse.cancel(),
+        }
+        Reply::IDLE
+    }
+
+    /// A release: on the card the press went down on, that is a click: the glyph and the middle button close the window,
+    /// the rest picks it.
+    fn released(&mut self, x: i32, y: i32, button: Option<Button>) -> Reply {
+        let hit = self.hit(x, y);
+        let Some(button) = button else {
+            self.mouse.cancel();
+            return Reply::IDLE;
+        };
+        match self.mouse.release(hit, button) {
+            Some(Click::Pick(i)) => self.pick(i),
+            Some(Click::Close(i)) => self.close_window(i),
+            None => Reply::IDLE,
         }
     }
 
     /// The wheel scrolls the rows of the list mode (a row of cards has nothing to scroll).
     fn wheel(&mut self, delta: i32) -> Reply {
-        // Away from the user (positive) scrolls up; every event moves at least one row.
-        let rows = -delta.signum() * (delta.abs() / NOTCH).max(1);
-        if delta != 0 && self.layout.scroll(rows) {
+        let rows = self.mouse.scroll_rows(delta);
+        if rows != 0 && self.layout.scroll(rows) {
             self.rehover();
             return REDRAW;
         }
@@ -178,8 +170,7 @@ impl WindowList {
             return Reply::IDLE;
         }
         self.relayout();
-        self.pressed = None;
-        self.pressed_middle = None;
+        self.mouse.cancel();
         self.rehover();
         REDRAW
     }

@@ -5,7 +5,7 @@
 //! posts the request; the app's turn of the loop makes the content from it. While the list is open the app calls
 //! [`update`] on every apps delta of the dock; the content takes the app's new windows on `external_changed`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::model::Card;
 use crate::apps::launch::Target;
@@ -77,8 +77,11 @@ pub fn title_or(title: String, name: &str) -> String {
 thread_local! {
     /// The snapshot of the list that was asked for last (kept while it is open: the popover may be made again to fit).
     static SNAPSHOT: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
-    /// The app whose list is open: apps deltas for other apps are not its business.
-    static OPEN: RefCell<Option<AppId>> = const { RefCell::new(None) };
+    /// The app whose list is open, with the number [`set_open`] gave that list: apps deltas for other apps are not its
+    /// business, and a list that was replaced must not close the one that replaced it.
+    static OPEN: RefCell<Option<(u64, AppId)>> = const { RefCell::new(None) };
+    /// The number of the list opened last.
+    static OPENED: Cell<u64> = const { Cell::new(0) };
     /// The app's windows after the latest change the list has not taken yet (`None` inside: the app is gone).
     static UPDATE: RefCell<Option<Option<AppInfo>>> = const { RefCell::new(None) };
 }
@@ -94,11 +97,25 @@ pub(super) fn current() -> Snapshot {
     SNAPSHOT.with(|s| s.borrow().clone()).unwrap_or_default()
 }
 
-/// The list of `app` is open (`None`: it closed).
-pub(super) fn set_open(app: Option<AppId>) {
-    OPEN.with(|o| *o.borrow_mut() = app);
+/// The list of `app` is open (`None`: none is). Returns the list's number, which [`set_closed`] takes (never 0).
+pub(super) fn set_open(app: Option<AppId>) -> u64 {
+    let number = OPENED.get() + 1;
+    OPENED.set(number);
+    let none = app.is_none();
+    OPEN.with(|o| *o.borrow_mut() = app.map(|a| (number, a)));
     UPDATE.with(|u| *u.borrow_mut() = None);
-    if OPEN.with(|o| o.borrow().is_none()) {
+    if none {
+        SNAPSHOT.with(|s| *s.borrow_mut() = None);
+    }
+    number
+}
+
+/// The list `number` closed. A list that another one replaced has nothing to forget: the popover made the new content
+/// before it closed the old one, so `OPEN` and `SNAPSHOT` are the new list's.
+pub(super) fn set_closed(number: u64) {
+    if OPEN.with(|o| o.borrow().as_ref().is_some_and(|(n, _)| *n == number)) {
+        OPEN.with(|o| *o.borrow_mut() = None);
+        UPDATE.with(|u| *u.borrow_mut() = None);
         SNAPSHOT.with(|s| *s.borrow_mut() = None);
     }
 }
@@ -120,7 +137,7 @@ pub(super) fn update_with(
     app_of: impl FnOnce(&AppId) -> Option<AppInfo>,
     wake: impl FnOnce(),
 ) -> bool {
-    let Some(app) = OPEN.with(|o| o.borrow().clone()) else {
+    let Some((_, app)) = OPEN.with(|o| o.borrow().clone()) else {
         return false;
     };
     UPDATE.with(|u| *u.borrow_mut() = Some(app_of(&app)));

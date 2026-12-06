@@ -26,7 +26,7 @@ use windows::{
     },
 };
 
-use crate::apps::{identity, AppId, Hwnd};
+use super::{identity, AppId, Hwnd};
 
 /// More apps than this in the cache and it starts over (a session never has this many front apps).
 const MAX_CACHED: usize = 256;

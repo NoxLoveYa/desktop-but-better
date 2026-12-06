@@ -93,16 +93,45 @@ fn a_click_ends_the_tip_for_the_visit_and_a_change_ends_one_that_is_up() {
     // A change of the media: a tip that is up goes; one that waits reads the new text when it shows.
     let mut t = TipPhase::default();
     t.hover("A", true);
-    assert!(!t.changed());
+    assert!(!t.changed(|| panic!("no tip is up: the text is not read")));
     assert_eq!(t.dwell(), Some("A".to_string()));
-    assert!(t.changed());
-    assert!(!t.changed(), "once");
+    t.show("Song - Artist");
+    assert!(
+        !t.changed(|| Some("Song - Artist".into())),
+        "the same text (an icon came, a position moved): the tip stays"
+    );
+    assert!(t.changed(|| Some("Next song - Artist".into())));
+    assert!(!t.changed(|| Some("Next song - Artist".into())), "once");
     assert_eq!(
         t.hover("A", true),
         TipTimer::Keep,
         "not again in this visit"
     );
-    assert!(!TipPhase::default().changed() && !TipPhase::default().click());
+    assert!(!TipPhase::default().changed(|| None) && !TipPhase::default().click());
+}
+
+#[test]
+fn a_bar_that_goes_takes_its_tip_and_its_dwell_with_it() {
+    let mut t = TipPhase::default();
+    assert!(!t.leave("A"), "nothing to take down");
+    t.hover("A", true);
+    assert!(!t.leave("B"), "the pointer is on another bar");
+    assert!(t.leave("A"), "the dwell waits");
+    assert_eq!(t, TipPhase::Idle);
+    t.hover("A", true);
+    t.dwell();
+    assert!(t.leave("A"), "the tip is up");
+    assert!(!t.leave("A"), "once");
+    assert_eq!(t.hover("A", true), TipTimer::Arm, "a new visit");
+}
+
+#[test]
+fn a_tip_whose_session_is_gone_goes() {
+    let mut t = TipPhase::default();
+    t.hover("A", true);
+    t.dwell();
+    t.show("Song");
+    assert!(t.changed(|| None), "nothing is shown any more");
 }
 
 #[test]
@@ -222,16 +251,18 @@ fn a_bar_without_a_session_starts_with_no_item_and_asks_for_no_cover() {
 }
 
 #[test]
-fn the_icon_messages_belong_to_the_top_bar() {
-    assert!(owns_message(WM_APP_MEDIA_ICON, 0));
+fn the_icon_message_belongs_to_the_app_alone() {
+    use crate::apps::icons::WM_APP_ICONS;
+    // The app pumps the shared cache and tells the dock and the top bars; neither routes the message itself.
+    assert!(!owns_message(WM_APP_ICONS, 0));
+    assert!(!crate::dock::wm::owns(WM_APP_ICONS));
     for other in [
         WM_APP_CLOCK,
         WM_APP_WALLPAPER,
         WM_APP_TRAY_FRAME,
-        crate::top_bar::names::WM_APP_NAMES,
+        crate::apps::names::WM_APP_NAMES,
         msgs::WM_APP_MEDIA,
     ] {
-        assert_ne!(other, WM_APP_MEDIA_ICON);
+        assert_ne!(other, WM_APP_ICONS);
     }
-    assert!(!crate::dock::wm::owns(WM_APP_MEDIA_ICON));
 }

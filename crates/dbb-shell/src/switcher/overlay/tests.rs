@@ -57,6 +57,7 @@ fn overlay_with(list: Vec<SwitchEntry>, front: Hwnd, reverse: bool) -> Overlay {
                 bottom: 1040,
             },
             dpi: 96,
+            cursor: (-1, -1),
         },
         icons,
         hooks(),
@@ -222,6 +223,29 @@ fn hovering_a_card_selects_it_and_a_click_switches() {
     });
     assert!(r.close);
     assert_eq!(log(), vec!["activate 40 Foreground".to_string()]);
+}
+
+#[test]
+fn the_move_a_window_causes_under_a_still_cursor_selects_nothing() {
+    // A quick Alt+Tab with the pointer resting over the panel: the card under it must not be picked.
+    let mut o = overlay(5);
+    let (x, y) = centre_of(&o, 3);
+    o.rest = Some((x, y));
+    assert_eq!(o.event(Event::MouseMove { x, y }), Reply::IDLE);
+    assert_eq!(
+        o.session.selected(),
+        1,
+        "the selection stays on the first Tab's"
+    );
+    assert_eq!(
+        o.event(Event::MouseMove { x, y }),
+        Reply::IDLE,
+        "still the same point"
+    );
+    // The first real move ends the rule, even a move to the same card.
+    assert!(o.event(Event::MouseMove { x: x + 1, y }).redraw);
+    assert_eq!(o.session.selected(), 3);
+    assert_eq!(o.rest, None);
 }
 
 #[test]

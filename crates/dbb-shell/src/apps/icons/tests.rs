@@ -22,7 +22,6 @@ fn keys_ignore_case_and_arguments_but_not_size() {
     let b = Target::from_path(r"c:\apps\x.EXE");
     assert_eq!(IconKey::new(&a, 56), IconKey::new(&b, 56));
     assert_ne!(IconKey::new(&a, 56), IconKey::new(&a, 84));
-    assert_eq!(IconKey::new(&a, 84).unwrap().px(), 84);
 }
 
 #[test]
@@ -54,14 +53,13 @@ fn a_key_is_requested_once() {
 }
 
 #[test]
-fn failures_stay_failed_until_retried() {
+fn failures_stay_failed() {
     let mut c = Cache::default();
     let k = key("gone.exe", 56);
     c.lookup(&k);
     assert!(c.finish(&k, None));
     assert!(matches!(c.lookup(&k), Lookup::Failed));
-    assert_eq!(c.retry_failed(), 1);
-    assert!(matches!(c.lookup(&k), Lookup::Request));
+    assert!(matches!(c.lookup(&k), Lookup::Failed), "never asked again");
 }
 
 fn job(retried: bool) -> Job {
@@ -124,7 +122,7 @@ fn a_result_for_a_dropped_key_is_ignored() {
     let mut c = Cache::default();
     let k = key("a.exe", 56);
     c.lookup(&k);
-    c.retain_px(&[84]);
+    c.forget_px(&[56]);
     assert!(!c.finish(&k, Some(img(1))));
     assert!(c.ready(&k).is_none());
 }
@@ -137,9 +135,27 @@ fn a_dpi_change_drops_the_old_sizes_only() {
     c.lookup(&new);
     c.finish(&old, Some(img(1)));
     c.finish(&new, Some(img(2)));
-    c.retain_px(&[84]);
+    c.forget_px(&[56]);
     assert!(c.ready(&old).is_none());
     assert!(c.ready(&new).is_some());
+}
+
+#[test]
+fn every_user_of_the_ui_thread_gets_the_one_cache() {
+    let (a, b) = (shared(), shared());
+    assert!(Rc::ptr_eq(&a, &b));
+}
+
+#[test]
+fn forgetting_a_size_leaves_the_others() {
+    let mut c = IconCache::new(Notify { hwnd: 0, msg: 0 });
+    let (a, b) = (key("a.exe", 56), key("a.exe", 32));
+    c.cache.lookup(&a);
+    c.cache.lookup(&b);
+    c.cache.finish(&a, Some(img(1)));
+    c.cache.finish(&b, Some(img(2)));
+    c.forget_px(&[56]);
+    assert!(c.cache.ready(&a).is_none() && c.cache.ready(&b).is_some());
 }
 
 #[test]

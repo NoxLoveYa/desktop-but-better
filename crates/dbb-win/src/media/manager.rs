@@ -10,9 +10,10 @@ use windows::Media::Control::{
 
 use super::flight::{cancel_all, canceller, Finish};
 use super::jobs::{on_complete, on_event, Job, Res};
+use super::rebind::{pair, Known, Match};
 use super::session::{identity, Tracked};
 use super::state::{tidy, TEXT_MAX};
-use super::worker::{Worker, RETRY_AFTER};
+use super::worker::{retry_delay, Worker, RETRY_AFTER};
 
 fn aumid_of(session: &Gsmtc) -> String {
     let raw = session
@@ -57,9 +58,11 @@ impl Worker {
             log::warn!("media: the media session manager is not available: {e}");
         }
         if self.auto_retry {
+            let wait = retry_delay(self.failures);
+            self.failures = self.failures.saturating_add(1);
             let after = self
                 .last_ask
-                .map_or(RETRY_AFTER, |t| RETRY_AFTER.saturating_sub(t.elapsed()));
+                .map_or(wait, |t| wait.saturating_sub(t.elapsed()));
             self.retry_at = Some(Instant::now() + after);
         }
     }
@@ -94,6 +97,7 @@ impl Worker {
                 self.manager_tokens = Some((sessions, current));
                 self.warned = false;
                 self.auto_retry = false;
+                self.failures = 0;
                 self.retry_at = None;
                 self.sync_sessions();
             }
@@ -101,11 +105,13 @@ impl Worker {
         }
     }
 
-    /// The service went away: every object is dropped, the manager is asked for again in 5 s (and again at each failure).
+    /// The service went away: every object is dropped, the manager is asked for again in 5 s (and again at each failure,
+    /// after a longer wait each time, up to 60 s).
     pub(super) fn lost(&mut self) {
         self.shutdown();
         self.system_current = None;
         self.auto_retry = true;
+        self.failures = 0;
         let after = self.last_ask.map_or(std::time::Duration::ZERO, |t| {
             RETRY_AFTER.saturating_sub(t.elapsed())
         });
@@ -128,7 +134,8 @@ impl Worker {
     }
 
     /// Makes `sessions` equal to the manager's list: a session is found again by its COM identity, else by its AUMID
-    /// among the ones that went (the manager may hand out a new object for the same session), else it is new.
+    /// among the ones that went (the manager may hand out a new object for the same session; `rebind::pair`), else it is
+    /// new.
     pub(super) fn sync_sessions(&mut self) {
         let Some(manager) = self.manager.clone() else {
             return;
@@ -137,50 +144,30 @@ impl Worker {
             Ok(list) => list.into_iter().collect(),
             Err(e) => return self.failed("GetSessions", &e),
         };
-        let mut old = std::mem::take(&mut self.sessions);
-        let mut slots: Vec<Option<Tracked>> = fresh
+        let old = std::mem::take(&mut self.sessions);
+        let matches = {
+            let known: Vec<Known<'_>> = old
+                .iter()
+                .map(|t| Known {
+                    id: t.id,
+                    ident: t.ident,
+                    aumid: &t.data.aumid,
+                })
+                .collect();
+            let idents: Vec<usize> = fresh.iter().map(identity).collect();
+            pair(&known, &idents, |i| aumid_of(&fresh[i]))
+        };
+        let mut old: Vec<Option<Tracked>> = old.into_iter().map(Some).collect();
+        let slots: Vec<Option<Tracked>> = fresh
             .iter()
-            .map(|s| {
-                let ident = identity(s);
-                old.iter()
-                    .position(|t| ident != 0 && t.ident == ident)
-                    .map(|p| old.remove(p))
+            .zip(matches)
+            .map(|(session, found)| match found {
+                Some(Match::Same(p)) => old[p].take(),
+                Some(Match::Rebind(p)) => old[p].take().and_then(|t| self.rebind_one(t, session)),
+                None => self.attach_new(session),
             })
             .collect();
-        for (slot, session) in slots.iter_mut().zip(&fresh) {
-            if slot.is_some() {
-                continue;
-            }
-            let aumid = aumid_of(session);
-            if let Some(p) = old.iter().position(|t| t.data.aumid == aumid) {
-                let mut t = old.remove(p);
-                if t.rebind(session.clone(), &self.jobs).is_ok() {
-                    // The new object may say something else than the old one did.
-                    let _ = self.jobs.send(Job::Playback(t.id));
-                    let _ = self.jobs.send(Job::Props(t.id));
-                    *slot = Some(t);
-                } else {
-                    t.detach();
-                }
-                continue;
-            }
-            let id = self.next_id;
-            self.next_id += 1;
-            match Tracked::attach(id, session.clone(), &self.jobs) {
-                Ok(mut t) => {
-                    log::info!("media: session {id} of {}", t.data.aumid);
-                    if let Err(e) = t.read_playback() {
-                        log::debug!("media: playback info of {}: {e}", t.data.aumid);
-                    }
-                    if let Err(e) = t.request_props(&self.jobs) {
-                        log::debug!("media: properties of {}: {e}", t.data.aumid);
-                    }
-                    *slot = Some(t);
-                }
-                Err(e) => log::debug!("media: cannot follow a session: {e}"),
-            }
-        }
-        for mut gone in old {
+        for mut gone in old.into_iter().flatten() {
             log::info!("media: session {} of {} ended", gone.id, gone.data.aumid);
             gone.detach();
         }
@@ -188,6 +175,41 @@ impl Worker {
         self.read_current();
         self.sync_timeline();
         self.rank_covers();
+    }
+
+    /// `t` continues as `session`, which is another object of the same session. `None`: it could not be bound, and the
+    /// session is not followed.
+    fn rebind_one(&mut self, mut t: Tracked, session: &Gsmtc) -> Option<Tracked> {
+        if t.rebind(session.clone(), &self.jobs).is_err() {
+            t.detach();
+            return None;
+        }
+        // The new object may say something else than the old one did.
+        let _ = self.jobs.send(Job::Playback(t.id));
+        let _ = self.jobs.send(Job::Props(t.id));
+        Some(t)
+    }
+
+    /// A session nobody tracked: follows it from now on.
+    fn attach_new(&mut self, session: &Gsmtc) -> Option<Tracked> {
+        let id = self.next_id;
+        self.next_id += 1;
+        match Tracked::attach(id, session.clone(), &self.jobs) {
+            Ok(mut t) => {
+                log::info!("media: session {id} of {}", t.data.aumid);
+                if let Err(e) = t.read_playback() {
+                    log::debug!("media: playback info of {}: {e}", t.data.aumid);
+                }
+                if let Err(e) = t.request_props(&self.jobs) {
+                    log::debug!("media: properties of {}: {e}", t.data.aumid);
+                }
+                Some(t)
+            }
+            Err(e) => {
+                log::debug!("media: cannot follow a session: {e}");
+                None
+            }
+        }
     }
 
     /// `GetCurrentSession` as one of our ids.

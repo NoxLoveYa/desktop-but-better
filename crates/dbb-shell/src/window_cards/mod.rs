@@ -16,7 +16,7 @@
 //!    is its corner radius, `layout.sizes.panel_pad` its padding); the glass origin in the window is the panel's.
 //! 2. `Content::paint` calls `CardPainter::paint(window, &layout, &View { origin, cards, marks, pal }, icons)`: `cards[i]`
 //!    is a [`CardView`] (title, whether the card has no live thumbnail: `Thumbs::placeholder(i)`), `marks` the selection and
-//!    the hover, `icons` a closure over the icon cache (`dock::items::target_of` makes the `Target` of an `AppId`).
+//!    the hover, `icons` a closure over the icon cache (`apps::targets` makes the `Target` of an `AppId`).
 //! 3. Right after (and on every layout or scroll change) `Thumbs::sync(&layout, &sources, panel_at)` with `sources[i]` the
 //!    window of card `i` and `panel_at` the panel's top-left on the screen. List mode registers none.
 //! 4. `Content::opened` and `Content::raised` call `Thumbs::raise()`; `Content::closed` calls `Thumbs::release()` (also
@@ -29,6 +29,7 @@
 
 mod layout;
 mod paint;
+mod pointer;
 mod select;
 mod thumbs;
 
@@ -36,5 +37,6 @@ mod thumbs;
 pub use layout::LIST_MAX_ROWS;
 pub use layout::{layout, CardsLayout, Limits, Mode};
 pub use paint::{CardPainter, CardView, Marks, Slots, View};
+pub use pointer::{hover_of, Button, Click, Pointer};
 pub use select::{step, Hit, Move};
 pub use thumbs::{ThumbSource, Thumbs};

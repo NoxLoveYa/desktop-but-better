@@ -29,8 +29,8 @@ use super::session::{Input, Outcome, Session};
 use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, SwitchEntry};
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
-use crate::popup::{CloseReason, Content, Event, Plan, Reply, TimerRequest};
-use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Slots, Thumbs};
+use crate::popup::{self, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Pointer, Slots, Thumbs};
 
 /// How long the glass stays hidden after the first Tab [U: tune against Windows' feel].
 pub const SHOW_DELAY_MS: u32 = 120;
@@ -99,17 +99,10 @@ impl Hooks {
             },
             close: crate::apps::focus::close,
             end: super::end,
-            shift_down,
+            shift_down: popup::shift_down,
             take_list,
         }
     }
-}
-
-fn shift_down() -> bool {
-    const VK_SHIFT: i32 = 0x10;
-    // SAFETY: a plain call.
-    (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_SHIFT) } as u16) & 0x8000
-        != 0
 }
 
 /// How a switch to a window is made.
@@ -146,14 +139,9 @@ pub struct Params {
     /// The work area of the monitor, and its scale.
     pub work: Rect,
     pub dpi: u32,
-}
-
-/// A press that may become a click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Pressed {
-    index: usize,
-    close: bool,
-    primary: bool,
+    /// Where the cursor was at open (screen pixels). Windows sends a `WM_MOUSEMOVE` when a window appears under a still
+    /// cursor: moves are ignored until the cursor leaves this point.
+    pub cursor: (i32, i32),
 }
 
 pub struct Overlay {
@@ -168,9 +156,10 @@ pub struct Overlay {
     hc: Hc,
     hover: Option<usize>,
     hover_close: bool,
-    pressed: Option<Pressed>,
-    /// Wheel units not yet worth a row.
-    wheel: i32,
+    /// The cursor point at open, until a move away from it (see [`Params::cursor`]).
+    rest: Option<(i32, i32)>,
+    /// The press that may become a click, and the wheel units not yet worth a row.
+    mouse: Pointer,
     /// The popup got the foreground.
     fg_taken: bool,
     /// The switch was made: the host must not give the foreground back.
@@ -186,7 +175,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// The overlay for `params`; `None` for an empty list. `icons` is kept by the app across sessions.
+    /// The overlay for `params`; `None` for an empty list. `icons` is the app's shared cache.
     pub fn new(params: Params, icons: Rc<RefCell<IconCache>>, hooks: Hooks) -> Option<Self> {
         let hwnds: Vec<Hwnd> = params.entries.iter().map(|e| e.hwnd).collect();
         let mut session = Session::open(hwnds, params.front, params.reverse)?;
@@ -197,8 +186,6 @@ impl Overlay {
             params.dpi,
         );
         session.set_cols(layout.cols);
-        // Icons that arrived while no overlay was open are ready for the first paint.
-        icons.borrow_mut().pump();
         let mut overlay = Self {
             id: params.id,
             entries: params.entries,
@@ -210,8 +197,8 @@ impl Overlay {
             hc: style::system_hc(),
             hover: None,
             hover_close: false,
-            pressed: None,
-            wheel: 0,
+            rest: Some(params.cursor),
+            mouse: Pointer::default(),
             fg_taken: true,
             gives_foreground: false,
             thumbs: Thumbs::new(),
@@ -352,10 +339,9 @@ impl Content for Overlay {
     }
 
     fn time_changed(&mut self) -> Reply {
-        // The icon worker's notification (it reuses this message): the icons that arrived are drawn.
-        let arrived = !self.icons.borrow_mut().pump().is_empty();
+        // The app pumped the shared icon cache (it reuses this message): the icons that arrived are drawn.
         Reply {
-            redraw: arrived && self.session.shown(),
+            redraw: self.session.shown(),
             ..Reply::IDLE
         }
     }

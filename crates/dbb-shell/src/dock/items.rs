@@ -7,6 +7,7 @@ use dbb_config::Pin;
 
 use super::layout::Kind;
 use crate::apps::launch::Target;
+use crate::apps::targets::running_target;
 use crate::apps::{AppId, AppInfo};
 
 /// One icon of the dock.
@@ -240,7 +241,8 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
             .filter(|(a, used)| !**used && (a.is_running() || a.starting))
             .map(|(a, _)| Item {
                 key: a.id.key(),
-                target: running_target(a),
+                // The image of its first window's process is the fallback of an identity without a path.
+                target: running_target(&a.id, a.windows.first().map(|w| w.hwnd)),
                 app: Some(a.clone()),
                 pinned: false,
                 start: false,
@@ -271,30 +273,6 @@ pub fn lead(slots: &[Slot]) -> usize {
         .iter()
         .take_while(|s| s.item().is_some_and(|i| i.start))
         .count()
-}
-
-/// What a running app with no pin can be started and drawn from. An AUMID the apps folder does not list (Steam's
-/// `valve.steam.client`) has no icon there, so the image of its first window's process is the fallback.
-pub fn running_target(app: &AppInfo) -> Option<Target> {
-    let mut target = target_of(&app.id)?;
-    if target.path.is_none() {
-        if let Some(w) = app.windows.first() {
-            let pid = crate::apps::identity::process_id(windows::Win32::Foundation::HWND(
-                w.hwnd as *mut _,
-            ));
-            target.path = crate::apps::identity::image_path(pid);
-        }
-    }
-    Some(target)
-}
-
-/// The target an app identity alone gives.
-pub fn target_of(id: &AppId) -> Option<Target> {
-    match id {
-        AppId::Aumid(a) => Some(Target::from_aumid(a.clone())),
-        AppId::Path(p) => Some(Target::from_path(p.clone())),
-        AppId::Process(_) => None,
-    }
 }
 
 #[cfg(test)]

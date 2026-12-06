@@ -6,8 +6,8 @@ use std::sync::Arc;
 use dbb_config::Settings;
 use windows::Win32::Foundation::HWND;
 
-use super::{TopBars, WM_APP_MEDIA_ICON};
-use crate::apps::icons::{IconCache, IconImage, Notify};
+use super::TopBars;
+use crate::apps::icons::{self, IconImage};
 use crate::bar::window::BarWindow;
 use crate::media::{self, Command, Controls, View};
 use crate::top_bar::compose::MEDIA_COVER_PX;
@@ -80,7 +80,7 @@ pub(super) fn media_inputs(settings: &Settings, draw: Option<&MediaDraw>) -> Opt
 
 impl TopBars {
     /// What the item draws of `view`: the session's texts and buttons, its small cover and, without a cover, the app's
-    /// icon (asked of the icon worker at the bar's cover size; it comes back as [`WM_APP_MEDIA_ICON`]).
+    /// icon (asked of the shared icon cache at the bar's cover size; it comes back through [`TopBars::on_icons`]).
     fn draw_of(&mut self, view: &View, icon_px: u32, want_icon: bool) -> MediaDraw {
         let s = &view.session;
         let source = media::source_of(&s.aumid);
@@ -93,15 +93,7 @@ impl TopBars {
             })
         });
         let icon = match (&source.icon, cover.is_none() && want_icon) {
-            (Some(target), true) => self
-                .icons
-                .get_or_insert_with(|| {
-                    IconCache::new(Notify {
-                        hwnd: crate::msgs::app_hwnd(),
-                        msg: WM_APP_MEDIA_ICON,
-                    })
-                })
-                .get(target, icon_px),
+            (Some(target), true) => icons::shared().borrow_mut().get(target, icon_px),
             _ => None,
         };
         let playing = s.status == media::Status::Playing;
@@ -152,8 +144,8 @@ impl TopBars {
     /// The media model changed (a session, its title, state or cover, a resolved app name) or the setting did: the item is
     /// taken again, and the bars are drawn again only when what it draws differs from before.
     pub fn on_media(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        // A tip that is up says what the session said: it goes.
-        if self.media_tip.changed() {
+        // A tip that is up goes when the session says something else than it did.
+        if self.media_tip.changed(tip_line) {
             tip::hide(HWND(crate::msgs::app_hwnd() as *mut _));
         }
         if self.sync_media(settings) {
@@ -161,12 +153,10 @@ impl TopBars {
         }
     }
 
-    /// The icon worker has results: the icon of an app that has no cover to show is drawn when it is the shown one.
-    pub(super) fn on_media_icon(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let ready = self.icons.as_mut().map_or(0, |c| c.pump().len());
-        if ready > 0 {
-            self.on_media(bars, settings);
-        }
+    /// The icon cache has results (the app pumped it): the icon of an app that has no cover to show is drawn when it is
+    /// the shown one.
+    pub fn on_icons(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        self.on_media(bars, settings);
     }
 }
 
@@ -232,7 +222,8 @@ pub(super) enum TipPhase {
     Idle,
     /// The pointer is on the item and the dwell runs.
     Waiting(String),
-    Shown(String),
+    /// The tip is up on the bar `device`, with the text it was shown with (empty until [`TipPhase::show`]).
+    Shown(String, String),
     /// A click or a change took the tip down while the pointer stayed: no new tip until it leaves and comes back.
     Spent(String),
 }
@@ -241,7 +232,7 @@ impl TipPhase {
     fn device(&self) -> Option<&str> {
         match self {
             TipPhase::Idle => None,
-            TipPhase::Waiting(d) | TipPhase::Shown(d) | TipPhase::Spent(d) => Some(d),
+            TipPhase::Waiting(d) | TipPhase::Shown(d, _) | TipPhase::Spent(d) => Some(d),
         }
     }
 
@@ -268,14 +259,31 @@ impl TipPhase {
             return None;
         };
         let device = std::mem::take(device);
-        *self = TipPhase::Shown(device.clone());
+        *self = TipPhase::Shown(device.clone(), String::new());
         Some(device)
+    }
+
+    /// Bar `device` went away or was made again under the pointer: what the tip was doing there is over. `true`: take it
+    /// down and stop its dwell.
+    pub(super) fn leave(&mut self, device: &str) -> bool {
+        if self.device() != Some(device) {
+            return false;
+        }
+        *self = TipPhase::Idle;
+        true
+    }
+
+    /// The tip was shown with `text`.
+    pub(super) fn show(&mut self, text: &str) {
+        if let TipPhase::Shown(_, shown) = self {
+            *shown = text.to_string();
+        }
     }
 
     /// The item was clicked: the tip goes, or is not shown at all after the click. `true`: take it down.
     pub(super) fn click(&mut self) -> bool {
         match std::mem::take(self) {
-            TipPhase::Waiting(d) | TipPhase::Shown(d) => {
+            TipPhase::Waiting(d) | TipPhase::Shown(d, _) => {
                 *self = TipPhase::Spent(d);
                 true
             }
@@ -286,11 +294,12 @@ impl TipPhase {
         }
     }
 
-    /// What the session shows changed: a tip that is up goes (a pending one reads the text when it shows). `true`: take
-    /// it down.
-    pub(super) fn changed(&mut self) -> bool {
+    /// The media model changed: a tip that is up goes when its text is no longer `now()` (a pending one reads the text
+    /// when it shows; `now` is read only for a tip that is up). A change that leaves the text alone (an icon that came,
+    /// a position) keeps the tip. `true`: take it down.
+    pub(super) fn changed(&mut self, now: impl FnOnce() -> Option<String>) -> bool {
         match std::mem::take(self) {
-            TipPhase::Shown(d) => {
+            TipPhase::Shown(d, text) if now().as_deref() != Some(text.as_str()) => {
                 *self = TipPhase::Spent(d);
                 true
             }

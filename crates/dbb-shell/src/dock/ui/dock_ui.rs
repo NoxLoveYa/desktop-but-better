@@ -14,7 +14,7 @@ use super::shared::{take_launched, Shared};
 use super::{each, Clock, DockUi, View, TIMER_SLACK};
 use crate::anim::ClockControl;
 use crate::appbar::Placed;
-use crate::apps::icons::{IconCache, Notify};
+use crate::apps::icons;
 use crate::apps::{Delta, Model, Tracker};
 use crate::bar::window::BarWindow;
 use crate::dock::dodge;
@@ -42,10 +42,7 @@ impl DockUi {
             app_hwnd,
             clock: Clock(Rc::new(clock)),
             shared: Shared {
-                icons: IconCache::new(Notify {
-                    hwnd: app_hwnd,
-                    msg: wm::ICONS,
-                }),
+                icons: icons::shared(),
                 settings: Dock::default(),
                 accent: crate::dock::render::DEFAULT_ACCENT,
                 apps: Vec::new(),
@@ -59,6 +56,7 @@ impl DockUi {
             speed: 1.0,
             dev_label: None,
             timer_at: None,
+            icon_sizes: Vec::new(),
         }
     }
 
@@ -239,7 +237,8 @@ impl DockUi {
         });
     }
 
-    /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
+    /// The shared icon cache drops the pixel sizes the docks no longer draw (monitors with another scale ask for another
+    /// size). It is the whole app's cache, so the sizes of the others stay: only what the docks asked before goes.
     fn retain_icons(&mut self) {
         let sizes: Vec<u32> = self
             .views
@@ -251,7 +250,16 @@ impl DockUi {
         if sizes.is_empty() && !self.views.is_empty() {
             return;
         }
-        self.shared.icons.retain_px(&sizes);
+        let gone: Vec<u32> = self
+            .icon_sizes
+            .iter()
+            .copied()
+            .filter(|px| !sizes.contains(px))
+            .collect();
+        if !gone.is_empty() {
+            self.shared.icons.borrow_mut().forget_px(&gone);
+        }
+        self.icon_sizes = sizes;
     }
 
     /// The device the dock `bar` is moving to while it slides, `None` at rest (`follow` has the one dock).
@@ -309,6 +317,12 @@ impl DockUi {
         self.views
             .iter_mut()
             .fold(false, |any, v| std::mem::take(&mut v.slide_changed) | any)
+    }
+
+    /// The icon worker delivered (the app pumped the shared cache): the docks draw the icons that arrived.
+    pub fn on_icons(&mut self, bars: &mut [BarWindow]) {
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| v.on_icons(sh, b));
     }
 
     /// The look (scheme, theme) changed: the text and indicator colours follow it.
@@ -411,13 +425,6 @@ impl DockUi {
                     delta.merge(self.tracker_step(bars, tracker, |t| t.launched(id)));
                 }
                 delta
-            }
-            wm::ICONS => {
-                if !self.shared.icons.pump().is_empty() {
-                    let sh = &mut self.shared;
-                    each(&mut self.views, bars, |v, b| v.on_icons(sh, b));
-                }
-                Delta::default()
             }
             _ => Delta::default(),
         }

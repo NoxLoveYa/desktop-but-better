@@ -224,10 +224,12 @@ impl Model {
     }
 
     /// The foreground window, if it is one we track.
+    #[cfg(test)]
     pub fn foreground(&self) -> Option<Hwnd> {
         self.foreground
     }
 
+    #[cfg(test)]
     pub fn foreground_app(&self) -> Option<&AppId> {
         self.foreground.and_then(|h| self.app_of(h))
     }
@@ -237,15 +239,10 @@ impl Model {
         let mut groups: HashMap<&AppId, Vec<WindowInfo>> = HashMap::new();
         for h in &self.mru {
             if let Some(w) = self.wins.get(h) {
-                groups.entry(&w.id).or_default().push(WindowInfo {
-                    hwnd: *h,
-                    title: w.title.clone(),
-                    monitor: w.monitor.clone(),
-                    minimized: w.minimized,
-                    attention: w.attention,
-                    foreground: self.foreground == Some(*h),
-                    opened: w.opened,
-                });
+                groups
+                    .entry(&w.id)
+                    .or_default()
+                    .push(self.window_info(*h, w));
             }
         }
         let mut out: Vec<(u64, AppInfo)> = self
@@ -253,23 +250,48 @@ impl Model {
             .iter()
             .map(|(id, seq)| {
                 let windows = groups.remove(id).unwrap_or_default();
-                let info = AppInfo {
-                    id: id.clone(),
-                    foreground: windows.iter().any(|w| w.foreground),
-                    attention: windows.iter().any(|w| w.attention),
-                    starting: self.starting.contains_key(id),
-                    windows,
-                };
-                (*seq, info)
+                (*seq, self.app_info(id, windows))
             })
             .collect();
         out.sort_by_key(|(seq, _)| *seq);
         out.into_iter().map(|(_, a)| a).collect()
     }
 
-    /// One app, wherever it is in the list.
+    /// One app, wherever it is in the list. Only its own windows are built.
     pub fn app(&self, id: &AppId) -> Option<AppInfo> {
-        self.apps().into_iter().find(|a| &a.id == id)
+        self.order.contains_key(id).then(|| {
+            let windows = self
+                .mru
+                .iter()
+                .filter_map(|h| {
+                    let w = self.wins.get(h).filter(|w| &w.id == id)?;
+                    Some(self.window_info(*h, w))
+                })
+                .collect();
+            self.app_info(id, windows)
+        })
+    }
+
+    fn window_info(&self, hwnd: Hwnd, w: &Win) -> WindowInfo {
+        WindowInfo {
+            hwnd,
+            title: w.title.clone(),
+            monitor: w.monitor.clone(),
+            minimized: w.minimized,
+            attention: w.attention,
+            foreground: self.foreground == Some(hwnd),
+            opened: w.opened,
+        }
+    }
+
+    fn app_info(&self, id: &AppId, windows: Vec<WindowInfo>) -> AppInfo {
+        AppInfo {
+            id: id.clone(),
+            foreground: windows.iter().any(|w| w.foreground),
+            attention: windows.iter().any(|w| w.attention),
+            starting: self.starting.contains_key(id),
+            windows,
+        }
     }
 
     /// The front app of a monitor (device name): its most recently active window that is not minimised.

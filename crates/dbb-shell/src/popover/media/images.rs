@@ -8,11 +8,11 @@ use dbb_win::media::Image;
 
 use super::paint::{centred, solid, Ink};
 use super::Media;
-use crate::apps::icons::{IconCache, IconImage, Notify};
+use crate::apps::icons::{self, IconImage};
 use crate::apps::launch::Target as AppTarget;
 use crate::glass_window::GlassWindow;
 use crate::menu::style::{faded, px};
-use crate::popover::{IRect, WM_APP_POPOVER_TIME, Z_ICON, Z_MARK};
+use crate::popover::{IRect, Z_ICON, Z_MARK};
 
 /// What an image slot holds, to upload only what changed.
 pub enum Pic {
@@ -165,13 +165,7 @@ impl Media {
         target: &AppTarget,
         side: u32,
     ) -> Option<(u32, u32)> {
-        let cache = self.icons.get_or_insert_with(|| {
-            IconCache::new(Notify {
-                hwnd: crate::msgs::app_hwnd(),
-                msg: WM_APP_POPOVER_TIME,
-            })
-        });
-        let img = cache.get(target, side)?;
+        let img = icons::shared().borrow_mut().get(target, side)?;
         let want = Pic::Icon(img.clone());
         if !self.pic_is(slot, &want) {
             match win.set_image(slot, &img.rgba, img.w, img.h, Alpha::Premultiplied) {

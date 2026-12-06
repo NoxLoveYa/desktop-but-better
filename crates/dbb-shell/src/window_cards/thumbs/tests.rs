@@ -134,6 +134,36 @@ fn a_list_that_lost_a_window_releases_only_its_thumbnail() {
     assert_eq!(want, vec![(0, 1000), (1, 1002), (2, 1003)]);
 }
 
+fn placed(x: i32, minimized: bool) -> Placed {
+    Placed {
+        thumb_box: IRect {
+            x,
+            y: 10,
+            w: 200,
+            h: 120,
+        },
+        minimized,
+    }
+}
+
+#[test]
+fn a_paint_that_changes_nothing_asks_dwm_nothing() {
+    assert_eq!(
+        work(Some(placed(5, false)), placed(5, false)),
+        Work::Nothing
+    );
+}
+
+#[test]
+fn a_moved_box_places_again_and_a_changed_minimised_state_probes_again() {
+    assert_eq!(work(Some(placed(5, false)), placed(9, false)), Work::Place);
+    assert_eq!(
+        work(Some(placed(5, false)), placed(5, true)),
+        Work::ProbeAndPlace
+    );
+    assert_eq!(work(None, placed(5, false)), Work::ProbeAndPlace);
+}
+
 fn layout_for(n: usize) -> CardsLayout {
     layout(
         n,

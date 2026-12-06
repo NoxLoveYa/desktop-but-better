@@ -19,12 +19,9 @@
 //! between: no timer, no polling.
 //!
 //! **For the bar item and the popover**: read with [`view`], [`others`] and [`source_of`]; act with [`command`],
-//! [`command_for`] and [`pick`]; tell the worker what you need with [`set_cover_px`] (the bar's and the popover's cover boxes
+//! [`command_for`] and [`pick`]; tell the worker what you need with [`set_bar_cover_px`] and [`set_big_cover_px`] (the bar's and the popover's cover boxes
 //! in physical pixels; without it no cover is read) and [`set_timeline_wanted`] (while the popover is open and visible).
 //! All of them return at once. UI thread only (the state is thread-local).
-
-// The bar item (P5) and the popover (P6) are the callers.
-#![allow(dead_code)]
 
 use std::cell::{Cell, RefCell};
 
@@ -34,10 +31,7 @@ pub mod select;
 pub mod source;
 pub mod timeline;
 
-#[allow(unused_imports)] // what P5 and P6 read of a session, so they need no `dbb_win` path
-pub use dbb_win::media::{
-    Command, Controls, Cover, Image, Repeat, Session, State, Status, Timeline,
-};
+pub use dbb_win::media::{Command, Controls, Session, State, Status};
 pub use select::View;
 pub use source::{Open, RunningApp, Source};
 
@@ -59,6 +53,8 @@ struct Media {
     sources: Sources,
     /// The last id given to the worker's `set_shown` (`None` before the first call).
     sent: Option<Option<u64>>,
+    /// The running apps changed since the last [`Media::update`].
+    apps_changed: bool,
 }
 
 thread_local! {
@@ -82,11 +78,16 @@ struct Outcome {
 }
 
 impl Media {
-    /// Applies `state` (the worker's, or empty while it is unavailable) at time `now`, with the window model's `apps`.
-    fn update(&mut self, state: State, apps: Vec<RunningApp>, now: u64) -> Outcome {
+    /// The window model's running apps (pushed by the app when they change); the next update reports it.
+    fn set_apps(&mut self, apps: Vec<RunningApp>) {
+        self.apps_changed |= self.sources.set_apps(apps);
+    }
+
+    /// Applies `state` (the worker's, or empty while it is unavailable) at time `now`.
+    fn update(&mut self, state: State, now: u64) -> Outcome {
         let step = self.chooser.update(&state, now);
         self.state = state;
-        let mut changed = step.changed | self.sources.set_apps(apps);
+        let mut changed = step.changed | std::mem::take(&mut self.apps_changed);
         changed |= self.sources.take_ready();
         // Ask for every player's name now, so it is there when a row or the item first draws it.
         for s in &self.state.sessions {
@@ -127,15 +128,15 @@ pub fn refresh() {
     dbb_win::media::refresh();
 }
 
-/// Reads the worker's state and applies the rule. `apps`: the running apps of the window model (for the source match).
-pub fn update(apps: Vec<RunningApp>) -> Update {
+/// Reads the worker's state and applies the rule.
+pub fn update() -> Update {
     let state = dbb_win::media::state();
     let state = if state.available {
         state
     } else {
         State::default()
     };
-    let out = MEDIA.with(|m| m.borrow_mut().update(state, apps, dbb_win::media::now_ms()));
+    let out = MEDIA.with(|m| m.borrow_mut().update(state, dbb_win::media::now_ms()));
     if let Some(id) = out.shown {
         dbb_win::media::set_shown(id);
     }
@@ -166,8 +167,11 @@ thread_local! {
     static FRONTS: RefCell<Vec<(AppId, Hwnd)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The app's copy of the front window of each running app (the window model changed).
-pub fn set_fronts(fronts: Vec<(AppId, Hwnd)>) {
+/// The app's copy of the window model as far as media needs it (the model changed): the running apps, for matching a
+/// session to its app (`source`), and the front window of each, for "Open <app>". The next [`update`] reports a change of
+/// the running apps.
+pub fn set_apps(running: Vec<RunningApp>, fronts: Vec<(AppId, Hwnd)>) {
+    MEDIA.with(|m| m.borrow_mut().set_apps(running));
     FRONTS.with(|f| *f.borrow_mut() = fronts);
 }
 
@@ -232,7 +236,9 @@ fn ask_cover(change: impl FnOnce(&mut CoverAsk)) {
 }
 
 /// The popover's cover boxes in physical pixels: `small` for its rows, `big` for its large cover (`None` while it is
-/// closed). The bar's own box ([`set_bar_cover_px`]) is kept: the worker reads the larger `small`.
+/// closed). The bar's own box ([`set_bar_cover_px`]) is kept: the worker reads the larger `small`. The popover asks for
+/// its `big` alone ([`set_big_cover_px`]); this is what the tests use to ask for both.
+#[cfg(test)]
 pub fn set_cover_px(small: Option<u32>, big: Option<u32>) {
     ask_cover(|a| {
         a.popover = small;
