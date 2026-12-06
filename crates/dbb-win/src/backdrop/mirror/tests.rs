@@ -1,4 +1,9 @@
+use std::thread;
+
+use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
 use super::*;
+use crate::backdrop::source::{BackdropSource, SourceContext};
 
 #[test]
 fn a_refused_command_is_posted_again_with_the_next_and_a_newer_one_replaces_the_older() {
@@ -175,6 +180,22 @@ fn starting_and_stopping_a_mirror_again_and_again_leaks_no_handles() {
         "{grown} handles left behind by {rounds} mirrors"
     );
 }
+
+/// The first frame whose region is `want`, taken; `None` after two seconds.
+fn frame_for(mirror: &mut ThumbnailMirror, want: Region) -> Option<Region> {
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        let _ = mirror.poll_start();
+        if let Some(frame) = mirror.take() {
+            if frame.region == want {
+                return Some(frame.region);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
 /// `cargo test -p dbb-win --lib -- --ignored --nocapture one_session`: a mirror keeps its one capture session
 /// across suspensions and a new size of the region. Every resume and every resize delivers a first frame of the right
 /// region (also over an empty desktop: the window's change of size is what makes it), nothing is delivered while
@@ -210,20 +231,6 @@ fn one_session_serves_suspensions_and_resizes() {
     };
     let mut mirror = ThumbnailMirror::new();
     mirror.start(&ctx, region).expect("start");
-    // The first frame whose region is `want`, taken; `None` after two seconds.
-    let frame_for = |mirror: &mut ThumbnailMirror, want: Region| -> Option<Region> {
-        let until = std::time::Instant::now() + Duration::from_secs(2);
-        while std::time::Instant::now() < until {
-            let _ = mirror.poll_start();
-            if let Some(frame) = mirror.take() {
-                if frame.region == want {
-                    return Some(frame.region);
-                }
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        None
-    };
     assert!(frame_for(&mut mirror, region).is_some(), "the first frame");
     let rounds = 10;
     let mut handles_before = 0;
