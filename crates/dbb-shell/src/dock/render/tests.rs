@@ -151,6 +151,7 @@ fn item(running: bool, foreground: bool, attention: bool) -> Item {
         minimized: false,
         attention,
         foreground,
+        opened: 1,
     };
     Item {
         key: "k".into(),
