@@ -13,6 +13,7 @@ mod buttons;
 mod keys;
 mod layout;
 mod others;
+mod paint;
 mod pointer;
 mod tick;
 mod volume;
