@@ -3,7 +3,7 @@ use super::*;
 // --- the cover rule on a view without a window (a fake glass) ------------------------------------------------
 
 /// A view that is placed in a strip at the bottom of a 2560x1440 monitor, with the dock in `autohide` mode.
-fn placed_view(strip_left: i32) -> View {
+pub(super) fn placed_view(strip_left: i32) -> View {
     let mut v = View::blank(0, Clock(Rc::new(None)), false, 1, 2);
     v.settings = Dock {
         space: DockSpace::Autohide,

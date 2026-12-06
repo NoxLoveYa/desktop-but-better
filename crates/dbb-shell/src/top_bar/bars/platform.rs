@@ -39,6 +39,11 @@ pub fn start_is_front() -> bool {
     system::start_is_front()
 }
 
+/// The monitor (`HMONITOR` as an integer) Start is on while it is the foreground window.
+pub fn start_monitor() -> Option<isize> {
+    system::start_monitor()
+}
+
 /// Closes the open Start menu so a menu of the dock can open (the same post as [`open_start`], which toggles; no Win key,
 /// and the check of an earlier Start click is cancelled). `false`: the post was refused.
 pub fn close_start(monitor: Option<Rect>) -> bool {

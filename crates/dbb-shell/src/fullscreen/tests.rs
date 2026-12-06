@@ -206,6 +206,53 @@ fn start_on_the_other_monitor_changes_nothing_on_the_game_monitor() {
 }
 
 #[test]
+fn a_fullscreen_monitor_with_start_open_is_not_fullscreen_and_its_bars_are_topmost_at_once() {
+    // The game is on B and has the focus: B is fullscreen.
+    let mut b = FullscreenState::default();
+    assert_eq!(
+        b.observe_start(says(Focus::App(game(B)), None, B), false),
+        Step::Hide
+    );
+    // Win key: Start (a shell surface of B) takes the focus. B is not fullscreen, and the bars come back with no delay.
+    let start_on_b = Focus::Shell(B_HANDLE);
+    let now = says(start_on_b, Some(game(B)), B);
+    assert!(!now);
+    assert_eq!(b.observe_start(now, true), Step::Restore);
+    assert!(!b.hidden() && !b.restoring());
+    assert_eq!(b.restore_deadline(), None, "no timer is waited for");
+    assert_eq!(b.observe_start(now, true), Step::None, "once");
+    // Start closes and the game is in front again: fullscreen again at once, bars down.
+    let back = says(Focus::Clear, Some(game(B)), B);
+    assert!(back);
+    assert_eq!(b.observe_start(back, false), Step::Hide);
+    assert!(b.hidden());
+}
+
+#[test]
+fn start_on_the_other_monitor_keeps_the_delay_and_a_shell_surface_that_is_not_start_too() {
+    // Start is open on A, the game is on B: B stays fullscreen, nothing happens there.
+    let mut b = FullscreenState::default();
+    b.observe_start(true, false);
+    let now = says(Focus::Shell(A_HANDLE), Some(game(B)), B);
+    assert!(now);
+    assert_eq!(b.observe_start(now, false), Step::None);
+    assert!(b.hidden());
+    // The quick settings (a shell surface, not Start) on B: the usual delay.
+    let mut c = FullscreenState::default();
+    c.observe_start(true, false);
+    let now = says(Focus::Shell(B_HANDLE), Some(game(B)), B);
+    assert_eq!(c.observe_start(now, false), Step::StartRestore);
+    assert!(c.hidden() && c.restoring());
+    // Start opening during that delay ends it at once; the timer that is still set finds nothing to do.
+    assert_eq!(c.observe_start(false, true), Step::Restore);
+    assert!(!c.hidden() && !c.restoring());
+    assert_eq!(c.restore_due(false), Step::None);
+    // A monitor with no fullscreen app has nothing to restore.
+    let mut free = FullscreenState::default();
+    assert_eq!(free.observe_start(false, true), Step::None);
+}
+
+#[test]
 fn a_frame_over_two_monitors_is_fullscreen_on_both() {
     let both = Focus::App(Candidate {
         frame: r(0, 0, 5120, 1440),

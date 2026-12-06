@@ -419,3 +419,89 @@ fn a_menu_or_a_drag_holds_the_dock_under_a_cover_and_the_cover_ending_changes_no
         "the hold ends away from the dock under a cover"
     );
 }
+
+// --- Start open on the dock's monitor -----------------------------------------------------------------------------
+
+#[test]
+fn start_opening_reveals_a_hidden_dock_and_keeps_it_up_under_a_cover() {
+    let mut m = Machine::new(true);
+    assert_eq!(m.start_open(true), REVEAL);
+    assert_eq!(m.phase(), Phase::Revealing);
+    assert_eq!(
+        m.done(),
+        Out::NONE,
+        "up, nothing to arm while Start is open"
+    );
+    // A cover (the game is still there) does not start the leave time while Start is open.
+    assert_eq!(m.cover(true), Out::NONE);
+    assert_eq!(m.timer(), Out::NONE);
+    assert!(m.is_settled_shown());
+    // Asking again changes nothing.
+    assert_eq!(m.start_open(true), Out::NONE);
+}
+
+#[test]
+fn start_closing_hands_back_to_the_autohide_rule() {
+    let mut m = Machine::new(true);
+    m.start_open(true);
+    m.done();
+    // The game covers the dock; the cursor is elsewhere: the leave time starts and the timer hides it.
+    assert_eq!(m.start_open(false), ARM);
+    assert_eq!(
+        m.timer(),
+        Out {
+            slide: Some(HIDDEN),
+            timer: Timer::Keep
+        }
+    );
+    assert_eq!(m.done(), Out::NONE);
+    assert!(m.is_hidden());
+}
+
+#[test]
+fn start_closing_leaves_a_dock_the_cursor_or_a_menu_holds_and_one_nothing_covers() {
+    for (over, held, cover) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let mut m = Machine::with(true, over, held, cover);
+        m.start_open(true);
+        m.done();
+        let out = m.start_open(false);
+        assert_eq!(
+            out.timer,
+            Timer::Keep,
+            "over {over}, held {held}, cover {cover}"
+        );
+        assert!(m.is_settled_shown());
+    }
+    // The cursor leaves later: the usual leave time.
+    let mut m = Machine::with(true, true, false, true);
+    m.start_open(true);
+    m.done();
+    m.start_open(false);
+    assert_eq!(m.over(false), ARM);
+}
+
+#[test]
+fn start_ends_a_pending_reveal_wait_and_a_dock_made_while_start_is_up_comes_up() {
+    let mut m = Machine::new(true);
+    assert_eq!(m.cover(false), ARM_REVEAL);
+    assert_eq!(m.start_open(true), REVEAL, "no waiting for the reveal time");
+    // A dock switched into the mode while Start is open: `settle` leaves it shown and arms nothing.
+    let mut shown = Machine::with(false, false, false, true).with_start(true);
+    assert_eq!(shown.settle(), Out::NONE);
+    let mut fresh = Machine::new(true).with_start(true);
+    assert_eq!(fresh.settle(), REVEAL);
+}
+
+#[test]
+fn only_the_dock_on_starts_monitor_counts() {
+    assert!(start_on_monitor(Some("\\\\.\\DISPLAY2"), "\\\\.\\DISPLAY2"));
+    assert!(!start_on_monitor(
+        Some("\\\\.\\DISPLAY2"),
+        "\\\\.\\DISPLAY1"
+    ));
+    assert!(!start_on_monitor(None, "\\\\.\\DISPLAY1"));
+}

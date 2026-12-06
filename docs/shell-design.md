@@ -354,6 +354,15 @@ used as a trigger for the rule, not as its only input). While true on a monitor:
 to option B (refraction source paused, owner decision). Leaving waits 500 ms before restoring topmost (LB4's hysteresis
 note, 150 ms there; a game launcher that re-creates its fullscreen window left gaps just above that and the bars flapped).
 
+**Start over a fullscreen app (owner, 2026-12-06: "the win key should bring the dock + win menu even if I'm focused in a
+fullscreen app").** The hysteresis is for a game that goes away; Start opening on the monitor is not that. While Start or
+search (`top_bar::start_monitor`: the host window of `start_is_front`, its monitor by `MonitorFromWindow`; read into
+`fullscreen::Reading::start`) is the foreground window, the monitor is not fullscreen (`Focus::Shell`) and
+`FullscreenState::observe_start` restores its bars **at once**, with no 500 ms wait: dock and top bar go back to topmost
+(`apply_z_order`), above the game. When Start closes and the game is in front again the monitor is fullscreen again at
+once (`observe(true)`, as always) and the bars drop below it. Other shell surfaces (quick settings, input switcher, tray
+overflow) keep the delay. An exclusive-fullscreen game may minimise on the Win key; that is Windows' behaviour.
+
 ---
 
 ## 5. Rendering
@@ -722,6 +731,16 @@ system anyway).
 - *Hover labels.* No label is made while Start is open (`start_gate::start_open`, set from the same foreground event, so
   no query per mouse move). A label that is shown goes when Start opens (`DockUi::start_changed`); when Start closes the
   label of the icon under the cursor comes back.
+- *Auto-hiding dock reveals with Start (owner, 2026-12-06).* With `dock.space = autohide`, Start or search taking the
+  foreground slides in the dock on **Start's monitor** (`MonitorFromWindow` of its window, mapped to the bar's device),
+  the same reveal as a pointer at the bottom edge, and it stays while Start is open, whatever covers it (a game
+  included). It is put on top of the topmost windows once (`SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` at the reveal,
+  never again, never above Start's own band). Other monitors' docks do not move; `dock.monitor = follow` reveals the dock
+  only if it is on Start's monitor and never moves it; other `dock.space` modes change nothing. When Start closes, the
+  normal rule decides: the leave time (`autohide::LEAVE_MS`) starts unless the cursor is on the dock or a menu or preview
+  holds it. Event driven: `App::sync_start_open` from `WM_APP_FOREGROUND` calls `DockUi::start_on` (`Machine::start_open`);
+  no timer or poll. Over a fullscreen app the monitor's bars are restored at once first (4.4), so the reveal is not
+  blocked by the fullscreen paths; the refraction source of the bars resumes with the restore like for any restore.
 - *Start button.* Left click: unchanged (the post toggles Start). Right click (Win+X): no close post and no wait. The
   power user menu is a shell window that takes the foreground, and Start closes when it loses it; a close post followed
   by Win+X could race and reopen it [U: not tested, no input allowed in this task]. The dock Start button has no menu of

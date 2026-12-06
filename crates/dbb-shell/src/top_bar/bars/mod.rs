@@ -32,7 +32,7 @@ mod tray_anim;
 mod tray_rects;
 mod tray_state;
 
-pub use platform::{close_start, open_power_menu, open_start, start_is_front};
+pub use platform::{close_start, open_power_menu, open_start, start_is_front, start_monitor};
 
 use std::collections::HashMap;
 use std::path::Path;
