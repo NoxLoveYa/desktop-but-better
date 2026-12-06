@@ -1,4 +1,4 @@
-//! App-bar reservation (docs/shell-design.md 4.2, with the S1b findings of `spikes/appbar-probe/README.md`).
+﻿//! App-bar reservation (docs/shell-design.md 4.2, with the S1b findings of `spikes/appbar-probe/README.md`).
 //!
 //! Pure part: [`cut`] (the strip from explorer's `ABM_QUERYPOS` answer) and [`needs_setpos`]. OS part: [`AppBar`], one
 //! registered bar window.
@@ -12,18 +12,24 @@
 //!   `SETPOS` alone reserves nothing).
 //! - Never `ABM_SETAUTOHIDEBAREX` here (S1b hazard).
 //! - All calls are synchronous calls into explorer: skipped while its `Shell_TrayWnd` is hung.
+//! - While the tray host runs in this process, the calls do not go through `SHAppBarMessage` ([`call`]): it looks the taskbar
+//!   up with `FindWindow`, which returns the host's window, and `QUERYPOS`/`SETPOS` hand the data over in shared memory made
+//!   for *that* window's process. Explorer cannot open that memory (for a call from this very process it is not even a
+//!   handle), answers TRUE and does nothing: no strip is reserved. The call is made to explorer's own window instead.
 
+use std::ffi::c_void;
 use std::mem::size_of;
 
 use windows::{
     Win32::{
-        Foundation::{HWND, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM},
+        System::DataExchange::COPYDATASTRUCT,
         UI::{
             Shell::{
-                SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-                ABM_WINDOWPOSCHANGED, APPBARDATA,
+                SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE,
+                ABM_GETTASKBARPOS, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
             },
-            WindowsAndMessaging::IsHungAppWindow,
+            WindowsAndMessaging::{IsHungAppWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA},
         },
     },
 };
@@ -60,6 +66,93 @@ pub fn committed_after(before: Option<Rect>, strip: Rect, answer: usize) -> Opti
     } else {
         before
     }
+}
+
+/// The app bar message as `shell32` sends it in `WM_COPYDATA` (`dwData` 0, 64 bytes, read off live calls on Windows 11
+/// 26100/26300): the 40 bytes of the caller's `APPBARDATA` (32-bit `HWND`, 64-bit `lParam`), `dwMessage`, the handle of the
+/// shared copy of the data (0 when the message has none) and the process that handle is valid in.
+pub fn wire_message(message: u32, d: &APPBARDATA, shared: u64, process: u32) -> [u32; 16] {
+    let lp = d.lParam.0 as i64 as u64;
+    [
+        WIRE_ABD_SIZE as u32,
+        d.hWnd.0 as usize as u32,
+        d.uCallbackMessage,
+        d.uEdge,
+        d.rc.left as u32,
+        d.rc.top as u32,
+        d.rc.right as u32,
+        d.rc.bottom as u32,
+        lp as u32,
+        (lp >> 32) as u32,
+        message,
+        0,
+        shared as u32,
+        (shared >> 32) as u32,
+        process,
+        0,
+    ]
+}
+
+/// Bytes of the `APPBARDATA` as it travels (and of the shared copy).
+const WIRE_ABD_SIZE: usize = 40;
+
+/// The messages whose data goes through shared memory (explorer answers in `rc`).
+pub fn has_shared_data(message: u32) -> bool {
+    matches!(message, ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS)
+}
+
+/// How long a call waits for explorer (`SHAppBarMessage` waits without limit; `IsHungAppWindow` is checked before).
+const CALL_TIMEOUT_MS: u32 = 3000;
+
+/// `SHAppBarMessage`, or, while the tray host runs in this process, the same message sent to explorer's own window (see the
+/// module docs). `0` when explorer has no window or did not answer.
+pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
+    if !crate::tray::direct_app_bars() {
+        // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
+        return unsafe { SHAppBarMessage(message, d) };
+    }
+    let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else { return 0 };
+    let mut shared = HANDLE::default();
+    if has_shared_data(message) {
+        let abd = wire_message(message, d, 0, 0);
+        // SAFETY: the first 40 bytes of `abd` are the data to copy; the block is made for explorer's process.
+        shared = unsafe { SHAllocShared(Some(abd.as_ptr().cast()), WIRE_ABD_SIZE as u32, pid) };
+        if shared.is_invalid() {
+            return 0;
+        }
+    }
+    let msg = wire_message(message, d, shared.0 as usize as u64, pid);
+    let cds = COPYDATASTRUCT { dwData: 0, cbData: size_of::<[u32; 16]>() as u32, lpData: msg.as_ptr() as *mut c_void };
+    let mut result = 0usize;
+    // SAFETY: `cds` and `msg` outlive the synchronous call; the system copies them for explorer.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            HWND(explorer as *mut c_void),
+            WM_COPYDATA,
+            WPARAM(d.hWnd.0 as usize),
+            LPARAM(&cds as *const COPYDATASTRUCT as isize),
+            SMTO_ABORTIFHUNG,
+            CALL_TIMEOUT_MS,
+            Some(&mut result),
+        )
+    };
+    if sent.0 == 0 {
+        // Explorer may still use the block: it is left alone (a leaked page in explorer beats a write into freed memory).
+        return 0;
+    }
+    if !shared.is_invalid() {
+        // SAFETY: the block is the one made above; explorer has finished with it (the call returned).
+        unsafe {
+            let p = SHLockShared(shared, pid);
+            if !p.is_null() {
+                let w = std::slice::from_raw_parts(p as *const u32, WIRE_ABD_SIZE / 4);
+                d.rc = RECT { left: w[4] as i32, top: w[5] as i32, right: w[6] as i32, bottom: w[7] as i32 };
+                let _ = SHUnlockShared(p);
+            }
+            let _ = SHFreeShared(shared, pid);
+        }
+    }
+    result
 }
 
 /// Result of [`AppBar::place`].
@@ -131,24 +224,22 @@ impl AppBar {
         if !self.registered {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, monitor);
-            // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as `ABM_NEW` requires.
-            if unsafe { SHAppBarMessage(ABM_NEW, &mut d) } == 0 {
+            if call(ABM_NEW, &mut d) == 0 {
                 return Placed::NotRegistered;
             }
             self.registered = true;
             self.committed = None;
         }
         let mut d = data(self.hwnd, self.edge, monitor);
-        // SAFETY: as above; the call writes the proposed rectangle back into `d.rc`.
-        unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) };
+        // The call writes the proposed rectangle back into `d.rc`.
+        call(ABM_QUERYPOS, &mut d);
         let queried = Rect { left: d.rc.left, top: d.rc.top, right: d.rc.right, bottom: d.rc.bottom };
         let strip = cut(self.edge, queried, thickness);
         let mut committed_now = false;
         if needs_setpos(self.committed, strip) {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, strip);
-            // SAFETY: as above.
-            let answer = unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            let answer = call(ABM_SETPOS, &mut d);
             self.committed = committed_after(self.committed, strip, answer);
             committed_now = self.committed == Some(strip);
             if !committed_now {
@@ -163,8 +254,7 @@ impl AppBar {
         if self.registered && !explorer_hung() {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
             let mut d = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
-            // SAFETY: as above.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+            call(ABM_REMOVE, &mut d);
         }
         self.registered = false;
         self.committed = None;
@@ -178,8 +268,7 @@ pub fn remove_all_bounded(hwnds: Vec<isize>, wait_ms: u64) -> bool {
     let spawned = std::thread::Builder::new().name("dbb-appbar-remove".into()).spawn(move || {
         for h in hwnds {
             let mut d = data(HWND(h as *mut _), Edge::Top, Rect { left: 0, top: 0, right: 0, bottom: 0 });
-            // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as `ABM_REMOVE` requires.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+            call(ABM_REMOVE, &mut d);
         }
         let _ = tx.send(());
     });
@@ -201,8 +290,7 @@ fn notify(message: u32, hwnd: HWND) {
         return;
     }
     let mut d = data(hwnd, Edge::Top, Rect { left: 0, top: 0, right: 0, bottom: 0 });
-    // SAFETY: `d` is a live local with `cbSize` and `hWnd` set.
-    unsafe { SHAppBarMessage(message, &mut d) };
+    call(message, &mut d);
 }
 
 #[cfg(test)]
@@ -211,6 +299,50 @@ mod tests {
 
     fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
         Rect { left: l, top: t, right: rr, bottom: b }
+    }
+
+    fn bar(hwnd: usize, edge: u32, rc: (i32, i32, i32, i32)) -> APPBARDATA {
+        APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(hwnd as *mut c_void),
+            uCallbackMessage: 0x8001,
+            uEdge: edge,
+            rc: RECT { left: rc.0, top: rc.1, right: rc.2, bottom: rc.3 },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_wire_message_has_the_words_shell32_sent_for_the_top_bar_of_the_second_monitor() {
+        // The layout of a live capture (2026-12-06, Windows 11 26300): `ABM_NEW` (no shared data) and `ABM_SETPOS` (a handle,
+        // here 0xc18a) of the top bar at (-2560, 0, 0, 28), the handle valid in process 0x8ef8.
+        let d = bar(0x1f50360, ABE_TOP, (-2560, 0, 0, 28));
+        assert_eq!(
+            wire_message(ABM_NEW, &d, 0, 0x8ef8),
+            [0x28, 0x1f50360, 0x8001, 1, 0xfffff600, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0x8ef8, 0]
+        );
+        assert_eq!(
+            wire_message(ABM_SETPOS, &d, 0xc18a, 0x8ef8),
+            [0x28, 0x1f50360, 0x8001, 1, 0xfffff600, 0, 0, 28, 0, 0, 3, 0, 0xc18a, 0, 0x8ef8, 0]
+        );
+    }
+
+    #[test]
+    fn a_wide_handle_and_a_negative_lparam_keep_both_halves() {
+        let mut d = bar(0x10, ABE_BOTTOM, (0, 0, 0, 0));
+        d.lParam = LPARAM(-1);
+        let w = wire_message(ABM_QUERYPOS, &d, 0x25c_e939_ab50, 1);
+        assert_eq!((w[8], w[9]), (u32::MAX, u32::MAX));
+        assert_eq!((w[12], w[13]), (0xe939_ab50, 0x25c));
+        assert_eq!(w[10], ABM_QUERYPOS);
+    }
+
+    #[test]
+    fn only_the_messages_that_answer_in_rc_carry_shared_data() {
+        assert!(has_shared_data(ABM_QUERYPOS) && has_shared_data(ABM_SETPOS) && has_shared_data(ABM_GETTASKBARPOS));
+        for m in [ABM_NEW, ABM_REMOVE, ABM_ACTIVATE, ABM_WINDOWPOSCHANGED] {
+            assert!(!has_shared_data(m), "{m}");
+        }
     }
 
     #[test]

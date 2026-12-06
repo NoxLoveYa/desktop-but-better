@@ -37,6 +37,9 @@ static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| Mutex::new(Model::defaul
 static CTRL: Mutex<Controller> = Mutex::new(Controller { life: Lifecycle::new(), handle: None });
 /// The host's window exists and it is not being closed (what [`hosting`] answers without a lock).
 static HOSTING: AtomicBool = AtomicBool::new(false);
+/// A host thread exists (set before it is started, cleared once the lifecycle has seen it end): `FindWindow("Shell_TrayWnd")`
+/// may return its window, so this process's app bar calls go to explorer's window directly (`appbar::call`).
+static HOST_THREAD: AtomicBool = AtomicBool::new(false);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -86,6 +89,12 @@ pub fn snapshot() -> Vec<IconView> {
 /// The host's window exists and is not being closed.
 pub fn hosting() -> bool {
     HOSTING.load(Ordering::Acquire)
+}
+
+/// A host thread exists or is about to (starting, running, closing): this process's own app bar calls must not go through
+/// `SHAppBarMessage` (see `appbar`).
+pub fn direct_app_bars() -> bool {
+    HOST_THREAD.load(Ordering::Acquire)
 }
 
 // --- the lifecycle ---------------------------------------------------------------------------------------------------------
@@ -138,7 +147,6 @@ impl Lifecycle {
     }
 
     /// A host's thread exists (starting, running or closing).
-    #[cfg(test)]
     fn running(&self) -> bool {
         self.cur.is_some()
     }
@@ -216,14 +224,18 @@ impl Controller {
     fn run(&mut self, cmds: Vec<Cmd>) {
         for cmd in cmds {
             match cmd {
-                Cmd::Start { gen, skip } => match host::spawn(gen, host::Options { skip_pids: skip, ..host::Options::default() }) {
-                    Ok(h) => self.handle = Some((gen, h)),
-                    Err(e) => {
-                        log::warn!("tray host: {e}");
-                        let step = self.life.on_ended(gen);
-                        self.run(step.cmds);
+                Cmd::Start { gen, skip } => {
+                    // Before the thread can make its window: no app bar call may reach it through `FindWindow`.
+                    HOST_THREAD.store(true, Ordering::Release);
+                    match host::spawn(gen, host::Options { skip_pids: skip, ..host::Options::default() }) {
+                        Ok(h) => self.handle = Some((gen, h)),
+                        Err(e) => {
+                            log::warn!("tray host: {e}");
+                            let step = self.life.on_ended(gen);
+                            self.run(step.cmds);
+                        }
                     }
-                },
+                }
                 Cmd::Close { gen } => {
                     if let Some((g, h)) = &self.handle {
                         if *g == gen {
@@ -234,6 +246,7 @@ impl Controller {
             }
         }
         HOSTING.store(self.life.hosting(), Ordering::Release);
+        HOST_THREAD.store(self.life.running(), Ordering::Release);
     }
 
     /// Lets go of the handle of host `gen` (its thread has ended or is about to).
@@ -320,6 +333,7 @@ pub fn shutdown() -> bool {
         }
     };
     HOSTING.store(false, Ordering::Release);
+    HOST_THREAD.store(c.life.running(), Ordering::Release);
     gone
 }
 
