@@ -30,8 +30,9 @@ use winit::{
 
 use crate::shadow_win::ShadowWindow;
 use crate::ui::WINDOW_RADIUS;
-use crate::Flavor;
 
+/// The window class, so a second instance finds the first (`single.rs`).
+pub const CLASS_NAME: &str = "DesktopButBetter.Settings";
 pub const TITLE: &str = "dbb Settings";
 
 /// The look of the sprite for the window's own `glass.appearance` and scheme (`light`: the light veil).
@@ -75,7 +76,6 @@ pub struct Opened {
 /// The glass window has no native frame: our own rounded outline, title strip, buttons and resize border (`ui`), and a
 /// shadow window of our own behind it (`shadow_win.rs`). The opaque fallback keeps the native frame, so it can always be moved and closed.
 fn attributes(
-    flavor: Flavor,
     glass: bool,
     dark: bool,
     position: Option<PhysicalPosition<i32>>,
@@ -84,7 +84,7 @@ fn attributes(
         .with_title(TITLE)
         .with_inner_size(LogicalSize::new(880.0, 640.0))
         .with_min_inner_size(LogicalSize::new(640.0, 480.0))
-        .with_class_name(flavor.class_name())
+        .with_class_name(CLASS_NAME)
         .with_theme(Some(if dark { Theme::Dark } else { Theme::Light }))
         .with_no_redirection_bitmap(glass);
     if glass {
@@ -111,29 +111,27 @@ fn attributes(
 /// switch, `--monitor secondary`); `None` leaves it to Windows.
 pub fn open(
     el: &ActiveEventLoop,
-    flavor: Flavor,
     look: &GlassLook,
     dark: bool,
     position: Option<PhysicalPosition<i32>>,
 ) -> Result<Opened, String> {
-    match open_glass(el, flavor, look, dark, position) {
+    match open_glass(el, look, dark, position) {
         Ok(o) => Ok(o),
         Err(e) => {
             log::warn!("glass base unavailable ({e}); using an opaque window");
-            open_plain(el, flavor, dark, position)
+            open_plain(el, dark, position)
         }
     }
 }
 
 fn open_glass(
     el: &ActiveEventLoop,
-    flavor: Flavor,
     look: &GlassLook,
     dark: bool,
     position: Option<PhysicalPosition<i32>>,
 ) -> Result<Opened, String> {
     let window = Arc::new(
-        el.create_window(attributes(flavor, true, dark, position))
+        el.create_window(attributes(true, dark, position))
             .map_err(|e| format!("create window: {e}"))?,
     );
     let hwnd = hwnd_of(&*window).ok_or("no window handle")?;
@@ -180,12 +178,11 @@ fn open_glass(
 
 fn open_plain(
     el: &ActiveEventLoop,
-    flavor: Flavor,
     dark: bool,
     position: Option<PhysicalPosition<i32>>,
 ) -> Result<Opened, String> {
     let window = Arc::new(
-        el.create_window(attributes(flavor, false, dark, position))
+        el.create_window(attributes(false, dark, position))
             .map_err(|e| format!("create window: {e}"))?,
     );
     let size = window.inner_size();

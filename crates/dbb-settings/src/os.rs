@@ -7,7 +7,6 @@ use std::process::Command;
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
-use crate::{page::Page, Flavor};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -109,32 +108,6 @@ pub fn spawn_dbb(job: DbbJob, proxy: EventLoopProxy<UserEvent>) -> std::io::Resu
             let _ = proxy.send_event(UserEvent::Dbb(job, outcome));
         })
         .map(|_| ())
-}
-
-/// The exe of the other settings app, in the folder of `current`.
-fn other_exe(current: &Path, flavor: Flavor) -> PathBuf {
-    current.with_file_name(flavor.other().exe_name())
-}
-
-/// Starts the other settings app on its Advanced page (a second start of an open one brings it forward). The error is a
-/// sentence for the status line.
-pub fn open_other(flavor: Flavor) -> Result<(), String> {
-    let current =
-        std::env::current_exe().map_err(|e| format!("could not find our own exe: {e}"))?;
-    let exe = other_exe(&current, flavor);
-    if !exe.is_file() {
-        return Err(format!(
-            "{} was not found next to {}",
-            flavor.other().exe_name(),
-            flavor.exe_name()
-        ));
-    }
-    Command::new(&exe)
-        .args(["--page", Page::Advanced.arg()])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start {}: {e}", flavor.other().exe_name()))
 }
 
 /// Opens a file in its default program or a folder in Explorer.

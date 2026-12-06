@@ -2,7 +2,7 @@
 //! draws from this table and nothing else, so a key cannot have a control that writes the wrong field, and the ranges
 //! are the ones of `dbb_config::range` (the shell clamps to the same numbers).
 //!
-//! Pages without rows (Pinned apps, About) are drawn by hand, and so are most cards of Advanced.
+//! Pages without rows (Pinned apps, Advanced, About) are drawn by hand.
 
 use dbb_config::{Choice, Num, Pin, Settings};
 

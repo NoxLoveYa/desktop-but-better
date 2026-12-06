@@ -66,7 +66,7 @@ fn the_presets_page_draws_each_of_its_states() {
 
     let settings = Settings::default();
     let ctx = egui::Context::default();
-    theme::install(&ctx, crate::Flavor::Classic);
+    theme::install(&ctx);
     let env = Env::default();
     let view = View {
         settings: &settings,
@@ -126,46 +126,6 @@ fn the_presets_page_draws_each_of_its_states() {
     assert!(idle(&mut state).is_empty());
 }
 
-/// The glass window reports its body, a floating sidebar plate inset 8 (168 wide, radius 12) and the cards of the page; the
-/// classic window reports nothing and keeps its strip along the left edge.
-#[test]
-fn the_glass_window_reports_its_plates_and_the_classic_one_none() {
-    use skin::{Plate, Role};
-
-    let settings = Settings::default();
-    let env = Env {
-        glass: true,
-        ..Env::default()
-    };
-    let run = |flavor: crate::Flavor| -> Vec<Plate> {
-        let ctx = egui::Context::default();
-        theme::install(&ctx, flavor);
-        let view = View {
-            settings: &settings,
-            pal: theme::palette_for(flavor, true),
-            status: None,
-            env: &env,
-            preview: None,
-        };
-        let mut state = UiState::new(Page::General);
-        run_frame(&ctx, &mut state, &view, 0.5);
-        skin::take(&ctx)
-    };
-    assert!(run(crate::Flavor::Classic).is_empty());
-    let plates = run(crate::Flavor::Glass);
-    assert_eq!(plates[0].role, Role::Body);
-    assert_eq!(plates[0].radius, CornerRadius::same(14));
-    let side = plates[1];
-    assert_eq!(side.role, Role::Sidebar);
-    assert_eq!(side.radius, CornerRadius::same(12));
-    assert_eq!(
-        side.rect,
-        Rect::from_min_size(egui::pos2(8.0, 8.0), egui::vec2(168.0, 640.0 - 16.0))
-    );
-    assert!(plates[2..].iter().all(|p| p.role == Role::Card));
-    assert!(plates.len() > 2, "the General page has cards");
-}
-
 /// Every page draws without panicking, in both schemes and on both bases, and a frame in which nobody touched
 /// anything asks for nothing: no action (a slider that re-rounds its value would show up here as a `Change` every
 /// frame and make the window redraw for ever) and no zero repaint delay once egui has settled.
@@ -176,7 +136,7 @@ fn every_page_draws_and_an_idle_frame_asks_for_nothing() {
             let ctx = egui::Context::default();
             // One clock for all pages: egui's animations assume time never runs backwards.
             let mut clock = 0.0;
-            theme::install(&ctx, crate::Flavor::Classic);
+            theme::install(&ctx);
             ctx.set_theme(if dark {
                 egui::Theme::Dark
             } else {

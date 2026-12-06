@@ -4,7 +4,6 @@
 use dbb_config::{
     check_date_format, AccentColor, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
     IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, Settings,
-    SettingsApp,
 };
 
 use super::{choice, name, num_of, Value};
@@ -27,7 +26,6 @@ fn get_root(s: &Settings, key: &str) -> Option<Value> {
     Some(match key {
         "start_at_signin" => Value::Bool(s.start_at_signin),
         "monitors" => name(s.monitors),
-        "settings_app" => name(s.settings_app),
         _ => return None,
     })
 }
@@ -160,7 +158,6 @@ fn set_root(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     match key {
         "start_at_signin" => done(flag(v).map(|b| s.start_at_signin = b)),
         "monitors" => done(choice::<Monitors>(v).map(|c| s.monitors = c)),
-        "settings_app" => done(choice::<SettingsApp>(v).map(|c| s.settings_app = c)),
         _ => None,
     }
 }

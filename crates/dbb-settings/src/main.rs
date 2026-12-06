@@ -8,14 +8,14 @@
 //! scroll bar shown and `--open-dropdown dock.hover_effect` opens that row's list (dev switches for desktop checks that
 //! must stay off the main monitor and need no input).
 //!
-//! The window code is in the library (`dbb_settings::app`); this is the classic flavor's entry point.
+//! The window code is in the library (`dbb_settings::app`); this is the entry point.
 //!
 //! Release builds have no console window; debug builds keep it for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    dbb_settings::app::run(dbb_settings::Flavor::Classic)
+    dbb_settings::app::run()
 }
 
 #[cfg(not(windows))]

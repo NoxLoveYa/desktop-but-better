@@ -1,4 +1,7 @@
 use super::*;
+use crate::model::{is_dark, Model};
+use crate::rows::Value;
+use dbb_config::Settings;
 
 fn look() -> Look {
     Look {
@@ -182,4 +185,102 @@ fn option_b_is_the_frosted_pill_without_the_lens() {
         (b.blur_scale, b.appearance, b.rim_peak),
         (lens.blur_scale, lens.appearance, lens.rim_peak)
     );
+}
+
+/// The edits the Appearance page makes, one per `glass.*` key, as `(key, new value)`. Each differs from the start below.
+fn edits() -> Vec<(&'static str, Value)> {
+    let n = |v: f64| Value::Num(v);
+    let name = |s: &str| Value::Name(s.into());
+    vec![
+        ("glass.appearance", n(0.9)),
+        ("glass.opacity", n(0.5)),
+        ("glass.edge_dark", n(0.9)),
+        ("glass.blur", n(2.0)),
+        ("glass.refraction", n(2.0)),
+        ("glass.scheme", name("light")),
+        ("glass.mode", name("dwm")),
+    ]
+}
+
+/// A working copy in the refraction mode on a dark window: every `glass.*` key shows in the pill from here.
+fn model() -> Model {
+    let mut m = Model::new(Settings::default());
+    assert!(m.change("glass.mode", Value::Name("refraction".into())));
+    assert!(m.change("glass.scheme", Value::Name("dark".into())));
+    m
+}
+
+/// The look the window builds for `m` (`app::running` `update_preview`: `applied.0` is the resolved scheme).
+fn look_of(m: &Model) -> Look {
+    Look::of(&m.settings.glass, is_dark(m.settings.glass.scheme, true))
+}
+
+/// The path of a click on a control: `Model::change` (what `Action::Change` ends in) queues the key for the write and
+/// the next frame builds the look from the working copy. Each `glass.*` edit changes the look and the pill's parameters.
+#[test]
+fn every_glass_edit_changes_the_look_and_the_pill_of_the_next_frame() {
+    for (key, value) in edits() {
+        let mut m = model();
+        m.queue.take();
+        let (look_before, pill_before) = (look_of(&m), format!("{:?}", pill(&look_of(&m))));
+        assert!(m.change(key, value), "{key}");
+        assert_eq!(m.queue.take().len(), 1, "{key} is queued for the file");
+        assert_ne!(look_of(&m), look_before, "{key}: the look");
+        assert_ne!(
+            format!("{:?}", pill(&look_of(&m))),
+            pill_before,
+            "{key}: the pill"
+        );
+    }
+}
+
+/// The settings the window opens with (the file read at start) are the ones the first strip is built from.
+#[test]
+fn the_first_look_is_built_from_the_loaded_settings() {
+    let mut s = Settings::default();
+    s.glass.appearance = 0.8;
+    s.glass.blur = 1.5;
+    s.glass.mode = dbb_config::GlassMode::Refraction;
+    let m = Model::with_warnings(s, &[]);
+    let look = look_of(&m);
+    assert_eq!(
+        (look.appearance, look.blur, look.refracting),
+        (0.8, 1.5, true)
+    );
+    assert_ne!(
+        format!("{:?}", pill(&look)),
+        format!("{:?}", pill(&Look::of(&Settings::default().glass, true)))
+    );
+}
+
+/// The real thing on the GPU (skipped without one): after each `glass.*` edit the strip is drawn again and its pixels
+/// differ from the strip before it; the first draw already shows the loaded settings.
+#[test]
+fn every_glass_edit_redraws_the_strip_with_other_pixels() {
+    let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else {
+        return;
+    };
+    let mut renderer = egui_wgpu::Renderer::new(
+        &gpu.device,
+        dbb_glass::FORMAT,
+        egui_wgpu::RendererOptions::default(),
+    );
+    let mut preview = Preview::new(&gpu);
+    let size = [606.0, 70.0];
+    let mut m = model();
+    let mut shown = |preview: &mut Preview, m: &Model| {
+        preview
+            .update(&gpu, &mut renderer, size, 1.0, look_of(m))
+            .expect("drawn");
+        let b = preview.built.as_ref().unwrap();
+        assert_eq!(b.drawn, Some(look_of(m)));
+        gpu.read_rgba8(&b.target)
+    };
+    for (key, value) in edits() {
+        let before = shown(&mut preview, &m);
+        assert!(m.change(key, value), "{key}");
+        let after = shown(&mut preview, &m);
+        assert_ne!(before, after, "{key}: the strip's pixels");
+    }
+    assert_eq!(gpu.error_count(), 0);
 }

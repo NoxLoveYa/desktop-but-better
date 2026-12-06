@@ -1,3 +1,5 @@
+> Shelved 2026-12-06 by the owner: the glass app was removed; this doc is kept for reference.
+
 # Glass settings app (second settings window)
 
 Owner (2026-12-06): "the settings page should also switch between the glass modes to render its background + implement

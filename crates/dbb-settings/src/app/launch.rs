@@ -11,26 +11,25 @@ use winit::{
 
 use super::{App, UserEvent};
 use crate::page::parse_args;
-use crate::{logger, single, Flavor};
+use crate::{logger, single};
 
-/// Runs the settings app of `flavor` to its end. A second launch brings the open window of the same flavor to the front
-/// (on the page of `--page`) and returns at once.
-pub fn run(flavor: Flavor) -> ExitCode {
+/// Runs the settings app to its end. A second launch brings the open window to the front (on the page of `--page`) and
+/// returns at once.
+pub fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
-            let name = flavor.log_name();
-            eprintln!("{name}: {e}\nusage: {name} [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary] [--scroll-to <points>] [--open-dropdown <key>]");
+            eprintln!("dbb-settings: {e}\nusage: dbb-settings [--page general|appearance|top-bar|dock|pinned|advanced|about] [--monitor secondary] [--scroll-to <points>] [--open-dropdown <key>]");
             return ExitCode::from(2);
         }
     };
-    logger::init(flavor);
-    log::info!("{} {} start", flavor.log_name(), env!("CARGO_PKG_VERSION"));
+    logger::init();
+    log::info!("dbb-settings {} start", env!("CARGO_PKG_VERSION"));
 
-    if !single::claim(flavor) {
+    if !single::claim() {
         log::info!("already open; asking it to come forward");
-        single::activate_first_waiting(flavor, parsed.page);
+        single::activate_first_waiting(parsed.page);
         logger::flush();
         return ExitCode::SUCCESS;
     }
@@ -45,7 +44,6 @@ pub fn run(flavor: Flavor) -> ExitCode {
     };
 
     let mut app = App::new(
-        flavor,
         parsed.page,
         parsed.secondary_monitor,
         parsed.scroll_to,
