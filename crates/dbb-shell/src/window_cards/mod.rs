@@ -29,6 +29,7 @@
 
 mod layout;
 mod paint;
+mod pointer;
 mod select;
 mod thumbs;
 
@@ -36,5 +37,6 @@ mod thumbs;
 pub use layout::LIST_MAX_ROWS;
 pub use layout::{layout, CardsLayout, Limits, Mode};
 pub use paint::{CardPainter, CardView, Marks, Slots, View};
+pub use pointer::{hover_of, Button, Click, Pointer};
 pub use select::{step, Hit, Move};
 pub use thumbs::{ThumbSource, Thumbs};

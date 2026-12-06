@@ -30,7 +30,9 @@ use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, Sw
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
 use crate::popup::{self, CloseReason, Content, Event, Plan, Reply, TimerRequest};
-use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Slots, Thumbs};
+use crate::window_cards::{
+    layout, CardPainter, CardsLayout, Limits, Mode, Pointer, Slots, Thumbs,
+};
 
 /// How long the glass stays hidden after the first Tab [U: tune against Windows' feel].
 pub const SHOW_DELAY_MS: u32 = 120;
@@ -144,14 +146,6 @@ pub struct Params {
     pub cursor: (i32, i32),
 }
 
-/// A press that may become a click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Pressed {
-    index: usize,
-    close: bool,
-    primary: bool,
-}
-
 pub struct Overlay {
     id: u32,
     entries: Vec<SwitchEntry>,
@@ -166,9 +160,8 @@ pub struct Overlay {
     hover_close: bool,
     /// The cursor point at open, until a move away from it (see [`Params::cursor`]).
     rest: Option<(i32, i32)>,
-    pressed: Option<Pressed>,
-    /// Wheel units not yet worth a row.
-    wheel: i32,
+    /// The press that may become a click, and the wheel units not yet worth a row.
+    mouse: Pointer,
     /// The popup got the foreground.
     fg_taken: bool,
     /// The switch was made: the host must not give the foreground back.
@@ -207,8 +200,7 @@ impl Overlay {
             hover: None,
             hover_close: false,
             rest: Some(params.cursor),
-            pressed: None,
-            wheel: 0,
+            mouse: Pointer::default(),
             fg_taken: true,
             gives_foreground: false,
             thumbs: Thumbs::new(),

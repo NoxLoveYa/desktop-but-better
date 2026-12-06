@@ -41,8 +41,8 @@ use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
 use crate::popup::{self, place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 use crate::window_cards::{
-    layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Slots, ThumbSource, Thumbs,
-    View,
+    layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Pointer, Slots, ThumbSource,
+    Thumbs, View,
 };
 
 /// What the list does to the windows and reads from the system (injected in the tests).
@@ -76,14 +76,6 @@ impl Hooks {
     }
 }
 
-/// A button went down on a card and waits for its release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Press {
-    pub index: usize,
-    /// On the close glyph.
-    pub close: bool,
-}
-
 pub struct WindowList {
     target: Option<Target>,
     list: List,
@@ -98,8 +90,8 @@ pub struct WindowList {
     hover_close: bool,
     /// The last pointer position (screen pixels), to find the hover again when the cards move.
     pointer: Option<(i32, i32)>,
-    pressed: Option<Press>,
-    pressed_middle: Option<usize>,
+    /// The press that may become a click, and the wheel units not yet worth a row.
+    mouse: Pointer,
     /// What the pick that closes the popup did.
     picked: Option<Pick>,
     painter: CardPainter,
@@ -135,8 +127,7 @@ impl WindowList {
             hover: None,
             hover_close: false,
             pointer: None,
-            pressed: None,
-            pressed_middle: None,
+            mouse: Pointer::default(),
             picked: None,
             painter: CardPainter::new(Slots {
                 quad: 0,
