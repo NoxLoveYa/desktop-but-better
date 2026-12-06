@@ -77,3 +77,60 @@ fn a_refused_set_is_tried_again_and_nothing_is_set_without_a_session() {
     switch.kick();
     assert_eq!(log.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn a_deferred_kick_sets_nothing_until_a_pool_thread_applies_it() {
+    let (switch, log, _) = recording();
+    assert!(switch.slow(0));
+    let before = switch.kicks();
+    switch.kick_deferred();
+    assert_eq!(switch.kicks(), before + 1, "counted at once");
+    assert!(switch.is_slow(), "the setter was not called by the kick");
+    assert_eq!(*log.lock().unwrap(), [SLOW]);
+    // The recheck timer (or the next frame) applies it, once.
+    switch.take_wanted();
+    switch.take_wanted();
+    assert!(!switch.is_slow());
+    assert_eq!(*log.lock().unwrap(), [SLOW, FAST]);
+}
+
+#[test]
+fn a_check_made_stale_by_a_deferred_kick_applies_it_and_stays_fast() {
+    let (switch, log, _) = recording();
+    assert!(switch.slow(0));
+    let early = switch.kicks();
+    switch.kick_deferred();
+    assert!(!switch.slow(early), "stale: not slow again");
+    assert!(!switch.is_slow(), "and the fast value is set by this call");
+    assert_eq!(*log.lock().unwrap(), [SLOW, FAST]);
+    assert!(switch.slow(switch.kicks()), "a later check is fine");
+}
+
+#[test]
+fn a_change_check_or_an_immediate_kick_settles_a_deferred_one() {
+    let (switch, log, _) = recording();
+    assert!(switch.slow(0));
+    switch.kick_deferred();
+    switch.fast();
+    switch.take_wanted();
+    assert_eq!(*log.lock().unwrap(), [SLOW, FAST], "fast once, not twice");
+    assert!(switch.slow(switch.kicks()));
+    switch.kick_deferred();
+    switch.kick();
+    switch.take_wanted();
+    assert_eq!(*log.lock().unwrap(), [SLOW, FAST, SLOW, FAST]);
+}
+
+#[test]
+fn a_refused_deferred_set_is_tried_again_by_the_next_caller() {
+    let (switch, log, refuse) = recording();
+    assert!(switch.slow(0));
+    switch.kick_deferred();
+    refuse.store(true, Ordering::SeqCst);
+    switch.take_wanted();
+    assert!(switch.is_slow(), "refused: still slow");
+    refuse.store(false, Ordering::SeqCst);
+    switch.take_wanted();
+    assert!(!switch.is_slow());
+    assert_eq!(*log.lock().unwrap(), [SLOW, FAST]);
+}

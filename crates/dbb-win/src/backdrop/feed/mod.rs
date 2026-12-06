@@ -301,11 +301,15 @@ impl WindowFeed {
         self.shared.pace.as_ref().map(|p| p.sets())
     }
 
-    /// The next frame must not wait for a slow interval.
+    /// The next frame must not wait for a slow interval. The UI thread only counts the kick and arms the recheck timer
+    /// for "now" (two atomics and a `SetThreadpoolTimer`, no lock, no WinRT call): a pool thread sets the interval
+    /// ([`IntervalSwitch::take_wanted`]), as does the next frame. A fire that finds no spell to end does nothing.
     fn kick(&self) {
-        if let Some(pace) = &self.shared.pace {
-            pace.kick();
-        }
+        let (Some(pace), Some(timer)) = (&self.shared.pace, &self.timer) else {
+            return;
+        };
+        pace.kick_deferred();
+        timer.handle().arm(1);
     }
 
     /// A frame waits for [`take`](Self::take). Never blocks.

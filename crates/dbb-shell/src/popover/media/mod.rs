@@ -172,6 +172,10 @@ impl Media {
             self.pending = None;
             self.hover = None;
             self.pressed = None;
+        }
+        // The target is the session's app and the window model's view of it (`Source::running`): either one moves it.
+        let volume = |s: Option<&Snap>| s.map(Snap::volume_target);
+        if id(old) != id(self.snap.as_ref()) || volume(old) != volume(self.snap.as_ref()) {
             self.watch_volume();
         }
         let timeline = self.snap.as_ref().and_then(|s| s.session().timeline);

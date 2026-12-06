@@ -185,6 +185,86 @@ fn the_scope_follows_the_read_even_while_a_set_is_pending() {
     assert_eq!((l.scope, l.volume), (Scope::System, 0.6));
 }
 
+/// Runs `f` with a queue standing in for the worker's (no thread, no COM) and `level` as what the UI sees.
+fn with_queue(level: Level, f: impl FnOnce(&Receiver<Job>)) {
+    let _one = lock(&ONE_AT_A_TIME);
+    let (jobs, queue) = channel();
+    let (_finished, done) = channel();
+    *lock(&SERVICE) = Some(Service { jobs, done });
+    *lock(&SHARED) = Shared {
+        level: Some(level),
+        pending: 0,
+    };
+    f(&queue);
+    *lock(&SERVICE) = None;
+    *lock(&SHARED) = Shared::default();
+}
+
+fn system(volume: f32) -> Level {
+    Level {
+        scope: Scope::System,
+        ..level(volume, false)
+    }
+}
+
+#[test]
+fn a_set_is_aimed_at_the_scope_the_ui_saw_when_it_asked() {
+    with_queue(level(0.5, false), |queue| {
+        set_volume(0.6);
+        set_muted(true);
+        // A rescan emptied the watched sessions after those two were queued; the next read says System.
+        lock(&SHARED).publish(Some(system(0.5)));
+        set_volume(0.7);
+        set_muted(false);
+        let sent: Vec<Job> = queue.try_iter().collect();
+        assert!(matches!(
+            sent[..],
+            [
+                Job::SetVolume(a, Scope::App),
+                Job::SetMuted(true, Scope::App),
+                Job::SetVolume(b, Scope::System),
+                Job::SetMuted(false, Scope::System),
+            ] if a == 0.6 && b == 0.7
+        ));
+    });
+}
+
+#[test]
+fn a_job_reaches_the_target_it_was_aimed_at_and_none_other() {
+    assert_eq!(worker::scope_of(true), Scope::System);
+    assert_eq!(worker::scope_of(false), Scope::App);
+    // The worker applies a job when its scope is the one it watches now: App with sessions, System without.
+    for (scope, watched_empty, applies) in [
+        (Scope::App, false, true),
+        (Scope::App, true, false),
+        (Scope::System, true, true),
+        (Scope::System, false, false),
+    ] {
+        assert_eq!(scope == worker::scope_of(watched_empty), applies);
+    }
+}
+
+#[test]
+fn queued_volumes_merge_only_within_one_scope() {
+    let (jobs, queue) = channel();
+    jobs.send(Job::SetVolume(0.3, Scope::App)).unwrap();
+    jobs.send(Job::SetVolume(0.4, Scope::System)).unwrap();
+    jobs.send(Job::SetVolume(0.5, Scope::System)).unwrap();
+    let mut next = None;
+    assert_eq!(
+        worker::coalesce(&queue, 0.2, Scope::App, &mut next),
+        (0.3, 2)
+    );
+    assert!(matches!(next, Some(Job::SetVolume(v, Scope::System)) if v == 0.4));
+    // The rest of the queue is still the other scope's.
+    let mut next = None;
+    assert_eq!(
+        worker::coalesce(&queue, 0.4, Scope::System, &mut next),
+        (0.5, 2)
+    );
+    assert!(next.is_none());
+}
+
 #[test]
 fn nothing_runs_before_start_or_after_stop() {
     let _one = lock(&ONE_AT_A_TIME);
@@ -194,7 +274,6 @@ fn nothing_runs_before_start_or_after_stop() {
     // Without a worker the calls do nothing.
     set_volume(0.5);
     set_muted(true);
-    retarget(target("x", None, None));
     assert!(!running());
     assert_eq!(state(), None);
     start(target("x", None, None), || {}).unwrap();

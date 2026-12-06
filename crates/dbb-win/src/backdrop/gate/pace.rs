@@ -38,9 +38,11 @@ impl<T> Pace<T> {
         }
     }
 
-    /// The handling of a frame begins: a kick from now on is newer than the check that follows.
+    /// The handling of a frame begins: a kick from now on is newer than the check that follows. A kick the UI thread left
+    /// for a pool thread ([`IntervalSwitch::kick_deferred`]) is applied first.
     pub fn begin(&mut self) {
         if let Some(switch) = &self.switch {
+            switch.take_wanted();
             self.since = switch.kicks();
         }
     }
