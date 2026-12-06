@@ -12,6 +12,7 @@ use std::{
 
 use super::super::{
     anim::{clock::ClockShared, probe::LandingProbe},
+    feed::LaidOut,
     geometry::Region,
     windows_set::WinEntry,
 };
@@ -79,7 +80,7 @@ pub struct TrackerShared {
     /// The region the thumbnails are laid out for now: what the tracker built its list for, set by it before it
     /// acknowledges a [`Command::Region`](super::Command). The capture session tags its frames with it, so the
     /// source never waits for the tracker to move a region (a frame captured before the layout keeps the old one).
-    pub laid_out: Arc<Mutex<Region>>,
+    pub laid_out: Arc<LaidOut>,
     /// Counters.
     pub stats: TrackerStats,
     /// The landing probe: the tracker arms it at every tick, the capture handler of the mirror feeds it
@@ -114,7 +115,7 @@ impl TrackerShared {
         stats.landing_est_100ns.store(i64::MIN, Ordering::Relaxed);
         Self {
             region: Mutex::new(region),
-            laid_out: Arc::new(Mutex::new(region)),
+            laid_out: Arc::new(LaidOut::new(region)),
             stats,
             probe: Arc::new(LandingProbe::default()),
             last_list: Mutex::new(Vec::new()),

@@ -49,10 +49,12 @@ use windows::{
 use super::error::{win32, BackdropError, Result};
 
 mod frame;
+mod interval;
 #[cfg(test)]
 mod spike;
 
 pub use frame::{FrameView, RetainedFrame};
+pub use interval::{IntervalSwitch, Setter};
 
 /// Locks a mutex, ignoring poisoning (the data stays usable: counters and mailboxes).
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -404,23 +406,6 @@ impl CaptureSession {
         this.session.StartCapture().map_err(win32("StartCapture"))?;
         SESSIONS_STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(this)
-    }
-
-    /// Sets `MinUpdateInterval` of the running session (100 ns units).
-    pub fn set_min_update_interval(&self, interval_100ns: i64) -> Result<()> {
-        self.session
-            .SetMinUpdateInterval(TimeSpan {
-                Duration: interval_100ns,
-            })
-            .map_err(win32("SetMinUpdateInterval"))
-    }
-
-    /// `MinUpdateInterval` of the session as the OS reports it (100 ns units).
-    pub fn min_update_interval(&self) -> Result<i64> {
-        self.session
-            .MinUpdateInterval()
-            .map(|t| t.Duration)
-            .map_err(win32("MinUpdateInterval"))
     }
 }
 

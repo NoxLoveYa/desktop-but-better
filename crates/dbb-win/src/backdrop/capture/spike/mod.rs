@@ -14,6 +14,8 @@
 //!   102 ms. A change after a quiet spell reaches the handler at the next tick, 5 to 107 ms later (uniform, mean
 //!   about 50 ms), against 5 to 11 ms at 1 ms. Setting the interval back to 1 ms releases a waiting frame at once
 //!   (frame made 1 to 5 ms after the call).
+//!
+//! The same scenarios on the real feed, before and after the slow interval of the quiet spell, are in [`feed`].
 
 use std::{
     sync::{
@@ -47,17 +49,24 @@ use windows::{
 use super::{item_for_window, CaptureSession, D3d, SessionOptions};
 use crate::{clock::qpc_100ns, monitor::secondary_monitor};
 
-/// The timer repaints while set.
+mod feed;
+
+/// The timer swaps the picture while set.
 static ANIMATE: AtomicBool = AtomicBool::new(false);
+/// The timer repaints the same picture while set: DWM reports the window as changed, the pixels are the same (an app
+/// behind the region that redraws somewhere else).
+static BUSY: AtomicBool = AtomicBool::new(false);
 /// How often the picture was swapped.
 static PHASE: AtomicI64 = AtomicI64::new(0);
 /// `qpc_100ns` just before the last on-demand change was drawn.
 static CHANGED_AT: AtomicI64 = AtomicI64::new(0);
 
 const WM_CHANGE: u32 = WM_APP + 1;
+/// Draws the same picture once.
+const WM_SAME: u32 = WM_APP + 2;
 
-fn swap_picture(hwnd: HWND) {
-    PHASE.fetch_add(1, Ordering::SeqCst);
+/// Draws the picture again, as it is.
+fn redraw(hwnd: HWND) {
     // SAFETY: plain calls on our own window, on its thread.
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -65,17 +74,29 @@ fn swap_picture(hwnd: HWND) {
     }
 }
 
+fn swap_picture(hwnd: HWND) {
+    PHASE.fetch_add(1, Ordering::SeqCst);
+    redraw(hwnd);
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
             if ANIMATE.load(Ordering::SeqCst) {
                 swap_picture(hwnd);
+            } else if BUSY.load(Ordering::SeqCst) {
+                redraw(hwnd);
             }
             LRESULT(0)
         }
         WM_CHANGE => {
             CHANGED_AT.store(qpc_100ns(), Ordering::SeqCst);
             swap_picture(hwnd);
+            LRESULT(0)
+        }
+        WM_SAME => {
+            CHANGED_AT.store(qpc_100ns(), Ordering::SeqCst);
+            redraw(hwnd);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -105,7 +126,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-/// The stage: a window on its own thread; returns its handle and the thread.
+/// The stage: a window on its own thread (400 x 300); returns its handle and the thread.
 fn stage(x: i32, y: i32) -> (isize, std::thread::JoinHandle<()>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
@@ -177,9 +198,18 @@ fn measure(session: &CaptureSession, log: &Log, interval: i64, secs: u64, what: 
 
 /// Draws one change now; the time just before it was drawn.
 fn change(hwnd: isize) -> i64 {
+    draw(hwnd, WM_CHANGE)
+}
+
+/// Draws the same picture once (DWM reports it as changed, the pixels are the same); the time just before.
+fn draw_same(hwnd: isize) -> i64 {
+    draw(hwnd, WM_SAME)
+}
+
+fn draw(hwnd: isize, message: u32) -> i64 {
     let before = CHANGED_AT.load(Ordering::SeqCst);
     // SAFETY: posts to our own window.
-    unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_CHANGE, WPARAM(0), LPARAM(0)) }
+    unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0)) }
         .expect("post");
     while CHANGED_AT.load(Ordering::SeqCst) == before {
         std::thread::yield_now();
@@ -293,6 +323,11 @@ fn min_update_interval_on_a_running_session() {
     measure(&session, &log, 1_000_000, 3, "(b) still    ");
     latency_experiments(&session, &log, hwnd);
     drop(session);
+    close_stage(hwnd, thread);
+}
+
+/// Closes the stage window and waits for its thread.
+fn close_stage(hwnd: isize, thread: std::thread::JoinHandle<()>) {
     // SAFETY: our own window: a close message makes its thread destroy it and end the loop.
     unsafe {
         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));

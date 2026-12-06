@@ -10,7 +10,7 @@ use crate::{
         anim::probe::LandingProbe,
         capture::{lock, D3d, FrameView, Reader, RetainedFrame},
         gate::{
-            gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen,
+            gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Pace, Seen,
             WaitHandle,
         },
         geometry::{valid_rect, Region},
@@ -53,8 +53,9 @@ pub(super) struct Handler {
     pub(super) stop: Arc<Event>,
     /// The capture device, for the timer's callback (the pool thread gets it from the session).
     pub(super) d3d: D3d,
-    /// What describes the frame kept in `kept_texture` (see [`Handler::hold_skipped`]).
-    pub(super) held: Recheck<Held>,
+    /// What describes the frame kept in `kept_texture` (see [`Handler::hold_skipped`]), and the capture interval of the
+    /// quiet spell ([`Pace`]).
+    pub(super) held: Pace<Held>,
     /// The newest frame that was dropped unchecked, still pinned in the capture pool.
     pub(super) kept: Kept<RetainedFrame>,
     /// Arms the one-shot timer for `held`; `None` when no timer could be made (a frame is then never dropped unchecked).
@@ -211,6 +212,8 @@ impl Handler {
         if self.stop.is_set() {
             return;
         }
+        // Before anything is read: a kick from now on is newer than the check of this frame.
+        self.held.begin();
         let (ring, epoch, live) = {
             let t = lock(&self.shared.target);
             (t.ring.clone(), t.epoch, t.live)
@@ -302,7 +305,9 @@ impl Handler {
         }
         // This frame shows newer pixels than the one that was kept.
         self.drop_held();
-        if let Some(until) = self.check_and_publish(d3d, frame, ring, epoch, region, first) {
+        let blocked = self.check_and_publish(d3d, frame, ring, epoch, region, first);
+        self.settle();
+        if let Some(until) = blocked {
             let held = Held {
                 time: frame.time,
                 region,
@@ -310,6 +315,19 @@ impl Handler {
                 epoch,
             };
             self.keep_blocked(frame.retain(), held, ring, until);
+        }
+    }
+
+    /// After a check: "same pixels" starts the quiet spell at the slow interval, with the timer armed for its end;
+    /// anything else is the fast interval ([`Pace`]).
+    fn settle(&mut self) {
+        let Some((at, _)) = self.quiet else {
+            self.held.on_changed();
+            return;
+        };
+        let deadline = at.saturating_add(self.recheck_100ns);
+        if let (Some(delay), Some(timer)) = (self.held.on_same(deadline, qpc_100ns()), self.timer) {
+            timer.arm(delay);
         }
     }
 
@@ -443,6 +461,9 @@ impl Handler {
                 }
                 return;
             }
+            // The spell is over and nothing was kept: the interval is fast again (`Pace`), nothing to check.
+            Due::Elapsed => return,
+            // The interval is fast again before the check: a frame Windows holds back arrives at once.
             Due::Check(held) => held,
         };
         // The kept frame is checked (or found stale) below: held until the check is over, then its buffer goes back.
@@ -453,6 +474,7 @@ impl Handler {
     /// Checks and publishes a frame that was kept (`kept`, described by `held`) like one that just arrived, unless it is
     /// stale. When the ring has no slot for it, it is kept again for the wake of fence B.
     fn publish_kept(&mut self, held: Held, kept: Option<RetainedFrame>) {
+        self.held.begin();
         let (ring, epoch, live) = {
             let t = lock(&self.shared.target);
             (t.ring.clone(), t.epoch, t.live)
@@ -475,13 +497,15 @@ impl Handler {
         }
         let d3d = self.d3d.clone();
         let first = self.published == 0;
-        if let Some(until) = self.check_and_publish(&d3d, &view, &ring, epoch, region, first) {
-            self.keep_blocked(Some(kept), held, &ring, until);
-        }
+        let blocked = self.check_and_publish(&d3d, &view, &ring, epoch, region, first);
         // A check that said "same pixels" was made now on the newest frame the capture delivered: the next quiet spell
         // starts now, not at the time stamp of the kept frame.
         if self.quiet.is_some() {
             self.quiet = Some((qpc_100ns(), region));
+        }
+        self.settle();
+        if let Some(until) = blocked {
+            self.keep_blocked(Some(kept), held, &ring, until);
         }
     }
 

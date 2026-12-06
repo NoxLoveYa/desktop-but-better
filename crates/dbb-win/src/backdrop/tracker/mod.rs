@@ -392,11 +392,8 @@ impl ThumbTracker {
                 if !self.paused {
                     self.rebuild();
                 }
-                *self
-                    .shared
-                    .laid_out
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()) = region;
+                // Also releases a slow capture interval: a layout change is shown at once.
+                self.shared.laid_out.set(region);
                 self.shared.acknowledge();
             }
             Some(Command::Pause) => {

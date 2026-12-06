@@ -15,7 +15,11 @@
 //!   frame (`forget_published`) and a tap's wish for pixels all end the quiet spell. The newest frame dropped
 //!   unchecked is kept (its pool buffer stays pinned, no copy; a newer one replaces it) and a one-shot timer ([`OneShot`], armed only while one is kept) checks it when the
 //!   interval ends, unless a newer frame was checked first ([`Recheck`]): the capture sends frames only on change, so
-//!   a change inside the interval would otherwise stay off the glass until something else redraws;
+//!   a change inside the interval would otherwise stay off the glass until something else redraws. During the quiet spell
+//!   the session's `MinUpdateInterval` is the recheck interval too, so Windows delivers a frame per tick instead of per
+//!   change; it goes back to the owner's value when the spell ends (before the kept frame is checked, which releases a
+//!   frame Windows holds), after a "changed" check, and at a resume, `forget_published` or region change
+//!   ([`Pace`](crate::backdrop::gate::Pace), [`LaidOut`]), so no change is shown later than without it;
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
 //!   region that sticks out of the monitor, alpha is forced to 255 and the frame is parked in a
 //!   one-slot mailbox;
@@ -40,7 +44,7 @@ use windows::Graphics::Capture::GraphicsCaptureItem;
 
 use super::{
     anim::probe::LandingProbe,
-    capture::{lock, CaptureSession},
+    capture::{lock, CaptureSession, IntervalSwitch},
     device_pool::{self, Lease},
     frame::BackdropFrame,
     gate::{Event, PoolWait},
@@ -53,7 +57,10 @@ use super::{
 use crate::monitor::MonitorInfo;
 
 mod handler;
+mod laid_out;
 mod start;
+
+pub use laid_out::LaidOut;
 
 /// Frames in the capture pool: the one the handler works on, one kept frame of a quiet spell
 /// ([`Handler::hold_skipped`]) and two for DWM to write into.
@@ -129,8 +136,9 @@ pub struct FeedParams {
     pub hwnd: isize,
     /// What the window covers now: the size of the session's ring.
     pub region: Region,
-    /// The region the frames are tagged with: the tracker's `laid_out`, which moves with the layout.
-    pub tag: Arc<Mutex<Region>>,
+    /// The region the frames are tagged with: the tracker's `laid_out`, which moves with the layout. The tracker's
+    /// writes ([`LaidOut::set`]) release the session's slow interval.
+    pub tag: Arc<LaidOut>,
     /// The monitor the glass is on.
     pub monitor: MonitorInfo,
     /// Wakes the owner at every published frame and at the closing of the item.
@@ -168,7 +176,11 @@ struct Target {
 
 /// What the pool thread and the UI thread share.
 struct Shared {
-    region: Arc<Mutex<Region>>,
+    region: Arc<LaidOut>,
+    /// The session's interval, fast or slow ([`Pace`](crate::backdrop::gate::Pace)); `None` when the interval stays as
+    /// the owner asked: no GPU path or no pixel gate (every frame is published or checked), no timer for the end of a
+    /// quiet spell, or a recheck interval no longer than the capture interval.
+    pace: Option<Arc<IntervalSwitch>>,
     target: Mutex<Target>,
     slot: Mutex<Option<BackdropFrame>>,
     spare: Mutex<Vec<u8>>,
@@ -263,6 +275,7 @@ impl WindowFeed {
     /// change, also not at a `Recreate`). Never blocks.
     pub fn resume(&mut self) {
         self.shared.restart.store(true, Ordering::Release);
+        self.kick();
         if self.ring.is_none() {
             // The CPU path: a frame the handler parked after `pause` looked at the target must not be shown.
             *lock(&self.shared.slot) = None;
@@ -280,6 +293,19 @@ impl WindowFeed {
     /// looks like. Never blocks.
     pub fn forget_published(&self) {
         self.shared.forget.store(true, Ordering::Release);
+        self.kick();
+    }
+
+    /// How many times the capture interval was changed (a measurement); `None` when it never is.
+    pub fn interval_sets(&self) -> Option<u64> {
+        self.shared.pace.as_ref().map(|p| p.sets())
+    }
+
+    /// The next frame must not wait for a slow interval.
+    fn kick(&self) {
+        if let Some(pace) = &self.shared.pace {
+            pace.kick();
+        }
     }
 
     /// A frame waits for [`take`](Self::take). Never blocks.
@@ -314,6 +340,10 @@ impl WindowFeed {
     /// stays available.
     pub fn stop(&mut self) {
         self.stop.set();
+        // The setter keeps the session object alive: it goes first.
+        if let Some(pace) = &self.shared.pace {
+            pace.detach();
+        }
         self.session = None;
         // No due time, and a callback that runs (it sees `stop` and leaves) has finished: no handler call starts after
         // this returns, from the timer either.
