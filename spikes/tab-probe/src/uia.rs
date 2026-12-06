@@ -25,7 +25,11 @@ pub struct Ctx {
     pub snap: IUIAutomationCacheRequest,
 }
 
-fn cache(auto: &IUIAutomation, mode: AutomationElementMode) -> Result<IUIAutomationCacheRequest> {
+fn cache(
+    auto: &IUIAutomation,
+    mode: AutomationElementMode,
+    geometry: bool,
+) -> Result<IUIAutomationCacheRequest> {
     // SAFETY: COM calls on objects this function owns.
     unsafe {
         let c = auto.CreateCacheRequest()?;
@@ -40,6 +44,11 @@ fn cache(auto: &IUIAutomation, mode: AutomationElementMode) -> Result<IUIAutomat
         ] {
             c.AddProperty(p)?;
         }
+        if geometry {
+            // The shown-tab rule reads these from found elements (`docs`).
+            c.AddProperty(UIA_IsOffscreenPropertyId)?;
+            c.AddProperty(UIA_BoundingRectanglePropertyId)?;
+        }
         c.SetTreeScope(TreeScope_Element)?;
         c.SetAutomationElementMode(mode)?;
         Ok(c)
@@ -53,8 +62,8 @@ impl Ctx {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let full = cache(&auto, AutomationElementMode_Full)?;
-            let snap = cache(&auto, AutomationElementMode_None)?;
+            let full = cache(&auto, AutomationElementMode_Full, true)?;
+            let snap = cache(&auto, AutomationElementMode_None, false)?;
             Ok(Ctx { auto, full, snap })
         }
     }

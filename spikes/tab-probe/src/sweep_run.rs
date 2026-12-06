@@ -6,8 +6,9 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use windows::Win32::UI::Accessibility::{IUIAutomationElement, UIA_DocumentControlTypeId};
+use windows::Win32::{Foundation::HWND, UI::Accessibility::IUIAutomationElement};
 
+use crate::docs::{client_rect, shown_document};
 use crate::sweep::{self, Sweep};
 use crate::uia::{cached_name, Ctx};
 use crate::watch::stop_winevents;
@@ -22,7 +23,7 @@ pub struct Sig {
 }
 
 impl Sig {
-    fn of(name: &str) -> Sig {
+    pub(crate) fn of(name: &str) -> Sig {
         let mut h = std::hash::DefaultHasher::new();
         name.hash(&mut h);
         Sig {
@@ -51,6 +52,7 @@ pub struct Change {
 
 struct Poller<'a> {
     ctx: &'a Ctx,
+    hwnd: HWND,
     root: &'a IUIAutomationElement,
     log: &'a Sweep,
     doc: Option<IUIAutomationElement>,
@@ -64,9 +66,10 @@ struct Poller<'a> {
 }
 
 impl<'a> Poller<'a> {
-    fn new(ctx: &'a Ctx, root: &'a IUIAutomationElement, log: &'a Sweep) -> Self {
+    fn new(ctx: &'a Ctx, hwnd: HWND, root: &'a IUIAutomationElement, log: &'a Sweep) -> Self {
         let mut p = Poller {
             ctx,
+            hwnd,
             root,
             log,
             doc: None,
@@ -81,15 +84,16 @@ impl<'a> Poller<'a> {
         p.poll();
         match &p.sig {
             Some(s) => println!("initial document name: {s}"),
-            None => println!("no Document found at the start"),
+            None => println!("initial document: none on screen"),
         }
         p
     }
 
-    /// Find the Document again (a held reference could point to a hidden tab's document) and compare its name.
+    /// Find the shown tab's Document again (not offscreen, largest visible area: a held reference or `FindFirst` could
+    /// give a hidden tab's document) and compare its name.
     fn poll(&mut self) {
         let t = Instant::now();
-        let found = self.ctx.find_type(self.root, UIA_DocumentControlTypeId);
+        let found = shown_document(self.ctx, self.root, &client_rect(self.hwnd));
         self.spent += t.elapsed();
         self.reads += 1;
         let now = self.log.now_ms();
@@ -154,7 +158,7 @@ pub fn run(exe: &str, secs: u64, poll_s: u64) -> Result<(), String> {
     let log = Sweep::new(top.pid, file);
     let root = ctx.root(top.hwnd).map_err(|e| e.to_string())?;
     let min = sweep::min_cache(&ctx).map_err(|e| e.to_string())?;
-    let mut poller = Poller::new(&ctx, &root, &log);
+    let mut poller = Poller::new(&ctx, top.hwnd, &root, &log);
     for f in sweep::subscribe(&ctx, &root, &min, &log) {
         println!("subscription failed: {f}");
     }

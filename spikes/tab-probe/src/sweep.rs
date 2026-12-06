@@ -345,9 +345,11 @@ pub fn start_winevents(log: Arc<Sweep>, pids: Vec<u32>) -> std::thread::JoinHand
                 })
                 .collect();
             let bad = hooks.iter().filter(|h| h.is_invalid()).count();
-            if bad > 0 {
-                eprintln!("{bad} of {} WinEvent hooks failed", hooks.len());
-            }
+            println!(
+                "WinEvent hooks installed: {} of {} (hook thread pumps messages until the run ends)",
+                hooks.len() - bad,
+                hooks.len()
+            );
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&m);

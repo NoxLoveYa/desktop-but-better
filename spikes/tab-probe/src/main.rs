@@ -5,11 +5,15 @@
 //!   tab-probe find  <exe>                      cold and warm time to find the selected tab
 //!   tab-probe watch <exe> [baseline_s idle_s user_s]   event counts, idle cost, bursts while the owner uses it
 //!   tab-probe sweep <exe> <secs> [poll_s]      every WinEvent and a wide set of UIA events, correlated with real tab changes
+//!   tab-probe docs  <exe>                      every Document and webContentsHost: path, offscreen, rect, name len+hash
+//!   tab-probe hooktest <exe|all> [secs]        count WinEvents the sweep's hook thread receives (no input)
 //!   tab-probe report <log>                     the sweep report from out/sweep-<time>.log (also after a crash)
 //!
 //! No input, no focus, no clicks, no window changes. Only reads and listens. Names printed: selected items only
 //! (`sweep` prints only the length and a 4-char hash of a document name).
 
+mod docs;
+mod hooktest;
 mod report;
 mod sweep;
 mod sweep_log;
@@ -22,11 +26,16 @@ mod win;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use windows::Win32::UI::Accessibility::UIA_DocumentControlTypeId;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 
 use win::{cpu_ms, mask, own_cost, pids_named, top_windows};
 
 fn main() {
+    // UIA rectangles and window rects must be in the same (physical pixel) space.
+    // SAFETY: plain call before any window or UIA use; a failure only means the process is already aware.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let args: Vec<String> = std::env::args().collect();
     let (Some(mode), Some(exe)) = (args.get(1), args.get(2)) else {
         eprintln!("usage: tab-probe title|tree|find|watch <exe stem> [baseline_s idle_s user_s]");
@@ -38,6 +47,8 @@ fn main() {
     let result = match mode.as_str() {
         "report" => sweep_log::report(exe),
         "sweep" => sweep_run::run(exe, num(3, 60), num(4, 2)),
+        "docs" => docs::run(exe),
+        "hooktest" => hooktest::run(exe, num(3, 10)),
         "title" => {
             title(exe);
             Ok(())
@@ -151,7 +162,7 @@ fn watch_run(
 
     let root = ctx.root(top.hwnd).map_err(|e| e.to_string())?;
     // Arc exposes no selected tab: the active tab's title is the Name of the web document.
-    if let Some(e) = ctx.find_type(&root, UIA_DocumentControlTypeId) {
+    if let Some(e) = docs::shown_document(&ctx, &root, &docs::client_rect(top.hwnd)) {
         *log.selected.lock().unwrap() = uia::cached_name(&e);
         println!(
             "initial document name: {:?} at {}",
@@ -159,7 +170,7 @@ fn watch_run(
             uia::label(&e)
         );
     } else {
-        println!("no Document found");
+        println!("initial document: none on screen");
     }
     watch::subscribe(&ctx, &root, &log, &["sel", "name", "focus", "struct"])
         .map_err(|e| e.to_string())?;

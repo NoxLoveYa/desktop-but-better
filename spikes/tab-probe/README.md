@@ -16,7 +16,13 @@ tab-probe watch <exe> [baseline_s idle_s user_s]        events + idle cost; the 
 tab-probe watch desktop 0 <secs>                        same handlers on the desktop root (proves the plumbing)
 tab-probe sweep <exe> <secs> [poll_s]                   every WinEvent + wide UIA subscription, correlated with real tab changes
 tab-probe report <log>                                  the sweep report from a log file (also for a run that crashed)
+tab-probe docs <exe>                                    every Document and webContentsHost: path, offscreen, rect, name len + hash
+tab-probe hooktest <exe|all> [secs]                     count WinEvents the sweep's hook thread receives (no input)
 ```
+
+The "shown tab" in `sweep` and `watch` is the `Document` that is not offscreen with the largest area inside the window's
+client rect (`docs.rs`), not `FindFirst(Document)`. On the owner's Arc (2026-12-06) there is exactly one Document, under
+`Custom > Pane[Chrome_RenderWidgetHostHWND] ` (no parent in the control view; the raw view reaches the hosting `Custom`).
 
 `sweep` appends one flushed line per event and per real tab change to `spikes/tab-probe/out/sweep-<UTC time>.log`
 (git-ignored; timestamps, kinds and ids only, no names), so a crash keeps everything up to it. The path is printed at
