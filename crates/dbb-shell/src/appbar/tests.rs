@@ -1,3 +1,6 @@
+use super::explorer_call::rc_from_words;
+use super::relayout::RELAYOUT_STEPS_MS;
+use super::work_area::WorkAreaCheck;
 use super::*;
 
 fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {

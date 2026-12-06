@@ -19,29 +19,31 @@
 //!   for *that* window's process. Explorer cannot open that memory (for a call from this very process it is not even a
 //!   handle), answers TRUE and does nothing: no strip is reserved. The call is made to explorer's own window instead.
 
+mod explorer_call;
+mod relayout;
+mod work_area;
+
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
 use std::time::Instant;
 
-use dbb_taskbar::os::windows::appbar_wire::{
-    has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE,
-};
+use dbb_taskbar::os::windows::appbar_wire::SEND_TIMEOUT_MS;
 use windows::Win32::{
-    Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL},
+    Foundation::{HWND, RECT},
     UI::{
         Shell::{
-            SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM,
-            ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+            ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
             ABM_WINDOWPOSCHANGED, APPBARDATA,
         },
-        WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, SetTimer, WM_NULL},
+        WindowsAndMessaging::IsHungAppWindow,
     },
 };
 
 use crate::bar::{Edge, Rect};
 use crate::msgs::WM_APP_ABN;
+
+pub use explorer_call::call;
+pub use relayout::{probe_explorer, RelayoutBackoff, RelayoutStep, Stall};
+pub use work_area::check_work_area_reserved;
 
 /// `ABN_POSCHANGED`: the work area or another bar changed; lay out again.
 pub const ABN_POSCHANGED: u32 = 1;
@@ -171,84 +173,6 @@ pub fn strip_reserved(edge: Edge, strip: Rect, work: Rect) -> bool {
 /// one budget the tray host and the guard use too.
 const CALL_TIMEOUT_MS: u32 = SEND_TIMEOUT_MS;
 
-/// Calls that timed out while explorer might still hold their shared block (left alone on purpose).
-static LEAKED_BLOCKS: AtomicU32 = AtomicU32::new(0);
-
-/// The answer `ABM_QUERYPOS`/`SETPOS` wrote back into the first 40 bytes of the shared block, or `None` when the block could
-/// not be locked (`words` null).
-fn rc_from_words(words: Option<&[u32]>) -> Option<RECT> {
-    let w = words?;
-    Some(RECT {
-        left: w[4] as i32,
-        top: w[5] as i32,
-        right: w[6] as i32,
-        bottom: w[7] as i32,
-    })
-}
-
-/// `SHAppBarMessage`, or, while the tray host runs in this process, the same message sent to explorer's own window (see the
-/// module docs). `0` when explorer has no window, did not answer, or (messages with shared data) the answer could not be
-/// read back.
-pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
-    if !crate::tray::direct_app_bars() {
-        // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
-        return unsafe { SHAppBarMessage(message, d) };
-    }
-    let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else {
-        return 0;
-    };
-    let mut shared = HANDLE::default();
-    if has_shared_data(message) {
-        // A block made for our own process is not a handle in explorer's: `find_explorer_tray(0)` must not return our window.
-        // SAFETY: no arguments.
-        debug_assert!(pid != unsafe { windows::Win32::System::Threading::GetCurrentProcessId() });
-        let abd = wire_message(message, d, 0, 0);
-        // SAFETY: the first 40 bytes of `abd` are the data to copy; the block is made for explorer's process.
-        shared = unsafe { SHAllocShared(Some(abd.as_ptr().cast()), WIRE_ABD_SIZE as u32, pid) };
-        if shared.is_invalid() {
-            return 0;
-        }
-    }
-    let msg = wire_message(message, d, shared.0 as usize as u64, pid);
-    let Some(result) = send(explorer, d.hWnd.0 as usize, &msg, CALL_TIMEOUT_MS) else {
-        if !shared.is_invalid() {
-            // Explorer may still use the block: it is left alone (a leaked page in explorer beats a write into freed memory).
-            let n = LEAKED_BLOCKS.fetch_add(1, Ordering::Relaxed) + 1;
-            log::debug!("app bar call {message} timed out: its shared block is left to explorer ({n} so far)");
-        }
-        return 0;
-    };
-    if shared.is_invalid() {
-        return result;
-    }
-    // SAFETY: the block is the one made above; explorer has finished with it (the call returned).
-    let rc = unsafe {
-        let p = SHLockShared(shared, pid);
-        let rc = if p.is_null() {
-            rc_from_words(None)
-        } else {
-            let rc = rc_from_words(Some(std::slice::from_raw_parts(
-                p as *const u32,
-                WIRE_ABD_SIZE / 4,
-            )));
-            let _ = SHUnlockShared(p);
-            rc
-        };
-        let _ = SHFreeShared(shared, pid);
-        rc
-    };
-    match rc {
-        Some(rc) => {
-            d.rc = rc;
-            result
-        }
-        None => {
-            log::warn!("app bar call {message}: the shared answer could not be read back");
-            0
-        }
-    }
-}
-
 /// Result of [`AppBar::place`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placed {
@@ -283,229 +207,6 @@ pub fn gate(explorer_present: bool, hung: bool) -> Option<Placed> {
         Some(Placed::ExplorerHung)
     } else {
         None
-    }
-}
-
-/// The waits between the retries of a layout that explorer did not answer, in ms.
-const RELAYOUT_STEPS_MS: [u32; 6] = [1000, 2000, 4000, 8000, 16_000, 30_000];
-
-/// What `App::finish_layout` does after a layout that explorer did not answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelayoutStep {
-    /// Lay out again after this many ms.
-    Retry(u32),
-    /// The ladder is used up: send [`probe_explorer`] to this window of explorer's, once.
-    Probe { explorer: isize, generation: u64 },
-    /// Nothing more to do now: a probe is out, or explorer has no taskbar window (`TaskbarCreated` comes).
-    Wait,
-}
-
-/// The retry ladder of `App::finish_layout`: 1, 2, 4, 8, 16, 30 s, then one probe: a message sent to explorer's tray window
-/// whose callback ([`probe_explorer`]) runs when explorer handles it, that is, when it answers again. Only one probe is out
-/// at a time. The probe's answer ([`RelayoutBackoff::answered`]) starts the ladder over and asks for a layout. A layout that
-/// went through resets the ladder ([`RelayoutBackoff::reset`]); `TaskbarCreated` also forgets the probe
-/// ([`RelayoutBackoff::restart`]): its window may be gone with the old explorer, and its callback may never run.
-#[derive(Debug, Default)]
-pub struct RelayoutBackoff {
-    used: usize,
-    /// A probe is out and has not been answered.
-    probing: bool,
-    /// A probe was sent since the last `restart` or successful layout: explorer answered the probe but the app bar calls
-    /// kept failing, so no second round (the ladder and probe would loop forever). Only an event ends the wait.
-    probed: bool,
-    /// Changes with every `restart`: an answer of an older probe is ignored.
-    generation: u64,
-}
-
-impl RelayoutBackoff {
-    /// The next step. `explorer`: explorer's tray window, asked only once the ladder is used up.
-    pub fn next_step(&mut self, explorer: impl FnOnce() -> Option<isize>) -> RelayoutStep {
-        if let Some(ms) = RELAYOUT_STEPS_MS.get(self.used).copied() {
-            self.used += 1;
-            return RelayoutStep::Retry(ms);
-        }
-        if self.probing || self.probed {
-            return RelayoutStep::Wait;
-        }
-        match explorer() {
-            Some(explorer) => {
-                self.probing = true;
-                self.probed = true;
-                RelayoutStep::Probe {
-                    explorer,
-                    generation: self.generation,
-                }
-            }
-            None => RelayoutStep::Wait,
-        }
-    }
-
-    /// The probe could not be sent: no callback will come.
-    pub fn probe_failed(&mut self) {
-        self.probing = false;
-        self.probed = false;
-    }
-
-    /// The probe of `generation` was answered (explorer handled the message). `true` when it is the one that is out: the
-    /// ladder starts over and the caller lays out again.
-    pub fn answered(&mut self, generation: u64) -> bool {
-        if !self.probing || generation != self.generation {
-            return false;
-        }
-        self.probing = false;
-        self.used = 0;
-        true
-    }
-
-    /// A layout went through: the ladder and the probe round start over, and a probe still out is forgotten (its
-    /// generation is retired, so a late answer cannot count for the next probe).
-    pub fn reset(&mut self) {
-        if self.probing {
-            self.generation = self.generation.wrapping_add(1);
-        }
-        self.used = 0;
-        self.probing = false;
-        self.probed = false;
-    }
-
-    /// A new explorer (`TaskbarCreated`): the ladder starts over and the probe of the old one is forgotten.
-    pub fn restart(&mut self) {
-        self.used = 0;
-        self.probing = false;
-        self.probed = false;
-        self.generation = self.generation.wrapping_add(1);
-    }
-}
-
-/// Sends `WM_NULL` to `explorer`'s tray window, asynchronously: the call returns at once, and `generation` comes back as
-/// [`crate::msgs::post_explorer_answered`] when explorer handles the message (the callback runs on this thread, from the
-/// message loop's own calls; it only posts). `false` when the send failed.
-pub fn probe_explorer(explorer: isize, generation: u64) -> bool {
-    // SAFETY: a plain call on a window handle; `probe_answered` is an `extern "system"` function that never unwinds.
-    unsafe {
-        SendMessageCallbackW(
-            HWND(explorer as *mut _),
-            WM_NULL,
-            WPARAM(0),
-            LPARAM(0),
-            Some(probe_answered),
-            generation as usize,
-        )
-    }
-    .is_ok()
-}
-
-unsafe extern "system" fn probe_answered(
-    _hwnd: HWND,
-    _msg: u32,
-    generation: usize,
-    _result: LRESULT,
-) {
-    crate::msgs::post_explorer_answered(generation as u64);
-}
-
-/// One layout pass over the bars: after a bar that explorer did not answer, the others skip their explorer calls.
-#[derive(Debug, Default)]
-pub struct Stall(bool);
-
-impl Stall {
-    pub fn new(stalled: bool) -> Self {
-        Self(stalled)
-    }
-
-    /// Runs `layout` (it returns `true` when explorer did not answer) unless the pass is stalled already.
-    pub fn run(&mut self, layout: impl FnOnce() -> bool) {
-        if !self.0 {
-            self.0 = layout();
-        }
-    }
-
-    /// [`Stall::run`] for a bar that `reserves`. A bar that does not (an overlay or auto-hide dock) never needs explorer's
-    /// answer: it is always laid out and drawn, stalled or not, and only adds to the stall when it asks for a retry.
-    pub fn run_for(&mut self, reserves: bool, layout: impl FnOnce() -> bool) {
-        if reserves {
-            self.run(layout);
-        } else if layout() {
-            self.0 = true;
-        }
-    }
-
-    pub fn stalled(&self) -> bool {
-        self.0
-    }
-}
-
-/// How long after the first direct `SETPOS` the work area is read: explorer cuts it a moment after the call returns (the
-/// live log read it too early at +0.4 s and warned, yet it was cut a few seconds later).
-pub const WORK_AREA_CHECK_MS: u32 = 2000;
-
-/// The one check of the direct call's effect on the work area: made once per process, [`WORK_AREA_CHECK_MS`] after the first
-/// `SETPOS` that went through it.
-struct WorkAreaCheck {
-    /// The check was armed (it is never armed twice).
-    armed: bool,
-    /// What the check reads once the timer fires.
-    pending: Option<(Edge, Rect)>,
-}
-
-impl WorkAreaCheck {
-    const fn new() -> Self {
-        Self {
-            armed: false,
-            pending: None,
-        }
-    }
-
-    /// `true` the first time only: the caller starts the timer.
-    fn arm(&mut self, edge: Edge, strip: Rect) -> bool {
-        if self.armed {
-            return false;
-        }
-        self.armed = true;
-        self.pending = Some((edge, strip));
-        true
-    }
-
-    /// The strip to check, once.
-    fn take(&mut self) -> Option<(Edge, Rect)> {
-        self.pending.take()
-    }
-}
-
-static WORK_AREA_CHECK: Mutex<WorkAreaCheck> = Mutex::new(WorkAreaCheck::new());
-
-/// The work-area timer fired ([`msgs::TIMER_WORK_AREA`]): the strip of the first direct `SETPOS` must have cut its monitor's
-/// work area by now. If not, Windows' app bar layout changed under us.
-pub fn check_work_area_reserved() {
-    let Some((edge, strip)) = WORK_AREA_CHECK.lock().ok().and_then(|mut c| c.take()) else {
-        return;
-    };
-    let probe = RECT {
-        left: strip.left,
-        top: strip.top,
-        right: strip.right,
-        bottom: strip.bottom,
-    };
-    // SAFETY: plain calls; `info` has `cbSize` set and outlives the call.
-    let work = unsafe {
-        let monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONULL);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool())
-            .then_some(info.rcWork)
-    };
-    if let Some(w) = work {
-        let work = Rect {
-            left: w.left,
-            top: w.top,
-            right: w.right,
-            bottom: w.bottom,
-        };
-        if !strip_reserved(edge, strip, work) {
-            log::warn!("direct app bar call did not reserve; Windows layout changed?");
-        }
     }
 }
 
@@ -614,32 +315,6 @@ impl AppBar {
         self.registered_with = explorer;
         self.committed = None;
         Ok(())
-    }
-
-    /// Once per process, after the first `SETPOS` that went through the direct call: arms the one-shot timer that reads the
-    /// work area ([`check_work_area_reserved`]); explorer has not cut it yet when the call returns.
-    fn check_direct_reserved(&self, strip: Rect) {
-        if !crate::tray::direct_app_bars() || strip.height() <= 0 {
-            return;
-        }
-        if !WORK_AREA_CHECK
-            .lock()
-            .is_ok_and(|mut c| c.arm(self.edge, strip))
-        {
-            return;
-        }
-        let app = crate::msgs::app_hwnd();
-        if app != 0 {
-            // SAFETY: our own window and timer id; a one-shot, killed by its handler.
-            unsafe {
-                SetTimer(
-                    Some(HWND(app as *mut _)),
-                    crate::msgs::TIMER_WORK_AREA,
-                    WORK_AREA_CHECK_MS,
-                    None,
-                )
-            };
-        }
     }
 
     /// Reserves a strip of `thickness` on the `monitor` rectangle's edge: registers if needed, asks `QUERYPOS`,
