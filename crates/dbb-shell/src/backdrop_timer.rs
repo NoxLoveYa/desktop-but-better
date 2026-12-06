@@ -43,7 +43,10 @@ impl OneShot {
                 .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, ALL_ACCESS))
         }
         .map_err(|e| format!("CreateWaitableTimerExW: {e}"))?;
-        Ok(Self { handle, armed: None })
+        Ok(Self {
+            handle,
+            armed: None,
+        })
     }
 
     /// The handle for the wait set.
@@ -66,7 +69,8 @@ impl OneShot {
             Some(at) => {
                 let due = relative_due(Instant::now(), at);
                 // SAFETY: `due` outlives the call; no completion routine; the handle is ours.
-                if let Err(e) = unsafe { SetWaitableTimer(self.handle, &due, 0, None, None, false) } {
+                if let Err(e) = unsafe { SetWaitableTimer(self.handle, &due, 0, None, None, false) }
+                {
                     log::warn!("SetWaitableTimer: {e}");
                     return;
                 }
@@ -114,7 +118,11 @@ mod tests {
     #[test]
     fn the_timer_is_armed_only_while_a_deadline_is_set() {
         let Ok(mut t) = OneShot::new() else { return };
-        assert_eq!(t.armed(), None, "a new timer is not armed: it wakes nothing");
+        assert_eq!(
+            t.armed(),
+            None,
+            "a new timer is not armed: it wakes nothing"
+        );
         let d = Instant::now() + Duration::from_secs(60);
         t.set(Some(d));
         assert_eq!(t.armed(), Some(d));

@@ -111,7 +111,9 @@ impl<S> Serial<S> {
             let mut queue = self.queue.borrow_mut();
             queue.push_back((tag, Box::new(job)));
             if queue.len() == WARN_QUEUED {
-                log::error!("message {tag}: {WARN_QUEUED} handlers are waiting; a loop? none is dropped");
+                log::error!(
+                    "message {tag}: {WARN_QUEUED} handlers are waiting; a loop? none is dropped"
+                );
             }
         }
         let Ok(slot) = self.state.try_borrow_mut() else {
@@ -119,8 +121,17 @@ impl<S> Serial<S> {
             // the log with one line each).
             let by = self.running.get().unwrap_or_default();
             let held = match self.held.get() {
-                Some(h) => Held { count: h.count + 1, last: tag, ..h },
-                None => Held { count: 1, first: tag, last: tag, by },
+                Some(h) => Held {
+                    count: h.count + 1,
+                    last: tag,
+                    ..h
+                },
+                None => Held {
+                    count: 1,
+                    first: tag,
+                    last: tag,
+                    by,
+                },
             };
             self.held.set(Some(held));
             return false;
@@ -150,7 +161,10 @@ impl<S> Serial<S> {
             job(state);
             let took = job_started.elapsed();
             if took >= SLOW_HANDLER {
-                log::warn!("handler of message {tag} took {} ms; the UI thread was blocked meanwhile", took.as_millis());
+                log::warn!(
+                    "handler of message {tag} took {} ms; the UI thread was blocked meanwhile",
+                    took.as_millis()
+                );
             }
             ran += 1;
             if ran >= self.max_jobs || started.elapsed() >= self.max_time {
@@ -169,7 +183,10 @@ impl<S> Serial<S> {
             );
         }
         if more {
-            log::debug!("replay stopped after {ran} job(s) in {} ms; the rest runs on the next turn", started.elapsed().as_millis());
+            log::debug!(
+                "replay stopped after {ran} job(s) in {} ms; the rest runs on the next turn",
+                started.elapsed().as_millis()
+            );
         }
         more
     }
@@ -214,7 +231,10 @@ mod tests {
         s.run(Tag(1, 0), move |l| {
             l.0.push(1);
             // A pumping call inside the handler dispatches two more messages.
-            assert!(!inner.run(Tag(2, 0), |l| l.0.push(2)), "the handler that holds the state replays them");
+            assert!(
+                !inner.run(Tag(2, 0), |l| l.0.push(2)),
+                "the handler that holds the state replays them"
+            );
             inner.run(Tag(3, 0), |l| l.0.push(3));
             // Not run yet: the outer handler still holds the state.
             l.0.push(10);
@@ -255,7 +275,10 @@ mod tests {
         s.run(Tag(1, 0), move |_| {
             assert!(inner.peek(|_| ()).is_none(), "the handler holds the state");
             assert!(inner.take().is_none());
-            assert!(!inner.drain(), "a wake while a handler runs does nothing: the handler replays");
+            assert!(
+                !inner.drain(),
+                "a wake while a handler runs does nothing: the handler replays"
+            );
         });
         assert!(s.take().is_some());
     }
@@ -292,7 +315,11 @@ mod tests {
         });
         assert!(more, "the replay is bounded: the rest waits for a wake");
         drain_all(&s);
-        assert_eq!(seen(&s), (0..N).collect::<Vec<_>>(), "every job ran, in order");
+        assert_eq!(
+            seen(&s),
+            (0..N).collect::<Vec<_>>(),
+            "every job ran, in order"
+        );
     }
 
     #[test]
@@ -307,7 +334,11 @@ mod tests {
             }
         });
         assert!(more);
-        assert_eq!(seen(&s), [0, 1, 2], "the outer job and the next two, then the loop gets its turn");
+        assert_eq!(
+            seen(&s),
+            [0, 1, 2],
+            "the outer job and the next two, then the loop gets its turn"
+        );
         assert!(s.drain());
         assert_eq!(seen(&s), [0, 1, 2, 3, 4, 5]);
         assert!(s.drain());
@@ -318,7 +349,10 @@ mod tests {
 
     #[test]
     fn a_replay_stops_after_its_time_budget() {
-        let s = Rc::new(Serial::<Log>::with_budget(usize::MAX, Duration::from_millis(1)));
+        let s = Rc::new(Serial::<Log>::with_budget(
+            usize::MAX,
+            Duration::from_millis(1),
+        ));
         s.set(Log::default());
         let inner = s.clone();
         // The first job holds the state while three slow ones arrive; the first of those outlasts the budget.
@@ -333,7 +367,10 @@ mod tests {
         });
         assert!(more);
         let after_first = seen(&s);
-        assert!(after_first.len() < 4, "the replay returned before the queue was empty: {after_first:?}");
+        assert!(
+            after_first.len() < 4,
+            "the replay returned before the queue was empty: {after_first:?}"
+        );
         drain_all(&s);
         assert_eq!(seen(&s), [0, 1, 2, 3]);
     }
@@ -347,9 +384,15 @@ mod tests {
                 inner.run(Tag(0x200 + i, 0), |_| {});
             }
             let h = inner.held.get().expect("counted, not logged one by one");
-            assert_eq!((h.count, h.first, h.last, h.by), (5, Tag(0x200, 0), Tag(0x204, 0), Tag(7, 0)));
+            assert_eq!(
+                (h.count, h.first, h.last, h.by),
+                (5, Tag(0x200, 0), Tag(0x204, 0), Tag(7, 0))
+            );
         });
-        assert!(s.held.get().is_none(), "the summary was logged when the handler returned");
+        assert!(
+            s.held.get().is_none(),
+            "the summary was logged when the handler returned"
+        );
     }
 
     #[test]

@@ -73,7 +73,13 @@ impl Mode {
 /// menu from a message posted in the same turn and takes the foreground for it): the restore would run between the grant and
 /// the app's `SetForegroundWindow`, or after it, and the menu opens behind the user's window or closes at once because its
 /// owner lost the activation.
-pub fn should_restore(previous: isize, handed_over: bool, to_app: bool, foreground_is_ours: bool, nobody_in_front: bool) -> bool {
+pub fn should_restore(
+    previous: isize,
+    handed_over: bool,
+    to_app: bool,
+    foreground_is_ours: bool,
+    nobody_in_front: bool,
+) -> bool {
     previous != 0 && !handed_over && !to_app && (foreground_is_ours || nobody_in_front)
 }
 
@@ -113,7 +119,10 @@ impl<H: Tagged + Windowed> Hosts<H> {
 
 impl<H: Tagged> Hosts<H> {
     pub const fn new() -> Self {
-        Self { active: None, pinned: Vec::new() }
+        Self {
+            active: None,
+            pinned: Vec::new(),
+        }
     }
 
     /// Makes `host` the active popup. The one that was active is returned (to be closed); pinned ones are left alone.
@@ -218,12 +227,17 @@ mod tests {
         assert_eq!(hosts.user_window(3), None);
         // Never a pinned popup's window, whatever the chain.
         for front in [1, 2, 3, 4, 555] {
-            assert!(hosts.user_window(front).is_none_or(|w| !hosts.pinned.iter().any(|h| h.owns(w))));
+            assert!(hosts
+                .user_window(front)
+                .is_none_or(|w| !hosts.pinned.iter().any(|h| h.owns(w))));
         }
     }
 
     fn names(hosts: &Hosts<Fake>) -> (Option<&'static str>, Vec<&'static str>) {
-        (hosts.active.as_ref().map(|h| h.0), hosts.pinned.iter().map(|h| h.0).collect())
+        (
+            hosts.active.as_ref().map(|h| h.0),
+            hosts.pinned.iter().map(|h| h.0).collect(),
+        )
     }
 
     #[test]
@@ -276,7 +290,10 @@ mod tests {
     fn a_pick_that_hands_the_foreground_to_a_tray_app_is_never_given_back_to_the_window_before() {
         // The right-click bug: the popover closed and gave the foreground back while the app was about to take it for its menu.
         for (ours, nobody) in [(true, false), (false, true), (true, true), (false, false)] {
-            assert!(!should_restore(0x1234, false, true, ours, nobody), "ours {ours}, nobody in front {nobody}");
+            assert!(
+                !should_restore(0x1234, false, true, ours, nobody),
+                "ours {ours}, nobody in front {nobody}"
+            );
         }
         // The same close without the hand-over still restores.
         assert!(should_restore(0x1234, false, false, true, false));
@@ -294,19 +311,31 @@ mod tests {
         assert_eq!(hosts.open_active(Fake("menu", None)), None);
         assert_eq!(names(&hosts), (Some("menu"), vec!["calendar", "volume"]));
         // Another menu displaces the first menu only.
-        assert_eq!(hosts.open_active(Fake("menu 2", None)), Some(Fake("menu", None)));
+        assert_eq!(
+            hosts.open_active(Fake("menu 2", None)),
+            Some(Fake("menu", None))
+        );
         assert_eq!(names(&hosts), (Some("menu 2"), vec!["calendar", "volume"]));
     }
 
     #[test]
     fn asking_for_a_pinned_widget_again_takes_it_out_to_close_it() {
         let mut hosts = Hosts::new();
-        assert!(hosts.add_pinned(Fake("calendar", Some("calendar"))).is_none());
+        assert!(hosts
+            .add_pinned(Fake("calendar", Some("calendar")))
+            .is_none());
         assert!(hosts.add_pinned(Fake("volume", Some("volume"))).is_none());
         assert!(hosts.has_pinned("volume"));
-        assert_eq!(hosts.take_pinned("volume"), Some(Fake("volume", Some("volume"))));
+        assert_eq!(
+            hosts.take_pinned("volume"),
+            Some(Fake("volume", Some("volume")))
+        );
         assert!(!hosts.has_pinned("volume"));
-        assert_eq!(hosts.take_pinned("volume"), None, "not pinned any more: it opens normally");
+        assert_eq!(
+            hosts.take_pinned("volume"),
+            None,
+            "not pinned any more: it opens normally"
+        );
         assert_eq!(names(&hosts), (None, vec!["calendar"]));
     }
 
@@ -314,7 +343,10 @@ mod tests {
     fn a_widget_is_pinned_once() {
         let mut hosts = Hosts::new();
         assert_eq!(hosts.add_pinned(Fake("a", Some("battery"))), None);
-        assert_eq!(hosts.add_pinned(Fake("b", Some("battery"))), Some(Fake("b", Some("battery"))));
+        assert_eq!(
+            hosts.add_pinned(Fake("b", Some("battery"))),
+            Some(Fake("b", Some("battery")))
+        );
         assert_eq!(hosts.add_pinned(Fake("c", None)), None);
         assert_eq!(hosts.add_pinned(Fake("d", None)), None);
         assert_eq!(hosts.pinned.len(), 3);
@@ -323,7 +355,9 @@ mod tests {
     #[test]
     fn unpinning_makes_the_popup_the_active_one_and_displaces_what_was_active() {
         let mut hosts = Hosts::new();
-        assert!(hosts.add_pinned(Fake("calendar", Some("calendar"))).is_none());
+        assert!(hosts
+            .add_pinned(Fake("calendar", Some("calendar")))
+            .is_none());
         assert!(hosts.add_pinned(Fake("volume", Some("volume"))).is_none());
         assert_eq!(hosts.unpin(5), None, "no such popup");
         assert_eq!(hosts.unpin(0), None);

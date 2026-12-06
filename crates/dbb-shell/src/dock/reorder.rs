@@ -95,7 +95,12 @@ mod tests {
 
     /// Five pinned icons of 42 px with a 6 px gap, the first at x 100.
     fn strip() -> Strip {
-        Strip { first_left: 100.0, pitch: 48.0, icon: 42.0, count: 5 }
+        Strip {
+            first_left: 100.0,
+            pitch: 48.0,
+            icon: 42.0,
+            count: 5,
+        }
     }
 
     fn offsets(s: &Strip, from: usize, to: usize) -> Vec<f32> {
@@ -127,7 +132,11 @@ mod tests {
         // Icon 2 rests at 196; the first place is 100, the last 292.
         assert_eq!(s.dragged_dx(2, 200.0, -500.0), 100.0 - 196.0);
         assert_eq!(s.dragged_dx(2, 200.0, 900.0), 292.0 - 196.0);
-        assert_eq!(strip().dragged_dx(0, 0.0, -9.0), 0.0, "the first icon cannot go left of the first place");
+        assert_eq!(
+            strip().dragged_dx(0, 0.0, -9.0),
+            0.0,
+            "the first icon cannot go left of the first place"
+        );
         assert_eq!(Strip { count: 0, ..s }.dragged_dx(0, 0.0, 50.0), 0.0);
     }
 
@@ -148,9 +157,21 @@ mod tests {
     #[test]
     fn the_icons_between_slide_toward_the_place_the_dragged_one_left() {
         let s = strip();
-        assert_eq!(offsets(&s, 1, 3), vec![0.0, 0.0, -48.0, -48.0, 0.0], "dragged right: the ones passed move left");
-        assert_eq!(offsets(&s, 3, 1), vec![0.0, 48.0, 48.0, 0.0, 0.0], "dragged left: the ones passed move right");
-        assert_eq!(offsets(&s, 2, 2), vec![0.0; 5], "over its own place nothing moves");
+        assert_eq!(
+            offsets(&s, 1, 3),
+            vec![0.0, 0.0, -48.0, -48.0, 0.0],
+            "dragged right: the ones passed move left"
+        );
+        assert_eq!(
+            offsets(&s, 3, 1),
+            vec![0.0, 48.0, 48.0, 0.0, 0.0],
+            "dragged left: the ones passed move right"
+        );
+        assert_eq!(
+            offsets(&s, 2, 2),
+            vec![0.0; 5],
+            "over its own place nothing moves"
+        );
         assert_eq!(offsets(&s, 0, 4), vec![0.0, -48.0, -48.0, -48.0, -48.0]);
         assert_eq!(offsets(&s, 4, 0), vec![48.0, 48.0, 48.0, 48.0, 0.0]);
     }
@@ -165,7 +186,11 @@ mod tests {
         let moved = order.remove(from);
         order.insert(to, moved);
         for (new_place, icon) in order.iter().enumerate() {
-            let shift = if *icon == from { s.settled_shift(from, to) } else { off[*icon] };
+            let shift = if *icon == from {
+                s.settled_shift(from, to)
+            } else {
+                off[*icon]
+            };
             assert_eq!(s.left(*icon) + shift, s.left(new_place), "icon {icon}");
         }
     }
@@ -177,7 +202,10 @@ mod tests {
         for step in 0..=60 {
             let dx = step as f32;
             let now = s.drop_index(2, dx);
-            assert!(now >= last, "the place only moves one way while the cursor moves one way");
+            assert!(
+                now >= last,
+                "the place only moves one way while the cursor moves one way"
+            );
             last = now;
         }
         assert_eq!(last, 3);

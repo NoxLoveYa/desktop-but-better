@@ -18,9 +18,14 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use dbb_glass::{wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, PrepareStats, Quad, RectF, Scene, SceneOutput};
+use dbb_glass::{
+    wgpu, GlassItem, Gpu, ImageId, ItemId, ItemKind, LayerPipelines, PrepareStats, Quad, RectF,
+    Scene, SceneOutput,
+};
 use dbb_win::{
-    backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles, OneShot},
+    backdrop::{
+        share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles, OneShot,
+    },
     comp::OverlayTarget,
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
@@ -71,7 +76,11 @@ const DISPLAY_CHECK_DELAY_100NS: i64 = 10_000_000;
 fn track(shared: &Shared) {
     if let Ok(mut a) = ACTIVE.lock() {
         let tried = a.take().and_then(|a| a.tried);
-        *a = Some(Active { luid: shared.luid, lost: shared.lost.clone(), tried });
+        *a = Some(Active {
+            luid: shared.luid,
+            lost: shared.lost.clone(),
+            tried,
+        });
     }
 }
 
@@ -83,7 +92,9 @@ pub fn display_changed() {
     if !ACTIVE.lock().is_ok_and(|a| a.is_some()) {
         return;
     }
-    let Ok(mut check) = DISPLAY_CHECK.lock() else { return };
+    let Ok(mut check) = DISPLAY_CHECK.lock() else {
+        return;
+    };
     if check.is_none() {
         match OneShot::new(recheck_adapter) {
             Ok(timer) => *check = Some(timer),
@@ -101,7 +112,10 @@ pub fn display_changed() {
 /// The timer's callback (a pool thread).
 fn recheck_adapter() {
     let picked = dbb_win::gpu_pick::display_adapter_luid();
-    let switch = ACTIVE.lock().ok().and_then(|mut a| a.as_mut().map(|a| (a.luid, a.on_pick(picked))));
+    let switch = ACTIVE
+        .lock()
+        .ok()
+        .and_then(|mut a| a.as_mut().map(|a| (a.luid, a.on_pick(picked))));
     if let Some((current, true)) = switch {
         log::warn!("display change: the monitors are now on adapter {picked:?}, the device is on {current:?}: building the device again");
         crate::memtrace::clear_device();
@@ -137,7 +151,12 @@ pub fn release() {
     if let Ok(mut a) = ACTIVE.lock() {
         *a = None;
     }
-    if let Some(timer) = DISPLAY_CHECK.lock().ok().as_ref().and_then(|c| c.as_ref().map(OneShot::handle)) {
+    if let Some(timer) = DISPLAY_CHECK
+        .lock()
+        .ok()
+        .as_ref()
+        .and_then(|c| c.as_ref().map(OneShot::handle))
+    {
         timer.disarm();
     }
     // A worker still running (or a result nobody took) must not outlive the shutdown holding a device.
@@ -173,25 +192,37 @@ fn build_shared(device: LayerDevice) -> Shared {
     // dbb-glass prints uncaptured errors to stderr (the tools want that); the shell has no console: the log gets each
     // distinct message once.
     let seen = ErrorsOnce::default();
-    gpu.device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-        let message = error.to_string();
-        if seen.first_time(&message) {
-            log::error!("wgpu validation/device error: {message}");
-        }
-    }));
+    gpu.device
+        .on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let message = error.to_string();
+            if seen.first_time(&message) {
+                log::error!("wgpu validation/device error: {message}");
+            }
+        }));
     log::info!("glass GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
-    let pipelines = crate::trace::timed("LayerPipelines::new", || LayerPipelines::new(&gpu.device, &gpu.queue));
+    let pipelines = crate::trace::timed("LayerPipelines::new", || {
+        LayerPipelines::new(&gpu.device, &gpu.queue)
+    });
     crate::memtrace::snap("after the pipelines");
     let luid = dbb_win::gpu_pick::wgpu_luid(&device.adapter);
-    Shared { device, pipelines, lost, luid }
+    Shared {
+        device,
+        pipelines,
+        lost,
+        luid,
+    }
 }
 
 /// The device made from the first window's visual, on the calling thread: the way after a lost device, and when the
 /// warm-up failed.
-fn new_shared(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, WindowSurface), String> {
-    let (device, surface, choice) = crate::trace::timed("GPU instance + adapter + device + first surface", || {
-        LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)
-    })?;
+fn new_shared(
+    overlay: &OverlayTarget,
+    size: [u32; 2],
+) -> Result<(Rc<Shared>, WindowSurface), String> {
+    let (device, surface, choice) =
+        crate::trace::timed("GPU instance + adapter + device + first surface", || {
+            LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)
+        })?;
     log::info!("glass GPU: present mode {:?}", choice.used);
     crate::memtrace::note_device(&device.gpu.device);
     Ok((Rc::new(build_shared(device)), surface))
@@ -206,7 +237,9 @@ impl ErrorsOnce {
     const LIMIT: usize = 64;
 
     fn first_time(&self, message: &str) -> bool {
-        let Ok(mut seen) = self.0.lock() else { return true };
+        let Ok(mut seen) = self.0.lock() else {
+            return true;
+        };
         if seen.contains(message) {
             return false;
         }
@@ -263,7 +296,9 @@ pub enum WarmStep {
 pub fn warm_step(running: bool, slow_seen: bool) -> WarmStep {
     match (running, slow_seen) {
         (false, _) => WarmStep::Over,
-        (true, false) => WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS },
+        (true, false) => WarmStep::Slow {
+            rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS,
+        },
         (true, true) => WarmStep::Fatal,
     }
 }
@@ -326,7 +361,9 @@ pub enum WarmFailure {
 /// Handles a failed result (`Ready(Err)`, a worker that errored, panicked or never started): a retry while `retries`
 /// lasts, else `Failed`. A UI thread never builds the device itself: that is the very call that can block for 20 s.
 fn failure<T>(slot: &Mutex<Warm<T>>, retries: &AtomicU8) -> WarmFailure {
-    let Ok(mut w) = slot.lock() else { return WarmFailure::None };
+    let Ok(mut w) = slot.lock() else {
+        return WarmFailure::None;
+    };
     match &*w {
         Warm::Ready(Err(e)) => {
             let left = retries.load(Ordering::SeqCst);
@@ -356,7 +393,11 @@ struct Finisher<'a, T> {
 
 impl<'a, T> Finisher<'a, T> {
     fn new(slot: &'a Mutex<Warm<T>>, notify: fn()) -> Self {
-        Self { slot, notify, done: false }
+        Self {
+            slot,
+            notify,
+            done: false,
+        }
     }
 
     fn finish(mut self, made: Result<T, String>) {
@@ -392,13 +433,16 @@ pub fn warm_up() {
 
 /// The worker thread of a warm-up whose slot is `Running`. A thread that cannot start is a failed warm-up.
 fn start_worker() {
-    let started = std::thread::Builder::new().name("gpu-warm".into()).spawn(|| {
-        let finisher = Finisher::new(&WARM, crate::msgs::post_system);
-        let made = crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
-            LayerDevice::headless("dbb-shell").map(|d| Box::new(build_shared(d)))
+    let started = std::thread::Builder::new()
+        .name("gpu-warm".into())
+        .spawn(|| {
+            let finisher = Finisher::new(&WARM, crate::msgs::post_system);
+            let made =
+                crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
+                    LayerDevice::headless("dbb-shell").map(|d| Box::new(build_shared(d)))
+                });
+            finisher.finish(made);
         });
-        finisher.finish(made);
-    });
     if let Err(e) = started {
         store(&WARM, Err(format!("thread: {e}")));
         crate::msgs::post_system();
@@ -412,7 +456,8 @@ pub fn warming() -> bool {
 
 /// A failed warm-up not handled yet, or one handled without a retry left.
 fn has_failed<T>(slot: &Mutex<Warm<T>>) -> bool {
-    slot.lock().is_ok_and(|w| matches!(*w, Warm::Ready(Err(_)) | Warm::Failed))
+    slot.lock()
+        .is_ok_and(|w| matches!(*w, Warm::Ready(Err(_)) | Warm::Failed))
 }
 
 /// `App::on_system`: a failed warm-up is started again once on the worker ([`WarmFailure::Retried`]); the second failure
@@ -433,9 +478,14 @@ pub fn abandon_warm_up() -> bool {
 
 /// A swap chain for `overlay` on the shared device, making the device first when there is none (or only a lost one).
 fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, WindowSurface), String> {
-    let current = CURRENT.with(|c| c.borrow().clone()).filter(|s| !s.is_lost());
+    let current = CURRENT
+        .with(|c| c.borrow().clone())
+        .filter(|s| !s.is_lost());
     if let Some(shared) = current {
-        let (surface, _) = shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync)?;
+        let (surface, _) =
+            shared
+                .device
+                .visual_surface(overlay, size, PresentRequest::AutoVsync)?;
         return Ok((shared, surface));
     }
     if warming() {
@@ -450,14 +500,19 @@ fn acquire(overlay: &OverlayTarget, size: [u32; 2]) -> Result<(Rc<Shared>, Windo
     // (format, alpha mode, adapter that cannot present) sends the window to the old path with a device of its own.
     let warm = take(&WARM).and_then(|shared| {
         let shared = Rc::new(*shared);
-        match shared.device.visual_surface(overlay, size, PresentRequest::AutoVsync) {
+        match shared
+            .device
+            .visual_surface(overlay, size, PresentRequest::AutoVsync)
+        {
             Ok((surface, choice)) => {
                 log::info!("glass GPU: present mode {:?}", choice.used);
                 crate::memtrace::note_device(&shared.device.gpu.device);
                 Some((shared, surface))
             }
             Err(e) => {
-                log::warn!("GPU warm device cannot present to the first window: {e}; making a new device");
+                log::warn!(
+                    "GPU warm device cannot present to the first window: {e}; making a new device"
+                );
                 None
             }
         }
@@ -510,7 +565,15 @@ impl Items {
     /// `window`: the size of the window (the layer). `grow`: `None` in option B, where the canvas is the window and the
     /// glass is overlay-only; `Some(g)` in refraction, where the canvas is the window grown by `g` on every side and
     /// everything the model places (glass, quads) moves by `(g, g)` into canvas coordinates.
-    fn sync(&mut self, scene: &mut Scene, gpu: &Gpu, content: &Content, look: &Look, dpi: u32, canvas: Canvas) {
+    fn sync(
+        &mut self,
+        scene: &mut Scene,
+        gpu: &Gpu,
+        content: &Content,
+        look: &Look,
+        dpi: u32,
+        canvas: Canvas,
+    ) {
         self.sync_glass(scene, content, look, dpi, canvas.window, canvas.grow);
         self.sync_images(scene, gpu, content);
         self.sync_quads(scene, content, canvas.grow.map_or(0.0, |g| g as f32));
@@ -523,7 +586,15 @@ impl Items {
         }
     }
 
-    fn sync_glass(&mut self, scene: &mut Scene, content: &Content, look: &Look, dpi: u32, window: [u32; 2], grow: Option<u32>) {
+    fn sync_glass(
+        &mut self,
+        scene: &mut Scene,
+        content: &Content,
+        look: &Look,
+        dpi: u32,
+        window: [u32; 2],
+        grow: Option<u32>,
+    ) {
         if self.glass.len() < content.pieces.len() {
             self.glass.resize(content.pieces.len(), None);
         }
@@ -541,8 +612,19 @@ impl Items {
                 None => (overlay_params(look, size, p.radius, dpi, room), None),
                 Some(_) => {
                     // The snapped piece: the glass edges fall on whole pixels, as the overlay's do.
-                    let snapped = PieceData { rect: RectF { x: s.left as f32, y: s.top as f32, w: size[0], h: size[1] }, ..*p };
-                    (piece_params(look, &snapped, dpi, room), reserve_of(look, &snapped, dpi, room))
+                    let snapped = PieceData {
+                        rect: RectF {
+                            x: s.left as f32,
+                            y: s.top as f32,
+                            w: size[0],
+                            h: size[1],
+                        },
+                        ..*p
+                    };
+                    (
+                        piece_params(look, &snapped, dpi, room),
+                        reserve_of(look, &snapped, dpi, room),
+                    )
                 }
             };
             match (params, self.glass[i]) {
@@ -603,8 +685,18 @@ impl Items {
                 .filter(|s| content.images.contains_key(s))
                 .and_then(|s| self.images.get(&s))
                 .map(|(id, _)| *id);
-            let rect = RectF { x: q.rect.x + off, y: q.rect.y + off, ..q.rect };
-            let quad = Quad { rect, corner_radius_px: q.radius, fill: q.fill, image, opacity: q.opacity };
+            let rect = RectF {
+                x: q.rect.x + off,
+                y: q.rect.y + off,
+                ..q.rect
+            };
+            let quad = Quad {
+                rect,
+                corner_radius_px: q.radius,
+                fill: q.fill,
+                image,
+                opacity: q.opacity,
+            };
             match self.quads.get(slot) {
                 Some(id) => {
                     scene.set_quad(*id, &quad);
@@ -699,7 +791,10 @@ struct Readback {
 /// At least one rectangle `[x, y, w, h]`, every one non-empty and inside a texture of `size`.
 fn rects_fit(rects: &[[i32; 4]], size: [u32; 2]) -> bool {
     let (cw, ch) = (size[0] as i32, size[1] as i32);
-    !rects.is_empty() && rects.iter().all(|&[x, y, w, h]| x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= cw && y + h <= ch)
+    !rects.is_empty()
+        && rects
+            .iter()
+            .all(|&[x, y, w, h]| x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= cw && y + h <= ch)
 }
 
 /// Copies `rects` (`[x, y, w, h]`, all inside `texture`) into one buffer in one submit and asks for it to be mapped,
@@ -720,7 +815,13 @@ fn begin_read(
     for &[x, y, w, h] in rects {
         let padded = (w as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         // Rows are padded to 256 bytes, so every part starts on the alignment the copy needs.
-        parts.push(ReadPart { origin: [x as u32, y as u32], w: w as u32, h: h as u32, offset: total, padded });
+        parts.push(ReadPart {
+            origin: [x as u32, y as u32],
+            w: w as u32,
+            h: h as u32,
+            offset: total,
+            padded,
+        });
         total += u64::from(padded) * h as u64;
     }
     let buffer = match spare.take() {
@@ -732,29 +833,51 @@ fn begin_read(
             mapped_at_creation: false,
         }),
     };
-    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     for p in &parts {
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: p.origin[0], y: p.origin[1], z: 0 },
+                origin: wgpu::Origin3d {
+                    x: p.origin[0],
+                    y: p.origin[1],
+                    z: 0,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: p.offset, bytes_per_row: Some(p.padded), rows_per_image: Some(p.h) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: p.offset,
+                    bytes_per_row: Some(p.padded),
+                    rows_per_image: Some(p.h),
+                },
             },
-            wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: p.w,
+                height: p.h,
+                depth_or_array_layers: 1,
+            },
         );
     }
     gpu.queue.submit([encoder.finish()]);
     let state = Arc::new(AtomicU8::new(READ_WAITING));
     let done = state.clone();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        done.store(if r.is_ok() { READ_MAPPED } else { READ_FAILED }, Ordering::Release);
+        done.store(
+            if r.is_ok() { READ_MAPPED } else { READ_FAILED },
+            Ordering::Release,
+        );
     });
-    Some(Readback { buffer, parts, state, epoch })
+    Some(Readback {
+        buffer,
+        parts,
+        state,
+        epoch,
+    })
 }
 
 /// What a look at a read found.
@@ -811,7 +934,16 @@ impl Render {
         let (shared, surface) = acquire(overlay, size)?;
         let gpu = &shared.device.gpu;
         let backdrop = gpu.target("dbb-shell overlay canvas", size[0], size[1]);
-        let scene = Scene::new(gpu, &shared.pipelines, &backdrop, SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
+        let scene = Scene::new(
+            gpu,
+            &shared.pipelines,
+            &backdrop,
+            SceneOutput::Layer {
+                origin: [0, 0],
+                size,
+                clear: clear(),
+            },
+        );
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         crate::memtrace::note_window(id, size, 0);
         Ok(Self {
@@ -841,7 +973,9 @@ impl Render {
 
     /// The device a backdrop source imports its textures into.
     pub fn gpu_handles(&self) -> GpuHandles {
-        GpuHandles { device: self.shared.device.gpu.device.clone() }
+        GpuHandles {
+            device: self.shared.device.gpu.device.clone(),
+        }
     }
 
     /// What the last `present` prepared (allocation counters, passes): tests and the log.
@@ -865,18 +999,35 @@ impl Render {
     pub fn enter_refraction(&mut self, grow: u32) {
         let shared = self.shared.clone();
         let canvas = Self::canvas_of(self.size, grow);
-        self.backdrop = shared.device.gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
+        self.backdrop = shared.device.gpu.backdrop_texture(
+            "dbb-shell refraction backdrop",
+            canvas[0],
+            canvas[1],
+            BACKDROP_FORMAT,
+        );
         self.epoch += 1;
         self.pending = None;
         self.scene.set_backdrop(&self.backdrop);
         let origin = [grow as i32; 2];
-        self.scene.set_output(SceneOutput::Layer { origin, size: self.size, clear: clear() });
+        self.scene.set_output(SceneOutput::Layer {
+            origin,
+            size: self.size,
+            clear: clear(),
+        });
         self.items.reset_glass(&mut self.scene);
-        let choice = shared.device.set_present_mode(&mut self.surface, PresentRequest::Mailbox);
+        let choice = shared
+            .device
+            .set_present_mode(&mut self.surface, PresentRequest::Mailbox);
         if choice.fell_back() {
-            log::warn!("glass GPU: Mailbox is not offered; refraction presents with {:?}", choice.used);
+            log::warn!(
+                "glass GPU: Mailbox is not offered; refraction presents with {:?}",
+                choice.used
+            );
         }
-        self.refraction = Some(Refracting { grow, has_frame: false });
+        self.refraction = Some(Refracting {
+            grow,
+            has_frame: false,
+        });
         crate::memtrace::note_window(self.id, canvas, 0);
     }
 
@@ -886,21 +1037,33 @@ impl Render {
             return;
         }
         let shared = self.shared.clone();
-        self.backdrop = shared.device.gpu.target("dbb-shell overlay canvas", self.size[0], self.size[1]);
+        self.backdrop =
+            shared
+                .device
+                .gpu
+                .target("dbb-shell overlay canvas", self.size[0], self.size[1]);
         self.epoch += 1;
         self.readback = None;
         self.pending = None;
         self.scene.set_backdrop(&self.backdrop);
-        self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size: self.size, clear: clear() });
+        self.scene.set_output(SceneOutput::Layer {
+            origin: [0, 0],
+            size: self.size,
+            clear: clear(),
+        });
         self.items.reset_glass(&mut self.scene);
-        shared.device.set_present_mode(&mut self.surface, PresentRequest::AutoVsync);
+        shared
+            .device
+            .set_present_mode(&mut self.surface, PresentRequest::AutoVsync);
     }
 
     /// Takes a source frame as the backdrop and asks for a frame. A frame of the shared ring is copied into the backdrop
     /// texture by the next [`present`](Self::present), inside its submit (ordered by the ring's fences) and a newer one
     /// replaces it before that; a CPU frame goes through `write_texture` now. `false` when the frame cannot be used.
     pub fn upload(&mut self, frame: BackdropFrame) -> bool {
-        let Some(refracting) = self.refraction.as_mut() else { return false };
+        let Some(refracting) = self.refraction.as_mut() else {
+            return false;
+        };
         let shared = self.shared.clone();
         let gpu = &shared.device.gpu;
         let (w, h) = (frame.region.w, frame.region.h);
@@ -909,11 +1072,19 @@ impl Render {
         }
         match frame.data {
             FrameData::Cpu(bgra) => {
-                let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+                let extent = wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                };
                 gpu.queue.write_texture(
                     self.backdrop.as_image_copy(),
                     &bgra,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(h),
+                    },
                     extent,
                 );
                 // A CPU frame is newer than the ring frame it follows: that one must not land over it.
@@ -932,9 +1103,22 @@ impl Render {
     fn record_pending(&mut self) -> Option<(wgpu::CommandBuffer, GpuFrame)> {
         let mut slot = self.pending.take()?;
         let gpu = &self.shared.device.gpu;
-        let extent = wgpu::Extent3d { width: self.backdrop.width(), height: self.backdrop.height(), depth_or_array_layers: 1 };
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("backdrop copy") });
-        match slot.copy_to(&gpu.queue, &mut encoder, self.backdrop.as_image_copy(), extent) {
+        let extent = wgpu::Extent3d {
+            width: self.backdrop.width(),
+            height: self.backdrop.height(),
+            depth_or_array_layers: 1,
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("backdrop copy"),
+            });
+        match slot.copy_to(
+            &gpu.queue,
+            &mut encoder,
+            self.backdrop.as_image_copy(),
+            extent,
+        ) {
             Ok(()) => Some((encoder.finish(), slot)),
             Err(e) => {
                 log::warn!("refraction: {e}");
@@ -946,7 +1130,9 @@ impl Render {
     /// Copies the pending ring frame into the backdrop texture now, in a submit of its own: for what reads the texture
     /// before the next frame is drawn.
     fn flush_pending(&mut self) {
-        let Some((copy, held)) = self.record_pending() else { return };
+        let Some((copy, held)) = self.record_pending() else {
+            return;
+        };
         self.shared.device.gpu.queue.submit([copy]);
         drop(held);
     }
@@ -966,13 +1152,21 @@ impl Render {
         }
         self.flush_pending();
         let gpu = &self.shared.device.gpu;
-        self.readback = begin_read(gpu, &self.backdrop, rects, &mut self.read_buffer, self.epoch);
+        self.readback = begin_read(
+            gpu,
+            &self.backdrop,
+            rects,
+            &mut self.read_buffer,
+            self.epoch,
+        );
         self.readback.is_some()
     }
 
     /// Checks the read [`start_readback`](Self::start_readback) started, without blocking (`PollType::Poll`).
     pub fn poll_readback(&mut self) -> ReadState {
-        let Some(rb) = self.readback.as_ref() else { return ReadState::Idle };
+        let Some(rb) = self.readback.as_ref() else {
+            return ReadState::Idle;
+        };
         // The canvas the rectangles were copied from is gone (another mode, another size): the result is stale.
         if rb.epoch != self.epoch {
             self.readback = None;
@@ -986,7 +1180,9 @@ impl Render {
                 ReadState::Idle
             }
             ReadLook::Ready => {
-                let Some(rb) = self.readback.take() else { return ReadState::Idle };
+                let Some(rb) = self.readback.take() else {
+                    return ReadState::Idle;
+                };
                 match finish_read(rb) {
                     Some((pixels, buffer)) => {
                         self.read_buffer = Some(buffer);
@@ -1026,15 +1222,28 @@ impl Render {
             // owner sends the frames of after it handed over again. Until then nothing is drawn.
             Some(r) => {
                 let canvas = Self::canvas_of(size, r.grow);
-                self.backdrop = gpu.backdrop_texture("dbb-shell refraction backdrop", canvas[0], canvas[1], BACKDROP_FORMAT);
+                self.backdrop = gpu.backdrop_texture(
+                    "dbb-shell refraction backdrop",
+                    canvas[0],
+                    canvas[1],
+                    BACKDROP_FORMAT,
+                );
                 r.has_frame = false;
                 self.scene.set_backdrop(&self.backdrop);
-                self.scene.set_output(SceneOutput::Layer { origin: [r.grow as i32; 2], size, clear: clear() });
+                self.scene.set_output(SceneOutput::Layer {
+                    origin: [r.grow as i32; 2],
+                    size,
+                    clear: clear(),
+                });
             }
             None => {
                 self.backdrop = gpu.target("dbb-shell overlay canvas", size[0], size[1]);
                 self.scene.set_backdrop(&self.backdrop);
-                self.scene.set_output(SceneOutput::Layer { origin: [0, 0], size, clear: clear() });
+                self.scene.set_output(SceneOutput::Layer {
+                    origin: [0, 0],
+                    size,
+                    clear: clear(),
+                });
             }
         }
     }
@@ -1042,10 +1251,24 @@ impl Render {
     /// Copies the model into the scene. Everything the scene already has unchanged costs a comparison.
     pub fn sync(&mut self, content: &Content, look: &Look, dpi: u32) {
         let shared = self.shared.clone();
-        let canvas = Canvas { window: self.size, grow: self.refraction.as_ref().map(|r| r.grow) };
-        self.items.sync(&mut self.scene, &shared.device.gpu, content, look, dpi, canvas);
+        let canvas = Canvas {
+            window: self.size,
+            grow: self.refraction.as_ref().map(|r| r.grow),
+        };
+        self.items.sync(
+            &mut self.scene,
+            &shared.device.gpu,
+            content,
+            look,
+            dpi,
+            canvas,
+        );
         if crate::trace::enabled() {
-            crate::memtrace::note_window(self.id, self.size, content.images.values().map(|i| i.rgba.len()).sum());
+            crate::memtrace::note_window(
+                self.id,
+                self.size,
+                content.images.values().map(|i| i.rgba.len()).sum(),
+            );
         }
     }
 
@@ -1066,7 +1289,8 @@ impl Render {
         let mut frame = None;
         for attempt in 0..2 {
             match self.surface.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                     frame = Some(t);
                     break;
                 }
@@ -1087,8 +1311,12 @@ impl Render {
             self.scene.backdrop_changed();
             return Ok(Outcome::Retry);
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.scene.encode_layer(&mut encoder, &view, None);
         // The backdrop copy first, in the same submit as the draw that reads it, but in its own command buffer.
         let (mut buffers, held) = match self.record_pending() {
@@ -1109,7 +1337,6 @@ impl Drop for Render {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     //! The model-to-scene contract on a headless device (no window, no desktop): what `Items::sync` puts into a real
@@ -1118,8 +1345,8 @@ mod tests {
 
     use super::*;
     use crate::glass_window::content::QuadSpec;
-    use std::sync::atomic::AtomicUsize;
     use dbb_glass::{Alpha, Fill, RectF};
+    use std::sync::atomic::AtomicUsize;
 
     /// A top bar window at 100 %: the 37 px strip plus the 4 px film.
     const WINDOW: [u32; 2] = [1920, 41];
@@ -1150,23 +1377,58 @@ mod tests {
             gpu.queue.write_texture(
                 backdrop.as_image_copy(),
                 &grey,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((window[0] + 2 * g) * 4), rows_per_image: Some(window[1] + 2 * g) },
-                wgpu::Extent3d { width: window[0] + 2 * g, height: window[1] + 2 * g, depth_or_array_layers: 1 },
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((window[0] + 2 * g) * 4),
+                    rows_per_image: Some(window[1] + 2 * g),
+                },
+                wgpu::Extent3d {
+                    width: window[0] + 2 * g,
+                    height: window[1] + 2 * g,
+                    depth_or_array_layers: 1,
+                },
             );
         }
-        let output = SceneOutput::Layer { origin: [g as i32; 2], size: window, clear: clear() };
+        let output = SceneOutput::Layer {
+            origin: [g as i32; 2],
+            size: window,
+            clear: clear(),
+        };
         let scene = Scene::new(&gpu, &pipelines, &backdrop, output);
-        Some(Rig { gpu, scene, items: Items::default(), content: Content::default(), look: Look::default(), window, grow })
+        Some(Rig {
+            gpu,
+            scene,
+            items: Items::default(),
+            content: Content::default(),
+            look: Look::default(),
+            window,
+            grow,
+        })
     }
 
     fn rect(x: f32, w: f32) -> RectF {
-        RectF { x, y: 5.0, w, h: 32.0 }
+        RectF {
+            x,
+            y: 5.0,
+            w,
+            h: 32.0,
+        }
     }
 
     impl Rig {
         fn sync(&mut self) {
-            let canvas = Canvas { window: self.window, grow: self.grow };
-            self.items.sync(&mut self.scene, &self.gpu, &self.content, &self.look, 96, canvas);
+            let canvas = Canvas {
+                window: self.window,
+                grow: self.grow,
+            };
+            self.items.sync(
+                &mut self.scene,
+                &self.gpu,
+                &self.content,
+                &self.look,
+                96,
+                canvas,
+            );
         }
 
         /// Syncs, prepares, and says whether a frame is owed.
@@ -1176,9 +1438,14 @@ mod tests {
         }
 
         fn draw(&mut self) -> Vec<u8> {
-            let target = self.gpu.target("test layer", self.window[0], self.window[1]);
+            let target = self
+                .gpu
+                .target("test layer", self.window[0], self.window[1]);
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut enc = self
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             self.scene.encode_layer(&mut enc, &view, None);
             self.gpu.queue.submit([enc.finish()]);
             self.gpu.read_rgba8(&target)
@@ -1203,8 +1470,16 @@ mod tests {
         gpu.queue.write_texture(
             texture.as_image_copy(),
             &data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         texture
     }
@@ -1230,26 +1505,55 @@ mod tests {
         let texture = gradient(&gpu, 80, 60);
         let mut spare = None;
         // Two rectangles of different widths (different padded rows) in one buffer.
-        let rb = begin_read(&gpu, &texture, &[[2, 3, 5, 4], [10, 20, 40, 2]], &mut spare, 7).expect("inside the texture");
+        let rb = begin_read(
+            &gpu,
+            &texture,
+            &[[2, 3, 5, 4], [10, 20, 40, 2]],
+            &mut spare,
+            7,
+        )
+        .expect("inside the texture");
         assert_eq!(rb.epoch, 7);
         let (pixels, buffer) = collect(&gpu, rb).expect("mapped");
         assert_eq!(pixels.len(), 2);
         assert_eq!(pixels[0].len(), 5 * 4 * 4);
-        assert_eq!(&pixels[0][..4], &[2, 3, 7, 255], "the first texel of the first rectangle");
-        assert_eq!(&pixels[0][(5 + 4) * 4..][..4], &[6, 4, 7, 255], "row 1, column 4");
+        assert_eq!(
+            &pixels[0][..4],
+            &[2, 3, 7, 255],
+            "the first texel of the first rectangle"
+        );
+        assert_eq!(
+            &pixels[0][(5 + 4) * 4..][..4],
+            &[6, 4, 7, 255],
+            "row 1, column 4"
+        );
         assert_eq!(pixels[1].len(), 40 * 2 * 4);
-        assert_eq!(&pixels[1][..4], &[10, 20, 7, 255], "the second rectangle starts where its own rows do");
-        assert_eq!(&pixels[1][(40 + 39) * 4..][..4], &[49, 21, 7, 255], "its last texel");
+        assert_eq!(
+            &pixels[1][..4],
+            &[10, 20, 7, 255],
+            "the second rectangle starts where its own rows do"
+        );
+        assert_eq!(
+            &pixels[1][(40 + 39) * 4..][..4],
+            &[49, 21, 7, 255],
+            "its last texel"
+        );
 
         // The buffer is used again by the next read of the same size or smaller, and not by a bigger one.
         let size = buffer.size();
         spare = Some(buffer);
         let again = begin_read(&gpu, &texture, &[[0, 0, 3, 3]], &mut spare, 8).expect("inside");
-        assert!(spare.is_none() && again.buffer.size() == size, "the spare buffer was reused");
+        assert!(
+            spare.is_none() && again.buffer.size() == size,
+            "the spare buffer was reused"
+        );
         let (_, buffer) = collect(&gpu, again).expect("mapped");
         spare = Some(buffer);
         let bigger = begin_read(&gpu, &texture, &[[0, 0, 80, 60]], &mut spare, 9).expect("inside");
-        assert!(bigger.buffer.size() > size, "a bigger read makes a bigger buffer");
+        assert!(
+            bigger.buffer.size() > size,
+            "a bigger read makes a bigger buffer"
+        );
     }
 
     #[test]
@@ -1262,7 +1566,10 @@ mod tests {
         let mut spare = None;
         assert!(begin_read(&gpu, &texture, &[], &mut spare, 0).is_none());
         for bad in [[-1, 0, 5, 5], [0, 0, 0, 5], [76, 0, 5, 5], [0, 58, 5, 5]] {
-            assert!(begin_read(&gpu, &texture, &[[0, 0, 5, 5], bad], &mut spare, 0).is_none(), "{bad:?}");
+            assert!(
+                begin_read(&gpu, &texture, &[[0, 0, 5, 5], bad], &mut spare, 0).is_none(),
+                "{bad:?}"
+            );
         }
     }
 
@@ -1277,12 +1584,18 @@ mod tests {
         let slot = running();
         assert!(is_running(&slot), "windows wait while the worker runs");
         assert_eq!(take(&slot), None);
-        assert!(is_running(&slot), "taking from a running warm-up leaves it running");
+        assert!(
+            is_running(&slot),
+            "taking from a running warm-up leaves it running"
+        );
 
         assert!(store(&slot, Ok(7)));
         assert!(!is_running(&slot), "a finished warm-up ends the wait");
         assert_eq!(take(&slot), Some(7));
-        assert!(matches!(*slot.lock().unwrap(), Warm::Idle), "the result is handed over once");
+        assert!(
+            matches!(*slot.lock().unwrap(), Warm::Idle),
+            "the result is handed over once"
+        );
         assert_eq!(take(&slot), None);
     }
 
@@ -1290,21 +1603,40 @@ mod tests {
     fn a_failed_warm_up_is_retried_once_then_fails_and_never_hands_over_a_device() {
         let slot = running();
         let retries = AtomicU8::new(1);
-        assert_eq!(failure(&slot, &retries), WarmFailure::None, "running: nothing failed");
+        assert_eq!(
+            failure(&slot, &retries),
+            WarmFailure::None,
+            "running: nothing failed"
+        );
         assert!(store(&slot, Err("no adapter".into())));
         assert!(!is_running(&slot), "failed or not, the wait is over");
-        assert!(has_failed(&slot), "windows do not build a device of their own meanwhile");
+        assert!(
+            has_failed(&slot),
+            "windows do not build a device of their own meanwhile"
+        );
         assert_eq!(take(&slot), None, "no device handed over");
         assert!(has_failed(&slot), "take leaves the failure for the app");
 
         assert_eq!(failure(&slot, &retries), WarmFailure::Retried);
         assert!(is_running(&slot), "the worker runs again: windows wait");
-        assert_eq!(failure(&slot, &retries), WarmFailure::None, "one retry per failure");
+        assert_eq!(
+            failure(&slot, &retries),
+            WarmFailure::None,
+            "one retry per failure"
+        );
 
         assert!(store(&slot, Err("no adapter".into())));
-        assert_eq!(failure(&slot, &retries), WarmFailure::Failed, "the second failure ends the UI");
+        assert_eq!(
+            failure(&slot, &retries),
+            WarmFailure::Failed,
+            "the second failure ends the UI"
+        );
         assert!(has_failed(&slot) && !is_running(&slot));
-        assert_eq!(failure(&slot, &retries), WarmFailure::Failed, "and stays failed");
+        assert_eq!(
+            failure(&slot, &retries),
+            WarmFailure::Failed,
+            "and stays failed"
+        );
         assert_eq!(take(&slot), None);
     }
 
@@ -1322,13 +1654,22 @@ mod tests {
     #[test]
     fn the_deadlines_start_over_when_the_machine_sleeps_or_wakes_during_a_warm_up() {
         assert_eq!(warm_restart(true), Some(WARM_SLOW_MS));
-        assert_eq!(warm_restart(false), None, "nothing to restart once it ended");
+        assert_eq!(
+            warm_restart(false),
+            None,
+            "nothing to restart once it ended"
+        );
     }
 
     #[test]
     fn a_slow_warm_up_is_waited_for_then_stuck_ends_the_ui_and_a_finished_one_is_left_alone() {
         // The first deadline of a start with a cold driver cache: log it, keep waiting for the rest of the 60 s.
-        assert_eq!(warm_step(true, false), WarmStep::Slow { rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS });
+        assert_eq!(
+            warm_step(true, false),
+            WarmStep::Slow {
+                rearm_ms: WARM_FATAL_MS - WARM_SLOW_MS
+            }
+        );
         // The second: stuck. Never "build the device on the UI thread": the only ways out are the result or the exit.
         assert_eq!(warm_step(true, true), WarmStep::Fatal);
         // Finished at any point (even right before the timer fired): nothing happens.
@@ -1350,11 +1691,20 @@ mod tests {
     fn an_abandoned_warm_up_ends_the_wait_and_drops_a_late_result() {
         let slot = running();
         assert!(abandon(&slot), "it was still running");
-        assert!(!is_running(&slot), "windows stop waiting and take the synchronous path");
-        assert!(!store(&slot, Ok(1)), "a worker finishing late has nowhere to put its device");
+        assert!(
+            !is_running(&slot),
+            "windows stop waiting and take the synchronous path"
+        );
+        assert!(
+            !store(&slot, Ok(1)),
+            "a worker finishing late has nowhere to put its device"
+        );
         assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned));
         assert_eq!(take(&slot), None);
-        assert!(matches!(*slot.lock().unwrap(), Warm::Abandoned), "taking does not undo the abandonment");
+        assert!(
+            matches!(*slot.lock().unwrap(), Warm::Abandoned),
+            "taking does not undo the abandonment"
+        );
         assert!(!abandon(&slot), "nothing left to abandon");
     }
 
@@ -1376,7 +1726,11 @@ mod tests {
         let slot = running();
         let before = NOTIFIED.load(Ordering::SeqCst);
         Finisher::new(&slot, notify).finish(Ok(5));
-        assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1, "finish notifies once, its drop does not");
+        assert_eq!(
+            NOTIFIED.load(Ordering::SeqCst),
+            before + 1,
+            "finish notifies once, its drop does not"
+        );
         assert_eq!(take(&slot), Some(5));
     }
 
@@ -1391,7 +1745,11 @@ mod tests {
         assert!(caught.is_err());
         assert!(!is_running(&slot), "the wait is over");
         assert!(matches!(&*slot.lock().unwrap(), Warm::Ready(Err(e)) if e == "panicked"));
-        assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1, "and the UI was told");
+        assert_eq!(
+            NOTIFIED.load(Ordering::SeqCst),
+            before + 1,
+            "and the UI was told"
+        );
         assert_eq!(take(&slot), None);
         assert!(has_failed(&slot), "a panic is a failed warm-up");
     }
@@ -1414,20 +1772,44 @@ mod tests {
     #[test]
     fn a_display_change_flags_the_device_lost_only_for_another_known_adapter_not_tried_before() {
         let lost = Arc::new(AtomicBool::new(false));
-        let mut active = Active { luid: Some(1), lost: lost.clone(), tried: None };
-        assert!(!active.on_pick(Some(1)), "the monitors are on the device's adapter");
-        assert!(!active.on_pick(None), "nothing drives the monitors: keep the device");
+        let mut active = Active {
+            luid: Some(1),
+            lost: lost.clone(),
+            tried: None,
+        };
+        assert!(
+            !active.on_pick(Some(1)),
+            "the monitors are on the device's adapter"
+        );
+        assert!(
+            !active.on_pick(None),
+            "nothing drives the monitors: keep the device"
+        );
         assert!(!lost.load(Ordering::Acquire));
-        assert!(active.on_pick(Some(2)), "the monitors moved to another card");
-        assert!(lost.load(Ordering::Acquire), "the windows build a new device");
+        assert!(
+            active.on_pick(Some(2)),
+            "the monitors moved to another card"
+        );
+        assert!(
+            lost.load(Ordering::Acquire),
+            "the windows build a new device"
+        );
         // The rebuilt device (tracked again with what was tried) is still on adapter 1: wgpu cannot use adapter 2.
         let lost = Arc::new(AtomicBool::new(false));
-        let mut again = Active { luid: Some(1), lost: lost.clone(), tried: active.tried };
+        let mut again = Active {
+            luid: Some(1),
+            lost: lost.clone(),
+            tried: active.tried,
+        };
         assert!(!again.on_pick(Some(2)), "the same pick is not tried twice");
         assert!(again.on_pick(Some(3)), "a different pick is");
         assert!(lost.load(Ordering::Acquire));
         // A device whose adapter is unknown is never replaced.
-        let mut unknown = Active { luid: None, lost: Arc::new(AtomicBool::new(false)), tried: None };
+        let mut unknown = Active {
+            luid: None,
+            lost: Arc::new(AtomicBool::new(false)),
+            tried: None,
+        };
         assert!(!unknown.on_pick(Some(2)));
     }
 
@@ -1451,11 +1833,22 @@ mod tests {
         rig.content.set_piece(1, rect(870.0, 180.0), 16.0);
         assert!(rig.owed(), "the first frame is owed");
         let stats = rig.scene.stats();
-        assert_eq!((stats.passes, stats.dependent_glass, stats.textures_created), (1, 0, 0), "overlay: one pass, no blur");
+        assert_eq!(
+            (stats.passes, stats.dependent_glass, stats.textures_created),
+            (1, 0, 0),
+            "overlay: one pass, no blur"
+        );
 
         let px = rig.draw();
-        assert!(Rig::alpha(&px, 116, 5) > 0, "the hairline on the top row of the left island");
-        assert_eq!(&px[((20 * WINDOW[0] + 116) * 4) as usize..][..4], &[0, 0, 0, 0], "the body is DWM's: nothing drawn inside");
+        assert!(
+            Rig::alpha(&px, 116, 5) > 0,
+            "the hairline on the top row of the left island"
+        );
+        assert_eq!(
+            &px[((20 * WINDOW[0] + 116) * 4) as usize..][..4],
+            &[0, 0, 0, 0],
+            "the body is DWM's: nothing drawn inside"
+        );
         assert!(Rig::alpha(&px, 116, 37) > 0, "the film under the island");
         assert_eq!(Rig::alpha(&px, 400, 20), 0, "nothing between the islands");
 
@@ -1473,7 +1866,16 @@ mod tests {
     fn a_piece_without_room_has_no_overlay_and_is_not_an_error() {
         let Some(mut rig) = rig() else { return };
         // Flush with the window edge: the draw rect would leave the canvas, which the scene refuses.
-        rig.content.set_piece(0, RectF { x: 0.0, y: 0.0, w: 100.0, h: 41.0 }, 16.0);
+        rig.content.set_piece(
+            0,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 41.0,
+            },
+            16.0,
+        );
         rig.content.set_piece(1, rect(300.0, 100.0), 16.0);
         assert!(rig.owed());
         assert_eq!(rig.items.glass[0], None);
@@ -1488,17 +1890,42 @@ mod tests {
     fn a_flat_piece_draws_no_edge_even_flush_with_the_window_and_a_plate_beside_it_still_does() {
         let Some(mut rig) = rig() else { return };
         // The top bar's strip: the whole window, square. Its sprite is the glass; the overlay has nothing to add.
-        let whole = RectF { x: 0.0, y: 0.0, w: WINDOW[0] as f32, h: WINDOW[1] as f32 };
+        let whole = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: WINDOW[0] as f32,
+            h: WINDOW[1] as f32,
+        };
         rig.content.set_piece(0, whole, 0.0);
         assert!(rig.content.set_piece_flat(0, true));
         // A plate inside it is normal glass.
-        rig.content.set_piece(1, RectF { x: 100.0, y: 6.0, w: 120.0, h: 28.0 }, 14.0);
+        rig.content.set_piece(
+            1,
+            RectF {
+                x: 100.0,
+                y: 6.0,
+                w: 120.0,
+                h: 28.0,
+            },
+            14.0,
+        );
         assert!(rig.owed());
         assert_eq!(rig.items.glass[0], None, "no overlay for a flat piece");
         assert!(rig.items.glass[1].is_some(), "the plate keeps its rim");
         let px = rig.draw();
-        for (x, y) in [(0, 0), (WINDOW[0] - 1, 0), (0, WINDOW[1] - 1), (WINDOW[0] - 1, WINDOW[1] - 1), (500, 0), (500, WINDOW[1] - 1)] {
-            assert_eq!(Rig::alpha(&px, x, y), 0, "nothing at the edge of the strip, ({x}, {y})");
+        for (x, y) in [
+            (0, 0),
+            (WINDOW[0] - 1, 0),
+            (0, WINDOW[1] - 1),
+            (WINDOW[0] - 1, WINDOW[1] - 1),
+            (500, 0),
+            (500, WINDOW[1] - 1),
+        ] {
+            assert_eq!(
+                Rig::alpha(&px, x, y),
+                0,
+                "nothing at the edge of the strip, ({x}, {y})"
+            );
         }
         assert!(Rig::alpha(&px, 160, 6) > 0, "the plate's hairline");
         // Back to normal glass: flush with the window it has no room, as before.
@@ -1507,7 +1934,14 @@ mod tests {
         assert_eq!(rig.items.glass[0], None);
         // The flat flag is not reset by moving the piece.
         assert!(rig.content.set_piece_flat(0, true));
-        rig.content.set_piece(0, RectF { w: whole.w - 1.0, ..whole }, 0.0);
+        rig.content.set_piece(
+            0,
+            RectF {
+                w: whole.w - 1.0,
+                ..whole
+            },
+            0.0,
+        );
         assert!(rig.content.pieces[0].flat);
     }
 
@@ -1534,15 +1968,43 @@ mod tests {
             bell: true,
             volume: Some(Glyph::Speaker2),
             network: Some(Glyph::Wifi3),
-            battery: Some(crate::battery::Item { glyph: Glyph::Battery4, text: "83%".into() }),
-            tray: Some(TrayRow { expanded: false, icons: 3 }),
+            battery: Some(crate::battery::Item {
+                glyph: Glyph::Battery4,
+                text: "83%".into(),
+            }),
+            tray: Some(TrayRow {
+                expanded: false,
+                icons: 3,
+            }),
         };
         let frame = compose::compose(&inputs, &Ruler);
-        let all = dbb_config::ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        let all = dbb_config::ItemBackground {
+            windows: true,
+            app: true,
+            clock: true,
+            tray: true,
+            volume: true,
+            network: true,
+            battery: true,
+            bell: true,
+        };
         let plates = compose::plates(&frame, &all, TOP_BAR[1] as i32, 96);
-        let rect = |p: &crate::bar::Piece| RectF { x: p.rect.left as f32, y: p.rect.top as f32, w: p.rect.width() as f32, h: p.rect.height() as f32 };
+        let rect = |p: &crate::bar::Piece| RectF {
+            x: p.rect.left as f32,
+            y: p.rect.top as f32,
+            w: p.rect.width() as f32,
+            h: p.rect.height() as f32,
+        };
         let strip = compose::background(strip, TOP_BAR[0] as i32, TOP_BAR[1] as i32);
-        strip.iter().map(|p| (rect(p), p.radius as f32, true)).chain(plates.iter().map(|(_, p)| (rect(p), p.radius as f32, false))).collect()
+        strip
+            .iter()
+            .map(|p| (rect(p), p.radius as f32, true))
+            .chain(
+                plates
+                    .iter()
+                    .map(|(_, p)| (rect(p), p.radius as f32, false)),
+            )
+            .collect()
     }
 
     /// A top bar window (37 px, no film) in refraction: the canvas is the window grown by `GROW`.
@@ -1559,7 +2021,10 @@ mod tests {
             rig.content.set_piece_reads_backdrop(i, reads_backdrop);
         }
         assert!(rig.owed());
-        assert!(rig.items.glass.iter().all(Option::is_some), "every piece has its glass");
+        assert!(
+            rig.items.glass.iter().all(Option::is_some),
+            "every piece has its glass"
+        );
         let s = rig.scene.stats();
         (s.dependent_glass, s.passes, s.textures_created)
     }
@@ -1580,7 +2045,10 @@ mod tests {
             // One blur (two passes) per piece and one pass for the layer: no work texture, no composite blur.
             let pieces = top_bar_pieces(strip).len() as u32;
             assert_eq!(passes, 2 * pieces + 1, "strip {strip}");
-            assert!(passes < passes_before && textures <= textures_before, "strip {strip}");
+            assert!(
+                passes < passes_before && textures <= textures_before,
+                "strip {strip}"
+            );
         }
         rig.gpu.wait();
         assert_eq!(rig.gpu.error_count(), 0, "wgpu reported errors");
@@ -1593,18 +2061,41 @@ mod tests {
         // from the strip.
         const W: [u32; 2] = [2560, 28];
         for plate in [false, true] {
-            let Some(mut rig) = rig_sized(W, Some(32)) else { return };
-            rig.content.set_piece(0, RectF { x: 0.0, y: 0.0, w: W[0] as f32, h: W[1] as f32 }, 0.0);
+            let Some(mut rig) = rig_sized(W, Some(32)) else {
+                return;
+            };
+            rig.content.set_piece(
+                0,
+                RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W[0] as f32,
+                    h: W[1] as f32,
+                },
+                0.0,
+            );
             rig.content.set_piece_flat(0, true);
             rig.content.set_piece_reads_backdrop(0, true);
             if plate {
-                rig.content.set_piece(1, RectF { x: 1200.0, y: 2.0, w: 120.0, h: 24.0 }, 12.0);
+                rig.content.set_piece(
+                    1,
+                    RectF {
+                        x: 1200.0,
+                        y: 2.0,
+                        w: 120.0,
+                        h: 24.0,
+                    },
+                    12.0,
+                );
                 rig.content.set_piece_reads_backdrop(1, true);
             }
             assert!(rig.owed());
             let target = rig.gpu.target("probe layer", W[0], W[1]);
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut enc = rig.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut enc = rig
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             rig.scene.encode_layer(&mut enc, &view, None);
             rig.gpu.queue.submit([enc.finish()]);
             let px = rig.gpu.read_rgba8(&target);
@@ -1614,7 +2105,17 @@ mod tests {
             };
             let inner = at(100, 14);
             assert_eq!(inner[3], 255, "plate {plate}: the strip is opaque");
-            for (x, y) in [(0, 0), (1, 0), (0, 1), (8, 8), (W[0] - 1, 0), (0, W[1] - 1), (W[0] - 1, W[1] - 1), (100, 0), (100, W[1] - 1)] {
+            for (x, y) in [
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (8, 8),
+                (W[0] - 1, 0),
+                (0, W[1] - 1),
+                (W[0] - 1, W[1] - 1),
+                (100, 0),
+                (100, W[1] - 1),
+            ] {
                 assert_eq!(at(x, y), inner, "plate {plate}: corner pixel ({x}, {y})");
             }
         }
@@ -1630,26 +2131,50 @@ mod tests {
         assert!(rig.owed());
         assert_eq!(rig.items.glass.len(), 1);
         let px = rig.draw();
-        assert_eq!(Rig::alpha(&px, 960, 5), 0, "the second island's hairline is gone");
+        assert_eq!(
+            Rig::alpha(&px, 960, 5),
+            0,
+            "the second island's hairline is gone"
+        );
     }
 
     #[test]
     fn images_and_quads_follow_the_model_and_go_in_the_right_order() {
         let Some(mut rig) = rig() else { return };
         let white = vec![255u8; 8 * 8 * 4];
-        rig.content.set_image(0, &white, 8, 8, Alpha::Straight).unwrap();
+        rig.content
+            .set_image(0, &white, 8, 8, Alpha::Straight)
+            .unwrap();
         rig.content.set_quad(
             3,
-            QuadSpec { z: 100, rect: RectF { x: 40.0, y: 10.0, w: 8.0, h: 8.0 }, radius: 2.0, fill: Fill::Solid([1.0; 4]), image: Some(0), opacity: 1.0 },
+            QuadSpec {
+                z: 100,
+                rect: RectF {
+                    x: 40.0,
+                    y: 10.0,
+                    w: 8.0,
+                    h: 8.0,
+                },
+                radius: 2.0,
+                fill: Fill::Solid([1.0; 4]),
+                image: Some(0),
+                opacity: 1.0,
+            },
         );
         rig.content.set_piece(0, rect(6.0, 220.0), 16.0);
         assert!(rig.owed());
         let px = rig.draw();
-        assert_eq!(Rig::alpha(&px, 44, 14), 255, "the icon is drawn over the glass");
+        assert_eq!(
+            Rig::alpha(&px, 44, 14),
+            255,
+            "the icon is drawn over the glass"
+        );
         assert!(!rig.owed());
 
         // The icon changes: one more frame. The quad then goes, and the image with it (quad first).
-        rig.content.set_image(0, &vec![0u8; 8 * 8 * 4], 8, 8, Alpha::Straight).unwrap();
+        rig.content
+            .set_image(0, &vec![0u8; 8 * 8 * 4], 8, 8, Alpha::Straight)
+            .unwrap();
         assert!(rig.owed());
         rig.content.clear_quad(3);
         rig.content.clear_image(0);
@@ -1670,8 +2195,25 @@ mod tests {
     /// widest the dock gets (what `dock::ui` gives `set_glass_bounds`).
     fn dock_piece(rig: &mut Rig, w: f32, h: f32) {
         let x = ((DOCK_WINDOW[0] as f32 - w) / 2.0).round();
-        rig.content.set_piece(0, RectF { x, y: 144.0 - h, w, h }, 20.0);
-        rig.content.set_piece_bounds(0, Some(RectF { x: 50.0, y: 90.0, w: 600.0, h: 54.0 }));
+        rig.content.set_piece(
+            0,
+            RectF {
+                x,
+                y: 144.0 - h,
+                w,
+                h,
+            },
+            20.0,
+        );
+        rig.content.set_piece_bounds(
+            0,
+            Some(RectF {
+                x: 50.0,
+                y: 90.0,
+                w: 600.0,
+                h: 54.0,
+            }),
+        );
     }
 
     #[test]
@@ -1683,7 +2225,10 @@ mod tests {
         dock_piece(&mut rig, 400.0, 54.0);
         assert!(rig.owed(), "the first frame is owed");
         let first = rig.scene.stats();
-        assert!(first.textures_created > 0, "the blur chain is made once: {first:?}");
+        assert!(
+            first.textures_created > 0,
+            "the blur chain is made once: {first:?}"
+        );
         assert_eq!(first.dependent_glass, 0);
 
         let mut retargeted = 0;
@@ -1691,10 +2236,17 @@ mod tests {
             dock_piece(&mut rig, w as f32, 54.0);
             assert!(rig.owed(), "width {w}");
             let s = rig.scene.stats();
-            assert_eq!((s.textures_created, s.gpu_objects_created), (0, 0), "width {w}: {s:?}");
+            assert_eq!(
+                (s.textures_created, s.gpu_objects_created),
+                (0, 0),
+                "width {w}: {s:?}"
+            );
             retargeted += s.blur_retargeted;
         }
-        assert!(retargeted > 100, "the chain followed the glass instead of being rebuilt: {retargeted}");
+        assert!(
+            retargeted > 100,
+            "the chain followed the glass instead of being rebuilt: {retargeted}"
+        );
         // Nothing moves: no frame at all.
         assert!(!rig.owed());
         rig.gpu.wait();
@@ -1703,14 +2255,20 @@ mod tests {
 
     #[test]
     fn the_height_of_an_animated_glass_does_not_rebuild_the_blur_either() {
-        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else {
+            return;
+        };
         dock_piece(&mut rig, 400.0, 54.0);
         assert!(rig.owed());
         for h in [52.0, 50.0, 48.0, 54.0, 46.0] {
             dock_piece(&mut rig, 400.0, h);
             assert!(rig.owed(), "height {h}");
             let s = rig.scene.stats();
-            assert_eq!((s.textures_created, s.gpu_objects_created), (0, 0), "height {h}: {s:?}");
+            assert_eq!(
+                (s.textures_created, s.gpu_objects_created),
+                (0, 0),
+                "height {h}: {s:?}"
+            );
         }
     }
 
@@ -1718,30 +2276,55 @@ mod tests {
     /// rebuilds the chain, so the tests do see an allocation when there is one.
     #[test]
     fn unpinned_glass_rebuilds_its_blur_when_its_height_changes() {
-        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else {
+            return;
+        };
         let look = Look::default();
-        let unpinned = |h: f32| crate::glass_window::look::glass_params(&look, [400.0, h], 20.0, 96, 40).expect("fits");
-        let id = rig.scene.insert(0, ItemKind::Glass(GlassItem { centre: [GROW as i32 + 350, GROW as i32 + 117], params: unpinned(54.0) }));
+        let unpinned = |h: f32| {
+            crate::glass_window::look::glass_params(&look, [400.0, h], 20.0, 96, 40).expect("fits")
+        };
+        let id = rig.scene.insert(
+            0,
+            ItemKind::Glass(GlassItem {
+                centre: [GROW as i32 + 350, GROW as i32 + 117],
+                params: unpinned(54.0),
+            }),
+        );
         assert!(rig.scene.prepare(&rig.gpu).unwrap());
         let mut created = 0;
         for h in [52.0, 50.0, 48.0] {
-            rig.scene.set_glass(id, &GlassItem { centre: [GROW as i32 + 350, GROW as i32 + 117], params: unpinned(h) });
+            rig.scene.set_glass(
+                id,
+                &GlassItem {
+                    centre: [GROW as i32 + 350, GROW as i32 + 117],
+                    params: unpinned(h),
+                },
+            );
             assert!(rig.scene.prepare(&rig.gpu).unwrap());
             created += rig.scene.stats().textures_created;
         }
-        assert!(created > 0, "an unpinned height change makes new blur textures");
+        assert!(
+            created > 0,
+            "an unpinned height change makes new blur textures"
+        );
     }
 
     #[test]
     fn refraction_draws_the_body_that_option_b_leaves_to_dwm() {
-        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else {
+            return;
+        };
         dock_piece(&mut rig, 400.0, 54.0);
         assert!(rig.owed());
         let px = rig.draw();
         let at = |x: u32, y: u32| &px[((y * DOCK_WINDOW[0] + x) * 4) as usize..][..4];
         // The middle of the glass (window pixels): drawn, over the grey backdrop, opaque.
         assert_eq!(at(350, 117)[3], 255, "refraction draws the body");
-        assert!(at(350, 117)[0] > 40, "a veiled grey, not black: {:?}", at(350, 117));
+        assert!(
+            at(350, 117)[0] > 40,
+            "a veiled grey, not black: {:?}",
+            at(350, 117)
+        );
         // Outside the glass and its shadow, nothing.
         assert_eq!(at(5, 5)[3], 0);
         rig.gpu.wait();
@@ -1750,7 +2333,9 @@ mod tests {
 
     #[test]
     fn switching_the_item_kind_makes_the_glass_again_without_leaking_items() {
-        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else { return };
+        let Some(mut rig) = rig_sized(DOCK_WINDOW, Some(GROW)) else {
+            return;
+        };
         for _ in 0..20 {
             dock_piece(&mut rig, 400.0, 54.0);
             assert!(rig.owed());

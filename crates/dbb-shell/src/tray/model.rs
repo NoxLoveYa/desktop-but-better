@@ -36,7 +36,9 @@ impl Image {
 
 /// FNV-1a over bytes.
 pub fn fnv(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ u64::from(*x)).wrapping_mul(0x100_0000_01b3))
+    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| {
+        (h ^ u64::from(*x)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// One visible tray icon as the popover needs it. A copy: the model keeps changing on another thread.
@@ -136,7 +138,11 @@ impl Model {
         let cheap = is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid, true);
         let hidden = cheap && self.shell_window.is_none_or(|check| check(i.hwnd));
         if hidden {
-            let first = self.announced.lock().map(|mut a| a.insert(i.key.clone())).unwrap_or(false);
+            let first = self
+                .announced
+                .lock()
+                .map(|mut a| a.insert(i.key.clone()))
+                .unwrap_or(false);
             if first {
                 log::info!("tray: explorer's volume icon is left out of the bar (pid {} uid {} tip {:?}); the speaker item is the control", i.owner_pid, i.uid, i.tip);
             }
@@ -147,10 +153,20 @@ impl Model {
     /// Applies one parsed call. `image`: the picture extracted from `p`'s `hIcon` (only given when the call carries
     /// `NIF_ICON`); `pid`: the process of the call's window (0: unknown); `alive`: whether a process still runs (asked only
     /// when another process than an icon's owner calls, see `IconTable::apply_from`).
-    pub fn apply(&mut self, p: &Packet, image: Option<Arc<Image>>, pid: u32, alive: &dyn Fn(u32) -> bool) -> Applied {
+    pub fn apply(
+        &mut self,
+        p: &Packet,
+        image: Option<Arc<Image>>,
+        pid: u32,
+        alive: &dyn Fn(u32) -> bool,
+    ) -> Applied {
         let before = self.views();
         let key = dbb_win::tray::table::key_of(&p.nid);
-        let owner_before = self.table.get(&key).map(|i| i.owner_pid).filter(|o| *o != 0);
+        let owner_before = self
+            .table
+            .get(&key)
+            .map(|i| i.owner_pid)
+            .filter(|o| *o != 0);
         let outcome = self.table.apply_from(p, pid, alive);
         match outcome {
             Outcome::Added | Outcome::Modified => {
@@ -176,10 +192,16 @@ impl Model {
             _ => {}
         }
         let idle_pid = match outcome {
-            Outcome::Added | Outcome::Modified | Outcome::Deleted => owner_before.filter(|o| !self.table.owned_by(*o)),
+            Outcome::Added | Outcome::Modified | Outcome::Deleted => {
+                owner_before.filter(|o| !self.table.owned_by(*o))
+            }
             _ => None,
         };
-        Applied { outcome, changed: self.views() != before, idle_pid }
+        Applied {
+            outcome,
+            changed: self.views() != before,
+            idle_pid,
+        }
     }
 
     /// The visible icons in the order apps added them.
@@ -205,7 +227,11 @@ impl Model {
     /// How many icons are visible and have a window (`alive`), with nothing removed.
     #[cfg(test)]
     pub fn visible_count(&self, alive: impl Fn(isize) -> bool) -> usize {
-        self.table.visible().into_iter().filter(|i| alive(i.hwnd) && !self.hides(i)).count()
+        self.table
+            .visible()
+            .into_iter()
+            .filter(|i| alive(i.hwnd) && !self.hides(i))
+            .count()
     }
 
     /// Every icon, hidden ones too.
@@ -250,7 +276,13 @@ impl Model {
     /// The distinct processes of the icons.
     #[cfg(test)]
     pub fn pids(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.table.sorted().iter().map(|i| i.owner_pid).filter(|p| *p != 0).collect();
+        let mut v: Vec<u32> = self
+            .table
+            .sorted()
+            .iter()
+            .map(|i| i.owner_pid)
+            .filter(|p| *p != 0)
+            .collect();
         v.sort_unstable();
         v.dedup();
         v
@@ -268,12 +300,16 @@ mod tests {
     use dbb_win::tray::payload::{
         parse,
         synth::{build, Spec},
-        NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+        NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NIM_SETVERSION,
     };
     use dbb_win::tray::table::NIS_HIDDEN;
 
     fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {
-        let mut s = Spec { message, ..Spec::default() };
+        let mut s = Spec {
+            message,
+            ..Spec::default()
+        };
         f(&mut s);
         parse(&build(&s)).unwrap()
     }
@@ -299,24 +335,60 @@ mod tests {
     }
 
     #[test]
-    fn another_apps_guid_changes_nothing_while_the_owner_lives_and_a_restart_replaces_a_dead_owners_icon() {
+    fn another_apps_guid_changes_nothing_while_the_owner_lives_and_a_restart_replaces_a_dead_owners_icon(
+    ) {
         let mut m = Model::default();
-        m.put(&guid_packet(NIM_ADD, 0x10, |s| s.tip = "mine".into()), Some(img(1)), 100);
+        m.put(
+            &guid_packet(NIM_ADD, 0x10, |s| s.tip = "mine".into()),
+            Some(img(1)),
+            100,
+        );
         // A process with its own window names the GUID: refused, nothing visible changes.
-        let spoof = m.put(&guid_packet(NIM_MODIFY, 0x20, |s| s.tip = "pwned".into()), Some(img(9)), 200);
-        assert_eq!((spoof.outcome, spoof.changed, spoof.idle_pid), (Outcome::Refused, false, None));
+        let spoof = m.put(
+            &guid_packet(NIM_MODIFY, 0x20, |s| s.tip = "pwned".into()),
+            Some(img(9)),
+            200,
+        );
+        assert_eq!(
+            (spoof.outcome, spoof.changed, spoof.idle_pid),
+            (Outcome::Refused, false, None)
+        );
         let del = m.put(&guid_packet(NIM_DELETE, 0x20, |_| {}), None, 200);
         assert_eq!((del.outcome, del.changed), (Outcome::Refused, false));
         let v = m.views();
-        assert_eq!((v[0].tip.as_str(), v[0].pid, v[0].hwnd, v[0].image.as_ref().unwrap().rgba[0]), ("mine", 100, 0x10, 1));
+        assert_eq!(
+            (
+                v[0].tip.as_str(),
+                v[0].pid,
+                v[0].hwnd,
+                v[0].image.as_ref().unwrap().rgba[0]
+            ),
+            ("mine", 100, 0x10, 1)
+        );
 
         // The owner is gone: the app started again under the same GUID and its add replaces the entry (and the picture).
         let dead = |pid: u32| pid != 100;
-        let again = m.apply(&guid_packet(NIM_ADD, 0x30, |s| s.tip = "again".into()), Some(img(2)), 300, &dead);
-        assert_eq!((again.outcome, again.changed, again.idle_pid), (Outcome::Added, true, Some(100)));
+        let again = m.apply(
+            &guid_packet(NIM_ADD, 0x30, |s| s.tip = "again".into()),
+            Some(img(2)),
+            300,
+            &dead,
+        );
+        assert_eq!(
+            (again.outcome, again.changed, again.idle_pid),
+            (Outcome::Added, true, Some(100))
+        );
         let v = m.views();
         assert_eq!(v.len(), 1);
-        assert_eq!((v[0].tip.as_str(), v[0].pid, v[0].hwnd, v[0].image.as_ref().unwrap().rgba[0]), ("again", 300, 0x30, 2));
+        assert_eq!(
+            (
+                v[0].tip.as_str(),
+                v[0].pid,
+                v[0].hwnd,
+                v[0].image.as_ref().unwrap().rgba[0]
+            ),
+            ("again", 300, 0x30, 2)
+        );
         assert_eq!(m.pids(), [300], "the dead process is not listed any more");
         assert!(!m.owns(100) && m.owns(300));
     }
@@ -325,11 +397,26 @@ mod tests {
     fn only_explorers_own_volume_icon_is_left_out_of_the_list_and_the_count() {
         // The rule: the shell's process and the id seen live; no known shell process hides nothing.
         assert!(is_explorer_volume(900, 900, 100, true));
-        assert!(!is_explorer_volume(900, 900, 101, true), "explorer's microphone, Bluetooth, Safely Remove keep other ids");
-        assert!(!is_explorer_volume(901, 900, 100, true), "another program's icon with the same id is not explorer's");
-        assert!(!is_explorer_volume(0, 0, 100, true) && !is_explorer_volume(900, 0, 100, true), "an unknown shell process hides nothing");
-        assert!(!is_explorer_volume(900, 900, 100, false), "an icon of explorer's with that id but another kind of window stays");
-        assert!(is_explorer_icon_class("ATL:00007FF90151A050") && !is_explorer_icon_class("Shell_TrayWnd"));
+        assert!(
+            !is_explorer_volume(900, 900, 101, true),
+            "explorer's microphone, Bluetooth, Safely Remove keep other ids"
+        );
+        assert!(
+            !is_explorer_volume(901, 900, 100, true),
+            "another program's icon with the same id is not explorer's"
+        );
+        assert!(
+            !is_explorer_volume(0, 0, 100, true) && !is_explorer_volume(900, 0, 100, true),
+            "an unknown shell process hides nothing"
+        );
+        assert!(
+            !is_explorer_volume(900, 900, 100, false),
+            "an icon of explorer's with that id but another kind of window stays"
+        );
+        assert!(
+            is_explorer_icon_class("ATL:00007FF90151A050")
+                && !is_explorer_icon_class("Shell_TrayWnd")
+        );
 
         let mut m = Model::default();
         m.set_explorer_pid(900);
@@ -344,9 +431,21 @@ mod tests {
             777,
         ); // an app's id 100, a window of its own
         let uids: Vec<(u32, u32)> = m.views().iter().map(|v| (v.pid, v.uid)).collect();
-        assert_eq!(uids, [(900, 101), (777, 100)], "the volume icon is not listed");
-        assert_eq!(m.visible_count(|_| true), 2, "the chevron's count and the list agree");
-        assert_eq!(m.len(), 3, "the host still holds all of them: only the list leaves it out");
+        assert_eq!(
+            uids,
+            [(900, 101), (777, 100)],
+            "the volume icon is not listed"
+        );
+        assert_eq!(
+            m.visible_count(|_| true),
+            2,
+            "the chevron's count and the list agree"
+        );
+        assert_eq!(
+            m.len(),
+            3,
+            "the host still holds all of them: only the list leaves it out"
+        );
     }
 
     #[test]
@@ -365,14 +464,22 @@ mod tests {
         assert!(!a.changed, "a left-out icon wakes nobody");
         assert!(m.views().is_empty());
         m.put(&volume(0x20), Some(img(2)), 900);
-        assert_eq!(m.views().len(), 1, "the id alone is not enough: another window's icon stays");
+        assert_eq!(
+            m.views().len(),
+            1,
+            "the id alone is not enough: another window's icon stays"
+        );
         // An app that refreshes the left-out icon (the volume changes) changes nothing the UI could show.
-        let again = m.put(&packet(NIM_MODIFY, |s| {
-            s.uid = 100;
-            s.hwnd = 0x10;
-            s.flags = NIF_TIP;
-            s.tip = "Speakers: 40%".into();
-        }), None, 900);
+        let again = m.put(
+            &packet(NIM_MODIFY, |s| {
+                s.uid = 100;
+                s.hwnd = 0x10;
+                s.flags = NIF_TIP;
+                s.tip = "Speakers: 40%".into();
+            }),
+            None,
+            900,
+        );
         assert!(!again.changed);
     }
 
@@ -382,7 +489,11 @@ mod tests {
         m.put(&packet(NIM_ADD, |s| s.uid = 1), None, 500);
         m.put(&packet(NIM_ADD, |s| s.uid = 2), None, 500);
         let first = m.put(&packet(NIM_DELETE, |s| s.uid = 1), None, 500);
-        assert_eq!((first.outcome, first.idle_pid), (Outcome::Deleted, None), "it still owns another icon");
+        assert_eq!(
+            (first.outcome, first.idle_pid),
+            (Outcome::Deleted, None),
+            "it still owns another icon"
+        );
         let last = m.put(&packet(NIM_DELETE, |s| s.uid = 2), None, 500);
         assert_eq!(last.idle_pid, Some(500), "no wait on it is needed any more");
     }
@@ -391,14 +502,22 @@ mod tests {
     fn the_icon_count_skips_icons_whose_window_is_gone_without_removing_them() {
         let mut m = Model::default();
         for (hwnd, uid) in [(10isize, 1u32), (20, 1)] {
-            m.put(&packet(NIM_ADD, |s| {
-                s.hwnd = hwnd;
-                s.uid = uid;
-            }), None, 1);
+            m.put(
+                &packet(NIM_ADD, |s| {
+                    s.hwnd = hwnd;
+                    s.uid = uid;
+                }),
+                None,
+                1,
+            );
         }
         assert_eq!(m.visible_count(|_| true), 2);
         assert_eq!(m.visible_count(|h| h != 10), 1);
-        assert_eq!(m.len(), 2, "counting removes nothing; the next `prune` does");
+        assert_eq!(
+            m.len(),
+            2,
+            "counting removes nothing; the next `prune` does"
+        );
     }
 
     #[test]
@@ -408,8 +527,14 @@ mod tests {
         assert_eq!((a.outcome, a.changed), (Outcome::Added, true));
         let v = m.views();
         assert_eq!(v.len(), 1);
-        assert_eq!((v[0].uid, v[0].tip.as_str(), v[0].pid, v[0].version), (7, "Example tray icon", 4242, 0));
-        assert_eq!(v[0].image.as_ref().map(|i| i.rgba.clone()), Some(vec![1, 1, 1, 255]));
+        assert_eq!(
+            (v[0].uid, v[0].tip.as_str(), v[0].pid, v[0].version),
+            (7, "Example tray icon", 4242, 0)
+        );
+        assert_eq!(
+            v[0].image.as_ref().map(|i| i.rgba.clone()),
+            Some(vec![1, 1, 1, 255])
+        );
         assert_eq!(m.visible_count(|_| true), 1);
     }
 
@@ -418,12 +543,20 @@ mod tests {
         let mut m = Model::default();
         m.put(&packet(NIM_ADD, |_| {}), Some(img(1)), 1);
         // The same tip and the same picture again (an app that refreshes every second).
-        let same = m.put(&packet(NIM_MODIFY, |s| s.flags = NIF_ICON | NIF_TIP), Some(img(1)), 1);
+        let same = m.put(
+            &packet(NIM_MODIFY, |s| s.flags = NIF_ICON | NIF_TIP),
+            Some(img(1)),
+            1,
+        );
         assert_eq!((same.outcome, same.changed), (Outcome::Modified, false));
-        let tip = m.put(&packet(NIM_MODIFY, |s| {
-            s.flags = NIF_TIP;
-            s.tip = "other".into();
-        }), None, 1);
+        let tip = m.put(
+            &packet(NIM_MODIFY, |s| {
+                s.flags = NIF_TIP;
+                s.tip = "other".into();
+            }),
+            None,
+            1,
+        );
         assert!(tip.changed);
         let pic = m.put(&packet(NIM_MODIFY, |s| s.flags = NIF_ICON), Some(img(9)), 1);
         assert!(pic.changed);
@@ -434,29 +567,51 @@ mod tests {
     fn a_modify_without_the_icon_flag_keeps_the_picture_and_one_with_it_but_no_picture_drops_it() {
         let mut m = Model::default();
         m.put(&packet(NIM_ADD, |_| {}), Some(img(1)), 1);
-        m.put(&packet(NIM_MODIFY, |s| {
-            s.flags = NIF_TIP;
-            s.tip = "x".into();
-        }), None, 1);
-        assert!(m.views()[0].image.is_some(), "NIF_TIP alone leaves the picture");
+        m.put(
+            &packet(NIM_MODIFY, |s| {
+                s.flags = NIF_TIP;
+                s.tip = "x".into();
+            }),
+            None,
+            1,
+        );
+        assert!(
+            m.views()[0].image.is_some(),
+            "NIF_TIP alone leaves the picture"
+        );
         m.put(&packet(NIM_MODIFY, |s| s.flags = NIF_ICON), None, 1);
-        assert!(m.views()[0].image.is_none(), "the icon was taken away or could not be read");
+        assert!(
+            m.views()[0].image.is_none(),
+            "the icon was taken away or could not be read"
+        );
     }
 
     #[test]
     fn a_hidden_icon_is_not_listed_and_comes_back_when_shown() {
         let mut m = Model::default();
-        m.put(&packet(NIM_ADD, |s| {
-            s.flags = NIF_MESSAGE | NIF_STATE;
-            s.state = NIS_HIDDEN;
-            s.state_mask = NIS_HIDDEN;
-        }), None, 1);
-        assert_eq!((m.visible_count(|_| true), m.len()), (0, 1), "known, not shown");
-        let shown = m.put(&packet(NIM_MODIFY, |s| {
-            s.flags = NIF_STATE;
-            s.state = 0;
-            s.state_mask = NIS_HIDDEN;
-        }), None, 1);
+        m.put(
+            &packet(NIM_ADD, |s| {
+                s.flags = NIF_MESSAGE | NIF_STATE;
+                s.state = NIS_HIDDEN;
+                s.state_mask = NIS_HIDDEN;
+            }),
+            None,
+            1,
+        );
+        assert_eq!(
+            (m.visible_count(|_| true), m.len()),
+            (0, 1),
+            "known, not shown"
+        );
+        let shown = m.put(
+            &packet(NIM_MODIFY, |s| {
+                s.flags = NIF_STATE;
+                s.state = 0;
+                s.state_mask = NIS_HIDDEN;
+            }),
+            None,
+            1,
+        );
         assert!(shown.changed && m.visible_count(|_| true) == 1);
     }
 
@@ -464,8 +619,15 @@ mod tests {
     fn the_version_decides_the_encoding_and_a_delete_forgets_everything_of_the_icon() {
         let mut m = Model::default();
         m.put(&packet(NIM_ADD, |_| {}), Some(img(1)), 77);
-        let v = m.put(&packet(NIM_SETVERSION, |s| s.version_or_timeout = 4), None, 0);
-        assert!(v.changed, "the callback encoding is part of what the popover uses");
+        let v = m.put(
+            &packet(NIM_SETVERSION, |s| s.version_or_timeout = 4),
+            None,
+            0,
+        );
+        assert!(
+            v.changed,
+            "the callback encoding is part of what the popover uses"
+        );
         assert_eq!(m.views()[0].version, 4);
         let d = m.put(&packet(NIM_DELETE, |_| {}), None, 0);
         assert_eq!((d.outcome, d.changed), (Outcome::Deleted, true));
@@ -477,15 +639,29 @@ mod tests {
     fn icons_of_a_window_that_is_gone_are_removed_and_the_others_stay() {
         let mut m = Model::default();
         for (hwnd, uid) in [(10isize, 1u32), (10, 2), (20, 1)] {
-            m.put(&packet(NIM_ADD, |s| {
-                s.hwnd = hwnd;
-                s.uid = uid;
-            }), Some(img(uid as u8)), hwnd as u32);
+            m.put(
+                &packet(NIM_ADD, |s| {
+                    s.hwnd = hwnd;
+                    s.uid = uid;
+                }),
+                Some(img(uid as u8)),
+                hwnd as u32,
+            );
         }
         assert!(!m.prune(|_| true), "everything alive: nothing changed");
         assert!(m.prune(|h| h != 10));
-        assert_eq!(m.views().iter().map(|v| (v.hwnd, v.uid)).collect::<Vec<_>>(), [(20, 1)]);
-        assert_eq!((m.images.len(), m.pids()), (1, vec![20]), "pictures and processes of the removed ones go too");
+        assert_eq!(
+            m.views()
+                .iter()
+                .map(|v| (v.hwnd, v.uid))
+                .collect::<Vec<_>>(),
+            [(20, 1)]
+        );
+        assert_eq!(
+            (m.images.len(), m.pids()),
+            (1, vec![20]),
+            "pictures and processes of the removed ones go too"
+        );
     }
 
     #[test]
@@ -493,10 +669,14 @@ mod tests {
         let mut m = Model::default();
         m.put(&packet(NIM_ADD, |s| s.hwnd = 10), Some(img(1)), 500);
         m.put(&packet(NIM_ADD, |s| s.hwnd = 20), Some(img(2)), 600);
-        m.put(&packet(NIM_ADD, |s| {
-            s.hwnd = 30;
-            s.uid = 9;
-        }), Some(img(3)), 500);
+        m.put(
+            &packet(NIM_ADD, |s| {
+                s.hwnd = 30;
+                s.uid = 9;
+            }),
+            Some(img(3)),
+            500,
+        );
         assert_eq!(m.pids(), [500, 600]);
         assert!(m.remove_pid(500));
         assert_eq!(m.views().iter().map(|v| v.hwnd).collect::<Vec<_>>(), [20]);
@@ -515,6 +695,10 @@ mod tests {
         let mut c = b.clone();
         c[0].image = Some(Arc::new(Image::new(1, 1, vec![2, 2, 2, 255])));
         assert_ne!(a, c);
-        assert_ne!(Image::new(1, 2, vec![0; 8]).hash, Image::new(2, 1, vec![0; 8]).hash, "the size is part of the hash");
+        assert_ne!(
+            Image::new(1, 2, vec![0; 8]).hash,
+            Image::new(2, 1, vec![0; 8]).hash,
+            "the size is part of the hash"
+        );
     }
 }

@@ -50,7 +50,9 @@ use super::start_gate::{self, LabelStep};
 use super::trigger::Trigger;
 use super::{geometry, input, magnify, placement, window_rect, wm, Geometry, FILM};
 use crate::actions::reorder_app;
-use crate::anim::{Anim, AnimId, Animator, ClockControl, Curve, Magnify, PRESS_DURATION, REORDER_DURATION};
+use crate::anim::{
+    Anim, AnimId, Animator, ClockControl, Curve, Magnify, PRESS_DURATION, REORDER_DURATION,
+};
 use crate::appbar::Placed;
 use crate::apps::icons::{IconCache, Notify};
 use crate::apps::launch::{self, AppWindow};
@@ -108,8 +110,21 @@ struct Label {
 
 /// The label's look or its on/off switch differs between two settings.
 fn label_changed(a: &Dock, b: &Dock) -> bool {
-    (a.label, a.label_weight, a.label_px, a.label_shadow, a.label_style, a.label_offset_px)
-        != (b.label, b.label_weight, b.label_px, b.label_shadow, b.label_style, b.label_offset_px)
+    (
+        a.label,
+        a.label_weight,
+        a.label_px,
+        a.label_shadow,
+        a.label_style,
+        a.label_offset_px,
+    ) != (
+        b.label,
+        b.label_weight,
+        b.label_px,
+        b.label_shadow,
+        b.label_style,
+        b.label_offset_px,
+    )
 }
 
 /// A pinned icon being dragged to another place (`reorder`).
@@ -174,7 +189,13 @@ enum SlideCheck<'a> {
 }
 
 /// Whether a slide from `from` to `to` in `phase` ends now, and why. The mode is checked first.
-fn slide_end(mode: DockMonitor, phase: SlidePhase, from: &str, to: &str, check: SlideCheck) -> Option<SlideEnd> {
+fn slide_end(
+    mode: DockMonitor,
+    phase: SlidePhase,
+    from: &str,
+    to: &str,
+    check: SlideCheck,
+) -> Option<SlideEnd> {
     if mode != DockMonitor::Follow {
         return Some(SlideEnd::ModeChanged);
     }
@@ -183,9 +204,9 @@ fn slide_end(mode: DockMonitor, phase: SlidePhase, from: &str, to: &str, check: 
             let expected = if phase == SlidePhase::Out { from } else { to };
             (device != expected).then_some(SlideEnd::MonitorChanged)
         }
-        SlideCheck::Step(monitors) => {
-            (phase == SlidePhase::Out && !monitors.iter().any(|m| m.device == to)).then_some(SlideEnd::TargetGone)
-        }
+        SlideCheck::Step(monitors) => (phase == SlidePhase::Out
+            && !monitors.iter().any(|m| m.device == to))
+        .then_some(SlideEnd::TargetGone),
     }
 }
 
@@ -197,13 +218,24 @@ fn take_launched() -> Vec<AppId> {
 }
 
 /// The closure for `launch::run`: runs on the launch thread, posts [`wm::LAUNCHED`] after a success.
-fn launch_done(id: Option<AppId>, app: isize, ids: Vec<AppId>) -> impl FnOnce(Result<(), String>) + Send + 'static {
+fn launch_done(
+    id: Option<AppId>,
+    app: isize,
+    ids: Vec<AppId>,
+) -> impl FnOnce(Result<(), String>) + Send + 'static {
     move |result| match result {
         Ok(()) => {
             if let Some(id) = id {
                 LAUNCHED.lock().unwrap_or_else(|e| e.into_inner()).push(id);
                 // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-                let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), wm::LAUNCHED, WPARAM(0), LPARAM(0)) };
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(app as *mut _)),
+                        wm::LAUNCHED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
             }
         }
         Err(e) => {
@@ -244,7 +276,14 @@ struct Shared {
 
 impl Shared {
     fn rebuild(&mut self) {
-        self.slots = items::with_start(items::build(&self.settings.pinned, &self.apps, self.settings.show_running), self.settings.start_button);
+        self.slots = items::with_start(
+            items::build(
+                &self.settings.pinned,
+                &self.apps,
+                self.settings.show_running,
+            ),
+            self.settings.start_button,
+        );
     }
 
     /// A new reading of the fronts: `true` when the docks have to judge it again. A `Keep` foreground says nothing about
@@ -394,7 +433,11 @@ struct View {
 impl DockUi {
     /// `app_hwnd`: the app window that receives the dock's messages.
     pub fn new(app_hwnd: isize) -> Self {
-        let clock = match FrameClock::new(HWND(app_hwnd as *mut _), wm::FRAME, FrameClockOptions::default()) {
+        let clock = match FrameClock::new(
+            HWND(app_hwnd as *mut _),
+            wm::FRAME,
+            FrameClockOptions::default(),
+        ) {
             Ok(c) => Some(c),
             Err(e) => {
                 log::warn!("dock frame clock: {e}; the dock animates without frames (values jump)");
@@ -406,7 +449,10 @@ impl DockUi {
             app_hwnd,
             clock: Clock(Rc::new(clock)),
             shared: Shared {
-                icons: IconCache::new(Notify { hwnd: app_hwnd, msg: wm::ICONS }),
+                icons: IconCache::new(Notify {
+                    hwnd: app_hwnd,
+                    msg: wm::ICONS,
+                }),
                 settings: Dock::default(),
                 apps: Vec::new(),
                 slots: Vec::new(),
@@ -443,7 +489,12 @@ impl DockUi {
         let at = match self.views.iter().position(|v| v.bar == bar.hwnd()) {
             Some(i) => i,
             None => {
-                self.views.push(View::new(self.app_hwnd, self.clock.clone(), self.animations, bar));
+                self.views.push(View::new(
+                    self.app_hwnd,
+                    self.clock.clone(),
+                    self.animations,
+                    bar,
+                ));
                 self.views.last_mut().expect("just pushed").dev_label = self.dev_label;
                 self.views.len() - 1
             }
@@ -477,7 +528,10 @@ impl DockUi {
         let hwnd = Some(HWND(self.app_hwnd as *mut _));
         match next {
             Some(at) => {
-                let ms = at.saturating_duration_since(Instant::now()).as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+                let ms = at
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .clamp(1, u128::from(u32::MAX)) as u32;
                 // SAFETY: our own window and timer id; setting the same id again restarts it.
                 unsafe { SetTimer(hwnd, wm::TIMER_AUTOHIDE, ms, None) };
             }
@@ -491,7 +545,12 @@ impl DockUi {
     /// The dock `bar` is not at rest on the screen: it slides to another monitor, or hides, or slides in or out of its
     /// place (`dock.space = autohide`). Its refraction source is paused then.
     pub fn is_paused(&self, bar: &BarWindow) -> bool {
-        self.sliding_to(bar).is_some() || self.views.iter().find(|v| v.bar == bar.hwnd()).is_some_and(|v| v.ah.is_some_and(|m| !m.is_settled_shown()))
+        self.sliding_to(bar).is_some()
+            || self
+                .views
+                .iter()
+                .find(|v| v.bar == bar.hwnd())
+                .is_some_and(|v| v.ah.is_some_and(|m| !m.is_settled_shown()))
     }
 
     /// A front window changed, moved, hid, showed or went away (`dodge::read`): every auto-hiding dock judges whether
@@ -534,7 +593,15 @@ impl DockUi {
         each(&mut self.views, bars, |v, b| {
             v.menu_held = false;
             if v.state.inside && !v.cursor_on_glass(b, cursor) {
-                v.on_mouse(sh, b, input::Mouse { kind: input::Kind::Leave, x: 0.0, y: 0.0 });
+                v.on_mouse(
+                    sh,
+                    b,
+                    input::Mouse {
+                        kind: input::Kind::Leave,
+                        x: 0.0,
+                        y: 0.0,
+                    },
+                );
             }
             v.sync_hold(b);
         });
@@ -560,7 +627,12 @@ impl DockUi {
 
     /// The icon cache keeps the pixel sizes the docks draw (monitors with another scale ask for another size).
     fn retain_icons(&mut self) {
-        let sizes: Vec<u32> = self.views.iter().map(|v| v.icon_px).filter(|&px| px != 0).collect();
+        let sizes: Vec<u32> = self
+            .views
+            .iter()
+            .map(|v| v.icon_px)
+            .filter(|&px| px != 0)
+            .collect();
         // No view (dock disabled): nothing is drawn, so nothing stays cached.
         if sizes.is_empty() && !self.views.is_empty() {
             return;
@@ -570,7 +642,10 @@ impl DockUi {
 
     /// The device the dock `bar` is moving to while it slides, `None` at rest (`follow` has the one dock).
     pub fn sliding_to(&self, bar: &BarWindow) -> Option<&str> {
-        self.views.iter().find(|v| v.bar == bar.hwnd()).and_then(View::sliding_to)
+        self.views
+            .iter()
+            .find(|v| v.bar == bar.hwnd())
+            .and_then(View::sliding_to)
     }
 
     /// `follow`: moves the one dock to monitor `to` (see [`View::move_to`]).
@@ -601,7 +676,9 @@ impl DockUi {
         self.animations = on;
         let on = on && self.clock.0.is_some();
         let sh = &mut self.shared;
-        each(&mut self.views, bars, |v, b| v.set_animations(sh, b, monitors, on));
+        each(&mut self.views, bars, |v, b| {
+            v.set_animations(sh, b, monitors, on)
+        });
         self.sync_timer();
     }
 
@@ -615,7 +692,9 @@ impl DockUi {
     /// last call: the app brings the refraction of the docks up to date (the source is paused for the slide and made
     /// again for the monitor the dock ended on).
     pub fn take_slide_changed(&mut self) -> bool {
-        self.views.iter_mut().fold(false, |any, v| std::mem::take(&mut v.slide_changed) | any)
+        self.views
+            .iter_mut()
+            .fold(false, |any, v| std::mem::take(&mut v.slide_changed) | any)
     }
 
     /// The look (scheme, theme) changed: the text and indicator colours follow it.
@@ -637,7 +716,9 @@ impl DockUi {
     /// `window` is the input window, `msg` the mouse message, `lparam` its position. The dock that owns the window
     /// takes it.
     pub fn on_forwarded(&mut self, bars: &mut [BarWindow], window: u32, msg: u32, lparam: isize) {
-        let Some(m) = input::decode(msg, lparam) else { return };
+        let Some(m) = input::decode(msg, lparam) else {
+            return;
+        };
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
             if v.input_hwnd == window {
@@ -672,7 +753,10 @@ impl DockUi {
                 // The cursor entered or left a reveal trigger.
                 let over = lparam == 1;
                 each(&mut self.views, bars, |v, b| {
-                    if v.trigger.as_ref().is_some_and(|t| t.hwnd() == wparam as isize) {
+                    if v.trigger
+                        .as_ref()
+                        .is_some_and(|t| t.hwnd() == wparam as isize)
+                    {
                         v.trigger_over = over;
                         v.sync_over(b);
                     }
@@ -683,7 +767,8 @@ impl DockUi {
             wm::AUTOHIDE => {
                 // The leave timer: the docks whose time came hide.
                 // SAFETY: our own window and timer id.
-                let _ = unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_AUTOHIDE) };
+                let _ =
+                    unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_AUTOHIDE) };
                 self.timer_at = None;
                 let due = Instant::now() + TIMER_SLACK;
                 each(&mut self.views, bars, |v, b| v.leave_due(b, due));
@@ -701,7 +786,8 @@ impl DockUi {
             wm::APPS => self.tracker_step(bars, tracker, Tracker::process),
             wm::TIMER => {
                 // SAFETY: our own window and timer id.
-                let _ = unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_STARTING) };
+                let _ =
+                    unsafe { KillTimer(Some(HWND(self.app_hwnd as *mut _)), wm::TIMER_STARTING) };
                 self.tracker_step(bars, tracker, Tracker::on_deadline)
             }
             wm::TASKBAR => self.tracker_step(bars, tracker, Tracker::on_taskbar_created),
@@ -725,7 +811,13 @@ impl DockUi {
 
     /// One frame of the shared clock: acknowledged once, then every dock that animates advances and draws; the others
     /// do nothing.
-    fn on_frame(&mut self, bars: &mut [BarWindow], monitors: &[MonitorDesc], wparam: usize, lparam: isize) {
+    fn on_frame(
+        &mut self,
+        bars: &mut [BarWindow],
+        monitors: &[MonitorDesc],
+        wparam: usize,
+        lparam: isize,
+    ) {
         if !self.clock.ack(LPARAM(lparam)) {
             // An older frame than the latest posted, arriving late: the newer one draws.
             return;
@@ -756,8 +848,15 @@ impl DockUi {
 
     /// Runs one step of the tracker (`f`), takes the apps when the dock's view changed (once, for all docks), re-arms
     /// the timer.
-    fn tracker_step(&mut self, bars: &mut [BarWindow], tracker: &mut Option<Tracker>, f: impl FnOnce(&mut Tracker) -> Delta) -> Delta {
-        let Some(t) = tracker.as_mut() else { return Delta::default() };
+    fn tracker_step(
+        &mut self,
+        bars: &mut [BarWindow],
+        tracker: &mut Option<Tracker>,
+        f: impl FnOnce(&mut Tracker) -> Delta,
+    ) -> Delta {
+        let Some(t) = tracker.as_mut() else {
+            return Delta::default();
+        };
         let delta = f(t);
         crate::trace::step("tracker rest");
         if delta.dock {
@@ -776,7 +875,13 @@ impl DockUi {
 impl View {
     /// The view of `bar`, a new bar window: nothing of any old content is in it.
     fn new(app_hwnd: isize, clock: Clock, animations: bool, bar: &BarWindow) -> Self {
-        Self::blank(app_hwnd, clock, animations, bar.hwnd(), bar.hwnds()[1] as u32)
+        Self::blank(
+            app_hwnd,
+            clock,
+            animations,
+            bar.hwnd(),
+            bar.hwnds()[1] as u32,
+        )
     }
 
     /// [`View::new`] from the handles of the bar (a view that is not in a window is what the tests use).
@@ -811,7 +916,12 @@ impl View {
             hover_bounds: None,
             effects: Vec::new(),
             drag: None,
-            monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+            monitor: Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
             slide_f: 0.0,
             slide: None,
             slide_changed: false,
@@ -845,7 +955,14 @@ impl View {
         // A slide goes on only in `follow` and while the layout is for the monitor it expects: another mode or
         // monitor (settings, unplugged) ends it where the dock stands.
         let cut = self.slide.as_ref().and_then(|s| {
-            slide_end(sh.settings.monitor, s.phase, &s.from, &s.to.device, SlideCheck::Layout(&monitor.device)).map(|why| (why, s.to.device.clone()))
+            slide_end(
+                sh.settings.monitor,
+                s.phase,
+                &s.from,
+                &s.to.device,
+                SlideCheck::Layout(&monitor.device),
+            )
+            .map(|why| (why, s.to.device.clone()))
         });
         if let Some((why, to)) = cut {
             self.cut_slide(sh, &to, why);
@@ -855,10 +972,20 @@ impl View {
         self.sync_items(sh);
         self.update_geometry(monitor.rect.width());
         self.compute_frame();
-        let Some(g) = self.geom else { return Placed::NotRegistered };
+        let Some(g) = self.geom else {
+            return Placed::NotRegistered;
+        };
         // The mode first: a dock that is hidden is placed below the edge from its first frame.
         self.sync_autohide(&sh.front);
-        let (placed, strip) = placement::layout_with(bar, monitor, &self.settings, self.dpi, &g.metrics, self.glass_piece(), self.offset());
+        let (placed, strip) = placement::layout_with(
+            bar,
+            monitor,
+            &self.settings,
+            self.dpi,
+            &g.metrics,
+            self.glass_piece(),
+            self.offset(),
+        );
         self.strip = strip;
         if strip.is_some() {
             self.after_place(sh, bar);
@@ -886,14 +1013,23 @@ impl View {
     /// The glass at rest (not slid, not magnified) in screen pixels; `None` before the dock is placed.
     fn rest_glass(&self) -> Option<Rect> {
         let (strip, g) = (self.strip?, self.geom?);
-        let (w, p) = (window_rect(strip, &g.metrics), super::piece(&g.metrics).rect);
-        Some(Rect { left: w.left + p.left, top: w.top + p.top, right: w.left + p.right, bottom: w.top + p.bottom })
+        let (w, p) = (
+            window_rect(strip, &g.metrics),
+            super::piece(&g.metrics).rect,
+        );
+        Some(Rect {
+            left: w.left + p.left,
+            top: w.top + p.top,
+            right: w.left + p.right,
+            bottom: w.top + p.bottom,
+        })
     }
 
     /// Does the front window of this dock's monitor, as `front` says, cover it? `None` when the reading says nothing or
     /// the dock is not placed.
     fn covered_by(&self, front: &dodge::Fronts) -> Option<bool> {
-        self.rest_glass().and_then(|glass| dodge::judge(front, glass, self.monitor))
+        self.rest_glass()
+            .and_then(|glass| dodge::judge(front, glass, self.monitor))
     }
 
     /// The fronts are `front` (or this dock's glass is somewhere else): tells the rule whether its monitor's front window
@@ -919,7 +1055,12 @@ impl View {
         let m = if fresh {
             Machine::new(true)
         } else {
-            Machine::with(false, self.state.inside, self.drag.is_some() || self.menu_held, cover)
+            Machine::with(
+                false,
+                self.state.inside,
+                self.drag.is_some() || self.menu_held,
+                cover,
+            )
         };
         (m, fresh)
     }
@@ -942,10 +1083,21 @@ impl View {
                 // arms it at the first call and the answer is lost).
                 let (mut m, fresh) = self.new_machine(front);
                 let out = m.settle();
-                log::info!("dock autohide: on ({})", if fresh { "starts hidden" } else { "hides after the cursor leaves" });
+                log::info!(
+                    "dock autohide: on ({})",
+                    if fresh {
+                        "starts hidden"
+                    } else {
+                        "hides after the cursor leaves"
+                    }
+                );
                 self.ah = Some(m);
                 self.trigger = Some(trigger);
-                self.hide_f = if fresh { autohide::HIDDEN } else { autohide::SHOWN };
+                self.hide_f = if fresh {
+                    autohide::HIDDEN
+                } else {
+                    autohide::SHOWN
+                };
                 self.slide_changed = true;
                 self.leave_at = self.leave_after(out.timer);
             }
@@ -966,8 +1118,12 @@ impl View {
     /// The leave time that follows a timer decision of the rule.
     fn leave_after(&self, timer: autohide::Timer) -> Option<Instant> {
         match timer {
-            autohide::Timer::Arm => Some(Instant::now() + Duration::from_millis(u64::from(autohide::LEAVE_MS))),
-            autohide::Timer::ArmReveal => Some(Instant::now() + Duration::from_millis(u64::from(autohide::REVEAL_MS))),
+            autohide::Timer::Arm => {
+                Some(Instant::now() + Duration::from_millis(u64::from(autohide::LEAVE_MS)))
+            }
+            autohide::Timer::ArmReveal => {
+                Some(Instant::now() + Duration::from_millis(u64::from(autohide::REVEAL_MS)))
+            }
             autohide::Timer::Cancel => None,
             autohide::Timer::Keep => self.leave_at,
         }
@@ -978,15 +1134,23 @@ impl View {
     /// As wide as the glass at rest. With another monitor under that span the bottom row is a pass-through edge: the
     /// reveal waits for a dwell there (`autohide::monitor_below`).
     fn sync_trigger(&mut self) {
-        let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
+        let (Some(strip), Some(g)) = (self.strip, self.geom) else {
+            return;
+        };
         let monitor = self.monitor;
         let fullscreen = self.fullscreen;
-        let Some(t) = self.trigger.as_mut() else { return };
+        let Some(t) = self.trigger.as_mut() else {
+            return;
+        };
         if fullscreen {
             t.hide();
         } else {
-            let rect = autohide::trigger_rect(window_rect(strip, &g.metrics), g.metrics.glass_w, monitor);
-            let others: Vec<Rect> = crate::monitors::enumerate().into_iter().map(|m| m.rect).collect();
+            let rect =
+                autohide::trigger_rect(window_rect(strip, &g.metrics), g.metrics.glass_w, monitor);
+            let others: Vec<Rect> = crate::monitors::enumerate()
+                .into_iter()
+                .map(|m| m.rect)
+                .collect();
             t.set_dwell(autohide::monitor_below(rect, &others));
             t.place(rect);
         }
@@ -997,7 +1161,14 @@ impl View {
         self.leave_at = self.leave_after(out.timer);
         if let Some(to) = out.slide {
             self.slide_changed = true;
-            log::debug!("dock autohide: {}", if to == autohide::SHOWN { "reveals" } else { "hides" });
+            log::debug!(
+                "dock autohide: {}",
+                if to == autohide::SHOWN {
+                    "reveals"
+                } else {
+                    "hides"
+                }
+            );
             if to == autohide::SHOWN {
                 // What changed while it was hidden (items, look, size) is drawn once, before it comes up.
                 self.render(bar.glass());
@@ -1026,7 +1197,9 @@ impl View {
 
     /// After a frame: the window follows the animated value; when the slide ended the rule is told.
     fn step_hide(&mut self, bar: &mut BarWindow) {
-        let Some(phase) = self.ah.map(|m| m.phase()) else { return };
+        let Some(phase) = self.ah.map(|m| m.phase()) else {
+            return;
+        };
         if let Some(v) = self.animator.value(HIDE) {
             self.hide_f = v;
         }
@@ -1039,9 +1212,12 @@ impl View {
 
     /// The screen point `cursor` is on the glass of this dock at rest (unknown: yes, nothing is changed).
     fn cursor_on_glass(&self, bar: &mut BarWindow, cursor: Option<(i32, i32)>) -> bool {
-        let (Some((x, y)), Some(g)) = (cursor, self.geom) else { return true };
+        let (Some((x, y)), Some(g)) = (cursor, self.geom) else {
+            return true;
+        };
         let (w, p) = (bar.glass().rect(), super::piece(&g.metrics).rect);
-        (w.left + p.left..w.left + p.right).contains(&x) && (w.top + p.top..w.top + p.bottom).contains(&y)
+        (w.left + p.left..w.left + p.right).contains(&x)
+            && (w.top + p.top..w.top + p.bottom).contains(&y)
     }
 
     /// The cursor is on the trigger or the dock, or it is not.
@@ -1102,7 +1278,11 @@ impl View {
             return;
         }
         log::debug!("dock slides from {from} to {}", to.device);
-        self.slide = Some(Slide { phase: SlidePhase::Out, from, to: to.clone() });
+        self.slide = Some(Slide {
+            phase: SlidePhase::Out,
+            from,
+            to: to.clone(),
+        });
         self.slide_changed = true;
         if !self.animator.start(SLIDE, Anim::slide(self.slide_f, 1.0)) {
             self.step_slide(sh, bar, std::slice::from_ref(to));
@@ -1140,8 +1320,18 @@ impl View {
                 SlidePhase::Out => {
                     // The target as it is now: gone (unplugged) or no longer `follow` ends the slide here, the dock
                     // stays on its monitor.
-                    let from = self.slide.as_ref().map(|s| s.from.clone()).unwrap_or_default();
-                    let now = slide_end(sh.settings.monitor, phase, &from, &to.device, SlideCheck::Step(monitors));
+                    let from = self
+                        .slide
+                        .as_ref()
+                        .map(|s| s.from.clone())
+                        .unwrap_or_default();
+                    let now = slide_end(
+                        sh.settings.monitor,
+                        phase,
+                        &from,
+                        &to.device,
+                        SlideCheck::Step(monitors),
+                    );
                     let target = monitors.iter().find(|m| m.device == to.device).cloned();
                     let (Some(to), None) = (target, now) else {
                         self.cut_slide(sh, &to.device, now.unwrap_or(SlideEnd::TargetGone));
@@ -1156,7 +1346,11 @@ impl View {
                     bar.device = to.device.clone();
                     let t = std::time::Instant::now();
                     self.layout(sh, bar, &to);
-                    log::debug!("dock slid out; reservation and window moved to {} in {} ms", to.device, t.elapsed().as_millis());
+                    log::debug!(
+                        "dock slid out; reservation and window moved to {} in {} ms",
+                        to.device,
+                        t.elapsed().as_millis()
+                    );
                     self.animator.start(SLIDE, Anim::slide(1.0, 0.0));
                 }
                 SlidePhase::In => {
@@ -1171,8 +1365,14 @@ impl View {
 
     /// The window at the current slide value, clipped to its monitor.
     fn apply_slide(&mut self, bar: &mut BarWindow) {
-        let (Some(strip), Some(g)) = (self.strip, self.geom) else { return };
-        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.offset());
+        let (Some(strip), Some(g)) = (self.strip, self.geom) else {
+            return;
+        };
+        let at = placement::slid(
+            window_rect(strip, &g.metrics),
+            self.monitor.bottom,
+            self.offset(),
+        );
         bar.glass().set_clip(placement::clip(at, self.monitor));
         if let Err(e) = bar.glass().move_to(at) {
             log::warn!("dock slide: {e}");
@@ -1193,7 +1393,12 @@ impl View {
     fn glass_piece(&self) -> Piece {
         let (g, radius) = (self.frame.glass, self.geom.map_or(0, |g| g.metrics.radius));
         Piece {
-            rect: Rect { left: g.x as i32, top: g.y as i32, right: (g.x + g.w) as i32, bottom: (g.y + g.h) as i32 },
+            rect: Rect {
+                left: g.x as i32,
+                top: g.y as i32,
+                right: (g.x + g.w) as i32,
+                bottom: (g.y + g.h) as i32,
+            },
             radius,
         }
     }
@@ -1204,7 +1409,11 @@ impl View {
         self.update_geometry(strip.width());
         self.compute_frame();
         let Some(g) = self.geom else { return };
-        let at = placement::slid(window_rect(strip, &g.metrics), self.monitor.bottom, self.offset());
+        let at = placement::slid(
+            window_rect(strip, &g.metrics),
+            self.monitor.bottom,
+            self.offset(),
+        );
         bar.glass().set_clip(placement::clip(at, self.monitor));
         if let Err(e) = bar.place(at, &[self.glass_piece()]) {
             log::warn!("dock: {e}");
@@ -1222,7 +1431,12 @@ impl View {
         let glass = bar.glass();
         glass.set_glass_bounds(
             0,
-            Some(RectF { x: ((m.window_w - g.bound_w) / 2) as f32, y: m.head as f32, w: g.bound_w as f32, h: m.glass_h as f32 }),
+            Some(RectF {
+                x: ((m.window_w - g.bound_w) / 2) as f32,
+                y: m.head as f32,
+                w: g.bound_w as f32,
+                h: m.glass_h as f32,
+            }),
         );
         self.refresh_content(sh, bar);
     }
@@ -1234,7 +1448,12 @@ impl View {
         self.retarget();
         if let (Some(i), None) = (self.dev_label, &self.label) {
             // `--show-label` counts the icons without the Start tile, so the same number names the same app with the button on or off.
-            let start_tile = usize::from(self.slots.first().and_then(Slot::item).is_some_and(|it| it.start));
+            let start_tile = usize::from(
+                self.slots
+                    .first()
+                    .and_then(Slot::item)
+                    .is_some_and(|it| it.start),
+            );
             self.set_hover(bar.glass(), Some(i + start_tile));
         }
         crate::trace::step("dock layout");
@@ -1256,12 +1475,21 @@ impl View {
             return false;
         }
         let new = sh.slots.clone();
-        let keys = |s: &[Slot]| s.iter().map(|s| s.item().map(|i| i.key.clone())).collect::<Vec<_>>();
+        let keys = |s: &[Slot]| {
+            s.iter()
+                .map(|s| s.item().map(|i| i.key.clone()))
+                .collect::<Vec<_>>()
+        };
         if log::log_enabled!(log::Level::Debug) {
             let line = new
                 .iter()
                 .map(|s| match s.item() {
-                    Some(i) => format!("{}{}{}", i.key, if i.pinned { " [pin]" } else { "" }, if i.running() { " [run]" } else { "" }),
+                    Some(i) => format!(
+                        "{}{}{}",
+                        i.key,
+                        if i.pinned { " [pin]" } else { "" },
+                        if i.running() { " [run]" } else { "" }
+                    ),
                     None => "|".to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -1270,7 +1498,12 @@ impl View {
         }
         let reordered = keys(&new) != keys(&self.slots);
         let keep: HashSet<u64> = new.iter().filter_map(Slot::item).map(Item::hash).collect();
-        for gone in self.slots.iter().filter_map(Slot::item).filter(|i| !keep.contains(&i.hash())) {
+        for gone in self
+            .slots
+            .iter()
+            .filter_map(Slot::item)
+            .filter(|i| !keep.contains(&i.hash()))
+        {
             for kind in [SCALE, PRESS, BOUNCE, SHIFT] {
                 self.animator.cancel(anim_id(gone.hash(), kind));
             }
@@ -1281,7 +1514,11 @@ impl View {
         self.slots = new;
         // A drag goes on while the pinned icons are the ones it began with, at the same slots (a running app may come
         // and go after the divider); any other change, the Start button included, ends it where it stands.
-        if self.drag.as_ref().is_some_and(|d| lead_changed || d.keys != self.pinned_keys()) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| lead_changed || d.keys != self.pinned_keys())
+        {
             self.state.cancel_drag();
             self.end_drag(false);
         }
@@ -1351,7 +1588,9 @@ impl View {
         }
         self.has_image.resize(self.slots.len(), false);
         for (i, slot) in self.slots.iter().enumerate() {
-            let (Slot::Item(item), false) = (slot, self.has_image[i]) else { continue };
+            let (Slot::Item(item), false) = (slot, self.has_image[i]) else {
+                continue;
+            };
             if item.start {
                 // Our own glyph, not an icon of the cache; it is rasterised at the size that fills its tile.
                 let side = render::start_glyph_px(px);
@@ -1406,7 +1645,14 @@ impl View {
                 }
             });
         }
-        layout::frame_into(&mut self.frame, &g.params, &self.kinds, &self.poses, g.metrics.window_w as f32 / 2.0, g.metrics.head as f32);
+        layout::frame_into(
+            &mut self.frame,
+            &g.params,
+            &self.kinds,
+            &self.poses,
+            g.metrics.window_w as f32 / 2.0,
+            g.metrics.head as f32,
+        );
     }
 
     /// Computes the frame, sets the model of `glass` and draws it (one present when something changed).
@@ -1430,14 +1676,25 @@ impl View {
                 has_image: &self.has_image,
                 scheme,
                 previous: self.drawn,
-                raised: self.drag.as_ref().map(|d| d.item + items::lead(&self.slots)),
+                raised: self
+                    .drag
+                    .as_ref()
+                    .map(|d| d.item + items::lead(&self.slots)),
             },
         );
         self.drawn = self.slots.len();
         if let Some(l) = &self.label {
-            if let (Some(rect), Some(Slot::Item(item))) = (self.frame.rects.get(l.slot), self.slots.get(l.slot)) {
+            if let (Some(rect), Some(Slot::Item(item))) =
+                (self.frame.rects.get(l.slot), self.slots.get(l.slot))
+            {
                 let look = render::label_look(&self.settings, self.dpi);
-                let origin = render::label_origin(*rect, l.size, &look, g.metrics.window_w as f32, g.metrics.margin as f32);
+                let origin = render::label_origin(
+                    *rect,
+                    l.size,
+                    &look,
+                    g.metrics.window_w as f32,
+                    g.metrics.margin as f32,
+                );
                 render::set_label(glass, &item.name, &look, origin, l.size, scheme);
             }
         }
@@ -1445,7 +1702,13 @@ impl View {
     }
 
     /// One frame of the clock at `target` (the clock was acknowledged by `DockUi`): advance the animations and draw.
-    fn on_frame(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], target: i64) {
+    fn on_frame(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        monitors: &[MonitorDesc],
+        target: i64,
+    ) {
         let running = self.animator.on_frame(target);
         self.step_slide(sh, bar, monitors);
         self.step_hide(bar);
@@ -1465,7 +1728,13 @@ impl View {
     }
 
     /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going.
-    fn set_animations(&mut self, sh: &mut Shared, bar: &mut BarWindow, monitors: &[MonitorDesc], on: bool) {
+    fn set_animations(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        monitors: &[MonitorDesc],
+        on: bool,
+    ) {
         if self.animator.set_enabled(on) {
             // A running slide is finished: its phases run through now (no frame will come for them).
             if self.slide.is_some() {
@@ -1489,12 +1758,19 @@ impl View {
             match g.effect {
                 HoverEffect::Magnify => {
                     let mg = Magnify::new(g.scale, g.params.icon + g.params.gap);
-                    magnify::target_scales(&g.params, &self.kinds, &mg, self.cursor_dx, &mut self.scratch);
+                    magnify::target_scales(
+                        &g.params,
+                        &self.kinds,
+                        &mg,
+                        self.cursor_dx,
+                        &mut self.scratch,
+                    );
                     self.target_a.copy_from_slice(&self.scratch);
                 }
                 effect => {
                     for i in 0..n {
-                        self.target_a[i] = magnify::target(effect, self.state.hover == Some(i), 1.0);
+                        self.target_a[i] =
+                            magnify::target(effect, self.state.hover == Some(i), 1.0);
                     }
                 }
             }
@@ -1536,7 +1812,14 @@ impl View {
             })
             .collect();
         let mut f = Frame::default();
-        layout::frame_into(&mut f, &g.params, &self.kinds, &poses, g.metrics.window_w as f32 / 2.0, g.metrics.head as f32);
+        layout::frame_into(
+            &mut f,
+            &g.params,
+            &self.kinds,
+            &poses,
+            g.metrics.window_w as f32 / 2.0,
+            g.metrics.head as f32,
+        );
         layout::hover_bounds(&f)
     }
 
@@ -1593,7 +1876,8 @@ impl View {
             Effect::Hover(i) => self.set_hover(bar.glass(), i),
             Effect::Press { item, down } => {
                 if let Some(it) = self.slots.get(item).and_then(Slot::item) {
-                    self.animator.start(anim_id(it.hash(), PRESS), Anim::press(down));
+                    self.animator
+                        .start(anim_id(it.hash(), PRESS), Anim::press(down));
                 }
             }
             Effect::Click(i) => self.click(i),
@@ -1615,11 +1899,20 @@ impl View {
 
     /// The slots before the divider that are pinned items (the Start button in front of them is not one).
     fn pinned_count(&self) -> usize {
-        self.slots.iter().skip(items::lead(&self.slots)).take_while(|s| s.item().is_some_and(|i| i.pinned)).count()
+        self.slots
+            .iter()
+            .skip(items::lead(&self.slots))
+            .take_while(|s| s.item().is_some_and(|i| i.pinned))
+            .count()
     }
 
     fn pinned_keys(&self) -> Vec<String> {
-        self.slots.iter().skip(items::lead(&self.slots)).map_while(|s| s.item().filter(|i| i.pinned)).map(|i| i.key.clone()).collect()
+        self.slots
+            .iter()
+            .skip(items::lead(&self.slots))
+            .map_while(|s| s.item().filter(|i| i.pinned))
+            .map(|i| i.key.clone())
+            .collect()
     }
 
     /// The pinned icons at rest in window pixels.
@@ -1628,7 +1921,12 @@ impl View {
         let rest = layout::rest(&g.params, &self.kinds);
         let origin = g.metrics.window_w as f32 / 2.0 - rest.total / 2.0;
         Some(Strip {
-            first_left: origin + rest.left.get(items::lead(&self.slots)).copied().unwrap_or(0.0),
+            first_left: origin
+                + rest
+                    .left
+                    .get(items::lead(&self.slots))
+                    .copied()
+                    .unwrap_or(0.0),
             pitch: g.params.icon + g.params.gap,
             icon: g.params.icon,
             count: self.pinned_count(),
@@ -1638,17 +1936,31 @@ impl View {
     /// The press on slot `slot` (a pinned icon) became a drag: the icon lifts, the others stay put until it moves. The
     /// drag counts pinned icons only: its `item` is the place among them, the Start button in front not counted.
     fn drag_start(&mut self, slot: usize) {
-        let Some(item) = slot.checked_sub(items::lead(&self.slots)) else { return };
+        let Some(item) = slot.checked_sub(items::lead(&self.slots)) else {
+            return;
+        };
         let keys = self.pinned_keys();
         let Some(key) = keys.get(item) else { return };
         // The pins of the settings must give these very items, or the drop could not write them back.
-        let saved: Vec<String> = items::pin_slots(&self.settings.pinned).into_iter().map(|(_, k)| k).collect();
+        let saved: Vec<String> = items::pin_slots(&self.settings.pinned)
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
         if saved != keys {
             self.state.cancel_drag();
             return;
         }
-        self.animator.start(anim_id(items::key_hash(key), PRESS), Anim::tween_to(reorder::DRAG_SCALE, PRESS_DURATION, Curve::EaseOut));
-        self.drag = Some(Drag { item, to: item, dx: 0.0, targets: vec![0.0; keys.len()], keys });
+        self.animator.start(
+            anim_id(items::key_hash(key), PRESS),
+            Anim::tween_to(reorder::DRAG_SCALE, PRESS_DURATION, Curve::EaseOut),
+        );
+        self.drag = Some(Drag {
+            item,
+            to: item,
+            dx: 0.0,
+            targets: vec![0.0; keys.len()],
+            keys,
+        });
         self.arm_escape(true);
     }
 
@@ -1674,7 +1986,15 @@ impl View {
             }
             let id = anim_id(items::key_hash(key), SHIFT);
             let from = self.animator.value(id).unwrap_or(0.0);
-            self.animator.start(id, Anim::Tween { from: Some(from), to: *target, duration: REORDER_DURATION, curve: Curve::EaseOut });
+            self.animator.start(
+                id,
+                Anim::Tween {
+                    from: Some(from),
+                    to: *target,
+                    duration: REORDER_DURATION,
+                    curve: Curve::EaseOut,
+                },
+            );
         }
     }
 
@@ -1685,7 +2005,11 @@ impl View {
     fn end_drag(&mut self, drop: bool) -> Option<Vec<Pin>> {
         let d = self.drag.take()?;
         self.arm_escape(false);
-        let moved = if drop && d.to != d.item { self.strip() } else { None };
+        let moved = if drop && d.to != d.item {
+            self.strip()
+        } else {
+            None
+        };
         let new_pins = moved.and_then(|_| self.save_order(&d));
         let (offsets, shift) = match (moved, &new_pins) {
             (Some(s), Some(_)) => {
@@ -1701,12 +2025,24 @@ impl View {
             let (now, delta) = if j == d.item {
                 (d.dx, shift)
             } else {
-                (self.animator.value(id).unwrap_or(0.0), offsets.get(j).copied().unwrap_or(0.0))
+                (
+                    self.animator.value(id).unwrap_or(0.0),
+                    offsets.get(j).copied().unwrap_or(0.0),
+                )
             };
-            self.animator.start(id, Anim::Tween { from: Some(now - delta), to: 0.0, duration: REORDER_DURATION, curve: Curve::EaseOut });
+            self.animator.start(
+                id,
+                Anim::Tween {
+                    from: Some(now - delta),
+                    to: 0.0,
+                    duration: REORDER_DURATION,
+                    curve: Curve::EaseOut,
+                },
+            );
         }
         if let Some(key) = d.keys.get(d.item) {
-            self.animator.start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
+            self.animator
+                .start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
         }
         new_pins
     }
@@ -1749,7 +2085,9 @@ impl View {
         // only means Esc does not cancel, and freeing a hot key that is not registered is an error value.
         unsafe {
             if on {
-                if let Err(e) = RegisterHotKey(hwnd, wm::HOTKEY_ESC, MOD_NOREPEAT, u32::from(VK_ESCAPE.0)) {
+                if let Err(e) =
+                    RegisterHotKey(hwnd, wm::HOTKEY_ESC, MOD_NOREPEAT, u32::from(VK_ESCAPE.0))
+                {
                     log::debug!("dock: Esc hot key: {e}");
                 }
             } else {
@@ -1767,13 +2105,23 @@ impl View {
             return;
         }
         let Some(i) = hovered else { return };
-        let Some(Slot::Item(item)) = self.slots.get(i) else { return };
+        let Some(Slot::Item(item)) = self.slots.get(i) else {
+            return;
+        };
         let look = render::label_look(&self.settings, self.dpi);
-        let Some(size) = render::label_size(&item.name, look.style) else { return };
+        let Some(size) = render::label_size(&item.name, look.style) else {
+            return;
+        };
         self.label = Some(Label { slot: i, size });
         // Rasterise now; `render` only moves it.
         if let (Some(g), Some(rect)) = (self.geom, self.frame.rects.get(i)) {
-            let origin = render::label_origin(*rect, size, &look, g.metrics.window_w as f32, g.metrics.margin as f32);
+            let origin = render::label_origin(
+                *rect,
+                size,
+                &look,
+                g.metrics.window_w as f32,
+                g.metrics.margin as f32,
+            );
             render::set_label(glass, &item.name, &look, origin, size, glass.look().scheme);
         }
         debug_assert_eq!(LABEL_SLOT, 0);
@@ -1781,32 +2129,57 @@ impl View {
 
     /// Left click: the rules of `apps::launch` (launch, activate, minimise all).
     fn click(&mut self, i: usize) {
-        let Some(item) = self.slots.get(i).and_then(Slot::item) else { return };
+        let Some(item) = self.slots.get(i).and_then(Slot::item) else {
+            return;
+        };
         if let Some(action) = item.start_action(false) {
             run_start(action, self.monitor);
             return;
         }
         let (windows, foreground, starting) = match &item.app {
-            Some(a) => (a.windows.iter().map(|w| AppWindow::probe(w.hwnd)).collect::<Vec<_>>(), a.foreground, a.starting),
+            Some(a) => (
+                a.windows
+                    .iter()
+                    .map(|w| AppWindow::probe(w.hwnd))
+                    .collect::<Vec<_>>(),
+                a.foreground,
+                a.starting,
+            ),
             None => (Vec::new(), false, false),
         };
         let action = launch::click_action(&windows, foreground, starting);
         let target = item.target.clone().unwrap_or_default();
         let id = target.app_id();
         log::debug!("dock click on {}: {action:?}", item.name);
-        launch::run(&action, &target, launch_done(id, self.app_hwnd, target.app_ids()));
+        launch::run(
+            &action,
+            &target,
+            launch_done(id, self.app_hwnd, target.app_ids()),
+        );
     }
 
     /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
     fn context(&mut self, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
         // The Start button has no menu of ours: the real taskbar's right click is the power user menu.
-        if let Some(action) = i.and_then(|i| self.slots.get(i)).and_then(Slot::item).and_then(|it| it.start_action(true)) {
+        if let Some(action) = i
+            .and_then(|i| self.slots.get(i))
+            .and_then(Slot::item)
+            .and_then(|it| it.start_action(true))
+        {
             run_start(action, self.monitor);
             return;
         }
         let window = bar.glass().rect();
-        let at = |x: f32, y: f32| Anchor { x: window.left + x.round() as i32, y: window.top + y.round() as i32 };
-        let request = match i.and_then(|i| self.slots.get(i).and_then(Slot::item).zip(self.frame.rects.get(i))) {
+        let at = |x: f32, y: f32| Anchor {
+            x: window.left + x.round() as i32,
+            y: window.top + y.round() as i32,
+        };
+        let request = match i.and_then(|i| {
+            self.slots
+                .get(i)
+                .and_then(Slot::item)
+                .zip(self.frame.rects.get(i))
+        }) {
             Some((item, r)) => Request::Item {
                 app: item.app.clone(),
                 pinned: item.pinned,
@@ -1814,7 +2187,9 @@ impl View {
                 target: item.target.clone(),
                 anchor: at(r.x + r.w / 2.0, r.y),
             },
-            None => Request::Empty { anchor: at(m.x, m.y) },
+            None => Request::Empty {
+                anchor: at(m.x, m.y),
+            },
         };
         // The menu holds an auto-hiding dock open until its popup closes (`wm::POPUP_CLOSED`).
         self.menu_held = true;
@@ -1836,7 +2211,12 @@ mod tests {
         MonitorDesc {
             device: device.into(),
             handle: left as isize,
-            rect: Rect { left, top: 0, right: left + 2560, bottom: 1440 },
+            rect: Rect {
+                left,
+                top: 0,
+                right: left + 2560,
+                bottom: 1440,
+            },
             dpi,
             refresh_hz: 60,
             primary: left == 0,
@@ -1848,18 +2228,36 @@ mod tests {
         use SlideCheck::{Layout, Step};
         use SlidePhase::{In, Out};
         let two = [monitor("D1", 0, 96), monitor("D2", 2560, 96)];
-        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two)), None);
+        assert_eq!(
+            slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two)),
+            None
+        );
         // The mode changed mid-slide (follow -> all / primary): the slide ends, the docks stay one per device.
         for mode in [DockMonitor::All, DockMonitor::Primary] {
-            assert_eq!(slide_end(mode, Out, "D1", "D2", Step(&two)), Some(SlideEnd::ModeChanged));
-            assert_eq!(slide_end(mode, In, "D1", "D2", Layout("D2")), Some(SlideEnd::ModeChanged));
+            assert_eq!(
+                slide_end(mode, Out, "D1", "D2", Step(&two)),
+                Some(SlideEnd::ModeChanged)
+            );
+            assert_eq!(
+                slide_end(mode, In, "D1", "D2", Layout("D2")),
+                Some(SlideEnd::ModeChanged)
+            );
         }
         // The target was unplugged: no stale rectangle is registered.
-        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two[..1])), Some(SlideEnd::TargetGone));
+        assert_eq!(
+            slide_end(DockMonitor::Follow, Out, "D1", "D2", Step(&two[..1])),
+            Some(SlideEnd::TargetGone)
+        );
         // Mode first: both at once reports the mode.
-        assert_eq!(slide_end(DockMonitor::All, Out, "D1", "D2", Step(&two[..1])), Some(SlideEnd::ModeChanged));
+        assert_eq!(
+            slide_end(DockMonitor::All, Out, "D1", "D2", Step(&two[..1])),
+            Some(SlideEnd::ModeChanged)
+        );
         // Sliding in, the target was already taken: a missing monitor list entry no longer matters.
-        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Step(&two[..1])), None);
+        assert_eq!(
+            slide_end(DockMonitor::Follow, In, "D1", "D2", Step(&two[..1])),
+            None
+        );
     }
 
     #[test]
@@ -1867,10 +2265,22 @@ mod tests {
         use SlideCheck::Layout;
         use SlidePhase::{In, Out};
         // Out: the dock is still on the old monitor; In: it is on the new one.
-        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D1")), None);
-        assert_eq!(slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D2")), Some(SlideEnd::MonitorChanged));
-        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D2")), None);
-        assert_eq!(slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D1")), Some(SlideEnd::MonitorChanged));
+        assert_eq!(
+            slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D1")),
+            None
+        );
+        assert_eq!(
+            slide_end(DockMonitor::Follow, Out, "D1", "D2", Layout("D2")),
+            Some(SlideEnd::MonitorChanged)
+        );
+        assert_eq!(
+            slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D2")),
+            None
+        );
+        assert_eq!(
+            slide_end(DockMonitor::Follow, In, "D1", "D2", Layout("D1")),
+            Some(SlideEnd::MonitorChanged)
+        );
         assert_ne!(SlideEnd::ModeChanged.cause(), SlideEnd::TargetGone.cause());
     }
 
@@ -1884,10 +2294,16 @@ mod tests {
     }
 
     fn shared(pins: &[&str]) -> Shared {
-        let pin = |p: &&str| Pin { path: Some((*p).into()), ..Pin::default() };
+        let pin = |p: &&str| Pin {
+            path: Some((*p).into()),
+            ..Pin::default()
+        };
         let mut sh = Shared {
             icons: IconCache::new(Notify { hwnd: 0, msg: 0 }),
-            settings: Dock { pinned: pins.iter().map(pin).collect(), ..Dock::default() },
+            settings: Dock {
+                pinned: pins.iter().map(pin).collect(),
+                ..Dock::default()
+            },
             apps: Vec::new(),
             slots: Vec::new(),
             reordered: false,
@@ -1899,7 +2315,11 @@ mod tests {
     }
 
     fn keys(sh: &Shared) -> Vec<String> {
-        sh.slots.iter().filter_map(Slot::item).map(|i| i.key.clone()).collect()
+        sh.slots
+            .iter()
+            .filter_map(Slot::item)
+            .map(|i| i.key.clone())
+            .collect()
     }
 
     #[test]
@@ -1908,11 +2328,18 @@ mod tests {
         let before = keys(&sh);
         assert_eq!(before.len(), 2);
         assert!(!sh.reordered);
-        let pin = |p: &str| Pin { path: Some(p.into()), ..Pin::default() };
+        let pin = |p: &str| Pin {
+            path: Some(p.into()),
+            ..Pin::default()
+        };
         sh.set_pins(vec![pin("c:\\b.exe"), pin("c:\\a.exe")]);
         assert!(sh.reordered, "the other docks are told");
         assert_eq!(keys(&sh), [before[1].clone(), before[0].clone()]);
-        assert_eq!(sh.settings.pinned[0].path.as_deref(), Some("c:\\b.exe"), "the pins the docks copy are the new order");
+        assert_eq!(
+            sh.settings.pinned[0].path.as_deref(),
+            Some("c:\\b.exe"),
+            "the pins the docks copy are the new order"
+        );
     }
 
     /// A view without a window that took the items `sh` has, for the pinned apps in `sh` (a fake glass).
@@ -1932,9 +2359,16 @@ mod tests {
         on.rebuild();
         off.rebuild();
         let (v_off, v_on) = (view_with_items(&off), view_with_items(&on));
-        assert_eq!((v_off.slots.len(), v_on.slots.len()), (2, 3), "one item wider");
+        assert_eq!(
+            (v_off.slots.len(), v_on.slots.len()),
+            (2, 3),
+            "one item wider"
+        );
         assert_eq!(v_on.kinds, icons(3));
-        assert!(v_on.slots[0].item().unwrap().start && v_on.slots[1..].iter().all(|s| !s.item().unwrap().start));
+        assert!(
+            v_on.slots[0].item().unwrap().start
+                && v_on.slots[1..].iter().all(|s| !s.item().unwrap().start)
+        );
         // The pins are the ones of the settings: the Start button is not among them.
         assert_eq!((v_off.pinned_count(), v_on.pinned_count()), (2, 2));
         assert_eq!(v_on.pinned_keys(), v_off.pinned_keys());
@@ -1943,9 +2377,14 @@ mod tests {
         // a pitch right of where it was (the dock is centred and one item wider).
         let (s_off, s_on) = (v_off.strip().unwrap(), v_on.strip().unwrap());
         assert_eq!((s_off.count, s_on.count), (2, 2));
-        let from_centre = |v: &View, s: &Strip| s.first_left - v.geom.unwrap().metrics.window_w as f32 / 2.0;
+        let from_centre =
+            |v: &View, s: &Strip| s.first_left - v.geom.unwrap().metrics.window_w as f32 / 2.0;
         let shift = from_centre(&v_on, &s_on) - from_centre(&v_off, &s_off);
-        assert!((shift - s_on.pitch / 2.0).abs() < 0.01, "{shift} {}", s_on.pitch);
+        assert!(
+            (shift - s_on.pitch / 2.0).abs() < 0.01,
+            "{shift} {}",
+            s_on.pitch
+        );
         // Pressing Start never begins a drag, and the press on a pinned icon is slot 1.
         let mut v = view_with_items(&on);
         v.drag_start(0);
@@ -1960,7 +2399,13 @@ mod tests {
         on.rebuild();
         let mut v = view_with_items(&off);
         let keys = v.pinned_keys();
-        v.drag = Some(Drag { item: 1, to: 1, dx: 0.0, targets: vec![0.0; 2], keys });
+        v.drag = Some(Drag {
+            item: 1,
+            to: 1,
+            dx: 0.0,
+            targets: vec![0.0; 2],
+            keys,
+        });
         assert!(v.sync_items(&on));
         assert!(v.drag.is_none(), "the same pinned apps, but at other slots");
     }
@@ -1970,54 +2415,122 @@ mod tests {
     /// A view that is placed in a strip at the bottom of a 2560x1440 monitor, with the dock in `autohide` mode.
     fn placed_view(strip_left: i32) -> View {
         let mut v = View::blank(0, Clock(Rc::new(None)), false, 1, 2);
-        v.settings = Dock { space: DockSpace::Autohide, ..Dock::default() };
+        v.settings = Dock {
+            space: DockSpace::Autohide,
+            ..Dock::default()
+        };
         v.geom = Some(geometry(&v.settings, 96, &icons(7), 2542.0));
-        v.monitor = Rect { left: strip_left, top: 0, right: strip_left + 2560, bottom: 1440 };
-        v.strip = Some(Rect { left: strip_left, top: 1340, right: strip_left + 2560, bottom: 1440 });
+        v.monitor = Rect {
+            left: strip_left,
+            top: 0,
+            right: strip_left + 2560,
+            bottom: 1440,
+        };
+        v.strip = Some(Rect {
+            left: strip_left,
+            top: 1340,
+            right: strip_left + 2560,
+            bottom: 1440,
+        });
         v
     }
 
     fn arm() -> autohide::Out {
-        autohide::Out { slide: None, timer: autohide::Timer::Arm }
+        autohide::Out {
+            slide: None,
+            timer: autohide::Timer::Arm,
+        }
     }
 
     #[test]
     fn the_same_reading_twice_and_a_keep_reading_change_nothing() {
         let mut sh = shared(&[]);
-        let w = dodge::Fronts::window(Rect { left: 0, top: 0, right: 2560, bottom: 1440 });
+        let w = dodge::Fronts::window(Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        });
         assert!(sh.take_front(w.clone()), "the first real reading");
         assert!(!sh.take_front(w.clone()), "the same again");
-        assert!(!sh.take_front(dodge::Fronts::of(dodge::Front::Keep)), "Keep says nothing");
+        assert!(
+            !sh.take_front(dodge::Fronts::of(dodge::Front::Keep)),
+            "Keep says nothing"
+        );
         assert_eq!(sh.front, w, "and does not replace what was read");
         assert!(sh.take_front(dodge::Fronts::of(dodge::Front::Clear)));
         assert!(!sh.take_front(dodge::Fronts::of(dodge::Front::Keep)));
-        assert_eq!(sh.front, dodge::Fronts::of(dodge::Front::Clear), "a dock switched into the mode now starts from the last real reading");
+        assert_eq!(
+            sh.front,
+            dodge::Fronts::of(dodge::Front::Clear),
+            "a dock switched into the mode now starts from the last real reading"
+        );
         // The same foreground with another front window on a monitor is a new reading: the docks judge again.
-        let behind = dodge::Behind { monitor: Rect { left: 0, top: 0, right: 2560, bottom: 1440 }, frame: Rect { left: 0, top: 0, right: 100, bottom: 100 } };
-        assert!(sh.take_front(dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Clear) }));
+        let behind = dodge::Behind {
+            monitor: Rect {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1440,
+            },
+            frame: Rect {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 100,
+            },
+        };
+        assert!(sh.take_front(dodge::Fronts {
+            behind: vec![behind],
+            ..dodge::Fronts::of(dodge::Front::Clear)
+        }));
         // A `Keep` foreground (a menu of ours has the focus) still brings the fronts of the monitors, and keeps the focus.
-        let kept = dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Keep) };
+        let kept = dodge::Fronts {
+            behind: vec![behind],
+            ..dodge::Fronts::of(dodge::Front::Keep)
+        };
         assert!(!sh.take_front(kept), "the same fronts");
-        assert!(sh.take_front(dodge::Fronts::of(dodge::Front::Keep)), "a front window went away");
+        assert!(
+            sh.take_front(dodge::Fronts::of(dodge::Front::Keep)),
+            "a front window went away"
+        );
         assert_eq!(sh.front, dodge::Fronts::of(dodge::Front::Clear));
         // Before the first real reading there is nothing to judge.
         let mut fresh = shared(&[]);
-        assert!(!fresh.take_front(dodge::Fronts { behind: vec![behind], ..dodge::Fronts::of(dodge::Front::Keep) }));
+        assert!(!fresh.take_front(dodge::Fronts {
+            behind: vec![behind],
+            ..dodge::Fronts::of(dodge::Front::Keep)
+        }));
     }
 
     #[test]
     fn a_foreground_window_that_was_closed_under_a_menu_stops_covering_the_dock() {
         let mut sh = shared(&[]);
-        let frame = Rect { left: 0, top: 0, right: 2560, bottom: 1440 };
-        let w = dodge::Fronts { window: 0x77, ..dodge::Fronts::window(frame) };
+        let frame = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let w = dodge::Fronts {
+            window: 0x77,
+            ..dodge::Fronts::window(frame)
+        };
         assert!(sh.take_front_with(w.clone(), |_| true));
         // A menu of ours has the focus; the window is still there: nothing changes.
         assert!(!sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |h| h == 0x77));
         assert_eq!(sh.front, w);
         // The window was closed (from a dock menu): the stored foreground is dropped and the docks judge again.
         assert!(sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false));
-        assert_eq!(sh.front, dodge::Fronts::of(dodge::Front::Clear), "no cover, no place, no window to ask about again");
-        assert!(!sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false), "dropped once");
+        assert_eq!(
+            sh.front,
+            dodge::Fronts::of(dodge::Front::Clear),
+            "no cover, no place, no window to ask about again"
+        );
+        assert!(
+            !sh.take_front_with(dodge::Fronts::of(dodge::Front::Keep), |_| false),
+            "dropped once"
+        );
         // A reading without a handle (a window that was never asked about) is never dropped.
         let mut other = shared(&[]);
         assert!(other.take_front_with(dodge::Fronts::window(frame), |_| false));
@@ -2037,14 +2550,33 @@ mod tests {
         let (mut m, _) = v.new_machine(&dodge::Fronts::window(glass(&v)));
         assert_eq!(m.settle(), arm());
         let (mut m, _) = v.new_machine(&dodge::Fronts::of(dodge::Front::Clear));
-        assert_eq!(m.settle(), autohide::Out { slide: None, timer: autohide::Timer::Keep });
+        assert_eq!(
+            m.settle(),
+            autohide::Out {
+                slide: None,
+                timer: autohide::Timer::Keep
+            }
+        );
         let g = glass(&v);
-        let (mut m, _) = v.new_machine(&dodge::Fronts::window(Rect { left: 0, top: 0, right: 100, bottom: g.top }));
+        let (mut m, _) = v.new_machine(&dodge::Fronts::window(Rect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: g.top,
+        }));
         assert_eq!(m.settle().timer, autohide::Timer::Keep);
         // The focus on another monitor, this monitor's own app maximised there: covered all the same.
         let other = dodge::Fronts {
-            behind: vec![dodge::Behind { monitor: v.monitor, frame: v.monitor }],
-            ..dodge::Fronts::window(Rect { left: -2560, top: 0, right: 0, bottom: 1440 })
+            behind: vec![dodge::Behind {
+                monitor: v.monitor,
+                frame: v.monitor,
+            }],
+            ..dodge::Fronts::window(Rect {
+                left: -2560,
+                top: 0,
+                right: 0,
+                bottom: 1440,
+            })
         };
         let (mut m, _) = v.new_machine(&other);
         assert_eq!(m.settle(), arm());
@@ -2063,20 +2595,58 @@ mod tests {
     #[test]
     fn the_cover_is_judged_again_after_the_glass_moved() {
         let mut v = placed_view(0);
-        let front = dodge::Fronts::window(Rect { left: -2560, top: 0, right: 0, bottom: 1440 });
+        let front = dodge::Fronts::window(Rect {
+            left: -2560,
+            top: 0,
+            right: 0,
+            bottom: 1440,
+        });
         // The dock is on the monitor at the origin: the window maximised on the monitor left of it misses the glass.
         let (m, _) = v.new_machine(&dodge::Fronts::of(dodge::Front::Clear));
         v.ah = Some(m);
-        assert_eq!(v.cover_out(&front), Some(autohide::Out { slide: None, timer: autohide::Timer::Keep }), "still not covered: nothing to do");
+        assert_eq!(
+            v.cover_out(&front),
+            Some(autohide::Out {
+                slide: None,
+                timer: autohide::Timer::Keep
+            }),
+            "still not covered: nothing to do"
+        );
         assert!(v.ah.unwrap().is_settled_shown());
         // The dock moves to that monitor (a relayout puts the glass there): the same window now covers it.
-        v.monitor = Rect { left: -2560, top: 0, right: 0, bottom: 1440 };
-        v.strip = Some(Rect { left: -2560, top: 1340, right: 0, bottom: 1440 });
+        v.monitor = Rect {
+            left: -2560,
+            top: 0,
+            right: 0,
+            bottom: 1440,
+        };
+        v.strip = Some(Rect {
+            left: -2560,
+            top: 1340,
+            right: 0,
+            bottom: 1440,
+        });
         assert_eq!(v.cover_out(&front), Some(arm()), "the leave time starts");
         // And back: it ends, the leave time is cancelled.
-        v.monitor = Rect { left: 0, top: 0, right: 2560, bottom: 1440 };
-        v.strip = Some(Rect { left: 0, top: 1340, right: 2560, bottom: 1440 });
-        assert_eq!(v.cover_out(&front), Some(autohide::Out { slide: None, timer: autohide::Timer::Cancel }));
+        v.monitor = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        v.strip = Some(Rect {
+            left: 0,
+            top: 1340,
+            right: 2560,
+            bottom: 1440,
+        });
+        assert_eq!(
+            v.cover_out(&front),
+            Some(autohide::Out {
+                slide: None,
+                timer: autohide::Timer::Cancel
+            })
+        );
         // A dock that is not placed, or not in the mode, hears nothing.
         v.strip = None;
         assert_eq!(v.cover_out(&front), None);
@@ -2089,9 +2659,25 @@ mod tests {
         let d = Dock::default();
         let g = geometry(&d, 96, &icons(7), 2542.0);
         assert_eq!(icon_request_px(&g), 90); // 56 * 1.6 = 89.6
-        let g = geometry(&Dock { hover_effect: HoverEffect::Grow, ..d.clone() }, 96, &icons(7), 2542.0);
+        let g = geometry(
+            &Dock {
+                hover_effect: HoverEffect::Grow,
+                ..d.clone()
+            },
+            96,
+            &icons(7),
+            2542.0,
+        );
         assert_eq!(icon_request_px(&g), 61); // 56 * 1.08 = 60.5
-        let g = geometry(&Dock { hover_effect: HoverEffect::None, ..d }, 96, &icons(7), 2542.0);
+        let g = geometry(
+            &Dock {
+                hover_effect: HoverEffect::None,
+                ..d
+            },
+            96,
+            &icons(7),
+            2542.0,
+        );
         assert_eq!(icon_request_px(&g), 56);
     }
 
@@ -2103,7 +2689,10 @@ mod tests {
         launch_done(Some(AppId::from_path("c:\\a.exe").unwrap()), 0, Vec::new())(Ok(()));
         launch_done(Some(AppId::from_path("c:\\b.exe").unwrap()), 0, Vec::new())(Err("no".into()));
         launch_done(None, 0, Vec::new())(Ok(()));
-        assert_eq!(take_launched(), vec![AppId::from_path("c:\\a.exe").unwrap()]);
+        assert_eq!(
+            take_launched(),
+            vec![AppId::from_path("c:\\a.exe").unwrap()]
+        );
         assert!(take_launched().is_empty());
     }
 }

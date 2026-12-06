@@ -38,7 +38,14 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { appearance: 0.5, scheme: 1.0, opacity: 1.0, edge_dark: 0.5, paint: Paint::Glass, scheme_auto: false }
+        Self {
+            appearance: 0.5,
+            scheme: 1.0,
+            opacity: 1.0,
+            edge_dark: 0.5,
+            paint: Paint::Glass,
+            scheme_auto: false,
+        }
     }
 }
 
@@ -61,7 +68,12 @@ pub struct Snapped {
 impl Snapped {
     pub fn of(r: RectF) -> Self {
         let f = |v: f32| if v.is_finite() { v.round() as i32 } else { 0 };
-        Self { left: f(r.x), top: f(r.y), w: f(r.w).max(0), h: f(r.h).max(0) }
+        Self {
+            left: f(r.x),
+            top: f(r.y),
+            w: f(r.w).max(0),
+            h: f(r.h).max(0),
+        }
     }
 
     /// The integer centre `GlassItem` is placed by. The glass edges then fall on `left` and `left + w` exactly for
@@ -73,7 +85,10 @@ impl Snapped {
     /// Smallest distance from the piece to an edge of a `window` sized canvas; negative when it sticks out.
     pub fn room(&self, window: [u32; 2]) -> i32 {
         let (w, h) = (window[0] as i32, window[1] as i32);
-        self.left.min(self.top).min(w - (self.left + self.w)).min(h - (self.top + self.h))
+        self.left
+            .min(self.top)
+            .min(w - (self.left + self.w))
+            .min(h - (self.top + self.h))
     }
 }
 
@@ -96,7 +111,11 @@ pub fn base_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32) -> GlassP
         rim_width_px: (d.rim_width_px * hair).max(HAIRLINE_FLOOR_PX),
         dark_width_px: (d.dark_width_px * hair).max(HAIRLINE_FLOOR_PX),
         dark_offset_px: d.dark_offset_px * hair,
-        shadow_opacity: if high_contrast { 0.0 } else { SHADOW_DARK + (SHADOW_LIGHT - SHADOW_DARK) * scheme },
+        shadow_opacity: if high_contrast {
+            0.0
+        } else {
+            SHADOW_DARK + (SHADOW_LIGHT - SHADOW_DARK) * scheme
+        },
         // A plain edge in high contrast: no light, no glow.
         rim_peak: if high_contrast { 0.0 } else { d.rim_peak },
         glow_top: if high_contrast { 0.0 } else { d.glow_top },
@@ -110,14 +129,32 @@ pub fn base_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32) -> GlassP
 /// every side) leaves the canvas, and the window only has a thin film around a piece (the dock has 6 px below its
 /// glass, the top bar 4), so the shadow gives way first: its reach shrinks to the room, then it goes, then the dark
 /// line.
-pub fn overlay_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
-    fit_params(GlassParams { overlay: true, ..base_params(look, size, radius, dpi) }, room)
+pub fn overlay_params(
+    look: &Look,
+    size: [f32; 2],
+    radius: f32,
+    dpi: u32,
+    room: i32,
+) -> Option<GlassParams> {
+    fit_params(
+        GlassParams {
+            overlay: true,
+            ..base_params(look, size, radius, dpi)
+        },
+        room,
+    )
 }
 
 /// The full glass of a piece (refraction): [`base_params`] fitted into `room` px the same way as the overlay. The room is
 /// the distance to the edge of the backdrop texture, which the window grows by the blur reach, so the glass almost always
 /// fits whole.
-pub fn glass_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
+pub fn glass_params(
+    look: &Look,
+    size: [f32; 2],
+    radius: f32,
+    dpi: u32,
+    room: i32,
+) -> Option<GlassParams> {
     fit_params(base_params(look, size, radius, dpi), room)
 }
 
@@ -141,7 +178,13 @@ pub fn flatten(p: GlassParams) -> GlassParams {
 }
 
 /// [`glass_params`] of a flat panel (see [`flatten`]), refraction only: in option B a flat panel has no overlay at all.
-pub fn flat_glass_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32, room: i32) -> Option<GlassParams> {
+pub fn flat_glass_params(
+    look: &Look,
+    size: [f32; 2],
+    radius: f32,
+    dpi: u32,
+    room: i32,
+) -> Option<GlassParams> {
     fit_params(flatten(base_params(look, size, radius, dpi)), room)
 }
 
@@ -200,17 +243,29 @@ mod tests {
     }
 
     fn draw_rect(p: &GlassParams, s: Snapped) -> dbb_glass::Rect {
-        dbb_glass::GlassItem { centre: s.centre(), params: p.clone() }.draw_rect()
+        dbb_glass::GlassItem {
+            centre: s.centre(),
+            params: p.clone(),
+        }
+        .draw_rect()
     }
 
     fn inside(r: dbb_glass::Rect, window: [u32; 2]) -> bool {
-        r.x >= 0 && r.y >= 0 && r.x + r.w as i32 <= window[0] as i32 && r.y + r.h as i32 <= window[1] as i32
+        r.x >= 0
+            && r.y >= 0
+            && r.x + r.w as i32 <= window[0] as i32
+            && r.y + r.h as i32 <= window[1] as i32
     }
 
     #[test]
     fn snapping_keeps_the_glass_edges_on_the_piece_for_even_and_odd_sizes() {
         for (w, h) in [(220, 32), (221, 32), (180, 33), (181, 31)] {
-            let s = Snapped { left: 7, top: 5, w, h };
+            let s = Snapped {
+                left: 7,
+                top: 5,
+                w,
+                h,
+            };
             let p = overlay_params(&look(), [w as f32, h as f32], 16.0, 96, 4).expect("fits");
             let r = draw_rect(&p, s);
             let m = p.resolve().margin as i32;
@@ -221,17 +276,57 @@ mod tests {
 
     #[test]
     fn snapping_rounds_a_fractional_rect_to_whole_pixels() {
-        let s = Snapped::of(RectF { x: 5.6, y: 4.4, w: 100.4, h: 31.6 });
-        assert_eq!(s, Snapped { left: 6, top: 4, w: 100, h: 32 });
-        assert_eq!(Snapped::of(RectF { x: f32::NAN, y: 0.0, w: -3.0, h: 2.0 }), Snapped { left: 0, top: 0, w: 0, h: 2 });
+        let s = Snapped::of(RectF {
+            x: 5.6,
+            y: 4.4,
+            w: 100.4,
+            h: 31.6,
+        });
+        assert_eq!(
+            s,
+            Snapped {
+                left: 6,
+                top: 4,
+                w: 100,
+                h: 32
+            }
+        );
+        assert_eq!(
+            Snapped::of(RectF {
+                x: f32::NAN,
+                y: 0.0,
+                w: -3.0,
+                h: 2.0
+            }),
+            Snapped {
+                left: 0,
+                top: 0,
+                w: 0,
+                h: 2
+            }
+        );
     }
 
     #[test]
     fn room_is_the_smallest_distance_to_a_window_edge() {
-        let s = Snapped { left: 6, top: 5, w: 100, h: 32 };
+        let s = Snapped {
+            left: 6,
+            top: 5,
+            w: 100,
+            h: 32,
+        };
         assert_eq!(s.room([112, 41]), 4); // 41 - 37 below, 6 left, 6 right, 5 above
         assert_eq!(s.room([111, 100]), 5);
-        assert!(Snapped { left: -1, top: 0, w: 10, h: 10 }.room([100, 100]) < 0);
+        assert!(
+            Snapped {
+                left: -1,
+                top: 0,
+                w: 10,
+                h: 10
+            }
+            .room([100, 100])
+                < 0
+        );
     }
 
     /// The top bar at every common scale: the islands' 4 px film (scaled) is exactly what the default look needs, so
@@ -243,10 +338,25 @@ mod tests {
             let top = crate::bar::scale(5, dpi).min(strip);
             let h = strip - top;
             let window = [2560u32, (strip + crate::bar::scale(4, dpi)) as u32];
-            let s = Snapped { left: crate::bar::scale(6, dpi), top, w: 600, h };
-            let p = overlay_params(&look(), [s.w as f32, s.h as f32], (h / 2) as f32, dpi, s.room(window))
-                .unwrap_or_else(|| panic!("dpi {dpi}: no overlay"));
-            assert!(inside(draw_rect(&p, s), window), "dpi {dpi}: {:?}", draw_rect(&p, s));
+            let s = Snapped {
+                left: crate::bar::scale(6, dpi),
+                top,
+                w: 600,
+                h,
+            };
+            let p = overlay_params(
+                &look(),
+                [s.w as f32, s.h as f32],
+                (h / 2) as f32,
+                dpi,
+                s.room(window),
+            )
+            .unwrap_or_else(|| panic!("dpi {dpi}: no overlay"));
+            assert!(
+                inside(draw_rect(&p, s), window),
+                "dpi {dpi}: {:?}",
+                draw_rect(&p, s)
+            );
             assert!(p.shadow_opacity > 0.0, "dpi {dpi}: the film is kept");
         }
     }
@@ -257,7 +367,12 @@ mod tests {
     fn the_dock_shadow_shrinks_to_the_thin_film_below_it() {
         let (w, h) = (700i32, 79i32);
         let window = [(w + 18) as u32, (79 + 9 + 6) as u32];
-        let s = Snapped { left: 9, top: 9, w, h };
+        let s = Snapped {
+            left: 9,
+            top: 9,
+            w,
+            h,
+        };
         assert_eq!(s.room(window), 6);
         let full = overlay_params(&look(), [w as f32, h as f32], 30.0, 96, 9).expect("9 px room");
         assert_eq!(full.resolve().margin, 9);
@@ -271,15 +386,43 @@ mod tests {
     fn a_flat_panel_has_a_body_and_no_edge_and_fits_where_a_glass_edge_does_not() {
         let size = [1920.0, 37.0];
         let flat = flat_glass_params(&look(), size, 0.0, 96, 2).expect("fits in 2 px");
-        assert_eq!((flat.rim_peak, flat.glow_top, flat.glow_bottom, flat.edge_dark, flat.shadow_opacity), (0.0, 0.0, 0.0, 0.0, 0.0));
-        assert_eq!((flat.lens_disp_rel, flat.lens_height_px, flat.chroma_max, flat.dispersion), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            (
+                flat.rim_peak,
+                flat.glow_top,
+                flat.glow_bottom,
+                flat.edge_dark,
+                flat.shadow_opacity
+            ),
+            (0.0, 0.0, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            (
+                flat.lens_disp_rel,
+                flat.lens_height_px,
+                flat.chroma_max,
+                flat.dispersion
+            ),
+            (0.0, 0.0, 0.0, 0.0)
+        );
         assert_eq!(flat.resolve().margin, 2);
         // The body is the glass's: same blur, veil and opacity as the normal glass of the same size.
         let normal = glass_params(&look(), size, 0.0, 96, 40).expect("fits");
-        assert_eq!((flat.opacity, flat.appearance, flat.scheme, flat.size_px), (normal.opacity, normal.appearance, normal.scheme, normal.size_px));
+        assert_eq!(
+            (flat.opacity, flat.appearance, flat.scheme, flat.size_px),
+            (
+                normal.opacity,
+                normal.appearance,
+                normal.scheme,
+                normal.size_px
+            )
+        );
         // A normal glass with its shadow and dark line needs more than the flat panel's 2 px.
         assert!(normal.resolve().margin > 2);
-        assert!(flat_glass_params(&look(), size, 0.0, 96, 1).is_none(), "less than the minimum margin is refused");
+        assert!(
+            flat_glass_params(&look(), size, 0.0, 96, 1).is_none(),
+            "less than the minimum margin is refused"
+        );
     }
 
     #[test]
@@ -310,8 +453,24 @@ mod tests {
 
     #[test]
     fn the_shadow_is_weaker_on_the_light_scheme() {
-        let dark = base_params(&Look { scheme: 0.0, ..look() }, [100.0, 32.0], 16.0, 96);
-        let light = base_params(&Look { scheme: 1.0, ..look() }, [100.0, 32.0], 16.0, 96);
+        let dark = base_params(
+            &Look {
+                scheme: 0.0,
+                ..look()
+            },
+            [100.0, 32.0],
+            16.0,
+            96,
+        );
+        let light = base_params(
+            &Look {
+                scheme: 1.0,
+                ..look()
+            },
+            [100.0, 32.0],
+            16.0,
+            96,
+        );
         assert!((dark.shadow_opacity - 0.05).abs() < 1e-6);
         assert!((light.shadow_opacity - 0.0325).abs() < 1e-6);
         assert!(light.scheme > dark.scheme);
@@ -319,9 +478,16 @@ mod tests {
 
     #[test]
     fn high_contrast_is_a_plain_opaque_panel_with_a_dark_edge() {
-        let hc = Look { paint: Paint::HighContrast([0.0, 0.0, 0.0]), opacity: 0.4, ..look() };
+        let hc = Look {
+            paint: Paint::HighContrast([0.0, 0.0, 0.0]),
+            opacity: 0.4,
+            ..look()
+        };
         let p = overlay_params(&hc, [300.0, 40.0], 20.0, 96, 4).expect("fits");
-        assert_eq!((p.shadow_opacity, p.rim_peak, p.glow_top, p.glow_bottom), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            (p.shadow_opacity, p.rim_peak, p.glow_top, p.glow_bottom),
+            (0.0, 0.0, 0.0, 0.0)
+        );
         assert_eq!(p.edge_dark, 1.0);
         let s = sprite_look(&hc, [300.0, 40.0], 20.0, 96);
         assert_eq!((s.opacity, s.fallback), (1.0, [0.0, 0.0, 0.0, 1.0]));
@@ -329,16 +495,34 @@ mod tests {
 
     #[test]
     fn a_tint_sprite_is_fully_opaque_whatever_the_glass_opacity() {
-        let faint = Look { opacity: 0.3, paint: Paint::Tint, ..look() };
+        let faint = Look {
+            opacity: 0.3,
+            paint: Paint::Tint,
+            ..look()
+        };
         let s = sprite_look(&faint, [300.0, 40.0], 20.0, 96);
         assert_eq!((s.opacity, s.fallback[3]), (1.0, 1.0));
-        let glass = sprite_look(&Look { opacity: 0.3, ..look() }, [300.0, 40.0], 20.0, 96);
-        assert!((glass.opacity - 0.3).abs() < 1e-6, "the glass keeps its opacity");
+        let glass = sprite_look(
+            &Look {
+                opacity: 0.3,
+                ..look()
+            },
+            [300.0, 40.0],
+            20.0,
+            96,
+        );
+        assert!(
+            (glass.opacity - 0.3).abs() < 1e-6,
+            "the glass keeps its opacity"
+        );
     }
 
     #[test]
     fn the_scheme_moves_the_sprite_veil_and_the_overlay_together() {
-        let dark = Look { scheme: 0.0, ..look() };
+        let dark = Look {
+            scheme: 0.0,
+            ..look()
+        };
         let a = sprite_look(&dark, [300.0, 40.0], 20.0, 96);
         let b = sprite_look(&look(), [300.0, 40.0], 20.0, 96);
         assert!(a.veil.base[0] < b.veil.base[0]);

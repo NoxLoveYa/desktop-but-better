@@ -8,10 +8,17 @@ use windows::{
     core::{HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
-        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
+        System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        },
         UI::{
-            Shell::{AssocQueryStringW, ShellExecuteW, ASSOCF, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE},
-            WindowsAndMessaging::{PostMessageW, ShowWindowAsync, SW_MINIMIZE, SW_SHOWNORMAL, WM_CLOSE},
+            Shell::{
+                AssocQueryStringW, ShellExecuteW, ASSOCF, ASSOCF_INIT_IGNOREUNKNOWN,
+                ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE,
+            },
+            WindowsAndMessaging::{
+                PostMessageW, ShowWindowAsync, SW_MINIMIZE, SW_SHOWNORMAL, WM_CLOSE,
+            },
         },
     },
 };
@@ -32,7 +39,9 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
         match step {
             Step::Close(h) => {
                 // SAFETY: `PostMessageW` takes any window handle and fails for a dead one.
-                if let Err(e) = unsafe { PostMessageW(Some(hwnd(*h)), WM_CLOSE, WPARAM(0), LPARAM(0)) } {
+                if let Err(e) =
+                    unsafe { PostMessageW(Some(hwnd(*h)), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                {
                     log::debug!("WM_CLOSE to {h:#x}: {e}");
                 }
             }
@@ -86,7 +95,11 @@ fn write_pin(settings_file: Option<&Path>, app: &AppRef, pin: bool) {
         log::warn!("pin: no settings file (LOCALAPPDATA is not set)");
         return;
     };
-    let result = if pin { pins::pin_app(file, app) } else { pins::unpin_app(file, app) };
+    let result = if pin {
+        pins::pin_app(file, app)
+    } else {
+        pins::unpin_app(file, app)
+    };
     if let Err(e) = result {
         log::warn!("{} failed: {e}", if pin { "pin" } else { "unpin" });
     }
@@ -104,7 +117,8 @@ struct Apartment(bool);
 impl Apartment {
     fn enter() -> Self {
         // SAFETY: a plain call; paired with `CoUninitialize` in `drop` only when it succeeded.
-        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+            .is_ok();
         Self(ok)
     }
 }
@@ -145,12 +159,27 @@ pub fn has_association(ext: &str) -> bool {
     // SAFETY: `ext` outlives both calls; the first only asks for the length (the call then reports S_FALSE and sets
     // `len`), the second writes at most `len` units into `buf`.
     unsafe {
-        let _ = AssocQueryStringW(FLAGS, ASSOCSTR_EXECUTABLE, &ext, PCWSTR::null(), None, &mut len);
+        let _ = AssocQueryStringW(
+            FLAGS,
+            ASSOCSTR_EXECUTABLE,
+            &ext,
+            PCWSTR::null(),
+            None,
+            &mut len,
+        );
         if len == 0 {
             return false;
         }
         let mut buf = vec![0u16; len as usize];
-        AssocQueryStringW(FLAGS, ASSOCSTR_EXECUTABLE, &ext, PCWSTR::null(), Some(PWSTR(buf.as_mut_ptr())), &mut len).is_ok()
+        AssocQueryStringW(
+            FLAGS,
+            ASSOCSTR_EXECUTABLE,
+            &ext,
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+        .is_ok()
     }
 }
 
@@ -169,10 +198,19 @@ pub fn open_target(target: &str) {
 fn launch(target: &Launch) {
     let _com = Apartment::enter();
     let ok = match target {
-        Launch::AppsFolder(aumid) => shell_execute(&format!("shell:AppsFolder\\{aumid}"), None, None),
+        Launch::AppsFolder(aumid) => {
+            shell_execute(&format!("shell:AppsFolder\\{aumid}"), None, None)
+        }
         Launch::Path { path, args } => {
-            let dir = Path::new(path).parent().filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned());
-            shell_execute(path, args.as_deref().filter(|a| !a.is_empty()), dir.as_deref())
+            let dir = Path::new(path)
+                .parent()
+                .filter(|d| d.is_dir())
+                .map(|d| d.to_string_lossy().into_owned());
+            shell_execute(
+                path,
+                args.as_deref().filter(|a| !a.is_empty()),
+                dir.as_deref(),
+            )
         }
     };
     if !ok {

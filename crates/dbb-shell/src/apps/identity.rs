@@ -14,18 +14,30 @@ use windows::{
         Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
-            Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST},
+            Gdi::{
+                GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITORINFOEXW,
+                MONITOR_DEFAULTTONEAREST,
+            },
         },
-        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId},
+        Storage::{
+            EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
+        },
         System::{
-            Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, StructuredStorage::PropVariantToStringAlloc, COINIT_APARTMENTTHREADED},
-            Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
+            Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                StructuredStorage::PropVariantToStringAlloc, COINIT_APARTMENTTHREADED,
+            },
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
         UI::{
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::{
-                GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow,
-                IsWindowVisible, PostMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
+                InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+                GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -86,7 +98,14 @@ pub fn title(h: Hwnd) -> String {
 fn is_cloaked(h: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: `cloaked` is a live local and the size passed is that of a `u32`, which is what the attribute writes.
-    let r = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), size_of::<u32>() as u32) };
+    let r = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
     r.is_ok() && cloaked != 0
 }
 
@@ -201,7 +220,10 @@ impl Meeting {
     /// Waits up to `wait` for the answer; `None` when it did not come (it will be handed to [`Late`] then).
     fn wait(&self, wait: Duration) -> Option<Option<String>> {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut slot, _) = self.1.wait_timeout_while(slot, wait, |s| matches!(s, Slot::Waiting)).unwrap_or_else(|e| e.into_inner());
+        let (mut slot, _) = self
+            .1
+            .wait_timeout_while(slot, wait, |s| matches!(s, Slot::Waiting))
+            .unwrap_or_else(|e| e.into_inner());
         match std::mem::replace(&mut *slot, Slot::Abandoned) {
             Slot::Done(answer) => Some(answer),
             _ => None,
@@ -283,7 +305,11 @@ impl Late {
             self.fallbacks.retain(|k| *k != key);
             return Begin::Answer(self.answers.remove(i).1);
         }
-        if self.slow.iter().any(|s| s.key == key && now.saturating_duration_since(s.since) >= SLOW_FALLBACK) {
+        if self
+            .slow
+            .iter()
+            .any(|s| s.key == key && now.saturating_duration_since(s.since) >= SLOW_FALLBACK)
+        {
             if consume {
                 self.slow.retain(|s| s.key != key);
                 self.mark_fallback(key);
@@ -320,7 +346,11 @@ impl Late {
         if self.slow.len() >= SLOW_KEEP {
             self.slow.remove(0);
         }
-        self.slow.push(SlowSince { key, since: now, fired: false });
+        self.slow.push(SlowSince {
+            key,
+            since: now,
+            fired: false,
+        });
     }
 
     fn mark_fallback(&mut self, key: Key) {
@@ -394,7 +424,9 @@ impl Late {
             .slow
             .iter()
             .map(|s| s.key)
-            .filter(|k| k.1 == key.1 && *k != key && !self.in_flight.contains(k) && !self.ready.contains(k))
+            .filter(|k| {
+                k.1 == key.1 && *k != key && !self.in_flight.contains(k) && !self.ready.contains(k)
+            })
             .collect();
         grew |= !siblings.is_empty();
         // Their wait ends here: a read that times out again starts a new one (an old entry would end it early).
@@ -408,7 +440,8 @@ impl Late {
     fn take_ready(&mut self) -> Vec<(Hwnd, bool)> {
         let mut out: Vec<(Hwnd, bool)> = Vec::new();
         for key in std::mem::take(&mut self.ready) {
-            let recheck = self.fallbacks.contains(&key) && self.answers.iter().any(|(k, _)| *k == key);
+            let recheck =
+                self.fallbacks.contains(&key) && self.answers.iter().any(|(k, _)| *k == key);
             if recheck {
                 self.fallbacks.retain(|k| *k != key);
             }
@@ -507,12 +540,15 @@ fn worker(first: (Key, Arc<Meeting>)) {
 fn worker_loop(first: (Key, Arc<Meeting>), read: impl Fn(Key) -> Option<String>) {
     let mut job = Some(first);
     while let Some((key, meeting)) = job {
-        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(key))).unwrap_or_else(|_| {
-            log::error!("reading the AppUserModelID of window {:#x} panicked", key.0);
-            None
-        });
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(key)))
+            .unwrap_or_else(|_| {
+                log::error!("reading the AppUserModelID of window {:#x} panicked", key.0);
+                None
+            });
         finish(key, &meeting, answer);
-        job = late().next_job().map(|k| (k, Arc::new(Meeting::abandoned())));
+        job = late()
+            .next_job()
+            .map(|k| (k, Arc::new(Meeting::abandoned())));
     }
 }
 
@@ -535,7 +571,10 @@ fn watch() {
 }
 
 fn start_watcher() {
-    if let Err(e) = std::thread::Builder::new().name("dbb-aumid-watch".into()).spawn(watch) {
+    if let Err(e) = std::thread::Builder::new()
+        .name("dbb-aumid-watch".into())
+        .spawn(watch)
+    {
         log::warn!("identity watcher: {e}");
         late().watching = false;
     }
@@ -576,7 +615,10 @@ fn probe(h: HWND, consume: bool) -> Aumid {
         Begin::Spawn => {
             let meeting = Arc::new(Meeting::new());
             let job = (key, meeting.clone());
-            if let Err(e) = std::thread::Builder::new().name("dbb-aumid".into()).spawn(move || worker(job)) {
+            if let Err(e) = std::thread::Builder::new()
+                .name("dbb-aumid".into())
+                .spawn(move || worker(job))
+            {
                 log::warn!("identity worker: {e}");
                 let mut l = late();
                 l.in_flight.retain(|k| *k != key);
@@ -611,7 +653,12 @@ pub(crate) fn image_path(pid: u32) -> Option<String> {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let r = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let r = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
         let _ = CloseHandle(process);
         r.ok()?;
         Some(String::from_utf16_lossy(&buf[..len as usize]))
@@ -627,13 +674,22 @@ pub fn monitor_device(h: Hwnd) -> Option<String> {
             return None;
         }
         let mut info = MONITORINFOEXW {
-            monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, rcMonitor: RECT::default(), rcWork: RECT::default(), dwFlags: 0 },
+            monitorInfo: MONITORINFO {
+                cbSize: size_of::<MONITORINFOEXW>() as u32,
+                rcMonitor: RECT::default(),
+                rcWork: RECT::default(),
+                dwFlags: 0,
+            },
             szDevice: [0; 32],
         };
         if !GetMonitorInfoW(m, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
             return None;
         }
-        let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
         Some(String::from_utf16_lossy(&info.szDevice[..len]))
     }
 }
@@ -649,7 +705,10 @@ pub fn candidate(h: Hwnd, our_pid: u32) -> Option<Candidate> {
         let visible = IsWindowVisible(w).as_bool();
         if !visible {
             // Nothing else matters: it does not count. Skip the other calls (hidden windows are most of the events).
-            return Some(Candidate { visible, ..Default::default() });
+            return Some(Candidate {
+                visible,
+                ..Default::default()
+            });
         }
         let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
         Some(Candidate {
@@ -679,15 +738,27 @@ pub fn read(h: Hwnd, our_pid: u32, known: Option<&AppId>) -> Option<Facts> {
             let pid = process_id(w);
             // A window that is slow to answer does not count yet: giving it an identity from its image alone would
             // make it a second app next to its pin. The answer is read again when it arrives (`take_ready`).
-            let Aumid::Found(aumid) = window_aumid_probe(w) else { return None };
-            resolve(aumid.as_deref(), image_path(pid).as_deref(), pid, &class_name(w))
+            let Aumid::Found(aumid) = window_aumid_probe(w) else {
+                return None;
+            };
+            resolve(
+                aumid.as_deref(),
+                image_path(pid).as_deref(),
+                pid,
+                &class_name(w),
+            )
         }
     };
     // SAFETY: a plain call with a handle by value.
     let minimized = unsafe { IsIconic(w) }.as_bool();
     // A minimised window has no useful position (its restored one is not what `MonitorFromWindow` looks at).
     let monitor = if minimized { None } else { monitor_device(h) };
-    Some(Facts { id, title: title(h), monitor, minimized })
+    Some(Facts {
+        id,
+        title: title(h),
+        monitor,
+        minimized,
+    })
 }
 
 #[cfg(test)]
@@ -696,13 +767,22 @@ mod tests {
 
     #[test]
     fn the_aumid_wins_over_the_path() {
-        assert_eq!(resolve(Some("Foo.Bar"), Some("C:\\x.exe"), 7, "Foo"), AppId::Aumid("foo.bar".into()));
+        assert_eq!(
+            resolve(Some("Foo.Bar"), Some("C:\\x.exe"), 7, "Foo"),
+            AppId::Aumid("foo.bar".into())
+        );
     }
 
     #[test]
     fn the_path_is_used_without_an_aumid_or_with_an_empty_one() {
-        assert_eq!(resolve(None, Some("C:\\X.EXE"), 7, ""), AppId::Path("c:\\x.exe".into()));
-        assert_eq!(resolve(Some("  "), Some("C:\\X.EXE"), 7, ""), AppId::Path("c:\\x.exe".into()));
+        assert_eq!(
+            resolve(None, Some("C:\\X.EXE"), 7, ""),
+            AppId::Path("c:\\x.exe".into())
+        );
+        assert_eq!(
+            resolve(Some("  "), Some("C:\\X.EXE"), 7, ""),
+            AppId::Path("c:\\x.exe".into())
+        );
     }
 
     #[test]
@@ -715,16 +795,34 @@ mod tests {
     fn an_explorer_folder_window_is_file_explorer_whatever_it_reports() {
         let exe = Some(r"C:\Windows\explorer.exe");
         for class in ["CabinetWClass", "ExploreWClass"] {
-            for aumid in [None, Some(""), Some("Microsoft.Windows.Explorer"), Some("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\explorer.exe")] {
-                assert_eq!(resolve(aumid, exe, 7, class), AppId::explorer(), "{class} {aumid:?}");
+            for aumid in [
+                None,
+                Some(""),
+                Some("Microsoft.Windows.Explorer"),
+                Some("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\explorer.exe"),
+            ] {
+                assert_eq!(
+                    resolve(aumid, exe, 7, class),
+                    AppId::explorer(),
+                    "{class} {aumid:?}"
+                );
             }
         }
         // The class alone is not enough: the image must be explorer.exe.
-        assert_eq!(resolve(None, Some(r"C:\x\other.exe"), 7, "CabinetWClass"), AppId::Path(r"c:\x\other.exe".into()));
+        assert_eq!(
+            resolve(None, Some(r"C:\x\other.exe"), 7, "CabinetWClass"),
+            AppId::Path(r"c:\x\other.exe".into())
+        );
         assert_eq!(resolve(None, None, 7, "CabinetWClass"), AppId::Process(7));
         // Other windows of explorer.exe (the desktop, popups) keep their image identity.
-        assert_eq!(resolve(None, exe, 7, "Progman"), AppId::Path(r"c:\windows\explorer.exe".into()));
-        assert_eq!(resolve(None, exe, 7, "#32770"), AppId::Path(r"c:\windows\explorer.exe".into()));
+        assert_eq!(
+            resolve(None, exe, 7, "Progman"),
+            AppId::Path(r"c:\windows\explorer.exe".into())
+        );
+        assert_eq!(
+            resolve(None, exe, 7, "#32770"),
+            AppId::Path(r"c:\windows\explorer.exe".into())
+        );
     }
 
     #[test]
@@ -751,16 +849,21 @@ mod tests {
             unsafe { &mut *(lp.0 as *mut Vec<isize>) }.push(h.0 as isize);
             windows::core::BOOL(1)
         }
-        let needle = std::env::var("DBB_DIAG_EXE").unwrap_or_else(|_| "WindowsApps".into()).to_lowercase();
+        let needle = std::env::var("DBB_DIAG_EXE")
+            .unwrap_or_else(|_| "WindowsApps".into())
+            .to_lowercase();
         // SAFETY: COM for the property store; never uninitialised (the test process ends).
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut list: Vec<isize> = Vec::new();
         // SAFETY: the callback only pushes into `list`.
-        let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize)) };
+        let _ =
+            unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize)) };
         for h in list {
             let w = hwnd(h);
             let pid = process_id(w);
-            let Some(image) = image_path(pid) else { continue };
+            let Some(image) = image_path(pid) else {
+                continue;
+            };
             if !image.to_lowercase().contains(&needle) {
                 continue;
             }
@@ -769,7 +872,12 @@ mod tests {
             let (a, proc_a) = (aumid(w), process_aumid(pid));
             let a = a.or_else(|| proc_a.clone());
             // SAFETY: plain calls.
-            let (owner, ex) = unsafe { (GetWindow(w, GW_OWNER).map(|o| o.0 as isize).unwrap_or(0), GetWindowLongPtrW(w, GWL_EXSTYLE) as u32) };
+            let (owner, ex) = unsafe {
+                (
+                    GetWindow(w, GW_OWNER).map(|o| o.0 as isize).unwrap_or(0),
+                    GetWindowLongPtrW(w, GWL_EXSTYLE) as u32,
+                )
+            };
             println!(
                 "hwnd={h:#x} pid={pid} class={class:?} title={:?} visible={} cloaked={} owner={owner:#x} ex={ex:#x} counts={}\n    image={image}\n    window aumid={:?} process aumid={proc_a:?}\n    resolve={:?}",
                 title(h),
@@ -787,7 +895,10 @@ mod tests {
         let m = Arc::new(Meeting::new());
         let worker = m.clone();
         let t = std::thread::spawn(move || assert!(worker.deliver(Some("A!B".into())).is_ok()));
-        assert_eq!(m.wait(Duration::from_secs(5)), Some(Some("A!B".to_string())));
+        assert_eq!(
+            m.wait(Duration::from_secs(5)),
+            Some(Some("A!B".to_string()))
+        );
         t.join().unwrap();
     }
 
@@ -806,7 +917,11 @@ mod tests {
     fn an_answer_that_comes_after_the_asker_gave_up_is_kept_and_read_once_by_the_tracker() {
         let key = k(1, 10);
         let m = Meeting::new();
-        assert_eq!(m.wait(Duration::from_millis(5)), None, "no answer: the asker gives up");
+        assert_eq!(
+            m.wait(Duration::from_millis(5)),
+            None,
+            "no answer: the asker gives up"
+        );
         let mut l = Late::new();
         assert_eq!(l.begin(key, true, at(0)), Begin::Spawn);
         let delivered = m.deliver(Some("Late!App".into()));
@@ -814,8 +929,14 @@ mod tests {
         assert!(!l.in_flight.contains(&key));
         assert_eq!(l.ready, [key]);
         // The next ask finds the answer without reading the window again, and uses it up.
-        assert_eq!(l.begin(key, true, at(1)), Begin::Answer(Some("Late!App".into())));
-        assert!(l.answers.is_empty() && l.ready.is_empty(), "an answer is used once");
+        assert_eq!(
+            l.begin(key, true, at(1)),
+            Begin::Answer(Some("Late!App".into()))
+        );
+        assert!(
+            l.answers.is_empty() && l.ready.is_empty(),
+            "an answer is used once"
+        );
     }
 
     #[test]
@@ -826,7 +947,10 @@ mod tests {
         assert!(l.finished(key, Err(Some("A!B".into()))));
         // `window_aumid` (names, menus) looks twice: the answer stays, and the tracker is still due to read it.
         for _ in 0..2 {
-            assert_eq!(l.begin(key, false, at(0)), Begin::Answer(Some("A!B".into())));
+            assert_eq!(
+                l.begin(key, false, at(0)),
+                Begin::Answer(Some("A!B".into()))
+            );
         }
         assert_eq!((l.answers.len(), l.ready.clone()), (1, vec![key]));
         assert_eq!(l.begin(key, true, at(0)), Begin::Answer(Some("A!B".into())));
@@ -861,7 +985,11 @@ mod tests {
         for i in 0..MAX_QUEUED as u32 {
             assert_eq!(l.begin(k(2, 100 + i), true, at(0)), Begin::Queued);
         }
-        assert_eq!(l.begin(k(3, 999), true, at(0)), Begin::Slow, "the queue is full: turned away");
+        assert_eq!(
+            l.begin(k(3, 999), true, at(0)),
+            Begin::Slow,
+            "the queue is full: turned away"
+        );
         assert_eq!(l.queue.len(), MAX_QUEUED);
         // A look never queues.
         assert_eq!(l.begin(k(4, 1000), false, at(0)), Begin::Slow);
@@ -873,7 +1001,11 @@ mod tests {
         l.queue.clear();
         assert_eq!(l.next_job(), None);
         assert_eq!(l.workers, MAX_WORKERS - 1);
-        assert_eq!(l.begin(k(5, 2000), true, at(0)), Begin::Spawn, "a free slot is used again");
+        assert_eq!(
+            l.begin(k(5, 2000), true, at(0)),
+            Begin::Spawn,
+            "a free slot is used again"
+        );
     }
 
     #[test]
@@ -901,7 +1033,10 @@ mod tests {
         assert_eq!((next, grew), (Some(Duration::from_millis(1500)), false));
         let (next, grew) = l.expire(at(2100));
         assert_eq!((next, grew, l.ready.clone()), (None, true, vec![k(2, 10)]));
-        assert!(l.slow[0].fired, "a fired entry is kept for the fallback but does not wake the tracker again");
+        assert!(
+            l.slow[0].fired,
+            "a fired entry is kept for the fallback but does not wake the tracker again"
+        );
         assert_eq!(l.expire(at(9000)), (None, false));
         assert!(!l.want_watcher());
     }
@@ -914,12 +1049,19 @@ mod tests {
         // The handle was reused by a window of another process: the old answer is not its answer.
         assert_eq!(l.begin(k(1, 11), true, at(0)), Begin::Spawn);
         assert_eq!(l.answers.len(), 1);
-        assert_eq!(l.begin(k(1, 10), true, at(0)), Begin::Answer(Some("Old!App".into())));
+        assert_eq!(
+            l.begin(k(1, 10), true, at(0)),
+            Begin::Answer(Some("Old!App".into()))
+        );
         // The same for a wait.
         let mut l = Late::new();
         l.in_flight.push(k(7, 10));
         l.begin(k(8, 10), true, at(0));
-        assert_eq!(l.begin(k(8, 12), true, at(2500)), Begin::Spawn, "another process: no fallback from the old wait");
+        assert_eq!(
+            l.begin(k(8, 12), true, at(2500)),
+            Begin::Spawn,
+            "another process: no fallback from the old wait"
+        );
     }
 
     #[test]
@@ -961,7 +1103,11 @@ mod tests {
         assert_eq!(l.fallbacks, [w]);
         // The hung read ends with its answer for its own window; the fallback window was never read itself.
         assert!(l.finished(k(1, 10), Err(Some("Real!App".into()))));
-        assert_eq!(l.take_ready(), [(1, false)], "no fallback in play for window 1");
+        assert_eq!(
+            l.take_ready(),
+            [(1, false)],
+            "no fallback in play for window 1"
+        );
         // A fallback window whose own read ends: its answer is kept, and the tracker is told to read it without
         // the identity it has.
         let mut l = Late::new();
@@ -971,7 +1117,10 @@ mod tests {
         assert_eq!(l.take_ready(), [(2, true)]);
         assert!(l.fallbacks.is_empty(), "corrected once");
         // The next ask finds the answer.
-        assert_eq!(l.begin(w, true, at(1)), Begin::Answer(Some("Real!App".into())));
+        assert_eq!(
+            l.begin(w, true, at(1)),
+            Begin::Answer(Some("Real!App".into()))
+        );
         // A destroyed window is forgotten with its flag.
         l.mark_fallback(w);
         l.forget(2);
@@ -988,7 +1137,11 @@ mod tests {
             assert_eq!(l.begin(k(2, 100 + i), true, at(0)), Begin::Queued);
         }
         let x = k(3, 999);
-        assert_eq!(l.begin(x, true, at(0)), Begin::Slow, "queue full: turned away, marked slow");
+        assert_eq!(
+            l.begin(x, true, at(0)),
+            Begin::Slow,
+            "queue full: turned away, marked slow"
+        );
         assert!(l.slow.iter().any(|s| s.key == x) && !l.in_flight.contains(&x));
         // A worker is free later; a look (top bar, menu) takes it for the window.
         l.queue.clear();
@@ -1055,7 +1208,10 @@ mod tests {
     fn a_window_that_is_gone_answers_at_once_with_no_aumid() {
         let t = Instant::now();
         // Not a window: no process, so no thread is started.
-        assert_eq!(window_aumid_probe(HWND(0x7E57_0003 as *mut _)), Aumid::Found(None));
+        assert_eq!(
+            window_aumid_probe(HWND(0x7E57_0003 as *mut _)),
+            Aumid::Found(None)
+        );
         assert_eq!(window_aumid(HWND(0x7E57_0003 as *mut _)), None);
         assert!(t.elapsed() < Duration::from_secs(1));
     }

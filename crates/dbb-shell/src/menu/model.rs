@@ -110,7 +110,11 @@ impl Row {
     /// The submenu of an enabled item, if it has one.
     pub fn opens(&self) -> Option<&MenuModel> {
         match self {
-            Row::Item { enabled: true, submenu: Some(m), .. } => Some(m),
+            Row::Item {
+                enabled: true,
+                submenu: Some(m),
+                ..
+            } => Some(m),
             _ => None,
         }
     }
@@ -127,7 +131,9 @@ impl MenuModel {
             .rows
             .iter()
             .filter_map(|r| match r {
-                Row::Item { submenu: Some(m), .. } => Some(m.depth()),
+                Row::Item {
+                    submenu: Some(m), ..
+                } => Some(m.depth()),
                 _ => None,
             })
             .max()
@@ -147,14 +153,25 @@ impl MenuModel {
             .rows
             .iter()
             .filter_map(|r| match r {
-                Row::Item { access_key: Some(k), .. } => Some(k.to_ascii_lowercase()),
+                Row::Item {
+                    access_key: Some(k),
+                    ..
+                } => Some(k.to_ascii_lowercase()),
                 _ => None,
             })
             .collect();
         for row in &mut self.rows {
-            if let Row::Item { label, access_key, submenu, .. } = row {
+            if let Row::Item {
+                label,
+                access_key,
+                submenu,
+                ..
+            } = row
+            {
                 if access_key.is_none() {
-                    let free = label.chars().find(|c| c.is_alphanumeric() && !used.contains(&c.to_ascii_lowercase()));
+                    let free = label
+                        .chars()
+                        .find(|c| c.is_alphanumeric() && !used.contains(&c.to_ascii_lowercase()));
                     if let Some(c) = free {
                         used.push(c.to_ascii_lowercase());
                         *access_key = Some(c);
@@ -176,7 +193,9 @@ mod tests {
         m.rows
             .iter()
             .filter_map(|r| match r {
-                Row::Item { label, access_key, .. } => Some((label.clone(), *access_key)),
+                Row::Item {
+                    label, access_key, ..
+                } => Some((label.clone(), *access_key)),
                 _ => None,
             })
             .collect()
@@ -184,7 +203,11 @@ mod tests {
 
     #[test]
     fn builders_set_only_what_they_name() {
-        let r = Row::item(7, "New window").with_glyph(Glyph::Plus).with_shortcut("Ctrl+N").checked(true).disabled();
+        let r = Row::item(7, "New window")
+            .with_glyph(Glyph::Plus)
+            .with_shortcut("Ctrl+N")
+            .checked(true)
+            .disabled();
         assert_eq!(
             r,
             Row::Item {
@@ -199,7 +222,10 @@ mod tests {
             }
         );
         // On a separator the builders do nothing.
-        assert_eq!(Row::Separator.with_glyph(Glyph::Plus).checked(true), Row::Separator);
+        assert_eq!(
+            Row::Separator.with_glyph(Glyph::Plus).checked(true),
+            Row::Separator
+        );
         assert!(!Row::header("Finder").selectable());
     }
 
@@ -210,7 +236,10 @@ mod tests {
         assert!(!Row::item(1, "x").disabled().selectable());
         assert!(!Row::Separator.selectable());
         assert!(Row::submenu("More", sub.rows.clone()).opens().is_some());
-        assert!(Row::submenu("More", sub.rows.clone()).disabled().opens().is_none());
+        assert!(Row::submenu("More", sub.rows.clone())
+            .disabled()
+            .opens()
+            .is_none());
         assert!(Row::item(1, "x").opens().is_none());
     }
 
@@ -218,9 +247,15 @@ mod tests {
     fn depth_counts_the_cascade() {
         let flat = MenuModel::new(vec![Row::item(1, "A"), Row::Separator]);
         assert_eq!(flat.depth(), 1);
-        let two = MenuModel::new(vec![Row::item(1, "A"), Row::submenu("B", vec![Row::item(2, "C")])]);
+        let two = MenuModel::new(vec![
+            Row::item(1, "A"),
+            Row::submenu("B", vec![Row::item(2, "C")]),
+        ]);
         assert_eq!(two.depth(), 2);
-        let three = MenuModel::new(vec![Row::submenu("B", vec![Row::submenu("C", vec![Row::item(3, "D")])])]);
+        let three = MenuModel::new(vec![Row::submenu(
+            "B",
+            vec![Row::submenu("C", vec![Row::item(3, "D")])],
+        )]);
         assert_eq!(three.depth(), 3);
     }
 
@@ -237,20 +272,43 @@ mod tests {
         ])
         .with_access_keys();
         let keys: Vec<Option<char>> = labels(&m).into_iter().map(|(_, k)| k).collect();
-        assert_eq!(keys, vec![Some('N'), Some('M'), Some('H'), Some('C'), Some('U'), Some('i'), None]);
+        assert_eq!(
+            keys,
+            vec![
+                Some('N'),
+                Some('M'),
+                Some('H'),
+                Some('C'),
+                Some('U'),
+                Some('i'),
+                None
+            ]
+        );
     }
 
     #[test]
     fn access_keys_are_unique_per_level_and_reach_submenus() {
         let m = MenuModel::new(vec![
             Row::item(1, "Appearance"),
-            Row::submenu("About", vec![Row::item(2, "Version"), Row::item(3, "Licence"), Row::item(4, "Vendor")]),
+            Row::submenu(
+                "About",
+                vec![
+                    Row::item(2, "Version"),
+                    Row::item(3, "Licence"),
+                    Row::item(4, "Vendor"),
+                ],
+            ),
         ])
         .with_access_keys();
         let top = labels(&m);
         assert_eq!(top[0].1, Some('A'));
         assert_eq!(top[1].1, Some('b'), "the A of About is taken");
-        let Row::Item { submenu: Some(sub), .. } = &m.rows[1] else { panic!("submenu") };
+        let Row::Item {
+            submenu: Some(sub), ..
+        } = &m.rows[1]
+        else {
+            panic!("submenu")
+        };
         let keys: Vec<char> = labels(sub).into_iter().filter_map(|(_, k)| k).collect();
         assert_eq!(keys, vec!['V', 'L', 'e'], "Vendor: V taken, then e");
     }

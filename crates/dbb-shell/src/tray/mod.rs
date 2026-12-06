@@ -25,18 +25,24 @@ pub mod model;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use dbb_win::tray::table::{callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
 use dbb_win::tray::payload::Packet;
+use dbb_win::tray::table::{
+    callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, ASFW_ANY,
+    AllowSetForegroundWindow, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
+    PostMessageW, ASFW_ANY,
 };
 
 pub use model::IconView;
 use model::{Applied, Image, Model};
 
 static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| Mutex::new(Model::default()));
-static CTRL: Mutex<Controller> = Mutex::new(Controller { life: Lifecycle::new(), handle: None });
+static CTRL: Mutex<Controller> = Mutex::new(Controller {
+    life: Lifecycle::new(),
+    handle: None,
+});
 /// The host's window exists and it is not being closed (what [`hosting`] answers without a lock).
 static HOSTING: AtomicBool = AtomicBool::new(false);
 /// A host thread exists (set before it is started, cleared once the lifecycle has seen it end): `FindWindow("Shell_TrayWnd")`
@@ -171,7 +177,12 @@ pub struct Lifecycle {
 
 impl Lifecycle {
     pub const fn new() -> Self {
-        Self { want: false, skip: Vec::new(), next_gen: 0, cur: None }
+        Self {
+            want: false,
+            skip: Vec::new(),
+            next_gen: 0,
+            cur: None,
+        }
     }
 
     /// A host that runs and is not being closed: apps hear us and the popover has something to show.
@@ -186,8 +197,15 @@ impl Lifecycle {
 
     fn start(&mut self) -> Cmd {
         self.next_gen += 1;
-        self.cur = Some(Cur { gen: self.next_gen, ready: false, closing: false });
-        Cmd::Start { gen: self.next_gen, skip: self.skip.clone() }
+        self.cur = Some(Cur {
+            gen: self.next_gen,
+            ready: false,
+            closing: false,
+        });
+        Cmd::Start {
+            gen: self.next_gen,
+            skip: self.skip.clone(),
+        }
     }
 
     /// Makes the host match `want`: starts a thread when one should run and none does, asks the one that runs to close when it
@@ -214,7 +232,10 @@ impl Lifecycle {
         match self.cur.as_mut() {
             Some(c) if c.gen == gen && !c.ready => {
                 c.ready = true;
-                Step { cmds: Vec::new(), guard: Some(true) }
+                Step {
+                    cmds: Vec::new(),
+                    guard: Some(true),
+                }
             }
             _ => Step::default(),
         }
@@ -224,10 +245,22 @@ impl Lifecycle {
     /// is not started again by itself (a host that cannot start would loop): the lifecycle is off until the next `sync`; one
     /// that was closed and is wanted again is started now.
     pub fn on_ended(&mut self, gen: u64) -> Step {
-        let Some(c) = self.cur.take_if(|c| c.gen == gen) else { return Step::default() };
-        let mut step = Step { cmds: Vec::new(), guard: c.ready.then_some(false) };
+        let Some(c) = self.cur.take_if(|c| c.gen == gen) else {
+            return Step::default();
+        };
+        let mut step = Step {
+            cmds: Vec::new(),
+            guard: c.ready.then_some(false),
+        };
         if !c.closing {
-            log::warn!("tray host: the thread ended without being asked ({})", if c.ready { "after its window existed" } else { "no window was made" });
+            log::warn!(
+                "tray host: the thread ended without being asked ({})",
+                if c.ready {
+                    "after its window existed"
+                } else {
+                    "no window was made"
+                }
+            );
         } else if self.want {
             step.cmds.push(self.start());
         }
@@ -260,7 +293,13 @@ impl Controller {
                 Cmd::Start { gen, skip } => {
                     // Before the thread can make its window: no app bar call may reach it through `FindWindow`.
                     HOST_THREAD.store(true, Ordering::Release);
-                    match host::spawn(gen, host::Options { skip_pids: skip, ..host::Options::default() }) {
+                    match host::spawn(
+                        gen,
+                        host::Options {
+                            skip_pids: skip,
+                            ..host::Options::default()
+                        },
+                    ) {
                         Ok(h) => self.handle = Some((gen, h)),
                         Err(e) => {
                             log::warn!("tray host: {e}");
@@ -293,8 +332,12 @@ impl Controller {
     /// the lifecycle still counts it is taken as ended, so the setting can start a new one and the guard is told. A late
     /// `EV_ENDED` of it finds nothing to do ([`Lifecycle::on_ended`] knows the generation).
     fn reap(&mut self) -> Step {
-        let Some(gen) = unseen_end(self.handle.as_ref().map(|(g, h)| (*g, h.finished()))) else { return Step::default() };
-        log::warn!("tray host {gen}: its thread is finished and the UI was not told; taking it as ended");
+        let Some(gen) = unseen_end(self.handle.as_ref().map(|(g, h)| (*g, h.finished()))) else {
+            return Step::default();
+        };
+        log::warn!(
+            "tray host {gen}: its thread is finished and the UI was not told; taking it as ended"
+        );
         self.forget(gen);
         self.life.on_ended(gen)
     }
@@ -393,7 +436,8 @@ impl Delivery {
         self.events
             .iter()
             .map(|e| {
-                let (wp, lp) = callback_params(self.version, *e, self.uid, self.anchor.0, self.anchor.1);
+                let (wp, lp) =
+                    callback_params(self.version, *e, self.uid, self.anchor.0, self.anchor.1);
                 (self.callback_msg, wp, lp)
             })
             .collect()
@@ -402,7 +446,9 @@ impl Delivery {
     /// The app may be about to open a menu or a window: a click or a key, not a hover (`WM_MOUSEMOVE`, `NIN_POPUPOPEN`,
     /// `NIN_POPUPCLOSE`), which must not hand the foreground to an app that only draws a pop-up.
     pub fn wants_foreground(&self) -> bool {
-        self.events.iter().any(|e| !matches!(*e, WM_MOUSEMOVE | NIN_POPUPOPEN | NIN_POPUPCLOSE))
+        self.events
+            .iter()
+            .any(|e| !matches!(*e, WM_MOUSEMOVE | NIN_POPUPOPEN | NIN_POPUPCLOSE))
     }
 }
 
@@ -425,9 +471,17 @@ impl Delivery {
     pub fn acts(&self) -> Vec<Act> {
         let mut acts = Vec::new();
         if self.wants_foreground() {
-            acts.push(if self.pid != 0 { Act::Allow(self.pid) } else { Act::AllowAny });
+            acts.push(if self.pid != 0 {
+                Act::Allow(self.pid)
+            } else {
+                Act::AllowAny
+            });
         }
-        acts.extend(self.messages().into_iter().map(|(msg, wp, lp)| Act::Post { msg, wp, lp }));
+        acts.extend(
+            self.messages()
+                .into_iter()
+                .map(|(msg, wp, lp)| Act::Post { msg, wp, lp }),
+        );
         acts
     }
 }
@@ -468,7 +522,11 @@ pub fn deliver(d: &Delivery) -> usize {
                     log::debug!("tray callback {msg:#x} to {:#x}: {e}", d.hwnd);
                 }
                 posted += usize::from(ok.is_ok());
-                sent.push(format!("{}{}", if ok.is_ok() { "" } else { "FAILED " }, describe(d.version, wp, lp)));
+                sent.push(format!(
+                    "{}{}",
+                    if ok.is_ok() { "" } else { "FAILED " },
+                    describe(d.version, wp, lp)
+                ));
             }
         }
     }
@@ -494,36 +552,84 @@ pub fn deliver(d: &Delivery) -> usize {
 /// `WM_RBUTTONUP(wp 0x…, lp 0x…)`: one posted message for the log (`version` tells where the event is: `lParam` before
 /// version 4, its low word from version 4).
 fn describe(version: u32, wp: usize, lp: isize) -> String {
-    let event = if version >= 4 { (lp as u32) & 0xFFFF } else { lp as u32 };
+    let event = if version >= 4 {
+        (lp as u32) & 0xFFFF
+    } else {
+        lp as u32
+    };
     format!("{}(wp {wp:#x}, lp {lp:#x})", event_name(event))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbb_win::tray::table::{click_events, key_events, Button, NIN_KEYSELECT, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP};
+    use dbb_win::tray::table::{
+        click_events, key_events, Button, NIN_KEYSELECT, NIN_SELECT, WM_CONTEXTMENU,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    };
 
     fn start(gen: u64, skip: &[u32]) -> Cmd {
-        Cmd::Start { gen, skip: skip.to_vec() }
+        Cmd::Start {
+            gen,
+            skip: skip.to_vec(),
+        }
     }
 
     #[test]
     fn turning_the_setting_on_starts_the_host_once_and_off_closes_it_once_and_nothing_waits() {
         let mut life = Lifecycle::new();
-        assert_eq!(life.sync(false, &[]), Step::default(), "off stays off: no thread, no broadcast");
+        assert_eq!(
+            life.sync(false, &[]),
+            Step::default(),
+            "off stays off: no thread, no broadcast"
+        );
         assert_eq!(life.sync(true, &[77]).cmds, [start(1, &[77])]);
-        assert_eq!(life.sync(true, &[77]), Step::default(), "on twice is one start");
-        assert!(life.running() && !life.hosting(), "the thread exists, its window not yet");
-        assert_eq!(life.on_ready(1), Step { cmds: vec![], guard: Some(true) });
+        assert_eq!(
+            life.sync(true, &[77]),
+            Step::default(),
+            "on twice is one start"
+        );
+        assert!(
+            life.running() && !life.hosting(),
+            "the thread exists, its window not yet"
+        );
+        assert_eq!(
+            life.on_ready(1),
+            Step {
+                cmds: vec![],
+                guard: Some(true)
+            }
+        );
         assert!(life.hosting());
-        assert_eq!(life.on_ready(1), Step::default(), "a second ready says nothing new");
+        assert_eq!(
+            life.on_ready(1),
+            Step::default(),
+            "a second ready says nothing new"
+        );
         assert_eq!(life.sync(false, &[]).cmds, [Cmd::Close { gen: 1 }]);
-        assert!(!life.hosting(), "a host that is closing is not one the UI offers");
-        assert_eq!(life.sync(false, &[]), Step::default(), "off twice is one close");
+        assert!(
+            !life.hosting(),
+            "a host that is closing is not one the UI offers"
+        );
+        assert_eq!(
+            life.sync(false, &[]),
+            Step::default(),
+            "off twice is one close"
+        );
         // The guard hears about the window going when it is gone, not when it was asked to.
-        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) });
+        assert_eq!(
+            life.on_ended(1),
+            Step {
+                cmds: vec![],
+                guard: Some(false)
+            }
+        );
         assert!(!life.running());
-        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])], "on again: a new thread, a new broadcast");
+        assert_eq!(
+            life.sync(true, &[]).cmds,
+            [start(2, &[])],
+            "on again: a new thread, a new broadcast"
+        );
     }
 
     #[test]
@@ -540,7 +646,11 @@ mod tests {
         assert_eq!(life.sync(true, &[7]), Step::default());
         let ended = life.on_ended(1);
         assert_eq!(ended.guard, Some(false));
-        assert_eq!(ended.cmds, [start(2, &[7])], "the newest wish and its skip list");
+        assert_eq!(
+            ended.cmds,
+            [start(2, &[7])],
+            "the newest wish and its skip list"
+        );
         life.on_ready(2);
         assert!(life.hosting());
         // The old thread's late events are not the new one's.
@@ -557,15 +667,26 @@ mod tests {
         life.sync(false, &[]);
         life.sync(true, &[]);
         life.sync(false, &[]);
-        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) });
+        assert_eq!(
+            life.on_ended(1),
+            Step {
+                cmds: vec![],
+                guard: Some(false)
+            }
+        );
         assert!(!life.running());
     }
 
     #[test]
-    fn a_host_stopped_while_it_starts_is_closed_and_the_guard_hears_of_a_window_that_came_and_went() {
+    fn a_host_stopped_while_it_starts_is_closed_and_the_guard_hears_of_a_window_that_came_and_went()
+    {
         let mut life = Lifecycle::new();
         life.sync(true, &[]);
-        assert_eq!(life.sync(false, &[]).cmds, [Cmd::Close { gen: 1 }], "asked before the window exists: the thread carries it out");
+        assert_eq!(
+            life.sync(false, &[]).cmds,
+            [Cmd::Close { gen: 1 }],
+            "asked before the window exists: the thread carries it out"
+        );
         // The thread may announce its window before it sees the stop: the guard knows it, then that it is gone.
         assert_eq!(life.on_ready(1).guard, Some(true));
         assert!(!life.hosting());
@@ -583,8 +704,18 @@ mod tests {
         life.on_ready(1);
         assert!(life.hosting());
         // A foreign WM_QUIT, a panic, whatever: nobody asked.
-        assert_eq!(life.on_ended(1), Step { cmds: vec![], guard: Some(false) }, "the guard is told the window is gone");
-        assert!(!life.hosting() && !life.running(), "the UI stops offering it");
+        assert_eq!(
+            life.on_ended(1),
+            Step {
+                cmds: vec![],
+                guard: Some(false)
+            },
+            "the guard is told the window is gone"
+        );
+        assert!(
+            !life.hosting() && !life.running(),
+            "the UI stops offering it"
+        );
         // The setting is still on, but nothing restarts by itself (a host that cannot start would spin).
         assert_eq!(life.on_ended(1), Step::default());
         // The next sync with the setting on starts a new one.
@@ -596,15 +727,27 @@ mod tests {
         let mut life = Lifecycle::new();
         life.sync(true, &[]);
         // The window class or the window failed: the thread ended before it announced anything.
-        assert_eq!(life.on_ended(1), Step::default(), "the guard was never told of a window, so there is nothing to take back");
+        assert_eq!(
+            life.on_ended(1),
+            Step::default(),
+            "the guard was never told of a window, so there is nothing to take back"
+        );
         assert!(!life.running());
-        assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])], "a later try may work");
+        assert_eq!(
+            life.sync(true, &[]).cmds,
+            [start(2, &[])],
+            "a later try may work"
+        );
     }
 
     #[test]
     fn the_end_of_the_process_closes_the_host_once_and_starts_nothing() {
         let mut life = Lifecycle::new();
-        assert_eq!(life.shutdown(), Step::default(), "no host: nothing to wait for");
+        assert_eq!(
+            life.shutdown(),
+            Step::default(),
+            "no host: nothing to wait for"
+        );
         life.sync(true, &[]);
         life.on_ready(1);
         assert_eq!(life.shutdown().cmds, [Cmd::Close { gen: 1 }]);
@@ -615,10 +758,19 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_thread_whose_end_was_never_posted_is_taken_as_ended_so_the_setting_can_start_a_new_one() {
+    fn a_finished_thread_whose_end_was_never_posted_is_taken_as_ended_so_the_setting_can_start_a_new_one(
+    ) {
         assert_eq!(unseen_end(None), None, "no thread");
-        assert_eq!(unseen_end(Some((3, false))), None, "it still runs: its end is announced when it comes");
-        assert_eq!(unseen_end(Some((3, true))), Some(3), "it is over and nobody heard");
+        assert_eq!(
+            unseen_end(Some((3, false))),
+            None,
+            "it still runs: its end is announced when it comes"
+        );
+        assert_eq!(
+            unseen_end(Some((3, true))),
+            Some(3),
+            "it is over and nobody heard"
+        );
 
         let mut life = Lifecycle::new();
         life.sync(true, &[]);
@@ -626,7 +778,13 @@ mod tests {
         // The thread ended on its own and its EV_ENDED post was lost: the next sync reaps it, tells the guard the window is
         // gone and starts a new host (the setting is still on).
         let gen = unseen_end(Some((1, true))).unwrap();
-        assert_eq!(life.on_ended(gen), Step { cmds: vec![], guard: Some(false) });
+        assert_eq!(
+            life.on_ended(gen),
+            Step {
+                cmds: vec![],
+                guard: Some(false)
+            }
+        );
         assert_eq!(life.sync(true, &[]).cmds, [start(2, &[])]);
         // The late EV_ENDED of the first one, if it comes after all, changes nothing.
         assert_eq!(life.on_ended(1), Step::default());
@@ -642,15 +800,36 @@ mod tests {
     }
 
     fn delivery(version: u32, events: Vec<u32>, anchor: (i32, i32)) -> Delivery {
-        Delivery { hwnd: 0x1234, pid: 99, callback_msg: 0x0401, uid: 7, version, events, anchor }
+        Delivery {
+            hwnd: 0x1234,
+            pid: 99,
+            callback_msg: 0x0401,
+            uid: 7,
+            version,
+            events,
+            anchor,
+        }
     }
 
     #[test]
     fn a_version_0_to_3_callback_carries_the_id_and_the_event() {
         let d = delivery(0, vec![WM_LBUTTONDOWN, WM_LBUTTONUP], (100, 20));
-        assert_eq!(d.messages(), [(0x401, 7, WM_LBUTTONDOWN as isize), (0x401, 7, WM_LBUTTONUP as isize)]);
+        assert_eq!(
+            d.messages(),
+            [
+                (0x401, 7, WM_LBUTTONDOWN as isize),
+                (0x401, 7, WM_LBUTTONUP as isize)
+            ]
+        );
         let d3 = delivery(3, vec![WM_RBUTTONDOWN, WM_RBUTTONUP], (-5, -5));
-        assert_eq!(d3.messages(), [(0x401, 7, WM_RBUTTONDOWN as isize), (0x401, 7, WM_RBUTTONUP as isize)], "the anchor is not sent before version 4");
+        assert_eq!(
+            d3.messages(),
+            [
+                (0x401, 7, WM_RBUTTONDOWN as isize),
+                (0x401, 7, WM_RBUTTONUP as isize)
+            ],
+            "the anchor is not sent before version 4"
+        );
     }
 
     #[test]
@@ -659,7 +838,11 @@ mod tests {
         let (msg, wp, lp) = d.messages()[0];
         assert_eq!(msg, 0x401);
         assert_eq!((wp & 0xFFFF, wp >> 16), (1500, 40), "wParam = the anchor");
-        assert_eq!((lp & 0xFFFF, (lp >> 16) & 0xFFFF), (NIN_SELECT as isize, 7), "lParam = the event and the id");
+        assert_eq!(
+            (lp & 0xFFFF, (lp >> 16) & 0xFFFF),
+            (NIN_SELECT as isize, 7),
+            "lParam = the event and the id"
+        );
         // A monitor left of and above the primary: negative coordinates, 16-bit two's complement.
         let neg = delivery(4, vec![WM_CONTEXTMENU], (-1920, -30));
         let (_, wp, _) = neg.messages()[0];
@@ -668,18 +851,44 @@ mod tests {
     }
 
     #[test]
-    fn a_version_4_click_sends_the_mouse_messages_in_the_version_4_encoding_then_the_documented_event() {
+    fn a_version_4_click_sends_the_mouse_messages_in_the_version_4_encoding_then_the_documented_event(
+    ) {
         let left = delivery(4, click_events(4, Button::Left, false), (1500, 40));
         let m = left.messages();
         assert_eq!(m.len(), 3);
         for (msg, wp, _) in &m {
-            assert_eq!((*msg, wp & 0xFFFF, wp >> 16), (0x401, 1500, 40), "every message carries the anchor");
+            assert_eq!(
+                (*msg, wp & 0xFFFF, wp >> 16),
+                (0x401, 1500, 40),
+                "every message carries the anchor"
+            );
         }
-        let events: Vec<(isize, isize)> = m.iter().map(|(_, _, lp)| (lp & 0xFFFF, (lp >> 16) & 0xFFFF)).collect();
-        assert_eq!(events, [(WM_LBUTTONDOWN as isize, 7), (WM_LBUTTONUP as isize, 7), (NIN_SELECT as isize, 7)]);
+        let events: Vec<(isize, isize)> = m
+            .iter()
+            .map(|(_, _, lp)| (lp & 0xFFFF, (lp >> 16) & 0xFFFF))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (WM_LBUTTONDOWN as isize, 7),
+                (WM_LBUTTONUP as isize, 7),
+                (NIN_SELECT as isize, 7)
+            ]
+        );
         let right = delivery(4, click_events(4, Button::Right, false), (10, 20));
-        let ev: Vec<isize> = right.messages().iter().map(|(_, _, lp)| lp & 0xFFFF).collect();
-        assert_eq!(ev, [WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize, WM_CONTEXTMENU as isize]);
+        let ev: Vec<isize> = right
+            .messages()
+            .iter()
+            .map(|(_, _, lp)| lp & 0xFFFF)
+            .collect();
+        assert_eq!(
+            ev,
+            [
+                WM_RBUTTONDOWN as isize,
+                WM_RBUTTONUP as isize,
+                WM_CONTEXTMENU as isize
+            ]
+        );
         // A key sends no mouse message.
         assert_eq!(key_events(4, Button::Right), [WM_CONTEXTMENU]);
         assert_eq!(key_events(4, Button::Left), [NIN_KEYSELECT]);
@@ -711,7 +920,11 @@ mod tests {
         let d = delivery(4, click_events(4, Button::Right, false), (900, 18));
         let acts = d.acts();
         assert_eq!(acts.len(), 4);
-        assert_eq!(acts[0], Act::Allow(99), "the app's process, before anything is posted");
+        assert_eq!(
+            acts[0],
+            Act::Allow(99),
+            "the app's process, before anything is posted"
+        );
         let events: Vec<isize> = acts[1..]
             .iter()
             .map(|a| match a {
@@ -719,35 +932,100 @@ mod tests {
                 other => panic!("{other:?} after a post"),
             })
             .collect();
-        assert_eq!(events, [WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize, WM_CONTEXTMENU as isize]);
-        assert!(acts[1..].iter().all(|a| matches!(a, Act::Post { msg: 0x401, .. })), "to the icon's callback message");
+        assert_eq!(
+            events,
+            [
+                WM_RBUTTONDOWN as isize,
+                WM_RBUTTONUP as isize,
+                WM_CONTEXTMENU as isize
+            ]
+        );
+        assert!(
+            acts[1..]
+                .iter()
+                .all(|a| matches!(a, Act::Post { msg: 0x401, .. })),
+            "to the icon's callback message"
+        );
         // An old icon: the same order, the id in `wParam`.
         let old = delivery(0, click_events(0, Button::Right, false), (900, 18)).acts();
         assert_eq!(old[0], Act::Allow(99));
-        assert_eq!(old[1], Act::Post { msg: 0x401, wp: 7, lp: WM_RBUTTONDOWN as isize });
-        assert_eq!(old[2], Act::Post { msg: 0x401, wp: 7, lp: WM_RBUTTONUP as isize });
+        assert_eq!(
+            old[1],
+            Act::Post {
+                msg: 0x401,
+                wp: 7,
+                lp: WM_RBUTTONDOWN as isize
+            }
+        );
+        assert_eq!(
+            old[2],
+            Act::Post {
+                msg: 0x401,
+                wp: 7,
+                lp: WM_RBUTTONUP as isize
+            }
+        );
         assert_eq!(old.len(), 3);
         // A key counts as a click; an unknown process gets the wide grant for this click only.
-        assert_eq!(delivery(4, key_events(4, Button::Right), (1, 1)).acts()[0], Act::Allow(99));
-        assert_eq!(Delivery { pid: 0, ..delivery(0, click_events(0, Button::Left, false), (1, 1)) }.acts()[0], Act::AllowAny);
+        assert_eq!(
+            delivery(4, key_events(4, Button::Right), (1, 1)).acts()[0],
+            Act::Allow(99)
+        );
+        assert_eq!(
+            Delivery {
+                pid: 0,
+                ..delivery(0, click_events(0, Button::Left, false), (1, 1))
+            }
+            .acts()[0],
+            Act::AllowAny
+        );
         // A hover posts one message and grants nothing.
-        for events in [vec![WM_MOUSEMOVE], vec![NIN_POPUPOPEN], vec![NIN_POPUPCLOSE]] {
+        for events in [
+            vec![WM_MOUSEMOVE],
+            vec![NIN_POPUPOPEN],
+            vec![NIN_POPUPCLOSE],
+        ] {
             let acts = delivery(4, events, (1, 1)).acts();
-            assert!(acts.len() == 1 && matches!(acts[0], Act::Post { .. }), "{acts:?}");
+            assert!(
+                acts.len() == 1 && matches!(acts[0], Act::Post { .. }),
+                "{acts:?}"
+            );
         }
     }
 
     #[test]
     fn a_posted_message_is_described_with_its_event_name_for_the_log() {
-        assert_eq!(describe(0, 7, WM_RBUTTONUP as isize), "WM_RBUTTONUP(wp 0x7, lp 0x205)");
+        assert_eq!(
+            describe(0, 7, WM_RBUTTONUP as isize),
+            "WM_RBUTTONUP(wp 0x7, lp 0x205)"
+        );
         let (wp, lp) = callback_params(4, WM_CONTEXTMENU, 7, 900, 18);
-        assert_eq!(describe(4, wp, lp), format!("WM_CONTEXTMENU(wp {wp:#x}, lp {lp:#x})"));
-        assert!(describe(4, 0, 0x71234).starts_with("?("), "an event we do not know");
+        assert_eq!(
+            describe(4, wp, lp),
+            format!("WM_CONTEXTMENU(wp {wp:#x}, lp {lp:#x})")
+        );
+        assert!(
+            describe(4, 0, 0x71234).starts_with("?("),
+            "an event we do not know"
+        );
     }
 
     #[test]
     fn nothing_is_posted_without_a_window_or_a_callback_message() {
-        assert_eq!(deliver(&Delivery { hwnd: 0, ..delivery(0, vec![WM_LBUTTONUP], (0, 0)) }), 0);
-        assert_eq!(deliver(&Delivery { callback_msg: 0, ..delivery(0, vec![WM_LBUTTONUP], (0, 0)) }), 0, "NIF_MESSAGE was never set");
+        assert_eq!(
+            deliver(&Delivery {
+                hwnd: 0,
+                ..delivery(0, vec![WM_LBUTTONUP], (0, 0))
+            }),
+            0
+        );
+        assert_eq!(
+            deliver(&Delivery {
+                callback_msg: 0,
+                ..delivery(0, vec![WM_LBUTTONUP], (0, 0))
+            }),
+            0,
+            "NIF_MESSAGE was never set"
+        );
     }
 }

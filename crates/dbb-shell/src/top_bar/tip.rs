@@ -12,18 +12,20 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
         Graphics::Gdi::{
-            CreateFontIndirectW, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, HGDIOBJ,
+            CreateFontIndirectW, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject,
+            DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, HGDIOBJ,
         },
         UI::{
-            HiDpi::SystemParametersInfoForDpi,
             Controls::{
-                InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW,
-                TTM_GETMARGIN, TTM_SETMAXTIPWIDTH, TTM_SETTOOLINFOW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTS_ALWAYSTIP, TTS_NOPREFIX,
-                TTTOOLINFOW,
+                InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW,
+                TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_GETMARGIN, TTM_SETMAXTIPWIDTH,
+                TTM_SETTOOLINFOW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTS_ALWAYSTIP,
+                TTS_NOPREFIX, TTTOOLINFOW,
             },
+            HiDpi::SystemParametersInfoForDpi,
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, SendMessageW, CW_USEDEFAULT, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, WM_GETFONT, WM_SETFONT, WS_EX_TOPMOST,
-                WS_POPUP,
+                CreateWindowExW, DestroyWindow, SendMessageW, CW_USEDEFAULT, NONCLIENTMETRICSW,
+                SPI_GETNONCLIENTMETRICS, WM_GETFONT, WM_SETFONT, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -80,7 +82,10 @@ fn control(owner: HWND) -> Option<HWND> {
     }
     // SAFETY: plain calls on a window made here, for `owner`'s thread; the tool's text is copied by the control.
     unsafe {
-        let init = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_WIN95_CLASSES };
+        let init = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        };
         let _ = InitCommonControlsEx(&init);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST,
@@ -103,7 +108,14 @@ fn control(owner: HWND) -> Option<HWND> {
         .ok()?;
         let mut empty = vec![0u16; 1];
         let info = tool(owner, Some(&mut empty));
-        if SendMessageW(hwnd, TTM_ADDTOOLW, None, Some(LPARAM(&info as *const _ as isize))).0 == 0 {
+        if SendMessageW(
+            hwnd,
+            TTM_ADDTOOLW,
+            None,
+            Some(LPARAM(&info as *const _ as isize)),
+        )
+        .0 == 0
+        {
             // A control without its tool shows nothing: it goes, and the tips with it.
             FAILED.with(|f| f.set(true));
             log::warn!("top bar tip: the tooltip control refused its tool (TTM_ADDTOOLW); icons show no tip");
@@ -123,7 +135,10 @@ fn fit_to_dpi(hwnd: HWND, dpi: u32) {
     if have == dpi {
         return;
     }
-    let mut metrics = NONCLIENTMETRICSW { cbSize: size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
     // SAFETY: plain calls; `metrics` is a live local of the size it says, the font is the control's until it is replaced.
     unsafe {
         let got = SystemParametersInfoForDpi(
@@ -133,13 +148,27 @@ fn fit_to_dpi(hwnd: HWND, dpi: u32) {
             0,
             dpi,
         );
-        let made = if got.is_ok() { CreateFontIndirectW(&metrics.lfStatusFont).0 as isize } else { 0 };
+        let made = if got.is_ok() {
+            CreateFontIndirectW(&metrics.lfStatusFont).0 as isize
+        } else {
+            0
+        };
         // A font that could not be made leaves the old one in the control (and in `LOOK`): it is neither deleted nor lost.
         let font = if made != 0 { made } else { old };
         if made != 0 {
-            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(made as usize)), Some(LPARAM(0)));
+            SendMessageW(
+                hwnd,
+                WM_SETFONT,
+                Some(WPARAM(made as usize)),
+                Some(LPARAM(0)),
+            );
         }
-        SendMessageW(hwnd, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(scaled(MAX_WIDTH, dpi) as isize)));
+        SendMessageW(
+            hwnd,
+            TTM_SETMAXTIPWIDTH,
+            None,
+            Some(LPARAM(scaled(MAX_WIDTH, dpi) as isize)),
+        );
         if made != 0 && old != 0 {
             let _ = DeleteObject(HGDIOBJ(old as *mut _));
         }
@@ -161,11 +190,21 @@ const WINDOW_STYLE_TT: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
 /// message and dereferences null while no tip is active (crash in `comctl32!TTGetTipSize`, dump of 2026-12-06 01:39).
 fn bubble_width(hwnd: HWND, text: &[u16], dpi: u32) -> i32 {
     let mut margin = RECT::default();
-    let mut area = RECT { left: 0, top: 0, right: scaled(MAX_WIDTH, dpi), bottom: 0 };
+    let mut area = RECT {
+        left: 0,
+        top: 0,
+        right: scaled(MAX_WIDTH, dpi),
+        bottom: 0,
+    };
     // SAFETY: plain calls; the DC is released, the font is selected for the measure and put back, `margin`/`area` are live
     // locals, and `wide` is a copy of the text without its nul.
     unsafe {
-        SendMessageW(hwnd, TTM_GETMARGIN, None, Some(LPARAM(&mut margin as *mut _ as isize)));
+        SendMessageW(
+            hwnd,
+            TTM_GETMARGIN,
+            None,
+            Some(LPARAM(&mut margin as *mut _ as isize)),
+        );
         let font = match LOOK.with(Cell::get).1 {
             0 => SendMessageW(hwnd, WM_GETFONT, None, None).0,
             made => made,
@@ -176,7 +215,12 @@ fn bubble_width(hwnd: HWND, text: &[u16], dpi: u32) -> i32 {
         }
         let old = (font != 0).then(|| SelectObject(dc, HGDIOBJ(font as *mut _)));
         let mut wide = text.strip_suffix(&[0]).unwrap_or(text).to_vec();
-        DrawTextW(dc, &mut wide, &mut area, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut area,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
         if let Some(old) = old {
             SelectObject(dc, old);
         }
@@ -223,7 +267,12 @@ pub fn hide(owner: HWND) {
     let info = tool(owner, None);
     // SAFETY: a plain message to our own control; `info` outlives the call.
     unsafe {
-        SendMessageW(HWND(made as *mut _), TTM_TRACKACTIVATE, Some(WPARAM(0)), Some(LPARAM(&info as *const _ as isize)));
+        SendMessageW(
+            HWND(made as *mut _),
+            TTM_TRACKACTIVATE,
+            Some(WPARAM(0)),
+            Some(LPARAM(&info as *const _ as isize)),
+        );
     }
 }
 
@@ -234,7 +283,11 @@ mod tests {
     #[test]
     fn the_label_is_centred_on_the_icon_and_kept_on_the_monitor() {
         assert_eq!(left_of(1000, 200, 0, 1920), 900, "centred");
-        assert_eq!(left_of(50, 200, 0, 1920), 0, "near the left edge it slides in");
+        assert_eq!(
+            left_of(50, 200, 0, 1920),
+            0,
+            "near the left edge it slides in"
+        );
         assert_eq!(left_of(1900, 200, 0, 1920), 1720, "near the right edge too");
         // A monitor left of the primary: negative coordinates work the same.
         assert_eq!(left_of(-100, 200, -1920, 0), -200);
@@ -247,7 +300,11 @@ mod tests {
     fn the_tool_has_the_size_a_version_5_control_accepts_and_the_width_scales_with_the_dpi() {
         // `lpReserved` is the last field: the version 5 size is the struct up to it, and smaller than the full struct.
         assert!((TOOLINFO_SIZE as usize) < size_of::<TTTOOLINFOW>());
-        assert_eq!(TOOLINFO_SIZE as usize % size_of::<usize>(), 0, "a whole number of pointer fields");
+        assert_eq!(
+            TOOLINFO_SIZE as usize % size_of::<usize>(),
+            0,
+            "a whole number of pointer fields"
+        );
         assert_eq!(scaled(480, 96), 480);
         assert_eq!(scaled(480, 192), 960);
         assert_eq!(scaled(480, 0), 480, "no dpi: 96");
@@ -257,6 +314,10 @@ mod tests {
     fn the_label_is_the_text_plus_margins_and_borders() {
         assert_eq!(width_of(100, 8), 110);
         assert_eq!(width_of(0, 0), 2);
-        assert_eq!(width_of(-5, -3), 2, "a failed measure never makes it negative");
+        assert_eq!(
+            width_of(-5, -3),
+            2,
+            "a failed measure never makes it negative"
+        );
     }
 }

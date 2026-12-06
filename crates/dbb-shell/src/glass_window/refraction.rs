@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 use dbb_glass::{scheme::mean_luma, GlassParams, SchemeMode, SchemeState, Shape};
 use dbb_win::{
     backdrop::{
-        BackdropFrame, BackdropSource, Decision, FrameCap, HideMode, MirrorOptions, Rect, Region, SourceContext,
-        ThumbnailMirror, Wake,
+        BackdropFrame, BackdropSource, Decision, FrameCap, HideMode, MirrorOptions, Rect, Region,
+        SourceContext, ThumbnailMirror, Wake,
     },
     monitor::MonitorInfo,
 };
@@ -93,7 +93,10 @@ pub struct Throttle {
 impl Throttle {
     /// At most `fps` actions per second; 0 means no limit.
     pub fn new(fps: u32) -> Self {
-        Self { cap: FrameCap::new(fps), waiting: None }
+        Self {
+            cap: FrameCap::new(fps),
+            waiting: None,
+        }
     }
 
     /// Something wants to run at `now`.
@@ -182,7 +185,9 @@ impl Animating {
     /// The deferred draw is due at `now` and nothing presented it: `true` once, then the caller draws. While the
     /// animation still runs (its frames push `until` forward) the draw is deferred again instead.
     fn take_due(&mut self, now: Instant) -> bool {
-        let Some(due) = self.draw_due else { return false };
+        let Some(due) = self.draw_due else {
+            return false;
+        };
         if now + SLACK < due {
             return false;
         }
@@ -219,7 +224,11 @@ fn pin_size(p: &PieceData) -> [f32; 2] {
 pub(super) fn piece_params(look: &Look, p: &PieceData, dpi: u32, room: i32) -> Option<GlassParams> {
     let (sigma, decimation) = pinned_blur(look, pin_size(p), p.radius, dpi);
     let size = [p.rect.w, p.rect.h];
-    let params = if p.flat { flat_glass_params(look, size, p.radius, dpi, room) } else { glass_params(look, size, p.radius, dpi, room) };
+    let params = if p.flat {
+        flat_glass_params(look, size, p.radius, dpi, room)
+    } else {
+        glass_params(look, size, p.radius, dpi, room)
+    };
     params.map(|g| g.with_blur(sigma, decimation))
 }
 
@@ -234,7 +243,11 @@ pub(super) fn reserve_of(look: &Look, p: &PieceData, dpi: u32, room: i32) -> Opt
 
 /// How far the backdrop must reach beyond the window for every piece: the draw margin of the largest glass plus what its
 /// blur reads beyond the draw rect. 0 without glass.
-pub(super) fn reach_px<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a PieceData>, dpi: u32) -> u32 {
+pub(super) fn reach_px<'a>(
+    look: &Look,
+    pieces: impl IntoIterator<Item = &'a PieceData>,
+    dpi: u32,
+) -> u32 {
     pieces
         .into_iter()
         .filter_map(|p| {
@@ -244,7 +257,9 @@ pub(super) fn reach_px<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a Pie
             }
             let (sigma, decimation) = pinned_blur(look, big, p.radius, dpi);
             let base = base_params(look, big, p.radius, dpi);
-            let r = if p.flat { flatten(base) } else { base }.with_blur(sigma, decimation).resolve();
+            let r = if p.flat { flatten(base) } else { base }
+                .with_blur(sigma, decimation)
+                .resolve();
             Some(r.margin + r.blur_reach_px())
         })
         .max()
@@ -253,7 +268,11 @@ pub(super) fn reach_px<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a Pie
 
 /// [`reach_px`] rounded up to a multiple of [`GROW_STEP`]: how many pixels the window grows on every side to make the
 /// region the source delivers. 0 only without glass.
-pub(super) fn grow_for<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a PieceData>, dpi: u32) -> u32 {
+pub(super) fn grow_for<'a>(
+    look: &Look,
+    pieces: impl IntoIterator<Item = &'a PieceData>,
+    dpi: u32,
+) -> u32 {
     let reach = reach_px(look, pieces, dpi);
     if reach == 0 {
         return 0;
@@ -273,10 +292,18 @@ fn has_glass(pieces: &[PieceData], keep: Option<&PieceData>) -> bool {
 fn luma_pieces(pieces: &[PieceData]) -> impl Iterator<Item = &PieceData> {
     let usable = |p: &PieceData| p.rect.w >= 1.0 && p.rect.h >= 1.0;
     let inside = |p: &PieceData, q: &PieceData| {
-        let (a, b) = (super::look::Snapped::of(p.rect), super::look::Snapped::of(q.rect));
-        a.left >= b.left && a.top >= b.top && a.left + a.w <= b.left + b.w && a.top + a.h <= b.top + b.h
+        let (a, b) = (
+            super::look::Snapped::of(p.rect),
+            super::look::Snapped::of(q.rect),
+        );
+        a.left >= b.left
+            && a.top >= b.top
+            && a.left + a.w <= b.left + b.w
+            && a.top + a.h <= b.top + b.h
     };
-    pieces.iter().filter(move |p| usable(p) && (p.flat || !pieces.iter().any(|q| q.flat && usable(q) && inside(p, q))))
+    pieces.iter().filter(move |p| {
+        usable(p) && (p.flat || !pieces.iter().any(|q| q.flat && usable(q) && inside(p, q)))
+    })
 }
 
 /// The region of the virtual desktop for a window rectangle grown by `grow` on every side.
@@ -295,14 +322,23 @@ pub fn region_of(window: Rect, grow: u32) -> Region {
 /// (the title bars and tab strips of maximised windows, which the blur would reach) is the repeated last row: it is
 /// neither copied nor looked at by the pixel gate, so a change there does not wake the bar.
 pub fn clamp_to_strip(monitor: MonitorInfo, window: Rect) -> MonitorInfo {
-    let bottom = window.bottom.clamp(monitor.y, monitor.y.saturating_add(monitor.h as i32));
-    MonitorInfo { h: (bottom - monitor.y) as u32, ..monitor }
+    let bottom = window
+        .bottom
+        .clamp(monitor.y, monitor.y.saturating_add(monitor.h as i32));
+    MonitorInfo {
+        h: (bottom - monitor.y) as u32,
+        ..monitor
+    }
 }
 
 /// One compositor frame of a display with `refresh_hz` (60 when it is not known, never slower than 30), plus 2 ms: how
 /// long the DWM sprites and the overlay wait for each other at a hand-over (docs/shell-design.md 5.4).
 pub fn frame_delay_for(refresh_hz: u32) -> Duration {
-    let hz = if refresh_hz == 0 { 60 } else { refresh_hz.max(30) };
+    let hz = if refresh_hz == 0 {
+        60
+    } else {
+        refresh_hz.max(30)
+    };
     Duration::from_micros(1_000_000 / u64::from(hz) + 2_000)
 }
 
@@ -595,7 +631,11 @@ impl GlassWindow {
     /// The monitor the source is made for: the window's, cut to the strip for a top bar.
     fn source_monitor_for(&self) -> Option<MonitorInfo> {
         let m = self.refraction.monitor?;
-        Some(if self.refraction.strip_only { clamp_to_strip(m, self.rect) } else { m })
+        Some(if self.refraction.strip_only {
+            clamp_to_strip(m, self.rect)
+        } else {
+            m
+        })
     }
 
     /// Makes a running source again when the monitor it was started for is not the one wanted now. Without a monitor
@@ -603,8 +643,14 @@ impl GlassWindow {
     /// made again for it: stopped without a failure, started at once when still wanted.
     fn restart_for_monitor(&mut self) {
         let wanted = self.source_monitor_for();
-        if self.refraction.source.is_some() && self.refraction.source_monitor != wanted && wanted.is_some() {
-            log::info!("refraction {:#x}: the monitor changed, the source starts again", self.hwnd());
+        if self.refraction.source.is_some()
+            && self.refraction.source_monitor != wanted
+            && wanted.is_some()
+        {
+            log::info!(
+                "refraction {:#x}: the monitor changed, the source starts again",
+                self.hwnd()
+            );
             let now = Instant::now();
             let actions = self.refraction.machine.restart(now);
             self.run(actions, now);
@@ -654,7 +700,9 @@ impl GlassWindow {
         if !self.poll_source_start(now) {
             return;
         }
-        let Some(source) = self.refraction.source.as_ref() else { return };
+        let Some(source) = self.refraction.source.as_ref() else {
+            return;
+        };
         if source.counters().is_closed() {
             log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
             let actions = self.refraction.machine.fail(Failure::CaptureClosed);
@@ -680,7 +728,9 @@ impl GlassWindow {
 
     /// Adopts what the source's start worker made. `false` when the start failed (the source is stopped, option B stays).
     fn poll_source_start(&mut self, now: Instant) -> bool {
-        let Some(source) = self.refraction.source.as_mut() else { return true };
+        let Some(source) = self.refraction.source.as_mut() else {
+            return true;
+        };
         let polled = source.poll_start();
         let again = source.is_starting();
         match polled {
@@ -705,7 +755,12 @@ impl GlassWindow {
 
     /// A start, a resume or a new region size made the source start a worker: the first-frame wait is for it.
     fn note_worker(&mut self, now: Instant) {
-        if self.refraction.source.as_ref().is_some_and(ThumbnailMirror::is_starting) {
+        if self
+            .refraction
+            .source
+            .as_ref()
+            .is_some_and(ThumbnailMirror::is_starting)
+        {
             self.refraction.machine.worker_started(now);
         }
     }
@@ -718,7 +773,10 @@ impl GlassWindow {
         }
         let actions = self.refraction.machine.tick(now);
         if !actions.is_empty() {
-            log::warn!("refraction {:#x}: no frame from the source in time; option B stays", self.hwnd());
+            log::warn!(
+                "refraction {:#x}: no frame from the source in time; option B stays",
+                self.hwnd()
+            );
             self.run(actions, now);
         }
         if self.refraction.pace.take_due(now) {
@@ -755,7 +813,11 @@ impl GlassWindow {
         let now = Instant::now();
         let r = &self.refraction;
         let has_glass = has_glass(&self.content.pieces, self.keep.as_ref());
-        let inputs = r.inputs(has_glass, self.look.paint == super::look::Paint::Glass, self.render.is_some());
+        let inputs = r.inputs(
+            has_glass,
+            self.look.paint == super::look::Paint::Glass,
+            self.render.is_some(),
+        );
         if inputs != r.machine.inputs() {
             let actions = self.refraction.machine.set_inputs(inputs, now);
             self.run(actions, now);
@@ -765,7 +827,11 @@ impl GlassWindow {
 
     /// The growth of the region for the pieces now, and for the piece the window keeps its source for (`keep_glass`).
     fn grow_now(&self) -> u32 {
-        grow_for(&self.look, self.content.pieces.iter().chain(self.keep.as_ref()), self.dpi)
+        grow_for(
+            &self.look,
+            self.content.pieces.iter().chain(self.keep.as_ref()),
+            self.dpi,
+        )
     }
 
     /// The region the source should deliver now, from the window and the pieces; `None` without a source.
@@ -785,17 +851,26 @@ impl GlassWindow {
         }
         // A top bar that changed height: the strip the source treats as the backdrop changed with it.
         self.restart_for_monitor();
-        let Some((region, grow)) = self.wanted_region() else { return };
-        let Some(old) = self.refraction.region else { return };
+        let Some((region, grow)) = self.wanted_region() else {
+            return;
+        };
+        let Some(old) = self.refraction.region else {
+            return;
+        };
         if old == region {
             return;
         }
         let resized = (old.w, old.h) != (region.w, region.h);
         self.refraction.region = Some(region);
         self.refraction.grow = grow;
-        let Some(source) = self.refraction.source.as_mut() else { return };
+        let Some(source) = self.refraction.source.as_mut() else {
+            return;
+        };
         if let Err(e) = source.set_region(region) {
-            log::warn!("refraction {:#x}: the source cannot follow the window: {e}", self.hwnd());
+            log::warn!(
+                "refraction {:#x}: the source cannot follow the window: {e}",
+                self.hwnd()
+            );
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
@@ -852,7 +927,8 @@ impl GlassWindow {
 
     /// Makes the mirror under this window and starts it; the window keeps showing option B.
     fn start_source(&mut self, now: Instant) {
-        let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref()) else {
+        let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref())
+        else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
@@ -870,7 +946,10 @@ impl GlassWindow {
             // one frame in five (LB2, `dbb_win::backdrop::feed`), and one longer than it beats against the display
             // (1/60 s on a 120 or 144 Hz monitor delivered about 48 fps). The 60 fps pace is `pace` (`FrameCap`); the
             // frames the source delivers beyond it coalesce in its mailbox and share one wake-up.
-            options: MirrorOptions { skip_own_process: self.refraction.popup, ..MirrorOptions::default() },
+            options: MirrorOptions {
+                skip_own_process: self.refraction.popup,
+                ..MirrorOptions::default()
+            },
             tap: None,
         };
         let mut mirror = ThumbnailMirror::new();
@@ -878,10 +957,18 @@ impl GlassWindow {
         // worker, which wakes the app when it is done (`poll_source_start`). The first-frame deadline covers a worker
         // that never answers.
         let hwnd = self.hwnd();
-        let started = crate::trace::timed_with(|| format!("refraction {hwnd:#x}: source start (UI thread)"), || mirror.start_async(&ctx, region));
+        let started = crate::trace::timed_with(
+            || format!("refraction {hwnd:#x}: source start (UI thread)"),
+            || mirror.start_async(&ctx, region),
+        );
         match started {
             Ok(()) => {
-                log::info!("refraction {:#x}: source starting, region {}x{} (grow {grow})", self.hwnd(), region.w, region.h);
+                log::info!(
+                    "refraction {:#x}: source starting, region {}x{} (grow {grow})",
+                    self.hwnd(),
+                    region.w,
+                    region.h
+                );
                 self.refraction.source = Some(mirror);
                 self.refraction.source_monitor = Some(monitor);
                 self.refraction.region = Some(region);
@@ -909,14 +996,22 @@ impl GlassWindow {
         };
         if let Some((region, grow)) = wanted {
             if let Err(e) = source.set_region(region) {
-                log::warn!("refraction {:#x}: the source cannot follow the window: {e}", self.hwnd());
+                log::warn!(
+                    "refraction {:#x}: the source cannot follow the window: {e}",
+                    self.hwnd()
+                );
             }
             self.refraction.region = Some(region);
             self.refraction.grow = grow;
         }
-        let Some(source) = self.refraction.source.as_mut() else { return };
+        let Some(source) = self.refraction.source.as_mut() else {
+            return;
+        };
         if let Err(e) = source.resume() {
-            log::warn!("refraction {:#x}: the source did not resume: {e}", self.hwnd());
+            log::warn!(
+                "refraction {:#x}: the source did not resume: {e}",
+                self.hwnd()
+            );
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
@@ -927,10 +1022,15 @@ impl GlassWindow {
     /// What the source counted, for the log when it ends. Which windows were behind the glass is not logged at info
     /// (class names and rectangles say what the user was doing): [`describe_windows`](Self::describe_windows) at debug.
     fn describe_source(&self) -> String {
-        let Some(source) = self.refraction.source.as_ref() else { return String::new() };
+        let Some(source) = self.refraction.source.as_ref() else {
+            return String::new();
+        };
         let c = source.counters();
         let o = std::sync::atomic::Ordering::Relaxed;
-        let behind = source.tracker().and_then(|t| t.last_list.lock().ok().map(|list| list.len())).unwrap_or(0);
+        let behind = source
+            .tracker()
+            .and_then(|t| t.last_list.lock().ok().map(|list| list.len()))
+            .unwrap_or(0);
         format!(
             "os frames {}, published {}, clean {} (same pixels {}, {} unchecked), skipped {}, size mismatches {}; drawn {}, stale {}; {behind} windows behind",
             c.os_frames.load(o),
@@ -955,7 +1055,17 @@ impl GlassWindow {
             .and_then(|t| {
                 t.last_list.lock().ok().map(|list| {
                     list.iter()
-                        .map(|w| format!("{:#x} {} {}x{} at {},{}", w.hwnd, class_name(w.hwnd), w.rect.width(), w.rect.height(), w.rect.left, w.rect.top))
+                        .map(|w| {
+                            format!(
+                                "{:#x} {} {}x{} at {},{}",
+                                w.hwnd,
+                                class_name(w.hwnd),
+                                w.rect.width(),
+                                w.rect.height(),
+                                w.rect.left,
+                                w.rect.top
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("; ")
                 })
@@ -966,9 +1076,17 @@ impl GlassWindow {
     /// Destroys the source: its windows, its threads, its sessions. The window is already option B (or never left it).
     pub(super) fn stop_source(&mut self) {
         if self.refraction.source.is_some() {
-            log::info!("refraction {:#x}: source stops: {}", self.hwnd(), self.describe_source());
+            log::info!(
+                "refraction {:#x}: source stops: {}",
+                self.hwnd(),
+                self.describe_source()
+            );
             if log::log_enabled!(log::Level::Debug) {
-                log::debug!("refraction {:#x}: windows behind: [{}]", self.hwnd(), self.describe_windows());
+                log::debug!(
+                    "refraction {:#x}: windows behind: [{}]",
+                    self.hwnd(),
+                    self.describe_windows()
+                );
             }
         }
         if let Some(mut source) = self.refraction.source.take() {
@@ -994,7 +1112,14 @@ impl GlassWindow {
     /// Takes the newest frame of the source and draws it (or keeps it for the hand-over). A frame of another region than
     /// the current one is stale (the window moved after it was captured) and is dropped.
     fn take_and_draw(&mut self, now: Instant) {
-        let Some(frame) = self.refraction.source.as_mut().and_then(BackdropSource::take) else { return };
+        let Some(frame) = self
+            .refraction
+            .source
+            .as_mut()
+            .and_then(BackdropSource::take)
+        else {
+            return;
+        };
         if self.refraction.region != Some(frame.region) {
             self.refraction.stats.stale += 1;
             self.drop_source_frame();
@@ -1047,9 +1172,13 @@ impl GlassWindow {
     /// presented. With an automatic scheme the first luma is read first (a few milliseconds, never waited for), so the
     /// frame has the right scheme at once. The sprites go one compositor frame after that frame ([`hide_sprites`]).
     fn hand_over(&mut self, now: Instant) {
-        let Some(frame) = self.refraction.first.take() else { return };
+        let Some(frame) = self.refraction.first.take() else {
+            return;
+        };
         let grow = self.refraction.grow;
-        let Some(render) = self.render.as_mut() else { return };
+        let Some(render) = self.render.as_mut() else {
+            return;
+        };
         render.enter_refraction(grow);
         if !render.upload(frame) {
             let actions = self.refraction.machine.fail(Failure::SourceError);
@@ -1150,7 +1279,9 @@ impl GlassWindow {
         if !self.look.scheme_auto || !self.refraction.machine.is_live() {
             return false;
         }
-        let Some(render) = self.render.as_mut() else { return false };
+        let Some(render) = self.render.as_mut() else {
+            return false;
+        };
         let grow = self.refraction.grow as i32;
         let (mut rects, mut shapes) = (Vec::new(), Vec::new());
         for p in luma_pieces(&self.content.pieces) {
@@ -1159,7 +1290,14 @@ impl GlassWindow {
                 continue;
             }
             rects.push([s.left + grow, s.top + grow, s.w, s.h]);
-            shapes.push(([s.w as u32, s.h as u32], Shape { half_w: s.w as f32 / 2.0, half_h: s.h as f32 / 2.0, radius: p.radius }));
+            shapes.push((
+                [s.w as u32, s.h as u32],
+                Shape {
+                    half_w: s.w as f32 / 2.0,
+                    half_h: s.h as f32 / 2.0,
+                    radius: p.radius,
+                },
+            ));
         }
         if !render.start_readback(&rects) {
             return false;
@@ -1185,7 +1323,9 @@ impl GlassWindow {
             ReadState::Waiting => {
                 self.refraction.read_polls += 1;
                 if self.refraction.read_polls >= READ_POLLS_MAX {
-                    log::debug!("refraction {hwnd:#x}: a luma read did not finish in time; dropped");
+                    log::debug!(
+                        "refraction {hwnd:#x}: a luma read did not finish in time; dropped"
+                    );
                     render.abandon_readback();
                     self.finish_first();
                 } else {
@@ -1198,12 +1338,18 @@ impl GlassWindow {
                 let samples: Vec<(f32, f32)> = bgra
                     .iter()
                     .zip(&shapes)
-                    .filter_map(|(px, (size, shape))| mean_luma(px, *size, *shape).map(|l| (l, (size[0] * size[1]) as f32)))
+                    .filter_map(|(px, (size, shape))| {
+                        mean_luma(px, *size, *shape).map(|l| (l, (size[0] * size[1]) as f32))
+                    })
                     .collect();
                 if let Some(luma) = combine_luma(&samples) {
                     self.refraction.scheme.measure(luma);
                     if self.refraction.scheme.retarget(SchemeMode::Auto, now) {
-                        self.refraction.fade_due = self.refraction.scheme.animating().then_some(now + FADE_STEP);
+                        self.refraction.fade_due = self
+                            .refraction
+                            .scheme
+                            .animating()
+                            .then_some(now + FADE_STEP);
                         self.apply_scheme();
                     }
                 }
@@ -1234,7 +1380,11 @@ impl GlassWindow {
     /// One step of a scheme cross-fade.
     fn step_fade(&mut self, now: Instant) {
         self.refraction.scheme.advance(now);
-        self.refraction.fade_due = self.refraction.scheme.animating().then_some(now + FADE_STEP);
+        self.refraction.fade_due = self
+            .refraction
+            .scheme
+            .animating()
+            .then_some(now + FADE_STEP);
         self.apply_scheme();
         // A step that moved the look is followed by the owner's repaint (`take_look_changed`), which draws the frame: this
         // one would be a second present for the same step. A step that moved nothing has nothing to draw either way.
@@ -1269,11 +1419,27 @@ mod tests {
     }
 
     fn piece(w: f32, h: f32, bounds: Option<RectF>) -> PieceData {
-        PieceData { rect: RectF { x: 10.0, y: 9.0, w, h }, radius: h * 0.34, bounds, flat: false, reads_backdrop: false }
+        PieceData {
+            rect: RectF {
+                x: 10.0,
+                y: 9.0,
+                w,
+                h,
+            },
+            radius: h * 0.34,
+            bounds,
+            flat: false,
+            reads_backdrop: false,
+        }
     }
 
     fn dock_bounds(w: f32, h: f32) -> RectF {
-        RectF { x: 0.0, y: 9.0, w, h }
+        RectF {
+            x: 0.0,
+            y: 9.0,
+            w,
+            h,
+        }
     }
 
     // pacing
@@ -1294,7 +1460,11 @@ mod tests {
         assert!(!t.due(at(8, t0)));
         assert!(t.due(t0 + interval));
         t.done(t0 + interval);
-        assert_eq!(t.deadline(), None, "the timer exists only while a frame waits");
+        assert_eq!(
+            t.deadline(),
+            None,
+            "the timer exists only while a frame waits"
+        );
         // A wake-up long after: drawn at once.
         assert_eq!(t.request(at(1000, t0)), Go::Now);
     }
@@ -1304,7 +1474,9 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Throttle::new(FPS_CAP);
         t.done(t0);
-        let Go::Later(d) = t.request(at(1, t0)) else { panic!("waits") };
+        let Go::Later(d) = t.request(at(1, t0)) else {
+            panic!("waits")
+        };
         assert!(t.due(d - Duration::from_micros(400)));
         assert!(!t.due(d - Duration::from_millis(2)));
     }
@@ -1347,11 +1519,17 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Throttle::new(FPS_CAP);
         t.done(t0);
-        let Go::Later(d) = t.request(at(2, t0)) else { panic!("waits") };
+        let Go::Later(d) = t.request(at(2, t0)) else {
+            panic!("waits")
+        };
         assert!(!t.take_due(at(5, t0)), "not due yet: it keeps waiting");
         assert_eq!(t.deadline(), Some(d));
         assert!(t.take_due(d), "due");
-        assert_eq!(t.deadline(), None, "taken even if the frame turns out to be gone: the timer is not re-armed in the past");
+        assert_eq!(
+            t.deadline(),
+            None,
+            "taken even if the frame turns out to be gone: the timer is not re-armed in the past"
+        );
         assert!(!t.take_due(d), "once");
     }
 
@@ -1387,11 +1565,20 @@ mod tests {
     #[test]
     fn the_earliest_of_the_waiting_deadlines_is_the_one_the_timer_is_set_for() {
         let t0 = Instant::now();
-        let mut r = Refraction { fade_due: Some(t0 + Duration::from_millis(30)), ..Refraction::default() };
+        let mut r = Refraction {
+            fade_due: Some(t0 + Duration::from_millis(30)),
+            ..Refraction::default()
+        };
         assert_eq!(r.deadline(), Some(t0 + Duration::from_millis(30)));
         r.pace.done(t0);
-        let Go::Later(d) = r.pace.request(t0 + Duration::from_millis(2)) else { panic!("waits") };
-        assert_eq!(r.deadline(), Some(d), "the frame cap is sooner than the fade");
+        let Go::Later(d) = r.pace.request(t0 + Duration::from_millis(2)) else {
+            panic!("waits")
+        };
+        assert_eq!(
+            r.deadline(),
+            Some(d),
+            "the frame cap is sooner than the fade"
+        );
         r.pace.cancel();
         r.fade_due = None;
         assert_eq!(r.deadline(), None);
@@ -1401,11 +1588,24 @@ mod tests {
     fn a_start_that_waits_for_its_first_frame_owes_a_deadline() {
         let t0 = Instant::now();
         let mut r = Refraction::default();
-        let on = Inputs { setting: true, has_glass: true, env_ok: true, fullscreen: false, ready: true };
+        let on = Inputs {
+            setting: true,
+            has_glass: true,
+            env_ok: true,
+            fullscreen: false,
+            ready: true,
+        };
         assert_eq!(r.machine.set_inputs(on, t0), vec![Action::StartSource]);
-        assert_eq!(r.deadline(), Some(t0 + super::super::mode::FIRST_FRAME_DEADLINE));
+        assert_eq!(
+            r.deadline(),
+            Some(t0 + super::super::mode::FIRST_FRAME_DEADLINE)
+        );
         r.machine.first_frame();
-        assert_eq!(r.deadline(), None, "a live window with nothing changing behind it sleeps: 0 frames, 0 wake-ups");
+        assert_eq!(
+            r.deadline(),
+            None,
+            "a live window with nothing changing behind it sleeps: 0 frames, 0 wake-ups"
+        );
     }
 
     #[test]
@@ -1418,7 +1618,11 @@ mod tests {
         r.leave_due = Some(ms(20));
         assert_eq!(r.deadline(), Some(ms(20)));
         r.read_due = Some(ms(5));
-        assert_eq!(r.deadline(), Some(ms(5)), "the luma read is looked at first");
+        assert_eq!(
+            r.deadline(),
+            Some(ms(5)),
+            "the luma read is looked at first"
+        );
         r.read_due = None;
         r.leave_due = None;
         r.hide_due = None;
@@ -1431,15 +1635,34 @@ mod tests {
         let mut r = Refraction::default();
         let frame = frame_delay_for(120);
         assert!(!r.schedule_hide(t0, frame), "option B: nothing to hide");
-        let on = Inputs { setting: true, has_glass: true, env_ok: true, fullscreen: false, ready: true };
+        let on = Inputs {
+            setting: true,
+            has_glass: true,
+            env_ok: true,
+            fullscreen: false,
+            ready: true,
+        };
         r.machine.set_inputs(on, t0);
-        assert!(!r.schedule_hide(t0, frame), "starting: option B still shows");
+        assert!(
+            !r.schedule_hide(t0, frame),
+            "starting: option B still shows"
+        );
         r.machine.first_frame();
         assert!(r.schedule_hide(t0, frame));
         assert_eq!(r.deadline(), Some(t0 + frame));
-        assert!(!r.hides_sprites(), "not before the deadline: the sprites stay for the frame");
-        assert!(!r.schedule_hide(t0 + Duration::from_millis(3), frame), "once");
-        assert_eq!(r.deadline(), Some(t0 + frame), "the later frames do not push it back");
+        assert!(
+            !r.hides_sprites(),
+            "not before the deadline: the sprites stay for the frame"
+        );
+        assert!(
+            !r.schedule_hide(t0 + Duration::from_millis(3), frame),
+            "once"
+        );
+        assert_eq!(
+            r.deadline(),
+            Some(t0 + frame),
+            "the later frames do not push it back"
+        );
         r.hide_due = None;
         r.set_shown(true);
         assert!(r.hides_sprites());
@@ -1451,7 +1674,11 @@ mod tests {
         assert_eq!(frame_delay_for(60), Duration::from_micros(16_666 + 2_000));
         assert_eq!(frame_delay_for(240), Duration::from_micros(4_166 + 2_000));
         assert_eq!(frame_delay_for(0), frame_delay_for(60), "unknown: 60 Hz");
-        assert_eq!(frame_delay_for(10), frame_delay_for(30), "never longer than a 30 Hz frame");
+        assert_eq!(
+            frame_delay_for(10),
+            frame_delay_for(30),
+            "never longer than a 30 Hz frame"
+        );
     }
 
     // dock animation and backdrop frames
@@ -1465,7 +1692,11 @@ mod tests {
         a.set(true, t0);
         assert!(a.defers(at(5, t0)), "rides on the animation's next frame");
         let due = t0 + ANIMATION_FRAME_GRACE;
-        assert_eq!(a.deadline(), Some(due), "the draw is owed when the grace ends: the timer is armed for it");
+        assert_eq!(
+            a.deadline(),
+            Some(due),
+            "the draw is owed when the grace ends: the timer is armed for it"
+        );
         // The animator was cancelled outside a frame: no tick, no `set` again.
         assert!(!a.take_due(at(20, t0)), "not due yet");
         assert!(a.take_due(due), "due: draw the waiting frame");
@@ -1481,13 +1712,19 @@ mod tests {
         assert!(a.defers(at(10, t0)));
         // The animation ticks again before the deadline: the grace moves on, the draw with it.
         a.set(true, at(40, t0));
-        assert!(!a.take_due(t0 + ANIMATION_FRAME_GRACE), "the animation still runs: its tick presents");
+        assert!(
+            !a.take_due(t0 + ANIMATION_FRAME_GRACE),
+            "the animation still runs: its tick presents"
+        );
         assert_eq!(a.deadline(), Some(at(40, t0) + ANIMATION_FRAME_GRACE));
         // The animation ends: what it did not present is still owed.
         a.set(false, at(60, t0));
         assert!(a.deadline().is_some());
         assert!(a.take_due(at(40, t0) + ANIMATION_FRAME_GRACE));
-        assert!(!a.defers(at(200, t0)), "after the end a frame is drawn at once");
+        assert!(
+            !a.defers(at(200, t0)),
+            "after the end a frame is drawn at once"
+        );
     }
 
     #[test]
@@ -1506,8 +1743,14 @@ mod tests {
         let mut r = Refraction::default();
         assert!(!r.blocks_present());
         r.first_waits = true;
-        assert!(r.blocks_present(), "a draw before the luma would show the old scheme, then again");
-        assert!(r.release_first(), "the luma is done: the first frame is presented now");
+        assert!(
+            r.blocks_present(),
+            "a draw before the luma would show the old scheme, then again"
+        );
+        assert!(
+            r.release_first(),
+            "the luma is done: the first frame is presented now"
+        );
         assert!(!r.blocks_present());
         assert!(!r.release_first(), "once: no second 'live'");
     }
@@ -1520,11 +1763,21 @@ mod tests {
         let big = piece(520.0, 60.0, Some(dock_bounds(520.0, 60.0)));
         let (sigma, dec) = pinned_blur(&look, [520.0, 60.0], big.radius, 96);
         // The glass at rest is narrower; its height is the same, but also try a glass whose height changes.
-        for (w, h) in [(300.0, 60.0), (410.0, 60.0), (520.0, 60.0), (480.0, 52.0), (500.0, 44.0)] {
+        for (w, h) in [
+            (300.0, 60.0),
+            (410.0, 60.0),
+            (520.0, 60.0),
+            (480.0, 52.0),
+            (500.0, 44.0),
+        ] {
             let p = piece(w, h, big.bounds);
             let g = piece_params(&look, &p, 96, 40).expect("fits");
             let r = g.resolve();
-            assert!((r.sigma_px - sigma).abs() < 1e-3, "{w}x{h}: sigma {} vs {sigma}", r.sigma_px);
+            assert!(
+                (r.sigma_px - sigma).abs() < 1e-3,
+                "{w}x{h}: sigma {} vs {sigma}",
+                r.sigma_px
+            );
             assert_eq!(r.decimation, dec, "{w}x{h}");
         }
     }
@@ -1532,9 +1785,16 @@ mod tests {
     #[test]
     fn without_pinning_the_blur_follows_the_size_which_is_what_pinning_prevents() {
         let look = Look::default();
-        let a = base_params(&look, [300.0, 60.0], 20.0, 96).resolve().sigma_px;
-        let b = base_params(&look, [300.0, 44.0], 20.0, 96).resolve().sigma_px;
-        assert!((a - b).abs() > 0.01, "the resolved sigma follows the height: {a} vs {b}");
+        let a = base_params(&look, [300.0, 60.0], 20.0, 96)
+            .resolve()
+            .sigma_px;
+        let b = base_params(&look, [300.0, 44.0], 20.0, 96)
+            .resolve()
+            .sigma_px;
+        assert!(
+            (a - b).abs() > 0.01,
+            "the resolved sigma follows the height: {a} vs {b}"
+        );
     }
 
     #[test]
@@ -1542,10 +1802,17 @@ mod tests {
         let look = Look::default();
         let p = piece(300.0, 60.0, Some(dock_bounds(520.0, 60.0)));
         let res = reserve_of(&look, &p, 96, 40).expect("bounds give a reserve");
-        let at_bounds = piece_params(&look, &piece(520.0, 60.0, p.bounds), 96, 40).unwrap().resolve().draw_size;
+        let at_bounds = piece_params(&look, &piece(520.0, 60.0, p.bounds), 96, 40)
+            .unwrap()
+            .resolve()
+            .draw_size;
         assert_eq!(res, at_bounds);
         assert!(res[0] >= 520, "{res:?}");
-        assert_eq!(reserve_of(&look, &piece(300.0, 60.0, None), 96, 40), None, "no bounds, no reserve");
+        assert_eq!(
+            reserve_of(&look, &piece(300.0, 60.0, None), 96, 40),
+            None,
+            "no bounds, no reserve"
+        );
     }
 
     #[test]
@@ -1553,37 +1820,83 @@ mod tests {
         let look = Look::default();
         let p = piece(300.0, 60.0, Some(dock_bounds(520.0, 60.0)));
         let reach = reach_px(&look, std::slice::from_ref(&p), 96);
-        let g = piece_params(&look, &piece(520.0, 60.0, p.bounds), 96, 40).unwrap().resolve();
+        let g = piece_params(&look, &piece(520.0, 60.0, p.bounds), 96, 40)
+            .unwrap()
+            .resolve();
         assert_eq!(reach, g.margin + g.blur_reach_px());
         let grow = grow_for(&look, std::slice::from_ref(&p), 96);
-        assert!(grow >= reach && grow.is_multiple_of(GROW_STEP) && grow < reach + GROW_STEP, "grow {grow}, reach {reach}");
+        assert!(
+            grow >= reach && grow.is_multiple_of(GROW_STEP) && grow < reach + GROW_STEP,
+            "grow {grow}, reach {reach}"
+        );
         // Frosted glass blurs farther.
-        let frosted = Look { appearance: 1.0, ..look };
+        let frosted = Look {
+            appearance: 1.0,
+            ..look
+        };
         assert!(reach_px(&frosted, std::slice::from_ref(&p), 96) > reach);
         assert_eq!(grow_for(&look, &[], 96), 0, "no glass, no region");
     }
 
     #[test]
     fn the_region_is_the_window_grown_on_every_side() {
-        let w = Rect { left: 100, top: 1300, right: 900, bottom: 1440 };
+        let w = Rect {
+            left: 100,
+            top: 1300,
+            right: 900,
+            bottom: 1440,
+        };
         let r = region_of(w, 24);
         assert_eq!((r.x, r.y, r.w, r.h), (76, 1276, 848, 188));
-        assert_eq!((r.right(), r.bottom()), (924, 1464), "it may reach past the monitor: the source repeats the edge");
+        assert_eq!(
+            (r.right(), r.bottom()),
+            (924, 1464),
+            "it may reach past the monitor: the source repeats the edge"
+        );
     }
 
     #[test]
     fn a_top_bar_takes_the_monitor_cut_to_its_strip_so_the_windows_below_are_not_backdrop() {
-        let monitor = MonitorInfo { handle: 1, x: 2560, y: 0, w: 2560, h: 1440, refresh_hz: 144 };
-        let bar = Rect { left: 2560, top: 0, right: 5120, bottom: 37 };
+        let monitor = MonitorInfo {
+            handle: 1,
+            x: 2560,
+            y: 0,
+            w: 2560,
+            h: 1440,
+            refresh_hz: 144,
+        };
+        let bar = Rect {
+            left: 2560,
+            top: 0,
+            right: 5120,
+            bottom: 37,
+        };
         let cut = clamp_to_strip(monitor, bar);
         assert_eq!((cut.x, cut.y, cut.w, cut.h), (2560, 0, 2560, 37));
-        assert_eq!((cut.handle, cut.refresh_hz), (1, 144), "only the rectangle changes");
+        assert_eq!(
+            (cut.handle, cut.refresh_hz),
+            (1, 144),
+            "only the rectangle changes"
+        );
         // The region reaches `grow` px below the bar; the valid part stops at the strip, the rest repeats its last row.
         let region = region_of(bar, 56);
-        assert_eq!(dbb_win::backdrop::geometry::valid_rect(region, &cut), Some((56, 56, 2616, 93)));
+        assert_eq!(
+            dbb_win::backdrop::geometry::valid_rect(region, &cut),
+            Some((56, 56, 2616, 93))
+        );
         assert_eq!(region.h, 37 + 112);
         // A bar taller than the monitor, or above it, never gives a negative or oversized height.
-        assert_eq!(clamp_to_strip(monitor, Rect { bottom: 9999, ..bar }).h, 1440);
+        assert_eq!(
+            clamp_to_strip(
+                monitor,
+                Rect {
+                    bottom: 9999,
+                    ..bar
+                }
+            )
+            .h,
+            1440
+        );
         assert_eq!(clamp_to_strip(monitor, Rect { bottom: -5, ..bar }).h, 0);
     }
 
@@ -1594,13 +1907,29 @@ mod tests {
         assert!(!paused(false, false));
         assert!(paused(true, false), "a fullscreen app");
         assert!(paused(false, true), "a popup that is not shown");
-        assert!(paused(true, true), "both: it resumes only when both are over");
+        assert!(
+            paused(true, true),
+            "both: it resumes only when both are over"
+        );
     }
 
     /// A popup window that a host fed, as `popup::feed` does, on a monitor with refraction on.
     fn fed_popup() -> Refraction {
-        let monitor = MonitorInfo { handle: 1, x: 0, y: 0, w: 2560, h: 1440, refresh_hz: 144 };
-        Refraction { setting: true, env_ok: true, monitor: Some(monitor), popup: true, ..Refraction::default() }
+        let monitor = MonitorInfo {
+            handle: 1,
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+            refresh_hz: 144,
+        };
+        Refraction {
+            setting: true,
+            env_ok: true,
+            monitor: Some(monitor),
+            popup: true,
+            ..Refraction::default()
+        }
     }
 
     #[test]
@@ -1618,28 +1947,57 @@ mod tests {
         assert_eq!(r.inputs(true, true, true), r.machine.inputs());
         assert_eq!(r.machine.set_inputs(r.inputs(true, true, true), t0), vec![]);
         assert!(r.live());
-        assert_eq!(r.deadline(), None, "a pinned popover over a still backdrop owes nothing: 0 wake-ups");
+        assert_eq!(
+            r.deadline(),
+            None,
+            "a pinned popover over a still backdrop owes nothing: 0 wake-ups"
+        );
         // What does change them: the window going off the screen, which pauses (not stops) the source.
         r.hidden = true;
-        assert_eq!(r.machine.set_inputs(r.inputs(true, true, true), t0), vec![Action::ShowDwm, Action::SuspendSource]);
+        assert_eq!(
+            r.machine.set_inputs(r.inputs(true, true, true), t0),
+            vec![Action::ShowDwm, Action::SuspendSource]
+        );
         assert!(r.machine.has_source());
     }
 
     #[test]
     fn a_window_that_never_asked_is_not_hidden_and_is_not_a_popup() {
         let r = Refraction::default();
-        assert!(!r.hidden && !r.popup, "a bar is never hidden, and keeps the list of windows its owner names");
+        assert!(
+            !r.hidden && !r.popup,
+            "a bar is never hidden, and keeps the list of windows its owner names"
+        );
     }
 
     fn flat_piece(w: f32, h: f32) -> PieceData {
-        PieceData { rect: RectF { x: 0.0, y: 0.0, w, h }, radius: 0.0, bounds: None, flat: true, reads_backdrop: true }
+        PieceData {
+            rect: RectF {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            },
+            radius: 0.0,
+            bounds: None,
+            flat: true,
+            reads_backdrop: true,
+        }
     }
 
     #[test]
     fn a_plate_inside_the_strip_is_not_measured_twice() {
         let strip = flat_piece(1920.0, 37.0);
         let inside = piece(100.0, 28.0, None);
-        let sticking_out = PieceData { rect: RectF { x: 1880.0, y: 9.0, w: 100.0, h: 28.0 }, ..inside };
+        let sticking_out = PieceData {
+            rect: RectF {
+                x: 1880.0,
+                y: 9.0,
+                w: 100.0,
+                h: 28.0,
+            },
+            ..inside
+        };
         // The plate lies in the strip: only the strip is read. One that sticks out of it is its own area.
         assert_eq!(luma_pieces(&[strip, inside]).count(), 1);
         assert!(luma_pieces(&[strip, inside]).next().unwrap().flat);
@@ -1650,29 +2008,77 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_piece_holds_the_source_while_the_only_plate_is_away_and_the_region_does_not_change_when_it_comes_back() {
+    fn a_kept_piece_holds_the_source_while_the_only_plate_is_away_and_the_region_does_not_change_when_it_comes_back(
+    ) {
         let t0 = Instant::now();
         let plate = piece(120.0, 29.0, None);
-        let kept = PieceData { rect: RectF { x: 0.0, y: 0.0, w: 116.0, h: 29.0 }, ..plate };
+        let kept = PieceData {
+            rect: RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 116.0,
+                h: 29.0,
+            },
+            ..plate
+        };
         assert!(has_glass(&[plate], None));
-        assert!(!has_glass(&[], None), "nothing kept, nothing drawn: no glass, the source stops");
-        assert!(has_glass(&[], Some(&kept)), "nothing drawn, one kept: the source stays");
+        assert!(
+            !has_glass(&[], None),
+            "nothing kept, nothing drawn: no glass, the source stops"
+        );
+        assert!(
+            has_glass(&[], Some(&kept)),
+            "nothing drawn, one kept: the source stays"
+        );
         assert!(!has_glass(&[piece(0.0, 29.0, None)], None));
         // The mode machine: the plate goes (the app plate with no window in front) and comes back.
-        let mut r = Refraction { setting: true, env_ok: true, monitor: Some(MonitorInfo { handle: 1, x: 0, y: 0, w: 1920, h: 1080, refresh_hz: 60 }), ..Refraction::default() };
-        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[plate], Some(&kept)), true, true), t0), vec![Action::StartSource]);
+        let mut r = Refraction {
+            setting: true,
+            env_ok: true,
+            monitor: Some(MonitorInfo {
+                handle: 1,
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                refresh_hz: 60,
+            }),
+            ..Refraction::default()
+        };
+        assert_eq!(
+            r.machine
+                .set_inputs(r.inputs(has_glass(&[plate], Some(&kept)), true, true), t0),
+            vec![Action::StartSource]
+        );
         r.machine.first_frame();
-        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[], Some(&kept)), true, true), t0), vec![], "the plate went: nothing happens");
+        assert_eq!(
+            r.machine
+                .set_inputs(r.inputs(has_glass(&[], Some(&kept)), true, true), t0),
+            vec![],
+            "the plate went: nothing happens"
+        );
         assert!(r.live());
         // The region follows the toggles, not the plate that is shown.
         let look = Look::default();
-        assert_eq!(grow_for(&look, [&plate, &kept], 96), grow_for(&look, [&kept], 96));
+        assert_eq!(
+            grow_for(&look, [&plate, &kept], 96),
+            grow_for(&look, [&kept], 96)
+        );
         assert_eq!(grow_for(&look, [&kept], 96), grow_for(&look, [&plate], 96));
         // Without it the source would have stopped.
-        let mut r = Refraction { setting: true, env_ok: true, monitor: r.monitor, ..Refraction::default() };
+        let mut r = Refraction {
+            setting: true,
+            env_ok: true,
+            monitor: r.monitor,
+            ..Refraction::default()
+        };
         r.machine.set_inputs(r.inputs(true, true, true), t0);
         r.machine.first_frame();
-        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[], None), true, true), t0), vec![Action::ShowDwm, Action::StopSource]);
+        assert_eq!(
+            r.machine
+                .set_inputs(r.inputs(has_glass(&[], None), true, true), t0),
+            vec![Action::ShowDwm, Action::StopSource]
+        );
     }
 
     #[test]
@@ -1682,16 +2088,27 @@ mod tests {
         for dpi in [96u32, 144, 192] {
             let r = plate_reserve(crate::bar::scale(37, dpi), dpi);
             let of_width = |w: f32| PieceData {
-                rect: RectF { x: 8.0, y: r.rect.top as f32, w, h: r.rect.height() as f32 },
+                rect: RectF {
+                    x: 8.0,
+                    y: r.rect.top as f32,
+                    w,
+                    h: r.rect.height() as f32,
+                },
                 radius: r.radius as f32,
                 ..piece(1.0, 1.0, None)
             };
             let kept = of_width(r.rect.width() as f32);
             let kept_grow = grow_for(&look, [&kept], dpi);
-            assert!(kept_grow > 0, "dpi {dpi}: a bar with plates on has a region even with none showing");
+            assert!(
+                kept_grow > 0,
+                "dpi {dpi}: a bar with plates on has a region even with none showing"
+            );
             // A plate of any width the bar makes (a glyph's, the app name with its title) asks for no more.
             for w in [r.rect.height() as f32, 60.0, 120.0, 400.0, 1200.0] {
-                assert!(grow_for(&look, [&of_width(w)], dpi) <= kept_grow, "dpi {dpi}, width {w}");
+                assert!(
+                    grow_for(&look, [&of_width(w)], dpi) <= kept_grow,
+                    "dpi {dpi}, width {w}"
+                );
             }
         }
     }

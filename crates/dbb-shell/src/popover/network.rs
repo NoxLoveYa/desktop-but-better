@@ -29,8 +29,8 @@ use dbb_win::{
 use windows::core::GUID;
 
 use super::{
-    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
-    VK_UP, Z_ICON, Z_PLATE,
+    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN,
+    VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_PLATE,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -99,13 +99,32 @@ impl Layout {
     pub fn new(dpi: u32, widths: Widths, rows: usize, wifi: bool) -> Self {
         let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
         let icon = px(style::ICON, dpi);
-        let conn_min = 2 * (pad + inset) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection + pin_room(dpi);
-        let rows_min = 2 * (pad + inset) + icon + px(style::ICON_GAP, dpi) + widths.network + px(style::HINT_GAP, dpi) + 2 * icon + px(ICON_SPACE, dpi);
+        let conn_min = 2 * (pad + inset)
+            + px(CONN_ICON, dpi)
+            + px(CONN_GAP, dpi)
+            + widths.connection
+            + pin_room(dpi);
+        let rows_min = 2 * (pad + inset)
+            + icon
+            + px(style::ICON_GAP, dpi)
+            + widths.network
+            + px(style::HINT_GAP, dpi)
+            + 2 * icon
+            + px(ICON_SPACE, dpi);
         let action_min = 2 * (pad + inset) + widths.action;
-        let w = px(MIN_W, dpi).max(conn_min).max(rows_min).max(action_min).min(px(MAX_W, dpi).max(px(MIN_W, dpi)));
+        let w = px(MIN_W, dpi)
+            .max(conn_min)
+            .max(rows_min)
+            .max(action_min)
+            .min(px(MAX_W, dpi).max(px(MIN_W, dpi)));
 
         let mut y = pad;
-        let row = |y: i32, h: i32| IRect { x: pad, y, w: w - 2 * pad, h };
+        let row = |y: i32, h: i32| IRect {
+            x: pad,
+            y,
+            w: w - 2 * pad,
+            h,
+        };
         let mut next = |h: i32| {
             let r = row(y, h);
             y += h;
@@ -115,14 +134,25 @@ impl Layout {
         let mut separators = vec![next(px(style::SEPARATOR_H, dpi))];
         let (header, rows) = if wifi {
             let header = next(px(style::HEADER_H, dpi));
-            let rows: Vec<IRect> = (0..rows.max(1)).map(|_| next(px(style::ROW_H, dpi))).collect();
+            let rows: Vec<IRect> = (0..rows.max(1))
+                .map(|_| next(px(style::ROW_H, dpi)))
+                .collect();
             separators.push(next(px(style::SEPARATOR_H, dpi)));
             (Some(header), rows)
         } else {
             (None, Vec::new())
         };
         let settings = next(px(style::ROW_H, dpi));
-        Self { w, h: y + pad, connection, separators, header, rows, settings, pin: pin_box(connection, dpi) }
+        Self {
+            w,
+            h: y + pad,
+            connection,
+            separators,
+            header,
+            rows,
+            settings,
+            pin: pin_box(connection, dpi),
+        }
     }
 
     /// The control at a point of the glass; `pressable` says which network rows a click does something with.
@@ -130,7 +160,11 @@ impl Layout {
         if self.settings.contains(x, y) {
             return Some(Target::Settings);
         }
-        self.rows.iter().position(|r| r.contains(x, y)).filter(|i| pressable(*i)).map(Target::Network)
+        self.rows
+            .iter()
+            .position(|r| r.contains(x, y))
+            .filter(|i| pressable(*i))
+            .map(Target::Network)
     }
 
     pub fn rect(&self, t: Target) -> IRect {
@@ -159,7 +193,9 @@ fn key_of(networks: &[WifiNetwork], t: Target) -> Key {
 
 /// Where the network with `key` is now (a pressable one); `None` when it is gone.
 fn find(networks: &[WifiNetwork], key: &(String, GUID)) -> Option<usize> {
-    networks.iter().position(|n| n.ssid == key.0 && n.interface == key.1 && pressable(n))
+    networks
+        .iter()
+        .position(|n| n.ssid == key.0 && n.interface == key.1 && pressable(n))
 }
 
 /// The text of the Wi-Fi header: the name of the section, or how the last connect went.
@@ -173,7 +209,12 @@ fn header_text(state: &State) -> &'static str {
 
 /// The controls in the order Tab and the arrows walk them: the pressable networks, then the settings row.
 fn order(networks: &[WifiNetwork]) -> Vec<Target> {
-    let mut all: Vec<Target> = networks.iter().enumerate().filter(|(_, n)| pressable(n)).map(|(i, _)| Target::Network(i)).collect();
+    let mut all: Vec<Target> = networks
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| pressable(n))
+        .map(|(i, _)| Target::Network(i))
+        .collect();
     all.push(Target::Settings);
     all
 }
@@ -185,7 +226,9 @@ fn step_focus(order: &[Target], focus: Option<Target>, step: i32) -> Option<Targ
         return None;
     }
     let len = order.len() as i32;
-    let at = focus.and_then(|f| order.iter().position(|t| *t == f)).map(|i| i as i32);
+    let at = focus
+        .and_then(|f| order.iter().position(|t| *t == f))
+        .map(|i| i as i32);
     let next = match at {
         Some(i) => (i + step).rem_euclid(len),
         None if step > 0 => 0,
@@ -261,7 +304,12 @@ impl Network {
     fn with(anchor: Anchor, work: Rect, dpi: u32, hooks: Hooks, measure: Measurer) -> Self {
         let state = capped((hooks.read)());
         let layout = layout_of(&state, dpi, measure);
-        let glass = place::place(anchor, (layout.w, layout.h), work, px(style::ANCHOR_GAP, dpi));
+        let glass = place::place(
+            anchor,
+            (layout.w, layout.h),
+            work,
+            px(style::ANCHOR_GAP, dpi),
+        );
         Self {
             state,
             layout,
@@ -283,7 +331,10 @@ impl Network {
 
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
         let networks = &self.state.networks;
-        self.layout.target_at(x - self.glass.left, y - self.glass.top, |i| networks.get(i).is_some_and(pressable))
+        self.layout
+            .target_at(x - self.glass.left, y - self.glass.top, |i| {
+                networks.get(i).is_some_and(pressable)
+            })
     }
 
     /// The text of the placeholder row, when the Wi-Fi section has no network to list.
@@ -291,7 +342,11 @@ impl Network {
         if !self.state.wifi_adapter || !self.state.networks.is_empty() {
             return None;
         }
-        Some(if self.state.listed { NONE_FOUND } else { SEARCHING })
+        Some(if self.state.listed {
+            NONE_FOUND
+        } else {
+            SEARCHING
+        })
     }
 
     /// Presses `t`. A known network connects and the popover stays open (the header shows how it goes; it closes when
@@ -303,14 +358,22 @@ impl Network {
                 Some(n) if n.connected => return Reply::IDLE,
                 Some(n) if n.profile.is_some() => {
                     let taken = (self.hooks.connect)(n);
-                    return Reply { redraw: false, close: !taken, timer: TimerRequest::Keep };
+                    return Reply {
+                        redraw: false,
+                        close: !taken,
+                        timer: TimerRequest::Keep,
+                    };
                 }
                 Some(_) => (self.hooks.open_settings)(WIFI_SETTINGS),
                 None => return Reply::IDLE,
             },
             Target::Settings => (self.hooks.open_settings)(NETWORK_SETTINGS),
         }
-        Reply { redraw: false, close: true, timer: TimerRequest::Keep }
+        Reply {
+            redraw: false,
+            close: true,
+            timer: TimerRequest::Keep,
+        }
     }
 
     /// Reads the system again. The size follows the text and the number of rows.
@@ -318,7 +381,11 @@ impl Network {
         let new = capped((self.hooks.read)());
         if !new.available {
             // The system's network service went away: nothing left to show.
-            return Reply { redraw: false, close: true, timer: TimerRequest::Keep };
+            return Reply {
+                redraw: false,
+                close: true,
+                timer: TimerRequest::Keep,
+            };
         }
         if new == self.state {
             return Reply::IDLE;
@@ -329,7 +396,12 @@ impl Network {
         let layout = layout_of(&self.state, self.dpi, self.measure);
         if layout != self.layout {
             self.layout = layout;
-            self.glass = place::place(self.anchor, (self.layout.w, self.layout.h), self.work, px(style::ANCHOR_GAP, self.dpi));
+            self.glass = place::place(
+                self.anchor,
+                (self.layout.w, self.layout.h),
+                self.work,
+                px(style::ANCHOR_GAP, self.dpi),
+            );
             self.hover = None;
             self.pressed = None;
         }
@@ -347,7 +419,11 @@ impl Network {
                 self.focus = None;
             }
         }
-        Reply { redraw: true, close: false, timer: TimerRequest::Keep }
+        Reply {
+            redraw: true,
+            close: false,
+            timer: TimerRequest::Keep,
+        }
     }
 
     /// Uploads the images the state needs (only what changed).
@@ -363,18 +439,30 @@ impl Network {
                 }
             }
         };
-        let (icon, conn) = (px(style::ICON, self.dpi).max(1) as u32, px(CONN_ICON, self.dpi).max(1) as u32);
+        let (icon, conn) = (
+            px(style::ICON, self.dpi).max(1) as u32,
+            px(CONN_ICON, self.dpi).max(1) as u32,
+        );
         if let Some(g) = glyph_for(&self.state) {
             put(IMAGE_CONNECTION, g, conn, &mut self.uploaded_connection);
         }
         for (i, n) in self.state.networks.iter().enumerate() {
-            put(IMAGE_SIGNAL + i, wifi_glyph(sys::bars(n.quality)), icon, &mut self.uploaded_signal[i]);
+            put(
+                IMAGE_SIGNAL + i,
+                wifi_glyph(sys::bars(n.quality)),
+                icon,
+                &mut self.uploaded_signal[i],
+            );
         }
         if !self.check_lock_uploaded {
             let mut ok = true;
             for (slot, g) in [(IMAGE_CHECK, Glyph::Check), (IMAGE_LOCK, Glyph::Lock)] {
                 match glyph::rasterize(g, icon) {
-                    Some(img) => ok &= win.set_image(slot, &img.rgba, icon, icon, Alpha::Straight).is_ok(),
+                    Some(img) => {
+                        ok &= win
+                            .set_image(slot, &img.rgba, icon, icon, Alpha::Straight)
+                            .is_ok()
+                    }
                     None => ok = false,
                 }
             }
@@ -397,12 +485,31 @@ fn styles(dpi: u32) -> (TextStyle, TextStyle, TextStyle) {
 
 fn layout_of(state: &State, dpi: u32, measure: Measurer) -> Layout {
     let (label, hint, header) = styles(dpi);
-    let placeholder = [SEARCHING, NONE_FOUND].iter().map(|t| measure(t, &label).0).max().unwrap_or(0);
+    let placeholder = [SEARCHING, NONE_FOUND]
+        .iter()
+        .map(|t| measure(t, &label).0)
+        .max()
+        .unwrap_or(0);
     let widths = Widths {
-        connection: measure(&title(state), &label).0.max(measure(&detail(state), &hint).0),
-        network: state.networks.iter().map(|n| measure(&n.ssid, &label).0).chain(state.wifi_adapter.then_some(placeholder.min(px(MIN_W, dpi)))).max().unwrap_or(0),
+        connection: measure(&title(state), &label)
+            .0
+            .max(measure(&detail(state), &hint).0),
+        network: state
+            .networks
+            .iter()
+            .map(|n| measure(&n.ssid, &label).0)
+            .chain(
+                state
+                    .wifi_adapter
+                    .then_some(placeholder.min(px(MIN_W, dpi))),
+            )
+            .max()
+            .unwrap_or(0),
         // The header's three texts: the width does not jump when a connect starts or fails.
-        action: [HEADER, CONNECTING, CONNECT_FAILED].iter().map(|t| measure(t, &header).0).fold(measure(SETTINGS_LABEL, &label).0, i32::max),
+        action: [HEADER, CONNECTING, CONNECT_FAILED]
+            .iter()
+            .map(|t| measure(t, &header).0)
+            .fold(measure(SETTINGS_LABEL, &label).0, i32::max),
     };
     Layout::new(dpi, widths, state.networks.len(), state.wifi_adapter)
 }
@@ -429,21 +536,31 @@ impl Content for Network {
         let measure = self.measure;
         let (label, hint, header) = styles(dpi);
         let inset = px(style::ROW_PAD_X, dpi) as f32;
-        let solid = |z: i32, rect: RectF, radius: f32, fill: [f32; 4], image: Option<usize>| QuadSpec {
-            z,
-            rect,
-            radius,
-            fill: Fill::Solid(fill),
-            image,
-            opacity: 1.0,
-        };
+        let solid =
+            |z: i32, rect: RectF, radius: f32, fill: [f32; 4], image: Option<usize>| QuadSpec {
+                z,
+                rect,
+                radius,
+                fill: Fill::Solid(fill),
+                image,
+                opacity: 1.0,
+            };
 
         // The plate under the hovered (or, without a hover, focused) control, stronger while the button is down on it.
         let plated = self.hover.or(self.focus);
         match plated {
             Some(t) => {
                 let down = self.pressed.as_ref().is_some_and(|(p, _)| *p == t);
-                win.set_quad(QUAD_PLATE, solid(Z_PLATE, l.rect(t).shifted(origin), px(style::ROW_RADIUS, dpi) as f32, pal.plate_of(down), None));
+                win.set_quad(
+                    QUAD_PLATE,
+                    solid(
+                        Z_PLATE,
+                        l.rect(t).shifted(origin),
+                        px(style::ROW_RADIUS, dpi) as f32,
+                        pal.plate_of(down),
+                        None,
+                    ),
+                );
             }
             None => win.clear_quad(QUAD_PLATE),
         }
@@ -454,45 +571,102 @@ impl Content for Network {
         let icon = px(CONN_ICON, dpi) as f32;
         match glyph_for(&self.state) {
             Some(_) => {
-                let rect = RectF { x: origin[0] + c.x as f32 + inset, y: origin[1] + c.y as f32 + (c.h as f32 - icon) / 2.0, w: icon, h: icon };
-                win.set_quad(QUAD_CONNECTION, solid(Z_ICON, rect, 0.0, pal.text, Some(IMAGE_CONNECTION)));
+                let rect = RectF {
+                    x: origin[0] + c.x as f32 + inset,
+                    y: origin[1] + c.y as f32 + (c.h as f32 - icon) / 2.0,
+                    w: icon,
+                    h: icon,
+                };
+                win.set_quad(
+                    QUAD_CONNECTION,
+                    solid(Z_ICON, rect, 0.0, pal.text, Some(IMAGE_CONNECTION)),
+                );
             }
             None => win.clear_quad(QUAD_CONNECTION),
         }
         let text_x = c.x as f32 + inset + icon + px(CONN_GAP, dpi) as f32;
-        let text_room = (room as f32 - icon - px(CONN_GAP, dpi) as f32 - pin_room(dpi) as f32).max(1.0) as u32;
+        let text_room =
+            (room as f32 - icon - px(CONN_GAP, dpi) as f32 - pin_room(dpi) as f32).max(1.0) as u32;
         let (label_h, hint_h) = (measure("0", &label).1, measure("0", &hint).1);
         let block = (label_h + hint_h) as f32;
         let top = c.y as f32 + (c.h as f32 - block) / 2.0;
-        put_text(win, TEXT_TITLE, &title(&self.state), label.with_max_width(text_room), [origin[0] + text_x, origin[1] + top], pal.text);
-        put_text(win, TEXT_DETAIL, &detail(&self.state), hint.with_max_width(text_room), [origin[0] + text_x, origin[1] + top + label_h as f32], pal.dim);
+        put_text(
+            win,
+            TEXT_TITLE,
+            &title(&self.state),
+            label.with_max_width(text_room),
+            [origin[0] + text_x, origin[1] + top],
+            pal.text,
+        );
+        put_text(
+            win,
+            TEXT_DETAIL,
+            &detail(&self.state),
+            hint.with_max_width(text_room),
+            [origin[0] + text_x, origin[1] + top + label_h as f32],
+            pal.dim,
+        );
 
         // The separators.
         for (i, sep) in l.separators.iter().enumerate() {
-            let line = IRect { x: sep.x + inset as i32, y: sep.y + sep.h / 2, w: sep.w - 2 * inset as i32, h: px(1, dpi).max(1) };
-            win.set_quad(QUAD_SEP + i, solid(super::Z_MARK, line.shifted(origin), 0.0, pal.separator, None));
+            let line = IRect {
+                x: sep.x + inset as i32,
+                y: sep.y + sep.h / 2,
+                w: sep.w - 2 * inset as i32,
+                h: px(1, dpi).max(1),
+            };
+            win.set_quad(
+                QUAD_SEP + i,
+                solid(
+                    super::Z_MARK,
+                    line.shifted(origin),
+                    0.0,
+                    pal.separator,
+                    None,
+                ),
+            );
         }
         for i in l.separators.len()..2 {
             win.clear_quad(QUAD_SEP + i);
         }
 
         // The Wi-Fi section.
-        let at = |r: IRect, h: i32, dx: f32| [origin[0] + r.x as f32 + inset + dx, origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0];
+        let at = |r: IRect, h: i32, dx: f32| {
+            [
+                origin[0] + r.x as f32 + inset + dx,
+                origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0,
+            ]
+        };
         match l.header {
-            Some(h) => put_text(win, TEXT_HEADER, header_text(&self.state), header, at(h, measure("0", &header).1, 0.0), pal.dim),
+            Some(h) => put_text(
+                win,
+                TEXT_HEADER,
+                header_text(&self.state),
+                header,
+                at(h, measure("0", &header).1, 0.0),
+                pal.dim,
+            ),
             None => put_text(win, TEXT_HEADER, "", header, [0.0; 2], pal.dim),
         }
         let side = px(style::ICON, dpi) as f32;
         let lead = (px(style::ICON, dpi) + px(style::ICON_GAP, dpi)) as f32;
         let placeholder = self.placeholder();
         for i in 0..MAX_NETWORKS {
-            let (text_slot, check, lock, signal) = (TEXT_ROW + i, QUAD_CHECK + i, QUAD_LOCK + i, QUAD_SIGNAL + i);
+            let (text_slot, check, lock, signal) =
+                (TEXT_ROW + i, QUAD_CHECK + i, QUAD_LOCK + i, QUAD_SIGNAL + i);
             let (Some(row), Some(n)) = (l.rows.get(i), self.state.networks.get(i)) else {
                 win.clear_quad(check);
                 win.clear_quad(lock);
                 win.clear_quad(signal);
                 match (i, l.rows.first(), placeholder) {
-                    (0, Some(row), Some(text)) => put_text(win, text_slot, text, label.with_max_width(room), at(*row, measure("0", &label).1, 0.0), pal.dim),
+                    (0, Some(row), Some(text)) => put_text(
+                        win,
+                        text_slot,
+                        text,
+                        label.with_max_width(room),
+                        at(*row, measure("0", &label).1, 0.0),
+                        pal.dim,
+                    ),
                     _ => put_text(win, text_slot, "", label, [0.0; 2], pal.dim),
                 }
                 continue;
@@ -501,30 +675,86 @@ impl Content for Network {
             let right = origin[0] + (row.x + row.w) as f32 - inset - side;
             let icon_y = origin[1] + row.y as f32 + (row.h as f32 - side) / 2.0;
             let ink = if n.connected { pal.text } else { pal.dim };
-            win.set_quad(signal, solid(Z_ICON, RectF { x: right, y: icon_y, w: side, h: side }, 0.0, ink, Some(IMAGE_SIGNAL + i)));
+            win.set_quad(
+                signal,
+                solid(
+                    Z_ICON,
+                    RectF {
+                        x: right,
+                        y: icon_y,
+                        w: side,
+                        h: side,
+                    },
+                    0.0,
+                    ink,
+                    Some(IMAGE_SIGNAL + i),
+                ),
+            );
             let mut name_right = right;
             if n.secured {
                 let x = right - side - px(ICON_SPACE, dpi) as f32;
-                win.set_quad(lock, solid(Z_ICON, RectF { x, y: icon_y, w: side, h: side }, 0.0, pal.dim, Some(IMAGE_LOCK)));
+                win.set_quad(
+                    lock,
+                    solid(
+                        Z_ICON,
+                        RectF {
+                            x,
+                            y: icon_y,
+                            w: side,
+                            h: side,
+                        },
+                        0.0,
+                        pal.dim,
+                        Some(IMAGE_LOCK),
+                    ),
+                );
                 name_right = x;
             } else {
                 win.clear_quad(lock);
             }
             if n.connected {
-                let rect = RectF { x: origin[0] + row.x as f32 + inset, y: icon_y, w: side, h: side };
+                let rect = RectF {
+                    x: origin[0] + row.x as f32 + inset,
+                    y: icon_y,
+                    w: side,
+                    h: side,
+                };
                 win.set_quad(check, solid(Z_ICON, rect, 0.0, pal.text, Some(IMAGE_CHECK)));
             } else {
                 win.clear_quad(check);
             }
             let name_x = origin[0] + row.x as f32 + inset + lead;
-            let name_room = (name_right - px(style::HINT_GAP, dpi) as f32 / 2.0 - name_x).max(1.0) as u32;
-            let ink = if plated == Some(Target::Network(i)) { pal.plate_text } else { pal.text };
-            put_text(win, text_slot, &n.ssid, label.with_max_width(name_room), [name_x, at(*row, measure("0", &label).1, 0.0)[1]], ink);
+            let name_room =
+                (name_right - px(style::HINT_GAP, dpi) as f32 / 2.0 - name_x).max(1.0) as u32;
+            let ink = if plated == Some(Target::Network(i)) {
+                pal.plate_text
+            } else {
+                pal.text
+            };
+            put_text(
+                win,
+                text_slot,
+                &n.ssid,
+                label.with_max_width(name_room),
+                [name_x, at(*row, measure("0", &label).1, 0.0)[1]],
+                ink,
+            );
         }
 
         // The settings row.
-        let ink = if plated == Some(Target::Settings) { pal.plate_text } else { pal.text };
-        put_text(win, TEXT_SETTINGS, SETTINGS_LABEL, label.with_max_width(room), at(l.settings, measure("0", &label).1, 0.0), ink);
+        let ink = if plated == Some(Target::Settings) {
+            pal.plate_text
+        } else {
+            pal.text
+        };
+        put_text(
+            win,
+            TEXT_SETTINGS,
+            SETTINGS_LABEL,
+            label.with_max_width(room),
+            at(l.settings, measure("0", &label).1, 0.0),
+            ink,
+        );
     }
 
     fn event(&mut self, event: Event) -> Reply {
@@ -539,7 +769,10 @@ impl Content for Network {
             }
             Event::MouseDown { x, y, primary } => {
                 let before = self.pressed.is_some();
-                self.pressed = self.target_at(x, y).filter(|_| primary).map(|t| (t, key_of(&self.state.networks, t)));
+                self.pressed = self
+                    .target_at(x, y)
+                    .filter(|_| primary)
+                    .map(|t| (t, key_of(&self.state.networks, t)));
                 // The plate takes its pressed colour (or goes back to the hover one: another button went down).
                 changed |= self.pressed.is_some() || before;
             }
@@ -549,15 +782,27 @@ impl Content for Network {
                     changed = true;
                     // The same row and the same network: a re-sort between the press and the release cancels the click.
                     let up = self.target_at(x, y);
-                    if primary && up == Some(pressed) && up.and_then(|t| key_of(&self.state.networks, t)) == key {
+                    if primary
+                        && up == Some(pressed)
+                        && up.and_then(|t| key_of(&self.state.networks, t)) == key
+                    {
                         let reply = self.activate(pressed);
-                        return Reply { redraw: true, ..reply };
+                        return Reply {
+                            redraw: true,
+                            ..reply
+                        };
                     }
                 }
             }
             Event::CaptureLost => changed |= self.pressed.take().is_some(),
             Event::Key(vk) => match vk {
-                VK_ESCAPE => return Reply { redraw: false, close: true, timer: TimerRequest::Keep },
+                VK_ESCAPE => {
+                    return Reply {
+                        redraw: false,
+                        close: true,
+                        timer: TimerRequest::Keep,
+                    }
+                }
                 VK_TAB | VK_DOWN | VK_UP => {
                     let step = if vk == VK_UP { -1 } else { 1 };
                     let next = step_focus(&order(&self.state.networks), self.focus, step);
@@ -575,7 +820,11 @@ impl Content for Network {
             },
             Event::Char(_) | Event::Timer | Event::Wheel { .. } => {}
         }
-        Reply { redraw: changed, close: false, timer: TimerRequest::Keep }
+        Reply {
+            redraw: changed,
+            close: false,
+            timer: TimerRequest::Keep,
+        }
     }
 
     fn external_changed(&mut self) -> Reply {
@@ -645,7 +894,11 @@ mod tests {
     }
 
     fn three() -> Vec<WifiNetwork> {
-        vec![net("Home", 90, true, true, true), net("Cafe", 60, true, false, true), net("Open", 30, false, false, false)]
+        vec![
+            net("Home", 90, true, true, true),
+            net("Cafe", 60, true, false, true),
+            net("Open", 30, false, false, false),
+        ]
     }
 
     fn calls() -> Vec<String> {
@@ -657,7 +910,10 @@ mod tests {
     }
 
     fn connect(n: &WifiNetwork) -> bool {
-        LOG.with(|l| l.borrow_mut().push(format!("connect {}", n.profile.clone().unwrap_or_default())));
+        LOG.with(|l| {
+            l.borrow_mut()
+                .push(format!("connect {}", n.profile.clone().unwrap_or_default()))
+        });
         true
     }
 
@@ -679,17 +935,42 @@ mod tests {
 
     /// Half an em per character: no GDI (measuring on parallel test threads is not stable).
     fn fixed_measure(s: &str, style: &TextStyle) -> (i32, i32) {
-        (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5)
+        (
+            s.chars().count() as i32 * style.px as i32 / 2 + 4,
+            style.px as i32 + 5,
+        )
     }
 
     fn work() -> Rect {
-        Rect { left: 0, top: 37, right: 1920, bottom: 1080 - 85 }
+        Rect {
+            left: 0,
+            top: 37,
+            right: 1920,
+            bottom: 1080 - 85,
+        }
     }
 
     fn popover(state: State) -> Network {
         system(state);
-        let anchor = Anchor::Below(Rect { left: 1660, top: 5, right: 1692, bottom: 32 });
-        Network::with(anchor, work(), 96, Hooks { read, connect, open_settings, scan, scan_done }, fixed_measure)
+        let anchor = Anchor::Below(Rect {
+            left: 1660,
+            top: 5,
+            right: 1692,
+            bottom: 32,
+        });
+        Network::with(
+            anchor,
+            work(),
+            96,
+            Hooks {
+                read,
+                connect,
+                open_settings,
+                scan,
+                scan_done,
+            },
+            fixed_measure,
+        )
     }
 
     fn screen(v: &Network, r: IRect) -> (i32, i32) {
@@ -699,13 +980,30 @@ mod tests {
 
     fn click(v: &mut Network, r: IRect) -> Reply {
         let (x, y) = screen(v, r);
-        v.event(Event::MouseDown { x, y, primary: true });
-        v.event(Event::MouseUp { x, y, primary: true })
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: true,
+        });
+        v.event(Event::MouseUp {
+            x,
+            y,
+            primary: true,
+        })
     }
 
     #[test]
     fn the_layout_stacks_connection_header_rows_and_settings() {
-        let l = Layout::new(96, Widths { connection: 100, network: 100, action: 90 }, 3, true);
+        let l = Layout::new(
+            96,
+            Widths {
+                connection: 100,
+                network: 100,
+                action: 90,
+            },
+            3,
+            true,
+        );
         assert_eq!(l.w, MIN_W);
         assert_eq!(l.connection.y, 6);
         let header = l.header.unwrap();
@@ -723,34 +1021,105 @@ mod tests {
 
     #[test]
     fn without_a_wifi_adapter_there_is_no_wifi_section() {
-        let l = Layout::new(96, Widths { connection: 100, network: 100, action: 90 }, 5, false);
+        let l = Layout::new(
+            96,
+            Widths {
+                connection: 100,
+                network: 100,
+                action: 90,
+            },
+            5,
+            false,
+        );
         assert!(l.header.is_none() && l.rows.is_empty());
         assert_eq!(l.separators.len(), 1);
         assert_eq!(l.settings.y, l.separators[0].y + l.separators[0].h);
         let with = Layout::new(96, Widths::default(), 0, true);
-        assert_eq!(with.rows.len(), 1, "a Wi-Fi section always has a row: the placeholder");
+        assert_eq!(
+            with.rows.len(),
+            1,
+            "a Wi-Fi section always has a row: the placeholder"
+        );
         assert!(with.h > l.h);
     }
 
     #[test]
     fn a_long_name_widens_the_popover_up_to_the_maximum() {
-        let wide = Layout::new(96, Widths { connection: 100, network: 220, action: 90 }, 1, true);
+        let wide = Layout::new(
+            96,
+            Widths {
+                connection: 100,
+                network: 220,
+                action: 90,
+            },
+            1,
+            true,
+        );
         assert!(wide.w > MIN_W && wide.w < MAX_W, "{}", wide.w);
-        let huge = Layout::new(96, Widths { connection: 5000, network: 5000, action: 90 }, 1, true);
+        let huge = Layout::new(
+            96,
+            Widths {
+                connection: 5000,
+                network: 5000,
+                action: 90,
+            },
+            1,
+            true,
+        );
         assert_eq!(huge.w, MAX_W);
-        assert_eq!(Layout::new(192, Widths { connection: 10_000, network: 10_000, action: 180 }, 1, true).w, 2 * MAX_W);
+        assert_eq!(
+            Layout::new(
+                192,
+                Widths {
+                    connection: 10_000,
+                    network: 10_000,
+                    action: 180
+                },
+                1,
+                true
+            )
+            .w,
+            2 * MAX_W
+        );
     }
 
     #[test]
     fn the_scale_grows_every_size() {
-        let one = Layout::new(96, Widths { connection: 100, network: 100, action: 90 }, 2, true);
-        let two = Layout::new(192, Widths { connection: 200, network: 200, action: 180 }, 2, true);
+        let one = Layout::new(
+            96,
+            Widths {
+                connection: 100,
+                network: 100,
+                action: 90,
+            },
+            2,
+            true,
+        );
+        let two = Layout::new(
+            192,
+            Widths {
+                connection: 200,
+                network: 200,
+                action: 180,
+            },
+            2,
+            true,
+        );
         assert_eq!((two.w, two.h), (2 * one.w, 2 * one.h));
     }
 
     #[test]
     fn a_point_finds_its_control_and_the_connected_row_is_none() {
-        let l = Layout::new(96, Widths { connection: 100, network: 100, action: 90 }, 3, true);
+        let l = Layout::new(
+            96,
+            Widths {
+                connection: 100,
+                network: 100,
+                action: 90,
+            },
+            3,
+            true,
+        );
         let c = |r: IRect| (r.centre()[0] as i32, r.centre()[1] as i32);
         let all = |_: usize| true;
         let (x, y) = c(l.settings);
@@ -765,14 +1134,39 @@ mod tests {
 
     #[test]
     fn the_pin_button_ends_the_connection_block_and_leaves_its_text_room() {
-        for (dpi, connection, wifi) in [(96, 100, true), (96, 5000, true), (144, 120, false), (192, 100, true)] {
-            let l = Layout::new(dpi, Widths { connection, network: 100, action: 90 }, 3, wifi);
+        for (dpi, connection, wifi) in [
+            (96, 100, true),
+            (96, 5000, true),
+            (144, 120, false),
+            (192, 100, true),
+        ] {
+            let l = Layout::new(
+                dpi,
+                Widths {
+                    connection,
+                    network: 100,
+                    action: 90,
+                },
+                3,
+                wifi,
+            );
             let pin = l.pin;
-            assert_eq!((pin.x + pin.w, pin.w), (l.connection.x + l.connection.w, px(super::super::PIN_BTN, dpi)), "flush right");
+            assert_eq!(
+                (pin.x + pin.w, pin.w),
+                (
+                    l.connection.x + l.connection.w,
+                    px(super::super::PIN_BTN, dpi)
+                ),
+                "flush right"
+            );
             assert!(pin.y >= l.connection.y && pin.y + pin.h <= l.connection.y + l.connection.h);
-            let text_x = l.connection.x + px(style::ROW_PAD_X, dpi) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi);
+            let text_x =
+                l.connection.x + px(style::ROW_PAD_X, dpi) + px(CONN_ICON, dpi) + px(CONN_GAP, dpi);
             if l.w < px(MAX_W, dpi) {
-                assert!(text_x + connection <= pin.x, "{text_x} + {connection} reaches {pin:?}");
+                assert!(
+                    text_x + connection <= pin.x,
+                    "{text_x} + {connection} reaches {pin:?}"
+                );
             }
             // No network row or the settings row answers on the button.
             let [x, y] = pin.centre();
@@ -785,12 +1179,31 @@ mod tests {
         let v = popover(wifi_state(three()));
         let (pin_at, cafe_at) = (screen(&v, v.layout.pin), screen(&v, v.layout.rows[1]));
         let mut p = super::super::pin::Pin::new(v, false);
-        p.event(Event::MouseDown { x: pin_at.0, y: pin_at.1, primary: true });
-        p.event(Event::MouseUp { x: pin_at.0, y: pin_at.1, primary: true });
+        p.event(Event::MouseDown {
+            x: pin_at.0,
+            y: pin_at.1,
+            primary: true,
+        });
+        p.event(Event::MouseUp {
+            x: pin_at.0,
+            y: pin_at.1,
+            primary: true,
+        });
         assert_eq!(p.take_pin_request(), Some(true));
         assert!(calls().is_empty(), "the pin connects to nothing");
-        p.event(Event::MouseDown { x: cafe_at.0, y: cafe_at.1, primary: true });
-        assert!(!p.event(Event::MouseUp { x: cafe_at.0, y: cafe_at.1, primary: true }).close);
+        p.event(Event::MouseDown {
+            x: cafe_at.0,
+            y: cafe_at.1,
+            primary: true,
+        });
+        assert!(
+            !p.event(Event::MouseUp {
+                x: cafe_at.0,
+                y: cafe_at.1,
+                primary: true
+            })
+            .close
+        );
         assert_eq!(calls(), ["connect Cafe-profile"]);
         // The list changing while it is pinned redraws it; the service going away closes it.
         system(wifi_state(vec![net("Home", 90, true, true, true)]));
@@ -803,15 +1216,33 @@ mod tests {
     fn the_tab_order_is_the_pressable_networks_then_settings_round() {
         let networks = three();
         let order = order(&networks);
-        assert_eq!(order, [Target::Network(1), Target::Network(2), Target::Settings], "the connected network is skipped");
+        assert_eq!(
+            order,
+            [Target::Network(1), Target::Network(2), Target::Settings],
+            "the connected network is skipped"
+        );
         assert_eq!(step_focus(&order, None, 1), Some(Target::Network(1)));
         assert_eq!(step_focus(&order, None, -1), Some(Target::Settings));
-        assert_eq!(step_focus(&order, Some(Target::Settings), 1), Some(Target::Network(1)), "round");
-        assert_eq!(step_focus(&order, Some(Target::Network(1)), -1), Some(Target::Settings), "round");
-        assert_eq!(step_focus(&order, Some(Target::Network(2)), 1), Some(Target::Settings));
+        assert_eq!(
+            step_focus(&order, Some(Target::Settings), 1),
+            Some(Target::Network(1)),
+            "round"
+        );
+        assert_eq!(
+            step_focus(&order, Some(Target::Network(1)), -1),
+            Some(Target::Settings),
+            "round"
+        );
+        assert_eq!(
+            step_focus(&order, Some(Target::Network(2)), 1),
+            Some(Target::Settings)
+        );
         assert_eq!(step_focus(&[], None, 1), None);
         // A focus that is not in the order starts again.
-        assert_eq!(step_focus(&order, Some(Target::Network(0)), 1), Some(Target::Network(1)));
+        assert_eq!(
+            step_focus(&order, Some(Target::Network(0)), 1),
+            Some(Target::Network(1))
+        );
     }
 
     #[test]
@@ -820,8 +1251,15 @@ mod tests {
         assert_eq!(v.max_levels(), 1);
         let plans = v.plan();
         assert_eq!((plans.len(), plans[0].glass), (1, v.glass));
-        assert_eq!((v.glass.width(), v.glass.height()), (v.layout.w, v.layout.h));
-        assert!(v.glass.right <= work().right, "pulled in from the right edge: {:?}", v.glass);
+        assert_eq!(
+            (v.glass.width(), v.glass.height()),
+            (v.layout.w, v.layout.h)
+        );
+        assert!(
+            v.glass.right <= work().right,
+            "pulled in from the right edge: {:?}",
+            v.glass
+        );
         assert_eq!(v.glass.top, 32 + style::ANCHOR_GAP);
         assert_eq!(v.layout.rows.len(), 3);
     }
@@ -829,7 +1267,10 @@ mod tests {
     #[test]
     fn opening_asks_for_the_scan_and_closing_ends_it() {
         let mut v = popover(wifi_state(three()));
-        assert!(calls().is_empty(), "creating the popover scans nothing: only the one that is shown does");
+        assert!(
+            calls().is_empty(),
+            "creating the popover scans nothing: only the one that is shown does"
+        );
         assert_eq!(v.opened(), TimerRequest::Keep);
         assert_eq!(calls(), ["scan"]);
         v.closed(CloseReason::Dismissed);
@@ -872,24 +1313,44 @@ mod tests {
 
     /// `Cafe` and `Open` change places (a scan finished between the press and the release).
     fn swapped() -> Vec<WifiNetwork> {
-        vec![net("Home", 90, true, true, true), net("Open", 70, false, false, false), net("Cafe", 60, true, false, true)]
+        vec![
+            net("Home", 90, true, true, true),
+            net("Open", 70, false, false, false),
+            net("Cafe", 60, true, false, true),
+        ]
     }
 
     #[test]
     fn a_re_sort_between_press_and_release_never_connects_another_network() {
         let mut v = popover(wifi_state(three()));
         let down = screen(&v, v.layout.rows[1]);
-        v.event(Event::MouseDown { x: down.0, y: down.1, primary: true });
+        v.event(Event::MouseDown {
+            x: down.0,
+            y: down.1,
+            primary: true,
+        });
         system(wifi_state(swapped()));
         v.external_changed();
         // Row 1 now holds "Open": releasing there is another network.
-        let r = v.event(Event::MouseUp { x: down.0, y: down.1, primary: true });
+        let r = v.event(Event::MouseUp {
+            x: down.0,
+            y: down.1,
+            primary: true,
+        });
         assert!(!r.close);
         assert!(calls().is_empty(), "nothing connected, nothing opened");
         // Releasing on the row where "Cafe" went is not the row that was pressed either.
-        v.event(Event::MouseDown { x: down.0, y: down.1, primary: true });
+        v.event(Event::MouseDown {
+            x: down.0,
+            y: down.1,
+            primary: true,
+        });
         let to = screen(&v, v.layout.rows[2]);
-        v.event(Event::MouseUp { x: to.0, y: to.1, primary: true });
+        v.event(Event::MouseUp {
+            x: to.0,
+            y: to.1,
+            primary: true,
+        });
         assert!(calls().is_empty());
     }
 
@@ -897,9 +1358,17 @@ mod tests {
     fn a_press_on_a_network_that_is_gone_is_dropped() {
         let mut v = popover(wifi_state(three()));
         let (x, y) = screen(&v, v.layout.rows[1]);
-        v.event(Event::MouseDown { x, y, primary: true });
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: true,
+        });
         assert!(v.pressed.is_some());
-        system(wifi_state(vec![net("Home", 90, true, true, true), net("Open", 70, false, false, false), net("Other", 60, true, false, true)]));
+        system(wifi_state(vec![
+            net("Home", 90, true, true, true),
+            net("Open", 70, false, false, false),
+            net("Other", 60, true, false, true),
+        ]));
         v.external_changed();
         assert!(v.pressed.is_none());
     }
@@ -913,7 +1382,11 @@ mod tests {
         v.external_changed();
         assert_eq!(v.focus, Some(Target::Network(2)), "Cafe moved down one row");
         assert!(!v.event(Event::Key(VK_RETURN)).close);
-        assert_eq!(calls(), ["connect Cafe-profile"], "Enter connects the network that was focused, not the row");
+        assert_eq!(
+            calls(),
+            ["connect Cafe-profile"],
+            "Enter connects the network that was focused, not the row"
+        );
     }
 
     #[test]
@@ -953,13 +1426,36 @@ mod tests {
     fn a_click_needs_the_press_and_the_release_on_the_same_row() {
         let mut v = popover(wifi_state(three()));
         let (x, y) = screen(&v, v.layout.rows[1]);
-        v.event(Event::MouseDown { x, y, primary: true });
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: true,
+        });
         assert!(calls().is_empty(), "the click is the release");
         let (x2, y2) = screen(&v, v.layout.rows[2]);
-        assert!(!v.event(Event::MouseUp { x: x2, y: y2, primary: true }).close, "released elsewhere");
+        assert!(
+            !v.event(Event::MouseUp {
+                x: x2,
+                y: y2,
+                primary: true
+            })
+            .close,
+            "released elsewhere"
+        );
         // A secondary button never clicks.
-        v.event(Event::MouseDown { x, y, primary: false });
-        assert!(!v.event(Event::MouseUp { x, y, primary: false }).close);
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: false,
+        });
+        assert!(
+            !v.event(Event::MouseUp {
+                x,
+                y,
+                primary: false
+            })
+            .close
+        );
         assert!(calls().is_empty());
     }
 
@@ -973,7 +1469,10 @@ mod tests {
         assert_eq!(v.focus, Some(Target::Network(2)));
         v.event(Event::Key(VK_UP));
         assert_eq!(v.focus, Some(Target::Network(1)));
-        assert!(!v.event(Event::Key(VK_SPACE)).close, "a connect keeps the popover open");
+        assert!(
+            !v.event(Event::Key(VK_SPACE)).close,
+            "a connect keeps the popover open"
+        );
         assert_eq!(calls(), ["connect Cafe-profile"]);
         v.event(Event::Key(VK_DOWN));
         v.event(Event::Key(VK_DOWN));
@@ -991,8 +1490,17 @@ mod tests {
         let (x, y) = screen(&v, v.layout.rows[1]);
         assert!(v.event(Event::MouseMove { x, y }).redraw);
         assert_eq!(v.hover, Some(Target::Network(1)));
-        assert!(!v.event(Event::MouseMove { x, y }).redraw, "the same control again");
-        assert!(v.event(Event::MouseMove { x: v.glass.left + 1, y: v.glass.top + 1 }).redraw);
+        assert!(
+            !v.event(Event::MouseMove { x, y }).redraw,
+            "the same control again"
+        );
+        assert!(
+            v.event(Event::MouseMove {
+                x: v.glass.left + 1,
+                y: v.glass.top + 1
+            })
+            .redraw
+        );
         assert_eq!(v.hover, None);
     }
 
@@ -1001,23 +1509,59 @@ mod tests {
         let mut v = popover(wifi_state(three()));
         let (x, y) = screen(&v, v.layout.rows[1]);
         v.event(Event::MouseMove { x, y });
-        assert!(v.event(Event::MouseDown { x, y, primary: true }).redraw);
-        assert_eq!(v.pressed.as_ref().map(|(t, _)| *t), Some(Target::Network(1)));
-        let r = v.event(Event::MouseUp { x: v.glass.left + 1, y: v.glass.top + 1, primary: true });
+        assert!(
+            v.event(Event::MouseDown {
+                x,
+                y,
+                primary: true
+            })
+            .redraw
+        );
+        assert_eq!(
+            v.pressed.as_ref().map(|(t, _)| *t),
+            Some(Target::Network(1))
+        );
+        let r = v.event(Event::MouseUp {
+            x: v.glass.left + 1,
+            y: v.glass.top + 1,
+            primary: true,
+        });
         assert!(r.redraw && !r.close);
         assert!(v.pressed.is_none() && calls().is_empty());
         // A secondary button draws nothing.
-        assert!(!v.event(Event::MouseDown { x, y, primary: false }).redraw);
+        assert!(
+            !v.event(Event::MouseDown {
+                x,
+                y,
+                primary: false
+            })
+            .redraw
+        );
     }
 
     #[test]
     fn a_press_never_stays_drawn_after_any_button_up_or_a_lost_capture() {
         let mut v = popover(wifi_state(three()));
         let (x, y) = screen(&v, v.layout.rows[1]);
-        v.event(Event::MouseDown { x, y, primary: true });
-        let r = v.event(Event::MouseUp { x, y, primary: false });
-        assert!(r.redraw && !r.close && v.pressed.is_none(), "the other button's release clears the plate, no connect");
-        v.event(Event::MouseDown { x, y, primary: true });
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: true,
+        });
+        let r = v.event(Event::MouseUp {
+            x,
+            y,
+            primary: false,
+        });
+        assert!(
+            r.redraw && !r.close && v.pressed.is_none(),
+            "the other button's release clears the plate, no connect"
+        );
+        v.event(Event::MouseDown {
+            x,
+            y,
+            primary: true,
+        });
         assert!(v.event(Event::CaptureLost).redraw);
         assert!(v.pressed.is_none() && calls().is_empty());
         assert!(!v.event(Event::CaptureLost).redraw);
@@ -1026,8 +1570,25 @@ mod tests {
     #[test]
     fn it_is_centred_under_a_centred_anchor() {
         system(wifi_state(three()));
-        let item = Rect { left: 900, top: 5, right: 932, bottom: 32 };
-        let v = Network::with(Anchor::BelowCentred(item), work(), 96, Hooks { read, connect, open_settings, scan, scan_done }, fixed_measure);
+        let item = Rect {
+            left: 900,
+            top: 5,
+            right: 932,
+            bottom: 32,
+        };
+        let v = Network::with(
+            Anchor::BelowCentred(item),
+            work(),
+            96,
+            Hooks {
+                read,
+                connect,
+                open_settings,
+                scan,
+                scan_done,
+            },
+            fixed_measure,
+        );
         assert_eq!(v.glass.left + v.glass.right, item.left + item.right);
     }
 
@@ -1046,7 +1607,10 @@ mod tests {
         assert!(r.redraw && !r.close);
         assert_eq!(v.layout.rows.len(), 3);
         assert_eq!(v.layout.h, before + 2 * style::ROW_H);
-        assert_eq!((v.glass.width(), v.glass.height()), (v.layout.w, v.layout.h));
+        assert_eq!(
+            (v.glass.width(), v.glass.height()),
+            (v.layout.w, v.layout.h)
+        );
         assert_eq!(v.glass.top, 32 + style::ANCHOR_GAP);
         assert_eq!(v.placeholder(), None);
     }
@@ -1084,7 +1648,10 @@ mod tests {
     #[test]
     fn only_the_first_networks_are_shown() {
         let names: Vec<String> = (0..14).map(|i| format!("Net {i}")).collect();
-        let many: Vec<WifiNetwork> = names.iter().map(|n| net(n, 50, true, false, false)).collect();
+        let many: Vec<WifiNetwork> = names
+            .iter()
+            .map(|n| net(n, 50, true, false, false))
+            .collect();
         let v = popover(wifi_state(many));
         assert_eq!(v.state.networks.len(), MAX_NETWORKS);
         assert_eq!(v.layout.rows.len(), MAX_NETWORKS);

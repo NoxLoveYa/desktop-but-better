@@ -32,11 +32,20 @@ impl Slot {
         }
         let batch = std::mem::take(&mut self.pending);
         let seq = batch.values().map(|(_, seq)| *seq).max().unwrap_or(0);
-        Some((batch.into_iter().map(|(device, (value, _))| (device, value)).collect(), seq))
+        Some((
+            batch
+                .into_iter()
+                .map(|(device, (value, _))| (device, value))
+                .collect(),
+            seq,
+        ))
     }
 }
 
-static SLOT: Mutex<Slot> = Mutex::new(Slot { pending: BTreeMap::new(), running: false });
+static SLOT: Mutex<Slot> = Mutex::new(Slot {
+    pending: BTreeMap::new(),
+    running: false,
+});
 static DONE: AtomicU64 = AtomicU64::new(0);
 
 fn slot() -> MutexGuard<'static, Slot> {
@@ -58,7 +67,10 @@ pub fn queue(device: &str, value: bool, seq: u64) {
     if !slot().put(device, value, seq) {
         return;
     }
-    if let Err(e) = std::thread::Builder::new().name("tray-setting".into()).spawn(work) {
+    if let Err(e) = std::thread::Builder::new()
+        .name("tray-setting".into())
+        .spawn(work)
+    {
         log::warn!("top bar: no worker to write top_bar.tray_expanded: {e}");
         slot().running = false;
         DONE.fetch_max(seq, Ordering::AcqRel);
@@ -67,10 +79,16 @@ pub fn queue(device: &str, value: bool, seq: u64) {
 
 fn work() {
     loop {
-        let Some((batch, seq)) = slot().take() else { return };
+        let Some((batch, seq)) = slot().take() else {
+            return;
+        };
         match dbb_config::settings_path() {
             Some(path) => {
-                let set = |s: &mut dbb_config::Settings| batch.iter().for_each(|(device, value)| s.top_bar.tray_expanded.set(device, *value));
+                let set = |s: &mut dbb_config::Settings| {
+                    batch
+                        .iter()
+                        .for_each(|(device, value)| s.top_bar.tray_expanded.set(device, *value))
+                };
                 if let Err(e) = dbb_config::update(&path, set) {
                     log::warn!("top bar: cannot write top_bar.tray_expanded: {e}");
                 }
@@ -93,7 +111,11 @@ mod tests {
     fn clicks_that_come_while_a_write_runs_are_coalesced_to_the_last_value_of_each_monitor() {
         let mut s = Slot::default();
         assert!(s.put(D1, true, 1), "the first click starts the worker");
-        assert_eq!(s.take(), Some((vec![(D1.to_string(), true)], 1)), "the worker takes it and writes");
+        assert_eq!(
+            s.take(),
+            Some((vec![(D1.to_string(), true)], 1)),
+            "the worker takes it and writes"
+        );
         // Clicks during the write: one worker already runs, nobody starts another.
         assert!(!s.put(D1, false, 2));
         assert!(!s.put(D1, true, 3));

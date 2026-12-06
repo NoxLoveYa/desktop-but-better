@@ -41,7 +41,8 @@ use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::WM_APP};
 pub use model::{MenuModel, Row};
 
 use crate::popup::{self, screen};
-#[allow(unused_imports)] // for the callers: `menu::open(&menu::Context {..}, .., menu::Anchor::Below(..), ..)`
+#[allow(unused_imports)]
+// for the callers: `menu::open(&menu::Context {..}, .., menu::Anchor::Below(..), ..)`
 pub use crate::popup::{Anchor, Context};
 
 /// Posted to the owner window when an item was picked: `wParam` = the item's `id`, `lParam` = 0. The picking menu is
@@ -53,10 +54,23 @@ pub const WM_APP_MENU: u32 = WM_APP + 40;
 /// The menu takes the foreground and the mouse until it closes, then gives the foreground back. Access keys are
 /// filled in for items that have none. `hands_over`: the id of a row whose pick opens another popup at once (the
 /// foreground then goes straight from this menu to that popup, not back to the user's window in between).
-pub fn open(ctx: &Context<'_>, model: MenuModel, anchor: Anchor, owner: HWND, hands_over: Option<u32>) -> Result<(), String> {
+pub fn open(
+    ctx: &Context<'_>,
+    model: MenuModel,
+    anchor: Anchor,
+    owner: HWND,
+    hands_over: Option<u32>,
+) -> Result<(), String> {
     let (px, py) = screen::anchor_point(anchor);
     let (work, dpi) = screen::work_area_at(px, py).ok_or("menu: no monitor at the anchor")?;
-    let menu = session::Menu::new(model.with_access_keys(), anchor, work, dpi, owner.0 as isize).with_hands_over(hands_over);
+    let menu = session::Menu::new(
+        model.with_access_keys(),
+        anchor,
+        work,
+        dpi,
+        owner.0 as isize,
+    )
+    .with_hands_over(hands_over);
     popup::open(ctx, Box::new(menu))
 }
 

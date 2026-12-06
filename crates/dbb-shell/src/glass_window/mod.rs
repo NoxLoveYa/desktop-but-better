@@ -62,8 +62,8 @@ use dbb_win::{
 
 pub use content::{QuadSpec, TextSpec};
 pub use gpu::{
-    abandon_warm_up, device_lost, display_changed, release, settle_warm_failure, warm_restart, warm_step, warm_up, warming, WarmFailure, WarmStep,
-    WARM_FATAL_MS, WARM_SLOW_MS,
+    abandon_warm_up, device_lost, display_changed, release, settle_warm_failure, warm_restart,
+    warm_step, warm_up, warming, WarmFailure, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
@@ -152,7 +152,8 @@ impl GlassWindow {
             last_error: None,
         };
         let size = [rect.width().max(1) as f32, rect.height().max(1) as f32];
-        window.target = Some(GlassTarget::new(host, window.pair.visible, size).map_err(|e| e.to_string())?);
+        window.target =
+            Some(GlassTarget::new(host, window.pair.visible, size).map_err(|e| e.to_string())?);
         window.overlay = Some(OverlayTarget::new(window.pair.visible).map_err(|e| e.to_string())?);
         Ok(window)
     }
@@ -194,13 +195,22 @@ impl GlassWindow {
     /// Only what changed is touched.
     pub fn move_to(&mut self, rect: Rect) -> Result<(), String> {
         if rect != self.rect {
-            let size_changed = rect.width() != self.rect.width() || rect.height() != self.rect.height();
-            set_window_rect(self.pair.visible, rect.left, rect.top, Some((rect.width().max(1) as u32, rect.height().max(1) as u32)))?;
-            self.hit.follow((rect.left, rect.top, rect.right, rect.bottom))?;
+            let size_changed =
+                rect.width() != self.rect.width() || rect.height() != self.rect.height();
+            set_window_rect(
+                self.pair.visible,
+                rect.left,
+                rect.top,
+                Some((rect.width().max(1) as u32, rect.height().max(1) as u32)),
+            )?;
+            self.hit
+                .follow((rect.left, rect.top, rect.right, rect.bottom))?;
             self.rect = rect;
             if size_changed {
                 let target = self.target.as_ref().ok_or("no glass target")?;
-                target.set_size([rect.width() as f32, rect.height() as f32]).map_err(|e| e.to_string())?;
+                target
+                    .set_size([rect.width() as f32, rect.height() as f32])
+                    .map_err(|e| e.to_string())?;
                 self.dirty = true;
             }
             let dpi = self.pair.dpi();
@@ -264,7 +274,11 @@ impl GlassWindow {
     /// Which pixels take input: `spans` in window pixels, applied as the input window's region.
     pub fn set_input(&mut self, spans: &[Span]) -> Result<(), String> {
         let key = (self.rect.width(), self.rect.height());
-        if self.input.as_ref().is_some_and(|(s, k)| s == spans && *k == key) {
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|(s, k)| s == spans && *k == key)
+        {
             return Ok(());
         }
         apply_region(self.pair.input, spans, (0, 0))?;
@@ -320,7 +334,18 @@ impl GlassWindow {
     /// app name when no window is in front) would otherwise stop the source, and start it again with a hand-over flash
     /// when the next one comes. `None`: nothing is kept. Draws nothing.
     pub fn keep_glass(&mut self, reserve: Option<([f32; 2], f32)>) {
-        self.keep = reserve.map(|([w, h], radius)| PieceData { rect: RectF { x: 0.0, y: 0.0, w, h }, radius, bounds: None, flat: false, reads_backdrop: false });
+        self.keep = reserve.map(|([w, h], radius)| PieceData {
+            rect: RectF {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            },
+            radius,
+            bounds: None,
+            flat: false,
+            reads_backdrop: false,
+        });
     }
 
     /// Keeps the first `n` pieces.
@@ -339,7 +364,14 @@ impl GlassWindow {
     }
 
     /// Adds or replaces image `slot` (`w * h * 4` bytes). Re-uploaded only when the pixels differ.
-    pub fn set_image(&mut self, slot: usize, rgba: &[u8], w: u32, h: u32, alpha: dbb_glass::Alpha) -> Result<(), String> {
+    pub fn set_image(
+        &mut self,
+        slot: usize,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        alpha: dbb_glass::Alpha,
+    ) -> Result<(), String> {
         self.dirty |= self.content.set_image(slot, rgba, w, h, alpha)?;
         Ok(())
     }
@@ -359,7 +391,11 @@ impl GlassWindow {
 
     /// Shows a line of text in label `slot` (its own slot space): rasterised again only when the text or style
     /// changed, moved when only the place changed.
-    pub fn set_text(&mut self, slot: usize, text: &TextSpec<'_>) -> Result<(), dbb_win::text::TextError> {
+    pub fn set_text(
+        &mut self,
+        slot: usize,
+        text: &TextSpec<'_>,
+    ) -> Result<(), dbb_win::text::TextError> {
         self.dirty |= self.content.set_text(slot, text)?;
         Ok(())
     }
@@ -399,7 +435,11 @@ impl GlassWindow {
         let presented = self.draw_overlay();
         // The first refraction frame is on screen: the DWM sprites go one compositor frame later, not in this commit
         // (`hide_sprites`), so a frame DWM composes before the overlay's one is not left without glass.
-        if presented && self.refraction.schedule_hide(std::time::Instant::now(), self.frame_delay()) {
+        if presented
+            && self
+                .refraction
+                .schedule_hide(std::time::Instant::now(), self.frame_delay())
+        {
             crate::msgs::post_backdrop();
         }
         // Hidden sprites need nothing while refraction runs: no composition work per frame.
@@ -447,7 +487,10 @@ impl GlassWindow {
     /// ends with it: the source's textures live on the old device, and the new render starts in option B.
     fn check_device(&mut self) {
         if self.render.as_ref().is_some_and(Render::is_lost) {
-            log::warn!("glass window {:#x}: rebuilding the GPU side after a lost device", self.hwnd());
+            log::warn!(
+                "glass window {:#x}: rebuilding the GPU side after a lost device",
+                self.hwnd()
+            );
             self.refraction_device_gone();
             self.render = None;
             self.rebuilds += 1;
@@ -465,27 +508,44 @@ impl GlassWindow {
                 return false;
             }
             if self.render.is_none() && !self.render_failed {
-                let size = [self.rect.width().max(1) as u32, self.rect.height().max(1) as u32];
+                let size = [
+                    self.rect.width().max(1) as u32,
+                    self.rect.height().max(1) as u32,
+                ];
                 let made = match &self.overlay {
-                    Some(o) => crate::trace::timed_with(|| format!("Render::new {}x{}", size[0], size[1]), || Render::new(o, size)),
+                    Some(o) => crate::trace::timed_with(
+                        || format!("Render::new {}x{}", size[0], size[1]),
+                        || Render::new(o, size),
+                    ),
                     None => Err("no overlay target".to_string()),
                 };
                 match made {
                     Ok(r) => self.render = Some(r),
                     Err(e) => {
                         self.render_failed = true;
-                        self.report(format!("glass GPU: {e} (bars show the glass without the overlay)"));
+                        self.report(format!(
+                            "glass GPU: {e} (bars show the glass without the overlay)"
+                        ));
                     }
                 }
             }
-            let Some(render) = &mut self.render else { return false };
-            render.resize([self.rect.width().max(1) as u32, self.rect.height().max(1) as u32]);
+            let Some(render) = &mut self.render else {
+                return false;
+            };
+            render.resize([
+                self.rect.width().max(1) as u32,
+                self.rect.height().max(1) as u32,
+            ]);
             render.sync(&self.content, &self.look, self.dpi);
             match render.present() {
                 Ok(Outcome::Drawn) => {
                     self.presents += 1;
                     crate::trace::count("present", 0);
-                    log::debug!("glass window {:#x}: present #{}", self.hwnd(), self.presents);
+                    log::debug!(
+                        "glass window {:#x}: present #{}",
+                        self.hwnd(),
+                        self.presents
+                    );
                     return true;
                 }
                 Ok(Outcome::Idle) => return false,
@@ -527,7 +587,8 @@ impl GlassWindow {
         for (i, p) in self.content.pieces.iter().enumerate() {
             let look = sprite_look(&self.look, [p.rect.w, p.rect.h], p.radius, self.dpi);
             if i == self.sprites.len() {
-                self.sprites.push(target.add_sprite(&look).map_err(|e| e.to_string())?);
+                self.sprites
+                    .push(target.add_sprite(&look).map_err(|e| e.to_string())?);
             }
             let s = &mut self.sprites[i];
             s.set_visible(visible).map_err(|e| e.to_string())?;

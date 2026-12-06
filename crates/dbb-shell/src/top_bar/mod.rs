@@ -25,7 +25,10 @@ mod tip;
 pub(crate) mod tray_row;
 mod tray_write;
 
-pub use bars::{close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};
+pub use bars::{
+    close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars,
+    WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER,
+};
 
 use crate::bar::scale;
 

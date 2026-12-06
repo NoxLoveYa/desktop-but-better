@@ -90,7 +90,10 @@ pub enum Step {
     /// `ShowWindowAsync(hwnd, SW_MINIMIZE)`.
     Minimise(isize),
     /// `ShowWindowAsync(hwnd, SW_RESTORE)` when `restore`, then the raise of `apps::launch::activate` (the 6.1 rule for a click).
-    Activate { hwnd: isize, restore: bool },
+    Activate {
+        hwnd: isize,
+        restore: bool,
+    },
     Launch(Launch),
     /// Open the folder of this file with it selected (`explorer.exe /select,`).
     Reveal(String),
@@ -102,7 +105,10 @@ pub enum Step {
 /// arguments [U: single-instance apps only activate their window].
 pub fn launch_target(app: &AppRef, pins: &[Pin]) -> Option<Launch> {
     let from_pin = |p: &Pin| match (&p.path, &p.aumid) {
-        (Some(path), _) => Some(Launch::Path { path: path.clone(), args: p.args.clone() }),
+        (Some(path), _) => Some(Launch::Path {
+            path: path.clone(),
+            args: p.args.clone(),
+        }),
         (None, Some(a)) => Some(Launch::AppsFolder(a.clone())),
         (None, None) => None,
     };
@@ -112,7 +118,10 @@ pub fn launch_target(app: &AppRef, pins: &[Pin]) -> Option<Launch> {
     if let Some(a) = app.aumid.as_deref().filter(|a| !a.is_empty()) {
         return Some(Launch::AppsFolder(a.to_string()));
     }
-    app.image_path.clone().filter(|p| !p.is_empty()).map(|path| Launch::Path { path, args: None })
+    app.image_path
+        .clone()
+        .filter(|p| !p.is_empty())
+        .map(|path| Launch::Path { path, args: None })
 }
 
 /// The path "Show in Explorer" selects: the image of the running app, else the pin's path.
@@ -128,24 +137,62 @@ fn reveal_target(app: &AppRef, pins: &[Pin]) -> Option<String> {
 pub fn plan(action: &Action, app: &AppRef, others: &[AppRef], pins: &[Pin]) -> Vec<Step> {
     let visible = |w: &&WindowRef| !w.minimised;
     match action {
-        Action::NewWindow => launch_target(app, pins).map(Step::Launch).into_iter().collect(),
-        Action::Minimise => app.windows.iter().filter(visible).map(|w| Step::Minimise(w.hwnd)).collect(),
-        Action::HideOthers => others.iter().flat_map(|a| a.windows.iter().filter(visible)).map(|w| Step::Minimise(w.hwnd)).collect(),
-        Action::CloseWindow => app.windows.first().map(|w| Step::Close(w.hwnd)).into_iter().collect(),
-        Action::CloseAllWindows | Action::QuitApp => app.windows.iter().map(|w| Step::Close(w.hwnd)).collect(),
-        Action::ForceQuit if force_quit::is_explorer_app(app.aumid.as_deref(), app.image_path.as_deref()) => Vec::new(),
+        Action::NewWindow => launch_target(app, pins)
+            .map(Step::Launch)
+            .into_iter()
+            .collect(),
+        Action::Minimise => app
+            .windows
+            .iter()
+            .filter(visible)
+            .map(|w| Step::Minimise(w.hwnd))
+            .collect(),
+        Action::HideOthers => others
+            .iter()
+            .flat_map(|a| a.windows.iter().filter(visible))
+            .map(|w| Step::Minimise(w.hwnd))
+            .collect(),
+        Action::CloseWindow => app
+            .windows
+            .first()
+            .map(|w| Step::Close(w.hwnd))
+            .into_iter()
+            .collect(),
+        Action::CloseAllWindows | Action::QuitApp => {
+            app.windows.iter().map(|w| Step::Close(w.hwnd)).collect()
+        }
+        Action::ForceQuit
+            if force_quit::is_explorer_app(app.aumid.as_deref(), app.image_path.as_deref()) =>
+        {
+            Vec::new()
+        }
         Action::ForceQuit if app.windows.is_empty() => Vec::new(),
-        Action::ForceQuit => vec![Step::ForceQuit(app.windows.iter().map(|w| w.hwnd).collect())],
-        Action::ShowInExplorer => reveal_target(app, pins).map(Step::Reveal).into_iter().collect(),
+        Action::ForceQuit => vec![Step::ForceQuit(
+            app.windows.iter().map(|w| w.hwnd).collect(),
+        )],
+        Action::ShowInExplorer => reveal_target(app, pins)
+            .map(Step::Reveal)
+            .into_iter()
+            .collect(),
         Action::Pin => match find_pin(pins, app) {
             Some(_) => Vec::new(),
             None if pin_from_app(app).is_some() => vec![Step::Pin(app.clone())],
             None => Vec::new(),
         },
-        Action::Unpin => find_pin(pins, app).map(|_| Step::Unpin(app.clone())).into_iter().collect(),
+        Action::Unpin => find_pin(pins, app)
+            .map(|_| Step::Unpin(app.clone()))
+            .into_iter()
+            .collect(),
         Action::ActivateWindow(hwnd) => {
-            let restore = app.windows.iter().find(|w| w.hwnd == *hwnd).is_some_and(|w| w.minimised);
-            vec![Step::Activate { hwnd: *hwnd, restore }]
+            let restore = app
+                .windows
+                .iter()
+                .find(|w| w.hwnd == *hwnd)
+                .is_some_and(|w| w.minimised);
+            vec![Step::Activate {
+                hwnd: *hwnd,
+                restore,
+            }]
         }
     }
 }
@@ -165,7 +212,11 @@ pub fn window_rows(app: &AppRef, foreground: isize) -> Vec<WindowRow> {
         .iter()
         .map(|w| WindowRow {
             hwnd: w.hwnd,
-            label: if w.title.trim().is_empty() { app.name.clone().unwrap_or_default() } else { w.title.clone() },
+            label: if w.title.trim().is_empty() {
+                app.name.clone().unwrap_or_default()
+            } else {
+                w.title.clone()
+            },
             active: w.hwnd == foreground,
         })
         .collect()
@@ -176,14 +227,20 @@ pub fn window_rows(app: &AppRef, foreground: isize) -> Vec<WindowRow> {
 /// the outcome; returns it for the caller.
 pub fn sync_pins() -> Option<pin_sync::Report> {
     let settings = dbb_config::settings_path()?;
-    let windows = pin_sync::read_windows_pins(&process_env, &|aumid| crate::top_bar::names::apps_folder_name(aumid));
+    let windows = pin_sync::read_windows_pins(&process_env, &|aumid| {
+        crate::top_bar::names::apps_folder_name(aumid)
+    });
     match pin_sync::sync_file(&settings, windows.as_deref()) {
         Ok(Some(r)) => {
             log::info!(
                 "pin sync: {} added, {} removed{}; dock pins before: {:?}; after: {:?}",
                 r.sync.added,
                 r.sync.removed,
-                if r.sync.reordered { ", put in Windows' order" } else { "" },
+                if r.sync.reordered {
+                    ", put in Windows' order"
+                } else {
+                    ""
+                },
                 r.before,
                 r.after
             );
@@ -212,33 +269,63 @@ mod tests {
     use super::*;
 
     fn win(hwnd: isize, title: &str, minimised: bool) -> WindowRef {
-        WindowRef { hwnd, title: title.into(), minimised }
+        WindowRef {
+            hwnd,
+            title: title.into(),
+            minimised,
+        }
     }
 
     fn app(aumid: Option<&str>, path: Option<&str>, windows: Vec<WindowRef>) -> AppRef {
-        AppRef { aumid: aumid.map(Into::into), image_path: path.map(Into::into), name: Some("Notes".into()), windows }
+        AppRef {
+            aumid: aumid.map(Into::into),
+            image_path: path.map(Into::into),
+            name: Some("Notes".into()),
+            windows,
+        }
     }
 
     fn notes() -> AppRef {
-        app(None, Some(r"C:\n\notes.exe"), vec![win(3, "b.txt", false), win(2, "a.txt", true), win(1, "", false)])
+        app(
+            None,
+            Some(r"C:\n\notes.exe"),
+            vec![
+                win(3, "b.txt", false),
+                win(2, "a.txt", true),
+                win(1, "", false),
+            ],
+        )
     }
 
     #[test]
     fn minimise_takes_the_visible_windows_of_this_app() {
-        assert_eq!(plan(&Action::Minimise, &notes(), &[], &[]), [Step::Minimise(3), Step::Minimise(1)]);
+        assert_eq!(
+            plan(&Action::Minimise, &notes(), &[], &[]),
+            [Step::Minimise(3), Step::Minimise(1)]
+        );
     }
 
     #[test]
     fn hide_others_takes_every_visible_window_of_the_other_apps_and_none_of_this_one() {
-        let other = app(None, Some(r"C:\o.exe"), vec![win(10, "x", false), win(11, "y", true)]);
+        let other = app(
+            None,
+            Some(r"C:\o.exe"),
+            vec![win(10, "x", false), win(11, "y", true)],
+        );
         let third = app(Some("T!A"), None, vec![win(20, "z", false)]);
-        assert_eq!(plan(&Action::HideOthers, &notes(), &[other, third], &[]), [Step::Minimise(10), Step::Minimise(20)]);
+        assert_eq!(
+            plan(&Action::HideOthers, &notes(), &[other, third], &[]),
+            [Step::Minimise(10), Step::Minimise(20)]
+        );
         assert!(plan(&Action::HideOthers, &notes(), &[], &[]).is_empty());
     }
 
     #[test]
     fn close_window_is_the_front_window_and_close_all_is_every_window() {
-        assert_eq!(plan(&Action::CloseWindow, &notes(), &[], &[]), [Step::Close(3)]);
+        assert_eq!(
+            plan(&Action::CloseWindow, &notes(), &[], &[]),
+            [Step::Close(3)]
+        );
         let all = [Step::Close(3), Step::Close(2), Step::Close(1)];
         assert_eq!(plan(&Action::CloseAllWindows, &notes(), &[], &[]), all);
         assert_eq!(plan(&Action::QuitApp, &notes(), &[], &[]), all);
@@ -249,46 +336,99 @@ mod tests {
 
     #[test]
     fn force_quit_takes_every_window_of_a_running_app_but_never_explorer() {
-        assert_eq!(plan(&Action::ForceQuit, &notes(), &[], &[]), [Step::ForceQuit(vec![3, 2, 1])]);
-        assert!(plan(&Action::ForceQuit, &app(None, Some(r"C:\n\notes.exe"), Vec::new()), &[], &[]).is_empty());
-        let explorer = app(Some("Microsoft.Windows.Explorer"), Some(r"C:\Windows\explorer.exe"), vec![win(1, "C:\\", false)]);
+        assert_eq!(
+            plan(&Action::ForceQuit, &notes(), &[], &[]),
+            [Step::ForceQuit(vec![3, 2, 1])]
+        );
+        assert!(plan(
+            &Action::ForceQuit,
+            &app(None, Some(r"C:\n\notes.exe"), Vec::new()),
+            &[],
+            &[]
+        )
+        .is_empty());
+        let explorer = app(
+            Some("Microsoft.Windows.Explorer"),
+            Some(r"C:\Windows\explorer.exe"),
+            vec![win(1, "C:\\", false)],
+        );
         assert!(plan(&Action::ForceQuit, &explorer, &[], &[]).is_empty());
-        let by_image = app(None, Some(r"C:\Windows\explorer.exe"), vec![win(1, "C:\\", false)]);
+        let by_image = app(
+            None,
+            Some(r"C:\Windows\explorer.exe"),
+            vec![win(1, "C:\\", false)],
+        );
         assert!(plan(&Action::ForceQuit, &by_image, &[], &[]).is_empty());
     }
 
     #[test]
     fn new_window_prefers_the_pin_then_the_aumid_then_the_image() {
-        let pinned = Pin { path: Some(r"C:\n\notes.exe".into()), args: Some("--new".into()), ..Pin::default() };
+        let pinned = Pin {
+            path: Some(r"C:\n\notes.exe".into()),
+            args: Some("--new".into()),
+            ..Pin::default()
+        };
         assert_eq!(
             plan(&Action::NewWindow, &notes(), &[], &[pinned]),
-            [Step::Launch(Launch::Path { path: r"C:\n\notes.exe".into(), args: Some("--new".into()) })]
+            [Step::Launch(Launch::Path {
+                path: r"C:\n\notes.exe".into(),
+                args: Some("--new".into())
+            })]
         );
-        let uwp = app(Some("Pkg!App"), Some(r"C:\Program Files\WindowsApps\a.exe"), vec![win(1, "t", false)]);
-        assert_eq!(plan(&Action::NewWindow, &uwp, &[], &[]), [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]);
+        let uwp = app(
+            Some("Pkg!App"),
+            Some(r"C:\Program Files\WindowsApps\a.exe"),
+            vec![win(1, "t", false)],
+        );
+        assert_eq!(
+            plan(&Action::NewWindow, &uwp, &[], &[]),
+            [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]
+        );
         assert_eq!(
             plan(&Action::NewWindow, &notes(), &[], &[]),
-            [Step::Launch(Launch::Path { path: r"C:\n\notes.exe".into(), args: None })]
+            [Step::Launch(Launch::Path {
+                path: r"C:\n\notes.exe".into(),
+                args: None
+            })]
         );
         // A pin by AUMID only starts through the apps folder, whatever the window's image says.
-        let aumid_pin = Pin { aumid: Some("Pkg!App".into()), ..Pin::default() };
-        assert_eq!(plan(&Action::NewWindow, &uwp, &[], &[aumid_pin]), [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]);
+        let aumid_pin = Pin {
+            aumid: Some("Pkg!App".into()),
+            ..Pin::default()
+        };
+        assert_eq!(
+            plan(&Action::NewWindow, &uwp, &[], &[aumid_pin]),
+            [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]
+        );
         assert!(plan(&Action::NewWindow, &app(None, None, Vec::new()), &[], &[]).is_empty());
     }
 
     #[test]
     fn show_in_explorer_needs_a_file() {
-        assert_eq!(plan(&Action::ShowInExplorer, &notes(), &[], &[]), [Step::Reveal(r"C:\n\notes.exe".into())]);
+        assert_eq!(
+            plan(&Action::ShowInExplorer, &notes(), &[], &[]),
+            [Step::Reveal(r"C:\n\notes.exe".into())]
+        );
         let uwp = app(Some("Pkg!App"), None, Vec::new());
         assert!(plan(&Action::ShowInExplorer, &uwp, &[], &[]).is_empty());
-        let pin = Pin { aumid: Some("Pkg!App".into()), path: Some(r"C:\p\p.lnk".into()), ..Pin::default() };
-        assert_eq!(plan(&Action::ShowInExplorer, &uwp, &[], &[pin]), [Step::Reveal(r"C:\p\p.lnk".into())]);
+        let pin = Pin {
+            aumid: Some("Pkg!App".into()),
+            path: Some(r"C:\p\p.lnk".into()),
+            ..Pin::default()
+        };
+        assert_eq!(
+            plan(&Action::ShowInExplorer, &uwp, &[], &[pin]),
+            [Step::Reveal(r"C:\p\p.lnk".into())]
+        );
     }
 
     #[test]
     fn pin_and_unpin_depend_on_whether_the_app_is_pinned() {
         let a = notes();
-        let pin = Pin { path: Some(r"c:\N\NOTES.exe".into()), ..Pin::default() };
+        let pin = Pin {
+            path: Some(r"c:\N\NOTES.exe".into()),
+            ..Pin::default()
+        };
         assert_eq!(plan(&Action::Pin, &a, &[], &[]), [Step::Pin(a.clone())]);
         assert!(plan(&Action::Pin, &a, &[], std::slice::from_ref(&pin)).is_empty());
         assert!(plan(&Action::Unpin, &a, &[], &[]).is_empty());
@@ -299,15 +439,33 @@ mod tests {
 
     #[test]
     fn activate_restores_only_a_minimised_window() {
-        assert_eq!(plan(&Action::ActivateWindow(2), &notes(), &[], &[]), [Step::Activate { hwnd: 2, restore: true }]);
-        assert_eq!(plan(&Action::ActivateWindow(3), &notes(), &[], &[]), [Step::Activate { hwnd: 3, restore: false }]);
+        assert_eq!(
+            plan(&Action::ActivateWindow(2), &notes(), &[], &[]),
+            [Step::Activate {
+                hwnd: 2,
+                restore: true
+            }]
+        );
+        assert_eq!(
+            plan(&Action::ActivateWindow(3), &notes(), &[], &[]),
+            [Step::Activate {
+                hwnd: 3,
+                restore: false
+            }]
+        );
     }
 
     #[test]
     fn window_list_checks_the_foreground_window_and_names_untitled_ones_after_the_app() {
         let rows = window_rows(&notes(), 3);
-        assert_eq!(rows.iter().map(|r| r.active).collect::<Vec<_>>(), [true, false, false]);
-        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["b.txt", "a.txt", "Notes"]);
+        assert_eq!(
+            rows.iter().map(|r| r.active).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            ["b.txt", "a.txt", "Notes"]
+        );
         assert!(window_rows(&notes(), 99).iter().all(|r| !r.active));
     }
 }

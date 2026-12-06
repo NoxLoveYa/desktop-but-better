@@ -3,7 +3,10 @@
 use dbb_win::backdrop::Rect;
 use windows::Win32::{
     Foundation::POINT,
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTONULL,
+    },
     UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
 };
 
@@ -12,7 +15,9 @@ use super::place::Anchor;
 /// A point inside the anchor: its centre (an item) or the point itself.
 pub fn anchor_point(anchor: Anchor) -> (i32, i32) {
     match anchor {
-        Anchor::Above(r) | Anchor::Below(r) | Anchor::BelowCentred(r) => ((r.left + r.right) / 2, (r.top + r.bottom) / 2),
+        Anchor::Above(r) | Anchor::Below(r) | Anchor::BelowCentred(r) => {
+            ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        }
         Anchor::Point { x, y } => (x, y),
     }
 }
@@ -23,14 +28,30 @@ pub fn work_area_at(x: i32, y: i32) -> Option<(Rect, u32)> {
     // SAFETY: plain calls with values and a live local; the system owns the handle.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
         let (mut dx, mut dy) = (0u32, 0u32);
-        let dpi = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 { dx } else { 96 };
+        let dpi =
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
+                dx
+            } else {
+                96
+            };
         let w = info.rcWork;
-        Some((Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, dpi))
+        Some((
+            Rect {
+                left: w.left,
+                top: w.top,
+                right: w.right,
+                bottom: w.bottom,
+            },
+            dpi,
+        ))
     }
 }
 
@@ -38,17 +59,29 @@ pub fn work_area_at(x: i32, y: i32) -> Option<(Rect, u32)> {
 /// does (the one it was on was removed).
 pub fn device_at(x: i32, y: i32) -> Option<String> {
     let mut info = MONITORINFOEXW {
-        monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() },
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
         szDevice: [0; 32],
     };
     // SAFETY: plain calls with values and a live local whose first field is the `MONITORINFO` the call fills.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
-        if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+        if !GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+        .as_bool()
+        {
             return None;
         }
     }
-    let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
     Some(String::from_utf16_lossy(&info.szDevice[..len]))
 }
 
@@ -69,7 +102,12 @@ mod tests {
 
     #[test]
     fn the_anchor_point_is_inside_the_anchor() {
-        let r = Rect { left: 100, top: 1000, right: 156, bottom: 1056 };
+        let r = Rect {
+            left: 100,
+            top: 1000,
+            right: 156,
+            bottom: 1056,
+        };
         assert_eq!(anchor_point(Anchor::Above(r)), (128, 1028));
         assert_eq!(anchor_point(Anchor::Below(r)), (128, 1028));
         assert_eq!(anchor_point(Anchor::BelowCentred(r)), (128, 1028));

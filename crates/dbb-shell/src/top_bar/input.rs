@@ -101,7 +101,9 @@ impl State {
 
     /// The item drawn pressed: the one the held button went down on while the pointer is still on it.
     pub fn pressed_item(&self) -> Option<Item> {
-        self.pressed.filter(|(_, item)| self.hover == Some(*item)).map(|(_, item)| item)
+        self.pressed
+            .filter(|(_, item)| self.hover == Some(*item))
+            .map(|(_, item)| item)
     }
 }
 
@@ -121,9 +123,18 @@ mod tests {
     #[test]
     fn moving_over_an_item_hovers_it_and_leaving_clears_it() {
         let mut s = State::default();
-        assert_eq!(s.apply(Pointer::Move(10, 5), at), Outcome { redraw: true, ..Outcome::default() });
+        assert_eq!(
+            s.apply(Pointer::Move(10, 5), at),
+            Outcome {
+                redraw: true,
+                ..Outcome::default()
+            }
+        );
         assert_eq!(s.hover, Some(Item::Logo));
-        assert!(!s.apply(Pointer::Move(20, 5), at).redraw, "still the same item: nothing to draw");
+        assert!(
+            !s.apply(Pointer::Move(20, 5), at).redraw,
+            "still the same item: nothing to draw"
+        );
         assert!(s.apply(Pointer::Move(70, 5), at).redraw);
         assert_eq!(s.hover, Some(Item::AppName));
         assert!(s.apply(Pointer::Move(200, 5), at).redraw);
@@ -165,7 +176,11 @@ mod tests {
         s.apply(Pointer::Move(200, 5), at);
         assert_eq!(s.pressed_item(), None);
         s.apply(Pointer::Move(10, 5), at);
-        assert_eq!(s.pressed_item(), Some(Item::Logo), "back on it: pressed again");
+        assert_eq!(
+            s.pressed_item(),
+            Some(Item::Logo),
+            "back on it: pressed again"
+        );
     }
 
     #[test]
@@ -182,8 +197,15 @@ mod tests {
     fn the_right_button_clicks_on_its_own() {
         let mut s = State::default();
         s.apply(Pointer::Down(Button::Right, 10, 5), at);
-        assert_eq!(s.apply(Pointer::Up(Button::Left, 10, 5), at).click, None, "another button's release is not the click");
-        assert_eq!(s.apply(Pointer::Up(Button::Right, 10, 5), at).click, Some((Button::Right, Item::Logo)));
+        assert_eq!(
+            s.apply(Pointer::Up(Button::Left, 10, 5), at).click,
+            None,
+            "another button's release is not the click"
+        );
+        assert_eq!(
+            s.apply(Pointer::Up(Button::Right, 10, 5), at).click,
+            Some((Button::Right, Item::Logo))
+        );
     }
 
     #[test]
@@ -196,11 +218,26 @@ mod tests {
     #[test]
     fn messages_decode_to_events_with_signed_positions() {
         let lp = |x: i16, y: i16| ((y as u16 as isize) << 16) | (x as u16 as isize);
-        assert_eq!(decode(WM_MOUSEMOVE, lp(10, 20)), Some(Pointer::Move(10, 20)));
-        assert_eq!(decode(WM_LBUTTONDOWN, lp(3, 4)), Some(Pointer::Down(Button::Left, 3, 4)));
-        assert_eq!(decode(WM_LBUTTONUP, lp(3, 4)), Some(Pointer::Up(Button::Left, 3, 4)));
-        assert_eq!(decode(WM_RBUTTONDOWN, lp(-7, -3)), Some(Pointer::Down(Button::Right, -7, -3)));
-        assert_eq!(decode(WM_RBUTTONUP, lp(1, 2)), Some(Pointer::Up(Button::Right, 1, 2)));
+        assert_eq!(
+            decode(WM_MOUSEMOVE, lp(10, 20)),
+            Some(Pointer::Move(10, 20))
+        );
+        assert_eq!(
+            decode(WM_LBUTTONDOWN, lp(3, 4)),
+            Some(Pointer::Down(Button::Left, 3, 4))
+        );
+        assert_eq!(
+            decode(WM_LBUTTONUP, lp(3, 4)),
+            Some(Pointer::Up(Button::Left, 3, 4))
+        );
+        assert_eq!(
+            decode(WM_RBUTTONDOWN, lp(-7, -3)),
+            Some(Pointer::Down(Button::Right, -7, -3))
+        );
+        assert_eq!(
+            decode(WM_RBUTTONUP, lp(1, 2)),
+            Some(Pointer::Up(Button::Right, 1, 2))
+        );
         assert_eq!(decode(WM_MOUSELEAVE, 0), Some(Pointer::Leave));
         assert_eq!(decode(0x0100, 0), None);
     }
@@ -211,17 +248,31 @@ mod tests {
         assert_eq!(decode(WM_MOUSEWHEEL, -120), Some(Pointer::Wheel(-120)));
         assert_eq!(decode(WM_MOUSEWHEEL, 30), Some(Pointer::Wheel(30)));
         // The forwarder sign-extends a 16-bit delta into the pointer-sized `lParam`.
-        assert_eq!(decode(WM_MOUSEWHEEL, -240_isize), Some(Pointer::Wheel(-240)));
+        assert_eq!(
+            decode(WM_MOUSEWHEEL, -240_isize),
+            Some(Pointer::Wheel(-240))
+        );
     }
 
     #[test]
     fn the_wheel_acts_on_the_hovered_item_and_changes_no_state() {
         let mut s = State::default();
-        assert_eq!(s.apply(Pointer::Wheel(120), at), Outcome::default(), "over nothing");
+        assert_eq!(
+            s.apply(Pointer::Wheel(120), at),
+            Outcome::default(),
+            "over nothing"
+        );
         s.apply(Pointer::Move(10, 5), at);
         let before = s;
         let out = s.apply(Pointer::Wheel(-120), at);
-        assert_eq!(out, Outcome { redraw: false, click: None, wheel: Some((Item::Logo, -120)) });
+        assert_eq!(
+            out,
+            Outcome {
+                redraw: false,
+                click: None,
+                wheel: Some((Item::Logo, -120))
+            }
+        );
         assert_eq!(s, before);
         // A wheel turned during a press does not click.
         s.apply(Pointer::Down(Button::Left, 10, 5), at);

@@ -36,18 +36,30 @@ pub struct Item {
 /// The bar item for `status`; `None` (no item) on a machine without a battery or when the level is not known.
 pub fn item_for(status: &Status) -> Option<Item> {
     let percent = status.percent.filter(|_| status.present)?;
-    Some(Item { glyph: glyph_of(status, percent), text: format!("{percent}%") })
+    Some(Item {
+        glyph: glyph_of(status, percent),
+        text: format!("{percent}%"),
+    })
 }
 
 /// The glyph of the item (see the module docs); `None` as for [`item_for`].
 pub fn glyph_for(status: &Status) -> Option<Glyph> {
-    status.percent.filter(|_| status.present).map(|p| glyph_of(status, p))
+    status
+        .percent
+        .filter(|_| status.present)
+        .map(|p| glyph_of(status, p))
 }
 
 fn glyph_of(status: &Status, percent: u8) -> Glyph {
     let steps = fifths(percent);
     if status.charging {
-        return [Glyph::BatteryCharging1, Glyph::BatteryCharging2, Glyph::BatteryCharging3, Glyph::BatteryCharging4, Glyph::BatteryCharging5][steps - 1];
+        return [
+            Glyph::BatteryCharging1,
+            Glyph::BatteryCharging2,
+            Glyph::BatteryCharging3,
+            Glyph::BatteryCharging4,
+            Glyph::BatteryCharging5,
+        ][steps - 1];
     }
     if status.ac_online == Some(true) {
         return Glyph::BatteryPlugged;
@@ -55,7 +67,13 @@ fn glyph_of(status: &Status, percent: u8) -> Glyph {
     if percent <= CRITICAL_PERCENT {
         return Glyph::BatteryCritical;
     }
-    [Glyph::Battery1, Glyph::Battery2, Glyph::Battery3, Glyph::Battery4, Glyph::Battery5][steps - 1]
+    [
+        Glyph::Battery1,
+        Glyph::Battery2,
+        Glyph::Battery3,
+        Glyph::Battery4,
+        Glyph::Battery5,
+    ][steps - 1]
 }
 
 /// The level at and under which a battery that is not charging shows the alert glyph. (Up to 20 % the fill is down to
@@ -70,7 +88,9 @@ fn fifths(percent: u8) -> usize {
 
 /// The first line of the popover: the percentage.
 pub fn title(status: &Status) -> String {
-    status.percent.map_or_else(|| "Battery".into(), |p| format!("{p}%"))
+    status
+        .percent
+        .map_or_else(|| "Battery".into(), |p| format!("{p}%"))
 }
 
 /// The second line: charging or on the battery, and the time left when the system knows it.
@@ -80,7 +100,12 @@ pub fn detail(status: &Status) -> String {
         return if full { "Fully charged" } else { "Charging" }.into();
     }
     if status.ac_online == Some(true) {
-        return if full { "Fully charged · Plugged in" } else { "Plugged in · Not charging" }.into();
+        return if full {
+            "Fully charged · Plugged in"
+        } else {
+            "Plugged in · Not charging"
+        }
+        .into();
     }
     match status.seconds_left {
         Some(s) => format!("On battery · {} left", duration(s)),
@@ -115,7 +140,11 @@ pub fn mode_label(mode: Mode) -> &'static str {
 
 /// The energy saver's value in the popover.
 pub fn saver_label(on: bool) -> &'static str {
-    if on { "On" } else { "Off" }
+    if on {
+        "On"
+    } else {
+        "Off"
+    }
 }
 
 /// Whether the bar shows the battery item (`top_bar.battery`); set by the app, read by an open popover (it closes when the
@@ -155,54 +184,133 @@ mod tests {
 
     /// A laptop's status: present, `percent`, on the battery unless `ac`.
     fn laptop(percent: u8, ac: bool, charging: bool) -> Status {
-        Status { present: true, percent: Some(percent), ac_online: Some(ac), charging, ..Status::default() }
+        Status {
+            present: true,
+            percent: Some(percent),
+            ac_online: Some(ac),
+            charging,
+            ..Status::default()
+        }
     }
 
     #[test]
     fn a_desktop_has_no_item() {
         assert_eq!(item_for(&Status::default()), None);
-        assert_eq!(item_for(&Status { present: false, percent: Some(80), ac_online: Some(true), ..Status::default() }), None);
+        assert_eq!(
+            item_for(&Status {
+                present: false,
+                percent: Some(80),
+                ac_online: Some(true),
+                ..Status::default()
+            }),
+            None
+        );
         assert_eq!(glyph_for(&Status::default()), None);
     }
 
     #[test]
     fn a_battery_with_an_unknown_level_has_no_item() {
-        assert_eq!(item_for(&Status { present: true, percent: None, ..Status::default() }), None);
+        assert_eq!(
+            item_for(&Status {
+                present: true,
+                percent: None,
+                ..Status::default()
+            }),
+            None
+        );
     }
 
     #[test]
     fn the_fill_follows_the_level_in_fifths() {
         let on_battery = |p| glyph_for(&laptop(p, false, false)).unwrap();
         assert_eq!(on_battery(100), Glyph::Battery5);
-        assert_eq!((on_battery(81), on_battery(80)), (Glyph::Battery5, Glyph::Battery4));
-        assert_eq!((on_battery(61), on_battery(60)), (Glyph::Battery4, Glyph::Battery3));
-        assert_eq!((on_battery(41), on_battery(40)), (Glyph::Battery3, Glyph::Battery2));
-        assert_eq!((on_battery(21), on_battery(20)), (Glyph::Battery2, Glyph::Battery1));
-        assert_eq!(on_battery(11), Glyph::Battery1, "low: down to the first fifth");
+        assert_eq!(
+            (on_battery(81), on_battery(80)),
+            (Glyph::Battery5, Glyph::Battery4)
+        );
+        assert_eq!(
+            (on_battery(61), on_battery(60)),
+            (Glyph::Battery4, Glyph::Battery3)
+        );
+        assert_eq!(
+            (on_battery(41), on_battery(40)),
+            (Glyph::Battery3, Glyph::Battery2)
+        );
+        assert_eq!(
+            (on_battery(21), on_battery(20)),
+            (Glyph::Battery2, Glyph::Battery1)
+        );
+        assert_eq!(
+            on_battery(11),
+            Glyph::Battery1,
+            "low: down to the first fifth"
+        );
     }
 
     #[test]
     fn at_ten_percent_and_under_the_alert_glyph_replaces_the_last_fifth() {
         let on_battery = |p| glyph_for(&laptop(p, false, false)).unwrap();
-        assert_eq!((on_battery(10), on_battery(5), on_battery(0)), (Glyph::BatteryCritical, Glyph::BatteryCritical, Glyph::BatteryCritical));
+        assert_eq!(
+            (on_battery(10), on_battery(5), on_battery(0)),
+            (
+                Glyph::BatteryCritical,
+                Glyph::BatteryCritical,
+                Glyph::BatteryCritical
+            )
+        );
         assert_eq!(on_battery(CRITICAL_PERCENT + 1), Glyph::Battery1);
     }
 
     #[test]
     fn charging_shows_the_bolt_at_the_level_even_when_low() {
         let charging = |p| glyph_for(&laptop(p, true, true)).unwrap();
-        assert_eq!(charging(4), Glyph::BatteryCharging1, "a charging battery is not an alert");
-        assert_eq!((charging(35), charging(55), charging(75), charging(100)), (Glyph::BatteryCharging2, Glyph::BatteryCharging3, Glyph::BatteryCharging4, Glyph::BatteryCharging5));
+        assert_eq!(
+            charging(4),
+            Glyph::BatteryCharging1,
+            "a charging battery is not an alert"
+        );
+        assert_eq!(
+            (charging(35), charging(55), charging(75), charging(100)),
+            (
+                Glyph::BatteryCharging2,
+                Glyph::BatteryCharging3,
+                Glyph::BatteryCharging4,
+                Glyph::BatteryCharging5
+            )
+        );
         // Charging without a known power source (the flag is enough).
-        assert_eq!(glyph_for(&Status { ac_online: None, ..laptop(50, true, true) }), Some(Glyph::BatteryCharging3));
+        assert_eq!(
+            glyph_for(&Status {
+                ac_online: None,
+                ..laptop(50, true, true)
+            }),
+            Some(Glyph::BatteryCharging3)
+        );
     }
 
     #[test]
     fn on_mains_power_and_not_charging_shows_the_plug() {
-        assert_eq!(glyph_for(&laptop(100, true, false)), Some(Glyph::BatteryPlugged));
-        assert_eq!(glyph_for(&laptop(7, true, false)), Some(Glyph::BatteryPlugged), "plugged in beats the alert");
-        assert_eq!(glyph_for(&laptop(50, false, false)), Some(Glyph::Battery3), "an unknown source is the battery");
-        assert_eq!(glyph_for(&Status { ac_online: None, ..laptop(50, false, false) }), Some(Glyph::Battery3));
+        assert_eq!(
+            glyph_for(&laptop(100, true, false)),
+            Some(Glyph::BatteryPlugged)
+        );
+        assert_eq!(
+            glyph_for(&laptop(7, true, false)),
+            Some(Glyph::BatteryPlugged),
+            "plugged in beats the alert"
+        );
+        assert_eq!(
+            glyph_for(&laptop(50, false, false)),
+            Some(Glyph::Battery3),
+            "an unknown source is the battery"
+        );
+        assert_eq!(
+            glyph_for(&Status {
+                ac_online: None,
+                ..laptop(50, false, false)
+            }),
+            Some(Glyph::Battery3)
+        );
     }
 
     #[test]
@@ -223,8 +331,16 @@ mod tests {
         assert_eq!(duration(90), "2 min", "half a minute rounds up");
         assert_eq!(duration(29), "less than a minute");
         assert_eq!(duration(0), "less than a minute");
-        assert_eq!(duration(3_599), "1 h", "59 min 59 s is the next hour, not 60 min");
-        assert_eq!(duration(u32::MAX - 1), "1193046 h 28 min", "no overflow on a silly value");
+        assert_eq!(
+            duration(3_599),
+            "1 h",
+            "59 min 59 s is the next hour, not 60 min"
+        );
+        assert_eq!(
+            duration(u32::MAX - 1),
+            "1193046 h 28 min",
+            "no overflow on a silly value"
+        );
     }
 
     #[test]
@@ -236,25 +352,52 @@ mod tests {
         let charging = laptop(40, true, true);
         assert_eq!(detail(&charging), "Charging");
         assert_eq!(detail(&laptop(100, true, true)), "Fully charged");
-        assert_eq!(detail(&laptop(100, true, false)), "Fully charged · Plugged in");
-        assert_eq!(detail(&laptop(80, true, false)), "Plugged in · Not charging");
+        assert_eq!(
+            detail(&laptop(100, true, false)),
+            "Fully charged · Plugged in"
+        );
+        assert_eq!(
+            detail(&laptop(80, true, false)),
+            "Plugged in · Not charging"
+        );
         // Mains power wins over a time that was left over from the battery.
-        let plugged = Status { seconds_left: Some(600), ..laptop(80, true, false) };
+        let plugged = Status {
+            seconds_left: Some(600),
+            ..laptop(80, true, false)
+        };
         assert!(!detail(&plugged).contains("left"));
     }
 
     #[test]
     fn the_title_is_the_level() {
         assert_eq!(title(&laptop(83, false, false)), "83%");
-        assert_eq!(title(&Status { present: true, ..Status::default() }), "Battery");
+        assert_eq!(
+            title(&Status {
+                present: true,
+                ..Status::default()
+            }),
+            "Battery"
+        );
     }
 
     #[test]
     fn the_power_notifications_run_only_for_an_item_on_a_machine_with_a_battery() {
         assert!(listens(true, &laptop(50, false, false)));
-        assert!(!listens(false, &laptop(50, false, false)), "the item is off");
+        assert!(
+            !listens(false, &laptop(50, false, false)),
+            "the item is off"
+        );
         assert!(!listens(true, &Status::default()), "a desktop");
-        assert!(listens(true, &Status { percent: None, ..laptop(50, false, false) }), "a battery of unknown level stays followed");
+        assert!(
+            listens(
+                true,
+                &Status {
+                    percent: None,
+                    ..laptop(50, false, false)
+                }
+            ),
+            "a battery of unknown level stays followed"
+        );
     }
 
     #[test]
@@ -264,7 +407,15 @@ mod tests {
 
     #[test]
     fn every_power_mode_has_its_own_label() {
-        let all = [Mode::BatterySaver, Mode::BetterBattery, Mode::Balanced, Mode::HighPerformance, Mode::MaxPerformance, Mode::GameMode, Mode::MixedReality];
+        let all = [
+            Mode::BatterySaver,
+            Mode::BetterBattery,
+            Mode::Balanced,
+            Mode::HighPerformance,
+            Mode::MaxPerformance,
+            Mode::GameMode,
+            Mode::MixedReality,
+        ];
         let labels: std::collections::HashSet<_> = all.iter().map(|m| mode_label(*m)).collect();
         assert_eq!(labels.len(), all.len());
         assert_eq!(mode_label(Mode::Balanced), "Balanced");

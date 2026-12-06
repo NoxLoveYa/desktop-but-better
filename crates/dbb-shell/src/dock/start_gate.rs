@@ -149,7 +149,11 @@ mod tests {
         assert_eq!(g.request(7, true), Act::CloseAndWait);
         assert_eq!(g.timeout(), Some(7));
         assert_eq!(g.timeout(), None);
-        assert_eq!(g.foreground(false), None, "the foreground event after the timeout does not open it twice");
+        assert_eq!(
+            g.foreground(false),
+            None,
+            "the foreground event after the timeout does not open it twice"
+        );
     }
 
     #[test]
@@ -179,9 +183,17 @@ mod tests {
     #[test]
     fn a_shown_label_hides_when_start_opens_and_the_hovered_one_returns_when_it_closes() {
         assert_eq!(label_step(false, true, true, Some(2)), LabelStep::Hide);
-        assert_eq!(label_step(false, true, false, Some(2)), LabelStep::Keep, "no label shown: nothing to hide");
+        assert_eq!(
+            label_step(false, true, false, Some(2)),
+            LabelStep::Keep,
+            "no label shown: nothing to hide"
+        );
         assert_eq!(label_step(true, false, false, Some(2)), LabelStep::Show(2));
-        assert_eq!(label_step(true, false, false, None), LabelStep::Keep, "the cursor is not on an icon");
+        assert_eq!(
+            label_step(true, false, false, None),
+            LabelStep::Keep,
+            "the cursor is not on an icon"
+        );
         assert_eq!(label_step(true, true, false, Some(2)), LabelStep::Keep);
         assert_eq!(label_step(false, false, true, Some(2)), LabelStep::Keep);
     }

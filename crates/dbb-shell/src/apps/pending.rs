@@ -13,7 +13,9 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use windows::Win32::{System::SystemInformation::GetTickCount, UI::WindowsAndMessaging::GetForegroundWindow};
+use windows::Win32::{
+    System::SystemInformation::GetTickCount, UI::WindowsAndMessaging::GetForegroundWindow,
+};
 
 use super::{AppId, Ms};
 
@@ -88,8 +90,15 @@ impl Pending {
         if ids.is_empty() {
             return;
         }
-        self.entries.retain(|e| !e.ids.iter().any(|i| ids.contains(i)));
-        self.entries.push(Entry { ids, at: now, window, tick, raised: false });
+        self.entries
+            .retain(|e| !e.ids.iter().any(|i| ids.contains(i)));
+        self.entries.push(Entry {
+            ids,
+            at: now,
+            window,
+            tick,
+            raised: false,
+        });
     }
 
     /// A new window of `app` counts at `now`, with `front` holding the foreground.
@@ -100,7 +109,10 @@ impl Pending {
     /// - With one of our own windows in front (the user's menu or popover), nothing is raised: it would close it. The
     ///   entry stays, so a later window is raised once the popover is gone.
     pub fn window(&mut self, app: &AppId, minimized: bool, now: Ms, front: &Front) -> Verdict {
-        let Some(i) = self.entries.iter().position(|e| e.ids.contains(app) && now.saturating_sub(e.at) <= PENDING_MS)
+        let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.ids.contains(app) && now.saturating_sub(e.at) <= PENDING_MS)
         else {
             return Verdict::Ignore;
         };
@@ -112,7 +124,10 @@ impl Pending {
                 Front::Other(who) => entry.knows(who),
             };
             return if follows && !minimized {
-                Verdict::Raise { ids: entry.ids.clone(), click: entry.tick }
+                Verdict::Raise {
+                    ids: entry.ids.clone(),
+                    click: entry.tick,
+                }
             } else {
                 Verdict::Ignore
             };
@@ -124,7 +139,10 @@ impl Pending {
             return Verdict::Seen(entry.ids.clone());
         }
         entry.raised = true;
-        Verdict::Raise { ids: entry.ids.clone(), click: entry.tick }
+        Verdict::Raise {
+            ids: entry.ids.clone(),
+            click: entry.tick,
+        }
     }
 
     /// The foreground changed to window `h`. `ours`: it is one of our own windows (a menu, a popover): nothing ends.
@@ -146,12 +164,14 @@ impl Pending {
 
     /// Ends the launches whose time is up.
     pub fn expire(&mut self, now: Ms) {
-        self.entries.retain(|e| now.saturating_sub(e.at) <= PENDING_MS);
+        self.entries
+            .retain(|e| now.saturating_sub(e.at) <= PENDING_MS);
     }
 
     /// Ends the launches of these identities (the launch itself failed).
     pub fn cancel(&mut self, ids: &[AppId]) {
-        self.entries.retain(|e| !e.ids.iter().any(|i| ids.contains(i)));
+        self.entries
+            .retain(|e| !e.ids.iter().any(|i| ids.contains(i)));
     }
 
     /// When the oldest launch ends, for the one-shot timer; `None` when nothing waits.
@@ -185,7 +205,12 @@ pub fn note_click(ids: Vec<AppId>) {
     if clicks.len() >= MAX_CLICKS {
         clicks.remove(0);
     }
-    clicks.push(Click { ids, at: Instant::now(), window, tick });
+    clicks.push(Click {
+        ids,
+        at: Instant::now(),
+        window,
+        tick,
+    });
 }
 
 /// The clicks since the last call.
@@ -195,8 +220,14 @@ pub fn take_clicks() -> Vec<Click> {
 
 /// The launch of `ids` failed: its clicks and waits end.
 pub fn cancel(ids: &[AppId]) {
-    CLICKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| !c.ids.iter().any(|i| ids.contains(i)));
-    CANCELLED.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().cloned());
+    CLICKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|c| !c.ids.iter().any(|i| ids.contains(i)));
+    CANCELLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(ids.iter().cloned());
 }
 
 /// Failed launches the tracker has not heard of yet.
@@ -227,7 +258,10 @@ mod tests {
     }
 
     fn raise(path: &str) -> Verdict {
-        Verdict::Raise { ids: vec![id(path)], click: 5_000 }
+        Verdict::Raise {
+            ids: vec![id(path)],
+            click: 5_000,
+        }
     }
 
     fn user() -> Front {
@@ -252,7 +286,10 @@ mod tests {
     fn any_of_the_identities_of_the_launch_matches() {
         let aumid = AppId::from_aumid("Com.Squirrel.Discord").unwrap();
         let mut p = pending(vec![aumid.clone(), id(r"c:\u\discord\update.exe")], 0);
-        assert!(matches!(p.window(&aumid, false, 10, &user()), Verdict::Raise { .. }));
+        assert!(matches!(
+            p.window(&aumid, false, 10, &user()),
+            Verdict::Raise { .. }
+        ));
     }
 
     #[test]
@@ -261,7 +298,10 @@ mod tests {
         let pin = id(r"C:\Users\Me\AppData\Local\DiscordCanary\DiscordCanary.exe");
         let window = id(r"C:\Users\Me\AppData\Local\DiscordCanary\app-1.0.9271\DiscordCanary.exe");
         let mut p = pending(vec![pin], 0);
-        assert!(matches!(p.window(&window, false, 2_000, &user()), Verdict::Raise { .. }));
+        assert!(matches!(
+            p.window(&window, false, 2_000, &user()),
+            Verdict::Raise { .. }
+        ));
     }
 
     #[test]
@@ -280,9 +320,15 @@ mod tests {
         let mut p = pending(vec![id(A)], 0);
         assert_eq!(p.window(&id(A), false, 1_000, &user()), raise(A));
         assert_eq!(p.window(&id(A), false, 3_000, &user()), Verdict::Ignore);
-        assert_eq!(p.window(&id(A), false, 3_000, &Front::Ours), Verdict::Ignore);
+        assert_eq!(
+            p.window(&id(A), false, 3_000, &Front::Ours),
+            Verdict::Ignore
+        );
         // Ignored windows do not end the wait: the app coming back to the front lets the next one through.
-        assert_eq!(p.window(&id(A), false, 4_000, &Front::Other(vec![id(A)])), raise(A));
+        assert_eq!(
+            p.window(&id(A), false, 4_000, &Front::Other(vec![id(A)])),
+            raise(A)
+        );
     }
 
     #[test]
@@ -290,7 +336,10 @@ mod tests {
         let mut p = pending(vec![id(A)], 0);
         // The splash (a tool window, never tracked) comes to the front by itself: its process is the launched app's.
         p.foreground(0x200, false, &[id(A)]);
-        assert_eq!(p.window(&id(A), false, 2_000, &Front::Other(vec![id(A)])), raise(A));
+        assert_eq!(
+            p.window(&id(A), false, 2_000, &Front::Other(vec![id(A)])),
+            raise(A)
+        );
     }
 
     #[test]
@@ -298,7 +347,11 @@ mod tests {
         let mut p = pending(vec![id(A)], 0);
         p.start(vec![id(B)], 0, USER, 5_000);
         p.foreground(0x200, false, &[id(A)]);
-        assert_eq!(p.window(&id(B), false, 100, &user()), raise(B), "app A in front does not cancel app B");
+        assert_eq!(
+            p.window(&id(B), false, 100, &user()),
+            raise(B),
+            "app A in front does not cancel app B"
+        );
         assert_eq!(p.window(&id(A), false, 100, &user()), raise(A));
     }
 
@@ -308,7 +361,11 @@ mod tests {
         let mut p = pending(vec![id(A)], 0);
         p.foreground(0x300, true, &[]);
         p.foreground(USER, false, &[id(r"c:\user\editor.exe")]);
-        assert_eq!(p.window(&id(A), false, 100, &user()), raise(A), "a menu in front and the click window change nothing");
+        assert_eq!(
+            p.window(&id(A), false, 100, &user()),
+            raise(A),
+            "a menu in front and the click window change nothing"
+        );
         let mut p = pending(vec![id(A)], 0);
         p.foreground(0x400, false, &other);
         assert_eq!(p.window(&id(A), false, 100, &user()), Verdict::Ignore);
@@ -336,7 +393,10 @@ mod tests {
     #[test]
     fn a_popover_in_front_keeps_the_launch_but_raises_nothing() {
         let mut p = pending(vec![id(A)], 0);
-        assert_eq!(p.window(&id(A), false, 1_000, &Front::Ours), Verdict::Seen(vec![id(A)]));
+        assert_eq!(
+            p.window(&id(A), false, 1_000, &Front::Ours),
+            Verdict::Seen(vec![id(A)])
+        );
         assert!(p.next_deadline().is_some(), "the entry stays");
         // The popover closed, the user's window is back: the next window of the app is raised.
         assert_eq!(p.window(&id(A), false, 2_000, &user()), raise(A));
@@ -348,9 +408,15 @@ mod tests {
         assert_eq!(p.next_deadline(), Some(1_000 + PENDING_MS + 1));
         // Not yet expired at exactly the limit; a window then still counts.
         let mut q = pending(vec![id(A)], 1_000);
-        assert!(matches!(q.window(&id(A), false, 1_000 + PENDING_MS, &user()), Verdict::Raise { .. }));
+        assert!(matches!(
+            q.window(&id(A), false, 1_000 + PENDING_MS, &user()),
+            Verdict::Raise { .. }
+        ));
         // A window after the limit does not, even when no timer ran.
-        assert_eq!(p.window(&id(A), false, 1_000 + PENDING_MS + 1, &user()), Verdict::Ignore);
+        assert_eq!(
+            p.window(&id(A), false, 1_000 + PENDING_MS + 1, &user()),
+            Verdict::Ignore
+        );
         let mut p = pending(vec![id(A)], 1_000);
         p.expire(1_000 + PENDING_MS);
         assert!(p.next_deadline().is_some());
@@ -361,7 +427,10 @@ mod tests {
     #[test]
     fn a_window_that_starts_minimised_ends_the_launch_without_raising_it() {
         let mut p = pending(vec![id(A)], 0);
-        assert_eq!(p.window(&id(A), true, 100, &user()), Verdict::Seen(vec![id(A)]));
+        assert_eq!(
+            p.window(&id(A), true, 100, &user()),
+            Verdict::Seen(vec![id(A)])
+        );
         assert_eq!(p.window(&id(A), false, 200, &user()), Verdict::Ignore);
     }
 
@@ -387,11 +456,17 @@ mod tests {
     fn input_after_the_click_is_told_from_the_click_itself() {
         assert!(!input_after_click(5_000, 5_000));
         assert!(!input_after_click(4_000, 5_000), "older input");
-        assert!(!input_after_click(5_000 + INPUT_GRACE_MS, 5_000), "the release of the mouse");
+        assert!(
+            !input_after_click(5_000 + INPUT_GRACE_MS, 5_000),
+            "the release of the mouse"
+        );
         assert!(input_after_click(5_000 + INPUT_GRACE_MS + 1, 5_000));
         // The tick count wrapped between the click and the input.
         assert!(input_after_click(1_000, u32::MAX - 1_000));
-        assert!(!input_after_click(u32::MAX - 1_000, 1_000), "input from before the wrap");
+        assert!(
+            !input_after_click(u32::MAX - 1_000, 1_000),
+            "input from before the wrap"
+        );
     }
 
     /// One test for the shared registries (tests run in parallel).

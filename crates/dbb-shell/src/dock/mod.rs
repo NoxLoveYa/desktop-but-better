@@ -106,7 +106,9 @@ pub struct Metrics {
 /// as wide as the glass and has only the film above it: the placeholder until the dock has content.
 pub fn metrics(d: &Dock, dpi: u32, slots: i32) -> Metrics {
     let slots = slots.max(1);
-    let glass_w = 2 * scale(d.padding_px as i32, dpi) + slots * scale(d.icon_px as i32, dpi) + (slots - 1) * scale(d.gap_px as i32, dpi);
+    let glass_w = 2 * scale(d.padding_px as i32, dpi)
+        + slots * scale(d.icon_px as i32, dpi)
+        + (slots - 1) * scale(d.gap_px as i32, dpi);
     let glass_h = scale(d.height_px as i32, dpi);
     let margin = scale(FILM, dpi);
     Metrics {
@@ -143,7 +145,15 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
     let params = layout::fit(&Params::new(d, dpi), kinds, avail);
     let wanted = d.magnification;
     let (effect, scale) = match d.hover_effect {
-        HoverEffect::Magnify => match magnify::limit_scale(&params, kinds, wanted.clamp(crate::anim::MIN_MAGNIFICATION, crate::anim::MAX_MAGNIFICATION), avail) {
+        HoverEffect::Magnify => match magnify::limit_scale(
+            &params,
+            kinds,
+            wanted.clamp(
+                crate::anim::MIN_MAGNIFICATION,
+                crate::anim::MAX_MAGNIFICATION,
+            ),
+            avail,
+        ) {
             s if s >= crate::anim::MIN_MAGNIFICATION => (HoverEffect::Magnify, s),
             _ => (HoverEffect::None, 1.0),
         },
@@ -151,7 +161,11 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
     };
     let rest_w = layout::rest_width(&params, kinds);
     let max_w = if effect == HoverEffect::Magnify {
-        magnify::max_width(&params, kinds, &Magnify::new(scale, params.icon + params.gap))
+        magnify::max_width(
+            &params,
+            kinds,
+            &Magnify::new(scale, params.icon + params.gap),
+        )
     } else {
         rest_w
     };
@@ -181,7 +195,15 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
         window_w: bound_w + 2 * base.margin,
         head,
     };
-    Geometry { params, effect, scale, rest_w, max_w, bound_w, metrics }
+    Geometry {
+        params,
+        effect,
+        scale,
+        rest_w,
+        max_w,
+        bound_w,
+        metrics,
+    }
 }
 
 /// The dock window for a reserved `strip` (full monitor width, `strip_thickness` tall): centred, the glass
@@ -191,14 +213,24 @@ pub fn window_rect(strip: Rect, m: &Metrics) -> Rect {
     let left = strip.left + (strip.width() - w) / 2;
     let below = m.margin.min(m.bottom_gap);
     let bottom = strip.bottom - m.bottom_gap + below;
-    Rect { left, top: bottom - below - m.glass_h - m.head, right: left + w, bottom }
+    Rect {
+        left,
+        top: bottom - below - m.glass_h - m.head,
+        right: left + w,
+        bottom,
+    }
 }
 
 /// The glass of the dock at rest in window pixels.
 pub fn piece(m: &Metrics) -> Piece {
     let left = (m.window_w - m.glass_w) / 2;
     Piece {
-        rect: Rect { left, top: m.head, right: left + m.glass_w, bottom: m.head + m.glass_h },
+        rect: Rect {
+            left,
+            top: m.head,
+            right: left + m.glass_w,
+            bottom: m.head + m.glass_h,
+        },
         radius: m.radius,
     }
 }
@@ -209,7 +241,10 @@ mod tests {
 
     /// The original design numbers (padding 12); the shipped default padding is 18 since 2026-12-05.
     fn dock() -> Dock {
-        Dock { padding_px: 12, ..Dock::default() }
+        Dock {
+            padding_px: 12,
+            ..Dock::default()
+        }
     }
 
     fn icons(n: usize) -> Vec<Kind> {
@@ -226,15 +261,38 @@ mod tests {
     fn every_dock_has_the_strip_and_window_of_its_own_monitor() {
         // `dock.monitor = all`: two monitors with another scale, each dock sized and centred for its own.
         let d = dock();
-        let (thin, thick) = (strip_thickness(&d, crate::bar::ui_dpi(96, d.scale)), strip_thickness(&d, crate::bar::ui_dpi(144, d.scale)));
+        let (thin, thick) = (
+            strip_thickness(&d, crate::bar::ui_dpi(96, d.scale)),
+            strip_thickness(&d, crate::bar::ui_dpi(144, d.scale)),
+        );
         assert!(thick > thin, "{thin} {thick}");
-        let a = Rect { left: 0, top: 1440 - thin, right: 2560, bottom: 1440 };
-        let b = Rect { left: -1920, top: 1080 - thick, right: 0, bottom: 1080 };
-        let (wa, wb) = (window_rect(a, &metrics(&d, crate::bar::ui_dpi(96, d.scale), 6)), window_rect(b, &metrics(&d, crate::bar::ui_dpi(144, d.scale), 6)));
-        assert_eq!((wa.bottom, wb.bottom), (1440, 1080), "each window ends at the bottom of its own strip");
+        let a = Rect {
+            left: 0,
+            top: 1440 - thin,
+            right: 2560,
+            bottom: 1440,
+        };
+        let b = Rect {
+            left: -1920,
+            top: 1080 - thick,
+            right: 0,
+            bottom: 1080,
+        };
+        let (wa, wb) = (
+            window_rect(a, &metrics(&d, crate::bar::ui_dpi(96, d.scale), 6)),
+            window_rect(b, &metrics(&d, crate::bar::ui_dpi(144, d.scale), 6)),
+        );
+        assert_eq!(
+            (wa.bottom, wb.bottom),
+            (1440, 1080),
+            "each window ends at the bottom of its own strip"
+        );
         // Centred on its own monitor, give or take the pixel of an odd difference.
         assert!((wa.left + wa.right - 2560).abs() <= 1 && (wb.left + wb.right + 1920).abs() <= 1);
-        assert!(wb.width() > wa.width(), "the denser monitor gets bigger icons");
+        assert!(
+            wb.width() > wa.width(),
+            "the denser monitor gets bigger icons"
+        );
     }
 
     #[test]
@@ -247,9 +305,17 @@ mod tests {
     #[test]
     fn the_window_is_centred_and_ends_at_the_strip_bottom() {
         let m = metrics(&dock(), 96, 6);
-        let strip = Rect { left: -2560, top: 1307, right: 0, bottom: 1392 };
+        let strip = Rect {
+            left: -2560,
+            top: 1307,
+            right: 0,
+            bottom: 1392,
+        };
         let w = window_rect(strip, &m);
-        assert_eq!(w.bottom, 1392, "the film below the glass stops at the strip");
+        assert_eq!(
+            w.bottom, 1392,
+            "the film below the glass stops at the strip"
+        );
         assert_eq!(w.left + w.right, -2560, "centred on the monitor");
         assert_eq!(w.width(), m.glass_w + 18);
         // The glass sits 6 px above the strip's bottom edge.
@@ -259,9 +325,17 @@ mod tests {
 
     #[test]
     fn a_large_bottom_gap_keeps_the_film_inside_the_gap() {
-        let d = Dock { bottom_gap_px: 20, ..dock() };
+        let d = Dock {
+            bottom_gap_px: 20,
+            ..dock()
+        };
         let m = metrics(&d, 96, 6);
-        let strip = Rect { left: 0, top: 1300, right: 2560, bottom: 1440 };
+        let strip = Rect {
+            left: 0,
+            top: 1300,
+            right: 2560,
+            bottom: 1440,
+        };
         let w = window_rect(strip, &m);
         assert_eq!(w.bottom, 1440 - 20 + 9);
         assert_eq!(w.height(), m.glass_h + 18);
@@ -286,19 +360,43 @@ mod tests {
         let m = &g.metrics;
         // 56 * 1.6 = 89.6 px icon over a 62 px bottom edge: 28 px above the glass; bounce 22; label zone 26; film 9.
         assert_eq!(m.head, 9 + 28 + 22 + 26);
-        let strip = Rect { left: 0, top: 1355, right: 2560, bottom: 1440 };
+        let strip = Rect {
+            left: 0,
+            top: 1355,
+            right: 2560,
+            bottom: 1440,
+        };
         let w = window_rect(strip, m);
         assert_eq!(w.bottom, 1440);
-        assert_eq!(w.top + m.head + m.glass_h, 1440 - 6, "the glass keeps its place on the strip");
+        assert_eq!(
+            w.top + m.head + m.glass_h,
+            1440 - 6,
+            "the glass keeps its place on the strip"
+        );
         assert!(w.left >= 0 && w.right <= 2560);
     }
 
     #[test]
     fn other_effects_need_no_width_and_little_height() {
         for effect in [HoverEffect::Lift, HoverEffect::Grow, HoverEffect::None] {
-            let g = geometry(&Dock { hover_effect: effect, ..dock() }, 96, &icons(7), 2542.0);
-            assert_eq!(g.bound_w, 468, "the glass never gets wider than at rest (+4, even)");
-            assert_eq!(g.metrics.head, 9 + 22 + 26, "{effect:?}: nothing rises over the glass");
+            let g = geometry(
+                &Dock {
+                    hover_effect: effect,
+                    ..dock()
+                },
+                96,
+                &icons(7),
+                2542.0,
+            );
+            assert_eq!(
+                g.bound_w, 468,
+                "the glass never gets wider than at rest (+4, even)"
+            );
+            assert_eq!(
+                g.metrics.head,
+                9 + 22 + 26,
+                "{effect:?}: nothing rises over the glass"
+            );
         }
     }
 
@@ -306,7 +404,12 @@ mod tests {
     fn a_narrow_monitor_clamps_everything_to_the_room() {
         let d = dock();
         let g = geometry(&d, 96, &icons(7), 500.0);
-        assert!(g.max_w <= 500.0 && g.bound_w as f32 <= 504.0, "magnified glass fits: {} {}", g.max_w, g.bound_w);
+        assert!(
+            g.max_w <= 500.0 && g.bound_w as f32 <= 504.0,
+            "magnified glass fits: {} {}",
+            g.max_w,
+            g.bound_w
+        );
         assert!(g.scale < 1.6 && g.scale >= 1.1);
         // No room even for the smallest magnification: none.
         let g = geometry(&d, 96, &icons(7), 470.0);

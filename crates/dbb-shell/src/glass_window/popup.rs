@@ -7,7 +7,10 @@
 //! The window procedure of the input window belongs to the caller (`popup::Host`): it gets mouse, keyboard and
 //! activation messages, which the bar's input window ignores.
 
-use dbb_win::{backdrop::Rect, comp::{CompHost, REQUIRED_EX_STYLE}};
+use dbb_win::{
+    backdrop::Rect,
+    comp::{CompHost, REQUIRED_EX_STYLE},
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -16,9 +19,11 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow,
-                SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, LWA_ALPHA, SW_HIDE,
-                SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW,
+                GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow,
+                SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, LWA_ALPHA,
+                SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -86,7 +91,10 @@ pub fn take_foreground(h: HWND) -> Way {
 /// that entitles us (Windows then flashes the taskbar button instead of pulling the app in front of what they type in).
 pub fn raise_foreground(h: HWND, attach: bool) -> Way {
     let way = acquire(h, attach);
-    log::debug!("app window {:#x} to the front: {way:?} (attach allowed: {attach})", h.0 as isize);
+    log::debug!(
+        "app window {:#x} to the front: {way:?} (attach allowed: {attach})",
+        h.0 as isize
+    );
     way
 }
 
@@ -113,7 +121,11 @@ fn attach_and_set(h: HWND) -> Way {
         if IsHungAppWindow(h).as_bool() {
             return Way::Failed;
         }
-        let theirs = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
+        let theirs = if front.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(front, None)
+        };
         if !needs_attach(theirs, ours) || !AttachThreadInput(ours, theirs, true).as_bool() {
             return Way::Failed;
         }
@@ -147,14 +159,24 @@ fn create_pair(spec: &PopupSpec, rect: Rect) -> Result<Pair, String> {
     native::register(CLASS_POPUP, default_proc);
     native::register(spec.input_class, spec.input_proc);
     let base = REQUIRED_EX_STYLE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    let visible = native::create(CLASS_POPUP, base | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, rect)?;
+    let visible = native::create(
+        CLASS_POPUP,
+        base | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        rect,
+    )?;
     // SAFETY: our window; the layered window needs its alpha set before it is shown.
-    if let Err(e) = unsafe { SetLayeredWindowAttributes(visible, Default::default(), 255, LWA_ALPHA) } {
+    if let Err(e) =
+        unsafe { SetLayeredWindowAttributes(visible, Default::default(), 255, LWA_ALPHA) }
+    {
         // SAFETY: the window was made above and is destroyed once.
         let _ = unsafe { DestroyWindow(visible) };
         return Err(format!("SetLayeredWindowAttributes: {e}"));
     }
-    let input_ex = if spec.activatable { base } else { base | WS_EX_NOACTIVATE };
+    let input_ex = if spec.activatable {
+        base
+    } else {
+        base | WS_EX_NOACTIVATE
+    };
     match native::create(spec.input_class, input_ex, rect) {
         Ok(input) => Ok(Pair { visible, input }),
         Err(e) => {
@@ -211,7 +233,11 @@ impl GlassWindow {
         // SAFETY: our window; only the one style bit changes (the extended style is read and written back whole).
         unsafe {
             let ex = GetWindowLongPtrW(self.pair.input, GWL_EXSTYLE);
-            let ex = if on { ex & !(WS_EX_NOACTIVATE.0 as isize) } else { ex | WS_EX_NOACTIVATE.0 as isize };
+            let ex = if on {
+                ex & !(WS_EX_NOACTIVATE.0 as isize)
+            } else {
+                ex | WS_EX_NOACTIVATE.0 as isize
+            };
             SetWindowLongPtrW(self.pair.input, GWL_EXSTYLE, ex);
         }
     }
@@ -245,7 +271,10 @@ mod tests {
     #[test]
     fn attaching_needs_another_thread_in_front() {
         assert!(needs_attach(7, 3), "another program's thread is in front");
-        assert!(!needs_attach(3, 3), "our own thread is in front: nothing to join");
+        assert!(
+            !needs_attach(3, 3),
+            "our own thread is in front: nothing to join"
+        );
         assert!(!needs_attach(0, 3), "no foreground window: nothing to join");
     }
 }

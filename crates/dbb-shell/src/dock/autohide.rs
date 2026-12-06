@@ -77,7 +77,10 @@ pub struct Out {
 }
 
 impl Out {
-    const NONE: Out = Out { slide: None, timer: Timer::Keep };
+    const NONE: Out = Out {
+        slide: None,
+        timer: Timer::Keep,
+    };
 }
 
 /// The rule of one dock.
@@ -101,12 +104,24 @@ impl Machine {
     /// A dock that starts hidden (a new dock in this mode) or shown (the mode was switched on while it was there: it hides
     /// when something covers it and the cursor is not on it, see [`Machine::settle`]). Covered until told otherwise.
     pub fn new(hidden: bool) -> Self {
-        Self { phase: if hidden { Phase::Hidden } else { Phase::Shown }, over: false, held: false, armed: false, cover: true, uncovering: false }
+        Self {
+            phase: if hidden { Phase::Hidden } else { Phase::Shown },
+            over: false,
+            held: false,
+            armed: false,
+            cover: true,
+            uncovering: false,
+        }
     }
 
     /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.
     pub fn with(hidden: bool, over: bool, held: bool, cover: bool) -> Self {
-        Self { over, held, cover, ..Self::new(hidden) }
+        Self {
+            over,
+            held,
+            cover,
+            ..Self::new(hidden)
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -139,16 +154,25 @@ impl Machine {
             Phase::Hidden | Phase::Hiding if want => {
                 self.phase = Phase::Revealing;
                 self.armed = false;
-                Out { slide: Some(SHOWN), timer: Timer::Cancel }
+                Out {
+                    slide: Some(SHOWN),
+                    timer: Timer::Cancel,
+                }
             }
             Phase::Hidden | Phase::Hiding => Out::NONE,
             Phase::Revealing | Phase::Shown if want && self.armed => {
                 self.armed = false;
-                Out { slide: None, timer: Timer::Cancel }
+                Out {
+                    slide: None,
+                    timer: Timer::Cancel,
+                }
             }
             Phase::Revealing | Phase::Shown if !want && !self.armed => {
                 self.armed = true;
-                Out { slide: None, timer: Timer::Arm }
+                Out {
+                    slide: None,
+                    timer: Timer::Arm,
+                }
             }
             Phase::Revealing | Phase::Shown => Out::NONE,
         }
@@ -180,11 +204,29 @@ impl Machine {
             let pending = std::mem::take(&mut self.uncovering);
             self.cover = true;
             let out = self.step();
-            return if pending && out.timer == Timer::Keep { Out { timer: Timer::Cancel, ..out } } else { out };
+            return if pending && out.timer == Timer::Keep {
+                Out {
+                    timer: Timer::Cancel,
+                    ..out
+                }
+            } else {
+                out
+            };
         }
-        if self.cover && matches!(self.phase, Phase::Hidden | Phase::Hiding) && !self.over && !self.held {
+        if self.cover
+            && matches!(self.phase, Phase::Hidden | Phase::Hiding)
+            && !self.over
+            && !self.held
+        {
             // Already waiting: the timer runs, nothing restarts.
-            return if std::mem::replace(&mut self.uncovering, true) { Out::NONE } else { Out { slide: None, timer: Timer::ArmReveal } };
+            return if std::mem::replace(&mut self.uncovering, true) {
+                Out::NONE
+            } else {
+                Out {
+                    slide: None,
+                    timer: Timer::ArmReveal,
+                }
+            };
         }
         self.uncovering = false;
         self.cover = false;
@@ -200,7 +242,10 @@ impl Machine {
         self.armed = false;
         if matches!(self.phase, Phase::Revealing | Phase::Shown) && !self.wants_shown() {
             self.phase = Phase::Hiding;
-            return Out { slide: Some(HIDDEN), timer: Timer::Keep };
+            return Out {
+                slide: Some(HIDDEN),
+                timer: Timer::Keep,
+            };
         }
         self.step()
     }
@@ -221,7 +266,12 @@ impl Machine {
 /// The bottom row under the glass takes no clicks of the windows below it.
 pub fn trigger_rect(window: Rect, glass_w: i32, monitor: Rect) -> Rect {
     let left = (window.left + window.right - glass_w).div_euclid(2);
-    Rect { left: left.max(monitor.left), top: monitor.bottom - 1, right: (left + glass_w).min(monitor.right), bottom: monitor.bottom }
+    Rect {
+        left: left.max(monitor.left),
+        top: monitor.bottom - 1,
+        right: (left + glass_w).min(monitor.right),
+        bottom: monitor.bottom,
+    }
 }
 
 /// The cursor must rest this long on a trigger that has a monitor below it ([`monitor_below`]) before the dock reveals.
@@ -230,7 +280,12 @@ pub const DWELL_MS: u32 = 150;
 /// Another monitor lies right under the `trigger` span: the cursor passes through the bottom row on its way there, so
 /// the reveal waits for a [`DWELL_MS`] dwell instead of the first move.
 pub fn monitor_below(trigger: Rect, monitors: &[Rect]) -> bool {
-    monitors.iter().any(|m| m.top <= trigger.bottom && m.bottom > trigger.bottom && m.left < trigger.right && m.right > trigger.left)
+    monitors.iter().any(|m| {
+        m.top <= trigger.bottom
+            && m.bottom > trigger.bottom
+            && m.left < trigger.right
+            && m.right > trigger.left
+    })
 }
 
 #[cfg(test)]
@@ -238,13 +293,30 @@ mod tests {
     use super::*;
 
     fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
-        Rect { left: l, top: t, right: rr, bottom: b }
+        Rect {
+            left: l,
+            top: t,
+            right: rr,
+            bottom: b,
+        }
     }
 
-    const REVEAL: Out = Out { slide: Some(SHOWN), timer: Timer::Cancel };
-    const ARM: Out = Out { slide: None, timer: Timer::Arm };
-    const CANCEL: Out = Out { slide: None, timer: Timer::Cancel };
-    const ARM_REVEAL: Out = Out { slide: None, timer: Timer::ArmReveal };
+    const REVEAL: Out = Out {
+        slide: Some(SHOWN),
+        timer: Timer::Cancel,
+    };
+    const ARM: Out = Out {
+        slide: None,
+        timer: Timer::Arm,
+    };
+    const CANCEL: Out = Out {
+        slide: None,
+        timer: Timer::Cancel,
+    };
+    const ARM_REVEAL: Out = Out {
+        slide: None,
+        timer: Timer::ArmReveal,
+    };
 
     #[test]
     fn a_hidden_dock_stays_put_until_the_cursor_is_on_the_trigger() {
@@ -261,11 +333,21 @@ mod tests {
     fn reveal_then_leave_arms_the_timer_and_the_timer_hides() {
         let mut m = Machine::new(true);
         m.over(true);
-        assert_eq!(m.done(), Out::NONE, "the cursor is still there: shown, no timer");
+        assert_eq!(
+            m.done(),
+            Out::NONE,
+            "the cursor is still there: shown, no timer"
+        );
         assert!(m.is_settled_shown());
         assert_eq!(m.over(false), ARM);
         assert_eq!(m.over(false), Out::NONE, "armed once");
-        assert_eq!(m.timer(), Out { slide: Some(HIDDEN), timer: Timer::Keep });
+        assert_eq!(
+            m.timer(),
+            Out {
+                slide: Some(HIDDEN),
+                timer: Timer::Keep
+            }
+        );
         assert_eq!(m.phase(), Phase::Hiding);
         assert_eq!(m.done(), Out::NONE);
         assert!(m.is_hidden());
@@ -300,7 +382,11 @@ mod tests {
     fn leaving_during_the_reveal_arms_the_timer_at_once() {
         let mut m = Machine::new(true);
         m.over(true);
-        assert_eq!(m.over(false), ARM, "still sliding up: the leave time counts already");
+        assert_eq!(
+            m.over(false),
+            ARM,
+            "still sliding up: the leave time counts already"
+        );
         assert_eq!(m.done(), Out::NONE, "armed already");
         assert!(m.is_settled_shown());
         assert_eq!(m.timer().slide, Some(HIDDEN));
@@ -313,10 +399,18 @@ mod tests {
         m.done();
         assert_eq!(m.hold(true), Out::NONE);
         assert_eq!(m.over(false), Out::NONE, "held: no timer");
-        assert_eq!(m.hold(false), ARM, "the hold ends away from the dock: the leave time starts then");
+        assert_eq!(
+            m.hold(false),
+            ARM,
+            "the hold ends away from the dock: the leave time starts then"
+        );
         // A hold that begins while the timer runs cancels it.
         assert_eq!(m.hold(true), CANCEL);
-        assert_eq!(m.timer(), Out::NONE, "a late timer does not hide a held dock");
+        assert_eq!(
+            m.timer(),
+            Out::NONE,
+            "a late timer does not hide a held dock"
+        );
         assert!(m.is_settled_shown());
     }
 
@@ -364,9 +458,15 @@ mod tests {
     fn the_trigger_is_one_pixel_along_the_monitor_bottom_as_wide_as_the_glass_at_rest() {
         let monitor = r(-2560, 0, 0, 1440);
         // The window (600 wide) is wider than the glass (400): the trigger is the glass, centred.
-        assert_eq!(trigger_rect(r(-1500, 1300, -900, 1440), 400, monitor), r(-1400, 1439, -1000, 1440));
+        assert_eq!(
+            trigger_rect(r(-1500, 1300, -900, 1440), 400, monitor),
+            r(-1400, 1439, -1000, 1440)
+        );
         // A glass wider than the monitor is clamped to it.
-        assert_eq!(trigger_rect(r(-3000, 1300, 100, 1440), 3000, monitor), r(-2560, 1439, 0, 1440));
+        assert_eq!(
+            trigger_rect(r(-3000, 1300, 100, 1440), 3000, monitor),
+            r(-2560, 1439, 0, 1440)
+        );
     }
 
     #[test]
@@ -375,13 +475,24 @@ mod tests {
         let trigger = r(1000, 1439, 1400, 1440);
         // Alone, or with neighbours beside or above: first move reveals.
         assert!(!monitor_below(trigger, &[own]));
-        assert!(!monitor_below(trigger, &[own, r(2560, 0, 5120, 1440), r(-2560, 0, 0, 1440), r(0, -1080, 2560, 0)]));
+        assert!(!monitor_below(
+            trigger,
+            &[
+                own,
+                r(2560, 0, 5120, 1440),
+                r(-2560, 0, 0, 1440),
+                r(0, -1080, 2560, 0)
+            ]
+        ));
         // A monitor under the span (touching the edge, wider or offset) makes it a pass-through edge.
         assert!(monitor_below(trigger, &[own, r(0, 1440, 2560, 2520)]));
         assert!(monitor_below(trigger, &[own, r(1300, 1440, 3860, 2520)]));
         // Below the span only: the cursor cannot slip into it from here.
         assert!(!monitor_below(trigger, &[own, r(1400, 1440, 3960, 2520)]));
-        assert!(!monitor_below(trigger, &[own, r(0, 1500, 2560, 2520)]), "a gap: not reachable");
+        assert!(
+            !monitor_below(trigger, &[own, r(0, 1500, 2560, 2520)]),
+            "a gap: not reachable"
+        );
     }
 
     #[test]
@@ -422,7 +533,13 @@ mod tests {
         m.settle();
         assert_eq!(m.cover(true), ARM);
         assert_eq!(m.cover(true), Out::NONE, "armed once");
-        assert_eq!(m.timer(), Out { slide: Some(HIDDEN), timer: Timer::Keep });
+        assert_eq!(
+            m.timer(),
+            Out {
+                slide: Some(HIDDEN),
+                timer: Timer::Keep
+            }
+        );
         assert_eq!(m.done(), Out::NONE);
         assert!(m.is_hidden());
     }
@@ -439,7 +556,11 @@ mod tests {
     #[test]
     fn a_cover_that_ends_while_the_dock_is_hidden_brings_it_back_after_the_reveal_time() {
         let mut m = Machine::new(true);
-        assert_eq!(m.cover(false), ARM_REVEAL, "the focus moved to the desktop or to a window that misses the dock");
+        assert_eq!(
+            m.cover(false),
+            ARM_REVEAL,
+            "the focus moved to the desktop or to a window that misses the dock"
+        );
         assert!(m.is_hidden(), "not yet");
         assert_eq!(m.cover(false), Out::NONE, "waiting once");
         assert_eq!(m.timer(), REVEAL);
@@ -469,9 +590,17 @@ mod tests {
         // Alt+Tab: the foreground goes app A -> (nothing for a moment) -> app B; both are maximised.
         let mut m = Machine::new(true);
         assert_eq!(m.cover(false), ARM_REVEAL);
-        assert_eq!(m.cover(true), CANCEL, "app B covers again before the reveal time: nothing happened");
+        assert_eq!(
+            m.cover(true),
+            CANCEL,
+            "app B covers again before the reveal time: nothing happened"
+        );
         assert!(m.is_hidden());
-        assert_eq!(m.timer(), Out::NONE, "a timer that was queued anyway finds the cover back");
+        assert_eq!(
+            m.timer(),
+            Out::NONE,
+            "a timer that was queued anyway finds the cover back"
+        );
         assert!(m.is_hidden());
         // Same while it is sliding down.
         let mut hiding = Machine::with(false, false, false, true);
@@ -502,7 +631,11 @@ mod tests {
     fn the_cursor_on_the_trigger_or_a_hold_does_not_wait_for_the_reveal_time() {
         let mut m = Machine::new(true);
         m.cover(false);
-        assert_eq!(m.over(true), REVEAL, "the cursor reveals at once and ends the wait");
+        assert_eq!(
+            m.over(true),
+            REVEAL,
+            "the cursor reveals at once and ends the wait"
+        );
         m.done();
         // The cover that ended meanwhile stays ended: leaving the dock arms nothing.
         assert_eq!(m.over(false), Out::NONE);
@@ -523,8 +656,16 @@ mod tests {
     fn a_cover_that_ends_while_the_dock_is_shown_acts_at_once() {
         let mut m = Machine::with(false, false, false, true);
         assert_eq!(m.settle(), ARM);
-        assert_eq!(m.cover(false), CANCEL, "no reveal to wait for: the leave time just stops");
-        assert_eq!(m.cover(true), ARM, "and starts again when the cover returns");
+        assert_eq!(
+            m.cover(false),
+            CANCEL,
+            "no reveal to wait for: the leave time just stops"
+        );
+        assert_eq!(
+            m.cover(true),
+            ARM,
+            "and starts again when the cover returns"
+        );
     }
 
     #[test]
@@ -543,7 +684,11 @@ mod tests {
         m.over(true);
         m.done();
         assert_eq!(m.cover(false), Out::NONE);
-        assert_eq!(m.over(false), Out::NONE, "the rule says show: no leave time");
+        assert_eq!(
+            m.over(false),
+            Out::NONE,
+            "the rule says show: no leave time"
+        );
         assert_eq!(m.timer(), Out::NONE);
         assert!(m.is_settled_shown());
         // The cover comes back while the cursor is away: it hides after the leave time.
@@ -560,6 +705,10 @@ mod tests {
         assert_eq!(m.cover(true), Out::NONE);
         assert_eq!(m.cover(false), Out::NONE);
         assert_eq!(m.cover(true), Out::NONE);
-        assert_eq!(m.hold(false), ARM, "the hold ends away from the dock under a cover");
+        assert_eq!(
+            m.hold(false),
+            ARM,
+            "the hold ends away from the dock under a cover"
+        );
     }
 }

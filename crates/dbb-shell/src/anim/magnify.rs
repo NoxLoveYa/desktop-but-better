@@ -32,8 +32,15 @@ impl Magnify {
         } else {
             DEFAULT_MAGNIFICATION
         };
-        let pitch = if pitch.is_finite() { pitch.max(1.0) } else { 1.0 };
-        Self { max_scale, radius: pitch * INFLUENCE_PITCHES }
+        let pitch = if pitch.is_finite() {
+            pitch.max(1.0)
+        } else {
+            1.0
+        };
+        Self {
+            max_scale,
+            radius: pitch * INFLUENCE_PITCHES,
+        }
     }
 
     /// The scale of an icon whose rest centre is `distance` from the cursor (the sign does not matter):

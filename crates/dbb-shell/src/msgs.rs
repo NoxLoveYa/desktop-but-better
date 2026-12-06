@@ -230,7 +230,11 @@ pub fn post_retry_refraction() {
 }
 
 pub fn post_appbar(code: u32, value: isize, bar: isize) {
-    post(WM_APP_APPBAR, (code as usize) | ((value as usize & 0xFF) << 8), bar);
+    post(
+        WM_APP_APPBAR,
+        (code as usize) | ((value as usize & 0xFF) << 8),
+        bar,
+    );
 }
 
 pub fn post_quit() {
@@ -272,7 +276,10 @@ pub fn post_reveal() {
 }
 
 /// The anchor's centre, else the cursor (only read when there is no anchor).
-fn reveal_point(anchor: Option<(i32, i32)>, cursor: impl FnOnce() -> Option<(i32, i32)>) -> Option<(i32, i32)> {
+fn reveal_point(
+    anchor: Option<(i32, i32)>,
+    cursor: impl FnOnce() -> Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
     anchor.or_else(cursor)
 }
 
@@ -332,7 +339,10 @@ mod tests {
         assert_eq!(app_hwnd(), 0);
         let flag = AtomicBool::new(false);
         post_once(&flag, WM_APP_MONITORS);
-        assert!(!flag.load(Ordering::Acquire), "a later post is not blocked by a message that was never sent");
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "a later post is not blocked by a message that was never sent"
+        );
         // A flag that is already set stays set and posts nothing.
         flag.store(true, Ordering::Release);
         post_once(&flag, WM_APP_MONITORS);
@@ -347,23 +357,39 @@ mod tests {
         assert!(!BACKDROP_PENDING.load(Ordering::Acquire));
         BACKDROP_PENDING.store(true, Ordering::Release);
         post_backdrop();
-        assert!(BACKDROP_PENDING.load(Ordering::Acquire), "a queued message is not posted again");
+        assert!(
+            BACKDROP_PENDING.load(Ordering::Acquire),
+            "a queued message is not posted again"
+        );
         take_backdrop();
-        assert!(!BACKDROP_PENDING.load(Ordering::Acquire), "the handler clears it first");
+        assert!(
+            !BACKDROP_PENDING.load(Ordering::Acquire),
+            "the handler clears it first"
+        );
     }
 
     #[test]
     fn a_reveal_request_carries_the_monitor_point_or_none() {
         for p in [(0, 0), (2_560, 40), (-1_920, 1_000)] {
-            assert_eq!(decode_reveal(1, dbb_taskbar::supervise::pack_point(p)), Some(p));
+            assert_eq!(
+                decode_reveal(1, dbb_taskbar::supervise::pack_point(p)),
+                Some(p)
+            );
         }
-        assert_eq!(decode_reveal(0, 0), None, "no cursor position: the primary monitor");
+        assert_eq!(
+            decode_reveal(0, 0),
+            None,
+            "no cursor position: the primary monitor"
+        );
         assert_eq!(decode_reveal(0, 123), None);
     }
 
     #[test]
     fn the_reveal_point_is_the_menu_anchor_else_the_cursor() {
-        assert_eq!(reveal_point(Some((10, 20)), || panic!("the cursor is not read")), Some((10, 20)));
+        assert_eq!(
+            reveal_point(Some((10, 20)), || panic!("the cursor is not read")),
+            Some((10, 20))
+        );
         assert_eq!(reveal_point(None, || Some((5, 6))), Some((5, 6)));
         assert_eq!(reveal_point(None, || None), None);
     }

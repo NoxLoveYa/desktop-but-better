@@ -22,24 +22,25 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM},
         System::{
-            Console::SetConsoleCtrlHandler,
-            LibraryLoader::GetModuleHandleW,
-            Threading::INFINITE,
+            Console::SetConsoleCtrlHandler, LibraryLoader::GetModuleHandleW, Threading::INFINITE,
         },
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx,
-            PeekMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, MSG, MWMO_INPUTAVAILABLE,
-            PM_REMOVE, QS_ALLINPUT, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEMOVE, WM_QUERYENDSESSION, WM_QUIT,
-            WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer,
+            MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterClassExW,
+            RegisterWindowMessageW, SetTimer, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+            WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+            WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
 };
 
-use crate::appbar::{self, RelayoutBackoff, RelayoutStep, Stall, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::appbar::{
+    self, RelayoutBackoff, RelayoutStep, Stall, ABN_FULLSCREENAPP, ABN_POSCHANGED,
+};
 use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::backdrop_timer::OneShot;
 use crate::bar::render;
-use crate::refraction_triggers::{self, Triggers};
 use crate::bar::window::{BarWindow, Kind};
 use crate::bar::Rect;
 use crate::dock::dodge;
@@ -48,6 +49,7 @@ use crate::dock::placement;
 use crate::dock::{wm as dock_wm, DockUi};
 use crate::fullscreen::{self, FullscreenState, Step, Watchers, RESTORE_DELAY_MS};
 use crate::guard::{GuardLink, EXIT_RESTART};
+use crate::refraction_triggers::{self, Triggers};
 
 /// The UI's exit code for "I cannot start": the guard counts a crash (`supervise::Supervisor`).
 const EXIT_FATAL: u32 = 1;
@@ -191,7 +193,10 @@ struct App {
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.
 fn monitor_at(monitors: &[MonitorDesc], x: i32, y: i32) -> Option<&str> {
-    monitors.iter().find(|m| x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom).map(|m| m.device.as_str())
+    monitors
+        .iter()
+        .find(|m| x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom)
+        .map(|m| m.device.as_str())
 }
 
 /// When the guard may hide the Windows taskbar, and that it is told once.
@@ -362,7 +367,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
-        WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => with_app(tag, |a| a.on_foreground_settle_timer()),
+        WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => {
+            with_app(tag, |a| a.on_foreground_settle_timer())
+        }
         // A dock menu waited for Start to leave the foreground and the wait ran out: it opens anyway.
         WM_TIMER if wp.0 == TIMER_MENU_START => with_app(tag, |_| crate::dock::menus::on_timer()),
         WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
@@ -380,7 +387,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         // The top bar's clock timer, time and locale changes, Start check (W7b).
         m if top_bar::owns_message(m, wp.0) => {
             let wp = wp.0;
-            with_app(tag, move |a| a.top.on_message(m, wp, &mut a.top_bars, &a.settings))
+            with_app(tag, move |a| {
+                a.top.on_message(m, wp, &mut a.top_bars, &a.settings)
+            })
         }
         // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').
         m if m == crate::dock::wm::INPUT => with_app(tag, move |a| a.on_input(wp.0, lp.0)),
@@ -479,7 +488,14 @@ fn post_clock() {
     let app = msgs::app_hwnd();
     if app != 0 {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(app as *mut _)), top_bar::WM_APP_CLOCK, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(app as *mut _)),
+                top_bar::WM_APP_CLOCK,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
 }
 
@@ -552,7 +568,14 @@ impl App {
         if timed {
             crate::trace::begin_steps();
         }
-        let delta = self.dock_ui.on_message(&mut self.docks, &self.monitors, &mut self.apps, msg, wp.0, lp.0);
+        let delta = self.dock_ui.on_message(
+            &mut self.docks,
+            &self.monitors,
+            &mut self.apps,
+            msg,
+            wp.0,
+            lp.0,
+        );
         crate::trace::step("dock rest");
         self.sync_follow_after_slide();
         crate::trace::step("follow");
@@ -576,8 +599,12 @@ impl App {
 
     /// `UISettings.AnimationsEnabled` for the dock's animations.
     fn sync_animations(&mut self) {
-        let on = self._system.as_ref().is_none_or(|s| s.snapshot().animations);
-        self.dock_ui.set_animations(&mut self.docks, &self.monitors, on);
+        let on = self
+            ._system
+            .as_ref()
+            .is_none_or(|s| s.snapshot().animations);
+        self.dock_ui
+            .set_animations(&mut self.docks, &self.monitors, on);
         self.sync_follow_after_slide();
     }
 
@@ -597,7 +624,9 @@ impl App {
     fn start_bars(&mut self) {
         crate::trace::mark("start_bars begins");
         crate::memtrace::snap("before the bars");
-        self.apps = match crate::trace::timed("window tracker start", || Tracker::start(self.hwnd.0 as isize, dock_wm::APPS)) {
+        self.apps = match crate::trace::timed("window tracker start", || {
+            Tracker::start(self.hwnd.0 as isize, dock_wm::APPS)
+        }) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::error!("window tracking: {e}; the dock shows pinned apps only");
@@ -610,7 +639,15 @@ impl App {
             "monitors: {}",
             self.monitors
                 .iter()
-                .map(|m| format!("{} {}x{}@{} dpi {}{}", m.device, m.rect.width(), m.rect.height(), m.rect.left, m.dpi, if m.primary { " primary" } else { "" }))
+                .map(|m| format!(
+                    "{} {}x{}@{} dpi {}{}",
+                    m.device,
+                    m.rect.width(),
+                    m.rect.height(),
+                    m.rect.left,
+                    m.dpi,
+                    if m.primary { " primary" } else { "" }
+                ))
                 .collect::<Vec<_>>()
                 .join("; ")
         );
@@ -619,9 +656,19 @@ impl App {
         crate::trace::timed("create the bars", || self.reconcile_bars());
         if crate::glass_window::warming() {
             // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends (`on_system`) or fires.
-            unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_SLOW_MS, None) };
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_WARM_DEADLINE,
+                    crate::glass_window::WARM_SLOW_MS,
+                    None,
+                )
+            };
         }
-        self.boot = Some(Boot { next: 0, hung: false });
+        self.boot = Some(Boot {
+            next: 0,
+            hung: false,
+        });
         msgs::post_boot();
     }
 
@@ -649,10 +696,15 @@ impl App {
 
     /// The first half of [`reconcile`](Self::reconcile): the bars exist as the settings and monitors ask, not yet placed.
     fn reconcile_bars(&mut self) {
-        let wanted = monitors::wanted(&self.monitors, &self.policy(), self.docks.first().map(|d| d.device.as_str()));
+        let wanted = monitors::wanted(
+            &self.monitors,
+            &self.policy(),
+            self.docks.first().map(|d| d.device.as_str()),
+        );
 
-        let (keep, gone): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.top_bars).into_iter().partition(|b| wanted.top_bars.contains(&b.device));
+        let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.top_bars)
+            .into_iter()
+            .partition(|b| wanted.top_bars.contains(&b.device));
         // The bars that retire stay listed (registered) until their turn: a `WM_ENDSESSION` inside an `ABM_REMOVE`
         // must find the others too.
         let n = keep.len();
@@ -682,15 +734,23 @@ impl App {
         let plan = monitors::plan_docks(&have, wanted);
         let mut old = std::mem::take(&mut self.docks);
         let mut docks: Vec<BarWindow> = Vec::new();
-        let take = |old: &mut Vec<BarWindow>, from: &str| old.iter().position(|d| d.device == from).map(|i| old.remove(i));
+        let take = |old: &mut Vec<BarWindow>, from: &str| {
+            old.iter()
+                .position(|d| d.device == from)
+                .map(|i| old.remove(i))
+        };
         let mut dead: Vec<BarWindow> = Vec::new();
         for device in wanted {
             if plan.keep.contains(device) {
                 docks.extend(take(&mut old, device));
             } else if let Some((from, _)) = plan.moves.iter().find(|(_, to)| to == device) {
                 // The monitor first: without it the dock stays in `old` and retires below.
-                let Some(m) = self.monitors.iter().find(|m| &m.device == device) else { continue };
-                let Some(mut dock) = take(&mut old, from) else { continue };
+                let Some(m) = self.monitors.iter().find(|m| &m.device == device) else {
+                    continue;
+                };
+                let Some(mut dock) = take(&mut old, from) else {
+                    continue;
+                };
                 log::info!("dock moves from {from} to {device}");
                 let dpi = crate::bar::ui_dpi(m.dpi, self.settings.dock.scale);
                 placement::move_to(&mut dock, m, &self.settings.dock, dpi);
@@ -719,8 +779,16 @@ impl App {
 
     fn create_bar(&mut self, kind: Kind, device: &str) -> Option<BarWindow> {
         let m = self.monitor(device)?;
-        let corner = Rect { left: m.rect.left, top: m.rect.top, right: m.rect.left + 1, bottom: m.rect.top + 1 };
-        match crate::trace::timed_with(|| format!("create {kind:?} on {device}"), || BarWindow::create(kind, device, &self.host, corner)) {
+        let corner = Rect {
+            left: m.rect.left,
+            top: m.rect.top,
+            right: m.rect.left + 1,
+            bottom: m.rect.top + 1,
+        };
+        match crate::trace::timed_with(
+            || format!("create {kind:?} on {device}"),
+            || BarWindow::create(kind, device, &self.host, corner),
+        ) {
             Ok(mut bar) => {
                 bar.set_look(self.look_of(kind));
                 Some(bar)
@@ -767,21 +835,30 @@ impl App {
 
     /// Reserves and places top bar `i`; `true` when explorer's tray window is hung.
     fn layout_top(&mut self, i: usize) -> bool {
-        let Some(bar) = self.top_bars.get_mut(i) else { return false };
-        let Some(m) = self.monitors.iter().find(|m| m.device == bar.device) else { return false };
+        let Some(bar) = self.top_bars.get_mut(i) else {
+            return false;
+        };
+        let Some(m) = self.monitors.iter().find(|m| m.device == bar.device) else {
+            return false;
+        };
         let what = crate::trace::label(|| format!("top bar layout + draw on {}", bar.device));
         crate::trace::timed(&what, || self.top.layout(bar, m, &self.settings)).wants_retry()
     }
 
     /// The items and settings are made once; every dock lays itself out from them.
     fn prepare_docks(&mut self) {
-        self.dock_ui.prepare(&self.settings.dock, self.apps.as_ref().map(Tracker::model));
+        self.dock_ui
+            .prepare(&self.settings.dock, self.apps.as_ref().map(Tracker::model));
     }
 
     /// Reserves and places dock `i`; `true` when explorer's tray window is hung.
     fn layout_dock(&mut self, i: usize) -> bool {
-        let Some(dock) = self.docks.get_mut(i) else { return false };
-        let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) else { return false };
+        let Some(dock) = self.docks.get_mut(i) else {
+            return false;
+        };
+        let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) else {
+            return false;
+        };
         let what = crate::trace::label(|| format!("dock layout + draw on {}", dock.device));
         crate::trace::timed(&what, || self.dock_ui.layout(dock, m)).wants_retry()
     }
@@ -822,7 +899,9 @@ impl App {
     /// a handler for the whole start-up (explorer's round trips for one reservation take 5 to 100 ms). The last step
     /// does what `reconcile` and `start_bars` do after a layout.
     fn on_boot(&mut self) {
-        let Some(mut boot) = self.boot.take() else { return };
+        let Some(mut boot) = self.boot.take() else {
+            return;
+        };
         let (tops, bars) = (self.top_bars.len(), self.top_bars.len() + self.docks.len());
         let mut stall = Stall::new(boot.hung);
         if boot.next < tops {
@@ -905,7 +984,11 @@ impl App {
     }
 
     fn our_windows(&self) -> Vec<isize> {
-        self.top_bars.iter().chain(self.docks.iter()).flat_map(BarWindow::hwnds).collect()
+        self.top_bars
+            .iter()
+            .chain(self.docks.iter())
+            .flat_map(BarWindow::hwnds)
+            .collect()
     }
 
     fn restart_watchers(&mut self) {
@@ -916,7 +999,10 @@ impl App {
     /// Bars of a monitor with a fullscreen app are out of topmost; all others topmost.
     fn apply_z_order(&mut self) {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden);
+            let hidden = self
+                .fullscreen
+                .get(&bar.device)
+                .is_some_and(FullscreenState::hidden);
             bar.set_topmost(!hidden);
             // An auto-hiding dock has no reveal trigger on a monitor with a fullscreen app.
             if bar.kind() == Kind::Dock {
@@ -940,15 +1026,31 @@ impl App {
         crate::popup::set_backdrop_facts(crate::popup::backdrop::Facts {
             setting: on,
             env_ok,
-            monitors: self.monitors.iter().map(|m| (m.device.clone(), m.info())).collect(),
+            monitors: self
+                .monitors
+                .iter()
+                .map(|m| (m.device.clone(), m.info()))
+                .collect(),
             fullscreen: self.fullscreen_devices(),
         });
-        let bars = self.top_bars.iter_mut().map(|b| (b, true)).chain(self.docks.iter_mut().map(|b| (b, false)));
+        let bars = self
+            .top_bars
+            .iter_mut()
+            .map(|b| (b, true))
+            .chain(self.docks.iter_mut().map(|b| (b, false)));
         for (bar, top_bar) in bars {
             // A dock that slides to another monitor, hides or slides in or out of its place (`dock.space = autohide`) is
             // paused like under a fullscreen app (option B shows).
-            let hidden = self.fullscreen.get(&bar.device).is_some_and(FullscreenState::hidden) || self.dock_ui.is_paused(bar);
-            let monitor = self.monitors.iter().find(|m| m.device == bar.device).map(MonitorDesc::info);
+            let hidden = self
+                .fullscreen
+                .get(&bar.device)
+                .is_some_and(FullscreenState::hidden)
+                || self.dock_ui.is_paused(bar);
+            let monitor = self
+                .monitors
+                .iter()
+                .find(|m| m.device == bar.device)
+                .map(MonitorDesc::info);
             let glass = bar.glass();
             // The top bar's backdrop is its own strip (see `refraction::clamp_to_strip`), the dock's the whole monitor.
             glass.set_strip_only(top_bar);
@@ -1003,8 +1105,13 @@ impl App {
         }
         if !changed.is_empty() {
             // Timed under `DBB_TRACE`: what a fade step costs the UI thread (16 ms apart for 250 ms).
-            crate::trace::timed("scheme step: top bars", || self.top.refresh_of(&mut self.top_bars, &self.settings, &changed));
-            crate::trace::timed("scheme step: docks", || self.dock_ui.on_look_of(&mut self.docks, &changed));
+            crate::trace::timed("scheme step: top bars", || {
+                self.top
+                    .refresh_of(&mut self.top_bars, &self.settings, &changed)
+            });
+            crate::trace::timed("scheme step: docks", || {
+                self.dock_ui.on_look_of(&mut self.docks, &changed)
+            });
             // An open menu or popover follows the scheme of its dock (rounded to 0 or 1: it draws once per flip).
             if self.popup_dock.is_some_and(|h| changed.contains(&h)) {
                 self.sync_popup_look();
@@ -1111,7 +1218,14 @@ impl App {
         }
         if start_timer {
             // SAFETY: our own window and timer id.
-            unsafe { SetTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE, RESTORE_DELAY_MS, None) };
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_FULLSCREEN_RESTORE,
+                    RESTORE_DELAY_MS,
+                    None,
+                )
+            };
         }
         hide
     }
@@ -1135,7 +1249,14 @@ impl App {
         // only by those messages.
         if msgs::take_foreground_settle() {
             // SAFETY: our own window and timer id; setting it again restarts it.
-            unsafe { SetTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE, FOREGROUND_SETTLE_MS, None) };
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_FOREGROUND_SETTLE,
+                    FOREGROUND_SETTLE_MS,
+                    None,
+                )
+            };
         }
     }
 
@@ -1169,7 +1290,8 @@ impl App {
                 static NO_TRACKER: std::sync::Once = std::sync::Once::new();
                 NO_TRACKER.call_once(|| log::warn!("dock cover: no window tracker; only the foreground window decides when a dock hides"));
             }
-            self.dock_ui.set_front(&mut self.docks, dodge::read(reading.behind(&self.monitors)));
+            self.dock_ui
+                .set_front(&mut self.docks, dodge::read(reading.behind(&self.monitors)));
         }
     }
 
@@ -1194,7 +1316,12 @@ impl App {
     /// after every reconcile and every fullscreen re-evaluation.
     fn update_follow(&mut self) {
         let fullscreen = self.fullscreen.values().any(FullscreenState::hidden);
-        let want = follow::wanted(&self.settings.dock, self.monitors.len(), !self.docks.is_empty(), fullscreen);
+        let want = follow::wanted(
+            &self.settings.dock,
+            self.monitors.len(),
+            !self.docks.is_empty(),
+            fullscreen,
+        );
         // Where the dock is, or is heading to while it slides.
         let home = self.docks.first().and_then(|d| {
             let device = self.dock_ui.sliding_to(d).unwrap_or(&d.device);
@@ -1280,7 +1407,9 @@ impl App {
     /// The look of a bar of `kind`: the same for all, except that a top bar's glass strip has its own opacity.
     fn look_of(&self, kind: Kind) -> crate::glass_window::Look {
         match kind {
-            Kind::TopBar => render::top_bar_look(self.look(), self.settings.top_bar.background_opacity),
+            Kind::TopBar => {
+                render::top_bar_look(self.look(), self.settings.top_bar.background_opacity)
+            }
             Kind::Dock => self.look(),
         }
     }
@@ -1290,13 +1419,17 @@ impl App {
     fn popup_look(&mut self, anchor: crate::popup::Anchor) -> crate::glass_window::Look {
         let (x, y) = crate::popup::screen::anchor_point(anchor);
         let device = monitor_at(&self.monitors, x, y);
-        self.popup_dock = device.and_then(|device| self.docks.iter().find(|d| d.device == device)).map(BarWindow::hwnd);
+        self.popup_dock = device
+            .and_then(|device| self.docks.iter().find(|d| d.device == device))
+            .map(BarWindow::hwnd);
         self.popup_look_now()
     }
 
     /// The look the open popup should have now: that of its dock (`popup_dock`), the bars' own without one.
     fn popup_look_now(&self) -> crate::glass_window::Look {
-        let dock = self.popup_dock.and_then(|h| self.docks.iter().find(|d| d.hwnd() == h));
+        let dock = self
+            .popup_dock
+            .and_then(|h| self.docks.iter().find(|d| d.hwnd() == h));
         render::popup_look(self.look(), dock.map(BarWindow::look))
     }
 
@@ -1327,7 +1460,14 @@ impl App {
             WarmFailure::Retried => {
                 self.warm_slow_seen = false;
                 // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
-                unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, crate::glass_window::WARM_SLOW_MS, None) };
+                unsafe {
+                    SetTimer(
+                        Some(self.hwnd),
+                        TIMER_WARM_DEADLINE,
+                        crate::glass_window::WARM_SLOW_MS,
+                        None,
+                    )
+                };
             }
             WarmFailure::Failed => {
                 // SAFETY: our own window and timer id.
@@ -1336,8 +1476,15 @@ impl App {
                 return;
             }
         }
-        self.glass_env = render::Env::read(self._system.as_ref().map(SystemWatch::snapshot), self.energy_saver);
-        log::debug!("system settings: {:?}; device lost: {}", self.glass_env, crate::glass_window::device_lost());
+        self.glass_env = render::Env::read(
+            self._system.as_ref().map(SystemWatch::snapshot),
+            self.energy_saver,
+        );
+        log::debug!(
+            "system settings: {:?}; device lost: {}",
+            self.glass_env,
+            crate::glass_window::device_lost()
+        );
         if !crate::glass_window::warming() {
             // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
@@ -1347,12 +1494,19 @@ impl App {
         // which also retries a source that failed.
         self.sync_refraction();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            let look = if bar.kind() == Kind::TopBar { top_look } else { dock_look };
-            let what = crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
+            let look = if bar.kind() == Kind::TopBar {
+                top_look
+            } else {
+                dock_look
+            };
+            let what =
+                crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
         }
         // The text and plate colours follow the scheme.
-        crate::trace::timed("top.refresh", || self.top.refresh(&mut self.top_bars, &self.settings));
+        crate::trace::timed("top.refresh", || {
+            self.top.refresh(&mut self.top_bars, &self.settings)
+        });
         crate::trace::timed("dock on_look", || self.dock_ui.on_look(&mut self.docks));
         self.sync_animations();
         // A system change (theme, transparency, high contrast) reaches an open popup too.
@@ -1386,7 +1540,10 @@ impl App {
                 unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, rearm_ms, None) };
             }
             WarmStep::Fatal => {
-                log::error!("GPU warm-up still running after {} ms: it is stuck; the UI leaves", crate::glass_window::WARM_FATAL_MS);
+                log::error!(
+                    "GPU warm-up still running after {} ms: it is stuck; the UI leaves",
+                    crate::glass_window::WARM_FATAL_MS
+                );
                 crate::glass_window::abandon_warm_up();
                 self.quit(Quit::Fatal);
             }
@@ -1421,7 +1578,12 @@ impl App {
         }
         let dock_now = self.docks.first().map(|d| d.device.as_str());
         let nothing_to_show = monitors::none_wanted(&self.monitors, &self.policy(), dock_now);
-        let shown = self.top_bars.iter().chain(self.docks.iter()).filter(|b| b.is_shown()).count();
+        let shown = self
+            .top_bars
+            .iter()
+            .chain(self.docks.iter())
+            .filter(|b| b.is_shown())
+            .count();
         if !self.ready.poll(self.boot.is_some(), nothing_to_show, shown) {
             return;
         }
@@ -1445,7 +1607,10 @@ impl App {
         } else {
             (window, lp)
         };
-        if self.top.on_mouse(window, msg, lp, &mut self.top_bars, &self.settings) {
+        if self
+            .top
+            .on_mouse(window, msg, lp, &mut self.top_bars, &self.settings)
+        {
             return;
         }
         // Not a top bar's window: the dock's.
@@ -1458,14 +1623,17 @@ impl App {
     /// front app of its monitor. Called by the owner of the window tracker (W7a) with its model.
     #[allow(dead_code)] // first caller: the dock's tracker handler (W7a)
     pub(crate) fn sync_top_fronts(&mut self, model: &crate::apps::Model) {
-        self.top.sync_fronts(&mut self.top_bars, &self.settings, model, &self.monitors);
+        self.top
+            .sync_fronts(&mut self.top_bars, &self.settings, model, &self.monitors);
     }
 
     // --- menus (W14) --------------------------------------------------------------------------------------------
 
     /// A bar or the dock asked for a menu: build it from the settings and the window model and open it.
     fn on_menu_open(&mut self) {
-        let Some(pending) = crate::menus::take_pending() else { return };
+        let Some(pending) = crate::menus::take_pending() else {
+            return;
+        };
         // Titles of windows that are not in front are not followed event by event: read them now, for the window list.
         if let Some(delta) = self.apps.as_mut().map(Tracker::refresh_titles) {
             if delta.front {
@@ -1479,7 +1647,10 @@ impl App {
             return;
         };
         let look = self.popup_look(opened.anchor);
-        let ctx = crate::menu::Context { host: &self.host, look };
+        let ctx = crate::menu::Context {
+            host: &self.host,
+            look,
+        };
         let hands_over = opened.hands_over();
         match crate::menu::open(&ctx, opened.model, opened.anchor, self.hwnd, hands_over) {
             Ok(()) => crate::menus::set_active(Some(opened.ctx)),
@@ -1493,13 +1664,17 @@ impl App {
 
     /// The user picked row `id` of the open menu.
     fn on_menu_pick(&mut self, id: u32) {
-        let Some(ctx) = crate::menus::take_active() else { return };
+        let Some(ctx) = crate::menus::take_active() else {
+            return;
+        };
         crate::menus::perform(crate::menus::resolve(id, &ctx, &self.settings));
     }
 
     /// The clock or the dbb menu's About row asked for a popover: open it.
     fn on_popover_open(&mut self) {
-        let Some(request) = crate::popover::take_pending() else { return };
+        let Some(request) = crate::popover::take_pending() else {
+            return;
+        };
         self.open_popover(request);
     }
 
@@ -1510,7 +1685,10 @@ impl App {
     /// `pinned`: opens pinned at once (`--pin-popover`).
     fn open_popover_as(&mut self, request: crate::popover::Request, pinned: bool) {
         let look = self.popup_look(request.anchor());
-        let ctx = crate::popover::Context { host: &self.host, look };
+        let ctx = crate::popover::Context {
+            host: &self.host,
+            look,
+        };
         let version = env!("CARGO_PKG_VERSION");
         // A pinned popover on a monitor with a fullscreen app starts hidden.
         let result = if pinned {
@@ -1536,7 +1714,11 @@ impl App {
 
     /// The devices with a fullscreen app that hides the bars.
     fn fullscreen_devices(&self) -> Vec<String> {
-        self.fullscreen.iter().filter(|(_, s)| s.hidden()).map(|(device, _)| device.clone()).collect()
+        self.fullscreen
+            .iter()
+            .filter(|(_, s)| s.hidden())
+            .map(|(device, _)| device.clone())
+            .collect()
     }
 
     /// The monitors or the high-contrast theme changed (resolution, scale, arrangement, work area, colours): pinned
@@ -1548,8 +1730,15 @@ impl App {
         }
         self.sync_pinned();
         let look = self.popup_look_now();
-        let ctx = crate::popover::Context { host: &self.host, look };
-        crate::popover::relayout_pinned(&ctx, env!("CARGO_PKG_VERSION"), &self.fullscreen_devices());
+        let ctx = crate::popover::Context {
+            host: &self.host,
+            look,
+        };
+        crate::popover::relayout_pinned(
+            &ctx,
+            env!("CARGO_PKG_VERSION"),
+            &self.fullscreen_devices(),
+        );
         self.sync_pinned();
     }
 
@@ -1570,8 +1759,16 @@ impl App {
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
         };
-        let item = Rect { left, top: strip.top + 4, right, bottom: strip.bottom - 4 };
-        let (below, centred) = (crate::popup::Anchor::Below(item), crate::popup::Anchor::BelowCentred(item));
+        let item = Rect {
+            left,
+            top: strip.top + 4,
+            right,
+            bottom: strip.bottom - 4,
+        };
+        let (below, centred) = (
+            crate::popup::Anchor::Below(item),
+            crate::popup::Anchor::BelowCentred(item),
+        );
         self.open_popover_as(
             match kind {
                 DevPopover::Calendar => crate::popover::Request::Calendar { anchor: centred },
@@ -1641,7 +1838,8 @@ impl App {
     /// battery (`battery::listens`); `PBT_APMPOWERSTATUSCHANGE` needs no registration and comes here when a battery
     /// appears or goes away. Both calls are harmless when the state is the wanted one already.
     fn listen_battery(&mut self) {
-        let listen = crate::battery::listens(self.settings.top_bar.battery, &dbb_win::power::status());
+        let listen =
+            crate::battery::listens(self.settings.top_bar.battery, &dbb_win::power::status());
         if let Some(t) = &mut self.triggers {
             t.set_battery(listen);
         }
@@ -1672,7 +1870,13 @@ impl App {
     /// their icons again; off, the window goes and apps add them to explorer again (`tray::sync`). Nothing runs while it is off.
     /// `sync` only asks: the host's thread makes or destroys its window and tells us ([`Self::on_tray_host`]).
     fn sync_tray(&mut self) {
-        let skip: Vec<u32> = self.guard.as_ref().map(GuardLink::pid).filter(|p| *p != 0).into_iter().collect();
+        let skip: Vec<u32> = self
+            .guard
+            .as_ref()
+            .map(GuardLink::pid)
+            .filter(|p| *p != 0)
+            .into_iter()
+            .collect();
         if let Some(on) = crate::tray::sync(self.settings.top_bar.tray, &skip) {
             if let Some(g) = &self.guard {
                 g.tray_hosting(on);
@@ -1713,14 +1917,21 @@ impl App {
         } else if plan.layout {
             self.layout_all();
             // A taller or smaller strip covers other pixels of the wallpaper.
-            if keys.iter().any(|k| k == "top_bar.scale" || k == "top_bar.height_px") {
+            if keys
+                .iter()
+                .any(|k| k == "top_bar.scale" || k == "top_bar.height_px")
+            {
                 self.top.request_wallpaper();
             }
         }
         if plan.look {
             let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
             for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-                bar.set_look(if bar.kind() == Kind::TopBar { top_look } else { dock_look });
+                bar.set_look(if bar.kind() == Kind::TopBar {
+                    top_look
+                } else {
+                    dock_look
+                });
             }
             // `glass.mode` is one of the keys: refraction starts or stops here.
             self.sync_refraction();
@@ -1744,7 +1955,11 @@ impl App {
             self.top.on_tray(&mut self.top_bars, &self.settings);
         }
         // What the top bar shows: the title, the notification icon, the clock format.
-        if keys.iter().any(|k| k.starts_with("clock.") || k == "top_bar.window_title" || k == "top_bar.notification_icon") {
+        if keys.iter().any(|k| {
+            k.starts_with("clock.")
+                || k == "top_bar.window_title"
+                || k == "top_bar.notification_icon"
+        }) {
             self.top.on_settings(&mut self.top_bars, &self.settings);
         }
     }
@@ -1855,21 +2070,29 @@ fn message_loop() {
         let handles: Vec<HANDLE> = set.iter().map(|(_, h)| *h).collect();
         let list = (!handles.is_empty()).then_some(&handles[..]);
         // SAFETY: `handles` outlives the call; `MWMO_INPUTAVAILABLE` returns for input that was already queued.
-        let r = unsafe { MsgWaitForMultipleObjectsEx(list, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let r = unsafe {
+            MsgWaitForMultipleObjectsEx(list, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
         if r == WAIT_FAILED {
-            log::error!("MsgWaitForMultipleObjectsEx failed: {}", windows::core::Error::from_thread());
+            log::error!(
+                "MsgWaitForMultipleObjectsEx failed: {}",
+                windows::core::Error::from_thread()
+            );
             return;
         }
         let wake = match r.0.checked_sub(WAIT_OBJECT_0.0).map(|i| i as usize) {
             Some(i) if i < set.len() => &set[i].0,
             _ => &Wake::Messages,
         };
-        crate::trace::count("loop", match wake {
-            Wake::Messages => 0,
-            Wake::Settings => 1,
-            Wake::Guard => 2,
-            Wake::Backdrop => 3,
-        });
+        crate::trace::count(
+            "loop",
+            match wake {
+                Wake::Messages => 0,
+                Wake::Settings => 1,
+                Wake::Guard => 2,
+                Wake::Backdrop => 3,
+            },
+        );
         match wake {
             Wake::Messages => {
                 if pump() {
@@ -1902,7 +2125,10 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     crate::trace::mark("run begins");
     let hwnd = create_app_window()?;
     // SAFETY: a plain call with a literal.
-    TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
+    TASKBAR_CREATED.store(
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        Ordering::Relaxed,
+    );
     msgs::set_app_hwnd(hwnd.0 as isize);
     // The input windows of the bars forward their mouse messages as this one (W7b top bars, W7a dock).
     crate::glass_window::set_input_message(crate::dock::wm::INPUT);
@@ -1926,7 +2152,9 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
             None
         }
     };
-    let system = match crate::trace::timed("SystemWatch::new", || SystemWatch::new(|_| msgs::post_system())) {
+    let system = match crate::trace::timed("SystemWatch::new", || {
+        SystemWatch::new(|_| msgs::post_system())
+    }) {
         Ok(s) => Some(s),
         Err(e) => {
             log::warn!("UISettings watch: {e}");
@@ -1957,7 +2185,9 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         follow: Follow::new(dev.sim_cursor),
         exit_code: 0,
         only_monitor: dev.only_monitor,
-        backdrop_timer: OneShot::new().map_err(|e| log::warn!("refraction deadline timer: {e}")).ok(),
+        backdrop_timer: OneShot::new()
+            .map_err(|e| log::warn!("refraction deadline timer: {e}"))
+            .ok(),
         triggers: Some(Triggers::register(hwnd)),
         boot: None,
         boot_popover: dev.open_popover,
@@ -2036,19 +2266,45 @@ mod tests {
         assert!(!gate.poll(false, false, 2));
     }
 
-
     fn monitor(device: &str, left: i32, right: i32) -> MonitorDesc {
-        MonitorDesc { device: device.into(), handle: 1, rect: Rect { left, top: 0, right, bottom: 1080 }, dpi: 96, refresh_hz: 60, primary: left == 0 }
+        MonitorDesc {
+            device: device.into(),
+            handle: 1,
+            rect: Rect {
+                left,
+                top: 0,
+                right,
+                bottom: 1080,
+            },
+            dpi: 96,
+            refresh_hz: 60,
+            primary: left == 0,
+        }
     }
 
     #[test]
     fn a_popup_takes_the_dock_of_the_monitor_its_anchor_is_on() {
-        let monitors = [monitor(r"\\.\DISPLAY1", 0, 1920), monitor(r"\\.\DISPLAY2", 1920, 3840)];
+        let monitors = [
+            monitor(r"\\.\DISPLAY1", 0, 1920),
+            monitor(r"\\.\DISPLAY2", 1920, 3840),
+        ];
         assert_eq!(monitor_at(&monitors, 100, 10), Some(r"\\.\DISPLAY1"));
-        assert_eq!(monitor_at(&monitors, 1919, 1079), Some(r"\\.\DISPLAY1"), "the last pixel");
-        assert_eq!(monitor_at(&monitors, 1920, 10), Some(r"\\.\DISPLAY2"), "the right edge is exclusive");
+        assert_eq!(
+            monitor_at(&monitors, 1919, 1079),
+            Some(r"\\.\DISPLAY1"),
+            "the last pixel"
+        );
+        assert_eq!(
+            monitor_at(&monitors, 1920, 10),
+            Some(r"\\.\DISPLAY2"),
+            "the right edge is exclusive"
+        );
         assert_eq!(monitor_at(&monitors, 3000, 500), Some(r"\\.\DISPLAY2"));
-        assert_eq!(monitor_at(&monitors, 5000, 10), None, "off every monitor: the bars' own look");
+        assert_eq!(
+            monitor_at(&monitors, 5000, 10),
+            None,
+            "off every monitor: the bars' own look"
+        );
         assert_eq!(monitor_at(&[], 0, 0), None);
     }
 
@@ -2056,7 +2312,13 @@ mod tests {
     fn a_fatal_exit_is_an_abnormal_one_for_the_guard() {
         use dbb_taskbar::supervise::{Action, Supervisor};
         assert_ne!(EXIT_FATAL, 0);
-        assert_ne!(EXIT_FATAL, EXIT_RESTART, "a restart request is not counted; a stuck start must be");
-        assert!(matches!(Supervisor::new().on_exit(0, EXIT_FATAL, 60_000), Action::Respawn { counted: true, .. }));
+        assert_ne!(
+            EXIT_FATAL, EXIT_RESTART,
+            "a restart request is not counted; a stuck start must be"
+        );
+        assert!(matches!(
+            Supervisor::new().on_exit(0, EXIT_FATAL, 60_000),
+            Action::Respawn { counted: true, .. }
+        ));
     }
 }

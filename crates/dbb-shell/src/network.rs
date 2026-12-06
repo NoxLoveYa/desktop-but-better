@@ -59,9 +59,12 @@ pub fn title(state: &State) -> String {
 /// The second line: the kind of the connection and whether the internet is reachable.
 pub fn detail(state: &State) -> String {
     match state.connectivity {
-        Connectivity::None => {
-            if state.wifi_adapter { "Wi-Fi is not connected" } else { "No network cable or Wi-Fi" }.into()
+        Connectivity::None => if state.wifi_adapter {
+            "Wi-Fi is not connected"
+        } else {
+            "No network cable or Wi-Fi"
         }
+        .into(),
         Connectivity::Local => format!("{} · No internet access", kind_label(state.kind)),
         Connectivity::Internet => format!("{} · Internet access", kind_label(state.kind)),
     }
@@ -84,31 +87,69 @@ mod tests {
     use super::*;
 
     fn state(connectivity: Connectivity, kind: Option<Kind>, bars: u8) -> State {
-        State { available: true, connectivity, kind, bars, ..State::default() }
+        State {
+            available: true,
+            connectivity,
+            kind,
+            bars,
+            ..State::default()
+        }
     }
 
     #[test]
     fn the_glyph_follows_the_connection() {
         use Connectivity::{Internet, Local, None as Off};
-        assert_eq!(glyph_for(&state(Internet, Some(Kind::Wired), 0)), Some(Glyph::Ethernet));
-        assert_eq!(glyph_for(&state(Internet, None, 0)), Some(Glyph::Ethernet), "reaches the internet by an unknown adapter");
-        assert_eq!(glyph_for(&state(Local, Some(Kind::WiFi), 3)), Some(Glyph::NoInternet), "no internet beats the bars");
-        assert_eq!(glyph_for(&state(Local, Some(Kind::Wired), 0)), Some(Glyph::NoInternet));
+        assert_eq!(
+            glyph_for(&state(Internet, Some(Kind::Wired), 0)),
+            Some(Glyph::Ethernet)
+        );
+        assert_eq!(
+            glyph_for(&state(Internet, None, 0)),
+            Some(Glyph::Ethernet),
+            "reaches the internet by an unknown adapter"
+        );
+        assert_eq!(
+            glyph_for(&state(Local, Some(Kind::WiFi), 3)),
+            Some(Glyph::NoInternet),
+            "no internet beats the bars"
+        );
+        assert_eq!(
+            glyph_for(&state(Local, Some(Kind::Wired), 0)),
+            Some(Glyph::NoInternet)
+        );
         assert_eq!(glyph_for(&state(Off, None, 0)), Some(Glyph::NetworkOff));
-        assert_eq!(glyph_for(&state(Off, Some(Kind::WiFi), 2)), Some(Glyph::NetworkOff));
+        assert_eq!(
+            glyph_for(&state(Off, Some(Kind::WiFi), 2)),
+            Some(Glyph::NetworkOff)
+        );
     }
 
     #[test]
     fn wifi_shows_its_bars() {
         let wifi = |bars| glyph_for(&state(Connectivity::Internet, Some(Kind::WiFi), bars));
-        assert_eq!([wifi(0), wifi(1), wifi(2), wifi(3)], [Some(Glyph::Wifi0), Some(Glyph::Wifi1), Some(Glyph::Wifi2), Some(Glyph::Wifi3)]);
+        assert_eq!(
+            [wifi(0), wifi(1), wifi(2), wifi(3)],
+            [
+                Some(Glyph::Wifi0),
+                Some(Glyph::Wifi1),
+                Some(Glyph::Wifi2),
+                Some(Glyph::Wifi3)
+            ]
+        );
         assert_eq!(wifi(9), Some(Glyph::Wifi3), "past the top is the top");
     }
 
     #[test]
     fn no_network_service_means_no_item() {
         assert_eq!(glyph_for(&State::default()), None);
-        assert_eq!(glyph_for(&State { available: false, connectivity: Connectivity::Internet, ..State::default() }), None);
+        assert_eq!(
+            glyph_for(&State {
+                available: false,
+                connectivity: Connectivity::Internet,
+                ..State::default()
+            }),
+            None
+        );
     }
 
     #[test]
@@ -122,7 +163,11 @@ mod tests {
         assert_eq!(title(&s), "Ethernet");
         s.name = "Home".into();
         s.connectivity = Connectivity::None;
-        assert_eq!(title(&s), "Not connected", "a stale name is not shown without a connection");
+        assert_eq!(
+            title(&s),
+            "Not connected",
+            "a stale name is not shown without a connection"
+        );
     }
 
     #[test]

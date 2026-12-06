@@ -70,7 +70,11 @@ pub fn move_to(bar: &mut BarWindow, monitor: &MonitorDesc, dock: &Dock, dpi: u32
 pub fn slid(window: Rect, monitor_bottom: i32, f: f32) -> Rect {
     let travel = (monitor_bottom - window.top).max(0);
     let dy = (travel as f32 * f.clamp(0.0, 1.0)).round() as i32;
-    Rect { top: window.top + dy, bottom: window.bottom + dy, ..window }
+    Rect {
+        top: window.top + dy,
+        bottom: window.bottom + dy,
+        ..window
+    }
 }
 
 /// What of `window` (screen pixels) shows inside `monitor`, in window pixels; `None` when all of it does. Only the
@@ -79,7 +83,12 @@ pub fn clip(window: Rect, monitor: Rect) -> Option<Rect> {
     if window.bottom <= monitor.bottom {
         return None;
     }
-    Some(Rect { left: 0, top: 0, right: window.width(), bottom: (monitor.bottom - window.top).max(0) })
+    Some(Rect {
+        left: 0,
+        top: 0,
+        right: window.width(),
+        bottom: (monitor.bottom - window.top).max(0),
+    })
 }
 
 #[cfg(test)]
@@ -87,7 +96,12 @@ mod tests {
     use super::*;
 
     fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
-        Rect { left: l, top: t, right: rr, bottom: b }
+        Rect {
+            left: l,
+            top: t,
+            right: rr,
+            bottom: b,
+        }
     }
 
     #[test]
@@ -108,7 +122,11 @@ mod tests {
         assert_eq!(slid(w, 1440, 0.0), w);
         assert_eq!(slid(w, 1440, 1.0), r(100, 1440, 700, 1580));
         assert_eq!(slid(w, 1440, 0.5), r(100, 1370, 700, 1510));
-        assert_eq!(slid(w, 1440, 2.0), slid(w, 1440, 1.0), "past the end stays at the end");
+        assert_eq!(
+            slid(w, 1440, 2.0),
+            slid(w, 1440, 1.0),
+            "past the end stays at the end"
+        );
         assert_eq!(slid(w, 1440, -1.0), w);
     }
 
@@ -126,7 +144,11 @@ mod tests {
         // With the taskbar visible the window ends 48 px above the edge: a small slide still needs no clip.
         assert_eq!(clip(slid(r(-1500, 1252, -900, 1392), 1440, 0.1), mon), None);
         let half = slid(at_rest, 1440, 0.5);
-        assert_eq!(clip(half, mon), Some(r(0, 0, 600, 70)), "the upper half of the window shows");
+        assert_eq!(
+            clip(half, mon),
+            Some(r(0, 0, 600, 70)),
+            "the upper half of the window shows"
+        );
         let gone = slid(at_rest, 1440, 1.0);
         assert_eq!(clip(gone, mon), Some(r(0, 0, 600, 0)), "nothing shows");
     }

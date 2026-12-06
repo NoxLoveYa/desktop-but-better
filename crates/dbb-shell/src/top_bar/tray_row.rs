@@ -12,7 +12,9 @@
 //! [`fit`] says how many icons the room holds; the compose module places them. [`Gestures`] is what a pointer on an icon
 //! means for the app (the events of `dbb_win::tray::table`, the same as in the popover), with the clock injected.
 
-use dbb_win::tray::table::{click_events, wants_popup_events, Button, IconKey, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE};
+use dbb_win::tray::table::{
+    click_events, wants_popup_events, Button, IconKey, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE,
+};
 
 use crate::bar::Rect;
 use crate::tray::IconView;
@@ -50,22 +52,37 @@ impl Fit {
 /// What `room` pixels hold of the row of `n` icons: `None` when not even the chevron fits. Collapsed: the chevron alone.
 /// Expanded: every icon when they all fit; else the icons that fit before a "more" item (which needs `more_w`); when no
 /// room is left for it the chevron stays alone (the icons are in the popover).
-pub fn fit(room: i32, chevron_w: i32, icon_w: i32, more_w: i32, n: usize, expanded: bool) -> Option<Fit> {
+pub fn fit(
+    room: i32,
+    chevron_w: i32,
+    icon_w: i32,
+    more_w: i32,
+    n: usize,
+    expanded: bool,
+) -> Option<Fit> {
     if room < chevron_w {
         return None;
     }
-    let none = Fit { shown: 0, more: false };
+    let none = Fit {
+        shown: 0,
+        more: false,
+    };
     if !expanded || n == 0 {
         return Some(none);
     }
     let left = room - chevron_w;
     if n <= MAX_INLINE && n as i32 * icon_w <= left {
-        return Some(Fit { shown: n, more: false });
+        return Some(Fit {
+            shown: n,
+            more: false,
+        });
     }
     if left < more_w {
         return Some(none);
     }
-    let shown = (((left - more_w) / icon_w.max(1)).max(0) as usize).min(MAX_INLINE).min(n);
+    let shown = (((left - more_w) / icon_w.max(1)).max(0) as usize)
+        .min(MAX_INLINE)
+        .min(n);
     Some(Fit { shown, more: true })
 }
 
@@ -134,13 +151,18 @@ impl Gestures {
         if let Some(i) = on {
             send.push((i, vec![WM_MOUSEMOVE]));
         }
-        Hover { send, dwell: on.is_some() }
+        Hover {
+            send,
+            dwell: on.is_some(),
+        }
     }
 
     /// The pointer rested on its icon: a version 4 icon that draws its own tip is sent `NIN_POPUPOPEN` (once); any other with
     /// a tip gets ours.
     pub fn dwell(&mut self, icons: &[IconView]) -> Dwell {
-        let Some(i) = self.hovered(icons) else { return Dwell::None };
+        let Some(i) = self.hovered(icons) else {
+            return Dwell::None;
+        };
         let v = &icons[i];
         if wants_popup_events(v.version, v.show_tip) {
             if self.popup_open.is_some() {
@@ -157,10 +179,25 @@ impl Gestures {
 
     /// The release of a click on icon `i`: the events to post (`None`: no such icon). `now` and `double_click_ms` are the
     /// clocks of the system; the second left click on the same icon within the time is a double click.
-    pub fn click(&mut self, icons: &[IconView], i: usize, primary: bool, now: u32, double_click_ms: u32) -> Option<Vec<u32>> {
+    pub fn click(
+        &mut self,
+        icons: &[IconView],
+        i: usize,
+        primary: bool,
+        now: u32,
+        double_click_ms: u32,
+    ) -> Option<Vec<u32>> {
         let v = icons.get(i)?;
-        let double = primary && self.last_click.as_ref().is_some_and(|(k, at)| *k == v.key && now.wrapping_sub(*at) <= double_click_ms);
-        let events = click_events(v.version, if primary { Button::Left } else { Button::Right }, double);
+        let double = primary
+            && self
+                .last_click
+                .as_ref()
+                .is_some_and(|(k, at)| *k == v.key && now.wrapping_sub(*at) <= double_click_ms);
+        let events = click_events(
+            v.version,
+            if primary { Button::Left } else { Button::Right },
+            double,
+        );
         self.last_click = primary.then(|| (v.key.clone(), now));
         // The app's own pop-up goes when its menu or window opens: nobody takes it down.
         self.popup_open = None;
@@ -176,7 +213,10 @@ impl Gestures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbb_win::tray::table::{NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP};
+    use dbb_win::tray::table::{
+        NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
+    };
 
     const C: i32 = 30; // chevron plate
     const I: i32 = 32; // icon plate
@@ -184,7 +224,10 @@ mod tests {
 
     fn icon(uid: u32, version: u32, show_tip: bool) -> IconView {
         IconView {
-            key: IconKey::Id { hwnd: 0x100 + uid as isize, uid },
+            key: IconKey::Id {
+                hwnd: 0x100 + uid as isize,
+                uid,
+            },
             hwnd: 0x100 + uid as isize,
             uid,
             version,
@@ -202,8 +245,21 @@ mod tests {
 
     #[test]
     fn collapsed_shows_only_the_chevron_and_nothing_at_all_when_it_does_not_fit() {
-        assert_eq!(fit(500, C, I, M, 5, false), Some(Fit { shown: 0, more: false }));
-        assert_eq!(fit(C, C, I, M, 5, false), Some(Fit { shown: 0, more: false }), "exactly the chevron");
+        assert_eq!(
+            fit(500, C, I, M, 5, false),
+            Some(Fit {
+                shown: 0,
+                more: false
+            })
+        );
+        assert_eq!(
+            fit(C, C, I, M, 5, false),
+            Some(Fit {
+                shown: 0,
+                more: false
+            }),
+            "exactly the chevron"
+        );
         assert_eq!(fit(C - 1, C, I, M, 5, false), None);
         assert_eq!(fit(C - 1, C, I, M, 5, true), None);
         assert_eq!(fit(0, C, I, M, 5, true), None);
@@ -211,9 +267,29 @@ mod tests {
 
     #[test]
     fn expanded_shows_every_icon_that_fits_after_the_chevron() {
-        assert_eq!(fit(C + 3 * I, C, I, M, 3, true), Some(Fit { shown: 3, more: false }), "an exact fit needs no more item");
-        assert_eq!(fit(2000, C, I, M, 3, true), Some(Fit { shown: 3, more: false }));
-        assert_eq!(fit(2000, C, I, M, 0, true), Some(Fit { shown: 0, more: false }), "no icons: the chevron alone");
+        assert_eq!(
+            fit(C + 3 * I, C, I, M, 3, true),
+            Some(Fit {
+                shown: 3,
+                more: false
+            }),
+            "an exact fit needs no more item"
+        );
+        assert_eq!(
+            fit(2000, C, I, M, 3, true),
+            Some(Fit {
+                shown: 3,
+                more: false
+            })
+        );
+        assert_eq!(
+            fit(2000, C, I, M, 0, true),
+            Some(Fit {
+                shown: 0,
+                more: false
+            }),
+            "no icons: the chevron alone"
+        );
         let f = fit(C + 3 * I, C, I, M, 3, true).unwrap();
         assert_eq!(f.width(C, I, M), C + 3 * I);
     }
@@ -223,19 +299,46 @@ mod tests {
         // Five icons, room for the chevron, the more item and two icons.
         let room = C + M + 2 * I;
         let f = fit(room, C, I, M, 5, true).unwrap();
-        assert_eq!(f, Fit { shown: 2, more: true });
+        assert_eq!(
+            f,
+            Fit {
+                shown: 2,
+                more: true
+            }
+        );
         assert!(f.width(C, I, M) <= room);
         // One pixel short of the second icon: one icon.
-        assert_eq!(fit(room - 1, C, I, M, 5, true), Some(Fit { shown: 1, more: true }));
+        assert_eq!(
+            fit(room - 1, C, I, M, 5, true),
+            Some(Fit {
+                shown: 1,
+                more: true
+            })
+        );
         // Room for the more item only: no icon, the more item is still the way to the popover.
-        assert_eq!(fit(C + M, C, I, M, 5, true), Some(Fit { shown: 0, more: true }));
+        assert_eq!(
+            fit(C + M, C, I, M, 5, true),
+            Some(Fit {
+                shown: 0,
+                more: true
+            })
+        );
         // Not even that: the chevron alone.
-        assert_eq!(fit(C + M - 1, C, I, M, 5, true), Some(Fit { shown: 0, more: false }));
+        assert_eq!(
+            fit(C + M - 1, C, I, M, 5, true),
+            Some(Fit {
+                shown: 0,
+                more: false
+            })
+        );
         // Whatever the room, what is placed never exceeds it.
         for room in C..C + 400 {
             for n in 0..40 {
                 let f = fit(room, C, I, M, n, true).unwrap();
-                assert!(f.width(C, I, M) <= room.max(C), "room {room}, {n} icons: {f:?}");
+                assert!(
+                    f.width(C, I, M) <= room.max(C),
+                    "room {room}, {n} icons: {f:?}"
+                );
                 assert!(f.shown <= n.min(MAX_INLINE));
             }
         }
@@ -244,15 +347,43 @@ mod tests {
     #[test]
     fn more_icons_than_the_window_has_slots_for_leave_the_rest_to_the_popover() {
         let f = fit(100_000, C, I, M, MAX_INLINE + 5, true).unwrap();
-        assert_eq!(f, Fit { shown: MAX_INLINE, more: true });
-        assert_eq!(fit(100_000, C, I, M, MAX_INLINE, true), Some(Fit { shown: MAX_INLINE, more: false }));
+        assert_eq!(
+            f,
+            Fit {
+                shown: MAX_INLINE,
+                more: true
+            }
+        );
+        assert_eq!(
+            fit(100_000, C, I, M, MAX_INLINE, true),
+            Some(Fit {
+                shown: MAX_INLINE,
+                more: false
+            })
+        );
     }
 
     #[test]
     fn the_anchor_is_the_middle_of_the_plate_on_its_lower_edge() {
-        assert_eq!(anchor_of(Rect { left: 1000, top: 2, right: 1032, bottom: 35 }), (1016, 35));
+        assert_eq!(
+            anchor_of(Rect {
+                left: 1000,
+                top: 2,
+                right: 1032,
+                bottom: 35
+            }),
+            (1016, 35)
+        );
         // A monitor left of the primary: negative stays negative.
-        assert_eq!(anchor_of(Rect { left: -400, top: 2, right: -368, bottom: 35 }), (-384, 35));
+        assert_eq!(
+            anchor_of(Rect {
+                left: -400,
+                top: 2,
+                right: -368,
+                bottom: 35
+            }),
+            (-384, 35)
+        );
     }
 
     #[test]
@@ -260,17 +391,34 @@ mod tests {
         let icons = three();
         let mut g = Gestures::default();
         let h = g.hover_to(&icons, Some(0));
-        assert_eq!(h, Hover { send: vec![(0, vec![WM_MOUSEMOVE])], dwell: true });
-        assert_eq!(g.hover_to(&icons, Some(0)), Hover::default(), "the same icon again is not news");
+        assert_eq!(
+            h,
+            Hover {
+                send: vec![(0, vec![WM_MOUSEMOVE])],
+                dwell: true
+            }
+        );
+        assert_eq!(
+            g.hover_to(&icons, Some(0)),
+            Hover::default(),
+            "the same icon again is not news"
+        );
         assert_eq!(g.hovered(&icons), Some(0));
         let off = g.hover_to(&icons, None);
-        assert_eq!(off, Hover { send: vec![], dwell: false });
+        assert_eq!(
+            off,
+            Hover {
+                send: vec![],
+                dwell: false
+            }
+        );
         assert_eq!(g.hovered(&icons), None);
         assert_eq!(g.leave(&icons), Hover::default());
     }
 
     #[test]
-    fn a_version_4_icon_with_its_own_tip_gets_popup_open_once_and_popup_close_when_the_pointer_leaves() {
+    fn a_version_4_icon_with_its_own_tip_gets_popup_open_once_and_popup_close_when_the_pointer_leaves(
+    ) {
         let icons = three();
         let mut g = Gestures::default();
         g.hover_to(&icons, Some(1));
@@ -291,7 +439,11 @@ mod tests {
         assert_eq!(g.dwell(&icons), Dwell::Tip(0), "version 0");
         g.hover_to(&icons, Some(2));
         assert_eq!(g.dwell(&icons), Dwell::Tip(2), "version 4 with NIF_SHOWTIP");
-        assert_eq!(g.dwell(&icons), Dwell::Tip(2), "asking again shows the same tip again (the caller hides and shows)");
+        assert_eq!(
+            g.dwell(&icons),
+            Dwell::Tip(2),
+            "asking again shows the same tip again (the caller hides and shows)"
+        );
         // No tip text: nothing to show.
         let mut blank = three();
         blank[0].tip = "  \n ".into();
@@ -306,17 +458,44 @@ mod tests {
     fn a_click_sends_the_version_s_events_and_the_double_click_rule_is_the_popovers() {
         let icons = three();
         let mut g = Gestures::default();
-        assert_eq!(g.click(&icons, 0, true, 10_000, 500), Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP]));
-        assert_eq!(g.click(&icons, 0, true, 10_300, 500), Some(vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP]), "within the time, same icon");
-        assert_eq!(g.click(&icons, 0, true, 11_000, 500), Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP]), "too late");
-        assert_eq!(g.click(&icons, 1, true, 11_100, 500), Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]), "another icon");
-        assert_eq!(g.click(&icons, 1, false, 11_150, 500), Some(vec![WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]), "right: never a double");
-        assert_eq!(g.click(&icons, 1, true, 11_200, 500), Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]), "the right click was no left one");
+        assert_eq!(
+            g.click(&icons, 0, true, 10_000, 500),
+            Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP])
+        );
+        assert_eq!(
+            g.click(&icons, 0, true, 10_300, 500),
+            Some(vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP]),
+            "within the time, same icon"
+        );
+        assert_eq!(
+            g.click(&icons, 0, true, 11_000, 500),
+            Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP]),
+            "too late"
+        );
+        assert_eq!(
+            g.click(&icons, 1, true, 11_100, 500),
+            Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]),
+            "another icon"
+        );
+        assert_eq!(
+            g.click(&icons, 1, false, 11_150, 500),
+            Some(vec![WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]),
+            "right: never a double"
+        );
+        assert_eq!(
+            g.click(&icons, 1, true, 11_200, 500),
+            Some(vec![WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]),
+            "the right click was no left one"
+        );
         assert_eq!(g.click(&icons, 9, true, 0, 500), None, "no such icon");
         // The clock wrapping around is no double click.
         let mut w = Gestures::default();
         w.click(&icons, 0, true, u32::MAX - 100, 500);
-        assert_eq!(w.click(&icons, 0, true, 50, 500), Some(vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP]), "151 ms apart across the wrap");
+        assert_eq!(
+            w.click(&icons, 0, true, 50, 500),
+            Some(vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP]),
+            "151 ms apart across the wrap"
+        );
     }
 
     #[test]
@@ -337,10 +516,22 @@ mod tests {
         assert!(g.is_on(&icons, Some(1)) && !g.is_on(&icons, Some(0)) && !g.is_on(&icons, None));
         // The first icon went: slot 1 now holds what was icon 2. The same slot is not the same icon.
         icons.remove(0);
-        assert!(!g.is_on(&icons, Some(1)), "another icon under the pointer: it must be told");
+        assert!(
+            !g.is_on(&icons, Some(1)),
+            "another icon under the pointer: it must be told"
+        );
         let h = g.hover_to(&icons, Some(1));
-        assert_eq!(h, Hover { send: vec![(1, vec![WM_MOUSEMOVE])], dwell: true });
-        assert!(Gestures::default().is_on(&icons, None), "no hover and no icon: nothing to do");
+        assert_eq!(
+            h,
+            Hover {
+                send: vec![(1, vec![WM_MOUSEMOVE])],
+                dwell: true
+            }
+        );
+        assert!(
+            Gestures::default().is_on(&icons, None),
+            "no hover and no icon: nothing to do"
+        );
     }
 
     #[test]

@@ -17,13 +17,16 @@ use windows::{
         Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{TrackMouseEvent, TME_CANCEL, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT},
+            Input::KeyboardAndMouse::{
+                TrackMouseEvent, TME_CANCEL, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT,
+            },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
-                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW,
-                LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE,
-                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
+                PostMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -53,7 +56,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let dwell = flags & DWELL != 0;
                     let mut e = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: if dwell { TME_LEAVE | TME_HOVER } else { TME_LEAVE },
+                        dwFlags: if dwell {
+                            TME_LEAVE | TME_HOVER
+                        } else {
+                            TME_LEAVE
+                        },
                         hwndTrack: hwnd,
                         dwHoverTime: if dwell { super::autohide::DWELL_MS } else { 0 },
                     };
@@ -71,7 +78,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSELEAVE => {
             // SAFETY: as above.
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, GetWindowLongPtrW(hwnd, GWLP_USERDATA) & !TRACKING) };
+            unsafe {
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWLP_USERDATA,
+                    GetWindowLongPtrW(hwnd, GWLP_USERDATA) & !TRACKING,
+                )
+            };
             post(hwnd, 0);
             LRESULT(0)
         }
@@ -86,7 +99,14 @@ fn post(hwnd: HWND, over: isize) {
     let app = crate::msgs::app_hwnd();
     if app != 0 {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), wm::TRIGGER, WPARAM(hwnd.0 as usize), LPARAM(over)) };
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(app as *mut _)),
+                wm::TRIGGER,
+                WPARAM(hwnd.0 as usize),
+                LPARAM(over),
+            )
+        };
     }
 }
 
@@ -146,7 +166,15 @@ impl Trigger {
         }
         // SAFETY: plain calls on our own window.
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), rect.left, rect.top, rect.width().max(1), rect.height().max(1), SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                rect.left,
+                rect.top,
+                rect.width().max(1),
+                rect.height().max(1),
+                SWP_NOACTIVATE,
+            );
             if self.at.is_none() {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
@@ -159,7 +187,17 @@ impl Trigger {
     pub fn raise(&self) {
         if self.at.is_some() {
             // SAFETY: a plain call on our own window.
-            let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            let _ = unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
         }
     }
 
@@ -169,7 +207,11 @@ impl Trigger {
         // SAFETY: plain calls on our own window.
         unsafe {
             let flags = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, if dwell { flags | DWELL } else { flags & !DWELL });
+            SetWindowLongPtrW(
+                self.hwnd,
+                GWLP_USERDATA,
+                if dwell { flags | DWELL } else { flags & !DWELL },
+            );
         }
     }
 
@@ -187,7 +229,11 @@ impl Trigger {
                     dwHoverTime: 0,
                 };
                 let _ = TrackMouseEvent(&mut e);
-                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !TRACKING);
+                SetWindowLongPtrW(
+                    self.hwnd,
+                    GWLP_USERDATA,
+                    GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !TRACKING,
+                );
             }
         }
     }

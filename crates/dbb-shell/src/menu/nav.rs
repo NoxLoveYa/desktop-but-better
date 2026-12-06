@@ -70,7 +70,16 @@ pub struct Nav {
 
 impl Nav {
     pub fn new(model: MenuModel) -> Self {
-        Self { model, levels: vec![Level { parent_row: usize::MAX, selected: None }], pending: None, stamp: 0, armed: None }
+        Self {
+            model,
+            levels: vec![Level {
+                parent_row: usize::MAX,
+                selected: None,
+            }],
+            pending: None,
+            stamp: 0,
+            armed: None,
+        }
     }
 
     /// Number of open levels (at least 1).
@@ -86,7 +95,9 @@ impl Nav {
         let mut m = &self.model;
         for l in &self.levels[1..=level] {
             match m.rows.get(l.parent_row) {
-                Some(Row::Item { submenu: Some(s), .. }) => m = s,
+                Some(Row::Item {
+                    submenu: Some(s), ..
+                }) => m = s,
                 _ => return &[],
             }
         }
@@ -122,7 +133,12 @@ impl Nav {
     }
 
     fn selectable(&self, level: usize) -> Vec<usize> {
-        self.rows(level).iter().enumerate().filter(|(_, r)| r.selectable()).map(|(i, _)| i).collect()
+        self.rows(level)
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.selectable())
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn set_pending(&mut self, p: Option<Pending>) {
@@ -156,7 +172,10 @@ impl Nav {
         self.truncate(level);
         self.levels[level].selected = Some(row);
         self.set_pending(None);
-        self.levels.push(Level { parent_row: row, selected: None });
+        self.levels.push(Level {
+            parent_row: row,
+            selected: None,
+        });
         if self.rows(level + 1).is_empty() {
             self.levels.pop();
             return Out::Idle;
@@ -170,7 +189,9 @@ impl Nav {
 
     /// Enter, Space, a click or a single access key on the selected row of `level`.
     fn activate(&mut self, level: usize, first: bool) -> Out {
-        let Some(row) = self.selected(level) else { return Out::Idle };
+        let Some(row) = self.selected(level) else {
+            return Out::Idle;
+        };
         match self.rows(level).get(row) {
             Some(r) if r.opens().is_some() => {
                 if self.opener(level) == Some(row) {
@@ -178,7 +199,9 @@ impl Nav {
                 }
                 self.open_submenu(level, row, first)
             }
-            Some(Row::Item { id, enabled: true, .. }) => Out::Pick(*id),
+            Some(Row::Item {
+                id, enabled: true, ..
+            }) => Out::Pick(*id),
             _ => Out::Idle,
         }
     }
@@ -190,7 +213,10 @@ impl Nav {
         if items.is_empty() {
             return Out::Idle;
         }
-        let next = match self.selected(level).and_then(|s| items.iter().position(|&i| i == s)) {
+        let next = match self
+            .selected(level)
+            .and_then(|s| items.iter().position(|&i| i == s))
+        {
             None if dir > 0 => items[0],
             None => items[items.len() - 1],
             Some(p) => items[(p as i32 + dir).rem_euclid(items.len() as i32) as usize],
@@ -230,7 +256,14 @@ impl Nav {
             Key::Home => self.edge(false),
             Key::End => self.edge(true),
             Key::Right => match self.selected(level) {
-                Some(row) if self.rows(level).get(row).is_some_and(|r| r.opens().is_some()) => self.activate(level, true),
+                Some(row)
+                    if self
+                        .rows(level)
+                        .get(row)
+                        .is_some_and(|r| r.opens().is_some()) =>
+                {
+                    self.activate(level, true)
+                }
                 _ => Out::Idle,
             },
             Key::Left => self.pop(),
@@ -268,7 +301,10 @@ impl Nav {
                 }
             }
             many => {
-                let next = self.selected(level).and_then(|s| many.iter().find(|&&i| i > s)).unwrap_or(&many[0]);
+                let next = self
+                    .selected(level)
+                    .and_then(|s| many.iter().find(|&&i| i > s))
+                    .unwrap_or(&many[0]);
                 self.select(level, Some(*next))
             }
         }
@@ -299,7 +335,8 @@ impl Nav {
         }
         if let Some(r) = row {
             let opener = self.opener(level);
-            let wants_change = opener != Some(r) && (opener.is_some() || self.rows(level)[r].opens().is_some());
+            let wants_change =
+                opener != Some(r) && (opener.is_some() || self.rows(level)[r].opens().is_some());
             if wants_change {
                 self.set_pending(Some(Pending { level, row: r }));
             } else if opener == Some(r) || opener.is_none() {
@@ -338,13 +375,19 @@ impl Nav {
 
     /// The hover delay ran out.
     pub fn fire_pending(&mut self) -> Out {
-        let Some(p) = self.pending.take() else { return Out::Idle };
+        let Some(p) = self.pending.take() else {
+            return Out::Idle;
+        };
         self.armed = None;
         if p.level >= self.levels.len() {
             return Out::Idle;
         }
         let closed = self.truncate(p.level);
-        if self.rows(p.level).get(p.row).is_some_and(|r| r.opens().is_some()) {
+        if self
+            .rows(p.level)
+            .get(p.row)
+            .is_some_and(|r| r.opens().is_some())
+        {
             return self.open_submenu(p.level, p.row, false);
         }
         if closed {
@@ -391,7 +434,11 @@ mod tests {
         n.key(Key::Down);
         assert_eq!(n.selected(0), Some(2), "the header is skipped");
         n.key(Key::Down);
-        assert_eq!(n.selected(0), Some(5), "the separator and the disabled row are skipped");
+        assert_eq!(
+            n.selected(0),
+            Some(5),
+            "the separator and the disabled row are skipped"
+        );
         n.key(Key::Down);
         assert_eq!(n.selected(0), Some(6));
         n.key(Key::Down);
@@ -414,7 +461,10 @@ mod tests {
 
     #[test]
     fn an_empty_or_disabled_menu_has_nothing_to_select() {
-        let mut n = Nav::new(MenuModel::new(vec![Row::header("x"), Row::item(1, "a").disabled()]));
+        let mut n = Nav::new(MenuModel::new(vec![
+            Row::header("x"),
+            Row::item(1, "a").disabled(),
+        ]));
         assert_eq!(n.key(Key::Down), Out::Idle);
         assert_eq!(n.key(Key::Enter), Out::Idle);
         assert_eq!(n.key(Key::Escape), Out::Close);
@@ -444,7 +494,11 @@ mod tests {
         n.key(Key::Down);
         assert_eq!(n.selected(1), Some(2), "Beta, past the separator");
         assert_eq!(n.key(Key::Left), Out::Changed);
-        assert_eq!((n.depth(), n.selected(0)), (1, Some(5)), "the opener stays selected");
+        assert_eq!(
+            (n.depth(), n.selected(0)),
+            (1, Some(5)),
+            "the opener stays selected"
+        );
         assert_eq!(n.key(Key::Left), Out::Idle, "nothing to close on the root");
     }
 
@@ -453,9 +507,17 @@ mod tests {
         let mut n = nav();
         n.key(Key::Down);
         assert_eq!(n.key(Key::Right), Out::Idle);
-        let mut d = Nav::new(MenuModel::new(vec![Row::submenu("S", vec![Row::item(1, "x")]).disabled()]));
+        let mut d = Nav::new(MenuModel::new(vec![Row::submenu(
+            "S",
+            vec![Row::item(1, "x")],
+        )
+        .disabled()]));
         d.key(Key::Down);
-        assert_eq!(d.selected(0), None, "a disabled submenu row is not selectable");
+        assert_eq!(
+            d.selected(0),
+            None,
+            "a disabled submenu row is not selectable"
+        );
         assert_eq!(d.key(Key::Right), Out::Idle);
     }
 
@@ -498,7 +560,11 @@ mod tests {
         // "Hide" is disabled: its key never matches.
         assert_eq!(n.char('h'), Out::Idle);
         // A submenu's key opens it.
-        assert_eq!(n.char('o'), Out::Changed, "More: m is taken by Minimise, the o is its key");
+        assert_eq!(
+            n.char('o'),
+            Out::Changed,
+            "More: m is taken by Minimise, the o is its key"
+        );
         assert_eq!(n.depth(), 2);
         assert_eq!(n.char('b'), Out::Pick(11));
     }
@@ -530,7 +596,11 @@ mod tests {
         assert_eq!(n.pending(), Some(Pending { level: 0, row: 5 }));
         assert_eq!(n.timer(), Timer::Arm);
         assert_eq!(n.hover(0, Some(5)), Out::Idle);
-        assert_eq!(n.timer(), Timer::Keep, "the same hover does not restart the timer");
+        assert_eq!(
+            n.timer(),
+            Timer::Keep,
+            "the same hover does not restart the timer"
+        );
         assert_eq!(n.depth(), 1, "not open yet");
         assert_eq!(n.fire_pending(), Out::Changed);
         assert_eq!(n.depth(), 2);
@@ -563,7 +633,10 @@ mod tests {
         // It reaches the submenu before the delay: the pending close is dropped, the opener is lit again.
         assert_eq!(n.hover(1, Some(0)), Out::Changed);
         assert_eq!(n.pending(), None);
-        assert_eq!((n.selected(0), n.selected(1), n.depth()), (Some(5), Some(0), 2));
+        assert_eq!(
+            (n.selected(0), n.selected(1), n.depth()),
+            (Some(5), Some(0), 2)
+        );
     }
 
     #[test]

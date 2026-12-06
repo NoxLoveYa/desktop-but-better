@@ -49,7 +49,11 @@ impl Curve {
 
 /// Cubic ease-out: `1 - (1 - t)^3`, `t` clamped to 0..=1.
 pub fn ease_out(t: f32) -> f32 {
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let u = 1.0 - t;
     1.0 - u * u * u
 }
@@ -57,7 +61,11 @@ pub fn ease_out(t: f32) -> f32 {
 /// The height of a hop, 0 to 1, at `phase` (0 to 1, clamped) of one hop: a parabola, 0 on the ground at
 /// both ends and 1 at the top, as under gravity.
 pub fn hop_height(phase: f32) -> f32 {
-    let p = if phase.is_finite() { phase.clamp(0.0, 1.0) } else { 0.0 };
+    let p = if phase.is_finite() {
+        phase.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     4.0 * p * (1.0 - p)
 }
 
@@ -66,7 +74,11 @@ pub fn hop_height(phase: f32) -> f32 {
 /// ground.
 pub fn bounce_height(elapsed: f32, hops: Option<u32>) -> (f32, bool) {
     let hop = BOUNCE_HOP.as_secs_f32();
-    let elapsed = if elapsed.is_finite() { elapsed.max(0.0) } else { 0.0 };
+    let elapsed = if elapsed.is_finite() {
+        elapsed.max(0.0)
+    } else {
+        0.0
+    };
     let n = elapsed / hop;
     if let Some(hops) = hops {
         if n >= hops as f32 {
@@ -89,7 +101,13 @@ pub struct Spring {
 
 impl Spring {
     pub fn new(value: f32, target: f32, stiffness: f32, damping_ratio: f32) -> Self {
-        Self { value, velocity: 0.0, target, stiffness, damping_ratio }
+        Self {
+            value,
+            velocity: 0.0,
+            target,
+            stiffness,
+            damping_ratio,
+        }
     }
 
     /// Advances by `dt` seconds (a negative or non-finite step changes nothing). Snaps to the target
@@ -113,7 +131,10 @@ impl Spring {
             let e = (-z * w * t).exp();
             let (sin, cos) = (wd * t).sin_cos();
             let b = (v0 + z * w * d0) / wd;
-            (e * (d0 * cos + b * sin), e * (v0 * cos - ((w * w * d0 + z * w * v0) / wd) * sin))
+            (
+                e * (d0 * cos + b * sin),
+                e * (v0 * cos - ((w * w * d0 + z * w * v0) / wd) * sin),
+            )
         };
         self.value = self.target + d as f32;
         self.velocity = v as f32;
@@ -233,11 +254,15 @@ mod tests {
     #[test]
     fn an_underdamped_spring_overshoots_a_little() {
         let mut s = Spring::new(1.0, 1.6, SPRING_STIFFNESS, 0.4);
-        let peak = run(&mut s, 1.0, 1.0 / 240.0).into_iter().fold(0.0f32, f32::max);
+        let peak = run(&mut s, 1.0, 1.0 / 240.0)
+            .into_iter()
+            .fold(0.0f32, f32::max);
         assert!(peak > 1.6);
         // The default stays close to the target.
         let mut s = Spring::new(1.0, 1.6, SPRING_STIFFNESS, SPRING_DAMPING_RATIO);
-        let peak = run(&mut s, 1.0, 1.0 / 240.0).into_iter().fold(0.0f32, f32::max);
+        let peak = run(&mut s, 1.0, 1.0 / 240.0)
+            .into_iter()
+            .fold(0.0f32, f32::max);
         assert!(peak < 1.6 + 0.6 * 0.05, "{peak}");
     }
 

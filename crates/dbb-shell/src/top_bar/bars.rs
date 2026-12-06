@@ -20,8 +20,8 @@ use dbb_config::{ItemBackground, Settings};
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::tray::table::IconKey;
 use dbb_win::{
-    glyph::{self, Glyph},
     desktop_layer,
+    glyph::{self, Glyph},
     text::{self, Shadow},
     wallpaper::{self, Sample},
 };
@@ -105,16 +105,32 @@ const IMAGE_TRAY_ICON: usize = 100;
 const Z_PLATE: i32 = 100;
 const Z_CONTENT: i32 = 110;
 /// The soft shadow of the text; the glyphs get the same shift as a hard copy.
-const TEXT_SHADOW: Shadow = Shadow { offset: [0, 1], blur: 2 };
+const TEXT_SHADOW: Shadow = Shadow {
+    offset: [0, 1],
+    blur: 2,
+};
 
-const ITEMS: [Item; 8] = [Item::Logo, Item::AppName, Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery, Item::Tray];
+const ITEMS: [Item; 8] = [
+    Item::Logo,
+    Item::AppName,
+    Item::Clock,
+    Item::Bell,
+    Item::Volume,
+    Item::Network,
+    Item::Battery,
+    Item::Tray,
+];
 
 /// Whether `msg` (with the `wParam` of a `WM_TIMER`) is one of the top bar's. Mouse input is not: it arrives as the
 /// forwarded input message and the app routes it to [`TopBars::on_mouse`].
 pub fn owns_message(msg: u32, wp: usize) -> bool {
     msg == WM_APP_CLOCK
         || msg == WM_APP_WALLPAPER
-        || (msg == WM_TIMER && (wp == TIMER_CLOCK || wp == TIMER_START || wp == TIMER_WALLPAPER || wp == TIMER_TRAY_DWELL))
+        || (msg == WM_TIMER
+            && (wp == TIMER_CLOCK
+                || wp == TIMER_START
+                || wp == TIMER_WALLPAPER
+                || wp == TIMER_TRAY_DWELL))
 }
 
 /// What a worker read of the wallpaper under one bar's strip, and what it was asked.
@@ -130,7 +146,10 @@ struct WallpaperRead {
 #[derive(Debug, PartialEq)]
 enum Reading {
     /// `file`: the name (no directory) of the file `IDesktopWallpaper` reported, for the log.
-    Layer { luma: f32, file: Option<String> },
+    Layer {
+        luma: f32,
+        file: Option<String>,
+    },
     File(Sample),
 }
 
@@ -152,7 +171,12 @@ fn select(file: Sample, layer: impl FnOnce(Option<&Path>) -> Option<f32>) -> Rea
         _ => None,
     };
     match layer(path) {
-        Some(luma) => Reading::Layer { luma, file: path.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) },
+        Some(luma) => Reading::Layer {
+            luma,
+            file: path
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned()),
+        },
         None => Reading::File(file),
     }
 }
@@ -165,7 +189,9 @@ struct Gdi;
 
 impl Measure for Gdi {
     fn image(&self, line: &str, style: text::TextStyle) -> Option<[i32; 2]> {
-        text::measure(line, style).ok().map(|m| [m.size[0] as i32, m.size[1] as i32])
+        text::measure(line, style)
+            .ok()
+            .map(|m| [m.size[0] as i32, m.size[1] as i32])
     }
 }
 
@@ -273,7 +299,12 @@ fn draw_key(view: Option<&TrayView>, drawn: usize, expanded: bool) -> Option<Tra
     Some(TrayDraw {
         expanded,
         count: v.icons.len(),
-        shown: v.icons.iter().take(n).map(|i| (i.key.clone(), i.image.as_ref().map(|p| p.hash))).collect(),
+        shown: v
+            .icons
+            .iter()
+            .take(n)
+            .map(|i| (i.key.clone(), i.image.as_ref().map(|p| p.hash)))
+            .collect(),
     })
 }
 
@@ -369,19 +400,34 @@ impl TopBars {
     }
 
     /// Reserves the strip on `monitor`, then puts the bar window in it and draws the content.
-    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc, settings: &Settings) -> Placed {
+    pub fn layout(
+        &mut self,
+        bar: &mut BarWindow,
+        monitor: &MonitorDesc,
+        settings: &Settings,
+    ) -> Placed {
         // Everything of the bar is laid out at the monitor's DPI times `top_bar.scale`.
         let dpi = crate::bar::ui_dpi(monitor.dpi, settings.top_bar.scale);
         // At a small `top_bar.scale` the text keeps its minimum size, so the strip grows to hold it.
-        let thickness = super::strip_thickness(settings.top_bar.height_px, dpi).max(super::compose::min_strip_h(dpi, &Gdi));
+        let thickness = super::strip_thickness(settings.top_bar.height_px, dpi)
+            .max(super::compose::min_strip_h(dpi, &Gdi));
         let placed = crate::bar::reserve(bar, monitor.rect, thickness, true);
-        let Placed::Strip { rect: strip, .. } = placed else { return placed };
+        let Placed::Strip { rect: strip, .. } = placed else {
+            return placed;
+        };
 
         // A bar that was made again has new windows: what the pointer was doing on its icons (a tip up, a pop-up open) is over.
-        if self.states.get(&bar.device).is_some_and(|s| s.input != 0 && s.input != bar.hwnds()[1]) {
+        if self
+            .states
+            .get(&bar.device)
+            .is_some_and(|s| s.input != 0 && s.input != bar.hwnds()[1])
+        {
             self.tray_leave(&bar.device);
         }
-        let st = self.states.entry(bar.device.clone()).or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
+        let st = self
+            .states
+            .entry(bar.device.clone())
+            .or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {
@@ -391,9 +437,21 @@ impl TopBars {
             st.glyphs = GlyphPx::default();
             st.tray_uploaded.clear();
         }
-        st.geometry = Some(Geometry { window: strip, monitor: monitor.rect, strip_h: thickness, dpi });
+        st.geometry = Some(Geometry {
+            window: strip,
+            monitor: monitor.rect,
+            strip_h: thickness,
+            dpi,
+        });
         self.clock_text = clock::now_text(&settings.clock, &Locale::user());
-        present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
+        present(
+            st,
+            bar,
+            settings,
+            &self.clock_text,
+            self.fronts.get(&bar.device),
+            &self.status,
+        );
         arm_clock(settings);
         placed
     }
@@ -414,7 +472,14 @@ impl TopBars {
     pub fn refresh(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         for bar in bars {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&bar.device),
+                    &self.status,
+                );
             }
         }
     }
@@ -424,7 +489,14 @@ impl TopBars {
     pub fn refresh_of(&mut self, bars: &mut [BarWindow], settings: &Settings, only: &[isize]) {
         for bar in bars.iter_mut().filter(|b| only.contains(&b.hwnd())) {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&bar.device),
+                    &self.status,
+                );
             }
         }
     }
@@ -438,7 +510,13 @@ impl TopBars {
 
     /// The window model's front apps or titles changed (`Delta::front`), or bars were made: every monitor takes the
     /// front app of its own (`Model::front_on`), and the bars whose front app changed are drawn again.
-    pub fn sync_fronts(&mut self, bars: &mut [BarWindow], settings: &Settings, model: &Model, monitors: &[MonitorDesc]) {
+    pub fn sync_fronts(
+        &mut self,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+        model: &Model,
+        monitors: &[MonitorDesc],
+    ) {
         for m in monitors {
             match self.front_of(model, &m.device) {
                 Some(front) => {
@@ -464,7 +542,12 @@ impl TopBars {
     fn front_of(&mut self, model: &Model, device: &str) -> Option<FrontView> {
         let f = model.front_on(device)?;
         let name = self.names.name(&f.app, f.hwnd);
-        Some(FrontView { app: f.app, window: f.hwnd, name, title: f.title })
+        Some(FrontView {
+            app: f.app,
+            window: f.hwnd,
+            name,
+            title: f.title,
+        })
     }
 
     /// One of [`owns_message`]'s messages.
@@ -503,26 +586,38 @@ impl TopBars {
             self.resample = true;
             return;
         }
-        let jobs: Vec<(String, Rect, i32)> =
-            self.states.iter().filter_map(|(d, s)| s.geometry.map(|g| (d.clone(), g.monitor, g.strip_h))).collect();
+        let jobs: Vec<(String, Rect, i32)> = self
+            .states
+            .iter()
+            .filter_map(|(d, s)| s.geometry.map(|g| (d.clone(), g.monitor, g.strip_h)))
+            .collect();
         if jobs.is_empty() {
             return;
         }
         self.sampling = true;
-        let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
-            let reads: Vec<WallpaperRead> = jobs
-                .into_iter()
-                .map(|(device, monitor, strip_h)| {
-                    // The file read is cheap for a placeholder and tells `layer_luma` which file is reported.
-                    let reading = select(wallpaper::sample(monitor, strip_h), |file| desktop_layer::layer_luma(monitor, strip_h, file));
-                    WallpaperRead { reading, device, monitor, strip_h }
-                })
-                .collect();
-            if let Ok(mut slot) = WALLPAPER_RESULT.lock() {
-                *slot = reads;
-            }
-            post_to_app(WM_APP_WALLPAPER, WALLPAPER_READ);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                let reads: Vec<WallpaperRead> = jobs
+                    .into_iter()
+                    .map(|(device, monitor, strip_h)| {
+                        // The file read is cheap for a placeholder and tells `layer_luma` which file is reported.
+                        let reading = select(wallpaper::sample(monitor, strip_h), |file| {
+                            desktop_layer::layer_luma(monitor, strip_h, file)
+                        });
+                        WallpaperRead {
+                            reading,
+                            device,
+                            monitor,
+                            strip_h,
+                        }
+                    })
+                    .collect();
+                if let Ok(mut slot) = WALLPAPER_RESULT.lock() {
+                    *slot = reads;
+                }
+                post_to_app(WM_APP_WALLPAPER, WALLPAPER_READ);
+            });
         if let Err(e) = spawned {
             self.sampling = false;
             log::warn!("wallpaper worker: {e}; the bars follow the Windows theme");
@@ -533,11 +628,19 @@ impl TopBars {
     /// the ink in use); a wallpaper that could not be read leaves the Windows theme in charge.
     fn on_wallpaper_read(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         self.sampling = false;
-        let reads = WALLPAPER_RESULT.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+        let reads = WALLPAPER_RESULT
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default();
         let mut failed = false;
         for r in reads {
-            let Some(st) = self.states.get_mut(&r.device) else { continue };
-            if st.geometry.is_none_or(|g| g.monitor != r.monitor || g.strip_h != r.strip_h) {
+            let Some(st) = self.states.get_mut(&r.device) else {
+                continue;
+            };
+            if st
+                .geometry
+                .is_none_or(|g| g.monitor != r.monitor || g.strip_h != r.strip_h)
+            {
                 // The bar moved or changed size while the worker read: read again.
                 self.resample = true;
                 continue;
@@ -588,15 +691,34 @@ impl TopBars {
     /// A mouse message of an input window, as the window forwards it (`window`: the low 32 bits of its handle, `msg`
     /// the mouse message, `lparam` its position). Returns `false` when the window is not a top bar's, so the caller
     /// can offer it to the dock.
-    pub fn on_mouse(&mut self, window: u32, msg: u32, lparam: isize, bars: &mut [BarWindow], settings: &Settings) -> bool {
-        let Some((device, st)) = self.states.iter_mut().find(|(_, s)| s.input as usize as u32 == window) else { return false };
-        let Some(event) = input::decode(msg, lparam) else { return true };
+    pub fn on_mouse(
+        &mut self,
+        window: u32,
+        msg: u32,
+        lparam: isize,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+    ) -> bool {
+        let Some((device, st)) = self
+            .states
+            .iter_mut()
+            .find(|(_, s)| s.input as usize as u32 == window)
+        else {
+            return false;
+        };
+        let Some(event) = input::decode(msg, lparam) else {
+            return true;
+        };
         match event {
-            input::Pointer::Move(x, y) | input::Pointer::Down(_, x, y) | input::Pointer::Up(_, x, y) => st.pos = Some((x, y)),
+            input::Pointer::Move(x, y)
+            | input::Pointer::Down(_, x, y)
+            | input::Pointer::Up(_, x, y) => st.pos = Some((x, y)),
             input::Pointer::Leave => st.pos = None,
             input::Pointer::Wheel(_) => {}
         }
-        let Some(frame) = st.frame.as_ref() else { return true };
+        let Some(frame) = st.frame.as_ref() else {
+            return true;
+        };
         let before = st.pointer.hover;
         let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
         let after = st.pointer.hover;
@@ -605,12 +727,25 @@ impl TopBars {
             self.wheel.reset();
         }
         let device = device.clone();
-        if before != after && (matches!(before, Some(Item::TrayIcon(_))) || matches!(after, Some(Item::TrayIcon(_)))) {
+        if before != after
+            && (matches!(before, Some(Item::TrayIcon(_)))
+                || matches!(after, Some(Item::TrayIcon(_))))
+        {
             self.tray_hover(&device, after);
         }
         if outcome.redraw {
-            if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&device), &self.status);
+            if let (Some(bar), Some(st)) = (
+                bars.iter_mut().find(|b| b.device == device),
+                self.states.get_mut(&device),
+            ) {
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&device),
+                    &self.status,
+                );
             }
         }
         if let Some((Item::Volume, delta)) = outcome.wheel {
@@ -633,23 +768,42 @@ impl TopBars {
     fn plate_on_screen(&self, device: &str, item: Item) -> Option<(Rect, Rect)> {
         let st = self.states.get(device)?;
         let (g, area) = (st.geometry?, st.frame.as_ref()?.area(item)?);
-        let rect = Rect { left: g.window.left + area.left, top: g.window.top + area.top, right: g.window.left + area.right, bottom: g.window.top + area.bottom };
+        let rect = Rect {
+            left: g.window.left + area.left,
+            top: g.window.top + area.top,
+            right: g.window.left + area.right,
+            bottom: g.window.top + area.bottom,
+        };
         Some((rect, g.monitor))
     }
 
     /// Posts `events` to tray icon `i` of the list, with the icon's place in the bar as the anchor (`(0, 0)` when the icon is
     /// not drawn any more: only a `NIN_POPUPCLOSE` can come to one). Returns `true` when something was posted.
     fn tray_send(&self, device: &str, i: usize, events: Vec<u32>) -> bool {
-        let Some(v) = self.status.tray.as_ref().and_then(|t| t.icons.get(i)) else { return false };
-        let anchor = self.plate_on_screen(device, Item::TrayIcon(i as u16)).map_or((0, 0), |(r, _)| tray_row::anchor_of(r));
-        let d = Delivery { hwnd: v.hwnd, pid: v.pid, callback_msg: v.callback_msg, uid: v.uid, version: v.version, events, anchor };
+        let Some(v) = self.status.tray.as_ref().and_then(|t| t.icons.get(i)) else {
+            return false;
+        };
+        let anchor = self
+            .plate_on_screen(device, Item::TrayIcon(i as u16))
+            .map_or((0, 0), |(r, _)| tray_row::anchor_of(r));
+        let d = Delivery {
+            hwnd: v.hwnd,
+            pid: v.pid,
+            callback_msg: v.callback_msg,
+            uid: v.uid,
+            version: v.version,
+            events,
+            anchor,
+        };
         crate::tray::deliver(&d) > 0
     }
 
     /// The pointer moved onto tray icon `to` of bar `device`, or off the icons (`to` is any other item or none): the icon is
     /// told (`WM_MOUSEMOVE`, `NIN_POPUPCLOSE`), its tip waits for the dwell, and a tip that is up goes.
     fn tray_hover(&mut self, device: &str, to: Option<Item>) {
-        let Some(view) = self.status.tray.as_ref() else { return };
+        let Some(view) = self.status.tray.as_ref() else {
+            return;
+        };
         let on = match to {
             Some(Item::TrayIcon(n)) => Some(usize::from(n)),
             _ => None,
@@ -674,18 +828,38 @@ impl TopBars {
     /// The pointer rested on its tray icon: a version 4 icon that draws its own pop-up is sent `NIN_POPUPOPEN`; any other with a
     /// tip gets the tip in a label under it.
     fn on_tray_dwell(&mut self) {
-        let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) else { return };
+        let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone())
+        else {
+            return;
+        };
         match self.gestures.dwell(&view.icons) {
             Dwell::None => {}
             Dwell::Popup(i, events) => {
                 self.tray_send(&device, i, events);
             }
             Dwell::Tip(i) => {
-                let Some(((plate, monitor), v)) = self.plate_on_screen(&device, Item::TrayIcon(i as u16)).zip(view.icons.get(i)) else { return };
-                let dpi = self.states.get(&device).and_then(|s| s.geometry).map_or(96, |g| g.dpi);
+                let Some(((plate, monitor), v)) = self
+                    .plate_on_screen(&device, Item::TrayIcon(i as u16))
+                    .zip(view.icons.get(i))
+                else {
+                    return;
+                };
+                let dpi = self
+                    .states
+                    .get(&device)
+                    .and_then(|s| s.geometry)
+                    .map_or(96, |g| g.dpi);
                 let (cx, y) = tray_row::anchor_of(plate);
                 let text = crate::popover::tray::tip_line(&v.tip);
-                tip::show(HWND(msgs::app_hwnd() as *mut _), &text, cx, y + crate::bar::scale(TIP_GAP, dpi), monitor.left, monitor.right, dpi);
+                tip::show(
+                    HWND(msgs::app_hwnd() as *mut _),
+                    &text,
+                    cx,
+                    y + crate::bar::scale(TIP_GAP, dpi),
+                    monitor.left,
+                    monitor.right,
+                    dpi,
+                );
             }
         }
     }
@@ -695,9 +869,16 @@ impl TopBars {
     fn tray_click(&mut self, device: &str, button: Button, n: usize) {
         tip::hide(HWND(msgs::app_hwnd() as *mut _));
         kill_timer(TIMER_TRAY_DWELL);
-        let Some(view) = self.status.tray.as_ref() else { return };
+        let Some(view) = self.status.tray.as_ref() else {
+            return;
+        };
         let (now, double) = (tick_ms(), double_click_ms());
-        let Some(events) = self.gestures.click(&view.icons, n, button == Button::Left, now, double) else { return };
+        let Some(events) = self
+            .gestures
+            .click(&view.icons, n, button == Button::Left, now, double)
+        else {
+            return;
+        };
         self.tray_send(device, n, events);
     }
 
@@ -708,7 +889,9 @@ impl TopBars {
         if self.status.tray.is_none() {
             return;
         }
-        let Some(st) = self.states.get_mut(device) else { return };
+        let Some(st) = self.states.get_mut(device) else {
+            return;
+        };
         st.tray_shown = !st.tray_shown;
         let expanded = st.tray_shown;
         // The icons of this bar are going or coming: whatever the pointer was on there is forgotten (an open pop-up is closed).
@@ -724,10 +907,22 @@ impl TopBars {
     }
 
     /// Draws the bars of `devices` again from their state.
-    fn refresh_of_devices(&mut self, bars: &mut [BarWindow], settings: &Settings, devices: &[String]) {
+    fn refresh_of_devices(
+        &mut self,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+        devices: &[String],
+    ) {
         for bar in bars.iter_mut().filter(|b| devices.contains(&b.device)) {
             if let Some(st) = self.states.get_mut(&bar.device) {
-                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&bar.device),
+                    &self.status,
+                );
             }
         }
     }
@@ -735,11 +930,20 @@ impl TopBars {
     /// The number of tray icons the widest bar draws now (the icons past it are in the popover): what [`draw_key`] counts as
     /// visible. Before any bar was laid out: all that a bar could hold.
     fn drawn_icons(&self) -> usize {
-        self.states.values().filter_map(|s| s.frame.as_ref()).map(|f| f.tray_icons.len()).max().unwrap_or(MAX_INLINE)
+        self.states
+            .values()
+            .filter_map(|s| s.frame.as_ref())
+            .map(|f| f.tray_icons.len())
+            .max()
+            .unwrap_or(MAX_INLINE)
     }
 
     fn current_draw_key(&self) -> Option<TrayDraw> {
-        draw_key(self.status.tray.as_ref(), self.drawn_icons(), self.states.values().any(|s| s.tray_shown))
+        draw_key(
+            self.status.tray.as_ref(),
+            self.drawn_icons(),
+            self.states.values().any(|s| s.tray_shown),
+        )
     }
 
     /// Takes the latest tray row (the gestures and the tips read it) and says whether the bars must be drawn again: only a
@@ -772,16 +976,30 @@ impl TopBars {
     fn rehover(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         let devices: Vec<String> = self.states.keys().cloned().collect();
         for device in devices {
-            let Some(st) = self.states.get_mut(&device) else { continue };
-            let (Some((x, y)), Some(frame)) = (st.pos, st.frame.as_ref()) else { continue };
+            let Some(st) = self.states.get_mut(&device) else {
+                continue;
+            };
+            let (Some((x, y)), Some(frame)) = (st.pos, st.frame.as_ref()) else {
+                continue;
+            };
             let (now, was) = (frame.item_at(x, y), st.pointer.hover);
             st.pointer.hover = now;
             if matches!(now, Some(Item::TrayIcon(_))) || matches!(was, Some(Item::TrayIcon(_))) {
                 self.tray_hover(&device, now);
             }
             if now != was {
-                if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
-                    present(st, bar, settings, &self.clock_text, self.fronts.get(&device), &self.status);
+                if let (Some(bar), Some(st)) = (
+                    bars.iter_mut().find(|b| b.device == device),
+                    self.states.get_mut(&device),
+                ) {
+                    present(
+                        st,
+                        bar,
+                        settings,
+                        &self.clock_text,
+                        self.fronts.get(&device),
+                        &self.status,
+                    );
                 }
             }
         }
@@ -806,7 +1024,8 @@ impl TopBars {
     /// drawn again only when it differs from the one shown.
     pub fn on_audio(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         let state = dbb_win::audio::state();
-        let view = (settings.top_bar.volume && state.available).then(|| volume::glyph_for(state.percent(), state.muted));
+        let view = (settings.top_bar.volume && state.available)
+            .then(|| volume::glyph_for(state.percent(), state.muted));
         if view != self.status.volume {
             self.status.volume = view;
             self.refresh(bars, settings);
@@ -816,7 +1035,11 @@ impl TopBars {
     /// The connection or the Wi-Fi signal changed (or the setting did): the glyph is chosen again, and the bars are drawn
     /// again only when it differs from the one shown.
     pub fn on_network(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let view = if settings.top_bar.network { crate::network::glyph_for(&dbb_win::network::state()) } else { None };
+        let view = if settings.top_bar.network {
+            crate::network::glyph_for(&dbb_win::network::state())
+        } else {
+            None
+        };
         if view != self.status.network {
             self.status.network = view;
             self.refresh(bars, settings);
@@ -826,7 +1049,11 @@ impl TopBars {
     /// The battery level, the power source, the energy saver or the power mode changed (or the setting did): the item is
     /// chosen again, and the bars are drawn again only when the glyph or the percentage differs from the one shown.
     pub fn on_battery(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let view = if settings.top_bar.battery { crate::battery::item_for(&dbb_win::power::status()) } else { None };
+        let view = if settings.top_bar.battery {
+            crate::battery::item_for(&dbb_win::power::status())
+        } else {
+            None
+        };
         if view != self.status.battery {
             self.status.battery = view;
             self.refresh(bars, settings);
@@ -841,7 +1068,12 @@ impl TopBars {
         let stale = tray_write::pending(self.tray_seq);
         let mut flipped: Vec<String> = Vec::new();
         for (device, st) in self.states.iter_mut() {
-            let shown = follow_setting(settings.top_bar.tray_expanded.get(device), &mut st.tray_seen, st.tray_shown, stale);
+            let shown = follow_setting(
+                settings.top_bar.tray_expanded.get(device),
+                &mut st.tray_seen,
+                st.tray_shown,
+                stale,
+            );
             if shown != std::mem::replace(&mut st.tray_shown, shown) {
                 flipped.push(device.clone());
             }
@@ -857,7 +1089,11 @@ impl TopBars {
             return;
         }
         // The icons the pointer was on may be gone: what it had open is closed first, against the old list.
-        if let (true, Some(old), Some(device)) = (list_changed, self.status.tray.as_ref(), self.tray_device.clone()) {
+        if let (true, Some(old), Some(device)) = (
+            list_changed,
+            self.status.tray.as_ref(),
+            self.tray_device.clone(),
+        ) {
             let still = view.as_ref().map(|v| v.icons.as_slice());
             if still.is_none_or(|s| self.gestures.hovered(s).is_none()) {
                 let hover = self.gestures.leave(&old.icons);
@@ -889,9 +1125,21 @@ impl TopBars {
             }
             // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs.
             Action::TrayToggle => {}
-            Action::DbbMenu | Action::AppMenu | Action::Calendar | Action::VolumePopover | Action::NetworkPopover | Action::BatteryPopover | Action::TrayPopover => {
-                let Some(st) = self.states.get(device) else { return };
-                let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(|f| f.area(item))) else { return };
+            Action::DbbMenu
+            | Action::AppMenu
+            | Action::Calendar
+            | Action::VolumePopover
+            | Action::NetworkPopover
+            | Action::BatteryPopover
+            | Action::TrayPopover => {
+                let Some(st) = self.states.get(device) else {
+                    return;
+                };
+                let (Some(g), Some(area)) =
+                    (st.geometry, st.frame.as_ref().and_then(|f| f.area(item)))
+                else {
+                    return;
+                };
                 let anchor = Anchor {
                     rect: Rect {
                         left: g.window.left + area.left,
@@ -909,7 +1157,15 @@ impl TopBars {
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),
-                    (_, Some(f)) => menus::open_app_menu(anchor, AppTarget { app: f.app.clone(), window: f.window, name: f.name.clone() }, owner),
+                    (_, Some(f)) => menus::open_app_menu(
+                        anchor,
+                        AppTarget {
+                            app: f.app.clone(),
+                            window: f.window,
+                            name: f.name.clone(),
+                        },
+                        owner,
+                    ),
                     _ => {}
                 }
             }
@@ -933,9 +1189,20 @@ fn follow_setting(setting: bool, seen: &mut bool, current: bool, stale: bool) ->
 
 /// Lays the bar out from its state (when something it depends on changed), draws the content into the window and places
 /// the window with the mouse areas of the items.
-fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_text: &str, front: Option<&FrontView>, status: &Status) {
+fn present(
+    st: &mut BarState,
+    bar: &mut BarWindow,
+    settings: &Settings,
+    clock_text: &str,
+    front: Option<&FrontView>,
+    status: &Status,
+) {
     let Some(g) = st.geometry else { return };
-    let (name, title) = compose::left_text(front.map(|f| f.name.as_str()), front.map(|f| f.title.as_str()), settings.top_bar.window_title);
+    let (name, title) = compose::left_text(
+        front.map(|f| f.name.as_str()),
+        front.map(|f| f.title.as_str()),
+        settings.top_bar.window_title,
+    );
     let inputs = Inputs {
         window_w: g.window.width(),
         strip_h: g.strip_h,
@@ -947,31 +1214,64 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         volume: status.volume,
         network: status.network,
         battery: status.battery.clone(),
-        tray: status.tray.as_ref().map(|t| TrayRow { expanded: st.tray_shown, icons: t.icons.len() }),
+        tray: status.tray.as_ref().map(|t| TrayRow {
+            expanded: st.tray_shown,
+            icons: t.icons.len(),
+        }),
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
         st.key = Some(inputs);
     }
-    let Some(frame) = st.frame.as_ref() else { return };
+    let Some(frame) = st.frame.as_ref() else {
+        return;
+    };
     let look = *bar.glass().look();
     let pct = settings.top_bar.background_opacity;
     let background = compose::background_shown(settings.top_bar.background, pct);
     let plated = settings.top_bar.item_background;
     let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
-    let tray = TrayPaint { icons: status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice()), uploaded: &mut st.tray_uploaded };
-    paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, &ink, tray);
-    let line = background.then(|| (compose::strip_line(g.window.width(), g.strip_h), style::resolve(&look, st.ink, true)));
+    let tray = TrayPaint {
+        icons: status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice()),
+        uploaded: &mut st.tray_uploaded,
+    };
+    paint(
+        bar.glass(),
+        frame,
+        &mut st.glyphs,
+        st.pointer,
+        &look,
+        &ink,
+        tray,
+    );
+    let line = background.then(|| {
+        (
+            compose::strip_line(g.window.width(), g.strip_h),
+            style::resolve(&look, st.ink, true),
+        )
+    });
     strip_line(bar.glass(), line, &look);
     let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
     let piece = compose::background(background, g.window.width(), g.strip_h);
     // No plates at 0 % opacity, like the strip: nothing to see, but a sprite (and in refraction a source) to pay for.
     let plates_on = plated.any() && pct > 0;
-    let plates: Vec<Piece> = if plates_on { compose::plates(frame, &plated, g.strip_h, g.dpi).into_iter().map(|(_, p)| p).collect() } else { Vec::new() };
+    let plates: Vec<Piece> = if plates_on {
+        compose::plates(frame, &plated, g.strip_h, g.dpi)
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect()
+    } else {
+        Vec::new()
+    };
     // A toggle is on, so a plate may come back at any moment (the app plate when a window is in front): the refraction
     // source stays and its region is sized for a plate, so a plate that comes and goes neither stops it nor resizes it.
     let reserve = plates_on.then(|| compose::plate_reserve(g.strip_h, g.dpi));
-    bar.glass().keep_glass(reserve.map(|p| ([p.rect.width() as f32, p.rect.height() as f32], p.radius as f32)));
+    bar.glass().keep_glass(reserve.map(|p| {
+        (
+            [p.rect.width() as f32, p.rect.height() as f32],
+            p.radius as f32,
+        )
+    }));
     if let Err(e) = bar.place_flat(g.window, piece, &plates, &areas) {
         log::warn!("top bar on {}: {e}", bar.device);
     }
@@ -979,7 +1279,14 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
 
 /// The colour family of one element's text and glyphs: the glass scheme when glass sits behind it (the whole bar's
 /// strip, or its own plate) and is opaque enough (`style::resolve`), the wallpaper's ink otherwise.
-fn ink_of(item: Item, look: &Look, sampled: Option<Ink>, background: bool, plated: &ItemBackground, pct: u32) -> Ink {
+fn ink_of(
+    item: Item,
+    look: &Look,
+    sampled: Option<Ink>,
+    background: bool,
+    plated: &ItemBackground,
+    pct: u32,
+) -> Ink {
     let plate = compose::background_shown(compose::has_plate(plated, item), pct);
     style::resolve(look, sampled, background || plate)
 }
@@ -991,10 +1298,22 @@ fn strip_line(glass: &mut GlassWindow, line: Option<(Rect, Ink)>, look: &Look) {
     match line {
         Some((r, ink)) => {
             // The theme's text colour in high contrast (read only then).
-            let hc_text = if matches!(look.paint, Paint::HighContrast(_)) { let [r, g, b, _] = crate::menu::style::system_hc().text; [r, g, b] } else { [0.0; 3] };
+            let hc_text = if matches!(look.paint, Paint::HighContrast(_)) {
+                let [r, g, b, _] = crate::menu::style::system_hc().text;
+                [r, g, b]
+            } else {
+                [0.0; 3]
+            };
             glass.set_quad(
                 QUAD_STRIP_LINE,
-                QuadSpec { z: Z_PLATE - 1, rect: rect_f(r), radius: 0.0, fill: Fill::Solid(style::strip_line_rgba(look, ink, hc_text)), image: None, opacity: 1.0 },
+                QuadSpec {
+                    z: Z_PLATE - 1,
+                    rect: rect_f(r),
+                    radius: 0.0,
+                    fill: Fill::Solid(style::strip_line_rgba(look, ink, hc_text)),
+                    image: None,
+                    opacity: 1.0,
+                },
             )
         }
         None => glass.clear_quad(QUAD_STRIP_LINE),
@@ -1002,7 +1321,12 @@ fn strip_line(glass: &mut GlassWindow, line: Option<(Rect, Ink)>, look: &Look) {
 }
 
 fn rect_f(r: Rect) -> RectF {
-    RectF { x: r.left as f32, y: r.top as f32, w: r.width() as f32, h: r.height() as f32 }
+    RectF {
+        x: r.left as f32,
+        y: r.top as f32,
+        w: r.width() as f32,
+        h: r.height() as f32,
+    }
 }
 
 /// A glyph of the bar: its image in `image` (rasterised again only when `px` changed) and a quad that tints it, with
@@ -1027,16 +1351,35 @@ fn glyph_quads(
     let px = r.width().max(1) as u32;
     if *px_in_use != px {
         match glyph::rasterize(which, px) {
-            Some(img) => match glass.set_image(image, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
-                Ok(()) => *px_in_use = px,
-                Err(e) => log::warn!("top bar glyph {which:?}: {e}"),
-            },
+            Some(img) => {
+                match glass.set_image(image, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
+                    Ok(()) => *px_in_use = px,
+                    Err(e) => log::warn!("top bar glyph {which:?}: {e}"),
+                }
+            }
             None => log::warn!("top bar glyph {which:?}: none at {px} px"),
         }
     }
-    let quad_at = |z: i32, rect: RectF, fill: [f32; 4]| QuadSpec { z, rect, radius: 0.0, fill: Fill::Solid(fill), image: Some(image), opacity: 1.0 };
+    let quad_at = |z: i32, rect: RectF, fill: [f32; 4]| QuadSpec {
+        z,
+        rect,
+        radius: 0.0,
+        fill: Fill::Solid(fill),
+        image: Some(image),
+        opacity: 1.0,
+    };
     let at = rect_f(r);
-    glass.set_quad(shadow_quad, quad_at(Z_CONTENT - 1, RectF { y: at.y + 1.0, ..at }, shadow));
+    glass.set_quad(
+        shadow_quad,
+        quad_at(
+            Z_CONTENT - 1,
+            RectF {
+                y: at.y + 1.0,
+                ..at
+            },
+            shadow,
+        ),
+    );
     glass.set_quad(quad, quad_at(Z_CONTENT, at, colour));
 }
 
@@ -1071,12 +1414,26 @@ fn tray_icon_quads(glass: &mut GlassWindow, frame: &Frame, tray: TrayPaint<'_>, 
                     }
                 }
                 // White fill: the picture's own colours (the quad's fill tints the texel).
-                let spec = QuadSpec { z: Z_CONTENT, rect: rect_f(rect), radius: 0.0, fill: Fill::Solid([1.0; 4]), image: Some(image), opacity: 1.0 };
+                let spec = QuadSpec {
+                    z: Z_CONTENT,
+                    rect: rect_f(rect),
+                    radius: 0.0,
+                    fill: Fill::Solid([1.0; 4]),
+                    image: Some(image),
+                    opacity: 1.0,
+                };
                 glass.set_quad(quad, spec);
             }
             None => {
                 let fill = [colour[0], colour[1], colour[2], 0.35];
-                let spec = QuadSpec { z: Z_CONTENT, rect: rect_f(rect), radius: rect.width() as f32 / 2.0, fill: Fill::Solid(fill), image: None, opacity: 1.0 };
+                let spec = QuadSpec {
+                    z: Z_CONTENT,
+                    rect: rect_f(rect),
+                    radius: rect.width() as f32 / 2.0,
+                    fill: Fill::Solid(fill),
+                    image: None,
+                    opacity: 1.0,
+                };
                 glass.set_quad(quad, spec);
             }
         }
@@ -1098,7 +1455,15 @@ fn plate_quad(rect: Rect, pressed: bool, ink: Ink) -> QuadSpec {
 /// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, each in the colours of its
 /// element's ink (`ink_of`: the glass behind an element can decide its colour while the wallpaper decides the others').
 /// Labels are rasterised again only when their text or style changed.
-fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: input::State, look: &Look, ink_of: &dyn Fn(Item) -> Ink, tray: TrayPaint<'_>) {
+fn paint(
+    glass: &mut GlassWindow,
+    frame: &Frame,
+    glyphs: &mut GlyphPx,
+    pointer: input::State,
+    look: &Look,
+    ink_of: &dyn Fn(Item) -> Ink,
+    tray: TrayPaint<'_>,
+) {
     // Text colour and its soft shadow (straight RGBA) of one element.
     let colours = |item: Item| {
         let ink = ink_of(item);
@@ -1121,7 +1486,11 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
         let shadowed = shadow[3] > 0.0;
         let spec = TextSpec {
             text: &l.text,
-            style: if shadowed { l.style.with_shadow(TEXT_SHADOW) } else { l.style },
+            style: if shadowed {
+                l.style.with_shadow(TEXT_SHADOW)
+            } else {
+                l.style
+            },
             origin: l.origin,
             colour,
             z: Z_CONTENT,
@@ -1138,7 +1507,10 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     for (slot, item) in ITEMS.into_iter().enumerate() {
         let lit = pointer.hover == Some(item) || pressed == Some(item);
         match frame.areas.iter().find(|a: &&Area| a.item == item) {
-            Some(a) if lit => glass.set_quad(slot, plate_quad(a.rect, pressed == Some(item), ink_of(item))),
+            Some(a) if lit => glass.set_quad(
+                slot,
+                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
+            ),
             _ => glass.clear_quad(slot),
         }
     }
@@ -1146,15 +1518,19 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
     let plate_of = |item: Item| frame.areas.iter().find(|a: &&Area| a.item == item);
     let more = Item::TrayMore;
     match plate_of(more) {
-        Some(a) if pointer.hover == Some(more) || pressed == Some(more) => glass.set_quad(QUAD_MORE_PLATE, plate_quad(a.rect, pressed == Some(more), ink_of(more))),
+        Some(a) if pointer.hover == Some(more) || pressed == Some(more) => glass.set_quad(
+            QUAD_MORE_PLATE,
+            plate_quad(a.rect, pressed == Some(more), ink_of(more)),
+        ),
         _ => glass.clear_quad(QUAD_MORE_PLATE),
     }
     for n in 0..MAX_INLINE {
         let item = Item::TrayIcon(n as u16);
         match plate_of(item) {
-            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => {
-                glass.set_quad(QUAD_TRAY_PLATE + n, plate_quad(a.rect, pressed == Some(item), ink_of(item)))
-            }
+            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => glass.set_quad(
+                QUAD_TRAY_PLATE + n,
+                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
+            ),
             _ => glass.clear_quad(QUAD_TRAY_PLATE + n),
         }
     }
@@ -1165,9 +1541,25 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
         (colour, [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6])
     };
     let (colour, glyph_shadow) = glyph_colours(Item::Logo);
-    glyph_quads(glass, Glyph::Windows, Some(frame.logo), (IMAGE_LOGO, QUAD_LOGO, QUAD_LOGO_SHADOW), &mut glyphs.logo, colour, glyph_shadow);
+    glyph_quads(
+        glass,
+        Glyph::Windows,
+        Some(frame.logo),
+        (IMAGE_LOGO, QUAD_LOGO, QUAD_LOGO_SHADOW),
+        &mut glyphs.logo,
+        colour,
+        glyph_shadow,
+    );
     let (colour, glyph_shadow) = glyph_colours(Item::Bell);
-    glyph_quads(glass, Glyph::Bell, frame.bell, (IMAGE_BELL, QUAD_BELL, QUAD_BELL_SHADOW), &mut glyphs.bell, colour, glyph_shadow);
+    glyph_quads(
+        glass,
+        Glyph::Bell,
+        frame.bell,
+        (IMAGE_BELL, QUAD_BELL, QUAD_BELL_SHADOW),
+        &mut glyphs.bell,
+        colour,
+        glyph_shadow,
+    );
     let (colour, glyph_shadow) = glyph_colours(Item::Volume);
     // The speaker has a drawing per level: another one is rasterised again even at the same size.
     let speaker = frame.volume.map(|(_, g)| g);
@@ -1175,8 +1567,18 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
         glyphs.volume = 0;
         glyphs.volume_glyph = speaker;
     }
-    let (which, rect) = frame.volume.map_or((Glyph::Speaker0, None), |(rect, g)| (g, Some(rect)));
-    glyph_quads(glass, which, rect, (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW), &mut glyphs.volume, colour, glyph_shadow);
+    let (which, rect) = frame
+        .volume
+        .map_or((Glyph::Speaker0, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(
+        glass,
+        which,
+        rect,
+        (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW),
+        &mut glyphs.volume,
+        colour,
+        glyph_shadow,
+    );
     // The network glyph changes with the connection and the signal, as the speaker does with the level.
     let (colour, glyph_shadow) = glyph_colours(Item::Network);
     let connection = frame.network.map(|(_, g)| g);
@@ -1184,8 +1586,18 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
         glyphs.network = 0;
         glyphs.network_glyph = connection;
     }
-    let (which, rect) = frame.network.map_or((Glyph::NetworkOff, None), |(rect, g)| (g, Some(rect)));
-    glyph_quads(glass, which, rect, (IMAGE_NETWORK, QUAD_NETWORK, QUAD_NETWORK_SHADOW), &mut glyphs.network, colour, glyph_shadow);
+    let (which, rect) = frame
+        .network
+        .map_or((Glyph::NetworkOff, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(
+        glass,
+        which,
+        rect,
+        (IMAGE_NETWORK, QUAD_NETWORK, QUAD_NETWORK_SHADOW),
+        &mut glyphs.network,
+        colour,
+        glyph_shadow,
+    );
     // The battery has a drawing per level, charging state and alert: another one is rasterised again at the same size.
     let (colour, glyph_shadow) = glyph_colours(Item::Battery);
     let battery = frame.battery.map(|(_, g)| g);
@@ -1193,20 +1605,50 @@ fn paint(glass: &mut GlassWindow, frame: &Frame, glyphs: &mut GlyphPx, pointer: 
         glyphs.battery = 0;
         glyphs.battery_glyph = battery;
     }
-    let (which, rect) = frame.battery.map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
-    glyph_quads(glass, which, rect, (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW), &mut glyphs.battery, colour, glyph_shadow);
+    let (which, rect) = frame
+        .battery
+        .map_or((Glyph::Battery5, None), |(rect, g)| (g, Some(rect)));
+    glyph_quads(
+        glass,
+        which,
+        rect,
+        (IMAGE_BATTERY, QUAD_BATTERY, QUAD_BATTERY_SHADOW),
+        &mut glyphs.battery,
+        colour,
+        glyph_shadow,
+    );
     // The tray chevron points left while the icons are hidden ("show") and right while they are shown ("hide"): another
     // direction is rasterised again at the same size. The "more" item is a chevron pointing down (the popover opens under it).
     let (colour, glyph_shadow) = glyph_colours(Item::Tray);
-    let chevron = if frame.tray_open { Glyph::ChevronRight } else { Glyph::ChevronLeft };
+    let chevron = if frame.tray_open {
+        Glyph::ChevronRight
+    } else {
+        Glyph::ChevronLeft
+    };
     if glyphs.tray_glyph != Some(chevron) {
         glyphs.tray = 0;
         glyphs.tray_glyph = Some(chevron);
     }
-    glyph_quads(glass, chevron, frame.tray, (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW), &mut glyphs.tray, colour, glyph_shadow);
+    glyph_quads(
+        glass,
+        chevron,
+        frame.tray,
+        (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW),
+        &mut glyphs.tray,
+        colour,
+        glyph_shadow,
+    );
     // The "more" item and the icons have no glass plate: they take the ink the bar's own backdrop asks for.
     let (more_colour, more_shadow) = glyph_colours(Item::TrayMore);
-    glyph_quads(glass, Glyph::ChevronDown, frame.tray_more, (IMAGE_MORE, QUAD_MORE, QUAD_MORE_SHADOW), &mut glyphs.more, more_colour, more_shadow);
+    glyph_quads(
+        glass,
+        Glyph::ChevronDown,
+        frame.tray_more,
+        (IMAGE_MORE, QUAD_MORE, QUAD_MORE_SHADOW),
+        &mut glyphs.more,
+        more_colour,
+        more_shadow,
+    );
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
 
@@ -1294,7 +1736,11 @@ mod tests {
     use super::*;
 
     fn picture(name: &str, luma: f32) -> Sample {
-        Sample::Picture { luma, path: format!(r"C:\x\native-wallpaper\{name}").into(), position: wallpaper::Position::Fill }
+        Sample::Picture {
+            luma,
+            path: format!(r"C:\x\native-wallpaper\{name}").into(),
+            position: wallpaper::Position::Fill,
+        }
     }
 
     #[test]
@@ -1304,7 +1750,13 @@ mod tests {
             given = f.map(Path::to_path_buf);
             Some(0.13)
         });
-        assert_eq!(r, Reading::Layer { luma: 0.13, file: Some("black.bmp".into()) });
+        assert_eq!(
+            r,
+            Reading::Layer {
+                luma: 0.13,
+                file: Some("black.bmp".into())
+            }
+        );
         assert_eq!(r.luma(), Some(0.13));
         assert!(given.is_some_and(|p| p.ends_with("black.bmp")));
     }
@@ -1327,7 +1779,13 @@ mod tests {
             assert!(f.is_none());
             Some(0.4)
         });
-        assert_eq!(r, Reading::Layer { luma: 0.4, file: None });
+        assert_eq!(
+            r,
+            Reading::Layer {
+                luma: 0.4,
+                file: None
+            }
+        );
         let r = select(Sample::Unavailable("x".into()), |_| None);
         assert_eq!(r, Reading::File(Sample::Unavailable("x".into())));
         assert_eq!(r.luma(), None);
@@ -1384,7 +1842,10 @@ mod tests {
         // The file said expanded; two quick clicks: collapsed, then expanded again. The first write is read back while the
         // second is not written yet: the file says collapsed, the bar must stay expanded.
         let mut seen = true;
-        assert!(follow_setting(false, &mut seen, true, true), "the older write's echo is not the bar's state");
+        assert!(
+            follow_setting(false, &mut seen, true, true),
+            "the older write's echo is not the bar's state"
+        );
         assert!(seen, "and it is not remembered as seen");
         // The second write lands: the file says expanded again, the same as the bar.
         assert!(follow_setting(true, &mut seen, true, true));
@@ -1399,14 +1860,19 @@ mod tests {
 
     fn icon(uid: u32, tip: &str, picture: Option<u8>) -> IconView {
         IconView {
-            key: IconKey::Id { hwnd: 0x100 + uid as isize, uid },
+            key: IconKey::Id {
+                hwnd: 0x100 + uid as isize,
+                uid,
+            },
             hwnd: 0x100 + uid as isize,
             uid,
             version: 4,
             callback_msg: 0x400 + uid,
             tip: tip.into(),
             show_tip: false,
-            image: picture.map(|p| std::sync::Arc::new(crate::tray::model::Image::new(1, 1, vec![p, p, p, 255]))),
+            image: picture.map(|p| {
+                std::sync::Arc::new(crate::tray::model::Image::new(1, 1, vec![p, p, p, 255]))
+            }),
             pid: 4000 + uid,
         }
     }
@@ -1417,7 +1883,11 @@ mod tests {
 
     #[test]
     fn only_what_is_drawn_of_the_tray_row_is_in_the_draw_key() {
-        let base = vec![icon(1, "one", Some(1)), icon(2, "two", Some(2)), icon(3, "three", Some(3))];
+        let base = vec![
+            icon(1, "one", Some(1)),
+            icon(2, "two", Some(2)),
+            icon(3, "three", Some(3)),
+        ];
         // `open`: some bar shows the icons.
         let key = |v: &Option<TrayView>, drawn, open| draw_key(v.as_ref(), drawn, open);
         let a = row(base.clone());
@@ -1425,7 +1895,11 @@ mod tests {
         let mut tips = base.clone();
         tips[0].tip = "one: 41%".into();
         tips[2].tip = "three: now".into();
-        assert_eq!(key(&a, 3, true), key(&row(tips), 3, true), "a tip-only change draws nothing");
+        assert_eq!(
+            key(&a, 3, true),
+            key(&row(tips), 3, true),
+            "a tip-only change draws nothing"
+        );
         // A callback, a version, the tip flag are not drawn either.
         let mut other = base.clone();
         other[1].callback_msg += 1;
@@ -1435,23 +1909,47 @@ mod tests {
         // A picture of a drawn icon, the order, the count and the expanded state are.
         let mut pic = base.clone();
         pic[1].image = icon(2, "two", Some(9)).image;
-        assert_ne!(key(&a, 3, true), key(&row(pic.clone()), 3, true), "a picture of a drawn icon");
+        assert_ne!(
+            key(&a, 3, true),
+            key(&row(pic.clone()), 3, true),
+            "a picture of a drawn icon"
+        );
         let mut order = base.clone();
         order.swap(0, 1);
         assert_ne!(key(&a, 3, true), key(&row(order), 3, true), "the order");
-        assert_ne!(key(&a, 3, true), key(&row(base[..2].to_vec()), 3, true), "one icon fewer");
-        assert_ne!(key(&a, 3, true), key(&row(base.clone()), 3, false), "collapsed");
+        assert_ne!(
+            key(&a, 3, true),
+            key(&row(base[..2].to_vec()), 3, true),
+            "one icon fewer"
+        );
+        assert_ne!(
+            key(&a, 3, true),
+            key(&row(base.clone()), 3, false),
+            "collapsed"
+        );
         assert_ne!(key(&a, 3, true), key(&None, 3, true), "no row at all");
         // An icon that is not drawn (the bar is too narrow: it is in the popover) changes nothing visible; collapsed, none is.
-        assert_eq!(key(&a, 2, true), key(&row({
-            let mut hidden = pic.clone();
-            hidden[1].image = base[1].image.clone();
-            hidden[2].image = icon(3, "three", Some(7)).image;
-            hidden
-        }), 2, true), "the third icon is not drawn");
+        assert_eq!(
+            key(&a, 2, true),
+            key(
+                &row({
+                    let mut hidden = pic.clone();
+                    hidden[1].image = base[1].image.clone();
+                    hidden[2].image = icon(3, "three", Some(7)).image;
+                    hidden
+                }),
+                2,
+                true
+            ),
+            "the third icon is not drawn"
+        );
         let mut quiet = base.clone();
         quiet[0].image = icon(1, "one", Some(8)).image;
-        assert_eq!(key(&row(base), 3, false), key(&row(quiet), 3, false), "collapsed: no picture is drawn");
+        assert_eq!(
+            key(&row(base), 3, false),
+            key(&row(quiet), 3, false),
+            "collapsed: no picture is drawn"
+        );
     }
 
     #[test]
@@ -1465,7 +1963,11 @@ mod tests {
         let mut tips = base.clone();
         tips[1].tip = "two: 90%".into();
         assert!(!bars.take_tray(row(tips)), "a tip-only change: no redraw");
-        assert_eq!(bars.status.tray.as_ref().map(|t| t.icons[1].tip.as_str()), Some("two: 90%"), "but the gestures and tips see it");
+        assert_eq!(
+            bars.status.tray.as_ref().map(|t| t.icons[1].tip.as_str()),
+            Some("two: 90%"),
+            "but the gestures and tips see it"
+        );
         let mut pic = base.clone();
         pic[0].image = icon(1, "one", Some(5)).image;
         assert!(bars.take_tray(row(pic)), "a new picture is drawn");
@@ -1491,26 +1993,74 @@ mod tests {
         assert!(one.tray_shown && two.tray_shown);
         // The write lands (DISPLAY1 expanded as well); the file is read back: nothing differs from what the bars show.
         file.set(D1, true);
-        assert!(follow_setting(file.get(D1), &mut one.tray_seen, one.tray_shown, false));
-        assert!(follow_setting(file.get(D2), &mut two.tray_seen, two.tray_shown, false));
+        assert!(follow_setting(
+            file.get(D1),
+            &mut one.tray_seen,
+            one.tray_shown,
+            false
+        ));
+        assert!(follow_setting(
+            file.get(D2),
+            &mut two.tray_seen,
+            two.tray_shown,
+            false
+        ));
         assert!(one.tray_seen && two.tray_seen);
         // The user collapses DISPLAY2 in the file: only that bar follows.
         file.set(D2, false);
-        assert!(follow_setting(file.get(D1), &mut one.tray_seen, one.tray_shown, false));
-        assert!(!follow_setting(file.get(D2), &mut two.tray_seen, two.tray_shown, false));
+        assert!(follow_setting(
+            file.get(D1),
+            &mut one.tray_seen,
+            one.tray_shown,
+            false
+        ));
+        assert!(!follow_setting(
+            file.get(D2),
+            &mut two.tray_seen,
+            two.tray_shown,
+            false
+        ));
         // The state of a monitor that has no bar yet is read from the file when its bar is made.
-        assert!(BarState::new(file.get(D1)).tray_shown && !BarState::new(file.get("\\\\.\\DISPLAY3")).tray_shown);
+        assert!(
+            BarState::new(file.get(D1)).tray_shown
+                && !BarState::new(file.get("\\\\.\\DISPLAY3")).tray_shown
+        );
     }
 
     #[test]
     fn the_tray_slots_are_clear_of_the_fixed_ones_and_of_each_other() {
-        let fixed_quads = [QUAD_LOGO, QUAD_BELL, QUAD_LOGO_SHADOW, QUAD_BELL_SHADOW, QUAD_VOLUME, QUAD_NETWORK, QUAD_BATTERY, QUAD_TRAY, QUAD_TRAY_SHADOW, QUAD_MORE_PLATE, QUAD_MORE, QUAD_MORE_SHADOW, QUAD_STRIP_LINE];
-        let ranges = [(QUAD_TRAY_PLATE, QUAD_TRAY_PLATE + MAX_INLINE), (QUAD_TRAY_ICON, QUAD_TRAY_ICON + MAX_INLINE)];
+        let fixed_quads = [
+            QUAD_LOGO,
+            QUAD_BELL,
+            QUAD_LOGO_SHADOW,
+            QUAD_BELL_SHADOW,
+            QUAD_VOLUME,
+            QUAD_NETWORK,
+            QUAD_BATTERY,
+            QUAD_TRAY,
+            QUAD_TRAY_SHADOW,
+            QUAD_MORE_PLATE,
+            QUAD_MORE,
+            QUAD_MORE_SHADOW,
+            QUAD_STRIP_LINE,
+        ];
+        let ranges = [
+            (QUAD_TRAY_PLATE, QUAD_TRAY_PLATE + MAX_INLINE),
+            (QUAD_TRAY_ICON, QUAD_TRAY_ICON + MAX_INLINE),
+        ];
         for s in fixed_quads {
             assert!(ranges.iter().all(|(a, b)| s < *a || s >= *b), "quad {s}");
         }
-        assert!(ranges[0].1 <= ranges[1].0, "the plates and the pictures do not overlap");
-        const { assert!(IMAGE_MORE != IMAGE_TRAY && IMAGE_TRAY_ICON > IMAGE_MORE, "the images of the icons come after the fixed ones") };
+        assert!(
+            ranges[0].1 <= ranges[1].0,
+            "the plates and the pictures do not overlap"
+        );
+        const {
+            assert!(
+                IMAGE_MORE != IMAGE_TRAY && IMAGE_TRAY_ICON > IMAGE_MORE,
+                "the images of the icons come after the fixed ones"
+            )
+        };
         // The popover's pin button numbers its slots from 900: clear of ours too.
         const { assert!(QUAD_TRAY_ICON + MAX_INLINE < 900) };
     }
@@ -1537,8 +2087,20 @@ mod tests {
         for (i, a) in glyph_slots.iter().enumerate() {
             assert!(glyph_slots[i + 1..].iter().all(|b| a != b));
         }
-        assert!(ITEMS.contains(&Item::Volume) && ITEMS.contains(&Item::Network) && ITEMS.contains(&Item::Battery) && ITEMS.contains(&Item::Tray));
-        let images = [IMAGE_LOGO, IMAGE_BELL, IMAGE_VOLUME, IMAGE_NETWORK, IMAGE_BATTERY, IMAGE_TRAY];
+        assert!(
+            ITEMS.contains(&Item::Volume)
+                && ITEMS.contains(&Item::Network)
+                && ITEMS.contains(&Item::Battery)
+                && ITEMS.contains(&Item::Tray)
+        );
+        let images = [
+            IMAGE_LOGO,
+            IMAGE_BELL,
+            IMAGE_VOLUME,
+            IMAGE_NETWORK,
+            IMAGE_BATTERY,
+            IMAGE_TRAY,
+        ];
         for (i, a) in images.iter().enumerate() {
             assert!(images[i + 1..].iter().all(|b| a != b));
         }
@@ -1551,46 +2113,110 @@ mod tests {
     #[test]
     fn an_element_with_its_own_plate_takes_the_glass_scheme_and_the_others_keep_the_wallpaper() {
         // Light glass (scheme 1) over a dark wallpaper (light ink): the wallpaper asks for light text, the glass for dark.
-        let glass = Look { scheme: 1.0, opacity: 0.7, ..Look::default() };
+        let glass = Look {
+            scheme: 1.0,
+            opacity: 0.7,
+            ..Look::default()
+        };
         let wallpaper = Some(Ink::Light);
         let none = ItemBackground::default();
-        let clock = ItemBackground { clock: true, ..none };
-        let at = |item, look: &Look, full, b: &ItemBackground, pct| ink_of(item, look, wallpaper, full, b, pct);
+        let clock = ItemBackground {
+            clock: true,
+            ..none
+        };
+        let at = |item, look: &Look, full, b: &ItemBackground, pct| {
+            ink_of(item, look, wallpaper, full, b, pct)
+        };
         for item in ITEMS {
-            assert_eq!(at(item, &glass, false, &none, 70), Ink::Light, "{item:?}: no glass, the wallpaper decides");
-            assert_eq!(at(item, &glass, true, &none, 70), Ink::Dark, "{item:?}: the whole strip decides for everything");
+            assert_eq!(
+                at(item, &glass, false, &none, 70),
+                Ink::Light,
+                "{item:?}: no glass, the wallpaper decides"
+            );
+            assert_eq!(
+                at(item, &glass, true, &none, 70),
+                Ink::Dark,
+                "{item:?}: the whole strip decides for everything"
+            );
         }
         for item in ITEMS {
-            let want = if item == Item::Clock { Ink::Dark } else { Ink::Light };
-            assert_eq!(at(item, &glass, false, &clock, 70), want, "{item:?}: only the plated element follows the glass");
+            let want = if item == Item::Clock {
+                Ink::Dark
+            } else {
+                Ink::Light
+            };
+            assert_eq!(
+                at(item, &glass, false, &clock, 70),
+                want,
+                "{item:?}: only the plated element follows the glass"
+            );
         }
         // Every toggle maps to its own element.
-        let b = ItemBackground { windows: true, app: true, tray: true, volume: true, network: true, battery: true, bell: true, clock: false };
+        let b = ItemBackground {
+            windows: true,
+            app: true,
+            tray: true,
+            volume: true,
+            network: true,
+            battery: true,
+            bell: true,
+            clock: false,
+        };
         for item in ITEMS {
-            let want = if item == Item::Clock { Ink::Light } else { Ink::Dark };
+            let want = if item == Item::Clock {
+                Ink::Light
+            } else {
+                Ink::Dark
+            };
             assert_eq!(at(item, &glass, false, &b, 70), want, "{item:?}");
         }
         // The same rule as the strip's: a faint glass leaves the text to the wallpaper, 0 % has no plate at all, the tint
         // (transparency off) is opaque, and high contrast follows its window colour.
-        let faint = Look { opacity: 0.2, ..glass };
+        let faint = Look {
+            opacity: 0.2,
+            ..glass
+        };
         assert_eq!(at(Item::Clock, &faint, false, &clock, 20), Ink::Light);
         assert_eq!(at(Item::Clock, &glass, false, &clock, 0), Ink::Light);
-        assert_eq!(at(Item::Clock, &Look { opacity: 0.1, paint: Paint::Tint, ..glass }, false, &clock, 10), Ink::Dark);
-        let hc = Look { paint: Paint::HighContrast([1.0; 3]), scheme: 0.0, ..glass };
+        assert_eq!(
+            at(
+                Item::Clock,
+                &Look {
+                    opacity: 0.1,
+                    paint: Paint::Tint,
+                    ..glass
+                },
+                false,
+                &clock,
+                10
+            ),
+            Ink::Dark
+        );
+        let hc = Look {
+            paint: Paint::HighContrast([1.0; 3]),
+            scheme: 0.0,
+            ..glass
+        };
         assert_eq!(at(Item::Clock, &hc, false, &none, 70), Ink::Dark);
     }
 
     #[test]
     fn the_status_items_start_hidden() {
         let s = Status::default();
-        assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
+        assert!(
+            s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none()
+        );
         assert!(TopBars::new().status == s);
     }
 
     #[test]
     fn the_messages_of_the_top_bar_are_recognised() {
         assert!(owns_message(WM_APP_CLOCK, 0) && owns_message(WM_APP_WALLPAPER, WALLPAPER_READ));
-        assert!(owns_message(WM_TIMER, TIMER_CLOCK) && owns_message(WM_TIMER, TIMER_START) && owns_message(WM_TIMER, TIMER_WALLPAPER));
+        assert!(
+            owns_message(WM_TIMER, TIMER_CLOCK)
+                && owns_message(WM_TIMER, TIMER_START)
+                && owns_message(WM_TIMER, TIMER_WALLPAPER)
+        );
         assert!(owns_message(WM_TIMER, TIMER_TRAY_DWELL));
         assert!(!owns_message(WM_TIMER, 1) && !owns_message(WM_TIMER, 2));
         assert!(!owns_message(msgs::WM_APP_SYSTEM, TIMER_CLOCK));
@@ -1598,14 +2224,29 @@ mod tests {
 
     #[test]
     fn the_ids_do_not_clash_with_the_skeleton_or_the_dock() {
-        for taken in [msgs::WM_APP_ABN, msgs::WM_APP_APPBAR, msgs::WM_APP_MONITORS, msgs::WM_APP_FULLSCREEN, msgs::WM_APP_QUIT, msgs::WM_APP_SYSTEM, msgs::WM_APP_TASKBAR, msgs::WM_APP_RESTART] {
+        for taken in [
+            msgs::WM_APP_ABN,
+            msgs::WM_APP_APPBAR,
+            msgs::WM_APP_MONITORS,
+            msgs::WM_APP_FULLSCREEN,
+            msgs::WM_APP_QUIT,
+            msgs::WM_APP_SYSTEM,
+            msgs::WM_APP_TASKBAR,
+            msgs::WM_APP_RESTART,
+        ] {
             assert!(taken != WM_APP_CLOCK && taken != WM_APP_WALLPAPER);
         }
         let own = [WM_APP_CLOCK, WM_APP_WALLPAPER];
         assert_ne!(own[0], own[1]);
         assert!(!crate::dock::wm::owns(WM_APP_CLOCK) && !crate::dock::wm::owns(WM_APP_WALLPAPER));
-        for taken in [msgs::TIMER_RELAYOUT, msgs::TIMER_FULLSCREEN_RESTORE, crate::dock::wm::TIMER_STARTING] {
-            assert!(![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER, TIMER_TRAY_DWELL].contains(&taken));
+        for taken in [
+            msgs::TIMER_RELAYOUT,
+            msgs::TIMER_FULLSCREEN_RESTORE,
+            crate::dock::wm::TIMER_STARTING,
+        ] {
+            assert!(
+                ![TIMER_CLOCK, TIMER_START, TIMER_WALLPAPER, TIMER_TRAY_DWELL].contains(&taken)
+            );
         }
     }
 

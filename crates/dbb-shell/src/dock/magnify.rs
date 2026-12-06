@@ -35,9 +35,18 @@ pub fn target(effect: HoverEffect, hovered: bool, magnified: f32) -> f32 {
 /// The pose for the animated value `a`.
 pub fn pose(effect: HoverEffect, a: f32, lift_px: f32) -> Pose {
     match effect {
-        HoverEffect::Magnify => Pose { scale: a, ..Pose::REST },
-        HoverEffect::Grow => Pose { visual: a, ..Pose::REST },
-        HoverEffect::Lift => Pose { lift: (a - 1.0) * lift_px, ..Pose::REST },
+        HoverEffect::Magnify => Pose {
+            scale: a,
+            ..Pose::REST
+        },
+        HoverEffect::Grow => Pose {
+            visual: a,
+            ..Pose::REST
+        },
+        HoverEffect::Lift => Pose {
+            lift: (a - 1.0) * lift_px,
+            ..Pose::REST
+        },
         HoverEffect::None => Pose::REST,
     }
 }
@@ -45,12 +54,20 @@ pub fn pose(effect: HoverEffect, a: f32, lift_px: f32) -> Pose {
 /// Rest centres of the slots, from the centre of the glass at rest.
 fn rest_centres(p: &Params, kinds: &[Kind]) -> Vec<f32> {
     let r = layout::rest(p, kinds);
-    (0..kinds.len()).map(|i| r.centre(i) - r.total / 2.0).collect()
+    (0..kinds.len())
+        .map(|i| r.centre(i) - r.total / 2.0)
+        .collect()
 }
 
 fn scales_for(mg: &Magnify, kinds: &[Kind], centres: &[f32], u: f32, out: &mut Vec<f32>) {
     out.clear();
-    out.extend(kinds.iter().zip(centres).map(|(k, c)| if *k == Kind::Icon { mg.scale(u - c) } else { 1.0 }));
+    out.extend(kinds.iter().zip(centres).map(|(k, c)| {
+        if *k == Kind::Icon {
+            mg.scale(u - c)
+        } else {
+            1.0
+        }
+    }));
 }
 
 /// Where the rest-space point `u` (from the glass centre) is when the scales are `scales`: between two slot centres it
@@ -80,7 +97,11 @@ pub fn target_scales(p: &Params, kinds: &[Kind], mg: &Magnify, dx: f32, out: &mu
     let mut scales = Vec::with_capacity(kinds.len());
     // At most half the growth of the whole dock separates a point's rest and magnified positions.
     let widest = {
-        scales.extend(kinds.iter().map(|k| if *k == Kind::Icon { mg.max_scale } else { 1.0 }));
+        scales.extend(
+            kinds
+                .iter()
+                .map(|k| if *k == Kind::Icon { mg.max_scale } else { 1.0 }),
+        );
         slots.fill_scales(p, kinds, &scales);
         slots.total
     };
@@ -155,7 +176,13 @@ mod tests {
     use dbb_config::Dock;
 
     fn params() -> Params {
-        Params::new(&Dock { padding_px: 12, ..Dock::default() }, 96)
+        Params::new(
+            &Dock {
+                padding_px: 12,
+                ..Dock::default()
+            },
+            96,
+        )
     }
 
     fn mg(p: &Params) -> Magnify {
@@ -174,9 +201,27 @@ mod tests {
 
     #[test]
     fn the_effects_map_the_animated_value_to_a_pose() {
-        assert_eq!(pose(HoverEffect::Magnify, 1.4, 3.0), Pose { scale: 1.4, ..Pose::REST });
-        assert_eq!(pose(HoverEffect::Grow, 1.08, 3.0), Pose { visual: 1.08, ..Pose::REST });
-        assert_eq!(pose(HoverEffect::Lift, 2.0, 3.0), Pose { lift: 3.0, ..Pose::REST });
+        assert_eq!(
+            pose(HoverEffect::Magnify, 1.4, 3.0),
+            Pose {
+                scale: 1.4,
+                ..Pose::REST
+            }
+        );
+        assert_eq!(
+            pose(HoverEffect::Grow, 1.08, 3.0),
+            Pose {
+                visual: 1.08,
+                ..Pose::REST
+            }
+        );
+        assert_eq!(
+            pose(HoverEffect::Lift, 2.0, 3.0),
+            Pose {
+                lift: 3.0,
+                ..Pose::REST
+            }
+        );
         assert_eq!(pose(HoverEffect::None, 9.0, 3.0), Pose::REST);
         assert_eq!(target(HoverEffect::Grow, true, 1.5), 1.08);
         assert_eq!(target(HoverEffect::Grow, false, 1.5), 1.0);
@@ -190,11 +235,22 @@ mod tests {
         let p = params();
         let k = icons(7);
         let s = scales(&p, &k, 0.0);
-        assert!((s[3] - 1.6).abs() < 1e-3, "the middle icon gets the full amount");
+        assert!(
+            (s[3] - 1.6).abs() < 1e-3,
+            "the middle icon gets the full amount"
+        );
         for i in 0..3 {
-            assert!((s[i] - s[6 - i]).abs() < 1e-3, "symmetric falloff at {i}: {} vs {}", s[i], s[6 - i]);
+            assert!(
+                (s[i] - s[6 - i]).abs() < 1e-3,
+                "symmetric falloff at {i}: {} vs {}",
+                s[i],
+                s[6 - i]
+            );
         }
-        assert!(s[3] > s[2] && s[2] > s[1] && s[1] >= s[0], "falls with the distance: {s:?}");
+        assert!(
+            s[3] > s[2] && s[2] > s[1] && s[1] >= s[0],
+            "falls with the distance: {s:?}"
+        );
     }
 
     #[test]
@@ -220,12 +276,26 @@ mod tests {
             let mut sc = Vec::new();
             target_scales(&p, &k, &m, dx, &mut sc);
             let mut f = layout::Frame::default();
-            let poses: Vec<Pose> = sc.iter().map(|s| Pose { scale: *s, ..Pose::REST }).collect();
+            let poses: Vec<Pose> = sc
+                .iter()
+                .map(|s| Pose {
+                    scale: *s,
+                    ..Pose::REST
+                })
+                .collect();
             layout::frame_into(&mut f, &p, &k, &poses, 0.0, 0.0);
             let (l, r) = f.cell[target];
-            assert!(dx >= l && dx <= r, "icon {target}: cursor {dx} outside its cell {l}..{r}");
+            assert!(
+                dx >= l && dx <= r,
+                "icon {target}: cursor {dx} outside its cell {l}..{r}"
+            );
             // And it is the biggest icon.
-            assert!(sc.iter().enumerate().all(|(i, s)| i == target || *s <= sc[target] + 1e-3), "{sc:?}");
+            assert!(
+                sc.iter()
+                    .enumerate()
+                    .all(|(i, s)| i == target || *s <= sc[target] + 1e-3),
+                "{sc:?}"
+            );
         }
     }
 
@@ -267,7 +337,10 @@ mod tests {
         let k = icons(7);
         let m = mg(&p);
         let widest = max_width(&p, &k, &m);
-        assert!(widest > 464.0 && widest < 464.0 + 7.0 * 56.0 * 0.6, "{widest}");
+        assert!(
+            widest > 464.0 && widest < 464.0 + 7.0 * 56.0 * 0.6,
+            "{widest}"
+        );
         let mut s = Slots::default();
         for dx in (-300..=300).step_by(7) {
             let mut sc = Vec::new();

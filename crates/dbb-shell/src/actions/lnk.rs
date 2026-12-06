@@ -8,7 +8,9 @@
 //! Explorer, packaged apps) has no `target`; packaged apps carry their AUMID in the property store.
 
 /// `System.AppUserModel.ID`: format id {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, property 5.
-const AUMID_FMTID: [u8; 16] = [0x55, 0x28, 0x4C, 0x9F, 0x79, 0x9F, 0x39, 0x4B, 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3];
+const AUMID_FMTID: [u8; 16] = [
+    0x55, 0x28, 0x4C, 0x9F, 0x79, 0x9F, 0x39, 0x4B, 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3,
+];
 const AUMID_PID: u32 = 5;
 const PROPERTY_STORE_VERSION: u32 = 0x5350_5331; // "1SPS"
 const VT_LPWSTR: u16 = 0x1F;
@@ -47,17 +49,27 @@ pub struct ParsedLink {
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        b.get(at..at.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        b.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// A zero-terminated UTF-16 string starting at `at` and ending before `end`.
 fn utf16z(b: &[u8], at: usize, end: usize) -> Option<String> {
     let bytes = b.get(at..end.min(b.len()))?;
-    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&u| u != 0)
+        .collect();
     Some(String::from_utf16_lossy(&units))
 }
 
@@ -85,7 +97,10 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
 
     if flags & FLAG_ID_LIST != 0 {
         let len = u16_at(b, pos)? as usize;
-        let runs = b.get(pos + 2..pos + 2 + len).map(text_runs).unwrap_or_default();
+        let runs = b
+            .get(pos + 2..pos + 2 + len)
+            .map(text_runs)
+            .unwrap_or_default();
         out.list_file = last_lnk_name(&runs);
         out.list_aumid = packaged_aumid(&runs);
         pos += 2 + len;
@@ -100,11 +115,22 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
 
     // String data, in this order; each is a u16 character count and then the characters.
     let mut strings: [Option<String>; 5] = Default::default();
-    for (i, flag) in [FLAG_NAME, FLAG_RELATIVE_PATH, FLAG_WORKING_DIR, FLAG_ARGUMENTS, FLAG_ICON_LOCATION].into_iter().enumerate() {
+    for (i, flag) in [
+        FLAG_NAME,
+        FLAG_RELATIVE_PATH,
+        FLAG_WORKING_DIR,
+        FLAG_ARGUMENTS,
+        FLAG_ICON_LOCATION,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if flags & flag == 0 {
             continue;
         }
-        let Some(count) = u16_at(b, pos) else { return Some(out) };
+        let Some(count) = u16_at(b, pos) else {
+            return Some(out);
+        };
         let count = count as usize;
         pos += 2;
         let text = if unicode {
@@ -113,7 +139,9 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
             pos = end;
             t
         } else {
-            let t = b.get(pos..pos + count).map(|s| s.iter().map(|&c| c as char).collect::<String>());
+            let t = b
+                .get(pos..pos + count)
+                .map(|s| s.iter().map(|&c| c as char).collect::<String>());
             pos += count;
             t
         };
@@ -129,11 +157,14 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
         if size < 4 {
             break;
         }
-        let Some(block) = b.get(pos..pos + size) else { break };
+        let Some(block) = b.get(pos..pos + size) else {
+            break;
+        };
         match u32_at(block, 4) {
             Some(BLOCK_ENVIRONMENT) if out.target.is_none() => {
                 // TargetUnicode: 260 UTF-16 units at offset 268 (TargetAnsi: 260 bytes at 8).
-                out.target = non_empty(utf16z(block, 268, 268 + 520)).or_else(|| non_empty(ansiz(block.get(..268)?, 8)));
+                out.target = non_empty(utf16z(block, 268, 268 + 520))
+                    .or_else(|| non_empty(ansiz(block.get(..268)?, 8)));
             }
             Some(BLOCK_PROPERTY_STORE) => {
                 if let Some(id) = block.get(8..).and_then(aumid_of_store) {
@@ -153,7 +184,9 @@ pub fn parse(b: &[u8]) -> Option<ParsedLink> {
 fn text_runs(list: &[u8]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for parity in 0..2 {
-        let Some(bytes) = list.get(parity..) else { continue };
+        let Some(bytes) = list.get(parity..) else {
+            continue;
+        };
         let mut run: Vec<u16> = Vec::new();
         let mut start = 0usize;
         let mut flush = |run: &mut Vec<u16>, start: usize| {
@@ -194,11 +227,21 @@ fn packaged_aumid(runs: &[(usize, String)]) -> Option<String> {
     let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     runs.iter().find_map(|(_, t)| {
         let bang = t.find('!')?;
-        let head: String = t[..bang].chars().rev().take_while(|&c| word(c)).collect::<Vec<_>>().into_iter().rev().collect();
+        let head: String = t[..bang]
+            .chars()
+            .rev()
+            .take_while(|&c| word(c))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         let tail: String = t[bang + 1..].chars().take_while(|&c| word(c)).collect();
         let (name, hash) = head.rsplit_once('_')?;
-        (!name.is_empty() && hash.len() == 13 && hash.chars().all(|c| c.is_ascii_alphanumeric()) && !tail.is_empty())
-            .then(|| format!("{head}!{tail}"))
+        (!name.is_empty()
+            && hash.len() == 13
+            && hash.chars().all(|c| c.is_ascii_alphanumeric())
+            && !tail.is_empty())
+        .then(|| format!("{head}!{tail}"))
     })
 }
 
@@ -214,9 +257,23 @@ fn link_info_path(info: &[u8]) -> Option<String> {
     let (base, suffix) = if header_size >= 0x24 {
         let base_u = u32_at(info, 28)? as usize;
         let suffix_u = u32_at(info, 32)? as usize;
-        (utf16z(info, base_u, info.len())?, if suffix_u == 0 { String::new() } else { utf16z(info, suffix_u, info.len())? })
+        (
+            utf16z(info, base_u, info.len())?,
+            if suffix_u == 0 {
+                String::new()
+            } else {
+                utf16z(info, suffix_u, info.len())?
+            },
+        )
     } else {
-        (ansiz(info, base_at)?, if suffix_at == 0 { String::new() } else { ansiz(info, suffix_at)? })
+        (
+            ansiz(info, base_at)?,
+            if suffix_at == 0 {
+                String::new()
+            } else {
+                ansiz(info, suffix_at)?
+            },
+        )
     };
     Some(format!("{base}{suffix}"))
 }
@@ -231,7 +288,9 @@ fn aumid_of_store(store: &[u8]) -> Option<String> {
         }
         let storage = store.get(pos..pos.checked_add(size)?)?;
         pos += size;
-        if u32_at(storage, 4) != Some(PROPERTY_STORE_VERSION) || storage.get(8..24) != Some(&AUMID_FMTID[..]) {
+        if u32_at(storage, 4) != Some(PROPERTY_STORE_VERSION)
+            || storage.get(8..24) != Some(&AUMID_FMTID[..])
+        {
             // Other storages, including the named-property one (entries laid out differently), hold no AUMID.
             continue;
         }
@@ -312,7 +371,10 @@ pub(crate) mod tests {
     }
 
     fn utf16z_bytes(s: &str) -> Vec<u8> {
-        s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(|u| u.to_le_bytes())
+            .collect()
     }
 
     fn string_data(s: &str, out: &mut Vec<u8>) {
@@ -443,7 +505,10 @@ pub(crate) mod tests {
         }
         .build();
         let link = parse(&bytes).unwrap();
-        assert_eq!(link.target.as_deref(), Some(r"C:\Program Files\Spotify\Spotify.exe"));
+        assert_eq!(
+            link.target.as_deref(),
+            Some(r"C:\Program Files\Spotify\Spotify.exe")
+        );
         assert_eq!(link.args.as_deref(), Some("--profile Work"));
         assert_eq!(link.aumid.as_deref(), Some("Spotify.Desktop"));
     }
@@ -451,45 +516,105 @@ pub(crate) mod tests {
     #[test]
     fn the_file_name_in_the_id_list_is_found_at_any_alignment() {
         // Stray text units in front of a name stay (a name that ends the text is what callers compare).
-        for file in ["Steam.lnk", r"UserPinned\TaskBar\Spotify.LNK", "Discord Canary.lnk"] {
-            let bytes = LinkBuilder { id_list: true, id_file: Some(file), ..Default::default() }.build();
+        for file in [
+            "Steam.lnk",
+            r"UserPinned\TaskBar\Spotify.LNK",
+            "Discord Canary.lnk",
+        ] {
+            let bytes = LinkBuilder {
+                id_list: true,
+                id_file: Some(file),
+                ..Default::default()
+            }
+            .build();
             let want = file.rsplit('\\').next().unwrap();
-            assert_eq!(parse(&bytes).unwrap().list_file.as_deref(), Some(want), "{file}");
+            assert_eq!(
+                parse(&bytes).unwrap().list_file.as_deref(),
+                Some(want),
+                "{file}"
+            );
         }
         // A packaged app's AUMID is text in the list too; a stray printable unit before it is cut off by the name rules.
         for (text, want) in [
-            ("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc", Some("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc")),
-            ("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")),
+            (
+                "TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc",
+                Some("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"),
+            ),
+            (
+                "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+                Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            ),
             ("Valve.Steam.Client", None),
             ("Pkg_short!App", None),
             ("C:\\Program Files\\WindowsApps\\x", None),
         ] {
-            let bytes = LinkBuilder { id_list: true, id_file: Some(text), ..Default::default() }.build();
+            let bytes = LinkBuilder {
+                id_list: true,
+                id_file: Some(text),
+                ..Default::default()
+            }
+            .build();
             assert_eq!(parse(&bytes).unwrap().list_aumid.as_deref(), want, "{text}");
         }
         // No text, or text that is no link: none.
-        assert_eq!(parse(&LinkBuilder { id_list: true, ..Default::default() }.build()).unwrap().list_file, None);
-        let bytes = LinkBuilder { id_list: true, id_file: Some("readme.txt"), ..Default::default() }.build();
+        assert_eq!(
+            parse(
+                &LinkBuilder {
+                    id_list: true,
+                    ..Default::default()
+                }
+                .build()
+            )
+            .unwrap()
+            .list_file,
+            None
+        );
+        let bytes = LinkBuilder {
+            id_list: true,
+            id_file: Some("readme.txt"),
+            ..Default::default()
+        }
+        .build();
         assert_eq!(parse(&bytes).unwrap().list_file, None);
     }
 
     #[test]
     fn ansi_link_info_without_unicode_variant() {
-        let bytes = LinkBuilder { local_path: Some(r"C:\Tools\a.exe"), ..Default::default() }.build();
-        assert_eq!(parse(&bytes).unwrap().target.as_deref(), Some(r"C:\Tools\a.exe"));
+        let bytes = LinkBuilder {
+            local_path: Some(r"C:\Tools\a.exe"),
+            ..Default::default()
+        }
+        .build();
+        assert_eq!(
+            parse(&bytes).unwrap().target.as_deref(),
+            Some(r"C:\Tools\a.exe")
+        );
     }
 
     #[test]
     fn packaged_app_has_an_aumid_and_no_target() {
-        let bytes = LinkBuilder { id_list: true, aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), ..Default::default() }.build();
+        let bytes = LinkBuilder {
+            id_list: true,
+            aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            ..Default::default()
+        }
+        .build();
         let link = parse(&bytes).unwrap();
         assert_eq!(link.target, None);
-        assert_eq!(link.aumid.as_deref(), Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"));
+        assert_eq!(
+            link.aumid.as_deref(),
+            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
+        );
     }
 
     #[test]
     fn environment_block_is_the_fallback_target() {
-        let bytes = LinkBuilder { env_target: Some(r"%WINDIR%\explorer.exe"), name: Some("Files"), ..Default::default() }.build();
+        let bytes = LinkBuilder {
+            env_target: Some(r"%WINDIR%\explorer.exe"),
+            name: Some("Files"),
+            ..Default::default()
+        }
+        .build();
         let link = parse(&bytes).unwrap();
         assert_eq!(link.target.as_deref(), Some(r"%WINDIR%\explorer.exe"));
         assert_eq!(link.name.as_deref(), Some("Files"));
@@ -498,8 +623,21 @@ pub(crate) mod tests {
     #[test]
     fn rubbish_and_truncated_input_do_not_panic() {
         assert_eq!(parse(&[]), None);
-        assert_eq!(parse(b"not a link at all, nothing to see here, move along please, thank you very much"), None);
-        let full = LinkBuilder { id_list: true, local_path: Some(r"C:\a\b.exe"), unicode_info: true, args: Some("x"), aumid: Some("id"), ..Default::default() }.build();
+        assert_eq!(
+            parse(
+                b"not a link at all, nothing to see here, move along please, thank you very much"
+            ),
+            None
+        );
+        let full = LinkBuilder {
+            id_list: true,
+            local_path: Some(r"C:\a\b.exe"),
+            unicode_info: true,
+            args: Some("x"),
+            aumid: Some("id"),
+            ..Default::default()
+        }
+        .build();
         for n in 0..full.len() {
             let _ = parse(&full[..n]);
         }
@@ -508,7 +646,10 @@ pub(crate) mod tests {
     #[test]
     fn expand_env_replaces_known_names_only() {
         let look = |n: &str| (n == "WINDIR").then(|| r"C:\Windows".to_string());
-        assert_eq!(expand_env(r"%WINDIR%\explorer.exe", look), r"C:\Windows\explorer.exe");
+        assert_eq!(
+            expand_env(r"%WINDIR%\explorer.exe", look),
+            r"C:\Windows\explorer.exe"
+        );
         assert_eq!(expand_env(r"%NOPE%\x 100%", look), r"%NOPE%\x 100%");
         assert_eq!(expand_env("%%", look), "%%");
     }

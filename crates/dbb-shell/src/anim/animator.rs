@@ -22,8 +22,8 @@ use dbb_win::frame_clock::{Frame, FrameClock};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use super::curves::{
-    bounce_height, Curve, Spring, PRESS_DURATION, PRESS_SCALE, SLIDE_DURATION, SPRING_DAMPING_RATIO,
-    SPRING_STIFFNESS,
+    bounce_height, Curve, Spring, PRESS_DURATION, PRESS_SCALE, SLIDE_DURATION,
+    SPRING_DAMPING_RATIO, SPRING_STIFFNESS,
 };
 
 /// 100 ns units per second.
@@ -61,10 +61,20 @@ pub struct AnimId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anim {
     /// `from` to `to` over `duration` along `curve`.
-    Tween { from: Option<f32>, to: f32, duration: Duration, curve: Curve },
+    Tween {
+        from: Option<f32>,
+        to: f32,
+        duration: Duration,
+        curve: Curve,
+    },
     /// A damped spring toward `to`. Restarting a running spring keeps its velocity, so a target that
     /// follows the cursor stays smooth.
-    Spring { from: Option<f32>, to: f32, stiffness: f32, damping_ratio: f32 },
+    Spring {
+        from: Option<f32>,
+        to: f32,
+        stiffness: f32,
+        damping_ratio: f32,
+    },
     /// The launch bounce: the value is the height of the hop, 0 to 1, and 0 at rest. `hops`: how many
     /// 0.8 s hops, or `None` to repeat until `cancel`.
     Bounce { hops: Option<u32> },
@@ -73,12 +83,22 @@ pub enum Anim {
 impl Anim {
     /// Tween to `to` from the current value.
     pub fn tween_to(to: f32, duration: Duration, curve: Curve) -> Self {
-        Anim::Tween { from: None, to, duration, curve }
+        Anim::Tween {
+            from: None,
+            to,
+            duration,
+            curve,
+        }
     }
 
     /// The slide of the dock between monitors: `from` to `to` in 200 ms, ease-out.
     pub fn slide(from: f32, to: f32) -> Self {
-        Anim::Tween { from: Some(from), to, duration: SLIDE_DURATION, curve: Curve::EaseOut }
+        Anim::Tween {
+            from: Some(from),
+            to,
+            duration: SLIDE_DURATION,
+            curve: Curve::EaseOut,
+        }
     }
 
     /// Press: to 92 % while the button is down, back to 100 % on release.
@@ -89,7 +109,12 @@ impl Anim {
 
     /// The follow of a magnified icon toward `to` (default stiffness and damping).
     pub fn follow(to: f32) -> Self {
-        Anim::Spring { from: None, to, stiffness: SPRING_STIFFNESS, damping_ratio: SPRING_DAMPING_RATIO }
+        Anim::Spring {
+            from: None,
+            to,
+            stiffness: SPRING_STIFFNESS,
+            damping_ratio: SPRING_DAMPING_RATIO,
+        }
     }
 
     /// The bounce of an app that is starting, until it is cancelled.
@@ -100,9 +125,21 @@ impl Anim {
 
 #[derive(Clone, Copy, Debug)]
 enum Run {
-    Tween { from: f32, to: f32, duration: i64, curve: Curve, start: Option<i64> },
-    Spring { spring: Spring, last: Option<i64> },
-    Bounce { hops: Option<u32>, start: Option<i64> },
+    Tween {
+        from: f32,
+        to: f32,
+        duration: i64,
+        curve: Curve,
+        start: Option<i64>,
+    },
+    Spring {
+        spring: Spring,
+        last: Option<i64>,
+    },
+    Bounce {
+        hops: Option<u32>,
+        start: Option<i64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,7 +161,13 @@ pub struct Animator<C: ClockControl> {
 
 impl<C: ClockControl> Animator<C> {
     pub fn new(clock: C) -> Self {
-        Self { clock, slots: HashMap::new(), running: 0, held: false, enabled: true }
+        Self {
+            clock,
+            slots: HashMap::new(),
+            running: 0,
+            held: false,
+            enabled: true,
+        }
     }
 
     pub fn clock(&self) -> &C {
@@ -175,23 +218,45 @@ impl<C: ClockControl> Animator<C> {
         let previous = self.slots.get(&id).copied();
         let current = previous.map(|s| s.value);
         let run = match anim {
-            Anim::Tween { from, to, duration, curve } => {
+            Anim::Tween {
+                from,
+                to,
+                duration,
+                curve,
+            } => {
                 let from = from.or(current).unwrap_or(to);
                 let duration = units(duration);
                 if duration <= 0 || (from - to).abs() < 1e-6 {
                     self.finish(id, to);
                     return false;
                 }
-                Run::Tween { from, to, duration, curve, start: None }
+                Run::Tween {
+                    from,
+                    to,
+                    duration,
+                    curve,
+                    start: None,
+                }
             }
-            Anim::Spring { from, to, stiffness, damping_ratio } => {
+            Anim::Spring {
+                from,
+                to,
+                stiffness,
+                damping_ratio,
+            } => {
                 let from = from.or(current).unwrap_or(to);
                 // A running spring keeps its velocity and its clock.
                 let (velocity, last) = match previous.and_then(|s| s.run) {
                     Some(Run::Spring { spring, last }) => (spring.velocity, last),
                     _ => (0.0, None),
                 };
-                let spring = Spring { value: from, velocity, target: to, stiffness, damping_ratio };
+                let spring = Spring {
+                    value: from,
+                    velocity,
+                    target: to,
+                    stiffness,
+                    damping_ratio,
+                };
                 if spring.is_settled() {
                     self.finish(id, to);
                     return false;
@@ -216,7 +281,13 @@ impl<C: ClockControl> Animator<C> {
             Run::Bounce { .. } => 0.0,
         };
         let was_running = previous.is_some_and(|s| s.run.is_some());
-        self.slots.insert(id, Slot { value, run: Some(run) });
+        self.slots.insert(
+            id,
+            Slot {
+                value,
+                run: Some(run),
+            },
+        );
         if !was_running {
             self.running += 1;
         }
@@ -267,7 +338,10 @@ impl<C: ClockControl> Animator<C> {
 
     /// Sets `id` to a final `value` with no run (and ends the one that ran).
     fn finish(&mut self, id: AnimId, value: f32) {
-        let was_running = self.slots.insert(id, Slot { value, run: None }).is_some_and(|s| s.run.is_some());
+        let was_running = self
+            .slots
+            .insert(id, Slot { value, run: None })
+            .is_some_and(|s| s.run.is_some());
         if was_running {
             self.running -= 1;
             self.sync_clock();
@@ -310,7 +384,13 @@ fn end_value(run: &Run) -> f32 {
 /// The value of `run` at `now`, and whether it is finished (then the value is its end value).
 fn advance(run: &mut Run, now: i64) -> (f32, bool) {
     match run {
-        Run::Tween { from, to, duration, curve, start } => {
+        Run::Tween {
+            from,
+            to,
+            duration,
+            curve,
+            start,
+        } => {
             let start = *start.get_or_insert(now);
             let elapsed = now - start;
             if elapsed >= *duration {
@@ -392,14 +472,22 @@ mod tests {
     /// The clock runs exactly while the set is non-empty.
     fn assert_synced(a: &Animator<FakeClock>) {
         assert_eq!(a.clock().running(), a.is_animating());
-        assert!(a.clock().holds.get() <= 1, "the animator holds the clock once");
+        assert!(
+            a.clock().holds.get() <= 1,
+            "the animator holds the clock once"
+        );
     }
 
     const A: AnimId = AnimId(1);
     const B: AnimId = AnimId(2);
 
     fn tween(from: f32, to: f32, ms: u64) -> Anim {
-        Anim::Tween { from: Some(from), to, duration: Duration::from_millis(ms), curve: Curve::Linear }
+        Anim::Tween {
+            from: Some(from),
+            to,
+            duration: Duration::from_millis(ms),
+            curve: Curve::Linear,
+        }
     }
 
     #[test]
@@ -548,7 +636,15 @@ mod tests {
         let mut a = animator();
         a.start(A, tween(0.0, 10.0, 100));
         a.start(B, Anim::bounce());
-        a.start(AnimId(3), Anim::Spring { from: Some(1.0), to: 1.6, stiffness: 900.0, damping_ratio: 1.0 });
+        a.start(
+            AnimId(3),
+            Anim::Spring {
+                from: Some(1.0),
+                to: 1.6,
+                stiffness: 900.0,
+                damping_ratio: 1.0,
+            },
+        );
         a.on_frame(0);
         a.on_frame(20 * MS);
         assert!(a.set_enabled(false));
@@ -568,7 +664,15 @@ mod tests {
     #[test]
     fn a_spring_follows_a_moving_target_and_settles() {
         let mut a = animator();
-        a.start(A, Anim::Spring { from: Some(1.0), to: 1.6, stiffness: 900.0, damping_ratio: 1.0 });
+        a.start(
+            A,
+            Anim::Spring {
+                from: Some(1.0),
+                to: 1.6,
+                stiffness: 900.0,
+                damping_ratio: 1.0,
+            },
+        );
         let mut now = 0;
         a.on_frame(now);
         let mut last = 1.0;
@@ -631,7 +735,15 @@ mod tests {
     #[test]
     fn a_frame_time_that_goes_back_changes_nothing() {
         let mut a = animator();
-        a.start(A, Anim::Spring { from: Some(0.0), to: 1.0, stiffness: 900.0, damping_ratio: 1.0 });
+        a.start(
+            A,
+            Anim::Spring {
+                from: Some(0.0),
+                to: 1.0,
+                stiffness: 900.0,
+                damping_ratio: 1.0,
+            },
+        );
         a.on_frame(1_000 * MS);
         a.on_frame(1_016 * MS);
         let v = a.value(A).unwrap();
@@ -643,7 +755,14 @@ mod tests {
     fn the_frame_message_acks_first_and_reads_the_target() {
         let mut a = animator();
         a.start(A, tween(0.0, 10.0, 100));
-        let frame = |target| Frame { target, period: FRAME, from_timeout: false }.to_message();
+        let frame = |target| {
+            Frame {
+                target,
+                period: FRAME,
+                from_timeout: false,
+            }
+            .to_message()
+        };
         let (w, l) = frame(7_000_000);
         assert!(a.on_frame_message(w, l));
         assert_eq!(a.clock().acks.get(), 1);
@@ -652,7 +771,12 @@ mod tests {
         assert_eq!(a.clock().acks.get(), 2);
         assert_eq!(a.value(A), Some(10.0));
         // A timeout frame is a frame like any other.
-        let (w, l) = Frame { target: 8_000_000, period: FRAME, from_timeout: true }.to_message();
+        let (w, l) = Frame {
+            target: 8_000_000,
+            period: FRAME,
+            from_timeout: true,
+        }
+        .to_message();
         assert!(!a.on_frame_message(w, l));
     }
 
@@ -661,15 +785,28 @@ mod tests {
         let mut a = animator();
         a.start(A, tween(0.0, 10.0, 100));
         a.clock().stale.set(true);
-        let frame = |target| Frame { target, period: FRAME, from_timeout: false }.to_message();
+        let frame = |target| {
+            Frame {
+                target,
+                period: FRAME,
+                from_timeout: false,
+            }
+            .to_message()
+        };
         let (w, l) = frame(7_000_000 + 100 * MS);
         // The stale frame is acknowledged and nothing advances: it does not even start the tween's clock.
-        assert!(a.on_frame_message(w, l), "still animating: nothing was drawn");
+        assert!(
+            a.on_frame_message(w, l),
+            "still animating: nothing was drawn"
+        );
         assert_eq!(a.clock().acks.get(), 1);
         a.clock().stale.set(false);
         let (w0, l0) = frame(7_000_000);
         assert!(a.on_frame_message(w0, l0));
-        assert!(!a.on_frame_message(w, l), "the real frame at +100 ms ends it");
+        assert!(
+            !a.on_frame_message(w, l),
+            "the real frame at +100 ms ends it"
+        );
         assert_eq!(a.value(A), Some(10.0));
     }
 
