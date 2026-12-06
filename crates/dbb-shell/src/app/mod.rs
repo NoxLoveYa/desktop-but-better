@@ -110,6 +110,7 @@ pub enum DevPopover {
     Network,
     Battery,
     Tray,
+    Media,
 }
 
 impl DevPopover {
@@ -121,6 +122,7 @@ impl DevPopover {
             "network" => Some(Self::Network),
             "battery" => Some(Self::Battery),
             "tray" => Some(Self::Tray),
+            "media" => Some(Self::Media),
             _ => None,
         }
     }

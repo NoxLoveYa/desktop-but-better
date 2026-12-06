@@ -1,0 +1,193 @@
+//! What is playing: the model the top bar's media item and the popover read (`docs/media-player.md`).
+//!
+//! The system's media sessions come from `dbb_win::media` (a worker that blocks until a player reports something). This
+//! module is the UI thread's side of it:
+//!
+//! ```text
+//! select.rs     the rule that picks the shown session (3): pick, newest playing, last played, system current;
+//!               the grace of a session that left and of a title that went empty
+//! timeline.rs   the extrapolated position, the popover's tick interval, m:ss text
+//! source.rs     the app behind a session: name and icon (4.6)
+//! ```
+//!
+//! # Flow
+//!
+//! `dbb_win::media`'s worker posts `WM_APP_MEDIA` ([`crate::msgs::post_media`]) when a field the UI shows changed. The
+//! app's handler calls [`update`], which reads the state, runs the rule, tells the worker which session is shown
+//! (`set_shown`) and says whether anything visible changed and when a grace ends ([`Update::wake_in`]: one one-shot timer,
+//! `TIMER_MEDIA_GRACE`). The bar item and an open popover then read [`view`], [`others`] and [`source_of`]. Nothing runs in
+//! between: no timer, no polling.
+//!
+//! **For the bar item and the popover**: read with [`view`], [`others`] and [`source_of`]; act with [`command`],
+//! [`command_for`] and [`pick`]; tell the worker what you need with [`set_cover_px`] (the bar's and the popover's cover boxes
+//! in physical pixels; without it no cover is read) and [`set_timeline_wanted`] (while the popover is open and visible).
+//! All of them return at once. UI thread only (the state is thread-local).
+
+// The bar item (P5) and the popover (P6) are the callers.
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+
+use dbb_config::Settings;
+
+pub mod select;
+pub mod source;
+pub mod timeline;
+
+#[allow(unused_imports)] // what P5 and P6 read of a session, so they need no `dbb_win` path
+pub use dbb_win::media::{
+    Command, Controls, Cover, Image, Repeat, Session, State, Status, Timeline,
+};
+pub use select::View;
+pub use source::{RunningApp, Source};
+
+use select::Chooser;
+use source::Sources;
+
+/// Whether the media service runs until `top_bar.media` exists.
+pub const MEDIA_ENABLED_DEFAULT: bool = true;
+
+/// `top_bar.media` is on (docs/media-player.md 7): the worker runs and the item and the popover exist.
+// TODO(feat-keys): read top_bar.media
+pub fn media_enabled(_settings: &Settings) -> bool {
+    MEDIA_ENABLED_DEFAULT
+}
+
+/// What the UI thread keeps of the media state.
+#[derive(Default)]
+struct Media {
+    chooser: Chooser,
+    /// The state of the last [`update`] (what [`others`] ranks).
+    state: State,
+    sources: Sources,
+    /// The last id given to the worker's `set_shown` (`None` before the first call).
+    sent: Option<Option<u64>>,
+}
+
+thread_local! {
+    static MEDIA: RefCell<Media> = RefCell::new(Media::default());
+}
+
+/// What [`update`] found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Update {
+    /// Something the bar item or the popover shows changed.
+    pub changed: bool,
+    /// Milliseconds until a grace ends: arm the one-shot `TIMER_MEDIA_GRACE` and call [`update`] when it fires.
+    pub wake_in: Option<u32>,
+}
+
+/// What [`Media::update`] decided, for the caller to carry out.
+struct Outcome {
+    update: Update,
+    /// The id for the worker's `set_shown`, when it differs from the last one given.
+    shown: Option<Option<u64>>,
+}
+
+impl Media {
+    /// Applies `state` (the worker's, or empty while it is unavailable) at time `now`, with the window model's `apps`.
+    fn update(&mut self, state: State, apps: Vec<RunningApp>, now: u64) -> Outcome {
+        let step = self.chooser.update(&state, now);
+        self.state = state;
+        let mut changed = step.changed | self.sources.set_apps(apps);
+        changed |= self.sources.take_ready();
+        // Ask for every player's name now, so it is there when a row or the item first draws it.
+        for s in &self.state.sessions {
+            self.sources.source(&s.aumid);
+        }
+        let live = self.chooser.live_id();
+        let shown = (self.sent != Some(live)).then_some(live);
+        self.sent = Some(live);
+        Outcome {
+            update: Update {
+                changed,
+                wake_in: step.wake_in.map(|ms| ms.min(u64::from(u32::MAX)) as u32),
+            },
+            shown,
+        }
+    }
+}
+
+/// Starts the media service: its changes post `WM_APP_MEDIA`. Harmless when it runs already.
+pub fn start() {
+    if let Err(e) = dbb_win::media::start(crate::msgs::post_media) {
+        log::warn!("media: {e}");
+    }
+}
+
+/// Stops the media service and forgets what it published (the setting went off, or the UI leaves).
+pub fn stop() {
+    dbb_win::media::stop();
+    MEDIA.with(|m| *m.borrow_mut() = Media::default());
+}
+
+/// The explorer restarted or the session was unlocked: the worker asks for the manager again when it has none.
+pub fn refresh() {
+    dbb_win::media::refresh();
+}
+
+/// Reads the worker's state and applies the rule. `apps`: the running apps of the window model (for the source match).
+pub fn update(apps: Vec<RunningApp>) -> Update {
+    let state = dbb_win::media::state();
+    let state = if state.available {
+        state
+    } else {
+        State::default()
+    };
+    let out = MEDIA.with(|m| m.borrow_mut().update(state, apps, dbb_win::media::now_ms()));
+    if let Some(id) = out.shown {
+        dbb_win::media::set_shown(id);
+    }
+    out.update
+}
+
+/// What is shown now; `None`: no item (nothing plays or was played, or the service is off or unavailable).
+pub fn view() -> Option<View> {
+    MEDIA.with(|m| m.borrow().chooser.view())
+}
+
+/// The other players for the popover's list, best first, at most four.
+pub fn others() -> Vec<Session> {
+    MEDIA.with(|m| {
+        let m = m.borrow();
+        m.chooser.others(&m.state)
+    })
+}
+
+/// The name and icon of the app behind `aumid`.
+pub fn source_of(aumid: &str) -> Source {
+    MEDIA.with(|m| m.borrow_mut().sources.source(aumid))
+}
+
+/// The user picked player `id` in the popover: it is shown while the pick holds (`docs/media-player.md` 3). Posts the
+/// message that makes the app apply it.
+pub fn pick(id: u64) {
+    MEDIA.with(|m| m.borrow_mut().chooser.pick(id, dbb_win::media::now_ms()));
+    crate::msgs::post_media();
+}
+
+/// `command` on the shown session; nothing while it has left (the grace) or nothing is shown.
+pub fn command(command: Command) {
+    if let Some(id) = MEDIA.with(|m| m.borrow().chooser.live_id()) {
+        dbb_win::media::command(id, command);
+    }
+}
+
+/// `command` on session `id` (a row of "Other players": its play/pause, without picking it).
+pub fn command_for(id: u64, command: Command) {
+    dbb_win::media::command(id, command);
+}
+
+/// `true` while the shown session's timeline is wanted: the popover is open, or pinned and visible.
+pub fn set_timeline_wanted(wanted: bool) {
+    dbb_win::media::set_timeline_wanted(wanted);
+}
+
+/// The cover boxes in physical pixels: `small` for the bar and the popover's rows, `big` for the popover's large cover
+/// (`None` while it is closed).
+pub fn set_cover_px(small: Option<u32>, big: Option<u32>) {
+    dbb_win::media::set_cover_px(small, big);
+}
+
+#[cfg(test)]
+mod tests;

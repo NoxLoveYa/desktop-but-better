@@ -124,6 +124,8 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
             let (gen, event) = (wp.0 as u64, lp.0 as u32);
             with_app(tag, move |a| a.on_tray_host(gen, event))
         }
+        // What is playing changed (`dbb_win::media`'s worker, a resolved source name, or the user's pick of a player).
+        msgs::WM_APP_MEDIA => with_app(tag, |a| a.on_media()),
         // The effective power mode changed (`dbb_win::power`'s callback).
         msgs::WM_APP_BATTERY => with_app(tag, |a| {
             msgs::take_battery();
@@ -169,6 +171,8 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         refraction_triggers::WM_WTSSESSION_CHANGE => {
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();
+                // The media service asks for its manager again when it had none (a channel send, no wait).
+                crate::media::refresh();
                 // An animated wallpaper has moved on while locked, and a capture that failed there is tried again.
                 post_wallpaper_changed();
             }
@@ -193,6 +197,7 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
         WM_TIMER if wp.0 == TIMER_WARM_DEADLINE => with_app(tag, |a| a.on_warm_deadline()),
+        WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
         WM_APP_REVEAL => {

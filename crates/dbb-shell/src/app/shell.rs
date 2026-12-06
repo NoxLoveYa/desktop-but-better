@@ -67,6 +67,8 @@ impl App {
         }
         self.dock_message(dock_wm::TASKBAR, WPARAM(0), LPARAM(0));
         self.layout_all();
+        // The media service may have lost its manager with the shell: it asks again (a channel send).
+        crate::media::refresh();
     }
 
     pub(super) fn on_fullscreen(&mut self) {
@@ -310,6 +312,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.network") {
             self.sync_network();
+        }
+        if keys.iter().any(|k| k == "top_bar.media") {
+            self.sync_media();
         }
         if keys.iter().any(|k| k == "top_bar.battery") {
             self.sync_battery();

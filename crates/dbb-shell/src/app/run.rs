@@ -63,6 +63,7 @@ impl App {
         crate::volume::stop();
         crate::network::stop();
         crate::battery::stop();
+        crate::media::stop();
         // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo. A host that
         // did not end in time leaves the guard at 1, so the guard tells the apps when this process is gone.
         if crate::tray::shutdown() {
@@ -214,6 +215,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_network();
         a.sync_battery();
         a.sync_tray();
+        a.sync_media();
     });
     if let Some(secs) = run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

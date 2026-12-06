@@ -19,6 +19,7 @@ mod fullscreen;
 mod glass_window;
 mod guard;
 mod logger;
+mod media;
 mod memtrace;
 mod menu;
 mod menus;
@@ -97,7 +98,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
         if pin {
             let kind = app::DevPopover::parse(&value)
-                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network, battery or tray"))?;
+                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network, battery, tray or media"))?;
             if !dev.pin_popovers.contains(&kind) {
                 dev.pin_popovers.push(kind);
             }
@@ -112,7 +113,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         } else if arg == "--open-popover" {
             dev.open_popover = Some(
                 app::DevPopover::parse(&value)
-                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery or tray"))?,
+                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery, tray or media"))?,
             );
         } else if arg == "--sim-cursor" {
             dev.sim_cursor =
