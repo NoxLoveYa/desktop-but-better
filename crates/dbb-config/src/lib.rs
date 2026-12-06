@@ -9,6 +9,7 @@
 //! warning.
 
 mod json;
+pub mod preset;
 mod store;
 
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};

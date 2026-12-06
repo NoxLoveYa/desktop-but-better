@@ -1,0 +1,107 @@
+use super::*;
+use crate::preset::tree::flatten;
+use crate::{to_value, HoverEffect, Pin, Settings};
+
+/// The keys of part 1 of the spec. A branch that has not got them yet lists them in `PRESET_KEYS` all the same.
+const PART_1: [&str; 12] = [
+    "glass.blur",
+    "glass.refraction",
+    "dock.corner_radius",
+    "dock.indicator_style",
+    "dock.indicator_color",
+    "dock.magnify_spread",
+    "dock.bounce",
+    "clock.date_format",
+    "motion.animations",
+    "motion.speed",
+    "accent.color",
+    "accent.highlights",
+];
+
+fn leaf_keys(s: &Settings) -> Vec<String> {
+    flatten(&to_value(s)).into_iter().map(|(k, _)| k).collect()
+}
+
+/// Settings with every list and per-monitor entry filled in, so a leaf cannot hide behind an empty value.
+fn busy() -> Settings {
+    let mut s = Settings::default();
+    s.dock.pinned.push(Pin {
+        path: Some("C:\\a.exe".into()),
+        ..Pin::default()
+    });
+    s.dock.windows_pins.push("x".into());
+    s.dock.unpinned.push("y".into());
+    s.dock.hover_effect = HoverEffect::Lift;
+    s.top_bar.tray_expanded.set("\\\\.\\DISPLAY1", true);
+    s
+}
+
+#[test]
+fn every_leaf_is_in_exactly_one_list() {
+    for s in [Settings::default(), busy()] {
+        for key in leaf_keys(&s) {
+            let n = usize::from(PRESET_KEYS.contains(&key.as_str()))
+                + usize::from(LOCAL_KEYS.contains(&key.as_str()));
+            assert_eq!(
+                n, 1,
+                "{key} must be in exactly one of PRESET_KEYS and LOCAL_KEYS"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_listed_key_exists_or_waits_for_part_1() {
+    let leaves = leaf_keys(&Settings::default());
+    for key in PRESET_KEYS.iter().chain(LOCAL_KEYS) {
+        assert!(
+            leaves.iter().any(|l| l == key) || PART_1.contains(key),
+            "{key} is listed but the settings have no such key"
+        );
+    }
+}
+
+#[test]
+fn lists_have_no_duplicates_and_do_not_overlap() {
+    let mut all: Vec<&str> = PRESET_KEYS.iter().chain(LOCAL_KEYS).copied().collect();
+    let n = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), n);
+}
+
+#[test]
+fn the_excluded_set_is_the_one_of_the_spec() {
+    let mut local = LOCAL_KEYS.to_vec();
+    local.sort_unstable();
+    let mut spec = vec![
+        "version",
+        "glass.mode",
+        "top_bar.enabled",
+        "top_bar.tray",
+        "top_bar.tray_expanded",
+        "dock.enabled",
+        "dock.monitor",
+        "dock.pinned",
+        "dock.pins_imported",
+        "dock.windows_pins",
+        "dock.unpinned",
+        "monitors",
+        "start_at_signin",
+    ];
+    spec.sort_unstable();
+    assert_eq!(local, spec);
+}
+
+#[test]
+fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
+    for key in PART_1 {
+        assert!(is_preset_key(key), "{key}");
+    }
+    for part in [
+        "windows", "app", "clock", "tray", "volume", "network", "battery", "bell",
+    ] {
+        assert!(is_preset_key(&format!("top_bar.item_background.{part}")));
+    }
+    assert!(is_local_key("dock.pinned") && !is_local_key("dock.icon_px"));
+}
