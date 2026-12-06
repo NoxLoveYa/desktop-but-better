@@ -10,12 +10,14 @@
 use dbb_win::backdrop::{fullscreen, windows_set, FullscreenWatcher};
 use windows::Win32::{
     Foundation::HWND,
+    Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
     System::Threading::GetCurrentProcessId,
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, GWL_EXSTYLE, GWL_STYLE},
 };
 
 use crate::apps::Model;
 use crate::bar::Rect;
+use crate::dock::dodge;
 use crate::monitors::MonitorDesc;
 use crate::msgs;
 
@@ -103,12 +105,27 @@ pub enum Focus {
     /// It says nothing about any monitor: no foreground window for a moment, a window of ours (a bar, a menu, a popover),
     /// the Alt+Tab or Task View host, or a window that is gone. Every monitor keeps its own front window.
     Keep,
-    /// No app window has the focus: the desktop, the Start menu or another shell surface, a minimised, hidden or cloaked
-    /// window. Every monitor keeps its own front window.
+    /// No app window has the focus: the desktop or the taskbar, a minimised, hidden or cloaked window. Every monitor keeps
+    /// its own front window.
     Clear,
+    /// A shell surface that belongs to one monitor has the focus (Start, search, the quick settings, the input switcher,
+    /// the tray overflow, see [`SURFACE_CLASSES`]): that monitor is not fullscreen while the surface is up, so its bars
+    /// come back over the game; every other monitor keeps its own front window. The `HMONITOR` as an integer, like
+    /// `MonitorDesc::handle`.
+    Shell(isize),
     /// An app window has the focus.
     App(Candidate),
 }
+
+/// Classes of the shell surfaces that open on a monitor over the apps ([`Focus::Shell`]). The desktop and the taskbars
+/// ("Progman", "WorkerW", "Shell_TrayWnd") are not among them: they stay [`Focus::Clear`].
+const SURFACE_CLASSES: [&str; 5] = [
+    "Windows.UI.Core.CoreWindow",
+    "ControlCenterWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "NotifyIconOverflowWindow",
+    "Shell_InputSwitchTopLevelWindow",
+];
 
 /// Does the window whose frame is `frame` sit on `monitor`? By its centre, so a fullscreen window whose frame is a pixel
 /// larger than its monitor is not taken for a window of the next one.
@@ -122,10 +139,18 @@ fn is_on(frame: Rect, monitor: Rect) -> bool {
 /// else `front`, the last active app window there. So a game that covers a monitor stays fullscreen while the focus is on
 /// another one (a click on a bar of the first monitor, our menu or popover, a window on the other monitor): its bars do
 /// not come back over the game. `front` is read only when the focus does not decide.
-pub fn judge(focus: Focus, front: impl FnOnce() -> Option<Candidate>, monitor: Rect) -> bool {
+///
+/// `handle` is the monitor's `HMONITOR`, for [`Focus::Shell`]: a shell surface on this monitor says it is not fullscreen
+/// (Start over a game brings the bars of that monitor back); on another monitor it says nothing.
+///
+/// A focused window that covers this monitor decides first, so one that spans two monitors makes both fullscreen; one
+/// that does not cover it but is on it (by its centre) says it is not; a window of another monitor leaves it to `front`.
+pub fn judge(focus: Focus, front: impl FnOnce() -> Option<Candidate>, monitor: Rect, handle: isize) -> bool {
     let covers = |c: &Candidate| fullscreen::is_fullscreen_window(c.frame, monitor, c.style, c.ex_style);
     match focus {
-        Focus::App(c) if is_on(c.frame, monitor) => covers(&c),
+        Focus::App(c) if covers(&c) => true,
+        Focus::App(c) if is_on(c.frame, monitor) => false,
+        Focus::Shell(h) if h == handle => false,
         _ => front().is_some_and(|c| covers(&c)),
     }
 }
@@ -156,8 +181,21 @@ fn read_focus() -> Focus {
     // SAFETY: plain query on a handle that may have gone away.
     unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
     // SAFETY: no preconditions.
-    if pid == unsafe { GetCurrentProcessId() } || fullscreen::is_task_switcher_class(&windows_set::class_name(fg.0 as isize)) {
+    let class = windows_set::class_name(fg.0 as isize);
+    if pid == unsafe { GetCurrentProcessId() } || fullscreen::is_task_switcher_class(&class) {
         return Focus::Keep;
+    }
+    if SURFACE_CLASSES.contains(&class.as_str()) {
+        // SAFETY: plain window queries on a handle that may have gone away (they then fail).
+        let on_screen = dbb_win::window::is_visible(fg) && !unsafe { IsIconic(fg) }.as_bool() && !dbb_win::window::is_cloaked(fg);
+        if on_screen {
+            // The monitor the system puts the window on, not its frame centre: Start's host is a big window that is not
+            // always centred on the monitor it opened on.
+            // SAFETY: no preconditions.
+            let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+            return Focus::Shell(monitor.0 as isize);
+        }
+        return Focus::Clear;
     }
     match candidate_of(fg.0 as isize) {
         Some(c) => Focus::App(c),
@@ -174,11 +212,38 @@ fn front_of(windows: &[isize]) -> Option<Candidate> {
     windows.iter().find_map(|&h| candidate_of(h))
 }
 
-/// For each of `monitors`, whether a fullscreen app runs on it now. `model`: the apps model, which knows the front window of
-/// a monitor the focus is not on; without it only the foreground window can tell.
+/// What one foreground event reads: the focus and the front window of each monitor, once. The fullscreen rule
+/// ([`Reading::judge`]) and the auto-hiding docks ([`Reading::behind`], `dock::dodge`) both use it, so the windows of a
+/// monitor are not read twice.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    focus: Focus,
+    /// The front window of each monitor, in the order of the monitors read.
+    fronts: Vec<Option<Candidate>>,
+}
+
+impl Reading {
+    /// Reads the foreground window and the front window of each of `monitors` now. `model`: the apps model, which knows
+    /// the front window of a monitor the focus is not on; without it only the foreground window can tell.
+    pub fn read(monitors: &[MonitorDesc], model: Option<&Model>) -> Self {
+        let fronts = monitors.iter().map(|m| model.and_then(|model| front_of(&model.windows_on(&m.device)))).collect();
+        Reading { focus: read_focus(), fronts }
+    }
+
+    /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.
+    pub fn judge(&self, monitors: &[MonitorDesc]) -> Vec<bool> {
+        monitors.iter().zip(&self.fronts).map(|(m, front)| judge(self.focus, || *front, m.rect, m.handle)).collect()
+    }
+
+    /// The front window of each monitor that has one, for `dock::dodge`.
+    pub fn behind(&self, monitors: &[MonitorDesc]) -> Vec<dodge::Behind> {
+        monitors.iter().zip(&self.fronts).filter_map(|(m, front)| front.map(|c| dodge::Behind { monitor: m.rect, frame: c.frame })).collect()
+    }
+}
+
+/// For each of `monitors`, whether a fullscreen app runs on it now (one [`Reading`]).
 pub fn evaluate(monitors: &[MonitorDesc], model: Option<&Model>) -> Vec<bool> {
-    let focus = read_focus();
-    monitors.iter().map(|m| judge(focus, || model.and_then(|model| front_of(&model.windows_on(&m.device))), m.rect)).collect()
+    Reading::read(monitors, model).judge(monitors)
 }
 
 /// One `FullscreenWatcher` (a WinEvent hook thread, asleep while idle) for all monitors: it hears the foreground
@@ -278,9 +343,19 @@ mod tests {
     fn browser(frame: Rect) -> Candidate {
         Candidate { frame, style: WS_OVERLAPPEDWINDOW.0, ex_style: 0 }
     }
+    /// The `HMONITOR`s of the test monitors.
+    const A_HANDLE: isize = 1;
+    const B_HANDLE: isize = 2;
+    fn handle_of(monitor: Rect) -> isize {
+        if monitor == A {
+            A_HANDLE
+        } else {
+            B_HANDLE
+        }
+    }
     /// What the rule says for `monitor` with the focus `focus` and the front window `front` of that monitor.
     fn says(focus: Focus, front: Option<Candidate>, monitor: Rect) -> bool {
-        judge(focus, || front, monitor)
+        judge(focus, || front, monitor, handle_of(monitor))
     }
 
     #[test]
@@ -326,7 +401,42 @@ mod tests {
     #[test]
     fn the_front_is_not_read_when_the_focus_decides() {
         let on_b = Focus::App(browser(r(2800, 100, 4400, 1000)));
-        assert!(!judge(on_b, || panic!("the focus decides"), B));
+        assert!(!judge(on_b, || panic!("the focus decides"), B, B_HANDLE));
+        assert!(judge(Focus::App(game(B)), || panic!("the focus decides"), B, B_HANDLE));
+        assert!(!judge(Focus::Shell(B_HANDLE), || panic!("the focus decides"), B, B_HANDLE));
+    }
+
+    #[test]
+    fn start_on_the_game_monitor_brings_its_bars_back_and_leaves_the_other_games_alone() {
+        // Games on both monitors; Start opens on B.
+        let start_on_b = Focus::Shell(B_HANDLE);
+        assert!(!says(start_on_b, Some(game(B)), B), "B: Start is the front, not a game");
+        assert!(says(start_on_b, Some(game(A)), A), "A: its game still covers it");
+        // Start on A in the same situation.
+        let start_on_a = Focus::Shell(A_HANDLE);
+        assert!(!says(start_on_a, Some(game(A)), A));
+        assert!(says(start_on_a, Some(game(B)), B));
+    }
+
+    #[test]
+    fn start_on_the_other_monitor_changes_nothing_on_the_game_monitor() {
+        // The game is on B, A has a browser; Start opens on A.
+        let start_on_a = Focus::Shell(A_HANDLE);
+        assert!(says(start_on_a, Some(game(B)), B));
+        assert!(!says(start_on_a, Some(browser(r(200, 100, 1800, 1000))), A));
+        // No game on B: Start on A does not invent one.
+        assert!(!says(start_on_a, None, B));
+    }
+
+    #[test]
+    fn a_frame_over_two_monitors_is_fullscreen_on_both() {
+        let both = Focus::App(Candidate { frame: r(0, 0, 5120, 1440), style: WS_POPUP.0, ex_style: 0 });
+        assert!(says(both, None, A));
+        assert!(says(both, None, B));
+        // With a caption it is neither, and is on one of them by its centre only (5120 / 2 = 2560 is B's).
+        let framed = Focus::App(browser(r(0, 0, 5120, 1440)));
+        assert!(!says(framed, Some(game(A)), B), "centre on B: it decides for B");
+        assert!(says(framed, Some(game(A)), A), "centre not on A: A's own front decides");
     }
 
     #[test]

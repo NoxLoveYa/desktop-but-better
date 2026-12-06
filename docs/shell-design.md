@@ -331,11 +331,21 @@ minimised or cloaked, not ours, not a shell window, not click-through, has no `W
 cover the monitor (`dbb_win::backdrop::fullscreen::is_fullscreen_window`). The front window of a monitor is the one the
 auto-hiding dock reads (4.3, `dock::dodge`): the foreground window when its centre is on the monitor, else the window last
 active there (`Model::windows_on`, the first one that is on the screen). So a game on monitor B stays fullscreen while the
-focus is on monitor A, on one of our bars, menus or popovers, the desktop or the Start menu (owner, 2026-12-06: a click on
+focus is on monitor A, on one of our bars, menus or popovers, or the desktop (owner, 2026-12-06: a click on
 the tray chevron of the first monitor brought the bars of the second back over the game; log: `fullscreen app left` 1.7 s
 after it began, with the game still running). A normal window that has the focus on B itself, in front of the game, does
-bring B's bars back. Without the apps tracker only the foreground window decides. `fullscreen::judge` is the pure rule,
-`fullscreen::evaluate` reads it for every monitor in one pass (the foreground window once). Every layout or settings pass
+bring B's bars back. So does a **shell surface that opens on B** (`Focus::Shell`: Start and search, the quick settings,
+the input switcher, the tray overflow; classes `Windows.UI.Core.CoreWindow`, `ControlCenterWindow`,
+`TopLevelWindowForOverflowXamlIsland`, `NotifyIconOverflowWindow`, `Shell_InputSwitchTopLevelWindow`; owner decision,
+2026-12-06): its monitor is read with `MonitorFromWindow`, not the frame centre, and is not fullscreen while the surface
+has the focus; every other monitor keeps its own front window. The desktop and the taskbars (`Progman`, `WorkerW`,
+`Shell_TrayWnd`) say nothing about any monitor. A focused window that **covers** a monitor makes it fullscreen, so a
+borderless window spanning two monitors makes both fullscreen; one that does not cover a monitor but has its centre on
+it makes that monitor not fullscreen; a focused window whose centre is on another monitor leaves the monitor to its own
+front window (the order in `fullscreen::judge`). Without the apps tracker only the foreground window decides.
+`fullscreen::judge` is the pure rule; `fullscreen::Reading` reads the foreground window and the front window of every
+monitor once per event, and `on_foreground` hands that one reading to both the fullscreen rule and the auto-hiding docks
+(`dodge::read`). Every layout or settings pass
 (`layout_all`, `apply_settings`) ends with `apply_z_order` from the monitors' states, and the states change only through
 that rule, so a toggled tray row or a changed setting never puts a fullscreen monitor's bars back on top. Triggers: `EVENT_SYSTEM_FOREGROUND`, show/hide/destroy, minimise, cloak, move/size end, location change of the
 foreground window (the dock's WinEvent hook, 6.2), the window model's changes that post `WM_APP_FOREGROUND` (a window of any monitor closed, hidden, minimised or moved: a game that ends behind the focus is noticed there, the foreground hooks never hear it; `on_foreground` judges every monitor again and the hysteresis below applies) and `ABN_FULLSCREENAPP` (S1b: `lParam` 1 on open, 0 on close, 3 to 22 ms

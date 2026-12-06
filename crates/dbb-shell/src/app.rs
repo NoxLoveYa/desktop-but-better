@@ -1085,7 +1085,18 @@ impl App {
     /// Judges every monitor again by its front window (`fullscreen::evaluate`) and moves its state. `true`: a monitor got a
     /// fullscreen app (its bars must drop out of topmost; a monitor that lost one waits for the restore timer).
     fn judge_fullscreen(&mut self) -> bool {
-        let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        let reading = self.read_windows();
+        self.judge_fullscreen_with(&reading)
+    }
+
+    /// The foreground window and the front window of each monitor, read once (a handful of calls) for whoever needs them.
+    fn read_windows(&self) -> fullscreen::Reading {
+        fullscreen::Reading::read(&self.monitors, self.apps.as_ref().map(Tracker::model))
+    }
+
+    /// [`App::judge_fullscreen`] on a reading made by the caller.
+    fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
+        let now = reading.judge(&self.monitors);
         let (mut start_timer, mut hide) = (false, false);
         for (m, now) in self.monitors.iter().zip(now) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
@@ -1112,12 +1123,14 @@ impl App {
     /// was minimised is noticed here, the foreground hooks never hear of it.
     fn on_foreground(&mut self) {
         msgs::take_foreground();
-        if self.judge_fullscreen() {
+        // One read of the windows for both rules.
+        let reading = self.read_windows();
+        if self.judge_fullscreen_with(&reading) {
             self.apply_z_order();
             self.update_follow();
         }
         self.sync_start_open();
-        self.read_foreground();
+        self.read_foreground(&reading);
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
         // only by those messages.
         if msgs::take_foreground_settle() {
@@ -1140,24 +1153,23 @@ impl App {
     fn on_foreground_settle_timer(&mut self) {
         // SAFETY: our own window and timer id.
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE) };
-        self.read_foreground();
+        if !self.docks.is_empty() {
+            let reading = self.read_windows();
+            self.read_foreground(&reading);
+        }
     }
 
-    fn read_foreground(&mut self) {
-        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache. The read
-        // is a handful of calls (the foreground window, and the front window of each monitor from the apps model).
+    /// Hands the docks the front windows of `reading`.
+    fn read_foreground(&mut self, reading: &fullscreen::Reading) {
+        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
         if !self.docks.is_empty() {
-            let model = self.apps.as_ref().map(Tracker::model);
-            if model.is_none() {
+            if self.apps.is_none() {
                 // Without the tracker there is no front window for a monitor the focus is not on: a dock there is judged
                 // by the foreground window alone. Said once, not at every read.
                 static NO_TRACKER: std::sync::Once = std::sync::Once::new();
                 NO_TRACKER.call_once(|| log::warn!("dock cover: no window tracker; only the foreground window decides when a dock hides"));
             }
-            // Each monitor's windows in activation order: the reader takes the first one that is on the screen.
-            let monitors: Vec<(Rect, Vec<isize>)> =
-                self.monitors.iter().map(|m| (m.rect, model.map(|model| model.windows_on(&m.device)).unwrap_or_default())).collect();
-            self.dock_ui.set_front(&mut self.docks, dodge::read(&monitors));
+            self.dock_ui.set_front(&mut self.docks, dodge::read(reading.behind(&self.monitors)));
         }
     }
 
