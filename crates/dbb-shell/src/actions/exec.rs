@@ -232,12 +232,12 @@ fn new_window(aumid: Option<&str>, image: Option<&str>, fallback: &Launch) {
     let _com = Apartment::enter();
     match jumplist::find_new_window(aumid, image) {
         Some(task) if jumplist::run(&task) => {
-            log::info!("New window: jump list task {:?} started", task.title);
+            log::info!("New window: jump list task {} started", task.describe());
             return;
         }
         Some(task) => log::info!(
-            "New window: jump list task {:?} did not start, starting the app again",
-            task.title
+            "New window: jump list task {} did not start, starting the app again",
+            task.describe()
         ),
         None => log::info!("New window: no jump list task, starting the app again"),
     }

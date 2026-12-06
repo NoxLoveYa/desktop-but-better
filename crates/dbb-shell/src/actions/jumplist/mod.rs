@@ -12,7 +12,11 @@ mod pick;
 mod read;
 mod run;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 pub(super) use run::run;
 
@@ -29,6 +33,32 @@ pub(super) struct Task {
     pub(super) aumid: Option<String>,
 }
 
+impl Task {
+    /// The task for a log line: title, what it starts (path, else AUMID) and its arguments.
+    pub(super) fn describe(&self) -> String {
+        format!(
+            "{:?} (starts {:?}, args {:?})",
+            self.title,
+            self.path.as_deref().or(self.aumid.as_deref()).unwrap_or(""),
+            self.args.as_deref().unwrap_or("")
+        )
+    }
+}
+
+/// Logs at most once in this time why no task matched (a menu click is rare, but a broken match is the same every time).
+const NO_MATCH_LOG_EVERY: Duration = Duration::from_secs(10);
+
+fn may_log_no_match() -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if last.is_some_and(|t| now.duration_since(t) < NO_MATCH_LOG_EVERY) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 /// `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`.
 fn jump_list_dir() -> Option<PathBuf> {
     let appdata = super::process_env("APPDATA").filter(|a| !a.is_empty())?;
@@ -39,8 +69,17 @@ fn jump_list_dir() -> Option<PathBuf> {
 /// initialised on the calling thread. `None`: no task matches (the caller starts the app the old way).
 pub(super) fn find_new_window(aumid: Option<&str>, image: Option<&str>) -> Option<Task> {
     let tasks = read::tasks_in(&jump_list_dir()?);
-    pick::pick_new_window(&tasks, aumid, image, read::load_indirect).cloned()
+    let picked = pick::pick_new_window(&tasks, aumid, image, read::load_indirect).cloned();
+    if picked.is_none() && may_log_no_match() {
+        log::info!(
+            "New window: no jump list task for aumid {aumid:?}, image {image:?}: {}",
+            pick::explain_no_match(&tasks, aumid, image, read::load_indirect)
+        );
+    }
+    picked
 }
 
+#[cfg(test)]
+mod diag;
 #[cfg(test)]
 mod tests;
