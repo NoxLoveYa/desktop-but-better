@@ -335,6 +335,8 @@ impl Pair {
 
     /// Destroys both windows. Call once, after everything that targets them is gone.
     pub fn destroy(&self) {
+        // The input window may still be tracked for its mouse leave: that never arrives now.
+        TRACKED.with(|t| t.borrow_mut().retain(|h| *h != self.input.0 as isize));
         // SAFETY: our windows, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.input);
