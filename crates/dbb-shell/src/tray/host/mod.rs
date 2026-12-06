@@ -20,8 +20,10 @@
 //!   ([`forward_plan`]).
 //! * **Order of the windows.** Apps look the taskbar up with `FindWindow`, which returns the first match in z-order. Our
 //!   window is topmost like explorer's and is put above it when the host starts, and again whenever the desktop reports a
-//!   z-order change (`EVENT_OBJECT_REORDER`, one hook on this thread, handled a few milliseconds later by one timer and
-//!   rate-limited), plus two one-shot checks after the broadcast. The wake-ups of the hook are counted ([`Counters`]).
+//!   z-order change that can matter: a reorder in **explorer's process** (`EVENT_OBJECT_REORDER` with `idProcess`, made
+//!   again when explorer restarts) or a foreground change (a click on the taskbar), handled a few milliseconds later by one
+//!   timer and rate-limited, plus two one-shot checks after the broadcast. Not every process's reorders: that woke the
+//!   thread about 130 times a second at idle. The wake-ups of the hooks are counted ([`Counters`]).
 //! * **Explorer restarts while we host.** `TaskbarCreated` reaches our window too: the window is raised at once, explorer's
 //!   window is looked up again, and one timer later the window is raised again and `TaskbarCreated` is posted once more to
 //!   the other programs (they re-added their icons to explorer's new taskbar first). It cannot loop: the broadcast skips this
@@ -211,8 +213,11 @@ pub struct Options {
 /// wake-ups per second as `tray-reorder`).
 #[derive(Debug, Default)]
 pub struct Counters {
-    /// Calls of the z-order hook: each one wakes the thread (the desktop's order changed, or another window's did).
+    /// Calls of the reorder hook (explorer's process only): each one wakes the thread (the desktop's order changed, or
+    /// another window's did).
     pub reorder_events: AtomicU32,
+    /// Calls of the foreground hook (every process): each one wakes the thread and arms the check.
+    pub foreground_events: AtomicU32,
     /// Of those, the ones that were the desktop's own (the only ones that arm the check).
     pub reorder_desktop: AtomicU32,
     /// `SetWindowPos` raises that were made.
@@ -363,7 +368,11 @@ struct State {
     /// The system asked whether the session may end (`WM_QUERYENDSESSION`): a `WM_ENDSESSION` after it is the system's.
     ending: bool,
     start: Instant,
+    /// The `EVENT_OBJECT_REORDER` hook, for explorer's process only, and the pid it listens to (0: no hook).
     reorder_hook: Option<HWINEVENTHOOK>,
+    reorder_pid: u32,
+    /// The `EVENT_SYSTEM_FOREGROUND` hook (every process).
+    foreground_hook: Option<HWINEVENTHOOK>,
 }
 
 thread_local! {
