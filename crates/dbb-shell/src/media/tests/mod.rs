@@ -182,6 +182,25 @@ fn the_bar_and_the_popover_share_one_small_cover_and_neither_clobbers_the_others
     assert_eq!(COVER_ASK.with(Cell::get).small(), Some(28));
 }
 
+#[test]
+fn an_app_that_only_starts_is_found_by_the_identities_of_its_launch() {
+    let id = AppId::from_path(r"c:\spotify\spotify.exe").unwrap();
+    let starting = AppInfo {
+        id: id.clone(),
+        windows: Vec::new(),
+        foreground: false,
+        attention: false,
+        starting: true,
+    };
+    set_apps(Vec::new(), vec![starting.clone()]);
+    assert_eq!(app_in(&[id]), Some(starting));
+    let other = AppId::from_path(r"c:\other.exe").unwrap();
+    assert_eq!(app_in(&[other]), None);
+    assert_eq!(app_in(&[]), None);
+    // Not running (no `Source::running`): `app_of` knows nothing of it.
+    assert_eq!(app_of(None), None);
+}
+
 impl Media {
     fn others_of_state(&self) -> Vec<Session> {
         self.chooser.others(&self.state)

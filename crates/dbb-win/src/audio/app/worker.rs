@@ -357,6 +357,9 @@ pub(super) fn worker(
                     Job::Target(t) => {
                         core.target = t;
                         core.rescan();
+                        // `start` cleared the level for the new app: whatever it reads now is published, also when it
+                        // equals the old app's.
+                        published = None;
                     }
                     Job::Rescan { device } => {
                         if device {

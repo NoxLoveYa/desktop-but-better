@@ -90,6 +90,22 @@ fn a_bar_without_a_session_asks_nothing_of_the_watcher() {
     assert!(t.volume_target.is_none());
 }
 
+#[test]
+fn turning_the_item_off_releases_the_bars_hold_on_the_watcher() {
+    use crate::media::volume::Target;
+    let mut t = TopBars::new();
+    t.volume_target = Some(Target {
+        aumid: "App.exe".into(),
+        image: None,
+        pid: None,
+    });
+    // `App::sync_media` takes the item again after the setting changed, with or without a change of the media model.
+    let mut off = Settings::default();
+    off.top_bar.media = false;
+    t.sync_media(&off);
+    assert!(t.volume_target.is_none(), "the Bar owner is released");
+}
+
 struct Fake;
 
 impl Measure for Fake {

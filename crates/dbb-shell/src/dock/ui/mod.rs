@@ -31,6 +31,7 @@ mod shared;
 mod slide;
 mod view;
 
+pub(crate) use shared::launch_done;
 use shared::{Drag, Label, Shared, Slide};
 
 use std::collections::HashSet;

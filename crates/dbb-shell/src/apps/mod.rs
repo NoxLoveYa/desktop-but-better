@@ -192,6 +192,7 @@ pub struct Delta {
 }
 
 impl Delta {
+    #[cfg(test)]
     pub fn any(self) -> bool {
         self.dock || self.front
     }

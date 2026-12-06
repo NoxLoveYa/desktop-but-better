@@ -4,7 +4,7 @@
 use super::rules::Clock;
 use crate::apps::click::{self, Button, ClickAction, ClickInput};
 use crate::apps::launch::{self, Source as LaunchSource, Target as AppTarget};
-use crate::apps::{pending, AppId, AppInfo};
+use crate::apps::{AppId, AppInfo};
 use crate::media::volume::{self, Level, Target as VolumeTarget};
 use crate::media::{self, Command, Session, Source, View};
 use dbb_config::MultiWindowClick;
@@ -80,7 +80,8 @@ pub enum Act {
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub read: fn() -> Option<Snap>,
-    pub act: fn(Act),
+    /// Does what the popover asks. `true`: an app was raised or started (`Act::Open` only), so it keeps the foreground.
+    pub act: fn(Act) -> bool,
     pub now: fn() -> Clock,
     pub shift: fn() -> bool,
 }
@@ -115,12 +116,12 @@ fn read_live() -> Option<Snap> {
     })
 }
 
-fn act_live(act: Act) {
+fn act_live(act: Act) -> bool {
     match act {
         Act::Command(c) => media::command(c),
         Act::CommandFor(id, c) => media::command_for(id, c),
         Act::Pick(id) => media::pick(id),
-        Act::Open { target, running } => open_app(target, running.as_ref()),
+        Act::Open { target, running } => return open_app(target, running.as_ref()),
         Act::Timeline(wanted) => media::set_timeline_wanted(wanted),
         Act::CoverPx(px) => media::set_big_cover_px(px),
         Act::Tick => crate::trace::media_tick(),
@@ -129,33 +130,42 @@ fn act_live(act: Act) {
         Act::SetVolume(v) => volume::set_volume(v),
         Act::SetMuted(m) => volume::set_muted(m),
     }
+    false
 }
 
 /// "Open <app>" is a left click on the app's dock icon (`apps::click`), read now from the window model: a window behind
 /// comes to the front, a minimised one is restored, an app without a window (not running, or hidden in the tray) is
 /// started the way the dock starts it: the shell starts the app, or hands the start to the instance that runs (packaged
 /// apps and single-instance apps raise their window), and its first new window comes to the front.
-fn open_app(target: AppTarget, running: Option<&AppId>) {
-    let app = media::app_of(running);
+/// `true` when it raised a window or started the app (the app takes the foreground); `false` when there was nothing to do.
+/// A start counts as launched in the dock's model like a dock click's (`launch_done`: the icon bounces, a second "Open"
+/// while the app starts is ignored).
+fn open_app(target: AppTarget, running: Option<&AppId>) -> bool {
+    // A running app by its id; one that only starts (no window yet, so not `running`) by what the launch shows up as.
+    let app = media::app_of(running).or_else(|| media::app_in(&target.app_ids()));
     let input = open_input(app.as_ref(), target.has_path());
     match open_action(&input) {
         ClickAction::Activate { hwnd, restore } => {
-            launch::activate(LaunchSource::Media, hwnd, restore)
+            launch::activate(LaunchSource::Media, hwnd, restore);
+            true
         }
         ClickAction::Launch => {
             launch::note(LaunchSource::Media, &format!("open: launch {target:?}"));
-            let ids = target.app_ids();
-            launch::run(&ClickAction::Launch, &target, move |done| {
-                if let Err(e) = done {
-                    log::warn!("media: open the player: {e}");
-                    pending::cancel(&ids);
-                }
-            });
+            let done = crate::dock::ui::launch_done(
+                target.app_id(),
+                crate::msgs::app_hwnd(),
+                target.app_ids(),
+            );
+            launch::run(&ClickAction::Launch, &target, done);
+            true
         }
-        other => launch::note(
-            LaunchSource::Media,
-            &format!("open: nothing to do ({other:?})"),
-        ),
+        other => {
+            launch::note(
+                LaunchSource::Media,
+                &format!("open: nothing to do ({other:?})"),
+            );
+            false
+        }
     }
 }
 

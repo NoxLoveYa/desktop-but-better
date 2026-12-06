@@ -26,10 +26,10 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW,
                 SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST,
                 IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
-                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                WM_CAPTURECHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+                WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -136,6 +136,12 @@ pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         }
         WM_MOUSELEAVE => {
             TRACKED.with(|t| t.borrow_mut().retain(|h| *h != hwnd.0 as isize));
+            post_input(((window << 32) | u64::from(msg)) as usize, 0);
+            LRESULT(0)
+        }
+        // The capture of a drag went elsewhere (or was released by us: the receiver then has nothing pressed). `lParam` is
+        // a window handle, not a position: the receiver gets 0.
+        WM_CAPTURECHANGED => {
             post_input(((window << 32) | u64::from(msg)) as usize, 0);
             LRESULT(0)
         }

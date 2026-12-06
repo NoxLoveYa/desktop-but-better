@@ -13,6 +13,9 @@ pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+/// `WM_CAPTURECHANGED`: the input window lost the mouse capture (to another window, or by its own `ReleaseCapture`). The
+/// input window forwards it with a zero `lParam` (the system's is a window handle).
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
 /// `WM_MOUSEWHEEL`: the input window forwards it with the wheel delta (a signed 16-bit value) in `lParam`, not the
 /// position the system sends: the item is the one the pointer is hovering.
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
@@ -32,6 +35,8 @@ pub enum Pointer {
     Up(Button, i32, i32),
     /// The wheel turned by this delta (120 per notch; positive: away from the user).
     Wheel(i32),
+    /// The capture was taken away: the held button's release will not reach us, the press ends (hover stays).
+    Cancel,
 }
 
 /// The pointer event of mouse message `msg` whose client position is packed in `lparam` (two signed 16-bit words, as
@@ -42,6 +47,7 @@ pub fn decode(msg: u32, lparam: isize) -> Option<Pointer> {
         WM_MOUSEWHEEL => Pointer::Wheel(x),
         WM_MOUSEMOVE => Pointer::Move(x, y),
         WM_MOUSELEAVE => Pointer::Leave,
+        WM_CAPTURECHANGED => Pointer::Cancel,
         WM_LBUTTONDOWN => Pointer::Down(Button::Left, x, y),
         WM_LBUTTONUP => Pointer::Up(Button::Left, x, y),
         WM_RBUTTONDOWN => Pointer::Down(Button::Right, x, y),
@@ -83,6 +89,8 @@ impl State {
             }
             // Leaving the window cancels a press: its button-up would not reach us (no capture).
             Pointer::Leave => *self = State::default(),
+            // The capture of a drag went to another window (or ended by our own release, when nothing is pressed any more).
+            Pointer::Cancel => self.pressed = None,
             // The wheel changes neither hover nor press; the hover is where the pointer was last seen on an item.
             Pointer::Wheel(delta) => out.wheel = self.hover.map(|item| (item, delta)),
             Pointer::Down(button, x, y) => {

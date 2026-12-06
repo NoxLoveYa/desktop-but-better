@@ -125,3 +125,29 @@ fn the_popover_gives_the_foreground_away_after_an_open_and_only_then() {
         "a transport button gives nothing"
     );
 }
+
+#[test]
+fn an_open_with_nothing_to_do_gives_the_user_their_window_back() {
+    set_opened(false);
+    let mut m = playing_alone();
+    let open = m.layout.open;
+    assert!(click(&mut m, open).close, "the popover still closes");
+    assert!(!m.gives_foreground(), "nothing was raised or started");
+    set_opened(true);
+}
+
+#[test]
+fn the_flag_is_only_of_one_close() {
+    // A pinned popover: the pin calls `kept_open` instead of closing.
+    let mut m = playing_alone();
+    let open = m.layout.open;
+    click(&mut m, open);
+    assert!(m.gives_foreground());
+    Pinnable::kept_open(&mut m);
+    assert!(!m.gives_foreground());
+    // A close ends it as well.
+    click(&mut m, open);
+    assert!(m.gives_foreground());
+    m.closed(CloseReason::Dismissed);
+    assert!(!m.gives_foreground());
+}

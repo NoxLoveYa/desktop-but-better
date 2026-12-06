@@ -48,7 +48,9 @@ impl App {
             self.sync_fronts();
             crate::trace::step("top bars");
         }
-        if delta.any() {
+        // Media reads the running apps and their windows (count, foreground, starting): the dock's view. A front app or title
+        // change alone (`delta.front`) changes none of it.
+        if delta.dock {
             self.sync_media_fronts();
         }
         // An open Alt+Tab overlay follows the windows.

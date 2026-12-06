@@ -187,6 +187,12 @@ pub fn app_of(running: Option<&AppId>) -> Option<AppInfo> {
     APPS.with(|a| a.borrow().iter().find(|app| &app.id == id).cloned())
 }
 
+/// The model's view of the app that one of `ids` names (the identities a launch shows up as), running or only starting
+/// (`AppInfo::starting`: launched by us, no window yet): a second "Open <app>" finds the start under way and leaves it.
+pub fn app_in(ids: &[AppId]) -> Option<AppInfo> {
+    APPS.with(|a| a.borrow().iter().find(|app| ids.contains(&app.id)).cloned())
+}
+
 /// The user picked player `id` in the popover: it is shown while the pick holds (`docs/media-player.md` 3). Posts the
 /// message that makes the app apply it.
 pub fn pick(id: u64) {
