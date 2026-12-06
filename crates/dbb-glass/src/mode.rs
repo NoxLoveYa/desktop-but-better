@@ -69,9 +69,16 @@ impl Inputs {
 /// Where the window stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Option B shows; no source exists.
     Dwm,
-    Starting { deadline: Instant },
+    /// The source runs and option B still shows.
+    Starting {
+        /// When the wait for the first frame (or for the start worker) is a failure.
+        deadline: Instant,
+    },
+    /// Refraction shows.
     Live,
+    /// A fullscreen app covers the monitor; the source is suspended.
     Paused,
 }
 
@@ -111,10 +118,12 @@ impl Default for Machine {
 }
 
 impl Machine {
+    /// Where the window stands.
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
+    /// The facts the machine last got.
     pub fn inputs(&self) -> Inputs {
         self.inputs
     }

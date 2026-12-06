@@ -46,7 +46,6 @@ mod content;
 mod draw;
 mod gpu;
 pub mod look;
-pub mod mode;
 mod native;
 mod popup;
 pub mod refraction;
@@ -61,6 +60,7 @@ use dbb_win::{
 };
 
 pub use content::{QuadSpec, TextSpec};
+pub use dbb_glass::mode;
 pub use gpu::{
     abandon_warm_up, device_lost, display_changed, release, settle_warm_failure, warm_restart,
     warm_step, warm_up, warming, WarmFailure, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
