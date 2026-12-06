@@ -1,0 +1,595 @@
+# Window switching: dock clicks and the Alt+Tab switcher
+
+Status 2026-12-06: spec, nothing built. Owner's words: "make sure that when we open / click to bring an app to the front
+on the dock it actually behaves like the Windows dock" and "add the windows manager when holding alt tab". The owner was
+asleep; every open choice below was decided by the design agent and is listed in §7.
+
+Background: `shell-design.md` §6.1 (dock), §6.2 (window tracking), §4.4 (fullscreen); `visual-design.md` §1, §3, §4;
+`code-structure.md` "Style pass 2026-12" (file and function limits). Markers: [V] verified in Microsoft's documentation,
+[M] measured on the owner's PC, [U] unverified (an owner desktop check in §6 covers it).
+
+## 0. Recommendation
+
+1. **Dock click** follows the Windows 11 taskbar with combined buttons: one window toggles (front: minimise; else
+   restore and activate), **two or more windows open a glass window list** (a card per window: icon, title, live DWM
+   thumbnail) above the icon. Middle click and Shift+click start a new instance, Ctrl+Shift+click starts one as
+   administrator, Ctrl+click cycles the app's windows. A setting (`dock.multi_window_click = "recent"`) keeps the old
+   rule (most recent window; minimise all when in front).
+2. **One activation routine** (`apps::focus`) for the dock, its menus, the window list and the switcher: grant the
+   target's process, `SetForegroundWindow` on the window's last active popup, the existing attach fallback only while
+   the user's input is still the last one, **then** `ShowWindowAsync(SW_RESTORE)` for a minimised window. The front
+   check reads `GetForegroundWindow` at the click, not the model.
+3. **Alt+Tab switcher**, off by default (`switcher.enabled`): a `WH_KEYBOARD_LL` hook on a thread of its own that only
+   swallows Tab while Alt is held, and every key of an open session. The overlay is a popup that takes the foreground
+   at the first Tab (so Alt's release never reaches the app behind it), shows its glass after 120 ms (a quick tap
+   switches without showing anything), lists every window like Windows (per window, most recent first, all monitors,
+   this virtual desktop) with live thumbnails, and switches on Alt's release. Windows' own switcher takes over
+   whenever ours cannot run: hook not installed, an elevated window in front, the secure desktop, a fullscreen app in
+   front (unless `switcher.in_fullscreen`), a UI that does not answer within 300 ms.
+   `RegisterHotKey(MOD_ALT, VK_TAB)` is refused by Windows (§3.2, [M]).
+
+## 1. Requirements and constraints
+
+From `AGENTS.md`, the brief and the code:
+
+- R1. Event-driven; no polling; zero idle cost. The switcher costs nothing when off; when on, only a parked hook thread
+  woken per keystroke. Thumbnails exist only while a list or the switcher is on screen.
+- R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Never synthesise input for
+  activation.
+- R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
+  switcher working, at worst after one lost keystroke.
+- R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front.
+- R5. Nothing waits on another process from the UI thread (`ShowWindowAsync`, `PostMessageW`, no `SendMessage`).
+- R6. Clean room: behaviour of Windows described from use and Microsoft's docs; Seelen UI was not studied for this
+  spec, so `CREDITS.md` does not change.
+- R7. New code follows the style pass: files ≤ about 500 lines (aim 450), functions ≤ about 80, unit tests in a
+  sibling `tests.rs`, no `#[allow(dead_code)]` in new modules. Modules are named below; line numbers are never used.
+- R8. Safety: the Windows taskbar and explorer are untouched by this work.
+
+## 2. Part 1: a dock click on a running app
+
+### 2.1 What Windows 11 does (reference)
+
+Taskbar setting "Combine taskbar buttons and hide labels: Always" (the default; our dock always groups per app).
+
+| Input | One window | Two or more windows |
+|---|---|---|
+| Left click, app not in front | Restores it if minimised, brings it to the front, activates it | Opens the thumbnail flyout above the button (one live thumbnail with title and a close button per window); a click on a thumbnail activates that window |
+| Left click, app in front | Minimises the window (DWM animates it to the button) | Opens the flyout too; a click on the thumbnail of the active window minimises it [U] |
+| Middle click | New instance [U: not on Microsoft's shortcut page, long-standing behaviour] | same |
+| Shift+click | New instance [V: "Keyboard shortcuts in Windows", taskbar] | same |
+| Ctrl+Shift+click | New instance as administrator (UAC prompt) [V: same page] | same |
+| Ctrl+click | As a plain click | Cycles through the group's windows, one per click [V: same page] |
+| Middle click on a thumbnail | — | Closes that window [U] |
+
+Windows on another virtual desktop: with "Show all open windows on the taskbar: only the desktop I'm using" (the
+default) the app looks not running on this desktop, and a click starts it again; a single-instance app then
+activates its existing window, which switches the desktop. Windows on another monitor come to the front where they
+are; nothing moves. A window with a modal dialog brings the dialog forward.
+
+### 2.2 What the code does today (commit 5a4026a and before)
+
+`dock::ui` (`click`) probes each window with `IsIconic` only (`AppWindow::probe`), takes `foreground` from the model's
+`AppInfo`, and `apps::launch::click_action` decides: no window: launch (or ignore while starting); the app owns the
+foreground: `MinimizeAll` of its open windows; else `Activate` its most recent window. `launch::activate` posts
+`ShowWindowAsync(SW_RESTORE)` when minimised, then `glass_window::raise_foreground`: a plain `SetForegroundWindow`,
+checked with `GetForegroundWindow`, then (only while the click is the last input and neither window is hung) one
+`AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`.
+
+Gaps, and why a click can fail to bring the app forward:
+
+1. **Model lag.** `foreground` comes from the model, which follows `EVENT_SYSTEM_FOREGROUND` asynchronously. A click right
+   after a focus change can minimise an app that is no longer in front, or activate one that is.
+2. **Restore before the grant.** The restore is posted to the target's thread before our `SetForegroundWindow`. If the
+   target handles it first, its own activation runs in a process that is not entitled to the foreground; the window
+   restores behind the current one or ends as a flashing button, depending on thread timing.
+3. **No grant to the target process.** No `AllowSetForegroundWindow(pid)`. Apps that move the focus themselves on
+   activation (UWP frames hand it to their `CoreWindow` in another process, browsers to a child process) are refused.
+4. **Owned dialogs.** The disabled owner of a modal dialog is activated instead of the dialog
+   (`GetLastActivePopup` is not used), and the "in front" test compares the window itself, so a dialog in front does not
+   count as its app being in front.
+5. **Stale windows.** A window that was cloaked (moved to another virtual desktop), hidden or destroyed since the last
+   event is still activated; `SetForegroundWindow` on a cloaked window does nothing or switches the desktop.
+6. **Behaviour differs from Windows.** Several windows: minimise all / most recent, not a window list. No middle,
+   Shift, Ctrl or Ctrl+Shift click (`dock::input` decodes neither `WM_MBUTTON*` nor `MK_SHIFT`/`MK_CONTROL`).
+7. The launched app's first window (`apps::hook::bring_forward`) and the menus' window rows (`actions::exec`
+   `Step::Activate`) use the same raise, so they share 2 to 5.
+
+### 2.3 Our rules: the decision table
+
+`apps::click::decide(&ClickInput) -> ClickAction`, pure. Inputs, read on the UI thread **while handling the click**:
+
+- `button`: `Left` or `Middle`; `shift`, `ctrl` from the mouse message's `wParam` (`MK_SHIFT` 0x4, `MK_CONTROL` 0x8).
+- `windows`: the app's windows, most recent first, each re-probed now (`focus::probe`: alive `IsWindow`, visible
+  `IsWindowVisible`, not cloaked `DWMWA_CLOAKED`, minimised `IsIconic`); dead, hidden and cloaked ones are dropped
+  before the table.
+- `opened`: the same windows in the order they first appeared (new `Model` field, §2.7), for Ctrl+click.
+- `front`: the app window that is in front: `GetAncestor(GetForegroundWindow(), GA_ROOTOWNER)` when it is one of
+  `windows`, else `None`.
+- `starting` (model), `has_path` (the item's `Target` has a path), `mode` (`dock.multi_window_click`).
+
+| # | Button, modifiers | Live windows | Condition | Action |
+|---|---|---|---|---|
+| 1 | Left + Ctrl + Shift | any | `has_path` | `LaunchElevated` (`ShellExecuteExW` verb `runas` on the path) |
+| 2 | Left + Ctrl + Shift | any | no path (AUMID only) | `Ignore`, logged |
+| 3 | Middle, or Left + Shift | any | — | `Launch` (a new instance; also while starting) |
+| 4 | Left (Ctrl or not) | 0 | `starting` | `Ignore` |
+| 5 | Left (Ctrl or not) | 0 | not starting | `Launch` |
+| 6 | Left + Ctrl | ≥ 2 | `front = Some(f)` | `Activate` the window after `f` in `opened` order (wrapping), restoring it if minimised |
+| 7 | Left + Ctrl | ≥ 2 | `front = None` | `Activate` `windows[0]` |
+| 8 | Left (Ctrl or not) | 1 | `front = Some(w)`, not minimised | `Minimize(w)` |
+| 9 | Left (Ctrl or not) | 1 | otherwise | `Activate(w)` (restore if minimised) |
+| 10 | Left | ≥ 2 | `mode = list` | `OpenList { windows, front }` |
+| 11 | Left | ≥ 2 | `mode = recent`, `front` is some and some are not minimised | `MinimizeAll(open ones)` |
+| 12 | Left | ≥ 2 | `mode = recent`, otherwise | `Activate(windows[0])` |
+
+Rows are tried in order. The Start item keeps its own rules (`start_action`); middle click on it does nothing.
+`launch::run` performs `Launch`, `LaunchElevated`, `Activate`, `Minimize`, `MinimizeAll`; `OpenList` is the dock's
+(§2.4). A second click on the icon while its list is open closes the list and is consumed (the press dismisses the
+popup; the dock remembers which icon's list it was and drops the click that follows).
+
+### 2.4 The window list popover (mode `list`)
+
+A popover (`popover::window_list`, a `popup::Content`) asked for through `popover::submit` like the others, with
+the app's window snapshot kept by `window_list::submit`. Anchor: the middle of the icon's top edge, placed above
+the dock like the icon menu. It takes the foreground as every popover does (the click entitles us), so the pick later
+activates from the foreground process.
+
+Layout (`window_cards::layout`, shared with the switcher; design px at 100 %, times the monitor's DPI / 96 as the
+other popovers; `dock.scale` does not apply):
+
+- **Row mode**: one row of cards. Card = 8 padding, header 24 (16 px icon, 8 gap, title 12 px, one line, ellipsis;
+  close glyph 16 px at the right end, shown on the hovered and the focused card), 6 gap, thumbnail box 200 × 125.
+  Cards 8 apart, panel padding 10, the popover radius. The thumbnail keeps the source's aspect ratio, is centred in
+  the box and is never scaled above 100 %.
+- If the row does not fit the work area width minus 16 px each side, the thumbnail box shrinks (steps of 8 px, aspect
+  16:10) down to 140 × 88. If it still does not fit: **list mode**, no thumbnails: rows of 32 (16 px icon, title,
+  close glyph), 320 wide, at most 12 rows visible, the wheel scrolls by whole rows. Windows does the same switch.
+- The window that was in front at the click (`front`) is marked with the pressed-strength plate at rest; hover uses
+  the normal hover plate (`visual-design.md` §4 "Hover").
+- Minimised windows whose thumbnail is DWM's no-preview placeholder (`backdrop::fidelity::is_placeholder`) show the
+  app icon at 48 px in the box instead [U: whether Windows 11 keeps a minimised window's last frame for thumbnails].
+
+Input: click on a card picks it; middle click on a card or a click on its close glyph posts `WM_CLOSE` to that window
+(the popover stays; the card goes when the tracker reports the window gone); Left/Right (row mode) or Up/Down (list
+mode), Tab/Shift+Tab, Home/End move the focus; Enter or Space picks; Delete closes the focused window; Esc closes the
+popover and gives the foreground back (host default).
+
+Pick: the card of `front` that is not minimised: `focus::minimize`; any other card: `focus::bring_to_front` with
+`Entitlement::Foreground`. **The activation runs inside the content's event handler, before it returns `close`**, while
+our popup still holds the foreground; `gives_foreground()` is true so the host does not hand the foreground back. The
+deactivation messages our popup gets during the call are queued and meet a closed popup (no second close).
+
+Live updates: the app, on every apps delta with `dock` set, calls `window_list::update(model.app(id))` then
+`popup::content_changed()`. Fewer windows: their cards go (focus stays on the same window, else the nearest index);
+none left: the popover closes. Titles are those of the open time (titles do not raise a dock delta).
+
+Thumbnails: `window_cards::thumbs` (§4.2) registers one per visible card when the popover opens, and drops all of them
+when it closes. List mode has none. Cost: DWM composes each live source while the popover is open; nothing after.
+
+### 2.5 Activation: `apps::focus`
+
+One routine for every "bring this window forward" of the shell: dock click, dock list pick, dock and top-bar menu
+window rows (`actions::exec` through `launch::activate`, kept as a thin wrapper), a launched app's first window
+(`apps::hook::bring_forward`), the switcher.
+
+```rust
+pub enum Entitlement {
+    /// A popup of ours holds the foreground (window list, switcher): Windows always lets the foreground process set it.
+    Foreground,
+    /// The user's click on one of our no-activate windows; `at` = `GetMessageTime()` of the click.
+    Click { at: u32 },
+}
+pub struct Live { pub alive: bool, pub visible: bool, pub cloaked: bool, pub minimized: bool }
+pub fn probe(hwnd: Hwnd) -> Live;
+/// `GetAncestor(GetForegroundWindow(), GA_ROOTOWNER)`, 0 for none.
+pub fn front_root() -> Hwnd;
+/// Pure: what to do, from the facts read at the call.
+pub fn plan(f: &Facts) -> Option<Plan>;
+pub fn bring_to_front(hwnd: Hwnd, e: Entitlement) -> Way;   // glass_window::Way
+pub fn minimize(hwnd: Hwnd);                                 // ShowWindowAsync(SW_MINIMIZE)
+pub fn close(hwnd: Hwnd);                                    // PostMessageW(WM_CLOSE)
+```
+
+`Facts`: `live`, `front_is_target` (`front_root() == hwnd`), `popup` (`GetLastActivePopup(hwnd)` when it differs, is
+visible and enabled), `click_is_last_input` (`Entitlement::Click` and `!pending::input_after_click(last, at)`;
+always true for `Foreground`), `target_hung` (`IsHungAppWindow`). `Plan { foreground_to, restore, attach, grant }`.
+
+The order, and why:
+
+1. **Probe.** Dead, hidden or cloaked: nothing (returns `Way::Failed`, logged). Front and not minimised: nothing.
+2. **Target** = the last active popup of the window when it is visible and enabled (a modal dialog), else the window.
+3. **Grant** `AllowSetForegroundWindow(pid)` for the window's process and, for an `ApplicationFrameWindow`, for the
+   process of its `Windows.UI.Core.CoreWindow` child (`FindWindowExW`). Allowed because we are entitled (we hold the
+   foreground, or our process received the last input); it lets the app's own activation code (the restore below, a
+   frame handing focus to its content process) succeed instead of flashing. `ASFW_ANY` stays for launches only
+   (unknown pid, `launch::allow_foreground`).
+4. **Foreground** `SetForegroundWindow(target)` from the UI thread, in the turn of the user's input, checked with
+   `GetForegroundWindow` (equal to the target or its root). Refused and `attach` (the input is still the last one,
+   neither window hung): the existing `glass_window::raise_foreground` attach fallback, unchanged.
+5. **Restore** a minimised window with `ShowWindowAsync(root, SW_RESTORE)` **after** step 4. Its activation then runs in
+   a thread that owns the foreground (or was granted it), so it completes in one step; `SW_RESTORE` puts a window that
+   was maximised before it was minimised back to maximised. Never `SW_RESTORE` on a window that is not minimised (it
+   would un-maximise it), never `SW_SHOW` (it does not un-minimise). The window was refused the foreground in step 4:
+   the restore still runs (the user sees the window; Windows flashes its button), as Windows does.
+6. Log the `Way` and the steps at debug.
+
+Rejected:
+
+- **`SwitchToThisWindow`**: does restore and popup handling in one call, but Microsoft documents it as "not intended
+  for general use" and subject to change, and it decides alone whether to flash.
+- **The Alt key trick** (`SendInput` of an Alt press so our process "received the last input"): it is synthetic input
+  that reaches the foreground app (menu bars toggle, a game's anti-cheat sees an injected key), it races the user's own
+  Alt and our Alt+Tab hook, and R2 forbids it. The click already entitles us.
+- **`LockSetForegroundWindow`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: changes a system-wide setting.
+
+Minimise and restore animation: `ShowWindowAsync(SW_MINIMIZE / SW_RESTORE)` lets DWM animate when the user's "Animate
+windows when minimising and maximising" is on; we draw nothing. DWM aims the minimise at the rectangle explorer gives for
+the window's (hidden) taskbar button; answering `HSHELL_GETMINRECT` ourselves works only for the registered taskman
+window [U], so the animation goes to the bottom edge roughly under the dock. Accepted; not pursued.
+
+### 2.6 Edge cases
+
+| Case | Behaviour |
+|---|---|
+| Window on another virtual desktop | Cloaked, so not tracked (§6.2): the app looks not running and a click launches, like Windows' default. A window cloaked since the last event is dropped by the probe. |
+| Window on another monitor | Activated where it is; the dock may be elsewhere. Nothing moves. |
+| Owned windows | Never dock windows of their own (taskbar rule). Activation targets the owner's last active popup; "in front" compares root owners. |
+| Tool windows | Not tracked. |
+| UWP | The `ApplicationFrameWindow` is the tracked window; grant both processes (§2.5 step 3). A suspended app's frame that is cloaked is not tracked. |
+| Hung window | No attach (as today); the plain call and the async restore never wait. DWM's ghost window stands in. |
+| Elevated window | `SetForegroundWindow` works across integrity levels [U]; `ShowWindowAsync` and `WM_CLOSE` to it may be refused by UIPI [U]. A refused call is logged; nothing retries. |
+| Full screen game in front, click on another monitor's dock | Normal activation: the user asked for it (the game minimises if it is exclusive fullscreen, as with the taskbar). |
+
+### 2.7 Model change
+
+`apps::Model` keeps, per window, `opened: u64` (a sequence number given at first sight, kept across `Seen` updates)
+and exposes it in `WindowInfo.opened`. New `Model::switch_list() -> Vec<SwitchEntry>` (every tracked window, MRU order,
+with its `AppId`, title, monitor, minimised flag) and `Tracker::switch_list()`. Tests in `apps/model/tests.rs`.
+
+## 3. Part 2: the Alt+Tab switcher
+
+### 3.1 Behaviour
+
+| Input | Effect |
+|---|---|
+| Alt held, Tab | Opens the session: the list (§3.6), selection on the second entry (the first when the front window is not in the list or the list has one entry). Shift+Tab as the first press selects the last entry |
+| Tab / Shift+Tab | Next / previous, wrapping |
+| Arrows | Left/Right as Shift+Tab/Tab; Up/Down one row, to the nearest card in the column; Home/End first/last |
+| Release Alt | Switches to the selected window (§3.7) |
+| Enter | Switches at once |
+| Esc | Cancels; the foreground goes back to the window that had it |
+| Delete or W | Closes the selected window (`WM_CLOSE`); the card goes when the window is gone. Q does nothing (the list is per window, there is no "quit app" here) |
+| Mouse hover | Moves the selection to the card under the pointer |
+| Click on a card | Switches at once (Alt may still be held) |
+| Click on a card's close glyph, middle click on a card | Closes that window |
+| Click outside the glass | Cancels |
+| Wheel | Scrolls by whole rows |
+| Any other key during a session | Swallowed (an Alt+letter would otherwise reach the app as a menu access key) |
+| Win+Tab, Ctrl+Alt+Tab, Alt+Esc | Untouched: Windows' Task View, sticky switcher, window cycling |
+
+- **Quick tap.** The glass appears 120 ms after the first Tab [U: tune against Windows' feel]. Alt released before
+  that: switch to the selected window without ever showing the glass or registering a thumbnail.
+- **Per window, not per app**, as Windows: two windows of one app are two cards. Recommended because Alt+Tab is used to
+  reach a particular window; per-app grouping is the dock's job.
+- **Monitor**: the one of the foreground window (`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)`), else the one under
+  the cursor (one `GetCursorPos` at open). Alt+Tab is a keyboard action; the eyes are on the window being typed into.
+
+### 3.2 Input capture: options
+
+| Option | How | Verdict |
+|---|---|---|
+| (a) `WH_KEYBOARD_LL` | A hook on a thread of ours sees every key before any window; it swallows Tab while Alt is held | **Chosen** |
+| (b) `RegisterHotKey(MOD_ALT, VK_TAB)` | A hot key for Alt+Tab | **Impossible**: refused with error 1409 `ERROR_HOTKEY_ALREADY_REGISTERED` for Alt+Tab, Alt+Shift+Tab and Ctrl+Alt+Tab ([M] 2026-12-06, build 26300, register and unregister at once, no window, no input). It could not see Alt's release either. |
+| (c) Keep Windows' switcher | Nothing to build | The fallback whenever (a) cannot run |
+
+### 3.3 The hook thread (`switcher::hook`, `switcher::keys`)
+
+**Thread.** `dbb-switch-hook`, started only while `switcher.enabled` is on; never the UI thread. It installs
+`SetWindowsHookExW(WH_KEYBOARD_LL, proc, GetModuleHandleW(None), 0)` and runs `GetMessageW`; Windows calls the hook by
+sending a message to this thread [V: LowLevelKeyboardProc]. It sets `THREAD_PRIORITY_HIGHEST` and opts out of power
+throttling (`SetThreadInformation(ThreadPowerThrottling)`, control `EXECUTION_SPEED`, state 0) so a busy or
+efficiency-mode system does not delay it. Control by `PostThreadMessageW`: `INSTALL`, `UNINSTALL`, `REINSTALL`, `QUIT`.
+Lifecycle like the tray host (`shell-design.md` §6.5 "Lifecycle"): start and stop are asynchronous, the thread posts
+`EV_READY` / `EV_ENDED` (`WM_APP + 0x81`) to the app window, nothing on the UI waits; one thread at most.
+
+**Timeout rule.** "The hook procedure should process a message in less time than … `LowLevelHooksTimeout` … on Windows 7
+and later, the hook is silently removed without being called. There is no way for the application to know whether the
+hook is removed"; since Windows 10 1709 the timeout is at most 1000 ms [V: LowLevelKeyboardProc]. So the callback does
+only: read `KBDLLHOOKSTRUCT`, `GetAsyncKeyState` for Shift, Ctrl and the Win keys, one call of the pure machine, at
+most one `PostMessageW` to the app window, atomics. No allocation, no lock the UI holds, no logging (counters only,
+`crate::trace::count`), no window or COM call. Target: under 50 µs.
+
+**The machine** (`switcher::keys::Machine`, pure, in `keys/tests.rs`). Input per event: `vk`, `up`, `alt`
+(`LLKHF_ALTDOWN`, so no Alt state of our own can drift), `shift`, `ctrl`, `win`, `now` (`GetTickCount`), and two
+atomics the UI writes: `acked` (the last session number the UI took) and `ended` (the last session number the UI
+closed). Output: `swallow: bool` and an optional `Post { cmd, session, vk }`. States: `Idle`, `Open { session, since }`.
+
+| State | Event | Condition | Result |
+|---|---|---|---|
+| any | Shift, Ctrl, Alt, Win keys | — | pass, no post (an `Open` session also posts `Commit` on Alt up, below) |
+| Idle | Tab down | `alt && !ctrl && !win && !stale` | `Open { session + 1 }`, swallow, post `Open { reverse: shift }` |
+| Idle | anything else | — | pass |
+| Open | Alt up | — | post `Commit`, pass (other programs keep a true key state), go `Idle` |
+| Open | Tab down | UI took this session (`acked == session`) | swallow, post `Next` / `Prev` (shift) |
+| Open | any key | UI has not taken it and `now - since > 300 ms` | **give up**: go `Idle`, set `stale`, pass this key (so the next Tab with Alt still held opens Windows' switcher) |
+| Open | any key | `ended == session` (the UI closed it: a click, Esc, focus lost) | go `Idle`, then treat the key as in `Idle` |
+| Open | Esc, arrows, Home, End, Enter, Delete, W (down) | — | swallow, post `Key(vk)` |
+| Open | any other key down or up, Tab up | — | swallow |
+
+`stale` clears when the UI takes any later session number (it acknowledges stale `Open` posts too, §3.5). The `Open`
+post carries the tick; the UI ignores (but acknowledges) an `Open` older than 300 ms, so a UI that wakes late never
+shows a switcher the user has given up on.
+
+**What can go wrong, and what the user sees.**
+
+| Failure | Result |
+|---|---|
+| Hook thread slow or suspended past the timeout | Windows removes the hook: Alt+Tab is Windows' again. **Re-install** (below) |
+| UI thread hung | The first Tab is swallowed; the next key in the same Alt hold passes and Windows' switcher opens. One lost keystroke |
+| Process crash or kill | The hook dies with the process; Windows' switcher. The guard restarts the UI as today |
+| Panic in the hook callback | `extern "system"` panics abort the process: same as a crash. The callback has no fallible code beyond the machine, which is tested |
+| Hook removed mid-session | Keys reach our foreground overlay through its window (§3.5); Alt's release ends the session there |
+
+**Re-install, event-driven.** The thread also runs one out-of-context `SetWinEventHook` for `EVENT_SYSTEM_SWITCHSTART`
+(Windows' switcher started) [V: event constants; U: whether Windows 11's switcher still raises it] and
+`EVENT_SYSTEM_FOREGROUND` filtered to Windows' switcher window class (`XamlExplorerHostIslandWindow` [U: class on build
+26300; the builder logs the class of the foreground at a Windows Alt+Tab once]). Either one while the hook is wanted means
+Windows saw an Alt+Tab we did not take: an elevated window had the focus, or the hook was removed. The thread then
+re-installs (`UnhookWindowsHookEx`, harmless when already gone, then `SetWindowsHookExW`) and counts it. The first Alt+Tab
+after a silent removal is Windows', the next is ours. The thread also re-installs on `REINSTALL`, which the app posts on
+session unlock, resume from sleep (`PBT_APMRESUMEAUTOMATIC`) and display changes (moments when long stalls happen).
+No timer, no periodic check.
+
+**When the hook is installed.** `wanted = switcher.enabled && !locked && (switcher.in_fullscreen || !front_fullscreen)`.
+The app recomputes it in `apply_settings`, `on_foreground` / `on_fullscreen` (`front_fullscreen`: the foreground
+window passes `fullscreen::is_fullscreen_window`, judged with the §4.4 rule) and on WTS lock/unlock, and calls
+`switcher::sync(wanted)`, which posts `INSTALL` or `UNINSTALL` only when it changes. Uninstalled, the thread stays
+parked in `GetMessageW` (no CPU).
+
+**Not our business, by construction.**
+
+- Secure desktop, UAC prompt, Ctrl+Alt+Del, lock screen: another desktop; our hook is not called there [U: verified only
+  by design]. Lock also uninstalls (above). A session open when the prompt appears loses the foreground and cancels.
+- Elevated window in front: UIPI keeps the keystrokes for that window from a medium-integrity hook [U], so Windows'
+  switcher runs. If our hook does see them, our switcher works the same; only `WM_CLOSE` to the elevated window may be
+  refused (logged).
+- Win+Tab and the others in §3.1: the machine passes them (Win or Ctrl held, or no Tab).
+
+**Games and anti-cheat.** A low-level keyboard hook in our own process injects nothing into the game: Windows calls it
+in our thread. Push-to-talk and hot-key tools use the same mechanism, and we know of no anti-cheat that bans it, but we
+cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
+**uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, and
+Alt+Tab out of the game is Windows' own. Turning `in_fullscreen` on keeps the hook; the label says it is not
+recommended with anti-cheat games.
+
+### 3.4 The overlay (`switcher::overlay`)
+
+A `popup::Content` opened by the app on the `Open` post, on the host with four small additions (§4.3):
+
+- **Foreground at once, glass later.** At `Open` the host shows only the input window (no content, so nothing is
+  visible) and takes the foreground (`Content::glass_hidden()` true). Then Alt's release, Esc and every key go to us,
+  not to the app behind: no menu bar pops in that app, and the switch on release is made by the foreground process,
+  which Windows always allows. The content arms the popup timer for 120 ms; on `Event::Timer` it returns
+  `glass_hidden() == false` with `redraw`, and the glass, the cards and the thumbnails appear. The input window is shaped
+  like the glass rectangle from the start (a click there during the first 120 ms is a click on the switcher).
+- If the foreground cannot be taken (`show_popup` returns false), the session goes on without it: keys still come
+  from the hook; the switch on release uses `Entitlement::Click` semantics with the attach fallback. Logged; a desktop
+  check counts how often (§6).
+- **Option B always**, also with `glass.mode = refraction` (`Content::refracts()` false): a refraction source takes
+  about half a second to start, longer than most switcher sessions, and the look would change mid-session. [Open for
+  the owner: liquid glass here later, with a warm source.]
+- **Keys** from the hook arrive as `WM_APP + 0x80` posts; the app turns them into `popup::send_key(vk)` /
+  session commands. With `Content::wants_alt_keys()` the host also turns `WM_SYSKEYDOWN` into `Event::Key` and an Alt
+  `WM_KEYUP` / `WM_SYSKEYUP` into `Event::AltUp` (and does not pass them to `DefWindowProc`, so Alt alone never opens a
+  system menu): the path the session uses if the hook died mid-session. Commands are idempotent: a `Commit` from the
+  hook and an `AltUp` from the window end one session once.
+- Dismissal is the host's: focus lost, outside click (capture), display change, `WM_CLOSE` all cancel.
+
+**Layout** (`window_cards::layout`, grid mode; design px at 100 %, times the monitor's DPI / 96; no scale key):
+
+- Panel: glass, padding 18, radius 24, centred in the monitor's work area, at most 92 % of its width and 80 % of its
+  height.
+- Card: padding 10, radius 14; header 28 (20 px app icon, 8 gap, title 13 px, one line, ellipsis; close glyph 20 px at
+  the right end on the selected and the hovered card); 8 gap; thumbnail box 256 × 160 (16:10). Cards 12 apart.
+- Fit: the box shrinks in steps of 8 px wide (16:10) down to 160 × 100 until all cards fit the panel's limits; columns
+  = as many as fit the width, rows in reading order, left-aligned; the panel is as wide as the widest row. Still too many
+  at 160 × 100: the rows that fit are shown and the view **scrolls by whole rows** (the selection scrolls into view;
+  wheel), so no thumbnail is ever cut by the panel edge.
+- Thumbnail: source aspect kept, centred in the box, never above 100 %. Placeholder (minimised window without a
+  preview): the app icon at 64 px in the box.
+- Selected card: the pressed-strength plate; hovered: the hover plate (`visual-design.md` §4). Text and glyph colours
+  follow the glass scheme like the popovers. High contrast: opaque system colours as the menus.
+- Icons from `apps::icons` at the needed pixel size (`Target` from the window's `AppId`, as the dock does for a
+  running app); a disc until the icon worker answers, then a redraw.
+- Upper bound: with the 92 % × 80 % limits a 2560 × 1440 monitor holds 8 × 5 = 40 cards at the minimum size; at most 40
+  thumbnails are ever registered (visible rows only).
+
+**Thumbnails** (`window_cards::thumbs`): registered when the glass appears (never in a quick tap), one per visible
+card, re-laid on scroll, released for cards that leave the view and all at close (`Drop`). Cost while open: DWM composes
+each live source scaled into the overlay (a few hundred KB of composition per thumbnail, GPU time in DWM proportional to
+the sources' frame rates) [U: measure once with 20 windows]; zero when closed: the thumbnail layer window is destroyed
+with the overlay.
+
+### 3.5 Session state (`switcher::session`, pure)
+
+`Session { entries: Vec<Entry>, selected, first_visible_row, shown, origin_front }` with `apply(cmd) -> Outcome`:
+`Open { reverse }`, `Next`, `Prev`, `Key(vk)`, `Hover(i)`, `Click(i)`, `CloseClick(i)`, `Wheel(rows)`, `Timer`,
+`Commit`, `AltUp`, `ListChanged(entries)`. Outcomes: `Redraw`, `Show`, `Activate(hwnd)`, `Close(hwnd)`, `Cancel`,
+`Nothing`. `ListChanged` keeps the selection on the same window, else the nearest index; an empty list cancels.
+The app writes `acked` (and `ended` when the session finishes for any reason) to the hook's atomics.
+
+### 3.6 The window list
+
+`Tracker::switch_list()` (§2.7): the tracked windows (the taskbar rule of §6.2: visible, unowned or
+`WS_EX_APPWINDOW`, not a tool window, not cloaked so this virtual desktop only, not ours, not a shell window), every
+monitor, most recently activated first (the model's MRU; at start-up the scan's z-order). Minimised windows are listed
+at their MRU place. Windows 11's options "all desktops" and browser tabs are not offered. An empty list: no overlay,
+the session ends at once (`ended`), Alt's release does nothing.
+
+### 3.7 Switching on release
+
+`Commit` (or `AltUp`, `Enter`, a click): `focus::bring_to_front(selected, Entitlement::Foreground)` inside the
+content's event handler, **then** the popup closes with `gives_foreground()` true (the host must not hand the
+foreground back) and the thumbnails go. Selected window = the window in front already and not minimised: nothing to
+do, the popup closes and the host's restore is skipped. Cancel: the host's normal close, which gives the foreground back
+to the window that had it.
+
+### 3.8 Settings
+
+| Key | Default | Meaning | Settings window |
+|---|---|---|---|
+| `switcher.enabled` | false | Our switcher on Alt+Tab (installs the keyboard hook) | General > Alt+Tab: "Use the dbb window switcher for Alt+Tab". Description: "Shows your open windows on glass while you hold Alt and press Tab. Windows' own switcher still opens over admin windows, the sign-in and lock screens, and full-screen games." |
+| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is recommended: during a full-screen game dbb then has no keyboard hook at all, which is safest with anti-cheat software." Usable only while the first is on |
+| `dock.multi_window_click` | `"list"` | `list` \| `recent` (§2.3) | Dock > Clicks: "Clicking an app with several windows": "Shows its windows" / "Brings the last one forward" |
+
+Presets (`settings-presets.md` 2.2): `dock.multi_window_click` goes to `PRESET_KEYS`; `switcher.enabled` and
+`switcher.in_fullscreen` go to `LOCAL_KEYS` (a pasted preset must never install a keyboard hook).
+
+## 4. Shared parts
+
+### 4.1 `window_cards` (dbb-shell)
+
+`layout.rs` (pure): `layout(cards: &[CardIn { aspect, has_thumb }], mode: Row | Grid, limits: Limits, dpi) ->
+CardsLayout { panel, cards: Vec<CardRects { card, header, icon, title, close, thumb_box }>, list_mode, rows,
+cols, visible_rows }` and `fit_thumb(source: (i32, i32), box) -> Rect`. `paint.rs`: plates, icons, titles and close
+glyphs into a `GlassWindow` (the popovers' z values `Z_PLATE` … `Z_TEXT`). `thumbs.rs`: the layer window and one
+`dbb_win::thumbnail::Thumbnail` per visible card; `sync(&CardsLayout, sources, origin)` registers, moves and releases.
+
+### 4.2 `dbb_win::thumbnail`
+
+`Thumbnail` (RAII): `register(dest, src) -> Result<Self>` (`DwmRegisterThumbnail`), `source_size()`
+(`DwmQueryThumbnailSourceSize`), `place(dest: Rect, opacity: u8, visible: bool)` (`DwmUpdateThumbnailProperties`, told
+only when it changed, `fSourceClientAreaOnly` false), `Drop` unregisters. `ThumbLayer`: the destination window, made with
+the mirror window's recipe (`backdrop::mirror_window`: `WS_POPUP`, `WS_EX_TOPMOST | TOOLWINDOW | NOACTIVATE | LAYERED |
+TRANSPARENT | NOREDIRECTIONBITMAP`, alpha 255, `HTTRANSPARENT`, `MA_NOACTIVATE`), sized to the panel, shown without
+activation and raised to the top of the topmost band after the popup's windows are shown or activated
+(`Content::opened` and after every activation). Click-through, so its place above the input window does not matter. A
+separate window because DWM draws a thumbnail over its destination's content and the glass window's content is a
+composition tree whose stacking with thumbnails is not documented [U]; the mirror proves the layer recipe works [M:
+`backdrop`]. The placeholder rule is `backdrop::fidelity::is_placeholder` (already `pub`).
+
+### 4.3 Popup host additions (`popup`)
+
+- `Content::refracts() -> bool` (default true): false keeps the popup in option B.
+- `Content::glass_hidden() -> bool` (default false): asked at open and after every redraw; true shows only the input
+  window (activation as usual).
+- `Content::wants_alt_keys() -> bool` (default false): `WM_SYSKEYDOWN` → `Event::Key`, Alt up → `Event::AltUp`,
+  neither passed to `DefWindowProc`. Off: as today (Alt+F4 still closes a menu).
+- `Event::MiddleDown { x, y }`, `Event::MiddleUp { x, y }` for `WM_MBUTTON*` (today they arrive as non-primary
+  `MouseDown` / `MouseUp`); every existing content treats them as it treated the non-primary button (the builder checks
+  each `match`).
+- `popup::send_key(vk)`: delivers `Event::Key(vk)` to the active popup (the switcher's hook path).
+
+## 5. Code map (new and changed modules)
+
+| Module | New / changed | Holds |
+|---|---|---|
+| `dbb-shell` `apps::focus` | new (`apps/focus.rs`, `apps/focus/tests.rs`) | §2.5 |
+| `dbb-shell` `apps::click` | new (`apps/click.rs`, `apps/click/tests.rs`) | §2.3 table; `ClickInput`, `ClickAction` (moves out of `launch`) |
+| `dbb-shell` `apps::launch` | changed | `run` performs the new actions; `LaunchElevated` (`runas`); `activate` calls `focus`; `click_action`/`raise_plan` removed with their tests (replaced) |
+| `dbb-shell` `apps::model`, `apps` (`WindowInfo`), `apps::hook` | changed | `opened`, `switch_list`, `SwitchEntry`; `bring_forward` uses `focus` |
+| `dbb-win` `thumbnail` | new (`thumbnail/mod.rs`, `thumbnail/layer.rs`, `thumbnail/tests.rs`) | §4.2 |
+| `dbb-shell` `window_cards` | new (`mod.rs`, `layout.rs`, `layout/tests.rs`, `paint.rs`, `thumbs.rs`) | §4.1 |
+| `dbb-shell` `popup` | changed | §4.3 |
+| `dbb-shell` `popover::window_list` | new (`popover/window_list.rs`, `popover/window_list/tests.rs`) | §2.4 content; `Request::Windows { anchor }` in `popover` |
+| `dbb-shell` `dock::input`, `dock::ui` (after the style pass: `dock/ui/pointer.rs`) | changed | middle button and `MK_*` modifiers in `Mouse`; `Effect::Click { item, button, shift, ctrl }`; `click` builds `ClickInput`; list toggle |
+| `dbb-shell` `switcher` | new (`mod.rs`, `hook.rs`, `keys.rs`, `keys/tests.rs`, `session.rs`, `session/tests.rs`, `overlay.rs`) | §3 |
+| `dbb-shell` app (`app.rs`, after the style pass `app/proc.rs`, `app/shell.rs`, `app/popovers.rs`) | changed | `WM_APP + 0x80/0x81`, `switcher::sync`, list and switcher updates on apps deltas, `REINSTALL` triggers |
+| `dbb-config` | changed | the three keys, defaults, ranges, preset lists |
+| `dbb-settings` | changed | the rows of §3.8 |
+
+Message ids `WM_APP + 0x80` (switch commands) and `+ 0x81` (hook thread lifecycle): clear of the ids listed in
+`popover` (`WM_APP_POPOVER_OPEN` comment); the builder checks `msgs` and `media-player.md` for a clash and moves both
+together if needed.
+
+## 6. Build plan
+
+Each package: its own worktree and branch, disjoint files, `cargo check -p` while editing, `cargo test -p` and
+`cargo clippy -p` for its crates once at the end, commit with `git commit -- <paths>`. No desktop tests in the
+packages; the owner checks at the end are listed separately. If the style pass has split a file named here, edit the
+module the split map gives (`code-structure.md` "Split maps"); if both packages of a wave would edit one unsplit file
+(`app.rs`), they run one after the other.
+
+**Wave 1** (parallel)
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| WS-A config | `crates/dbb-config/**` (settings struct, parse, defaults; `preset::keys` lists if that module exists, else a note in the commit) | `switcher.enabled`, `switcher.in_fullscreen` (bools, false), `dock.multi_window_click` (`list` \| `recent`, unknown → `list` with a warn) | `cargo test -p dbb-config`: defaults, round trip, bad value falls back; preset lists cover the keys (the existing leaf test passes) |
+| WS-B apps | `dbb-shell/src/apps/{focus.rs, focus/tests.rs, click.rs, click/tests.rs, launch.rs, model.rs (+ its tests file), mod.rs, hook.rs}` | §2.3, §2.5, §2.7; `actions::exec` keeps calling `launch::activate` | Pure tests: every row of the §2.3 table (one test per row, plus: dead/cloaked windows dropped before the table; Ctrl+click wraps; a dialog in front counts as its owner in front; `recent` reproduces the old tests); `focus::plan`: grant, attach only with last input and no hang, restore after foreground, nothing for a front non-minimised window, popup chosen when enabled and visible; model: `opened` stable across `Seen`, `switch_list` in MRU order with minimised ones in place. `cargo clippy -p dbb-shell` |
+| WS-C thumbnail | `crates/dbb-win/src/thumbnail/**`, the `mod thumbnail;` line of `dbb-win/src/lib.rs` | §4.2 | Pure: change detection (a second identical `place` tells DWM nothing). One offscreen test: a `ThumbLayer` can be made and destroyed (the mirror's test pattern). `cargo test -p dbb-win thumbnail` |
+| WS-D switcher input | `dbb-shell/src/switcher/{mod.rs, hook.rs, keys.rs, keys/tests.rs}`, the `mod switcher;` line of the crate root | §3.3: thread, lifecycle posts, machine, re-install on the two WinEvents and `REINSTALL`; `switcher::sync(wanted)`; no UI yet (the app wiring is WS-H) | `keys` tests: each row of the §3.3 table; Alt from `LLKHF_ALTDOWN` only; Win+Tab, Ctrl+Alt+Tab, AltGr+Tab pass; stale after 300 ms passes the next key and clears on a later ack; `ended` returns to idle; Alt up is never swallowed. A lifecycle test like the tray's (start, stop before ready, stop after ready: one `EV_ENDED`) without installing a hook (`hook: bool` in the thread's start options) |
+| WS-E popup host | `dbb-shell/src/popup/**` (the module that holds the window procedure and `Content`) | §4.3 | `cargo test -p dbb-shell popup`; existing menus and popovers compile with the defaults; middle-button mapping covered by the raw-message decode tests |
+
+**Wave 2**
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| WS-F window cards | `dbb-shell/src/window_cards/**`, its `mod` line | §4.1 (uses WS-C) | `layout` tests: row mode fits or shrinks to 140 × 88 then list mode; grid shrinks to 160 × 100 then scrolls by whole rows; DPI 144 scales every size by 1.5; `fit_thumb` keeps the aspect and never upscales; panel within 92 % × 80 %; at most 40 visible cards on 2560 × 1440 |
+
+**Wave 3** (parallel; serial if `app.rs` is not split yet)
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| WS-G dock list | `dbb-shell/src/popover/{window_list.rs, window_list/tests.rs}`, `popover/mod.rs` (`Request::Windows`, mod line), `dock/input.rs`, `dock/ui.rs` (pointer part), the dock input window's procedure (forward `WM_MBUTTONDOWN/UP`), the app's apps-delta handler (one `window_list::update` call) | §2.3 wiring, §2.4 | Pure: `dock::input` decodes middle button and `MK_SHIFT`/`MK_CONTROL`, a middle press-release on one icon is one `Click { button: Middle }`, no drag from the middle button; `window_list` content: pick of the front card minimises, of another activates, Delete closes, list updates keep focus; toggle: a press on the icon of the open list closes it and swallows the click. Docs: update `shell-design.md` §6.1 click rows and `visual-design.md` §1 "Click on the app in front with several windows" to point here |
+| WS-H switcher UI | `dbb-shell/src/switcher/{session.rs, session/tests.rs, overlay.rs}`, the app's message dispatch, settings, foreground/fullscreen and session (WTS, power) handlers, `msgs` if an id moves; `crates/dbb-settings/**` rows | §3.1, §3.4 to §3.8 | `session` tests: initial selection (front in list, not in list, one entry, reverse), wrap, Up/Down by column, hover selects, quick tap activates without `Show`, Esc cancels, Delete/W close, `ListChanged` keeps selection or nearest, empty list cancels, stale `Open` ignored but acked; `wanted` recomputed (pure helper) for enabled × locked × fullscreen × in_fullscreen |
+
+**Owner desktop checks** (after wave 3, once, on the owner's PC with the owner present; secondary monitor where
+possible; not by agents):
+
+1. Dock, one window: click activates from minimised and from behind; click again minimises (with animation). A
+   window with a modal dialog: the dialog comes forward. A UWP app (Calculator, Settings) restores and takes the keyboard.
+2. Dock, two windows: the list opens above the icon, thumbnails live; pick, middle click, Delete, close glyph; picking
+   the front card minimises it [U of §2.1].
+3. Middle, Shift, Ctrl+Shift (UAC prompt), Ctrl+click cycling.
+4. `dbb` debug log: every activation logs `Plain`, or `Attached`; count any `Failed` over a day of use.
+5. Switcher on: quick tap swaps the last two windows without a flash; hold shows the glass; Tab, Shift+Tab, arrows,
+   mouse, Esc, Delete/W; Alt release in Notepad and Firefox opens no menu bar.
+6. An elevated window in front (an admin terminal): Alt+Tab shows Windows' switcher; then a normal window: ours.
+7. VALORANT (or any fullscreen game) in front: Alt+Tab is Windows'; the log shows `switcher hook: uninstalled
+   (fullscreen front)`; after leaving the game it is installed again.
+8. Kill the UI process during a held Alt: the next Tab opens Windows' switcher. Lock and unlock: ours again.
+9. Idle cost: with the switcher on and nothing typed, the hook thread uses no CPU (Process Explorer, 60 s); with the
+   switcher open over 20 windows, DWM GPU time noted once.
+10. Log the class of Windows' switcher window once (for §3.3's foreground filter) and whether
+    `EVENT_SYSTEM_SWITCHSTART` arrives on build 26300.
+
+## 7. Decisions made (design agent, 2026-12-06)
+
+1. Several windows: a **glass window list** with live thumbnails (Windows' combined-button behaviour), not cycling:
+   it is what "behaves like the Windows dock" means, it shows every window at once (cycling needs n clicks and gives no
+   overview), and it shares its cards and thumbnails with the switcher. Cycling stays on Ctrl+click. The owner's
+   earlier rule ("minimise all", `visual-design.md` §1, 2026-12-04) remains as `dock.multi_window_click = "recent"`.
+2. Clicking the card of the window that was in front minimises it [U: as Windows].
+3. Middle click and Shift+click: new instance; Ctrl+Shift+click: as administrator (path targets only); Ctrl+click:
+   cycle in `opened` order from the front window, else the most recent.
+4. "In front" is read from `GetForegroundWindow` (root owner) at the click, not from the model.
+5. Activation order: grant → `SetForegroundWindow` on the last active popup → attach fallback (unchanged rule) →
+   `SW_RESTORE` if minimised. `SwitchToThisWindow` and the Alt key trick are rejected.
+6. No custom minimise target (`HSHELL_GETMINRECT`): DWM animates as it does today.
+7. Alt+Tab capture by `WH_KEYBOARD_LL` on a dedicated high-priority thread; `RegisterHotKey` is refused ([M]).
+8. The overlay takes the foreground at the first Tab (glass hidden for 120 ms); a quick tap switches without showing.
+9. Per-window list, MRU order, all monitors, this virtual desktop; monitor of the foreground window.
+10. Close keys: Delete and W; Q unused. Hover moves the selection.
+11. Option B glass for the switcher even in refraction mode; the dock list follows `glass.mode` like other popovers.
+12. Hook uninstalled while a fullscreen app is in front (default), on lock, and when the setting is off; re-installed
+    on Windows' switcher appearing, unlock, resume and display change. A UI that has not taken a session within 300 ms
+    hands Alt+Tab back to Windows.
+13. Thumbnails in a separate click-through layer window (mirror recipe), at most one per visible card, released on
+    close.
+14. Keys: `switcher.enabled`, `switcher.in_fullscreen` (local, not in presets), `dock.multi_window_click` (in presets).
+
+## 8. Risks and open questions
+
+| Risk | Mitigation |
+|---|---|
+| Our process may not count as "received the last input" for a key the hook swallowed, so taking the foreground at `Open` could be refused [U] | The attach fallback (the user's key is the last input); the session works without the foreground (keys come from the hook); check 4/5 counts refusals. If refusals are common, the next step is measured, not guessed |
+| Windows 11 no longer raises `EVENT_SYSTEM_SWITCHSTART` or the switcher class differs | Two independent signals; check 10. Without either, re-install still happens on unlock, resume and display change, and Windows' switcher works meanwhile (R3 holds) |
+| A kernel anti-cheat flags a process with a keyboard hook | Hook absent while a fullscreen app is in front (default); off by default overall |
+| DWM thumbnail of a minimised window is a placeholder | App icon in the box (designed in) |
+| Popup host changes touch every content (`MiddleDown/Up`) | Defaults keep behaviour; WS-E checks each `match` |
+| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Logged; Windows' taskbar has the same limit for non-UIAccess callers [U] |
+| Large lists: 40 live thumbnails cost DWM GPU time while open | Visible rows only; nothing when closed; measured once (check 9) |
+
+Open for the owner (none blocks the build): liquid glass for the switcher; thumbnails on dock hover (Windows shows them
+on hover too; we keep the name label); "all desktops" in the switcher.
