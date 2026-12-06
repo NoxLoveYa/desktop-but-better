@@ -1,6 +1,6 @@
 //! The slider control of a row: a thin track with a round knob.
 
-use dbb_settings::rows::{Row, Value};
+use crate::rows::{Row, Value};
 use egui::{Color32, CornerRadius, CursorIcon, Rect, RichText, Sense, Stroke, Ui};
 
 use super::HINT_SIZE;

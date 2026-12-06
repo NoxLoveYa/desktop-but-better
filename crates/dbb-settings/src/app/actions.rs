@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use dbb_settings::{
+use crate::{
     model::{is_dark, reset},
     page::Page,
     pins,

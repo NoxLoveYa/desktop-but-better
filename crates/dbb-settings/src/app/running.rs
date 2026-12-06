@@ -3,11 +3,11 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use dbb_config::{GlassMode, Settings};
-use dbb_settings::{
+use crate::{
     model::{is_dark, Model},
     page::Page,
 };
+use dbb_config::{GlassMode, Settings};
 use dbb_win::comp::{SystemEvent, SystemSnapshot, SystemWatch};
 use winit::{
     dpi::PhysicalPosition,
@@ -19,13 +19,14 @@ use winit::{
 use crate::gfx::{self, glass_look, Gfx, Opened, Painted};
 use crate::preview::{self, Preview};
 use crate::ui::{self, theme, Env, Status, UiState, View};
-use crate::{os, wallpaper, watch};
+use crate::{os, wallpaper, watch, Flavor};
 
 use super::{Running, UserEvent, RELOAD_DELAY};
 
 impl Running {
     pub(super) fn new(
         el: &ActiveEventLoop,
+        flavor: Flavor,
         proxy: &EventLoopProxy<UserEvent>,
         page: Page,
         secondary: bool,
@@ -42,7 +43,7 @@ impl Running {
         let appearance = settings.glass.appearance;
         let position = start_position(secondary);
         let Opened { window, mut gfx } =
-            gfx::open(el, &glass_look(appearance, !dark), dark, position)?;
+            gfx::open(el, flavor, &glass_look(appearance, !dark), dark, position)?;
         if !sys.advanced_effects {
             gfx.set_tint(true);
         }

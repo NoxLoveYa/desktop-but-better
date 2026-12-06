@@ -2,8 +2,8 @@
 
 mod slider;
 
+use crate::rows::{get, is_enabled, ChoiceOpt, Control, Row, Value};
 use dbb_config::Settings;
-use dbb_settings::rows::{get, is_enabled, ChoiceOpt, Control, Row, Value};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, UiBuilder,

@@ -12,12 +12,12 @@ pub mod widgets;
 
 use std::path::PathBuf;
 
-use dbb_config::{Pin, Settings};
-use dbb_settings::{
+use crate::{
     page::Page,
     presets::{PresetAction, PresetsState},
     rows::Value,
 };
+use dbb_config::{Pin, Settings};
 use dbb_win::glyph::Glyph;
 use egui::{
     scroll_area::ScrollBarVisibility, Align2, Color32, CornerRadius, CursorIcon, Rect, RichText,
