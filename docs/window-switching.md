@@ -34,8 +34,9 @@ From `AGENTS.md`, the brief and the code:
 
 - R1. Event-driven; no polling; zero idle cost. The switcher costs nothing when off; when on, only a parked hook thread
   woken per keystroke. Thumbnails exist only while a list or the switcher is on screen.
-- R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Never synthesise input for
-  activation.
+- R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Activation never
+  synthesises input. The one injected input of the switcher is the menu mask key on an Alt+Tab (§3.3, "Mask key"): one
+  unassigned key (`VK 0xE8`), down and up, only when the front window is **not** a fullscreen app.
 - R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
   switcher working, at worst after one lost keystroke.
 - R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front.
@@ -248,7 +249,11 @@ The order, and why:
    neither window hung): the `glass_window::raise_foreground` attach fallback: the thread of the foreground window
    first, then the **target's**. When the foreground window is a **fullscreen app**
    (`fullscreen::is_fullscreen_app`, the bars' rule), its thread is never joined: only the target's (§3.3, "Games and
-   anti-cheat"). Every caller gets this (dock click, window list, menu rows, switcher).
+   anti-cheat"). Nor is the **target's** thread joined when the target is itself a fullscreen app
+   (`fullscreen::is_fullscreen_target`: the bars' rule on its frame; for a minimised window, on the frame it is restored
+   to, `GetWindowPlacement`, on its monitor): then nothing is joined. `BringWindowToTop` before the attached call is
+   skipped when the foreground is a fullscreen app on the target's monitor (`covers_fullscreen_front`). Every caller gets
+   this (dock click, window list, menu rows, switcher).
 4b. **Last resort, no foreground** (`apps::focus::zorder`, `Way::Raised`). The order is: the plain call, the attach
    to the target's thread, the one retry (callers that ask for it: dock click, switcher), then, when all of them were
    refused and the input that entitles us is still the last one, the window is brought to the top of the z-order
@@ -258,14 +263,20 @@ The order, and why:
    monitor above the other normal windows there, the keyboard stays where it was, and nothing in it can minimise or
    deactivate the game. A caller without the retry gets it right after the refused attach; one with the retry gets it
    from the retry. The `SW_RESTORE` of step 5 is not sent then (it activates) when the raise happens in the first
-   call. The log names it: `Raised` and `z-order raise without activation (...)`.
+   call. The log names it: `Raised` and `z-order raise without activation (...)`. **Never over a fullscreen app:**
+   when the foreground is a fullscreen app and the target is on the same monitor (`MonitorFromWindow` of both), the
+   z-order raise is not made (and the minimised target is not restored): the way stays `Failed`, the line says
+   `z-order raise skipped: it would cover the fullscreen app in front on this monitor`, and Windows flashes the button.
+   The check reads the real foreground, so it holds for the retry (the overlay is gone) and not while our own popup
+   holds the foreground.
 5. **Restore** a minimised window with `ShowWindowAsync(root, SW_RESTORE)` **after** step 4. Its activation then runs in
    a thread that owns the foreground (or was granted it), so it completes in one step; `SW_RESTORE` puts a window that
    was maximised before it was minimised back to maximised. Never `SW_RESTORE` on a window that is not minimised (it
    would un-maximise it), never `SW_SHOW` (it does not un-minimise). The window was refused the foreground in step 4:
    the restore still runs (the user sees the window; Windows flashes its button), as Windows does.
-6. Log the `Way` and the steps at debug. A dock click (`launch::activate`, `launch::minimize_all`) logs one **info**
-   line per action: `dock click: activate 0x..: <Way>; <n> ms after the click; call took <m> ms; <raise steps>` and
+6. Log the `Way` and the steps at debug. A dock click or a menu row (`launch::activate`, `launch::minimize_all`) logs
+   one **info** line per action, named by who asked (`dock click` or `menu`):
+   `dock click: activate 0x..: <Way>; <n> ms after the click; call took <m> ms; <raise steps>` and
    `dock click: minimize 0x..: <n> queued, <m> refused; <n> ms after the click; call took <m> ms`. The first number
    is `GetTickCount` minus the click's `GetMessageTime` at the call (the dock acts on the button-up, there is no
    double-click wait, and the hover preview is closed after the app was told, not before; a window list closes it
@@ -278,7 +289,9 @@ Rejected:
   for general use" and subject to change, and it decides alone whether to flash.
 - **The Alt key trick** (`SendInput` of an Alt press so our process "received the last input"): it is synthetic input
   that reaches the foreground app (menu bars toggle, a game's anti-cheat sees an injected key), it races the user's own
-  Alt and our Alt+Tab hook, and R2 forbids it. The click already entitles us.
+  Alt and our Alt+Tab hook, and R2 forbids it. The click already entitles us. This does not touch the switcher's menu
+  mask key (§3.3): that is a different key (`VK 0xE8`, no Alt), sent when the hook swallows an Alt+Tab, so Alt's release
+  opens no menu; it is skipped while a fullscreen app is in front, and the activation itself still sends nothing.
 - **`LockSetForegroundWindow`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: changes a system-wide setting.
 
 Minimise and restore animation: `ShowWindowAsync(SW_MINIMIZE / SW_RESTORE)` lets DWM animate when the user's "Animate
@@ -358,7 +371,8 @@ Lifecycle like the tray host (`shell-design.md` §6.5 "Lifecycle"): start and st
 and later, the hook is silently removed without being called. There is no way for the application to know whether the
 hook is removed"; since Windows 10 1709 the timeout is at most 1000 ms [V: LowLevelKeyboardProc]. So the callback does
 only: read `KBDLLHOOKSTRUCT`, `GetAsyncKeyState` for Shift, Ctrl and the Win keys, one call of the pure machine, at
-most one `PostMessageW` to the app window, atomics. No allocation, no lock the UI holds, no logging (counters only,
+most one `PostMessageW` to the app window, at most one `SendInput` (the two events of the mask key, only for the first
+Tab of a session and not over a fullscreen app, see "Mask key"), atomics. No allocation, no lock the UI holds, no logging (counters only,
 `crate::trace::count`), no window or COM call. Target: under 50 µs.
 
 **The machine** (`switcher::keys::Machine`, pure, in `keys/tests.rs`). Input per event: `vk`, `up`, `alt`
@@ -369,7 +383,7 @@ closed). Output: `swallow: bool` and an optional `Post { cmd, session, vk }`. St
 | State | Event | Condition | Result |
 |---|---|---|---|
 | any | Shift, Ctrl, Alt, Win keys | — | pass, no post (an `Open` session also posts `Commit` on Alt up, below) |
-| Idle | Tab down | `alt && !ctrl && !win && !stale` | `Open { session + 1 }`, swallow, post `Open { reverse: shift }`, **send the mask key** (once per open) |
+| Idle | Tab down | `alt && !ctrl && !win && !stale` | `Open { session + 1 }`, swallow, post `Open { reverse: shift }`, **send the mask key** (once per open; the hook skips it while a fullscreen app is in front or when the post failed) |
 | any | an event of our own mask key (injected, `dwExtraInfo` = our tag) | — | pass, no state change |
 | Idle | anything else | — | pass |
 | Open | Alt up | — | post `Commit`, pass (other programs keep a true key state), go `Idle` |
@@ -390,16 +404,14 @@ Keys other programs inject are not ours and are handled like typed ones (a mouse
 session). Alt's release itself is not swallowed, so the system and the other programs keep a true key state. The overlay's
 input window also never enters menu mode (§3.4): no `DefWindowProc` for Alt, F10 or `SC_KEYMENU` while a session is on.
 
-**Mask key** (owner report 2026-12-06: about half of the switches did not reach the foreground). The hook swallows the
-Tab, so the app that had the focus sees Alt go down and, later, up with nothing in between. Windows takes that for a lone
-Alt, and on its release the app enters **menu mode** (`SC_KEYMENU`); while a menu is active `SetForegroundWindow` is
-refused (one of its documented conditions). So when a session opens the hook sends one key Windows leaves unassigned
-(`VK 0xE8`), down and up, with `SendInput` from its own procedure, as AutoHotkey's `MenuMaskKey` does. A key between
-Alt's press and release means Alt's release opens no menu anywhere. The two events carry `LLKHF_INJECTED` and our tag in
-`dwExtraInfo`; the procedure is called for them too (same thread) and the machine passes them without a state change.
-Keys other programs inject are not ours and are handled like typed ones (a mouse button mapped to Alt+Tab still opens a
-session). Alt's release itself is not swallowed, so the system and the other programs keep a true key state. The overlay's
-input window also never enters menu mode (§3.4): no `DefWindowProc` for Alt, F10 or `SC_KEYMENU` while a session is on.
+This is the only input the switcher injects, and it is sent **once per Alt+Tab that opens a session, after the Tab was
+swallowed and the `Open` was posted, and never while a fullscreen app is in front** (an `Open` the UI cannot be told of
+is not swallowed and gets no mask key). The UI keeps an atomic current, "the front window is a fullscreen app" (the
+`front_fullscreen` judgement of §3.3 "When the hook is installed", written in `on_judged`, i.e. on every `on_foreground`
+and `on_fullscreen`); the hook reads it and sends nothing while it is set (`hook::decide::settle`, tested purely). With
+`switcher.in_fullscreen` on, the switcher still opens over a fullscreen app, but without the mask key: the app in front
+may then open its menu on Alt's release (a fullscreen app rarely has a menu bar, and by Alt's release the overlay holds
+the foreground, §3.4). Unverified live.
 
 `stale` clears when the UI takes any later session number (it acknowledges stale `Open` posts too, §3.5). The `Open`
 post carries the tick; the UI ignores (but acknowledges) an `Open` older than 300 ms, so a UI that wakes late never
@@ -440,14 +452,17 @@ parked in `GetMessageW` (no CPU).
   refused (logged).
 - Win+Tab and the others in §3.1: the machine passes them (Win or Ctrl held, or no Tab).
 
-**Games and anti-cheat.** A low-level keyboard hook in our own process injects nothing into the game: Windows calls it
-in our thread. Push-to-talk and hot-key tools use the same mechanism, and we know of no anti-cheat that bans it, but we
-cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
+**Games and anti-cheat.** A low-level keyboard hook in our own process injects nothing into the game by itself: Windows
+calls it in our thread. Push-to-talk and hot-key tools use the same mechanism, and we know of no anti-cheat that bans it,
+but we cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
 **uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, and
-Alt+Tab out of the game is Windows' own. Turning `in_fullscreen` on keeps the hook; the label says it is not
-recommended with anti-cheat games. Likewise the raise (§2.5) **never attaches to a fullscreen app's thread**
-(`AttachThreadInput` with the foreground thread): a kernel anti-cheat may read that as tampering. Joining the target's
-own thread stays allowed; when the foreground is refused, the window is only put on top without activation (§2.5 step 4b).
+Alt+Tab out of the game is Windows'. Turning `in_fullscreen` on keeps the hook; the label says it is not recommended
+with anti-cheat games, and even then **no key is injected while a fullscreen app is in front** (no mask key, see "Mask
+key"). A **windowed** game (borderless or not, not judged fullscreen) is not covered by that: it can receive one
+unassigned key, `VK 0xE8`, down and up, per Alt+Tab (flagged `LLKHF_INJECTED`, our `dwExtraInfo` tag). Likewise the raise
+(§2.5) **never attaches to the thread of a fullscreen app**, whether it is in front (`AttachThreadInput` with the
+foreground thread) or the target: a kernel anti-cheat may read that as tampering. When the foreground is refused, the
+window is only put on top without activation (§2.5 step 4b), and never over a fullscreen app on the same monitor.
 
 ### 3.4 The overlay (`switcher::overlay`)
 
@@ -539,10 +554,16 @@ to the window that had it.
 foreground process, which Windows allows), checked with `GetForegroundWindow`. 2. Refused: join another thread's input
 state for one call (`AttachThreadInput`, `BringWindowToTop`, `SetForegroundWindow`, detach): the foreground window's
 thread when another program is in front, then the **target's** thread; when our own overlay is in front, the target's
-thread is the only one left to join. Never a hung thread. 3. Refused again: `focus` schedules one retry on a one-shot
-timer (`msgs::TIMER_ACTIVATE_RETRY`, `RETRY_MS` = 25 ms, so the overlay is gone), made only if `GetLastInputInfo` is
-unchanged since the refusal (no key or mouse move meanwhile) and only once (the retry never schedules another). The
-retry logs its own line (`activate 0x..: retry after the refusal: ...`). Never `SwitchToThisWindow`.
+thread is the only one left to join. Never a hung thread, never the thread of a fullscreen app (in front, or the target:
+a minimised one is judged on its restored frame), and no `BringWindowToTop` over a fullscreen app on the target's
+monitor. 3. Refused again: `focus` schedules one retry on a one-shot timer (`msgs::TIMER_ACTIVATE_RETRY`, `RETRY_MS` =
+25 ms, so the overlay is gone), made only while the user's input is still the gesture that chose the window: the last
+input (`GetLastInputInfo`) is at most `INPUT_GRACE_MS` (300 ms) after the tick of Alt's release (the hook's `Commit`,
+`Entitlement::Switch { commit }`; the refusal's tick when the window was chosen with the mouse or Enter), as for a dock
+click, so the keys that come up after Alt (Tab, Shift) do not cancel it, and only once (the retry never schedules
+another). A retry that is refused too brings the window to the top without activating it (§2.5 step 4b), unless that
+would cover a fullscreen app in front on the same monitor. The retry logs its own line
+(`activate 0x..: retry after the refusal: ...`). Never `SwitchToThisWindow`.
 The session's log line carries the steps: the foreground before (window, pid, ours or not), `GetLastError` after the
 refused call, whether the foreground thread was in menu mode (`GetGUIThreadInfo`), each attach and its result, the
 foreground after, and `retry in 25 ms` when one was scheduled.

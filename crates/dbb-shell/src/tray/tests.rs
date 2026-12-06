@@ -270,6 +270,33 @@ fn a_version_0_to_3_callback_carries_the_id_and_the_event() {
 }
 
 #[test]
+fn only_a_right_click_or_a_context_menu_event_starts_the_menu_watch() {
+    for (version, events) in [
+        (0, click_events(0, Button::Right, false)),
+        (4, click_events(4, Button::Right, false)),
+        (4, vec![WM_CONTEXTMENU]),
+        (3, vec![WM_RBUTTONUP]),
+    ] {
+        assert!(
+            delivery(version, events.clone(), (9, 9)).opens_menu(),
+            "{events:?}"
+        );
+    }
+    for (version, events) in [
+        (0, click_events(0, Button::Left, false)),
+        (4, click_events(4, Button::Left, false)),
+        (4, vec![NIN_SELECT]),
+        (3, vec![WM_MOUSEMOVE]),
+        (3, vec![WM_RBUTTONDOWN]),
+    ] {
+        assert!(
+            !delivery(version, events.clone(), (9, 9)).opens_menu(),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
 fn a_version_4_callback_packs_the_anchor_and_the_id() {
     let d = delivery(4, vec![NIN_SELECT], (1500, 40));
     let (msg, wp, lp) = d.messages()[0];

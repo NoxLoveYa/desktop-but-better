@@ -1,5 +1,7 @@
 //! The decisions of the menu watch, pure: is this window an app's tray menu on the wrong monitor, and where does it go.
 
+use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP};
+
 /// `(left, top, right, bottom)` in physical screen pixels.
 pub(super) type Rect = (i32, i32, i32, i32);
 
@@ -15,9 +17,22 @@ pub(super) struct Screen {
     pub work: Rect,
 }
 
+/// The window class of a Win32 menu.
+const MENU_CLASS: &str = "#32768";
+
+/// Does a window look like a menu: the class `#32768` (a classic menu), or a popup without a caption (the custom menus of
+/// apps: Logitech G HUB's `WinUIDesktopWin32WindowClass` window is one of those, by its style, not by its class). A
+/// window with a caption is the app's own window and never moves, whatever its size. `style`: `GWL_STYLE`.
+pub(super) fn looks_like_menu(class: &str, style: u32) -> bool {
+    let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
+    class == MENU_CLASS || (style & WS_POPUP.0 != 0 && !captioned)
+}
+
 /// One window that was shown or moved, as the watch reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Seen {
+    /// [`looks_like_menu`].
+    pub menu_like: bool,
     pub rect: Rect,
     /// `HMONITOR` of `MonitorFromWindow`.
     pub monitor: isize,
@@ -54,7 +69,7 @@ pub(super) fn place(anchor: (i32, i32), (w, h): (i32, i32), work: Rect) -> (i32,
 
 /// What to do with a window of the app's process after a click at `anchor` (on `screen`), with `moves` made already.
 pub(super) fn decide(seen: &Seen, anchor: (i32, i32), screen: &Screen, moves: u32) -> Verdict {
-    if moves >= MAX_MOVES || !menu_sized(seen.rect, screen.monitor) {
+    if moves >= MAX_MOVES || !seen.menu_like || !menu_sized(seen.rect, screen.monitor) {
         return Verdict::Leave;
     }
     // Visible at the click and not where it was: the app's own window being moved or resized, not a menu.

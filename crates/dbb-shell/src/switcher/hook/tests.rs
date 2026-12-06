@@ -1,5 +1,6 @@
+use super::decide::Outcome;
 use super::*;
-use crate::switcher::keys::UiState;
+use crate::switcher::keys::{UiState, Verdict};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -117,6 +118,80 @@ fn the_ui_numbers_are_read_back_by_the_hook() {
     assert_eq!(ui_state(), UiState { acked: 7, ended: 6 });
     ack(0);
     end(0);
+}
+
+/// The verdict of a real machine for the first Alt+Tab (swallowed, an `Open`, the mask key asked for).
+fn opening_verdict() -> Verdict {
+    let key = Key {
+        vk: crate::switcher::keys::VK_TAB,
+        alt: true,
+        now: 1000,
+        ..Key::default()
+    };
+    let v = Machine::new(0).step(key, UiState::default());
+    assert!(v.swallow && v.mask && matches!(v.post.map(|p| p.cmd), Some(Cmd::Open { .. })));
+    v
+}
+
+#[test]
+fn the_first_alt_tab_is_swallowed_and_masked_when_no_fullscreen_app_is_in_front() {
+    let out = settle(opening_verdict(), Some(true), false);
+    assert_eq!(
+        out,
+        Outcome {
+            swallow: true,
+            reset: false,
+            mask: true
+        }
+    );
+}
+
+#[test]
+fn a_fullscreen_app_in_front_gets_no_mask_key_but_the_tab_is_still_swallowed() {
+    let out = settle(opening_verdict(), Some(true), true);
+    assert!(out.swallow, "the switcher still opens");
+    assert!(!out.mask, "nothing is injected over a fullscreen app");
+}
+
+#[test]
+fn an_open_that_could_not_be_posted_is_not_swallowed_and_sends_no_mask() {
+    for fullscreen in [false, true] {
+        let out = settle(opening_verdict(), Some(false), fullscreen);
+        assert_eq!(
+            out,
+            Outcome {
+                swallow: false,
+                reset: true,
+                mask: false
+            }
+        );
+    }
+}
+
+#[test]
+fn a_failed_post_of_a_later_key_changes_nothing() {
+    let next = Verdict {
+        swallow: true,
+        post: Some(Post {
+            cmd: Cmd::Next,
+            session: 1,
+            tick: 1100,
+        }),
+        mask: false,
+    };
+    let out = settle(next, Some(false), false);
+    assert!(out.swallow && !out.reset && !out.mask);
+}
+
+#[test]
+fn the_mask_key_follows_a_swallow_only() {
+    // A verdict that asks for the mask without a swallow (no machine makes one) sends nothing.
+    let v = Verdict {
+        swallow: false,
+        post: None,
+        mask: true,
+    };
+    assert!(!settle(v, None, false).mask);
 }
 
 #[test]

@@ -47,14 +47,17 @@ fn probe(hwnd: isize, uid: u32, flags: u32) -> Spec {
     }
 }
 
-/// The three probes of the brief for Spotify's icon (hwnd `DBB_DIAG_HWND`, default `0x13801e6`; uid 0).
+/// The three probes of the brief for Spotify's icon (hwnd in `DBB_DIAG_HWND`, hex, required; uid 0).
 #[test]
 #[ignore = "talks to the real explorer and needs the owner's Spotify"]
 fn diag_probe_replies() {
-    let spotify: isize = std::env::var("DBB_DIAG_HWND")
+    let Some(spotify) = std::env::var("DBB_DIAG_HWND")
         .ok()
         .and_then(|v| isize::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(0x13801e6);
+    else {
+        println!("DBB_DIAG_HWND (Spotify's window, hex) is not set: stop");
+        return;
+    };
     // SAFETY: `IsWindow` accepts any handle value.
     let alive = unsafe { IsWindow(Some(hwnd_of(spotify))) }.as_bool();
     let pid = pid_of(spotify);

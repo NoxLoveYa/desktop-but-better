@@ -1,12 +1,24 @@
 //! What the UI writes and the hook reads, and what the hook counts: plain atomics, because the hook procedure must not
 //! take a lock.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::super::keys::UiState;
 
 static ACKED: AtomicU32 = AtomicU32::new(0);
 static ENDED: AtomicU32 = AtomicU32::new(0);
+/// The front window is a fullscreen app (the UI's judgement, `app::switch::front_fullscreen`). The hook sends no key
+/// while it is set.
+static FRONT_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+/// The UI judged the front window: a fullscreen app (`true`) or not.
+pub fn set_front_fullscreen(fullscreen: bool) {
+    FRONT_FULLSCREEN.store(fullscreen, Ordering::Relaxed);
+}
+
+pub(super) fn front_fullscreen() -> bool {
+    FRONT_FULLSCREEN.load(Ordering::Relaxed)
+}
 /// The newest session any machine opened: a machine of a restarted thread numbers above it.
 pub(super) static LAST_SESSION: AtomicU32 = AtomicU32::new(0);
 

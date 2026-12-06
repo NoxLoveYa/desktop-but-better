@@ -135,7 +135,7 @@ fn a_dock_activation_asks_for_the_retry_and_keeps_the_click_as_its_entitlement()
     use focus::{Activated, Entitlement, Way};
     let click = Entitlement::Click { at: 5_000 };
     let mut seen = None;
-    let done = activate_with(7, click, |h, e, retry| {
+    let done = activate_with(Source::DockClick, 7, click, |h, e, retry| {
         seen = Some((h, e, retry));
         Activated::of(Way::AttachedTarget)
     });

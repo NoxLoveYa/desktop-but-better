@@ -23,10 +23,9 @@ pub struct Pending {
     pub target: Hwnd,
     /// The window that gets the foreground (its modal dialog, else the window).
     pub foreground_to: Hwnd,
-    /// `GetLastInputInfo` at the refusal.
-    pub input: Option<u32>,
-    /// The tick of the click that entitled the activation (`None`: a held foreground, the Alt+Tab switcher).
-    pub click: Option<u32>,
+    /// The tick of the gesture that entitled the activation ([`Entitlement::anchor`]): the click, Alt's release of the
+    /// switcher, else the refusal. Input within the grace after it is that gesture itself (a key coming up).
+    pub since: u32,
 }
 
 thread_local! {
@@ -39,20 +38,13 @@ pub fn schedules(failed: bool, wanted: bool, is_retry: bool) -> bool {
     failed && wanted && !is_retry
 }
 
-/// The retry may run: the system's last input is the one it was at the refusal (both known and equal). Any key, click or
-/// mouse move since means the user is doing something else, and pulling a window in front of it would steal the focus.
-pub fn input_unchanged(at_refusal: Option<u32>, now: Option<u32>) -> bool {
-    matches!((at_refusal, now), (Some(a), Some(b)) if a == b)
-}
-
-/// Whether the user's input lets the retry run. After a click (the dock): the click is still the last input, within the
-/// grace the mouse needs to settle after the release (the same rule as the first raise). Otherwise (the switcher) the
-/// last input is exactly what it was at the refusal.
+/// Whether the user's input lets the retry run: the gesture that entitled the activation is still the last input, within
+/// the grace the mouse and the keys need to settle after it (the same rule as the first raise, for the dock click and the
+/// switcher alike: Alt's, Tab's and Shift's releases may come after the commit and are not "other input"). Any key, click
+/// or mouse move well after it means the user is doing something else, and pulling a window in front of it would steal
+/// the focus. `now`: `GetLastInputInfo`; unknown means no.
 pub fn input_allows(p: &Pending, now: Option<u32>) -> bool {
-    match p.click {
-        Some(at) => Entitlement::Click { at }.is_last_input(now),
-        None => input_unchanged(p.input, now),
-    }
+    Entitlement::Click { at: p.since }.is_last_input(now)
 }
 
 /// Arms the one-shot timer for `pending`.
@@ -110,10 +102,10 @@ fn retry(p: Pending) -> String {
     let mut detail = raise.describe();
     if way == Way::Failed {
         // Refused to the end (the plain raise, the attach to the target's thread, the retry): the window still comes to
-        // the top of its monitor, without the foreground.
-        let done = zorder::raise(p.target, p.foreground_to, live.minimized);
-        detail.push_str(&format!("; {}", zorder::describe(&done)));
-        way = Way::Raised;
+        // the top of its monitor, without the foreground, unless that covers a fullscreen app in front there.
+        let (z_way, z_detail) = zorder::fallback(p.target, p.foreground_to, live.minimized);
+        detail.push_str(&format!("; {z_detail}"));
+        way = z_way;
     }
     format!("{way:?}: {detail}")
 }

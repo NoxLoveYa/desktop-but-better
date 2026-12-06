@@ -8,6 +8,7 @@ fn threads(ours: u32, front: u32, target: u32) -> Threads {
         front_fullscreen: false,
         target,
         target_hung: false,
+        target_fullscreen: false,
     }
 }
 
@@ -66,6 +67,43 @@ fn a_fullscreen_app_in_front_never_gets_a_front_join_even_with_a_hung_or_our_own
 }
 
 #[test]
+fn a_fullscreen_target_is_never_joined() {
+    // Our overlay in front, another program in front, a front of the target's own thread: the target is never joined.
+    for (front, target) in [(3, 9), (7, 9), (0, 9)] {
+        let mut t = threads(3, front, target);
+        t.target_fullscreen = true;
+        assert!(
+            !attach_plan(&t).contains(&Join::Target(target)),
+            "front {front}"
+        );
+    }
+    // The front thread is still joined (a windowed program in front), as before.
+    let mut t = threads(3, 7, 9);
+    t.target_fullscreen = true;
+    assert_eq!(attach_plan(&t), [Join::Front(7)]);
+    // Both fullscreen: nothing is joined.
+    t.front_fullscreen = true;
+    assert!(attach_plan(&t).is_empty());
+}
+
+#[test]
+fn the_top_is_never_taken_over_a_fullscreen_app_on_the_same_monitor() {
+    assert!(covers_fullscreen_front(true, 0x10, 0x10));
+    assert!(
+        !covers_fullscreen_front(true, 0x10, 0x20),
+        "another monitor"
+    );
+    assert!(
+        !covers_fullscreen_front(false, 0x10, 0x10),
+        "not fullscreen"
+    );
+    assert!(
+        !covers_fullscreen_front(true, 0, 0),
+        "an unknown monitor is not the same one"
+    );
+}
+
+#[test]
 fn a_hung_thread_is_never_joined() {
     let mut t = threads(3, 7, 9);
     t.front_hung = true;
@@ -110,10 +148,12 @@ fn the_description_names_every_step() {
         attempts: vec![(Join::Target(9), Outcome::Taken)],
         attach_denied: false,
         front_fullscreen: true,
+        target_fullscreen: true,
         after: Front::default(),
     };
     let s = raise.describe();
     assert!(s.contains("front is a fullscreen app: its thread is not joined"));
+    assert!(s.contains("target is a fullscreen app: its thread is not joined"));
     assert!(s.contains("0x10 pid 42 (ours)"), "{s}");
     assert!(s.contains("plain refused (error 5"), "{s}");
     assert!(s.contains("IN MENU MODE"), "{s}");

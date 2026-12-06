@@ -130,7 +130,10 @@ fn a_quick_tap_switches_to_the_second_window_without_showing_the_glass() {
         "the foreground stays with the window we switched to"
     );
     assert!(o.glass_hidden(), "the glass never showed");
-    assert_eq!(log(), vec!["activate 20 Foreground".to_string()]);
+    assert_eq!(
+        log(),
+        vec!["activate 20 Switch { commit: None }".to_string()]
+    );
 }
 
 #[test]
@@ -149,7 +152,10 @@ fn tab_walks_and_alt_up_from_the_window_commits() {
     o.event(Event::Key(KEY_PREV));
     assert_eq!(o.session.selected(), 2);
     assert!(o.event(Event::AltUp).close);
-    assert_eq!(log(), vec!["activate 30 Foreground".to_string()]);
+    assert_eq!(
+        log(),
+        vec!["activate 30 Switch { commit: None }".to_string()]
+    );
 }
 
 #[test]
@@ -183,7 +189,21 @@ fn committing_on_the_window_in_front_closes_and_lets_the_host_give_the_foregroun
 fn a_minimised_window_in_front_order_is_still_brought_forward() {
     let mut o = overlay_with(vec![entry(10, false), entry(20, true)], 10, false);
     assert!(o.event(Event::Key(VK_RETURN)).close);
-    assert_eq!(log(), vec!["activate 20 Foreground".to_string()]);
+    assert_eq!(
+        log(),
+        vec!["activate 20 Switch { commit: None }".to_string()]
+    );
+}
+
+#[test]
+fn the_commit_tick_of_the_hook_goes_with_the_switch_for_the_retry() {
+    let mut o = overlay(3);
+    note_commit(4_321);
+    assert!(o.event(Event::Key(KEY_COMMIT)).close);
+    assert_eq!(
+        log(),
+        vec!["activate 20 Switch { commit: Some(4321) }".to_string()]
+    );
 }
 
 #[test]
@@ -227,7 +247,10 @@ fn hovering_a_card_selects_it_and_a_click_switches() {
         primary: true,
     });
     assert!(r.close);
-    assert_eq!(log(), vec!["activate 40 Foreground".to_string()]);
+    assert_eq!(
+        log(),
+        vec!["activate 40 Switch { commit: None }".to_string()]
+    );
 }
 
 #[test]

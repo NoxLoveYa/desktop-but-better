@@ -11,15 +11,40 @@ fn after(ms: Option<u32>) -> String {
     }
 }
 
-/// `activate 0x..: <way>; <n> ms after the click; call took <m> ms; <raise steps>`.
-pub fn activated(h: Hwnd, a: &Activated, after_click: Option<u32>, took_ms: u32) -> String {
+/// Who asked for an activation, as the line names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A click on a dock item.
+    DockClick,
+    /// A window row of one of our menus.
+    Menu,
+}
+
+impl Source {
+    fn label(self) -> &'static str {
+        match self {
+            Source::DockClick => "dock click",
+            Source::Menu => "menu",
+        }
+    }
+}
+
+/// `<source>: activate 0x..: <way>; <n> ms after the click; call took <m> ms; <raise steps>`.
+pub fn activated(
+    source: Source,
+    h: Hwnd,
+    a: &Activated,
+    after_click: Option<u32>,
+    took_ms: u32,
+) -> String {
     let detail = if a.detail.is_empty() {
         "nothing called (not in the way of a raise)"
     } else {
         &a.detail
     };
     format!(
-        "dock click: activate {h:#x}: {:?}; {}; call took {took_ms} ms; {detail}",
+        "{}: activate {h:#x}: {:?}; {}; call took {took_ms} ms; {detail}",
+        source.label(),
         a.way,
         after(after_click)
     )

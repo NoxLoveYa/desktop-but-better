@@ -21,6 +21,7 @@ pub const VK_DELETE: u32 = 0x2E;
 pub const VK_W: u32 = 0x57;
 /// The "menu mask key": a virtual key Windows leaves unassigned. The hook sends it once, with Alt held, when it swallows
 /// the first Tab of a session, so Alt's release is no longer a lone Alt and opens no menu in the app that has the focus.
+/// Not while a fullscreen app is in front: nothing is injected there (`hook::decide::settle`).
 pub const MASK_VK: u16 = 0xE8;
 const VK_SHIFT: u32 = 0x10;
 const VK_CONTROL: u32 = 0x11;
@@ -139,6 +140,7 @@ pub struct Verdict {
     /// Tell the UI.
     pub post: Option<Post>,
     /// Send the mask key ([`MASK_VK`], down and up) now: true for the swallowed Tab that opens a session, nothing else.
+    /// The hook still skips it when the post failed or a fullscreen app is in front.
     pub mask: bool,
 }
 
