@@ -105,8 +105,7 @@ pub struct Refraction {
     /// fullscreen app). Counts like a fullscreen app: no source starts, a running one is suspended.
     hidden: bool,
     /// The window is a popup's: its source leaves every window of our process out of its backdrop (the bars, the other
-    /// levels and popups, whenever they were made: nothing of ours is what a popup refracts), and it is ended on a
-    /// thread of its own when it stops (the UI thread never waits for a hook thread to unhook).
+    /// levels and popups, whenever they were made: nothing of ours is what a popup refracts).
     popup: bool,
     /// What the source delivers now (and the glass's texture must be as big as).
     region: Option<Region>,
@@ -411,11 +410,9 @@ impl GlassWindow {
             }
         }
         if let Some(mut source) = self.refraction.source.take() {
-            if self.refraction.popup {
-                source.stop_in_background();
-            } else {
-                source.stop();
-            }
+            // Never on the UI thread: the capture session and the tracker's hook thread end on a thread of their own
+            // (a bar's synchronous stop took 0.45 to 1.4 s at a monitor change and froze every animation).
+            source.stop_in_background();
             self.refraction.stats.stopped += 1;
         }
         self.refraction.source_monitor = None;
