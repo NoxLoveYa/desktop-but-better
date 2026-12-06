@@ -1,0 +1,119 @@
+//! The settings as JSON: the nested object, the pretty text and the one-bool-or-object tray form.
+
+use serde_json::{json, Value};
+
+use super::{Obj, ALL_MONITORS};
+use crate::{Choice, Pin, Settings, TrayExpanded, FILE_VERSION};
+
+/// Five decimals, so the file shows `0.25`, not `0.25000000298`, and a value does not drift on a round trip.
+fn float(v: f32) -> Value {
+    let rounded = (f64::from(v) * 1e5).round() / 1e5;
+    serde_json::Number::from_f64(rounded).map_or(Value::Null, Value::Number)
+}
+
+fn pin_value(p: &Pin) -> Value {
+    let mut m = Obj::new();
+    for (k, v) in [
+        ("aumid", &p.aumid),
+        ("path", &p.path),
+        ("args", &p.args),
+        ("name", &p.name),
+    ] {
+        if let Some(s) = v {
+            m.insert(k.into(), Value::String(s.clone()));
+        }
+    }
+    Value::Object(m)
+}
+
+/// `top_bar.tray_expanded` as the file shows it: one bool while no monitor has an entry of its own (the form that older
+/// versions read and write), else an object.
+fn tray_expanded_value(t: &TrayExpanded) -> Value {
+    if t.monitors.is_empty() {
+        return Value::Bool(t.default);
+    }
+    let mut m = Obj::new();
+    if t.default {
+        m.insert(ALL_MONITORS.into(), Value::Bool(true));
+    }
+    for (device, on) in &t.monitors {
+        m.insert(device.clone(), Value::Bool(*on));
+    }
+    Value::Object(m)
+}
+
+/// The whole settings as a nested JSON object, every key present, in table order.
+pub fn to_value(s: &Settings) -> Value {
+    json!({
+        "version": FILE_VERSION,
+        "glass": {
+            "mode": s.glass.mode.name(),
+            "appearance": float(s.glass.appearance),
+            "scheme": s.glass.scheme.name(),
+            "opacity": float(s.glass.opacity),
+            "edge_dark": float(s.glass.edge_dark),
+        },
+        "top_bar": {
+            "enabled": s.top_bar.enabled,
+            "scale": float(s.top_bar.scale),
+            "height_px": s.top_bar.height_px,
+            "window_title": s.top_bar.window_title,
+            "notification_icon": s.top_bar.notification_icon,
+            "volume": s.top_bar.volume,
+            "network": s.top_bar.network,
+            "battery": s.top_bar.battery,
+            "tray": s.top_bar.tray,
+            "tray_expanded": tray_expanded_value(&s.top_bar.tray_expanded),
+            "background": s.top_bar.background,
+            "background_opacity": s.top_bar.background_opacity,
+            "item_background": {
+                "windows": s.top_bar.item_background.windows,
+                "app": s.top_bar.item_background.app,
+                "clock": s.top_bar.item_background.clock,
+                "tray": s.top_bar.item_background.tray,
+                "volume": s.top_bar.item_background.volume,
+                "network": s.top_bar.item_background.network,
+                "battery": s.top_bar.item_background.battery,
+                "bell": s.top_bar.item_background.bell,
+            },
+        },
+        "dock": {
+            "enabled": s.dock.enabled,
+            "scale": float(s.dock.scale),
+            "height_px": s.dock.height_px,
+            "icon_px": s.dock.icon_px,
+            "gap_px": s.dock.gap_px,
+            "padding_px": s.dock.padding_px,
+            "bottom_gap_px": s.dock.bottom_gap_px,
+            "space": s.dock.space.name(),
+            "monitor": s.dock.monitor.name(),
+            "hover_effect": s.dock.hover_effect.name(),
+            "magnification": float(s.dock.magnification),
+            "label": s.dock.label,
+            "label_weight": s.dock.label_weight.name(),
+            "label_px": s.dock.label_px,
+            "label_shadow": s.dock.label_shadow,
+            "label_style": s.dock.label_style.name(),
+            "label_offset_px": s.dock.label_offset_px,
+            "show_running": s.dock.show_running,
+            "start_button": s.dock.start_button,
+            "pinned": s.dock.pinned.iter().map(pin_value).collect::<Vec<_>>(),
+            "pins_imported": s.dock.pins_imported,
+            "windows_pins": s.dock.windows_pins,
+            "unpinned": s.dock.unpinned,
+        },
+        "clock": {
+            "format": s.clock.format,
+            "seconds": s.clock.seconds,
+        },
+        "monitors": s.monitors.name(),
+        "start_at_signin": s.start_at_signin,
+    })
+}
+
+/// `to_value` as pretty text with a final newline.
+pub fn to_json(s: &Settings) -> String {
+    let mut text = serde_json::to_string_pretty(&to_value(s)).unwrap_or_default();
+    text.push('\n');
+    text
+}

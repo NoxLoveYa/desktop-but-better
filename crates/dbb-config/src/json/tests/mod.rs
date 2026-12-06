@@ -1,0 +1,161 @@
+use super::*;
+use crate::{
+    Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, LabelStyle, LabelWeight, Monitors, Pin,
+    Scheme, TrayExpanded,
+};
+
+mod diff;
+mod items;
+mod values;
+
+fn pin(aumid: Option<&str>, path: Option<&str>) -> Pin {
+    Pin {
+        aumid: aumid.map(Into::into),
+        path: path.map(Into::into),
+        ..Pin::default()
+    }
+}
+
+#[test]
+fn defaults_match_the_table() {
+    let s = Settings::default();
+    assert_eq!(s.glass.mode, GlassMode::Dwm);
+    assert_eq!(s.glass.appearance, 0.5);
+    assert_eq!(s.glass.scheme, Scheme::Auto);
+    assert_eq!(s.glass.opacity, 1.0);
+    assert!(
+        s.top_bar.enabled
+            && s.top_bar.window_title
+            && s.top_bar.notification_icon
+            && s.top_bar.volume
+            && s.top_bar.network
+            && s.top_bar.battery
+    );
+    assert_eq!(s.top_bar.height_px, 37);
+    assert!(s.dock.enabled && s.dock.label && s.dock.show_running && !s.dock.pins_imported);
+    assert!(!s.dock.start_button, "the Start button is off by default");
+    assert_eq!((s.dock.height_px, s.dock.icon_px), (79, 56));
+    assert_eq!(
+        (s.dock.gap_px, s.dock.padding_px, s.dock.bottom_gap_px),
+        (8, 18, 6)
+    );
+    assert_eq!(s.dock.space, DockSpace::Reserve);
+    assert_eq!(s.dock.monitor, DockMonitor::Primary);
+    assert_eq!(s.dock.hover_effect, HoverEffect::Magnify);
+    assert_eq!(s.dock.magnification, 1.6);
+    assert!(s.dock.pinned.is_empty());
+    assert_eq!(
+        (s.clock.format.as_str(), s.clock.seconds),
+        ("system", false)
+    );
+    assert_eq!(s.monitors, Monitors::All);
+    assert!(!s.start_at_signin);
+}
+
+#[test]
+fn empty_object_gives_defaults_without_warnings() {
+    let p = parse("{}").unwrap();
+    assert_eq!(p.settings, Settings::default());
+    assert!(p.warnings.is_empty());
+}
+
+#[test]
+fn defaults_survive_a_round_trip() {
+    let text = to_json(&Settings::default());
+    let p = parse(&text).unwrap();
+    assert_eq!(p.settings, Settings::default());
+    assert!(p.warnings.is_empty());
+}
+
+#[test]
+fn every_key_survives_a_round_trip() {
+    let mut s = Settings::default();
+    s.glass.mode = GlassMode::Refraction;
+    s.glass.appearance = 0.25;
+    s.glass.scheme = Scheme::Dark;
+    s.glass.opacity = 0.8;
+    s.glass.edge_dark = 0.3;
+    s.top_bar = TopBar {
+        enabled: false,
+        scale: 1.25,
+        height_px: 40,
+        window_title: false,
+        notification_icon: false,
+        volume: false,
+        network: false,
+        battery: false,
+        tray: true,
+        tray_expanded: TrayExpanded {
+            default: true,
+            monitors: [(r"\\.\DISPLAY2".to_string(), false)].into_iter().collect(),
+        },
+        background: true,
+        background_opacity: 35,
+        item_background: ItemBackground {
+            windows: true,
+            app: true,
+            clock: false,
+            tray: true,
+            volume: true,
+            network: false,
+            battery: true,
+            bell: true,
+        },
+    };
+    s.dock = Dock {
+        enabled: false,
+        scale: 0.9,
+        height_px: 90,
+        icon_px: 64,
+        gap_px: 10,
+        padding_px: 14,
+        bottom_gap_px: 8,
+        space: DockSpace::Autohide,
+        monitor: DockMonitor::Follow,
+        hover_effect: HoverEffect::Lift,
+        magnification: 1.8,
+        label: false,
+        label_weight: LabelWeight::Bold,
+        label_px: 16,
+        label_shadow: false,
+        label_style: LabelStyle::Pill,
+        label_offset_px: 9,
+        show_running: false,
+        start_button: true,
+        pinned: vec![
+            Pin {
+                aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()),
+                name: Some("Terminal".into()),
+                ..Pin::default()
+            },
+            Pin {
+                path: Some(r"C:\Program Files\App\app.exe".into()),
+                args: Some("--x \"y\"".into()),
+                ..Pin::default()
+            },
+        ],
+        pins_imported: true,
+        windows_pins: vec!["aumid:a!b".into(), r"path:c:\app\app.exe".into()],
+        unpinned: vec!["aumid:x.y".into()],
+    };
+    s.clock = Clock {
+        format: "HH:mm".into(),
+        seconds: true,
+    };
+    s.monitors = Monitors::Primary;
+    s.start_at_signin = true;
+    let p = parse(&to_json(&s)).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.settings, s);
+}
+
+#[test]
+fn floats_print_short_and_do_not_drift() {
+    let mut s = Settings::default();
+    s.glass.appearance = 0.1;
+    s.dock.magnification = 1.3;
+    let text = to_json(&s);
+    assert!(text.contains("\"appearance\": 0.1,"), "{text}");
+    assert!(text.contains("\"magnification\": 1.3,"), "{text}");
+    assert_eq!(parse(&text).unwrap().settings, s);
+}
