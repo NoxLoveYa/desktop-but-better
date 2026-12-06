@@ -58,6 +58,8 @@ struct Media {
     sources: Sources,
     /// The last id given to the worker's `set_shown` (`None` before the first call).
     sent: Option<Option<u64>>,
+    /// The last boxes given to [`set_cover_px`]: `(small, big)`.
+    cover_px: (Option<u32>, Option<u32>),
 }
 
 thread_local! {
@@ -182,6 +184,18 @@ pub fn set_timeline_wanted(wanted: bool) {
 /// The cover boxes in physical pixels: `small` for the bar and the popover's rows, `big` for the popover's large cover
 /// (`None` while it is closed).
 pub fn set_cover_px(small: Option<u32>, big: Option<u32>) {
+    MEDIA.with(|m| m.borrow_mut().cover_px = (small, big));
+    dbb_win::media::set_cover_px(small, big);
+}
+
+/// Only the popover's large cover box (`None` while it is closed): the bar's `small` box, as last given to
+/// [`set_cover_px`], stays.
+pub fn set_big_cover_px(big: Option<u32>) {
+    let small = MEDIA.with(|m| {
+        let mut m = m.borrow_mut();
+        m.cover_px.1 = big;
+        m.cover_px.0
+    });
     dbb_win::media::set_cover_px(small, big);
 }
 
