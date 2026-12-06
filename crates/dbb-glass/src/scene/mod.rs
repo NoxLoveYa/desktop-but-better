@@ -73,6 +73,7 @@
 
 mod custom;
 mod encode;
+mod glass;
 mod item;
 pub mod plan;
 mod prepare;
