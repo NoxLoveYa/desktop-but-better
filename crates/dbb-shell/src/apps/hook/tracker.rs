@@ -22,18 +22,19 @@ use super::super::identity;
 use super::super::model::{Event, Facts, Model};
 use super::super::pending::Pending;
 use super::super::{AppId, Delta, Hwnd, Ms};
+use super::thread::HookThread;
 use super::{
     classify, create_hook_window, is_top_level, is_topmost, on_win_event, root_owner, take_queue,
-    top_level_windows, Action, Shared, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, SHARED,
+    top_level_windows, with_shared, Action, Shared, SharedState, EVENT_OBJECT_NAMECHANGE, SHARED,
     WINEVENT_OUTOFCONTEXT,
 };
+
 /// Owns the hooks and the model. Create it on the UI thread; drop it there.
 pub struct Tracker {
     model: Model,
     window: HWND,
-    hooks: Vec<HWINEVENTHOOK>,
+    /// The thread of the window-range hooks (see [`super::thread`]).
+    hooks: Option<HookThread>,
     /// `EVENT_OBJECT_NAMECHANGE` hooks, one per thread of a front window (see [`Tracker::sync_name_hooks`]).
     name_hooks: Vec<ScopedHook>,
     started: Instant,
@@ -80,8 +81,9 @@ impl Tracker {
         let window = create_hook_window()?;
         // SAFETY: a plain call with a literal.
         let shellhook_msg = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
-        SHARED.with(|s| {
-            let mut s = s.borrow_mut();
+        let state = SharedState::default();
+        SHARED.with(|s| *s.borrow_mut() = state.clone());
+        with_shared(|s| {
             *s = Shared {
                 notify: Some((notify_hwnd, msg)),
                 shellhook_msg,
@@ -93,49 +95,29 @@ impl Tracker {
         if !unsafe { RegisterShellHookWindow(window) }.as_bool() {
             log::warn!("RegisterShellHookWindow failed: the WinEvent hooks are the only source");
         }
-        // `EVENT_OBJECT_NAMECHANGE` is not here: it comes from every object of every process (browsers and chat apps
-        // report tens per second, 99 % of them for child objects), so it is hooked per front window's thread
-        // ([`Tracker::sync_name_hooks`]).
-        let ranges = [
-            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
-            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
-        ];
-        let hooks: Vec<HWINEVENTHOOK> = ranges
-            .iter()
-            // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this thread's `SHARED`; an
-            // out-of-context hook runs it from this thread's message loop.
-            .map(|&(lo, hi)| unsafe {
-                SetWinEventHook(
-                    lo,
-                    hi,
-                    None,
-                    Some(on_win_event),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                )
-            })
-            .collect();
-        if hooks.iter().any(|h| h.0.is_null()) {
-            let mut t = Tracker {
-                model: Model::new(),
-                window,
-                hooks,
-                name_hooks: Vec::new(),
-                started: Instant::now(),
-                our_pid: 0,
-                pending: Pending::default(),
-            };
-            t.stop();
-            return Err("SetWinEventHook failed".into());
-        }
+        // `EVENT_OBJECT_NAMECHANGE` is not in the hook thread's ranges: it comes from every object of every process
+        // (browsers and chat apps report tens per second, 99 % of them for child objects), so it is hooked per front
+        // window's thread ([`Tracker::sync_name_hooks`]).
+        let hooks = match HookThread::start(state) {
+            Ok(h) => h,
+            Err(e) => {
+                let mut t = Tracker {
+                    model: Model::new(),
+                    window,
+                    hooks: None,
+                    name_hooks: Vec::new(),
+                    started: Instant::now(),
+                    our_pid: 0,
+                    pending: Pending::default(),
+                };
+                t.stop();
+                return Err(e);
+            }
+        };
         let mut t = Tracker {
             model: Model::new(),
             window,
-            hooks,
+            hooks: Some(hooks),
             name_hooks: Vec::new(),
             started: Instant::now(),
             // SAFETY: no preconditions.
@@ -400,6 +382,8 @@ impl Tracker {
         // The scan order is the model's "most recently active first" until the first activations: an always-on-top
         // window is not taken for the front of its monitor because it is on top (the sort is stable).
         list.sort_by_key(|(h, _)| is_topmost(*h));
+        // The hook thread lets the `Destroy` of these windows through.
+        with_shared(|s| s.known.extend(list.iter().map(|(h, _)| *h)));
         let mut delta = self.model.apply(Event::Scan(list), now);
         // SAFETY: no preconditions.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;
@@ -444,16 +428,12 @@ impl Tracker {
     }
 
     fn stop(&mut self) {
-        let scoped = self.name_hooks.drain(..).map(|h| h.hook);
-        for hook in self
-            .hooks
-            .drain(..)
-            .chain(scoped)
-            .filter(|h| !h.0.is_null())
-        {
+        for old in self.name_hooks.drain(..).filter(|h| !h.hook.0.is_null()) {
             // SAFETY: the handle came from `SetWinEventHook` on this thread.
-            let _ = unsafe { UnhookWinEvent(hook) };
+            let _ = unsafe { UnhookWinEvent(old.hook) };
         }
+        // The hook thread ends before the state is reset: it cannot queue into the next tracker's state.
+        self.hooks = None;
         if !self.window.0.is_null() {
             // SAFETY: our own window, destroyed once.
             unsafe {
@@ -462,7 +442,7 @@ impl Tracker {
             }
             self.window = HWND::default();
         }
-        SHARED.with(|s| *s.borrow_mut() = Shared::default());
+        with_shared(|s| *s = Shared::default());
         identity::set_notify(0, 0);
     }
 }

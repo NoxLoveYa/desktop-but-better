@@ -1,12 +1,16 @@
-//! The OS side of window tracking, all on the UI thread (docs/shell-design.md 6.2 and 8): the shell hook window
-//! (`RegisterShellHookWindow`, message `SHELLHOOK`) and out-of-context WinEvent hooks. Both only queue a small
-//! [`Raw`] record and post one notification message to the window the caller named; the caller's loop turn then
-//! calls [`Tracker::process`], which reads the facts it needs and feeds the [`Model`]. Nothing here polls.
+//! The OS side of window tracking (docs/shell-design.md 6.2 and 8): the shell hook window
+//! (`RegisterShellHookWindow`, message `SHELLHOOK`, on the UI thread) and out-of-context WinEvent hooks (the window
+//! ranges on a hook thread of their own, [`thread`], which posts only top-level windows; the title hooks of the front
+//! windows on the UI thread). All only queue a small [`Raw`] record and post one notification message to the window
+//! the caller named; the caller's loop turn then calls [`Tracker::process`], which reads the facts it needs and feeds
+//! the [`Model`]. Nothing here polls.
 //!
 //! Like `app_proc`, the procedures never touch the model: explorer may send us messages while one of our own calls
 //! waits, so a handler must not run inside a procedure.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use windows::{
     core::{w, BOOL, PCWSTR},
@@ -25,6 +29,7 @@ use windows::{
         },
     },
 };
+mod thread;
 mod tracker;
 
 pub use tracker::Tracker;
@@ -134,7 +139,8 @@ pub fn classify(raw: Raw) -> Action {
     }
 }
 
-/// Where the procedures put what they hear. Procedures and the loop run on the same thread.
+/// Where the procedures and the hook thread put what they hear. The UI thread and the hook thread ([`thread`]) share
+/// one of these; the lock is held for a push or a take only (nothing in it pumps messages).
 #[derive(Default)]
 struct Shared {
     queue: Vec<Raw>,
@@ -143,40 +149,77 @@ struct Shared {
     posted: bool,
     notify: Option<(isize, u32)>,
     shellhook_msg: u32,
+    /// The top-level windows the tracker was told of (a shell hook code, or a window event that passed): the hook
+    /// thread lets a `Destroy` through only for these. Entries leave with the window's destroy.
+    known: HashSet<Hwnd>,
 }
 
-thread_local! {
-    static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
-}
-
-fn push(raw: Raw) {
-    SHARED.with(|s| {
-        // A procedure re-entered from inside `push` cannot happen (nothing here pumps messages); if it ever did,
-        // the record is dropped and the overflow flag asks for a scan.
-        let Ok(mut s) = s.try_borrow_mut() else {
-            return;
-        };
-        if s.queue.len() >= QUEUE_CAP {
-            s.overflow = true;
-        } else {
-            s.queue.push(raw);
+impl Shared {
+    fn push(&mut self, raw: Raw) {
+        if let Raw::Shell { code, hwnd } = raw {
+            if code == HSHELL_WINDOWDESTROYED {
+                self.known.remove(&hwnd);
+            } else {
+                self.known.insert(hwnd);
+            }
         }
-        if !s.posted {
-            if let Some((hwnd, msg)) = s.notify {
+        self.enqueue(raw);
+    }
+
+    /// A window event of the hook thread: queued when [`thread::hears`] says so. `top_level`: the window's parent is
+    /// the desktop (not asked for a `Destroy`). Whether it was queued.
+    fn hear(&mut self, event: u32, hwnd: Hwnd, top_level: bool) -> bool {
+        if !thread::hears(event, top_level, self.known.contains(&hwnd)) {
+            return false;
+        }
+        if event == EVENT_OBJECT_DESTROY {
+            self.known.remove(&hwnd);
+        } else if top_level {
+            self.known.insert(hwnd);
+        }
+        self.enqueue(Raw::Win { event, hwnd });
+        true
+    }
+
+    fn enqueue(&mut self, raw: Raw) {
+        if self.queue.len() >= QUEUE_CAP {
+            self.overflow = true;
+        } else {
+            self.queue.push(raw);
+        }
+        if !self.posted {
+            if let Some((hwnd, msg)) = self.notify {
                 // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
                 let posted =
                     unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) }
                         .is_ok();
                 // A post that failed will never be answered: the next record posts again.
-                s.posted = posted;
+                self.posted = posted;
             }
         }
-    });
+    }
+}
+
+type SharedState = Arc<Mutex<Shared>>;
+
+thread_local! {
+    /// The state of the thread's procedures: the UI thread's and the hook thread's are the same one while a tracker
+    /// lives; a thread that has no tracker (a test) has a state of its own.
+    static SHARED: RefCell<SharedState> = RefCell::new(SharedState::default());
+}
+
+fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
+    let state = SHARED.with(|s| s.borrow().clone());
+    let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+    f(&mut guard)
+}
+
+fn push(raw: Raw) {
+    with_shared(|s| s.push(raw));
 }
 
 fn take_queue() -> (Vec<Raw>, bool) {
-    SHARED.with(|s| {
-        let mut s = s.borrow_mut();
+    with_shared(|s| {
         s.posted = false;
         (
             std::mem::take(&mut s.queue),
@@ -192,7 +235,7 @@ fn changes_placement(code: u32) -> bool {
 }
 
 unsafe extern "system" fn hook_window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let shell = SHARED.with(|s| s.try_borrow().map_or(0, |s| s.shellhook_msg));
+    let shell = with_shared(|s| s.shellhook_msg);
     if msg != 0 && msg == shell {
         let code = wp.0 as u32;
         crate::trace::count("shellhook", code);

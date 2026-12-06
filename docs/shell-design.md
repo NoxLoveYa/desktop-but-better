@@ -581,7 +581,7 @@ two trees change in the same compositor frame is S1a's question (risk K10). Refr
 | Source | What it gives | Status |
 |---|---|---|
 | Shell hook window (`RegisterShellHookWindow`, message `SHELLHOOK`) | `HSHELL_WINDOWCREATED`, `WINDOWDESTROYED`, `WINDOWACTIVATED`, `RUDEAPPACTIVATED`, `FLASH`, `REDRAW`, `MONITORCHANGED`, `GETMINRECT`, `WINDOWREPLACING/REPLACED` [V: [RegisterShellHookWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registershellhookwindow)] | Documented but "not intended for general use; may be altered or unavailable" [V]. Primary source |
-| Out-of-context WinEvent hook on the UI thread | `EVENT_OBJECT_NAMECHANGE` (titles), `EVENT_OBJECT_CLOAKED/UNCLOAKED` (virtual desktops), `EVENT_SYSTEM_MINIMIZESTART/END`, `EVENT_SYSTEM_FOREGROUND`, show/hide (fullscreen rule) | Same machinery as phase 1 and the spike; second source and fallback |
+| Out-of-context WinEvent hooks | `EVENT_OBJECT_DESTROY..HIDE`, `EVENT_OBJECT_CLOAKED/UNCLOAKED` (virtual desktops), `EVENT_SYSTEM_MINIMIZESTART/END`, `MOVESIZEEND`, `EVENT_SYSTEM_FOREGROUND` on a **hook thread** of their own (`apps/hook/thread.rs`): it drops child windows (tooltips, menus: `GetAncestor`) and a `Destroy` of a window the tracker was not told of, and posts the rest to the UI thread, so only top-level windows wake it. `EVENT_OBJECT_NAMECHANGE` (titles): per front window's thread, on the UI thread | Same machinery as phase 1 and the spike; second source and fallback |
 | Start-up scan | `EnumWindows` once, same filter | |
 
 Filter = the taskbar-button rule [V: The Taskbar, "Managing Taskbar Buttons"]: visible, unowned (or
