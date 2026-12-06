@@ -124,24 +124,40 @@ pub fn run(
     failures
 }
 
+const LEVELS: &str = "levels over centre";
+const OF_CENTRE: &str = "x centre";
+const OF_BACKDROP: &str = "x backdrop";
+
+fn push_row(
+    rows: &mut Vec<Row>,
+    place: &'static str,
+    k: i32,
+    measured: f32,
+    lo: f32,
+    hi: f32,
+    unit: &'static str,
+) {
+    rows.push(Row {
+        place,
+        k: k.to_string(),
+        measured,
+        lo,
+        hi,
+        unit,
+    });
+}
+
 /// The measured rows of the bands: hairlines and glow, dark line, arc, shadow.
 fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    let mut add = |place, k: i32, measured, lo, hi, unit| {
-        rows.push(Row {
-            place,
-            k: k.to_string(),
-            measured,
-            lo,
-            hi,
-            unit,
-        });
-    };
-    const LEVELS: &str = "levels over centre";
-    const OF_CENTRE: &str = "x centre";
-    const OF_BACKDROP: &str = "x backdrop";
+    glow_rows(&mut rows, frame, body);
+    dark_line_rows(&mut rows, frame, body);
+    outside_rows(&mut rows, frame, base);
+    rows
+}
 
-    // Bright hairlines and glow, top and bottom.
+/// Bright hairlines and glow, top and bottom.
+fn glow_rows(rows: &mut Vec<Row>, frame: &Frame, body: f32) {
     for (k, lo, hi) in [
         (0, 55.0, 95.0),
         (1, 25.0, 55.0),
@@ -149,13 +165,22 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
         (4, 2.0, 12.0),
         (15, -2.0, 3.0),
     ] {
-        add("top middle", k, frame.top(k) - body, lo, hi, LEVELS);
+        push_row(rows, "top middle", k, frame.top(k) - body, lo, hi, LEVELS);
     }
     for (k, lo, hi) in [(0, 55.0, 95.0), (1, 25.0, 55.0)] {
-        add("bottom middle", k, frame.bottom(k) - body, lo, hi, LEVELS);
+        push_row(
+            rows,
+            "bottom middle",
+            k,
+            frame.bottom(k) - body,
+            lo,
+            hi,
+            LEVELS,
+        );
     }
     for k in 3..=6 {
-        add(
+        push_row(
+            rows,
             "bottom middle",
             k,
             frame.bottom(k) - body,
@@ -164,13 +189,33 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
             LEVELS,
         );
     }
-    // Dark line on the sides.
+}
+
+/// Dark line on the sides, and the arc at 45 degrees between the side and the top.
+fn dark_line_rows(rows: &mut Vec<Row>, frame: &Frame, body: f32) {
     for (k, lo, hi) in [(0, 0.40, 0.85), (1, 0.75, 1.0), (2, 0.95, 1.02)] {
-        add("left middle", k, frame.left(k) / body, lo, hi, OF_CENTRE);
-        add("right middle", k, frame.right(k) / body, lo, hi, OF_CENTRE);
+        push_row(
+            rows,
+            "left middle",
+            k,
+            frame.left(k) / body,
+            lo,
+            hi,
+            OF_CENTRE,
+        );
+        push_row(
+            rows,
+            "right middle",
+            k,
+            frame.right(k) / body,
+            lo,
+            hi,
+            OF_CENTRE,
+        );
     }
     // Arc at 45 degrees: between the side and the top.
-    add(
+    push_row(
+        rows,
         "top-left arc 45 deg",
         0,
         frame.arc(0),
@@ -178,8 +223,12 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
         frame.top(0),
         "levels (absolute)",
     );
-    // Outside: dark line and shadow.
-    add(
+}
+
+/// Outside: dark line and shadow.
+fn outside_rows(rows: &mut Vec<Row>, frame: &Frame, base: f32) {
+    push_row(
+        rows,
         "sides, outside",
         -1,
         frame.left(-1) / base,
@@ -187,7 +236,8 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
         0.95,
         OF_BACKDROP,
     );
-    add(
+    push_row(
+        rows,
         "sides, outside",
         -1,
         frame.right(-1) / base,
@@ -196,7 +246,8 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
         OF_BACKDROP,
     );
     for (k, lo, hi) in [(-3, 0.90, 0.98), (-8, 0.94, 0.995), (-16, 0.985, 1.0)] {
-        add(
+        push_row(
+            rows,
             "below, outside",
             k,
             frame.bottom(k) / base,
@@ -206,7 +257,8 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
         );
     }
     for (k, lo, hi) in [(-3, 0.94, 1.0), (-12, 0.985, 1.0)] {
-        add(
+        push_row(
+            rows,
             "above, outside",
             k,
             frame.top(k) / base,
@@ -215,7 +267,6 @@ fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
             OF_BACKDROP,
         );
     }
-    rows
 }
 
 /// Prints the band table and the bottom-vs-top rows. Returns the number of failed rows.
