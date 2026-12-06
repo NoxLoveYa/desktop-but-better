@@ -15,23 +15,23 @@ const C: Vec2 = [12.0, 12.0];
 /// Half width of the normal stroke.
 const HW: f32 = 1.2;
 
-fn line(a: Vec2, b: Vec2, half_width: f32) -> Op {
+pub(super) fn line(a: Vec2, b: Vec2, half_width: f32) -> Op {
     Op::Add(Shape::Line { a, b, half_width })
 }
 
 /// A stroked path through `points`.
-fn path(points: &[Vec2], half_width: f32) -> Vec<Op> {
+pub(super) fn path(points: &[Vec2], half_width: f32) -> Vec<Op> {
     points
         .windows(2)
         .map(|w| line(w[0], w[1], half_width))
         .collect()
 }
 
-fn circle(center: Vec2, radius: f32) -> Shape {
+pub(super) fn circle(center: Vec2, radius: f32) -> Shape {
     Shape::Circle { center, radius }
 }
 
-fn round_rect(center: Vec2, half: Vec2, radius: f32) -> Shape {
+pub(super) fn round_rect(center: Vec2, half: Vec2, radius: f32) -> Shape {
     Shape::RoundRect {
         center,
         half,
@@ -489,6 +489,14 @@ impl Glyph {
             Self::BatteryCharging3 => battery(3, Mark::Bolt),
             Self::BatteryCharging4 => battery(4, Mark::Bolt),
             Self::BatteryCharging5 => battery(5, Mark::Bolt),
+            Self::MediaPrevious
+            | Self::MediaPlay
+            | Self::MediaPause
+            | Self::MediaNext
+            | Self::Shuffle
+            | Self::Repeat
+            | Self::RepeatOne
+            | Self::MusicNote => super::media::ops(self),
         }
     }
 }
