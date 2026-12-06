@@ -13,3 +13,5 @@ Thumbs.db
 
 # Logs
 *.log
+# tab-probe sweep logs
+spikes/tab-probe/out/
