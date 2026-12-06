@@ -212,24 +212,23 @@ fn the_battery_row_is_a_toggle_of_the_top_bar_page_that_starts_on() {
 }
 
 #[test]
-fn the_tray_row_is_an_experimental_toggle_of_the_top_bar_items_card_that_starts_off() {
+fn the_tray_row_is_a_toggle_of_the_top_bar_items_card_that_is_no_longer_called_experimental() {
     let r = row_of("top_bar.tray").expect("a tray row");
     assert_eq!(
         (r.page, r.card, r.label),
         (Page::TopBar, "Items", "Tray icons")
     );
     assert!(matches!(r.control, Control::Toggle) && r.gate.is_none());
-    assert!(
-        r.hint
-            .starts_with("Experimental: dbb hosts the tray; turn off if tray icons misbehave"),
-        "{}",
-        r.hint
-    );
+    assert!(r.hint.starts_with("dbb hosts the tray."), "{}", r.hint);
+    assert!(!r.hint.to_ascii_lowercase().contains("experimental"));
+    assert!(r
+        .hint
+        .ends_with("Third-party docks and bars don't reserve space while this is on."));
     let mut s = Settings::default();
     assert_eq!(
         get(&s, "top_bar.tray"),
         Some(Value::Bool(false)),
-        "off by default"
+        "off in the code defaults (the release defaults turn it on)"
     );
     assert!(set(&mut s, "top_bar.tray", &Value::Bool(true)));
     assert!(s.top_bar.tray && s.top_bar.battery);
