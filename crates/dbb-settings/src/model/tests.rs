@@ -37,7 +37,7 @@ fn the_window_is_dark_by_choice_and_by_the_windows_theme_when_automatic() {
 }
 
 #[test]
-fn reset_restores_the_defaults_but_keeps_the_pins_and_the_signin_mirror() {
+fn reset_restores_the_release_defaults_but_keeps_the_pins_and_the_signin_mirror() {
     let mut s = Settings::default();
     s.dock.icon_px = 90;
     s.glass.scheme = dbb_config::Scheme::Dark;
@@ -51,7 +51,8 @@ fn reset_restores_the_defaults_but_keeps_the_pins_and_the_signin_mirror() {
     s.dock.unpinned = vec!["path:b.exe".into()];
     s.start_at_signin = true;
     reset(&mut s);
-    let mut want = Settings::default();
+    let mut want = dbb_config::release_defaults();
+    assert!(want.dock.start_button && want.top_bar.tray);
     want.dock.pinned = vec![Pin {
         path: Some("a.exe".into()),
         ..Pin::default()

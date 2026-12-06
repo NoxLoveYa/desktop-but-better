@@ -331,12 +331,13 @@ impl Running {
     }
 }
 
-/// Reads `settings.json` (`dbb_config::load` logs the warnings); what could not be read becomes a status line and the
-/// defaults. The warnings come back too: they name the keys the file holds with a bad value.
+/// Reads `settings.json` (`dbb_config::load_or_seed` logs the warnings and writes the release defaults when the file is
+/// missing); what could not be read becomes a status line and the defaults. The warnings come back too: they name the
+/// keys the file holds with a bad value.
 fn load_settings(path: Option<&std::path::Path>) -> (Settings, Vec<String>, Option<Status>) {
     let mut status = None;
     let mut warnings = Vec::new();
-    let settings = match path.map(dbb_config::load) {
+    let settings = match path.map(dbb_config::load_or_seed) {
         Some(Ok(parsed)) => {
             warnings = parsed.warnings;
             parsed.settings

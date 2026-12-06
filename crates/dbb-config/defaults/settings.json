@@ -1,0 +1,61 @@
+{
+  "glass": {
+    "mode": "refraction",
+    "appearance": 1.0,
+    "scheme": "auto",
+    "opacity": 1.0,
+    "edge_dark": 1.0,
+    "blur": 1.08,
+    "refraction": 1.05
+  },
+  "top_bar": {
+    "enabled": true,
+    "height_px": 37,
+    "window_title": true,
+    "notification_icon": false,
+    "scale": 0.78,
+    "background": true,
+    "tray": true,
+    "background_opacity": 100,
+    "item_background": {
+      "windows": false,
+      "app": false,
+      "clock": true,
+      "tray": false,
+      "volume": false,
+      "network": false,
+      "bell": false
+    }
+  },
+  "dock": {
+    "enabled": true,
+    "height_px": 71,
+    "icon_px": 43,
+    "gap_px": 8,
+    "padding_px": 18,
+    "bottom_gap_px": 6,
+    "space": "autohide",
+    "monitor": "all",
+    "hover_effect": "magnify",
+    "magnification": 1.6,
+    "label": true,
+    "show_running": true,
+    "scale": 0.75,
+    "label_weight": "bold",
+    "label_px": 19,
+    "label_style": "plain",
+    "label_offset_px": 9,
+    "multi_window_click": "recent",
+    "indicator_style": "bar",
+    "start_button": true
+  },
+  "clock": {
+    "format": "system",
+    "seconds": false
+  },
+  "monitors": "all",
+  "accent": {
+    "color": "system",
+    "highlights": false
+  }
+}

@@ -1,13 +1,13 @@
 //! The built-in presets (`docs/settings-presets.md` 2.7): defined as JSON in the format of 2.3, read-only, always first.
 
-use super::{import_json, Preset};
+use super::{capture, import_json, Preset};
 
-/// Name and JSON of each built-in preset, in list order.
-const BUILTINS: [(&str, &str); 3] = [
-    (
-        "Default",
-        r#"{"dbb_preset":1,"name":"Default","settings":{}}"#,
-    ),
+/// The name of the first built-in. Its settings are the release defaults (`crate::release_defaults`), not JSON.
+const DEFAULT_NAME: &str = "Default";
+
+/// Name and JSON of each built-in preset after "Default", in list order. They list only what differs from the code
+/// defaults.
+const BUILTINS: [(&str, &str); 2] = [
     (
         "Clear glass",
         r#"{"dbb_preset":1,"name":"Clear glass","settings":{
@@ -25,15 +25,19 @@ const BUILTINS: [(&str, &str); 3] = [
     ),
 ];
 
-/// The built-in presets, in list order.
+/// The built-in presets, in list order. "Default" holds the preset keys of the release defaults.
 pub fn all() -> Vec<Preset> {
-    BUILTINS
-        .iter()
-        .filter_map(|(_, json)| import_json(json).ok().map(|i| i.preset))
+    let default = capture(&crate::release_defaults(), DEFAULT_NAME);
+    std::iter::once(default)
+        .chain(
+            BUILTINS
+                .iter()
+                .filter_map(|(_, json)| import_json(json).ok().map(|i| i.preset)),
+        )
         .collect()
 }
 
-/// The JSON text of each built-in preset, with its name.
+/// The JSON text of each built-in preset after "Default", with its name.
 pub fn sources() -> &'static [(&'static str, &'static str)] {
     &BUILTINS
 }
@@ -42,7 +46,8 @@ pub fn sources() -> &'static [(&'static str, &'static str)] {
 /// saved over, renamed to or deleted.
 pub fn is_builtin_name(name: &str) -> bool {
     let name = name.trim();
-    BUILTINS.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+    DEFAULT_NAME.eq_ignore_ascii_case(name)
+        || BUILTINS.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

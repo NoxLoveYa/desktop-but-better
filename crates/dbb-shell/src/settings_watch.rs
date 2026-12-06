@@ -179,12 +179,13 @@ pub fn reload(current: &mut Settings) -> Vec<String> {
     }
 }
 
-/// The settings at start: the file, or the defaults when it is missing or broken. Warnings are logged.
+/// The settings at start: the file; the release defaults when it is missing (the first start writes them to it); the
+/// code defaults when it is broken. Warnings are logged.
 pub fn load_initial() -> Settings {
     let Some(path) = dbb_config::settings_path() else {
         return Settings::default();
     };
-    match dbb_config::load(&path) {
+    match dbb_config::load_or_seed(&path) {
         Ok(p) => {
             for w in &p.warnings {
                 log::warn!("settings: {w}");

@@ -54,7 +54,7 @@ pub struct Entry {
 
 impl Entry {
     fn builtin(p: Preset, current: &Settings) -> Self {
-        let summary = if preset::diff(&Settings::default(), &p).is_empty() {
+        let summary = if preset::matches(&dbb_config::release_defaults(), &p) {
             "Resets the look".to_string()
         } else {
             changes_from_default(&p)

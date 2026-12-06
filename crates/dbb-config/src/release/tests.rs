@@ -1,0 +1,189 @@
+use super::*;
+use crate::{
+    AccentColor, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorStyle, ItemBackground,
+    LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A fresh folder under the system temp dir, removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dbb-config-release-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("desktop-but-better").join("settings.json")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every key of the bundled file, as the owner had them when the release defaults were taken (2026-12-06). Keys the
+/// bundled file does not hold are the code defaults.
+fn owner() -> Settings {
+    let mut s = Settings::default();
+    s.glass.mode = GlassMode::Refraction;
+    s.glass.appearance = 1.0;
+    s.glass.scheme = Scheme::Auto;
+    s.glass.opacity = 1.0;
+    s.glass.edge_dark = 1.0;
+    s.glass.blur = 1.08;
+    s.glass.refraction = 1.05;
+    s.top_bar.enabled = true;
+    s.top_bar.height_px = 37;
+    s.top_bar.window_title = true;
+    s.top_bar.notification_icon = false;
+    s.top_bar.scale = 0.78;
+    s.top_bar.background = true;
+    s.top_bar.tray = true;
+    s.top_bar.background_opacity = 100;
+    s.top_bar.item_background = ItemBackground {
+        clock: true,
+        ..ItemBackground::default()
+    };
+    s.dock.enabled = true;
+    s.dock.height_px = 71;
+    s.dock.icon_px = 43;
+    s.dock.gap_px = 8;
+    s.dock.padding_px = 18;
+    s.dock.bottom_gap_px = 6;
+    s.dock.space = DockSpace::Autohide;
+    s.dock.monitor = DockMonitor::All;
+    s.dock.hover_effect = HoverEffect::Magnify;
+    s.dock.magnification = 1.6;
+    s.dock.label = true;
+    s.dock.show_running = true;
+    s.dock.scale = 0.75;
+    s.dock.label_weight = LabelWeight::Bold;
+    s.dock.label_px = 19;
+    s.dock.label_style = LabelStyle::Plain;
+    s.dock.label_offset_px = 9;
+    s.dock.multi_window_click = MultiWindowClick::Recent;
+    s.dock.indicator_style = IndicatorStyle::Bar;
+    s.dock.start_button = true;
+    s.clock.format = "system".into();
+    s.clock.seconds = false;
+    s.monitors = Monitors::All;
+    s.accent.color = AccentColor::System;
+    s.accent.highlights = false;
+    s
+}
+
+#[test]
+fn the_bundled_file_parses_with_no_warnings_and_holds_the_owners_values() {
+    let parsed = parse(RELEASE_DEFAULTS_JSON).unwrap();
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    assert_eq!(parsed.settings, owner());
+    assert_eq!(release_defaults(), owner());
+}
+
+#[test]
+fn the_bundled_file_has_nothing_personal_or_machine_specific() {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(RELEASE_DEFAULTS_JSON) else {
+        panic!("the bundled file is not a JSON object");
+    };
+    for key in ["version", "ui", "start_at_signin", "switcher"] {
+        assert!(!root.contains_key(key), "{key}");
+    }
+    let dock = root["dock"].as_object().unwrap();
+    for key in ["pinned", "windows_pins", "pins_imported", "unpinned"] {
+        assert!(!dock.contains_key(key), "dock.{key}");
+    }
+    assert!(!root["top_bar"]
+        .as_object()
+        .unwrap()
+        .contains_key("tray_expanded"));
+    let text = RELEASE_DEFAULTS_JSON.to_ascii_lowercase();
+    for needle in [
+        "users",
+        "obnoxious",
+        "appdata",
+        "c:\\",
+        ".exe",
+        "aumid",
+        "\\\\",
+    ] {
+        assert!(!text.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn the_code_defaults_are_not_the_release_defaults() {
+    // The code defaults stay what a key missing from a user's file takes.
+    let (code, release) = (Settings::default(), release_defaults());
+    assert!(!code.top_bar.tray && release.top_bar.tray);
+    assert!(!code.dock.start_button && release.dock.start_button);
+    assert_eq!(code.dock.pinned, release.dock.pinned);
+}
+
+#[test]
+fn the_first_start_writes_the_bundled_defaults_with_the_version_and_returns_them() {
+    let s = Scratch::new();
+    let path = s.file();
+    let first = load_or_seed(&path).unwrap();
+    assert_eq!(first.settings, release_defaults());
+    assert!(first.warnings.is_empty());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.starts_with("{\n  \"version\": 1,\n  \"glass\""),
+        "{text}"
+    );
+    let back = load(&path).unwrap();
+    assert!(back.warnings.is_empty());
+    assert_eq!(back.settings, release_defaults());
+    // The folder holds the file and nothing else.
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn seeding_happens_once_and_before_any_other_writer() {
+    let s = Scratch::new();
+    let path = s.file();
+    assert!(seed_first_run(&path));
+    assert!(!seed_first_run(&path), "the file exists now");
+    // A user edit is never overwritten by a later start.
+    atomic_write(&path, "{\"clock\": {\"seconds\": true}}\n").unwrap();
+    assert!(!seed_first_run(&path));
+    assert!(load_or_seed(&path).unwrap().settings.clock.seconds);
+}
+
+#[test]
+fn an_existing_file_is_read_as_before_with_code_defaults_for_missing_keys() {
+    let s = Scratch::new();
+    let path = s.file();
+    atomic_write(&path, "{\"dock\": {\"icon_px\": 60}}\n").unwrap();
+    let p = load_or_seed(&path).unwrap();
+    assert_eq!(p.settings.dock.icon_px, 60);
+    assert_eq!(p.settings.dock.scale, Settings::default().dock.scale);
+    assert!(!p.settings.top_bar.tray);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\"dock\": {\"icon_px\": 60}}\n"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_json_is_an_error_and_is_left_alone() {
+    let s = Scratch::new();
+    let path = s.file();
+    atomic_write(&path, "{ not json").unwrap();
+    assert!(load_or_seed(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+}

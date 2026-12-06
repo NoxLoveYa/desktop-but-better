@@ -724,8 +724,9 @@ Icons"]; how it reaches the taskbar is not documented. `TaskbarCreated` tells ap
 
 #### 6.5 As built (M3, option T1, `top_bar.tray`)
 
-Setting `top_bar.tray` (**default off**; the settings app's Top bar > Items row says "Experimental: dbb hosts the tray; turn off if tray
-icons misbehave"). Off: nothing runs, nothing is registered. Code: `dbb_win::tray` (pure: `payload` parser, `table`, `policy`, moved from
+Setting `top_bar.tray` (off in the code defaults, **on in the release defaults** (7.3); no longer experimental: the settings app's
+Top bar > Items row says "dbb hosts the tray." and warns that third-party docks and bars don't reserve space while it is on).
+Off: nothing runs, nothing is registered. Code: `dbb_win::tray` (pure: `payload` parser, `table`, `policy`, moved from
 the S3 spike, which now uses them), `dbb-shell/src/tray/` (`host` the window and its thread, `icons`, `model`, `mod` the UI's API),
 `popover/tray.rs`, the chevron in `top_bar/{compose,bars}.rs`, and the guard's `DBB_TRAY_HOSTING` (`dbb-taskbar`).
 
@@ -850,12 +851,36 @@ relayouts live. Until 2026-12-05 one `ui.scale` did both: a file that has `ui.sc
 `top_bar.scale` (the dock takes its own default); the old key stays in the file, unused.
 
 The shell and the settings window write only the keys that changed (`dbb_config::update` compares the settings before
-and after the edit): a default is never written just because a program ran, and a missing file stays missing until
-something changes. Unknown keys and keys already in the file stay as they are.
+and after the edit): a default is never written just because a program ran. The one exception is the first start, which
+writes the release defaults (7.3). Unknown keys and keys already in the file stay as they are.
 
 The glass settings window (`visual-design.md` §5) comes in M1.5 (W15a, W15b); until then "Settings…" opens
 `settings.json` in the default editor. The full key table lives in `dbb-config` from W4a on, so later packages add no
 keys.
+
+### 7.3 Release defaults (2026-12-06)
+
+Two sets of defaults exist, on purpose:
+
+- **Code defaults** (`Settings::default()`): what a key takes when a user's `settings.json` does not mention it. They do
+  not change, so an upgrade never moves a setting that an older file leaves out.
+- **Release defaults** (`crates/dbb-config/defaults/settings.json`, bundled with `include_str!`; `dbb_config::release_defaults()`
+  is that file read over the code defaults): the look a fresh install starts with, taken from the owner's own settings.
+  The file holds preferences only: no `dock.pinned`, `dock.windows_pins`, `dock.pins_imported`, `dock.unpinned`,
+  `top_bar.tray_expanded`, `version`, legacy `ui.*` or `start_at_signin`, and no user name or path. First-run autostart stays
+  the user's choice.
+
+The release defaults are used in three places:
+
+1. **First start.** `dbb_config::seed_first_run(path)` writes the bundled file (with `"version": 1` first) when
+   `settings.json` does not exist. The shell calls it in `app::run`, before `actions::sync_pins` (the pin sync would
+   otherwise be the first writer and leave a file with only the pins). `dbb_config::load_or_seed` (the shell's
+   `settings_watch::load_initial` and the settings window's start) does the same and returns the release defaults when the
+   file was missing, even if the write failed. A file that exists is read as before.
+2. **Reset settings** in the settings window goes back to the release defaults and keeps what it kept before (the pins, their
+   sync records and `start_at_signin`).
+3. **The built-in "Default" preset** (`preset::builtin`) holds the preset keys of the release defaults. "Clear glass" and
+   "Minimal" still list their changes against the code defaults.
 
 ---
 
