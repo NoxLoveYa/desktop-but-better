@@ -29,7 +29,7 @@ use dbb_win::tray::table::{callback_params, event_name, NIN_POPUPCLOSE, NIN_POPU
 use dbb_win::tray::payload::Packet;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, ASFW_ANY,
+    AllowSetForegroundWindow, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, ASFW_ANY,
 };
 
 pub use model::IconView;
@@ -62,7 +62,17 @@ fn shell_pid() -> u32 {
 fn model() -> MutexGuard<'static, Model> {
     let mut m = lock(&MODEL);
     m.set_explorer_pid(shell_pid());
+    m.set_shell_window_check(is_shell_icon_window);
     m
+}
+
+/// Whether window `h` is one of explorer's system-icon windows ([`model::is_explorer_icon_class`]): the second signal of
+/// the volume rule. A window that is gone has no class: not one.
+fn is_shell_icon_window(h: isize) -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: `class` is a live buffer; any handle value is accepted.
+    let n = unsafe { GetClassNameW(HWND(h as *mut _), &mut class) };
+    n > 0 && model::is_explorer_icon_class(&String::from_utf16_lossy(&class[..n as usize]))
 }
 
 // --- the model, for the host's thread ------------------------------------------------------------------------------------
@@ -386,7 +396,7 @@ impl Delivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     /// `AllowSetForegroundWindow(pid)`: the app may take the foreground for its menu (it calls `SetForegroundWindow(own
-    /// window)` before `TrackPopupMenu`). A refusal is retried with [`Act::AllowAny`].
+    /// window)` before `TrackPopupMenu`). A refusal is logged and not widened: [`Act::AllowAny`] is for an unknown process.
     Allow(u32),
     /// `AllowSetForegroundWindow(ASFW_ANY)` for this click only: the app's process is not known (the dock launch does the same).
     AllowAny,
@@ -410,17 +420,11 @@ impl Delivery {
 
 /// The grant, as one word for the log.
 fn allow(pid: u32) -> String {
-    // SAFETY: a plain call with a process id; a failure only means the app's menu may open behind other windows.
+    // SAFETY: a plain call with a process id; a failure only means the app's menu may open behind other windows. There is
+    // no wider grant to fall back on: `ASFW_ANY` would let any process take the foreground, and it is for pid 0 only.
     match unsafe { AllowSetForegroundWindow(pid) } {
         Ok(()) => format!("pid {pid}"),
-        Err(e) => {
-            // The process may be one we cannot name a grant for: this click may use the wide one, which the next input ends.
-            // SAFETY: as above.
-            match unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
-                Ok(()) => format!("pid {pid} refused ({e}), ASFW_ANY"),
-                Err(e2) => format!("pid {pid} refused ({e}), ASFW_ANY refused ({e2})"),
-            }
-        }
+        Err(e) => format!("pid {pid} refused ({e})"),
     }
 }
 
