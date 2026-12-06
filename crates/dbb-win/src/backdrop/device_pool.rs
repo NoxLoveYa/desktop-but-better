@@ -305,25 +305,36 @@ impl<H: Handle, S: Notify> Registry<H, S> {
 enum Claimed<H> {
     /// A device that is held already or came from the pool, with the new holder.
     Lent(H, HolderId),
-    /// None: the caller makes it, and [`finish_making`]s.
-    Make,
+    /// None: the caller makes it, and [`finish_making`]s (or [`abandon_making`]s). `claimed` is whether the make is the
+    /// caller's claim; a start that waited out [`MAKE_WAIT`] makes a device of its own and leaves the claim of the start
+    /// that is still making the other one alone.
+    Make { claimed: bool },
+    /// The start was cancelled while it waited: it makes nothing.
+    Cancelled,
 }
 
 /// How long a start waits for another start that is making the same device before it makes its own.
 const MAKE_WAIT: Duration = Duration::from_secs(10);
 
+/// How often a start that waits for another one's device looks at its cancel flag. The wait is on the start's worker,
+/// only while another start makes the device (the driver takes a fraction of a second), never on the UI thread.
+const CANCEL_SLICE: Duration = Duration::from_millis(100);
+
 /// The device of `key` for a new holder: one that is held (every mirror of an adapter shares one), else one `pooled`
 /// takes from the pool, else the caller is to make it. Starts that run together find the first one making it and wait
 /// for it (`made` is notified when it is done), so they borrow its device instead of each making one: the driver leaks
-/// handles for every device that makes a shared texture.
+/// handles for every device that makes a shared texture. The wait ends after `patience` (the caller makes one of its
+/// own) and, in slices of [`CANCEL_SLICE`], when `cancelled` says so.
 fn lend_or_claim<H: Handle, S: Notify>(
     reg: &Mutex<Registry<H, S>>,
     made: &Condvar,
     key: AdapterKey,
     sink: &S,
     mut pooled: impl FnMut() -> Option<H>,
+    cancelled: impl Fn() -> bool,
+    patience: Duration,
 ) -> Claimed<H> {
-    let give_up = Instant::now() + MAKE_WAIT;
+    let give_up = Instant::now() + patience;
     let mut reg_guard = lock(reg);
     loop {
         if let Some((device, id)) = reg_guard.lend(key, sink) {
@@ -333,42 +344,61 @@ fn lend_or_claim<H: Handle, S: Notify>(
             let id = reg_guard.adopt(key, &device, sink.clone());
             return Claimed::Lent(device, id);
         }
+        if reg_guard.claim(key) {
+            return Claimed::Make { claimed: true };
+        }
         let left = give_up.saturating_duration_since(Instant::now());
-        if reg_guard.claim(key) || left.is_zero() {
-            return Claimed::Make;
+        if left.is_zero() {
+            return Claimed::Make { claimed: false };
+        }
+        if cancelled() {
+            return Claimed::Cancelled;
         }
         reg_guard = made
-            .wait_timeout(reg_guard, left)
+            .wait_timeout(reg_guard, left.min(CANCEL_SLICE))
             .unwrap_or_else(|p| p.into_inner())
             .0;
     }
 }
 
 /// The device the caller made for `key` ([`Claimed::Make`]) is shared from now on, and the caller is its first holder;
-/// the starts waiting for it go on.
+/// the starts waiting for it go on. The claim ends only when it was the caller's.
+///
+/// The watch of the device was made before the registration: a removal that fired in between found no holder, so the
+/// state of the device is looked at now and the holder told when it is gone.
 fn finish_making<H: Handle, S: Notify>(
     reg: &Mutex<Registry<H, S>>,
     made: &Condvar,
     key: AdapterKey,
+    claimed: bool,
     device: &H,
     sink: S,
 ) -> HolderId {
     let mut reg = lock(reg);
-    let id = reg.adopt(key, device, sink);
-    reg.end_claim(key);
+    let id = reg.adopt(key, device, sink.clone());
+    if claimed {
+        reg.end_claim(key);
+    }
     drop(reg);
     made.notify_all();
+    if device.removed() {
+        sink.device_removed();
+    }
     id
 }
 
-/// The attempt to make the device of `key` failed: the next start makes it.
+/// The attempt to make the device of `key` failed: the next start makes it. Another start's claim stays when the failed
+/// attempt was not the claim's.
 fn abandon_making<H: Handle, S: Notify>(
     reg: &Mutex<Registry<H, S>>,
     made: &Condvar,
     key: AdapterKey,
+    claimed: bool,
 ) {
-    lock(reg).end_claim(key);
-    made.notify_all();
+    if claimed {
+        lock(reg).end_claim(key);
+        made.notify_all();
+    }
 }
 
 /// The mirror that holds a device: told when the driver removes it. Its `SourceCounters` get the flag and its owner a
@@ -493,14 +523,33 @@ static LENT: Mutex<Registry<Handle3d, Removal>> = Mutex::new(Registry::new());
 /// Notified when a device was made or its attempt failed ([`lend_or_claim`]).
 static MADE: Condvar = Condvar::new();
 
-/// A mirror's hold on the capture device of an adapter: its holder number in the registry. Give it back with [`park`].
+/// A mirror's hold on the capture device of an adapter: its holder number in the registry. Give it back with [`park`];
+/// one that is dropped is parked the same way.
 pub struct Lease {
     key: AdapterKey,
     d3d: D3d,
     holder: HolderId,
+    /// The hold was given back already.
+    given_back: bool,
 }
 
 impl Lease {
+    fn new(key: AdapterKey, d3d: D3d, holder: HolderId) -> Self {
+        Self {
+            key,
+            d3d,
+            holder,
+            given_back: false,
+        }
+    }
+
+    /// Lets go of the device, once: the last holder parks it.
+    fn give_back(&mut self) {
+        if !std::mem::replace(&mut self.given_back, true) {
+            park_device(self.key, self.d3d.clone(), self.holder);
+        }
+    }
+
     /// The adapter the device is on.
     pub fn key(&self) -> AdapterKey {
         self.key
@@ -517,18 +566,29 @@ impl Lease {
     }
 }
 
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.give_back();
+    }
+}
+
 /// What [`take`] found for a start.
 pub enum Taken {
     /// The device, held now: another mirror's, or a parked one that is alive with an idle queue.
     Lease(Lease),
     /// There is none: the caller makes it and hands it to [`Making::adopt`] (starts that run together wait for it).
     Make(Making),
+    /// The start was cancelled while it waited for another start's device: it makes nothing.
+    Cancelled,
 }
 
 /// The duty to make the capture device of an adapter; ends with [`adopt`](Self::adopt) or when it is dropped (a failed
 /// attempt: the next start makes it).
 pub struct Making {
     key: AdapterKey,
+    /// The make is the claim of the adapter ([`Claimed::Make`]): it ends with this duty. A start that waited out the
+    /// cap has none, and must not end the claim of the start that is still making.
+    claimed: bool,
     done: bool,
 }
 
@@ -536,20 +596,23 @@ impl Making {
     /// `d3d`, the device the caller just made, is shared from now on, and the caller is its first holder.
     pub fn adopt(mut self, d3d: D3d, removal: &Removal) -> Lease {
         let handle = Handle3d::watched(d3d.clone());
-        let holder = finish_making(&LENT, &MADE, self.key, &handle, removal.clone());
+        let holder = finish_making(
+            &LENT,
+            &MADE,
+            self.key,
+            self.claimed,
+            &handle,
+            removal.clone(),
+        );
         self.done = true;
-        Lease {
-            key: self.key,
-            d3d,
-            holder,
-        }
+        Lease::new(self.key, d3d, holder)
     }
 }
 
 impl Drop for Making {
     fn drop(&mut self) {
         if !self.done {
-            abandon_making::<Handle3d, Removal>(&LENT, &MADE, self.key);
+            abandon_making::<Handle3d, Removal>(&LENT, &MADE, self.key, self.claimed);
         }
     }
 }
@@ -557,24 +620,34 @@ impl Drop for Making {
 /// The capture device of the adapter `key`, with a new holder that `removal` tells when the driver removes the device:
 /// the live one that other mirrors hold, else a parked one that is alive with an idle queue (a removed one, or one whose
 /// queue is stuck, is released), else the caller makes it ([`Taken::Make`]; a start that finds another making it waits
-/// for that one's device). Every lease is matched by one [`park`].
-pub fn take(key: AdapterKey, removal: &Removal) -> Taken {
+/// for that one's device, unless `cancelled` says the start is over: [`Taken::Cancelled`]). Every lease is matched by
+/// one [`park`].
+pub fn take(key: AdapterKey, removal: &Removal, cancelled: impl Fn() -> bool) -> Taken {
     // Devices the pool refused: released after the lock is gone.
     let mut rejected = Vec::new();
-    let claimed = lend_or_claim(&LENT, &MADE, key, removal, || {
-        let (found, mut refused) = take_from(&SHARED, key);
-        rejected.append(&mut refused);
-        found.map(|parked| Handle3d::watched(parked.d3d))
-    });
+    let claimed = lend_or_claim(
+        &LENT,
+        &MADE,
+        key,
+        removal,
+        || {
+            let (found, mut refused) = take_from(&SHARED, key);
+            rejected.append(&mut refused);
+            found.map(|parked| Handle3d::watched(parked.d3d))
+        },
+        cancelled,
+        MAKE_WAIT,
+    );
     // Releasing a device takes the driver a moment: not under the lock.
     drop(rejected);
     match claimed {
-        Claimed::Lent(handle, holder) => Taken::Lease(Lease {
+        Claimed::Lent(handle, holder) => Taken::Lease(Lease::new(key, handle.d3d, holder)),
+        Claimed::Make { claimed } => Taken::Make(Making {
             key,
-            d3d: handle.d3d,
-            holder,
+            claimed,
+            done: false,
         }),
-        Claimed::Make => Taken::Make(Making { key, done: false }),
+        Claimed::Cancelled => Taken::Cancelled,
     }
 }
 
@@ -588,8 +661,12 @@ fn take_from<T: Device>(shared: &Shared<T>, key: AdapterKey) -> (Option<T>, Vec<
 /// happens. The last one parks it for the next mirror, which releases it after [`KEEP`] if none took it. The caller
 /// dropped the ring made on it first; a frame that the glass still holds may keep that ring alive after the park, which
 /// is harmless (nothing writes it again).
-pub fn park(lease: Lease) {
-    let Lease { key, d3d, holder } = lease;
+pub fn park(mut lease: Lease) {
+    lease.give_back();
+}
+
+/// [`park`] of the hold `holder` on `d3d`.
+fn park_device(key: AdapterKey, d3d: D3d, holder: HolderId) {
     let registered = lock(&LENT).give_back(&Handle3d::plain(d3d.clone()), holder);
     // Kept to the end: the watch of the device ends after the park, outside the lock.
     let Some(_registered) = registered else {

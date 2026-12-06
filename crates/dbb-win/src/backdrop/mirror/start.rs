@@ -396,6 +396,7 @@ fn run_job(spec: JobSpec) -> JobDone {
             pixel_gate: cfg.pixel_gate,
             recheck_100ns: cfg.recheck_100ns,
             probe: Some(shared.probe.clone()),
+            cancelled: cancelled.clone(),
         };
         Some(WindowFeed::start(params, counters, &mut keep, &mut steps).map(FeedBox))
     };

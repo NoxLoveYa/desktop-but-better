@@ -345,12 +345,9 @@ impl Handler {
         if !self.blocked.hold((retained, held)) {
             return;
         }
-        // Armed before the fence is asked: an event that is signalled at once still runs the callback.
-        let armed = wait
-            .arm()
-            .is_some_and(|event| ring.notify_slot_free(until, event));
-        if !armed {
-            wait.disarm();
+        // Armed before the fence is asked: an event that is signalled at once still runs the callback. `until` is noted
+        // as registered on the event: it is not closed before fence B is past it, whatever happens to the wait.
+        if !wait.arm_for(until, |event| ring.notify_slot_free(until, event)) {
             self.blocked.unarmed();
         }
     }

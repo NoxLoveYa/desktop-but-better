@@ -16,7 +16,7 @@ use super::{
 use crate::backdrop::{
     capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
     device_pool::{self, Removal, Taken},
-    error::{win32, Result},
+    error::{win32, BackdropError, Result},
     gate::{Event, PoolWait, Recheck},
     geometry::Region,
     share::{GpuHandles, SharedRing},
@@ -47,6 +47,7 @@ impl WindowFeed {
             pixel_gate,
             recheck_100ns,
             probe,
+            cancelled,
         } = params;
         let shared = new_shared(tag);
         let stop = Arc::new(Event::new(true).map_err(win32("CreateEventW"))?);
@@ -56,7 +57,8 @@ impl WindowFeed {
         // Before the device is taken: a removal of it that is heard from then on must not be wiped.
         counters.reset_closed();
         let removal = Removal::new(counters.clone(), wake.clone());
-        let (d3d, ring, epoch) = open_device(gpu.as_ref(), size, keep, &removal, steps)?;
+        let (d3d, ring, epoch) =
+            open_device(gpu.as_ref(), size, keep, &removal, &cancelled, steps)?;
         *lock(&shared.target) = Target {
             ring: ring.clone(),
             epoch,
@@ -69,7 +71,7 @@ impl WindowFeed {
         let timer = recheck_timer(&slot, gpu.is_some() && pixel_gate && recheck_100ns > 0);
         // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
         // GPU path feed. Without it such a frame is dropped.
-        let slot_wait = slot_wait(&slot, gpu.is_some());
+        let slot_wait = slot_wait(&slot, ring.as_ref());
         let handler = Handler {
             shared: shared.clone(),
             counters,
@@ -134,12 +136,14 @@ fn new_shared(tag: Arc<Mutex<Region>>) -> Arc<Shared> {
 }
 
 /// The capture device and, on the GPU path, the ring and its epoch: those of `keep` when they fit, made otherwise.
-/// `removal` is told when the driver removes the device.
+/// `removal` is told when the driver removes the device; a start waiting for another one's device ends when `cancelled`
+/// is set.
 fn open_device(
     gpu: Option<&GpuHandles>,
     size: (u32, u32),
     keep: &mut FeedKeep,
     removal: &Removal,
+    cancelled: &AtomicBool,
     steps: &mut Steps,
 ) -> Result<(D3d, Option<Arc<SharedRing>>, u64)> {
     let mut epoch = 0;
@@ -160,13 +164,18 @@ fn open_device(
                 Some(lease) => lease.d3d().clone(),
                 None => {
                     // The device of the adapter is shared with every other mirror ([`device_pool`]).
-                    let lease = match device_pool::take(key, removal) {
-                        Taken::Lease(lease) => lease,
-                        Taken::Make(making) => {
-                            let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
-                            making.adopt(d3d, removal)
-                        }
-                    };
+                    let lease =
+                        match device_pool::take(key, removal, || cancelled.load(Ordering::Acquire))
+                        {
+                            Taken::Lease(lease) => lease,
+                            Taken::Make(making) => {
+                                let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
+                                making.adopt(d3d, removal)
+                            }
+                            Taken::Cancelled => {
+                                return Err(BackdropError::Missing("the start was cancelled"))
+                            }
+                        };
                     let d3d = lease.d3d().clone();
                     keep.d3d = Some(lease);
                     d3d
@@ -209,18 +218,23 @@ fn recheck_timer(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Optio
     .ok()
 }
 
-/// The wait on fence B for the frame that found no slot: it reaches the handler through `slot`. `None` when `wanted` is
-/// false or no wait could be made.
-fn slot_wait(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Option<PoolWait> {
-    if !wanted {
-        return None;
-    }
+/// The wait on fence B of `ring` for the frame that found no slot: it reaches the handler through `slot`. `None` on the
+/// CPU path (no ring) or when no wait could be made. Its event is closed only once fence B is past the values registered
+/// on it, so the wait holds the ring (and fence B) until then.
+fn slot_wait(
+    slot: &Arc<OnceLock<Weak<HandlerCell>>>,
+    ring: Option<&Arc<SharedRing>>,
+) -> Option<PoolWait> {
+    let ring = ring?.clone();
     let slot = slot.clone();
-    PoolWait::new(move || {
-        if let Some(cell) = slot.get().and_then(Weak::upgrade) {
-            lock(&cell.0).on_slot_free();
-        }
-    })
+    PoolWait::fenced(
+        move || {
+            if let Some(cell) = slot.get().and_then(Weak::upgrade) {
+                lock(&cell.0).on_slot_free();
+            }
+        },
+        move || ring.completed_b(),
+    )
     .map_err(|e| log::warn!("feed: no slot wait, a frame that finds no slot is dropped: {e}"))
     .ok()
 }
