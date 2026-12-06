@@ -6,12 +6,15 @@ use std::sync::mpsc::Sender;
 use windows::{
     core::{Ref, RuntimeType},
     Foundation::TypedEventHandler,
-    Graphics::Imaging::{BitmapDecoder, PixelDataProvider},
+    Graphics::Imaging::{BitmapDecoder, SoftwareBitmap},
     Media::Control::{
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
     },
-    Storage::Streams::{DataReader, IRandomAccessStreamWithContentType as Stream},
+    Storage::Streams::{
+        DataReader, DataWriter, IRandomAccessStreamWithContentType as Stream,
+        InMemoryRandomAccessStream,
+    },
     Win32::Foundation::E_POINTER,
 };
 
@@ -62,7 +65,11 @@ pub(super) enum Job {
     /// there is.
     Refresh,
     // Completions of async calls.
-    Manager(Res<Manager>),
+    /// The answer of the manager request number `seq` (an older number is stale).
+    Manager {
+        seq: u64,
+        manager: Res<Manager>,
+    },
     PropsReady {
         read: Read,
         props: Res<Properties>,
@@ -73,9 +80,16 @@ pub(super) enum Job {
     },
     CoverBytes {
         read: Read,
-        stream: Stream,
         reader: DataReader,
         loaded: Res<u32>,
+    },
+    /// The bytes are in `mem` (`writer` still owns it until it is detached).
+    CoverCopied {
+        read: Read,
+        hash: u64,
+        mem: InMemoryRandomAccessStream,
+        writer: DataWriter,
+        stored: Res<u32>,
     },
     CoverDecoder {
         read: Read,
@@ -87,8 +101,7 @@ pub(super) enum Job {
         hash: u64,
         size: Size,
         side: u32,
-        fitted: (u32, u32),
-        pixels: Res<PixelDataProvider>,
+        bitmap: Res<SoftwareBitmap>,
     },
     /// A command came back: `ok` false is an error or a refusal.
     CommandDone {

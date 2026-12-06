@@ -126,7 +126,24 @@ pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// A stream is read only when it is at most [`MAX_BYTES`] and not empty.
+/// At most this many sessions hold a cover at once (`docs/media-player.md` 4.4).
+pub(super) const MAX_COVERS: usize = 8;
+
+/// The ids of the sessions that may hold a cover: the `max` with the highest rank (`ranks` is `(id, rank)`; a larger
+/// rank wins, a lower id wins a tie). In the order of `ranks`.
+pub(super) fn keep_covers(ranks: &[(u64, u64)], max: usize) -> Vec<u64> {
+    let mut order: Vec<(u64, u64)> = ranks.to_vec();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    order.truncate(max);
+    ranks
+        .iter()
+        .filter(|(id, _)| order.iter().any(|(kept, _)| kept == id))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// A stream is read only when it is at most [`MAX_BYTES`] and not empty. The loader asks for one byte more than the cap
+/// and so also tells a stream of exactly the cap from a longer one.
 pub(super) fn stream_size_ok(bytes: u64) -> bool {
     bytes > 0 && bytes <= MAX_BYTES
 }

@@ -8,6 +8,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager, SessionsChangedEventArgs,
 };
 
+use super::flight::{cancel_all, canceller, Finish};
 use super::jobs::{on_complete, on_event, Job, Res};
 use super::session::{identity, Tracked};
 use super::state::{tidy, TEXT_MAX};
@@ -22,19 +23,31 @@ fn aumid_of(session: &Gsmtc) -> String {
 }
 
 impl Worker {
-    /// Asks for the manager (async). Does nothing while it is there or being asked for.
+    /// Asks for the manager (async). Does nothing while it is there or being asked for; a request that has not answered
+    /// after [`STALL`](super::flight::STALL) is cancelled and made again (this runs from `refresh` and the retry).
     pub(super) fn connect(&mut self) {
-        if self.asking || self.manager.is_some() {
+        if self.manager.is_some() {
             return;
         }
+        let now = Instant::now();
+        let Some(seq) = self.ask.begin(now) else {
+            return;
+        };
+        cancel_all(&mut self.ask_ops);
         self.retry_at = None;
-        self.last_ask = Some(Instant::now());
-        self.asking = true;
-        let started =
-            Manager::RequestAsync().and_then(|op| on_complete(&op, &self.jobs, Job::Manager));
-        if let Err(e) = started {
-            self.asking = false;
-            self.request_failed(&e);
+        self.last_ask = Some(now);
+        let jobs = &self.jobs;
+        let started = Manager::RequestAsync().and_then(|op| {
+            let handle = canceller(&op);
+            on_complete(&op, jobs, move |manager| Job::Manager { seq, manager })?;
+            Ok(handle)
+        });
+        match started {
+            Ok(handle) => self.ask_ops.extend(handle),
+            Err(e) => {
+                self.ask.finish(seq);
+                self.request_failed(&e);
+            }
         }
     }
 
@@ -51,9 +64,12 @@ impl Worker {
         }
     }
 
-    /// The answer of `RequestAsync`.
-    pub(super) fn on_manager(&mut self, manager: Res<Manager>) {
-        self.asking = false;
+    /// The answer of `RequestAsync` number `seq`.
+    pub(super) fn on_manager(&mut self, seq: u64, manager: Res<Manager>) {
+        if self.ask.finish(seq) == Finish::Stale {
+            return;
+        }
+        self.ask_ops.clear();
         let installed = manager.and_then(|m| {
             let sessions = m.SessionsChanged(&on_event::<Manager, SessionsChangedEventArgs>(
                 &self.jobs,
@@ -171,6 +187,7 @@ impl Worker {
         self.sessions = slots.into_iter().flatten().collect();
         self.read_current();
         self.sync_timeline();
+        self.rank_covers();
     }
 
     /// `GetCurrentSession` as one of our ids.
