@@ -105,6 +105,7 @@
 //! | [`geom`] | [`Rect`], [`RectF`] and the rect algebra |
 //! | [`shape`] | [`Shape`]: the glass silhouette for hit tests and measurements |
 //! | [`scheme`] | light/dark scheme: backdrop luma, hysteresis, cross-fade |
+//! | [`mode`] | the mode machine of a glass window: DWM glass or refraction, and every transition |
 //! | [`timer`] | [`PassTimer`]: GPU time per pass |
 //!
 //! The crate root re-exports what a consumer needs, including [`wgpu`] itself so every
@@ -125,6 +126,7 @@ pub mod content;
 pub mod geom;
 pub mod gpu;
 pub mod look;
+pub mod mode;
 pub mod params;
 #[cfg(feature = "reference")]
 pub mod reference;
