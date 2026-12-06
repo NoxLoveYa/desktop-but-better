@@ -6,12 +6,12 @@
 //! ([`item_for_monitor`]).
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{Arc, Mutex},
 };
 
 use windows::{
-    core::{factory, IInspectable, Interface},
+    core::{factory, w, IInspectable, Interface},
     Foundation::{TimeSpan, TypedEventHandler},
     Graphics::{
         Capture::{
@@ -36,14 +36,21 @@ use windows::{
             },
             Gdi::HMONITOR,
         },
-        System::WinRT::{
-            Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
-            Graphics::Capture::IGraphicsCaptureItemInterop,
+        System::{
+            Threading::{GetCurrentThread, SetThreadDescription},
+            WinRT::{
+                Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+                Graphics::Capture::IGraphicsCaptureItemInterop,
+            },
         },
     },
 };
 
 use super::error::{win32, BackdropError, Result};
+
+mod frame;
+
+pub use frame::{FrameView, RetainedFrame};
 
 /// Locks a mutex, ignoring poisoning (the data stays usable: counters and mailboxes).
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -277,70 +284,6 @@ impl Reader {
     }
 }
 
-/// One frame of a session, valid inside the handler call.
-pub struct FrameView {
-    /// The frame's texture (on the session's device).
-    pub texture: ID3D11Texture2D,
-    /// Its size in pixels.
-    pub size: (u32, u32),
-    /// The size of the captured window's content when the frame was made (`ContentSize`): the pool's buffers keep
-    /// the size of the item at the start, so this is what tells that the window has not taken its size yet.
-    pub content: (u32, u32),
-    /// `SystemRelativeTime` in 100 ns, the clock of [`crate::clock::qpc_100ns`].
-    pub time: i64,
-    /// Number of dirty rectangles the frame reports (`DirtyRegionMode::ReportOnly`); `None` when
-    /// the OS does not offer them.
-    pub dirty_count: Option<u32>,
-    /// Frames of the same batch that were closed unread because a newer one was waiting (the
-    /// handler was still busy with the one before).
-    pub skipped_before: u32,
-    /// The capture frame, until the handler [`retain`](Self::retain)s it; closed after the handler call otherwise.
-    frame: RefCell<Option<Direct3D11CaptureFrame>>,
-}
-
-impl FrameView {
-    /// A view of `texture` that is not a live capture frame (a retained one, see [`RetainedFrame`]): nothing to close.
-    pub fn detached(texture: ID3D11Texture2D, size: (u32, u32), time: i64) -> Self {
-        Self {
-            texture,
-            size,
-            content: size,
-            time,
-            dirty_count: None,
-            skipped_before: 0,
-            frame: RefCell::new(None),
-        }
-    }
-
-    /// Takes the capture frame out of the view, so it is not closed when the handler returns: its pool buffer stays
-    /// pinned (DWM cannot write into it) until the [`RetainedFrame`] is dropped. `None` for a detached view or the
-    /// second call. Keep one at most: the pool has few buffers.
-    pub fn retain(&self) -> Option<RetainedFrame> {
-        let frame = self.frame.take()?;
-        Some(RetainedFrame {
-            texture: self.texture.clone(),
-            size: self.size,
-            frame,
-        })
-    }
-}
-
-/// A capture frame that outlives its handler call: it closes (returns its buffer to the pool) when dropped, on any
-/// thread.
-pub struct RetainedFrame {
-    /// The frame's texture (on the session's device), valid while this is alive.
-    pub texture: ID3D11Texture2D,
-    /// Its size in pixels.
-    pub size: (u32, u32),
-    frame: Direct3D11CaptureFrame,
-}
-
-impl Drop for RetainedFrame {
-    fn drop(&mut self) {
-        let _ = self.frame.Close();
-    }
-}
-
 /// How a capture session is set up.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionOptions {
@@ -467,6 +410,22 @@ pub fn sessions_started() -> u64 {
     SESSIONS_STARTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+thread_local! {
+    /// The frame pool's thread that runs this was named.
+    static POOL_THREAD_NAMED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Names the calling thread `dbb-capture-pool` the first time it is called on it: the frame pool runs the handler on
+/// threads of the system's pool, which show up unnamed in a profiler or a thread list. The name stays on the thread
+/// after the session ends, which is harmless.
+fn name_pool_thread() {
+    if POOL_THREAD_NAMED.replace(true) {
+        return;
+    }
+    // SAFETY: a plain call on the current thread with a NUL-terminated wide string that outlives it.
+    let _ = unsafe { SetThreadDescription(GetCurrentThread(), w!("dbb-capture-pool")) };
+}
+
 /// Takes every queued frame and calls the handler with the newest (closing an older one returns it
 /// to the pool), or with every one when `every_frame` is set.
 fn on_frames(
@@ -475,6 +434,7 @@ fn on_frames(
     every_frame: bool,
     dirty_report: bool,
 ) {
+    name_pool_thread();
     let mut frames: Vec<Direct3D11CaptureFrame> = Vec::new();
     let mut skipped = 0u32;
     while let Ok(frame) = pool.TryGetNextFrame() {
@@ -539,3 +499,6 @@ impl Drop for CaptureSession {
         lock(&self._state.0).stopped = true;
     }
 }
+
+#[cfg(test)]
+mod tests;
