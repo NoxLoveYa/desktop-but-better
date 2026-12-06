@@ -28,6 +28,9 @@ use worker::{Msg, Worker};
 /// `WM_APP + 0x62`; all ids are in `msgs::APP_MESSAGES`.
 pub const WM_APP_TAB_TITLE: u32 = WM_APP + 0x63;
 
+/// The watcher runs only in tests until it reads Arc safely (see `is_browser`).
+const WATCH_ENABLED: bool = cfg!(test);
+
 /// The tab titles of the front browser windows. Create it on the UI thread.
 #[derive(Default)]
 pub struct TabTitles {
@@ -108,6 +111,11 @@ impl TabTitles {
     }
 
     fn is_browser(&mut self, id: &AppId, hwnd: Hwnd) -> bool {
+        // Off (owner, 2026-12-07): reading Arc through UI Automation crashed Arc (selecting a YouTube tab while another
+        // video played). The watcher stays off until it reads Arc without waking the web content's accessibility.
+        if !WATCH_ENABLED {
+            return false;
+        }
         if let Some(known) = self.kinds.get(id) {
             return *known;
         }
