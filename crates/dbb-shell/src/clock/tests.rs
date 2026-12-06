@@ -166,3 +166,42 @@ fn the_text_now_is_not_empty() {
     )
     .is_empty());
 }
+
+#[test]
+fn a_picture_longer_than_63_characters_is_not_dropped() {
+    // A quoted text of 90 characters: the old 64-unit buffer made the call fail and the default picture replaced it.
+    let long = "x".repeat(90);
+    let text =
+        date_picture_text(&friday(), &format!("d'{long}'"), &Locale::fixed("en-GB")).unwrap();
+    assert_eq!(text, format!("4{long}"));
+    let text = time_text(
+        &friday(),
+        Some(&format!("H'{long}'")),
+        0,
+        &Locale::fixed("en-GB"),
+    )
+    .unwrap();
+    assert_eq!(text, format!("21{long}"));
+}
+
+#[test]
+fn the_size_is_asked_for_before_the_text_is_read() {
+    let mut calls = Vec::new();
+    let text = read_text(|buf| match buf {
+        None => {
+            calls.push("size");
+            6 // "hello" and the NUL
+        }
+        Some(buf) => {
+            calls.push("text");
+            assert_eq!(buf.len(), 6);
+            buf[..5].copy_from_slice(&"hello".encode_utf16().collect::<Vec<u16>>());
+            6
+        }
+    });
+    assert_eq!(text.as_deref(), Some("hello"));
+    assert_eq!(calls, ["size", "text"]);
+    // A size of 0 is the system refusing the picture; 1 is an empty text: both are none.
+    assert_eq!(read_text(|_| 0), None);
+    assert_eq!(read_text(|_| 1), None);
+}
