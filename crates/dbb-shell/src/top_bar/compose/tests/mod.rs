@@ -2,6 +2,7 @@ use super::*;
 use dbb_win::text::Weight;
 
 mod cuts;
+mod measure;
 mod media;
 mod plates;
 mod tray;

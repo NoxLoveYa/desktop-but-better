@@ -230,12 +230,14 @@ impl<C: ClockControl> Animator<C> {
         true
     }
 
-    /// Starts `anim` for `id`, replacing the one that runs. When animations are off, or there is nothing
-    /// to animate (zero duration, `from == to`, a settled spring, no hops), the end value is set at once
-    /// and no clock is held. Returns `true` when the animation runs (frames will follow).
-    pub fn start(&mut self, id: AnimId, anim: Anim) -> bool {
-        let previous = self.slots.get(&id).copied();
-        let current = previous.map(|s| s.value);
+    /// The run `anim` makes for `id`; `None` when there is nothing to animate (the end value is set at once).
+    fn make_run(
+        &mut self,
+        id: AnimId,
+        anim: Anim,
+        previous: Option<Slot>,
+        current: Option<f32>,
+    ) -> Option<Run> {
         let run = match anim {
             Anim::Tween {
                 from,
@@ -247,7 +249,7 @@ impl<C: ClockControl> Animator<C> {
                 let duration = (units(duration) as f64 / f64::from(self.speed)).round() as i64;
                 if duration <= 0 || (from - to).abs() < 1e-6 {
                     self.finish(id, to);
-                    return false;
+                    return None;
                 }
                 Run::Tween {
                     from,
@@ -278,14 +280,14 @@ impl<C: ClockControl> Animator<C> {
                 };
                 if spring.is_settled() {
                     self.finish(id, to);
-                    return false;
+                    return None;
                 }
                 Run::Spring { spring, last }
             }
             Anim::Bounce { hops } => {
                 if hops == Some(0) {
                     self.finish(id, 0.0);
-                    return false;
+                    return None;
                 }
                 Run::Bounce {
                     hops,
@@ -293,6 +295,18 @@ impl<C: ClockControl> Animator<C> {
                     speed: self.speed,
                 }
             }
+        };
+        Some(run)
+    }
+
+    /// Starts `anim` for `id`, replacing the one that runs. When animations are off, or there is nothing
+    /// to animate (zero duration, `from == to`, a settled spring, no hops), the end value is set at once
+    /// and no clock is held. Returns `true` when the animation runs (frames will follow).
+    pub fn start(&mut self, id: AnimId, anim: Anim) -> bool {
+        let previous = self.slots.get(&id).copied();
+        let current = previous.map(|s| s.value);
+        let Some(run) = self.make_run(id, anim, previous, current) else {
+            return false;
         };
         if !self.enabled {
             self.finish(id, end_value(&run));

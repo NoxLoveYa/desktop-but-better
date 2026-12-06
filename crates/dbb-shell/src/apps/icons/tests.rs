@@ -1,3 +1,6 @@
+use std::time::{Duration, Instant};
+
+use super::worker::{settle, Deferred, Settled};
 use super::*;
 
 fn key(path: &str, px: u32) -> IconKey {

@@ -356,13 +356,8 @@ impl Geo {
     }
 }
 
-/// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
-pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
-    let st = styles(i.dpi);
-    let g = Geo::new(i);
-    let mut areas = Vec::new();
-
-    // --- the logo, the left anchor -----------------------------------------------------------------------------------
+/// The logo's plate and glyph box; its click area goes into `areas`.
+fn logo_boxes(g: &Geo, areas: &mut Vec<Area>) -> (Rect, Rect) {
     let logo_px = g.s(LOGO_PX);
     let logo_plate = g.plate(g.edge, g.edge + logo_px + 2 * g.pad);
     let logo = g.glyph_box(g.edge + g.pad, logo_px);
@@ -370,6 +365,32 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         item: Item::Logo,
         rect: logo_plate,
     });
+    (logo_plate, logo)
+}
+
+/// Where the left text ends: before the clock, else before the right group, else at the edge of the window.
+fn left_limit(
+    i: &Inputs,
+    g: &Geo,
+    clock_plate: Option<Rect>,
+    right_group: bool,
+    right: i32,
+) -> i32 {
+    match clock_plate {
+        Some(r) => r.left - g.gap,
+        None if right_group => right - g.gap,
+        None => i.window_w - g.edge,
+    }
+}
+
+/// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
+pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
+    let st = styles(i.dpi);
+    let g = Geo::new(i);
+    let mut areas = Vec::new();
+
+    // --- the logo, the left anchor -----------------------------------------------------------------------------------
+    let (logo_plate, logo) = logo_boxes(&g, &mut areas);
 
     let (clock_plate, clock_label) = centre_clock(i, measure, &g, st.text, logo_plate, &mut areas);
 
@@ -410,11 +431,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         || media.is_some();
 
     // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
-    let limit = match clock_plate {
-        Some(r) => r.left - g.gap,
-        None if right_group => cur.right - g.gap,
-        None => i.window_w - g.edge,
-    };
+    let limit = left_limit(i, &g, clock_plate, right_group, cur.right);
     let (name, title, app_island) =
         left_texts(i, measure, &g, &st, logo_plate.right, limit, &mut areas);
 

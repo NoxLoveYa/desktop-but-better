@@ -53,6 +53,66 @@ pub(super) fn rects_fit(rects: &[[i32; 4]], size: [u32; 2]) -> bool {
             .all(|&[x, y, w, h]| x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= cw && y + h <= ch)
 }
 
+/// The parts of the read of `rects` in one buffer, and its size: rows are padded to 256 bytes, so every part starts on
+/// the alignment the copy needs.
+fn plan_parts(rects: &[[i32; 4]]) -> (Vec<ReadPart>, u64) {
+    let mut parts = Vec::with_capacity(rects.len());
+    let mut total = 0u64;
+    for &[x, y, w, h] in rects {
+        let padded = (w as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // Rows are padded to 256 bytes, so every part starts on the alignment the copy needs.
+        parts.push(ReadPart {
+            origin: [x as u32, y as u32],
+            w: w as u32,
+            h: h as u32,
+            offset: total,
+            padded,
+        });
+        total += u64::from(padded) * h as u64;
+    }
+    (parts, total)
+}
+
+/// The copies of `parts` out of `texture` into `buffer`, as one command buffer.
+fn encode_copies(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    parts: &[ReadPart],
+    buffer: &wgpu::Buffer,
+) -> wgpu::CommandBuffer {
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for p in parts {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: p.origin[0],
+                    y: p.origin[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: p.offset,
+                    bytes_per_row: Some(p.padded),
+                    rows_per_image: Some(p.h),
+                },
+            },
+            wgpu::Extent3d {
+                width: p.w,
+                height: p.h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    encoder.finish()
+}
+
 /// Copies `rects` (`[x, y, w, h]`, all inside `texture`) into one buffer in one submit and asks for it to be mapped,
 /// without waiting. `spare` is a buffer of an earlier read to use again when it is big enough (taken only then). `before`
 /// is a command buffer that writes `texture` (the pending backdrop copy): it goes into the same submit, ahead of the
@@ -72,20 +132,7 @@ pub(super) fn begin_read(
         }
         return None;
     }
-    let mut parts = Vec::with_capacity(rects.len());
-    let mut total = 0u64;
-    for &[x, y, w, h] in rects {
-        let padded = (w as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        // Rows are padded to 256 bytes, so every part starts on the alignment the copy needs.
-        parts.push(ReadPart {
-            origin: [x as u32, y as u32],
-            w: w as u32,
-            h: h as u32,
-            offset: total,
-            padded,
-        });
-        total += u64::from(padded) * h as u64;
-    }
+    let (parts, total) = plan_parts(rects);
     let buffer = match spare.take() {
         Some(b) if b.size() >= total => b,
         _ => gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -95,38 +142,8 @@ pub(super) fn begin_read(
             mapped_at_creation: false,
         }),
     };
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    for p in &parts {
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: p.origin[0],
-                    y: p.origin[1],
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: p.offset,
-                    bytes_per_row: Some(p.padded),
-                    rows_per_image: Some(p.h),
-                },
-            },
-            wgpu::Extent3d {
-                width: p.w,
-                height: p.h,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-    gpu.queue
-        .submit(before.into_iter().chain([encoder.finish()]));
+    let encoder = encode_copies(gpu, texture, &parts, &buffer);
+    gpu.queue.submit(before.into_iter().chain([encoder]));
     let state = Arc::new(AtomicU8::new(READ_WAITING));
     let done = state.clone();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
