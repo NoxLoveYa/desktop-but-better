@@ -265,7 +265,7 @@ fn print_replica(frame: &Frame, params: &GlassParams, base: f32) -> usize {
         let pos = [x as f32 + 0.5 - gcx, y as f32 + 0.5 - gcy];
         (
             frame.at(x, y),
-            255.0 * diagnose::flat_composite(&params, level, pos),
+            255.0 * diagnose::flat_composite(params, level, pos),
         )
     };
     type Walk = Box<dyn Fn(i32) -> (i32, i32)>;
