@@ -126,9 +126,7 @@ pub fn appearance_sweep(
     );
     println!("| backdrop | appearance | band | glass | backdrop | ratio | band | result |");
     println!("|---|---|---|---|---|---|---|---|");
-    let mut failed = 0;
-    let mut rows = 0;
-    let mut not_measured = 0;
+    let mut tally = Tally::default();
     let tinted_sigma = f64::from(
         GlassParams {
             appearance: 1.0,
@@ -138,94 +136,117 @@ pub fn appearance_sweep(
         .sigma_px,
     );
     for (bd, texture) in backdrops {
-        let dir = out.join(bd.name);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let centre = [(bd.w / 2) as i32, (bd.h / 2) as i32];
-        let glass = glass_rect(base, base.draw_rect(centre));
-        let inset = straight_inset(base.corner_radius_px, BAND_ROWS.start);
-        let xs = glass.x + inset..glass.x + glass.w as i32 - inset;
-        let ys = glass.y + BAND_ROWS.start..glass.y + BAND_ROWS.end;
-        let crop = Rect {
-            x: glass.x - CROP_MARGIN,
-            y: glass.y - CROP_MARGIN,
-            w: glass.w + 2 * CROP_MARGIN as u32,
-            h: glass.h + 2 * CROP_MARGIN as u32,
-        };
-        let save_crop = |name: &str, rgba: &[u8]| -> Result<(), String> {
-            let image = Image {
-                rgba: rgba.to_vec(),
-                w: bd.w,
-                h: bd.h,
-            }
-            .crop(crop);
-            save_png(&dir.join(name), &image.rgba, image.w, image.h)
-        };
-        save_crop("appearance-backdrop.png", &bd.rgba)?;
-        let reference = bands(&bd.rgba, bd.w, ys.clone(), xs.clone());
-
-        let mut means = Vec::new();
-        for (appearance, stem, mid_limit, coarse_limit) in SWEEP {
-            let params = GlassParams {
-                appearance,
-                ..base.clone()
-            };
-            let (image, _) = composite(gpu, texture, centre, &params, None);
-            save_crop(&format!("{stem}.png"), &image)?;
-            let b = bands(&image, bd.w, ys.clone(), xs.clone());
-            means.push(b.mean);
-            for (name, got, want, limit) in [
-                ("mid 5..25", b.mid, reference.mid, mid_limit),
-                ("coarse 25..121", b.coarse, reference.coarse, coarse_limit),
-            ] {
-                let ratio = got / want;
-                let result = if want < MIN_BACKDROP_BAND_STD {
-                    not_measured += 1;
-                    "n/a (backdrop band std < 1 level)".to_string()
-                } else {
-                    let ok = limit.contains(ratio);
-                    failed += usize::from(!ok);
-                    rows += 1;
-                    verdict(ok).to_string()
-                };
-                println!(
-                    "| {} | {appearance} | {name} | {got:.2} | {want:.2} | {ratio:.3} | {} | {result} |",
-                    bd.name,
-                    limit.text(),
-                );
-            }
-        }
-        let spread = means.iter().copied().fold(f64::MIN, f64::max)
-            - means.iter().copied().fold(f64::MAX, f64::min);
-        let blurred =
-            blurred_mean_luma(&bd.rgba, [bd.w, bd.h], ys.clone(), xs.clone(), tinted_sigma);
-        let shift = blurred - reference.mean;
-        let max_spread = MAX_MEAN_SPREAD + shift.abs();
-        let ok = spread <= max_spread;
-        failed += usize::from(!ok);
-        rows += 1;
-        println!(
-            "| {} | 0 / 0.5 / 1 | mean luma spread | {:.1} / {:.1} / {:.1} | {:.1} | {spread:.2} | <= {MAX_MEAN_SPREAD} + abs(ideal sigma {tinted_sigma} shift {shift:+.1}) = {max_spread:.1} | {} |",
-            bd.name,
-            means[0],
-            means[1],
-            means[2],
-            reference.mean,
-            verdict(ok)
-        );
-        println!(
-            "wrote {}\\appearance-{{0,50,100,backdrop}}.png (crop origin {}, {}; {}x{})",
-            dir.display(),
-            crop.x,
-            crop.y,
-            crop.w,
-            crop.h
-        );
+        sweep_backdrop(gpu, bd, texture, base, out, tinted_sigma, &mut tally)?;
     }
     println!(
-        "Check C: {} of {rows} measured rows pass, {not_measured} n/a",
-        rows - failed
+        "Check C: {} of {} measured rows pass, {} n/a",
+        tally.rows - tally.failed,
+        tally.rows,
+        tally.not_measured
     );
-    Ok(failed)
+    Ok(tally.failed)
+}
+
+/// Rows counted by the sweep so far.
+#[derive(Default)]
+struct Tally {
+    failed: usize,
+    rows: usize,
+    not_measured: usize,
+}
+
+/// One backdrop of the sweep: saves the crops and prints its rows into `tally`.
+fn sweep_backdrop(
+    gpu: &Gpu,
+    bd: &Backdrop,
+    texture: &wgpu::Texture,
+    base: &GlassParams,
+    out: &Path,
+    tinted_sigma: f64,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    let dir = out.join(bd.name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let centre = [(bd.w / 2) as i32, (bd.h / 2) as i32];
+    let glass = glass_rect(base, base.draw_rect(centre));
+    let inset = straight_inset(base.corner_radius_px, BAND_ROWS.start);
+    let xs = glass.x + inset..glass.x + glass.w as i32 - inset;
+    let ys = glass.y + BAND_ROWS.start..glass.y + BAND_ROWS.end;
+    let crop = Rect {
+        x: glass.x - CROP_MARGIN,
+        y: glass.y - CROP_MARGIN,
+        w: glass.w + 2 * CROP_MARGIN as u32,
+        h: glass.h + 2 * CROP_MARGIN as u32,
+    };
+    let save_crop = |name: &str, rgba: &[u8]| -> Result<(), String> {
+        let image = Image {
+            rgba: rgba.to_vec(),
+            w: bd.w,
+            h: bd.h,
+        }
+        .crop(crop);
+        save_png(&dir.join(name), &image.rgba, image.w, image.h)
+    };
+    save_crop("appearance-backdrop.png", &bd.rgba)?;
+    let reference = bands(&bd.rgba, bd.w, ys.clone(), xs.clone());
+
+    let mut means = Vec::new();
+    for (appearance, stem, mid_limit, coarse_limit) in SWEEP {
+        let params = GlassParams {
+            appearance,
+            ..base.clone()
+        };
+        let (image, _) = composite(gpu, texture, centre, &params, None);
+        save_crop(&format!("{stem}.png"), &image)?;
+        let b = bands(&image, bd.w, ys.clone(), xs.clone());
+        means.push(b.mean);
+        for (name, got, want, limit) in [
+            ("mid 5..25", b.mid, reference.mid, mid_limit),
+            ("coarse 25..121", b.coarse, reference.coarse, coarse_limit),
+        ] {
+            let ratio = got / want;
+            let result = if want < MIN_BACKDROP_BAND_STD {
+                tally.not_measured += 1;
+                "n/a (backdrop band std < 1 level)".to_string()
+            } else {
+                let ok = limit.contains(ratio);
+                tally.failed += usize::from(!ok);
+                tally.rows += 1;
+                verdict(ok).to_string()
+            };
+            println!(
+                "| {} | {appearance} | {name} | {got:.2} | {want:.2} | {ratio:.3} | {} | {result} |",
+                bd.name,
+                limit.text(),
+            );
+        }
+    }
+    let spread = means.iter().copied().fold(f64::MIN, f64::max)
+        - means.iter().copied().fold(f64::MAX, f64::min);
+    let blurred = blurred_mean_luma(&bd.rgba, [bd.w, bd.h], ys.clone(), xs.clone(), tinted_sigma);
+    let shift = blurred - reference.mean;
+    let max_spread = MAX_MEAN_SPREAD + shift.abs();
+    let ok = spread <= max_spread;
+    tally.failed += usize::from(!ok);
+    tally.rows += 1;
+    println!(
+        "| {} | 0 / 0.5 / 1 | mean luma spread | {:.1} / {:.1} / {:.1} | {:.1} | {spread:.2} | <= {MAX_MEAN_SPREAD} + abs(ideal sigma {tinted_sigma} shift {shift:+.1}) = {max_spread:.1} | {} |",
+        bd.name,
+        means[0],
+        means[1],
+        means[2],
+        reference.mean,
+        verdict(ok)
+    );
+    println!(
+        "wrote {}\\appearance-{{0,50,100,backdrop}}.png (crop origin {}, {}; {}x{})",
+        dir.display(),
+        crop.x,
+        crop.y,
+        crop.w,
+        crop.h
+    );
+    Ok(())
 }
 
 #[cfg(test)]
