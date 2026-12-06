@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(panic = "unwind")]
 use std::panic::catch_unwind;
 
 use dbb_win::tray::payload::synth::{build, Spec};
@@ -65,12 +66,16 @@ fn the_depth_counts_the_forwards_in_progress_and_gives_them_back() {
     assert_eq!(DepthGuard::depth(), 1);
     drop(a);
     assert_eq!(DepthGuard::depth(), 0);
-    // A panic that unwinds through a forward does not leave the thread deeper than it was.
-    let _ = catch_unwind(|| {
-        let _g = DepthGuard::enter();
-        panic!("inside a forward");
-    });
-    assert_eq!(DepthGuard::depth(), 0);
+    // A panic that unwinds through a forward does not leave the thread deeper than it was (not built with
+    // `panic = "abort"`, see `host::tests::window`).
+    #[cfg(panic = "unwind")]
+    {
+        let _ = catch_unwind(|| {
+            let _g = DepthGuard::enter();
+            panic!("inside a forward");
+        });
+        assert_eq!(DepthGuard::depth(), 0);
+    }
 }
 
 /// A message-only window of its own class on its own thread that stands in for explorer's taskbar: it records the

@@ -5,6 +5,7 @@ use dbb_win::tray::payload::{NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_DELETE, NIM_SE
 use dbb_win::tray::table::NIS_HIDDEN;
 use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
 
+#[cfg(panic = "unwind")]
 use crate::tray::host::messages::WM_APP_TEST_PANIC;
 
 #[test]
@@ -220,6 +221,9 @@ fn a_session_ends_the_host_only_after_the_systems_question_and_a_cancelled_end_t
     assert!(!asked);
 }
 
+// The tests that panic need `panic = "unwind"`: the release profile aborts (`Cargo.toml`), where a panic in the host
+// ends the process and the guard is the recovery (docs/shell-design.md 6.5). `cargo test` always unwinds.
+#[cfg(panic = "unwind")]
 #[test]
 fn a_panic_in_a_callback_is_caught_answered_and_does_not_unwind_into_the_system() {
     assert_eq!(guarded("test", 7, || 3), 3);
@@ -231,6 +235,7 @@ fn a_panic_in_a_callback_is_caught_answered_and_does_not_unwind_into_the_system(
     );
 }
 
+#[cfg(panic = "unwind")]
 #[test]
 fn a_panic_in_the_window_procedure_ends_the_host_cleanly_and_the_class_is_free_again() {
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
