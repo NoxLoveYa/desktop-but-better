@@ -93,8 +93,21 @@ fn the_app_messages_are_distinct() {
         WM_APP_TRAY,
         WM_APP_TRAY_HOST,
         WM_APP_EXPLORER_ANSWERED,
+        WM_APP_MEDIA,
     ];
     for (i, a) in all.iter().enumerate() {
         assert!(all[i + 1..].iter().all(|b| a != b));
     }
+}
+
+#[test]
+fn a_media_post_that_fails_clears_the_one_in_flight_flag() {
+    // No app window exists in a test: the post fails and clears the flag; with the flag set nothing is posted.
+    post_media();
+    assert!(!MEDIA_PENDING.load(Ordering::Acquire));
+    MEDIA_PENDING.store(true, Ordering::Release);
+    post_media();
+    assert!(MEDIA_PENDING.load(Ordering::Acquire));
+    take_media();
+    assert!(!MEDIA_PENDING.load(Ordering::Acquire));
 }

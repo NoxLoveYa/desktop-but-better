@@ -61,6 +61,9 @@ pub const WM_APP_TRAY_HOST: u32 = WM_APP + 20;
 /// Explorer handled the probe sent after the layout retries ran out (`appbar::probe_explorer`): it answers again. `wParam` =
 /// the probe's generation. Never coalesced.
 pub const WM_APP_EXPLORER_ANSWERED: u32 = WM_APP + 21;
+/// What is playing changed in a way the UI shows (`dbb_win::media`'s worker posts it; also a source name that was resolved, or
+/// the user's pick of another player): the bar item and an open media popover read the state again.
+pub const WM_APP_MEDIA: u32 = WM_APP + 22;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -81,6 +84,9 @@ pub const TIMER_MENU_START: usize = 8;
 pub const TIMER_FOREGROUND_SETTLE: usize = 7;
 /// The one read of the work area after the first direct app bar `SETPOS` (`appbar::WORK_AREA_CHECK_MS`): a one-shot.
 pub const TIMER_WORK_AREA: usize = 9;
+/// The end of a media grace (`media::select::GRACE_MS`): the shown session left, or its title went empty. A one-shot, armed
+/// only at that moment.
+pub const TIMER_MEDIA_GRACE: usize = 10;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
@@ -95,6 +101,7 @@ static BATTERY_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_SETTLE: AtomicBool = AtomicBool::new(false);
 static TRAY_PENDING: AtomicBool = AtomicBool::new(false);
+static MEDIA_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -188,6 +195,23 @@ pub fn post_tray() {
 /// The handler calls this first, so a change during the handler queues the next message.
 pub fn take_tray() {
     TRAY_PENDING.store(false, Ordering::Release);
+}
+
+/// Posts [`WM_APP_MEDIA`] unless one is already queued. Callable from any thread (the media worker's). Counted under
+/// `DBB_TRACE` as `media-posts` when it was queued.
+pub fn post_media() {
+    if !MEDIA_PENDING.swap(true, Ordering::AcqRel) {
+        if post(WM_APP_MEDIA, 0, 0) {
+            crate::trace::media_post();
+        } else {
+            MEDIA_PENDING.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// The handler calls this first, so a change during the handler queues the next message.
+pub fn take_media() {
+    MEDIA_PENDING.store(false, Ordering::Release);
 }
 
 /// Posts [`WM_APP_TRAY_HOST`]: host `gen` has `event`. Callable from any thread (the tray host's). `false` when nothing was

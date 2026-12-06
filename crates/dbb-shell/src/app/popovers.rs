@@ -4,6 +4,7 @@ use crate::apps::Tracker;
 use crate::bar::Rect;
 use crate::guard::GuardLink;
 use crate::msgs;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::{App, DevPopover};
 
@@ -145,6 +146,8 @@ impl App {
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
+            // The media item is the innermost of the right group, left of the tray row.
+            DevPopover::Media => (strip.right - 420, strip.right - 304),
         };
         let item = Rect {
             left,
@@ -164,6 +167,7 @@ impl App {
                 DevPopover::Network => crate::popover::Request::Network { anchor: centred },
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
                 DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
+                DevPopover::Media => crate::popover::Request::Media { anchor: centred },
             },
             pinned,
         );
@@ -235,6 +239,62 @@ impl App {
     pub(super) fn sync_battery(&mut self) {
         crate::battery::set_item_on(self.settings.top_bar.battery);
         self.on_battery();
+    }
+
+    /// The media worker reported a change, a source name was resolved, or the user picked another player: the bar item and an
+    /// open media popover follow.
+    pub(super) fn on_media(&mut self) {
+        msgs::take_media();
+        self.media_update();
+    }
+
+    /// The grace of a shown session that left (or of a title that went empty) ran out: the rule picks again.
+    pub(super) fn on_media_grace(&mut self) {
+        self.media_update();
+    }
+
+    /// `top_bar.media` decides whether the media worker runs: no thread, manager or event while it is off (the item and an
+    /// open media popover go, a pinned one closes).
+    pub(super) fn sync_media(&mut self) {
+        if crate::media::media_enabled(&self.settings) {
+            crate::media::start();
+        } else {
+            crate::media::stop();
+        }
+        self.media_update();
+    }
+
+    /// Reads the media state and applies the rule (`media::update`), arms the one-shot for the end of a grace, and tells the
+    /// bars and an open popover when something they show changed.
+    fn media_update(&mut self) {
+        let update = crate::media::update(self.running_apps());
+        // SAFETY: our own window and timer id; setting it again restarts it, killing one that is not set fails, which is fine.
+        unsafe {
+            match update.wake_in {
+                Some(ms) => {
+                    SetTimer(Some(self.hwnd), msgs::TIMER_MEDIA_GRACE, ms.max(1), None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), msgs::TIMER_MEDIA_GRACE);
+                }
+            }
+        }
+        if update.changed {
+            // TODO(P5): the bar item follows here (`self.top.on_media(&mut self.top_bars, &self.settings)`).
+            crate::popup::content_changed();
+        }
+    }
+
+    /// The running apps of the window model, for matching a media session to its app (`media::source`).
+    fn running_apps(&self) -> Vec<crate::media::RunningApp> {
+        self.apps.as_ref().map_or_else(Vec::new, |t| {
+            t.model()
+                .apps()
+                .into_iter()
+                .filter(crate::apps::AppInfo::is_running)
+                .map(|a| crate::media::RunningApp { id: a.id })
+                .collect()
+        })
     }
 
     /// The tray host's thread reported a change (an icon came, went, changed, or its app died): the chevron on the bars and an

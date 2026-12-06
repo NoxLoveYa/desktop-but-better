@@ -123,6 +123,7 @@ fn a_request_hands_out_its_anchor() {
     assert_eq!(Request::Network { anchor: a }.anchor(), a);
     assert_eq!(Request::Battery { anchor: a }.anchor(), a);
     assert_eq!(Request::Tray { anchor: a }.anchor(), a);
+    assert_eq!(Request::Media { anchor: a }.anchor(), a);
 }
 
 #[test]
@@ -135,10 +136,11 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
         Request::Network { anchor: a }.id(),
         Request::Battery { anchor: a }.id(),
         Request::Tray { anchor: a }.id(),
+        Request::Media { anchor: a }.id(),
     ];
     assert_eq!(
         ids,
-        ["calendar", "about", "volume", "network", "battery", "tray"]
+        ["calendar", "about", "volume", "network", "battery", "tray", "media"]
     );
     for id in ids {
         assert!(

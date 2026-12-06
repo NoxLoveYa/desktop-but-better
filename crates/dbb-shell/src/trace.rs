@@ -34,6 +34,19 @@ pub fn count(kind: &'static str, id: u32) {
     }
 }
 
+/// One `WM_APP_MEDIA` was queued (`msgs::post_media`): the idle check of docs/media-player.md 8 reads `media-posts`.
+#[inline]
+pub fn media_post() {
+    count("media-posts", 0);
+}
+
+/// One tick of the open media popover's timeline (`docs/media-player.md` 4.3): `media-ticks`.
+#[inline]
+#[allow(dead_code)] // first caller: the media popover's tick (P6)
+pub fn media_tick() {
+    count("media-ticks", 0);
+}
+
 /// Logs `what` with the time since the start, when tracing is on (the steps of the startup).
 pub fn mark(what: &str) {
     if enabled() {

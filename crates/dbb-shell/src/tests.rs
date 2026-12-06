@@ -148,7 +148,9 @@ fn pin_popover_is_repeatable_and_works_standalone_and_under_the_guard() {
         ]),
         Ok(Command::Run(Mode::Standalone, dev))
     );
-    for name in ["calendar", "volume", "network", "battery", "about", "tray"] {
+    for name in [
+        "calendar", "volume", "network", "battery", "about", "tray", "media",
+    ] {
         assert!(
             args(&["--standalone", "--pin-popover", name]).is_ok(),
             "{name}"

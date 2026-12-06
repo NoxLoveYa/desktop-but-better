@@ -9,6 +9,7 @@
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
 //! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
+//! media.rs      Media       the media item's popover: what is playing and its controls (`crate::media`)
 //! pin.rs        Pin<C>      the pin button of every popover and the `P` key: pinned, a popover stays open (see below)
 //! ```
 //!
@@ -31,6 +32,7 @@
 pub mod about;
 pub mod battery;
 pub mod calendar;
+pub mod media;
 pub mod network;
 pub mod pin;
 pub mod tray;
@@ -100,6 +102,8 @@ pub enum Request {
     Battery { anchor: Anchor },
     /// The icons of the background apps, under the tray chevron.
     Tray { anchor: Anchor },
+    /// What is playing, its cover and its controls, under the media item.
+    Media { anchor: Anchor },
 }
 
 impl Request {
@@ -110,7 +114,8 @@ impl Request {
             | Request::Volume { anchor }
             | Request::Network { anchor }
             | Request::Battery { anchor }
-            | Request::Tray { anchor } => anchor,
+            | Request::Tray { anchor }
+            | Request::Media { anchor } => anchor,
         }
     }
 
@@ -123,6 +128,7 @@ impl Request {
             Request::Network { .. } => "network",
             Request::Battery { .. } => "battery",
             Request::Tray { .. } => "tray",
+            Request::Media { .. } => "media",
         }
     }
 }
@@ -296,6 +302,9 @@ fn open_as(
             )),
             Request::Tray { .. } => {
                 Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned))
+            }
+            Request::Media { .. } => {
+                Box::new(pin::Pin::new(media::Media::new(anchor, work, dpi), pinned))
             }
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
