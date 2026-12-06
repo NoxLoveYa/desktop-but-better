@@ -57,6 +57,24 @@ pub fn open_power_menu() {
     system::open_power_menu();
 }
 
+// --- the mouse capture of a drag --------------------------------------------------------------------------------------
+
+/// The input window `hwnd` takes the mouse capture (`on`) or gives it up: a drag on the media item's volume slider goes on
+/// when the pointer leaves the bar. Only a capture that is ours is released.
+pub(super) fn set_capture(hwnd: isize, on: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+    let hwnd = HWND(hwnd as *mut _);
+    // SAFETY: plain calls on a window of this thread; releasing is done only when this window holds the capture.
+    unsafe {
+        if on {
+            SetCapture(hwnd);
+        } else if GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
 // --- timers -----------------------------------------------------------------------------------------------------------
 
 pub(super) use crate::msgs::{kill_timer, set_timer};

@@ -66,6 +66,7 @@ fn top_bar_value(s: &Settings) -> Value {
         "media": s.top_bar.media,
         "media_artist": s.top_bar.media_artist,
         "media_cover": s.top_bar.media_cover,
+        "media_volume": s.top_bar.media_volume,
         "volume": s.top_bar.volume,
         "network": s.top_bar.network,
         "battery": s.top_bar.battery,

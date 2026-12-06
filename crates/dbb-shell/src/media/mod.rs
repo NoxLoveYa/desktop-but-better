@@ -8,7 +8,7 @@
 //!               the grace of a session that left and of a title that went empty
 //! timeline.rs   the extrapolated position, the popover's tick interval, m:ss text
 //! source.rs     the app behind a session: name and icon (4.6)
-//! volume.rs     the volume of that app, watched only while the popover is open (6.1)
+//! volume.rs     the volume of that app, watched only while the popover is open (6.1) or a bar shows the slider (5.2a)
 //! ```
 //!
 //! # Flow

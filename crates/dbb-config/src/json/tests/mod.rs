@@ -89,6 +89,7 @@ fn every_key_survives_a_round_trip() {
         media: false,
         media_artist: false,
         media_cover: false,
+        media_volume: false,
         volume: false,
         network: false,
         battery: false,

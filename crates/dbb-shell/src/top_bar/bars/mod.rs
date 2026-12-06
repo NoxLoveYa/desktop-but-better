@@ -16,7 +16,7 @@
 //! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
 //! animator and the frames of the top bars' clock), `media_state` (the media item: what it draws, its cover and icon),
 //! `present` (laying a bar out and placing it), `paint` (the content of a bar's window), `paint_tray` (the tray row's part
-//! of it), `paint_media` (the media item's), `plates` (plates, ink and the strip's line), `platform` (timers, Start). This
+//! of it), `paint_media` (the media item's), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start). This
 //! file holds the types and the slot numbers they share.
 
 mod media_state;
@@ -31,6 +31,7 @@ mod top_bars;
 mod tray_anim;
 mod tray_rects;
 mod tray_state;
+mod volume_slider;
 
 pub use platform::{close_start, open_power_menu, open_start, start_is_front, start_monitor};
 
@@ -118,6 +119,13 @@ const QUAD_MEDIA_PLAY: usize = 34;
 const QUAD_MEDIA_PLAY_SHADOW: usize = 35;
 const QUAD_MEDIA_NEXT: usize = 36;
 const QUAD_MEDIA_NEXT_SHADOW: usize = 37;
+/// The media item's volume slider: its hover plate, the track, the filled part and the knob; then the divider between the
+/// item and the tray row.
+const QUAD_MEDIA_VOLUME_PLATE: usize = 38;
+const QUAD_MEDIA_VOLUME_TRACK: usize = 39;
+const QUAD_MEDIA_VOLUME_FILL: usize = 40;
+const QUAD_MEDIA_VOLUME_KNOB: usize = 41;
+const QUAD_MEDIA_DIVIDER: usize = 42;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 const QUAD_TRAY_PLATE: usize = 100;
@@ -474,6 +482,10 @@ pub struct TopBars {
     cover_px: Option<u32>,
     /// Where the hover tip of the media item stands.
     media_tip: media_state::TipPhase,
+    /// The wheel's leftover over the media item's volume slider.
+    media_wheel: volume::Wheel,
+    /// Whose audio sessions the volume watcher was last pointed at for the slider (`None`: it is not wanted).
+    volume_target: Option<crate::media::volume::Target>,
 }
 
 #[cfg(test)]

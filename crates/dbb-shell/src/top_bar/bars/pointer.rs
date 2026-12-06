@@ -4,7 +4,7 @@ use dbb_config::Settings;
 use windows::Win32::Foundation::HWND;
 
 use super::media_state::{button_command, tip_line as media_tip_line, TipTimer, TIP_DWELL_MS};
-use super::platform::{double_click_ms, kill_timer, open_start, set_timer, tick_ms};
+use super::platform::{double_click_ms, kill_timer, open_start, set_capture, set_timer, tick_ms};
 use super::present::present;
 use super::{action, Action, TopBars, TIMER_TRAY_DWELL};
 use crate::bar::window::BarWindow;
@@ -58,29 +58,51 @@ impl TopBars {
         // While the tray row moves its icons and the media item that slides with it are not under the pointer: nothing is
         // hovered or clicked mid-slide.
         let moving = st.motion.running();
+        let (was_drag, input) = (st.pointer.dragging(), st.input);
         let outcome = st.pointer.apply(event, |x, y| {
             frame.item_at(x, y).filter(|i| live(*i, moving))
         });
-        let after = st.pointer.hover;
+        let (after, now_drag) = (st.pointer.hover, st.pointer.dragging());
         if after != Some(Item::Volume) {
             // A notch is not added up across two visits of the item.
             self.wheel.reset();
         }
+        if after != Some(Item::MediaVolume) {
+            self.media_wheel.reset();
+        }
+        // A drag on the media item's slider keeps the pointer while the button is held, wherever it goes.
+        if was_drag != now_drag {
+            set_capture(input, now_drag);
+        }
         let device = device.clone();
-        if before != after {
-            self.hover_moved(&device, before, after);
+        self.act_on(&device, (before, after), outcome, bars, settings);
+        true
+    }
+
+    /// What an event did on bar `device` (`hover`: the item under the pointer before and after it): hover follow-ups, the
+    /// redraw, the wheel, the slider's drag and the click.
+    fn act_on(
+        &mut self,
+        device: &str,
+        hover: (Option<Item>, Option<Item>),
+        outcome: input::Outcome,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+    ) {
+        if hover.0 != hover.1 {
+            self.hover_moved(device, hover.0, hover.1);
         }
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (
                 bars.iter_mut().find(|b| b.device == device),
-                self.states.get_mut(&device),
+                self.states.get_mut(device),
             ) {
                 present(
                     st,
                     bar,
                     settings,
                     &self.clock_text,
-                    self.fronts.get(&device),
+                    self.fronts.get(device),
                     &self.status,
                 );
             }
@@ -88,18 +110,23 @@ impl TopBars {
         if let Some((Item::Volume, delta)) = outcome.wheel {
             self.wheel_volume(delta, bars, settings);
         }
+        if let Some(x) = outcome.drag {
+            self.slide_volume(device, x, bars, settings);
+        }
+        if let Some((Item::MediaVolume, delta)) = outcome.wheel {
+            self.wheel_media_volume(delta, bars, settings);
+        }
         if let Some((button, item)) = outcome.click {
             if item == Item::MediaInfo {
                 self.media_tip_click();
             }
             match (item, action(button, item)) {
-                (Item::TrayIcon(n), _) => self.tray_click(&device, button, usize::from(n)),
-                (_, Some(Action::TrayToggle)) => self.toggle_tray(&device, bars, settings),
-                (_, Some(a)) => self.run(a, &device, item),
+                (Item::TrayIcon(n), _) => self.tray_click(device, button, usize::from(n)),
+                (_, Some(Action::TrayToggle)) => self.toggle_tray(device, bars, settings),
+                (_, Some(a)) => self.run(a, device, item),
                 (_, None) => {}
             }
         }
-        true
     }
 
     // --- the tray icons in the bar ------------------------------------------------------------------------------------

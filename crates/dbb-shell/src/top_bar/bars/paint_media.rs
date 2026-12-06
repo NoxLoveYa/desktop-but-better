@@ -11,15 +11,18 @@ use super::paint::{glyph_colours, glyph_quads_at, rect_f, Colours, GlyphBox};
 use super::plates::plate_quad;
 use super::{
     GlyphPx, IMAGE_MEDIA_COVER, IMAGE_MEDIA_ICON, IMAGE_MEDIA_NEXT, IMAGE_MEDIA_NOTE,
-    IMAGE_MEDIA_PLAY, IMAGE_MEDIA_PREV, QUAD_MEDIA_COVER, QUAD_MEDIA_ICON, QUAD_MEDIA_NEXT,
-    QUAD_MEDIA_NEXT_SHADOW, QUAD_MEDIA_NOTE, QUAD_MEDIA_NOTE_SHADOW, QUAD_MEDIA_PLATE,
-    QUAD_MEDIA_PLAY, QUAD_MEDIA_PLAY_SHADOW, QUAD_MEDIA_PREV, QUAD_MEDIA_PREV_SHADOW, Z_CONTENT,
+    IMAGE_MEDIA_PLAY, IMAGE_MEDIA_PREV, QUAD_MEDIA_COVER, QUAD_MEDIA_DIVIDER, QUAD_MEDIA_ICON,
+    QUAD_MEDIA_NEXT, QUAD_MEDIA_NEXT_SHADOW, QUAD_MEDIA_NOTE, QUAD_MEDIA_NOTE_SHADOW,
+    QUAD_MEDIA_PLATE, QUAD_MEDIA_PLAY, QUAD_MEDIA_PLAY_SHADOW, QUAD_MEDIA_PREV,
+    QUAD_MEDIA_PREV_SHADOW, QUAD_MEDIA_VOLUME_FILL, QUAD_MEDIA_VOLUME_KNOB,
+    QUAD_MEDIA_VOLUME_PLATE, QUAD_MEDIA_VOLUME_TRACK, Z_CONTENT,
 };
 use crate::apps::icons::IconImage;
 use crate::bar::Rect;
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::top_bar::compose::{Frame, Item, MediaBoxes};
 use crate::top_bar::input;
+use crate::top_bar::media_volume::knob_x;
 use crate::top_bar::style::{self, Ink};
 
 /// A disabled button is drawn at this opacity (docs/media-player.md 5.2).
@@ -28,6 +31,12 @@ const DISABLED_OPACITY: f32 = 0.35;
 const COVER_PLATE_ALPHA: f32 = 0.16;
 /// The icon or the note inside the cover's box, as a share of its side.
 const COVER_PICTURE: f32 = 0.8;
+/// The slider's track and the divider, as a share of the ink's opacity (the dock's divider: 0.28); the filled part of the
+/// track, and while the app is muted.
+const TRACK_ALPHA: f32 = 0.28;
+const DIVIDER_ALPHA: f32 = 0.28;
+const FILL_ALPHA: f32 = 0.9;
+const MUTED_FILL_ALPHA: f32 = 0.4;
 
 /// The four parts that have a hover plate, in the order of their quad slots.
 const PARTS: [Item; 4] = [
@@ -60,6 +69,8 @@ pub(super) fn paint_media(
     paint_plates(glass, frame, pointer, ink_of);
     paint_cover(glass, boxes, glyphs, draw, &colours);
     paint_buttons(glass, boxes, glyphs, &colours);
+    paint_slider(glass, boxes, draw, pointer, ink_of, &colours);
+    paint_divider(glass, boxes, &colours);
 }
 
 /// Nothing of the item is on the bar: its quads and pictures go.
@@ -67,6 +78,8 @@ fn clear_media(glass: &mut GlassWindow, glyphs: &mut GlyphPx) {
     for n in 0..PARTS.len() {
         glass.clear_quad(QUAD_MEDIA_PLATE + n);
     }
+    clear_slider(glass);
+    glass.clear_quad(QUAD_MEDIA_DIVIDER);
     for quad in [QUAD_MEDIA_COVER, QUAD_MEDIA_ICON] {
         glass.clear_quad(quad);
     }
@@ -263,6 +276,106 @@ fn paint_note(glass: &mut GlassWindow, glyphs: &mut GlyphPx, at: RectF, colours:
         colour,
         shadow,
     );
+}
+
+/// The slider is off the bar.
+fn clear_slider(glass: &mut GlassWindow) {
+    for quad in [
+        QUAD_MEDIA_VOLUME_PLATE,
+        QUAD_MEDIA_VOLUME_TRACK,
+        QUAD_MEDIA_VOLUME_FILL,
+        QUAD_MEDIA_VOLUME_KNOB,
+    ] {
+        glass.clear_quad(quad);
+    }
+}
+
+/// A flat quad in `rgb` at `alpha`, `radius` rounded.
+fn flat(rect: RectF, radius: f32, rgb: [f32; 4], alpha: f32, z: i32) -> QuadSpec {
+    QuadSpec {
+        z,
+        rect,
+        radius,
+        fill: Fill::Solid([rgb[0], rgb[1], rgb[2], alpha]),
+        image: None,
+        opacity: 1.0,
+    }
+}
+
+/// The volume slider: the hover plate while the pointer is on it or drags it, the track, the filled part up to the knob
+/// (dim while the app is muted) and the knob. Nothing without a slider in the frame or a level to show.
+fn paint_slider(
+    glass: &mut GlassWindow,
+    boxes: &MediaBoxes,
+    draw: &MediaDraw,
+    pointer: input::State,
+    ink_of: &dyn Fn(Item) -> Ink,
+    colours: &Colours<'_>,
+) {
+    let (Some(slider), Some(level)) = (boxes.slider, draw.volume) else {
+        clear_slider(glass);
+        return;
+    };
+    let item = Item::MediaVolume;
+    let dragging = pointer.dragging();
+    if pointer.hover == Some(item) || dragging {
+        let plate = plate_quad(slider.plate, dragging, ink_of(item));
+        glass.set_quad(QUAD_MEDIA_VOLUME_PLATE, plate);
+    } else {
+        glass.clear_quad(QUAD_MEDIA_VOLUME_PLATE);
+    }
+    let (ink, _) = colours(item);
+    let t = slider.track;
+    let radius = t.height() as f32 / 2.0;
+    glass.set_quad(
+        QUAD_MEDIA_VOLUME_TRACK,
+        flat(rect_f(t), radius, ink, TRACK_ALPHA, Z_CONTENT),
+    );
+    let cx = knob_x(t, level.percent);
+    let filled = RectF {
+        w: (cx - t.left as f32).max(0.0),
+        ..rect_f(t)
+    };
+    if filled.w > 0.0 {
+        let alpha = if level.muted {
+            MUTED_FILL_ALPHA
+        } else {
+            FILL_ALPHA
+        };
+        glass.set_quad(
+            QUAD_MEDIA_VOLUME_FILL,
+            flat(filled, radius, ink, alpha, Z_CONTENT + 1),
+        );
+    } else {
+        glass.clear_quad(QUAD_MEDIA_VOLUME_FILL);
+    }
+    let d = slider.knob as f32;
+    let cy = (t.top + t.bottom) as f32 / 2.0;
+    let knob = RectF {
+        x: cx - d / 2.0,
+        y: cy - d / 2.0,
+        w: d,
+        h: d,
+    };
+    glass.set_quad(
+        QUAD_MEDIA_VOLUME_KNOB,
+        flat(knob, d / 2.0, ink, 1.0, Z_CONTENT + 2),
+    );
+}
+
+/// The thin line between the item and the tray row, in the ink behind the gap (the tray icons' ink: no plate of an item
+/// decides it), at the strength of the dock's divider.
+fn paint_divider(glass: &mut GlassWindow, boxes: &MediaBoxes, colours: &Colours<'_>) {
+    match boxes.divider {
+        Some(r) => {
+            let (ink, _) = colours(Item::TrayIcon(0));
+            glass.set_quad(
+                QUAD_MEDIA_DIVIDER,
+                flat(rect_f(r), 0.0, ink, DIVIDER_ALPHA, Z_CONTENT),
+            );
+        }
+        None => glass.clear_quad(QUAD_MEDIA_DIVIDER),
+    }
 }
 
 /// The three buttons' glyphs; a disabled one is dim. A button that did not fit the bar is not drawn.

@@ -7,10 +7,13 @@ const S: Sizes = Sizes {
     cover_gap: 6,
     text_gap: 8,
     button: 28,
+    slider: 0,
     after: 6,
     text_max: 200,
     min_text: 48,
 };
+/// The same with the volume slider: 64 px of track and its padding.
+const WITH_SLIDER: Sizes = Sizes { slider: 78, ..S };
 /// The tray chevron beside the item: a 16 px glyph and its padding.
 const CHEVRON: i32 = 30;
 
@@ -135,4 +138,80 @@ fn a_title_that_alone_is_too_long_is_cut_and_has_no_artist() {
     // A title just over the budget leaves no room for an artist either.
     let p = plan(1000, true, texts(190, 80)).unwrap();
     assert_eq!((p.title, p.artist), (Some(190), None));
+}
+
+fn plan_with_slider(room: i32, t: Texts) -> Option<Plan> {
+    fit(room, CHEVRON, &WITH_SLIDER, true, t)
+}
+
+#[test]
+fn the_slider_follows_the_buttons_when_everything_fits_whole() {
+    let t = texts(100, 80);
+    // 312 for the item whole, 78 for the slider, 6 after and the chevron beside it.
+    let p = plan_with_slider(78 + 312 + 6 + CHEVRON, t).unwrap();
+    assert!(p.slider);
+    assert_eq!(
+        (p.title, p.artist, p.buttons),
+        (Some(100), Some(80), Buttons::All)
+    );
+    assert_eq!(p.width, 312 + 78);
+    assert_eq!(p.reserve(&WITH_SLIDER), 312 + 78 + 6);
+}
+
+#[test]
+fn the_slider_is_the_first_thing_dropped_before_the_artist_is_cut() {
+    let t = texts(100, 80);
+    let whole = plan(1000, true, t).unwrap();
+    // One pixel short of the slider: the slider is gone and the text is whole, as without the setting.
+    let short = plan_with_slider(78 + 312 + 6 + CHEVRON - 1, t).unwrap();
+    assert!(!short.slider);
+    assert_eq!(short, whole);
+    // Down to the room the item needs whole, nothing else changes; then the artist is cut as before.
+    assert_eq!(plan_with_slider(312 + 6 + CHEVRON, t), Some(whole));
+    assert_eq!(plan_with_slider(347, t), plan(347, true, t));
+    for room in 0..=500 {
+        let (a, b) = (plan_with_slider(room, t), plan(room, true, t));
+        assert_eq!(
+            a.map(|p| Plan {
+                slider: false,
+                width: p.width - if p.slider { 78 } else { 0 },
+                ..p
+            }),
+            b,
+            "room {room}: only the slider differs"
+        );
+    }
+}
+
+#[test]
+fn a_session_without_text_keeps_its_slider_after_the_buttons() {
+    let p = plan_with_slider(1000, texts(0, 0)).unwrap();
+    assert!(p.slider);
+    assert_eq!(p.width, 14 + 20 + 84 + 78);
+    // The buttons alone, the cover or not, never carry it when there is only room for them.
+    assert!(
+        !plan_with_slider(CHEVRON + 6 + 14 + 20 + 84 + 77, texts(0, 0))
+            .unwrap()
+            .slider
+    );
+}
+
+#[test]
+fn no_slider_is_laid_out_when_none_is_wanted() {
+    let p = plan(1000, true, texts(100, 80)).unwrap();
+    assert!(!p.slider);
+    assert_eq!(p.width, 312);
+}
+
+#[test]
+fn the_slider_never_takes_more_than_the_room() {
+    let t = texts(180, 120);
+    for room in 0..=700 {
+        if let Some(p) = plan_with_slider(room, t) {
+            assert!(
+                p.reserve(&WITH_SLIDER) + CHEVRON <= room,
+                "room {room}: {p:?} leaves no place for the chevron"
+            );
+        }
+    }
 }

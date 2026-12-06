@@ -132,6 +132,9 @@ pub struct TopBar {
     pub media_artist: bool,
     /// The cover art left of the title. Used only while `media` is on.
     pub media_cover: bool,
+    /// The slider for the playing app's own volume after the media item's buttons. Used only while `media` is on; it is
+    /// shown while the bar has room and the app has an audio session.
+    pub media_volume: bool,
     /// The volume status item (speaker icon, wheel, popover) in the right group.
     pub volume: bool,
     /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
@@ -358,6 +361,7 @@ impl Default for TopBar {
             media: true,
             media_artist: true,
             media_cover: true,
+            media_volume: true,
             volume: true,
             network: true,
             battery: true,

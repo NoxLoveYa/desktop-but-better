@@ -159,7 +159,8 @@ fn the_wheel_acts_on_the_hovered_item_and_changes_no_state() {
         Outcome {
             redraw: false,
             click: None,
-            wheel: Some((Item::Logo, -120))
+            wheel: Some((Item::Logo, -120)),
+            drag: None
         }
     );
     assert_eq!(s, before);
@@ -167,4 +168,63 @@ fn the_wheel_acts_on_the_hovered_item_and_changes_no_state() {
     s.apply(Pointer::Down(Button::Left, 10, 5), at);
     assert_eq!(s.apply(Pointer::Wheel(120), at).click, None);
     assert_eq!(s.pressed_item(), Some(Item::Logo));
+}
+
+/// The volume slider on x 200..280, y 0..20.
+fn with_slider(x: i32, y: i32) -> Option<Item> {
+    match (x, y) {
+        (200..=279, 0..=19) => Some(Item::MediaVolume),
+        _ => at(x, y),
+    }
+}
+
+#[test]
+fn a_press_on_the_slider_jumps_and_a_drag_follows_the_pointer_wherever_it_goes() {
+    let mut s = State::default();
+    s.apply(Pointer::Move(230, 5), with_slider);
+    let down = s.apply(Pointer::Down(Button::Left, 230, 5), with_slider);
+    assert_eq!(down.drag, Some(230), "the press itself sets the volume");
+    assert!(s.dragging());
+    // Along the track, then off it and off the bar's items altogether (the pointer is captured).
+    assert_eq!(s.apply(Pointer::Move(260, 5), with_slider).drag, Some(260));
+    assert_eq!(s.apply(Pointer::Move(500, 90), with_slider).drag, Some(500));
+    assert_eq!(s.apply(Pointer::Move(-40, -3), with_slider).drag, Some(-40));
+    assert!(s.dragging(), "still held");
+    let up = s.apply(Pointer::Up(Button::Left, 500, 90), with_slider);
+    assert_eq!((up.drag, up.click), (None, None), "a release is no click");
+    assert!(!s.dragging());
+    assert_eq!(s.apply(Pointer::Move(260, 5), with_slider).drag, None);
+}
+
+#[test]
+fn only_the_left_button_on_the_slider_drags() {
+    let mut s = State::default();
+    let down = s.apply(Pointer::Down(Button::Right, 230, 5), with_slider);
+    assert_eq!(down.drag, None);
+    assert!(!s.dragging());
+    assert_eq!(s.apply(Pointer::Move(240, 5), with_slider).drag, None);
+    // A press elsewhere never drags, even when it moves over the slider.
+    let mut s = State::default();
+    s.apply(Pointer::Down(Button::Left, 10, 5), with_slider);
+    assert_eq!(s.apply(Pointer::Move(230, 5), with_slider).drag, None);
+}
+
+#[test]
+fn leaving_the_window_ends_a_drag() {
+    let mut s = State::default();
+    s.apply(Pointer::Down(Button::Left, 230, 5), with_slider);
+    assert!(s.dragging());
+    s.apply(Pointer::Leave, with_slider);
+    assert!(!s.dragging());
+    assert_eq!(s.pressed, None);
+}
+
+#[test]
+fn the_wheel_over_the_slider_is_reported_with_its_item() {
+    let mut s = State::default();
+    s.apply(Pointer::Move(230, 5), with_slider);
+    assert_eq!(
+        s.apply(Pointer::Wheel(120), with_slider).wheel,
+        Some((Item::MediaVolume, 120))
+    );
 }

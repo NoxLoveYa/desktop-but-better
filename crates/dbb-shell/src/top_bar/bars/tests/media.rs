@@ -17,6 +17,7 @@ fn draw() -> MediaDraw {
         enabled: [true, true, true],
         cover: None,
         icon: None,
+        volume: None,
     }
 }
 

@@ -443,8 +443,8 @@ fn stagger(rank: usize, n: usize, reverse: bool) -> (f32, f32) {
     (place as f32 * step, ITEM_SPAN)
 }
 
-/// Whether the pointer may act on `item` of the bar: while the row moves its icons, the "more" item and the media item, which
-/// slides with the row's edge ([`Motion::neighbour_shift`]), are not under it (the simplest safe rule: nothing is clicked or
+/// Whether the pointer may act on `item` of the bar: while the row moves its icons, the "more" item and the media item (its
+/// volume slider included), which slides with the row's edge ([`Motion::neighbour_shift`]), are not under it (the simplest safe rule: nothing is clicked or
 /// hovered mid-slide, and a tip does not follow an item that is moving); the chevron stays where it is, so a second click on
 /// it turns the run back. When the run ends the pointer is looked up again.
 pub fn live(item: Item, moving: bool) -> bool {
@@ -457,6 +457,7 @@ pub fn live(item: Item, moving: bool) -> bool {
                 | Item::MediaPrev
                 | Item::MediaPlay
                 | Item::MediaNext
+                | Item::MediaVolume
         ))
 }
 

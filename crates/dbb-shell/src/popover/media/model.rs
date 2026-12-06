@@ -124,8 +124,8 @@ fn act_live(act: Act) {
         Act::Timeline(wanted) => media::set_timeline_wanted(wanted),
         Act::CoverPx(px) => media::set_big_cover_px(px),
         Act::Tick => crate::trace::media_tick(),
-        Act::Volume(Some(target)) => volume::start(target),
-        Act::Volume(None) => volume::stop(),
+        Act::Volume(Some(target)) => volume::start(volume::Owner::Popover, target),
+        Act::Volume(None) => volume::stop(volume::Owner::Popover),
         Act::SetVolume(v) => volume::set_volume(v),
         Act::SetMuted(m) => volume::set_muted(m),
     }

@@ -97,7 +97,9 @@ pub fn plan(keys: &[String]) -> Apply {
             _ if k.starts_with("top_bar.item_background.") => a.layout = true,
             // What the media item shows beside the title (the artist, the cover): the bars lay out again; `top_bar.media`
             // itself starts or stops the media service (`App::sync_media`).
-            "top_bar.media_artist" | "top_bar.media_cover" => a.layout = true,
+            "top_bar.media_artist" | "top_bar.media_cover" | "top_bar.media_volume" => {
+                a.layout = true
+            }
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }

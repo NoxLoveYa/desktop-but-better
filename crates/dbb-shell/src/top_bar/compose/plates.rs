@@ -19,7 +19,11 @@ pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
         // The inline icons and the "more" item get the hover plate only, no glass plate.
         Item::TrayIcon(_) | Item::TrayMore => false,
         // The media item is one plate under its four parts ([`plates`] makes the one piece); each part's ink follows it.
-        Item::MediaInfo | Item::MediaPrev | Item::MediaPlay | Item::MediaNext => b.media,
+        Item::MediaInfo
+        | Item::MediaPrev
+        | Item::MediaPlay
+        | Item::MediaNext
+        | Item::MediaVolume => b.media,
     }
 }
 
@@ -87,11 +91,11 @@ pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32, dpi: u32) -> Vec<
     pieces
 }
 
-/// One of the four parts of the media item.
-fn is_media(item: Item) -> bool {
+/// One of the parts of the media item.
+pub(super) fn is_media(item: Item) -> bool {
     matches!(
         item,
-        Item::MediaInfo | Item::MediaPrev | Item::MediaPlay | Item::MediaNext
+        Item::MediaInfo | Item::MediaPrev | Item::MediaPlay | Item::MediaNext | Item::MediaVolume
     )
 }
 

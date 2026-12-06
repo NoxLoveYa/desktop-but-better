@@ -9,9 +9,10 @@ use windows::Win32::Foundation::HWND;
 use super::TopBars;
 use crate::apps::icons::{self, IconImage};
 use crate::bar::window::BarWindow;
-use crate::media::{self, Command, Controls, View};
+use crate::media::{self, volume, Command, Controls, View};
 use crate::top_bar::compose::MEDIA_COVER_PX;
 use crate::top_bar::media_row::MediaInputs;
+use crate::top_bar::media_volume;
 use crate::top_bar::tip;
 
 /// The picture of a session's cover as the worker decoded it: premultiplied RGBA, a square. Two covers are the same when
@@ -45,6 +46,9 @@ pub(super) struct MediaDraw {
     pub(super) cover: Option<CoverPic>,
     /// The icon of the app behind the session, for a session without a cover; `None`: the app has none or it is not read yet.
     pub(super) icon: Option<Arc<IconImage>>,
+    /// The app's own volume for the slider; `None`: `top_bar.media_volume` is off, or the app has no audio session (or it is
+    /// not read yet).
+    pub(super) volume: Option<media_volume::Draw>,
 }
 
 /// The buttons of a session that can be clicked: the previous and next controls it enables, and the one that takes the
@@ -75,13 +79,20 @@ pub(super) fn media_inputs(settings: &Settings, draw: Option<&MediaDraw>) -> Opt
         prev,
         play,
         next,
+        volume: settings.top_bar.media_volume && d.volume.is_some(),
     })
 }
 
 impl TopBars {
     /// What the item draws of `view`: the session's texts and buttons, its small cover and, without a cover, the app's
     /// icon (asked of the shared icon cache at the bar's cover size; it comes back through [`TopBars::on_icons`]).
-    fn draw_of(&mut self, view: &View, icon_px: u32, want_icon: bool) -> MediaDraw {
+    fn draw_of(
+        &mut self,
+        view: &View,
+        icon_px: u32,
+        want_icon: bool,
+        want_volume: bool,
+    ) -> MediaDraw {
         let s = &view.session;
         let source = media::source_of(&s.aumid);
         let cover = s.cover.as_ref().and_then(|c| {
@@ -104,6 +115,9 @@ impl TopBars {
             enabled: enabled_buttons(s.controls, playing, view.live),
             cover,
             icon,
+            volume: want_volume
+                .then(|| media_volume::draw_of(volume::state()))
+                .flatten(),
         }
     }
 
@@ -130,12 +144,17 @@ impl TopBars {
     /// Takes the shown session again; `true` when what the bars draw of it changed. Called before the bars are drawn.
     pub(super) fn sync_media(&mut self, settings: &Settings) -> bool {
         let icon_px = self.sync_cover_px(settings);
-        let draw = settings
-            .top_bar
-            .media
-            .then(media::view)
-            .flatten()
-            .map(|v| self.draw_of(&v, icon_px, settings.top_bar.media_cover));
+        let view = settings.top_bar.media.then(media::view).flatten();
+        // The watcher first: the level the draw reads is the one of the app it is pointed at.
+        self.watch_volume(settings, view.as_ref());
+        let draw = view.map(|v| {
+            self.draw_of(
+                &v,
+                icon_px,
+                settings.top_bar.media_cover,
+                settings.top_bar.media_volume,
+            )
+        });
         let changed = draw != self.status.media;
         self.status.media = draw;
         changed

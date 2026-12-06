@@ -13,6 +13,7 @@
     "height_px": 37,
     "window_title": true,
     "notification_icon": false,
+    "media_volume": true,
     "scale": 0.78,
     "background": true,
     "tray": true,

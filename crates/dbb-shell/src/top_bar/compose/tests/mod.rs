@@ -5,6 +5,7 @@ mod cuts;
 mod measure;
 mod media;
 mod plates;
+mod slider;
 mod tray;
 
 /// 7 px per character, an ellipsis is one character, images are 4 px wider and 21 tall.
