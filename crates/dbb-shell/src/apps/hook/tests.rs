@@ -1,4 +1,6 @@
+use super::tracker::scope_diff;
 use super::*;
+use std::collections::HashSet;
 
 fn shell(code: u32) -> Action {
     classify(Raw::Shell { code, hwnd: 5 })
