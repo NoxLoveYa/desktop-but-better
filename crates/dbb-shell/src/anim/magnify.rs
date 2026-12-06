@@ -28,6 +28,7 @@ pub struct Magnify {
 
 impl Magnify {
     /// `max_scale` from the setting; `pitch`: the distance between two neighbouring icon centres at rest.
+    #[cfg(test)]
     pub fn new(max_scale: f32, pitch: f32) -> Self {
         Self::with_spread(max_scale, pitch, INFLUENCE_PITCHES)
     }
@@ -67,6 +68,7 @@ impl Magnify {
 
     /// The scales of all icons for a cursor at `cursor`, into `out` (no allocation): `out[i]` for the icon
     /// with rest centre `centres[i]`. Both slices must have the same length.
+    #[cfg(test)]
     pub fn fill(&self, cursor: f32, centres: &[f32], out: &mut [f32]) {
         debug_assert_eq!(centres.len(), out.len());
         for (scale, centre) in out.iter_mut().zip(centres) {

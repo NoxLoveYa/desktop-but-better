@@ -48,8 +48,6 @@
 //! session fits the next popup; the pool is released a minute after its last use, when refraction ends or when the
 //! monitors change.
 
-#![allow(dead_code, unused_imports)] // first callers: the menu wiring (W14), the popovers (M3), the switcher (`send_key`)
-
 pub mod backdrop;
 mod control;
 mod dispatch;

@@ -42,8 +42,6 @@
 //! and no timer. Menus and popovers ask like the bars (docs/shell-design.md 5.3): a popup window has a source only while
 //! it is shown (`show_popup`, `hide_popup`), option B showing until its first frame.
 
-#![allow(dead_code)] // the setters are used by the dock and top bar content (W7a, W7b) and the popups (W11)
-
 mod content;
 mod draw;
 mod gpu;
@@ -172,21 +170,6 @@ impl GlassWindow {
 
     pub fn rect(&self) -> Rect {
         self.rect
-    }
-
-    /// The scale of the monitor the window is on (96 = 100 %).
-    pub fn dpi(&self) -> u32 {
-        self.dpi
-    }
-
-    /// Frames presented so far; an idle window does not count up.
-    pub fn presents(&self) -> u64 {
-        self.presents
-    }
-
-    /// How often the GPU side was rebuilt after a lost device.
-    pub fn rebuilds(&self) -> u64 {
-        self.rebuilds
     }
 
     // --- placement --------------------------------------------------------------------------------------------
@@ -351,10 +334,6 @@ impl GlassWindow {
     /// Keeps the first `n` pieces.
     pub fn truncate_glass(&mut self, n: usize) {
         self.dirty |= self.content.truncate_pieces(n);
-    }
-
-    pub fn glass_count(&self) -> usize {
-        self.content.piece_count()
     }
 
     /// Drops everything the window shows above its glass (images, quads, text), keeping the glass pieces and the

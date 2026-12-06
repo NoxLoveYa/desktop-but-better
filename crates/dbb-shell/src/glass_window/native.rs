@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use dbb_win::{comp::REQUIRED_EX_STYLE, window::raw_window_rect};
+use dbb_win::comp::REQUIRED_EX_STYLE;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -358,11 +358,6 @@ impl Pair {
             0 => 96,
             d => d,
         }
-    }
-
-    /// Where the visible window is now, `(left, top, right, bottom)`.
-    pub fn rect(&self) -> Option<(i32, i32, i32, i32)> {
-        raw_window_rect(self.visible)
     }
 }
 

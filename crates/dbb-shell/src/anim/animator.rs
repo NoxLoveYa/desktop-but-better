@@ -184,6 +184,7 @@ impl<C: ClockControl> Animator<C> {
         }
     }
 
+    #[cfg(test)]
     pub fn speed(&self) -> f32 {
         self.speed
     }

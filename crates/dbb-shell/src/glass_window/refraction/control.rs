@@ -8,10 +8,7 @@ use dbb_win::{
     monitor::MonitorInfo,
 };
 
-use super::{
-    geometry::{clamp_to_strip, grow_for, region_of},
-    Stats,
-};
+use super::geometry::{clamp_to_strip, grow_for, region_of};
 use crate::glass_window::{
     mode::{Failure, Phase},
     GlassWindow,
@@ -109,16 +106,6 @@ impl GlassWindow {
     /// The scheme in use changed because the backdrop did (the app redraws what depends on it). Cleared by the call.
     pub fn take_look_changed(&mut self) -> bool {
         std::mem::take(&mut self.refraction.look_changed)
-    }
-
-    /// Where refraction stands (tests, the log).
-    pub fn refraction_phase(&self) -> Phase {
-        self.refraction.machine.phase()
-    }
-
-    /// What refraction did so far.
-    pub fn refraction_stats(&self) -> Stats {
-        self.refraction.stats
     }
 
     /// The next instant [`on_backdrop_deadline`](Self::on_backdrop_deadline) must run; `None` while nothing waits.

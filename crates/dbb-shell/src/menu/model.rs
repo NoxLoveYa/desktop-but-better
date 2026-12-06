@@ -74,6 +74,7 @@ impl Row {
         self
     }
 
+    #[cfg(test)]
     pub fn with_access_key(mut self, key: char) -> Row {
         if let Row::Item { access_key, .. } = &mut self {
             *access_key = Some(key);

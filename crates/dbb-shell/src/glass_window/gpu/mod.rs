@@ -13,7 +13,7 @@
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use dbb_glass::{wgpu, PrepareStats, Scene, SceneOutput};
+use dbb_glass::{wgpu, Scene, SceneOutput};
 use dbb_win::{
     backdrop::{share::FORMAT as BACKDROP_FORMAT, BackdropFrame, FrameData, GpuFrame, GpuHandles},
     comp::OverlayTarget,
@@ -128,26 +128,11 @@ impl Render {
         self.shared.is_lost()
     }
 
-    /// This render draws full glass over a live backdrop.
-    pub fn refracting(&self) -> bool {
-        self.refraction.is_some()
-    }
-
     /// The device a backdrop source imports its textures into.
     pub fn gpu_handles(&self) -> GpuHandles {
         GpuHandles {
             device: self.shared.device.gpu.device.clone(),
         }
-    }
-
-    /// What the last `present` prepared (allocation counters, passes): tests and the log.
-    pub fn stats(&self) -> PrepareStats {
-        self.scene.stats()
-    }
-
-    /// The present mode of the swap chain now.
-    pub fn present_mode(&self) -> wgpu::PresentMode {
-        self.surface.config.present_mode
     }
 
     /// The canvas of a window of `size` that reaches `grow` px beyond it.
