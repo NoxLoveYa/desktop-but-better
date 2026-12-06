@@ -2,12 +2,14 @@
 
 use dbb_config::Settings;
 
-use super::paint::{paint, TrayPaint};
+use super::paint::paint;
+use super::paint_tray::{MotionPaint, TrayPaint};
 use super::plates::{ink_of, place, strip_line};
 use super::{BarState, FrontView, Gdi, Geometry, Status};
 use crate::bar::window::BarWindow;
 use crate::top_bar::compose::{self, Inputs, Item};
 use crate::top_bar::style;
+use crate::top_bar::tray_motion;
 use crate::top_bar::tray_row::TrayRow;
 
 // --- drawing ----------------------------------------------------------------------------------------------------------
@@ -23,7 +25,16 @@ pub(super) fn present(
     status: &Status,
 ) {
     let Some(g) = st.geometry else { return };
-    compose_frame(st, g, settings, clock_text, front, status);
+    let still = compose_frame(st, g, settings, clock_text, front, status);
+    let icons = status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice());
+    // The row's new layout starts a run (or is drawn at once), then the pictures of what it shows are kept for the icons that
+    // leave the list on their way out.
+    let layout = st
+        .frame
+        .as_ref()
+        .and_then(|f| tray_motion::layout_of(f, icons));
+    st.motion.retarget(layout, still);
+    st.motion.remember(icons);
     let Some(frame) = st.frame.as_ref() else {
         return;
     };
@@ -33,8 +44,12 @@ pub(super) fn present(
     let plated = settings.top_bar.item_background;
     let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
     let tray = TrayPaint {
-        icons: status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice()),
+        icons,
         uploaded: &mut st.tray_uploaded,
+        motion: st.motion.drawn().map(|drawn| MotionPaint {
+            drawn,
+            pictures: st.motion.pictures(),
+        }),
     };
     paint(
         bar.glass(),
@@ -55,7 +70,8 @@ pub(super) fn present(
     place(bar, g, frame, &plated, pct, background);
 }
 
-/// Composes the frame again when something it is made from changed.
+/// Composes the frame again when something it is made from changed. Returns whether the bar's size and scale are what the
+/// frame before was made for: a row that is laid out again for another size is not animated.
 fn compose_frame(
     st: &mut BarState,
     g: Geometry,
@@ -63,7 +79,7 @@ fn compose_frame(
     clock_text: &str,
     front: Option<&FrontView>,
     status: &Status,
-) {
+) -> bool {
     let (name, title) = compose::left_text(
         front.map(|f| f.name.as_str()),
         front.map(|f| f.title.as_str()),
@@ -85,8 +101,12 @@ fn compose_frame(
             icons: t.icons.len(),
         }),
     };
+    let still = st.key.as_ref().is_none_or(|k| {
+        (k.window_w, k.strip_h, k.dpi) == (inputs.window_w, inputs.strip_h, inputs.dpi)
+    });
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
         st.key = Some(inputs);
     }
+    still
 }

@@ -12,6 +12,7 @@ use crate::msgs;
 use crate::top_bar::compose::Item;
 use crate::top_bar::input::{self, Button};
 use crate::top_bar::menus::{self, Anchor, AppTarget};
+use crate::top_bar::tray_motion::live;
 use crate::top_bar::tray_row::{self, Dwell};
 use crate::top_bar::{system, tip};
 use crate::tray::Delivery;
@@ -53,7 +54,11 @@ impl TopBars {
             return true;
         };
         let before = st.pointer.hover;
-        let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
+        // While the tray row moves its icons are not under the pointer: nothing is hovered or clicked mid-slide.
+        let moving = st.motion.running();
+        let outcome = st.pointer.apply(event, |x, y| {
+            frame.item_at(x, y).filter(|i| live(*i, moving))
+        });
         let after = st.pointer.hover;
         if after != Some(Item::Volume) {
             // A notch is not added up across two visits of the item.
@@ -224,10 +229,10 @@ impl TopBars {
             let Some(st) = self.states.get_mut(&device) else {
                 continue;
             };
-            let (Some((x, y)), Some(frame)) = (st.pos, st.frame.as_ref()) else {
+            let (Some((x, y)), true) = (st.pos, st.frame.is_some()) else {
                 continue;
             };
-            let (now, was) = (frame.item_at(x, y), st.pointer.hover);
+            let (now, was) = (st.item_at(x, y), st.pointer.hover);
             st.pointer.hover = now;
             if matches!(now, Some(Item::TrayIcon(_))) || matches!(was, Some(Item::TrayIcon(_))) {
                 self.tray_hover(&device, now);

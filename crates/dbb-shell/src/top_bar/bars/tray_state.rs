@@ -42,7 +42,7 @@ impl TopBars {
     }
 
     /// Draws the bars of `devices` again from their state.
-    fn refresh_of_devices(
+    pub(super) fn refresh_of_devices(
         &mut self,
         bars: &mut [BarWindow],
         settings: &Settings,
