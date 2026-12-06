@@ -1,3 +1,4 @@
+use super::layout::trim_cut;
 use super::*;
 
 const SAMPLE: &str = "A fairly long window title that cannot fit";

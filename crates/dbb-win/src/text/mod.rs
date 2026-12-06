@@ -23,22 +23,28 @@
 //! whole pixels, which gives ragged stems and uneven weights at these sizes.
 
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{COLORREF, SIZE},
+        Foundation::COLORREF,
         Graphics::Gdi::{
-            AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
-            DeleteObject, GdiFlush, GetTextExtentExPointW, GetTextExtentPoint32W, GetTextFaceW,
-            SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DIB_RGB_COLORS, FF_DONTCARE, FONT_QUALITY, FW_BOLD, FW_REGULAR, FW_SEMIBOLD, HDC,
-            HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT,
+            AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, GdiFlush, GetTextFaceW,
+            SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            CLEARTYPE_NATURAL_QUALITY, DIB_RGB_COLORS, FONT_QUALITY, FW_BOLD, FW_REGULAR,
+            FW_SEMIBOLD, TRANSPARENT,
         },
     },
 };
+
+mod gdi;
+mod layout;
+mod shadow;
+
+use gdi::{create_font_in, Context, Dc, Owned, Selection};
+use layout::layout;
+use shadow::{shadow_image, white_with_alpha};
 
 /// Transparent pixels around the glyphs, so antialiased edges and overhangs are not clipped.
 const PAD: i32 = 2;
@@ -92,9 +98,9 @@ impl Weight {
 /// The bundled font files (JetBrainsMono Nerd Font Mono v3.5.1, SIL OFL 1.1, see `THIRD_PARTY_NOTICES.md`), in
 /// [`Weight`] order (regular, semibold, bold). Public so egui windows can use the bars' font.
 pub const FONT_FILES: [&[u8]; 3] = [
-    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
-    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-SemiBold.ttf"),
-    include_bytes!("../fonts/JetBrainsMonoNerdFontMono-Bold.ttf"),
+    include_bytes!("../../fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
+    include_bytes!("../../fonts/JetBrainsMonoNerdFontMono-SemiBold.ttf"),
+    include_bytes!("../../fonts/JetBrainsMonoNerdFontMono-Bold.ttf"),
 ];
 
 /// The face name the owner asked for. GDI knows the files by their legacy family names (name ID 1), below; the long
@@ -290,249 +296,6 @@ impl fmt::Display for TextError {
 
 impl std::error::Error for TextError {}
 
-/// A device context, deleted on drop.
-struct Dc(HDC);
-
-impl Drop for Dc {
-    fn drop(&mut self) {
-        // SAFETY: the DC was created by `Context::new` and is deleted once, after the objects
-        // selected into it were selected out (`Selection` drops first).
-        let _ = unsafe { DeleteDC(self.0) };
-    }
-}
-
-/// A GDI object (font or bitmap), deleted on drop.
-struct Owned(HGDIOBJ);
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: the object was created by this module, is not selected into a DC any more
-        // (`Selection` drops first) and is deleted once.
-        let _ = unsafe { DeleteObject(self.0) };
-    }
-}
-
-/// An object selected into a DC; selects the previous one back on drop.
-struct Selection {
-    dc: HDC,
-    previous: HGDIOBJ,
-}
-
-impl Selection {
-    fn select(dc: HDC, object: HGDIOBJ) -> Self {
-        // SAFETY: `dc` and `object` are valid handles that outlive the selection (the guards
-        // are declared in an order that drops this one first).
-        let previous = unsafe { SelectObject(dc, object) };
-        Self { dc, previous }
-    }
-}
-
-impl Drop for Selection {
-    fn drop(&mut self) {
-        // SAFETY: puts back the object `select` replaced, in the DC it was selected into.
-        unsafe { SelectObject(self.dc, self.previous) };
-    }
-}
-
-/// One GDI font of `family` at `px` pixels of em height.
-fn create_font_in(family: PCWSTR, weight: Weight, px: u32) -> Option<Owned> {
-    // SAFETY: a plain GDI call; `family` is a NUL-terminated string that lives through it.
-    let font: HFONT = unsafe {
-        CreateFontW(
-            -(px.min(MAX_PX) as i32),
-            0,
-            0,
-            0,
-            weight.gdi(),
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            FONT_QUALITY_NATURAL,
-            u32::from(DEFAULT_PITCH.0) | u32::from(FF_DONTCARE.0),
-            family,
-        )
-    };
-    (!font.is_invalid()).then(|| Owned(font.into()))
-}
-
-/// Creates the label font: the bundled JetBrainsMono Nerd Font Mono at `px` pixels of em height, else Segoe UI, else
-/// the system's default face at the same height, so a label still follows the layout.
-fn create_font(px: u32, weight: Weight) -> Option<(Owned, Face)> {
-    let mono = mono_available().then(|| (mono_family(weight), Face::JetBrainsMono));
-    let faces = mono.into_iter().chain([
-        (w!("Segoe UI"), Face::SegoeUi),
-        (w!(""), Face::SystemDefault),
-    ]);
-    for (family, which) in faces {
-        if let Some(font) = create_font_in(family, weight, px) {
-            return Some((font, which));
-        }
-    }
-    None
-}
-
-/// A memory DC with the label font selected: measures text and draws it.
-struct Context {
-    // Field order is drop order: the selection first, then the font, then the DC.
-    _font_selected: Selection,
-    _font: Owned,
-    dc: Dc,
-    face: Face,
-    /// Held from before the DC and the font are made until after they are deleted (last field, dropped last): see
-    /// [`GDI_TEXT`].
-    _serialized: MutexGuard<'static, ()>,
-}
-
-/// One text context at a time in the whole process. GDI measures wrongly when two threads realise and delete fonts of
-/// the same size at once: measured on this crate's own tests (16 threads, `GetTextExtentPoint32W` on a fresh DC),
-/// about 1 process in 3 gave a 10-digit line at 13 px a width of 4168 px (8 px per digit when asked again) while a
-/// lock around only the creation of the font and DC did not help, and a lock around the whole life of the context
-/// gave none in 40 processes. A measure takes tens of microseconds, so the lock costs nothing that shows.
-static GDI_TEXT: Mutex<()> = Mutex::new(());
-
-impl Context {
-    fn new(style: &TextStyle) -> Result<Self, TextError> {
-        if style.px == 0 {
-            return Err(TextError::Empty);
-        }
-        // A panic while holding the lock leaves nothing half-done in the lock itself: take it back.
-        let serialized = GDI_TEXT.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: a plain GDI call; a null handle is checked just below.
-        let dc = unsafe { CreateCompatibleDC(None) };
-        if dc.is_invalid() {
-            return Err(TextError::Gdi);
-        }
-        let dc = Dc(dc);
-        let (font, face) = create_font(style.px, style.weight).ok_or(TextError::NoFont)?;
-        Ok(Self {
-            _font_selected: Selection::select(dc.0, font.0),
-            _font: font,
-            dc,
-            face,
-            _serialized: serialized,
-        })
-    }
-
-    /// The advance width and the height of `wide` in the selected font.
-    fn extent(&self, wide: &[u16]) -> Result<SIZE, TextError> {
-        let mut extent = SIZE::default();
-        // SAFETY: `wide` and `extent` are live; the call reads the string and writes the extent.
-        if unsafe { GetTextExtentPoint32W(self.dc.0, wide, &mut extent) }.as_bool() && extent.cx > 0
-        {
-            Ok(extent)
-        } else {
-            Err(TextError::Gdi)
-        }
-    }
-
-    /// How many UTF-16 units of `wide` fit in `room` pixels.
-    fn fit(&self, wide: &[u16], room: i32) -> Result<usize, TextError> {
-        let mut fit = 0i32;
-        let mut extent = SIZE::default();
-        let len = i32::try_from(wide.len()).map_err(|_| TextError::Gdi)?;
-        // SAFETY: `wide` (`len` units, no terminator needed because the count is given), `fit`
-        // and `extent` are live; the call reads the string and writes the count that fits and
-        // the extent of those units.
-        let ok = unsafe {
-            GetTextExtentExPointW(
-                self.dc.0,
-                PCWSTR(wide.as_ptr()),
-                len,
-                room,
-                Some(&mut fit),
-                None,
-                &mut extent,
-            )
-        };
-        if ok.as_bool() {
-            Ok(usize::try_from(fit).unwrap_or(0).min(wide.len()))
-        } else {
-            Err(TextError::Gdi)
-        }
-    }
-}
-
-/// The units to draw and their size.
-struct Layout {
-    wide: Vec<u16>,
-    /// Advance width and height of `wide`.
-    extent: SIZE,
-    truncated: bool,
-}
-
-impl Layout {
-    /// Width and height of the image, padding included.
-    fn image_size(&self) -> [i32; 2] {
-        [self.extent.cx + 2 * PAD, self.extent.cy + 2 * PAD]
-    }
-}
-
-/// Lays `text` out in one line, cutting it and ending it in an ellipsis when the image would
-/// be wider than `max_width`.
-fn layout(ctx: &Context, text: &str, max_width: Option<u32>) -> Result<Layout, TextError> {
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    if wide.is_empty() {
-        return Err(TextError::Empty);
-    }
-    let extent = ctx.extent(&wide)?;
-    let Some(max_width) = max_width else {
-        return Ok(Layout {
-            wide,
-            extent,
-            truncated: false,
-        });
-    };
-    let budget = i32::try_from(max_width).unwrap_or(i32::MAX) - 2 * PAD;
-    if extent.cx <= budget {
-        return Ok(Layout {
-            wide,
-            extent,
-            truncated: false,
-        });
-    }
-
-    let ellipsis_extent = ctx.extent(&[ELLIPSIS])?;
-    if ellipsis_extent.cx > budget {
-        return Err(TextError::Empty);
-    }
-    let mut keep = ctx.fit(&wide, budget - ellipsis_extent.cx)?;
-    // Kerning can make the cut text plus the ellipsis a pixel wider than the sum of the parts;
-    // give units back until the whole line is inside the budget.
-    loop {
-        keep = trim_cut(&wide, keep);
-        let mut cut: Vec<u16> = wide[..keep].to_vec();
-        cut.push(ELLIPSIS);
-        let extent = ctx.extent(&cut)?;
-        if extent.cx <= budget || keep == 0 {
-            return Ok(Layout {
-                wide: cut,
-                extent,
-                truncated: true,
-            });
-        }
-        keep -= 1;
-    }
-}
-
-/// `keep` moved down so that the cut is not inside a surrogate pair and the kept text does not
-/// end in blanks (a gap before the ellipsis).
-fn trim_cut(wide: &[u16], mut keep: usize) -> usize {
-    while keep > 0 {
-        let last = wide[keep - 1];
-        let blank = char::from_u32(u32::from(last)).is_some_and(char::is_whitespace);
-        let high_surrogate = (0xD800..0xDC00).contains(&last);
-        if blank || high_surrogate {
-            keep -= 1;
-        } else {
-            break;
-        }
-    }
-    keep
-}
-
 /// The size [`rasterize`] would give `text` in `style`, without drawing it, for layout. The
 /// shadow is not part of it.
 pub fn measure(text: &str, style: impl Into<TextStyle>) -> Result<TextMetrics, TextError> {
@@ -605,80 +368,6 @@ pub fn rasterize(text: &str, style: impl Into<TextStyle>) -> Result<TextImage, T
         truncated: layout.truncated,
         shadow,
     })
-}
-
-/// White RGBA with `alpha` as the alpha channel.
-fn white_with_alpha(alpha: &[u8]) -> Vec<u8> {
-    alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect()
-}
-
-/// The shadow of the coverage `alpha` (`size` pixels): copied into a bigger image, blurred.
-fn shadow_image(alpha: &[u8], size: [u32; 2], shadow: Shadow) -> ShadowImage {
-    let blur = shadow.blur.min(MAX_BLUR);
-    let sigma = blur as f32 / 2.0;
-    let reach = (sigma * 3.0).ceil() as usize;
-    let [w, h] = size.map(|v| v as usize);
-    let (sw, sh) = (w + 2 * reach, h + 2 * reach);
-    let mut grown = vec![0.0f32; sw * sh];
-    for y in 0..h {
-        for x in 0..w {
-            grown[(y + reach) * sw + x + reach] = f32::from(alpha[y * w + x]) / 255.0;
-        }
-    }
-    if reach > 0 {
-        let kernel = gaussian_kernel(sigma, reach);
-        grown = blur_axis(&grown, sw, sh, &kernel, true);
-        grown = blur_axis(&grown, sw, sh, &kernel, false);
-    }
-    let alpha: Vec<u8> = grown
-        .iter()
-        .map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8)
-        .collect();
-    ShadowImage {
-        rgba: white_with_alpha(&alpha),
-        size: [sw as u32, sh as u32],
-        origin: [
-            shadow.offset[0] - reach as i32,
-            shadow.offset[1] - reach as i32,
-        ],
-    }
-}
-
-/// A normalised Gaussian of `2 * reach + 1` taps.
-fn gaussian_kernel(sigma: f32, reach: usize) -> Vec<f32> {
-    let mut kernel: Vec<f32> = (0..=2 * reach)
-        .map(|i| {
-            let d = i as f32 - reach as f32;
-            (-d * d / (2.0 * sigma * sigma)).exp()
-        })
-        .collect();
-    let sum: f32 = kernel.iter().sum();
-    kernel.iter_mut().for_each(|k| *k /= sum);
-    kernel
-}
-
-/// One pass of a separable blur, along x or along y; outside the image counts as zero.
-fn blur_axis(src: &[f32], w: usize, h: usize, kernel: &[f32], horizontal: bool) -> Vec<f32> {
-    let reach = kernel.len() / 2;
-    let mut out = vec![0.0f32; src.len()];
-    for y in 0..h {
-        for x in 0..w {
-            let (pos, len) = if horizontal { (x, w) } else { (y, h) };
-            let mut sum = 0.0;
-            for (i, k) in kernel.iter().enumerate() {
-                let Some(p) = (pos + i).checked_sub(reach).filter(|&p| p < len) else {
-                    continue;
-                };
-                sum += k * if horizontal {
-                    src[y * w + p]
-                } else {
-                    src[p * w + x]
-                };
-            }
-            out[y * w + x] = sum;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
