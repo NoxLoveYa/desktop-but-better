@@ -309,6 +309,19 @@ pub trait Content {
     fn pin_id(&self) -> Option<&'static str> {
         None
     }
+    /// Closing this popup tells the dock (`dock::wm::POPUP_CLOSED`) that a menu may be over, so an auto-hiding dock lets go
+    /// of its hold. `false` for a popup that holds the dock by another way and is no menu: the dock's hover preview. Its
+    /// close, when the user right-clicks an icon, comes before the menu opens and would drop the hold the menu just took.
+    /// `true` by default.
+    fn announces_close(&self) -> bool {
+        true
+    }
+    /// A pinned popup that `sync_pinned` closes, instead of hiding it, when a fullscreen app runs on its monitor: it is
+    /// tied to something the fullscreen app hides too (the dock's hover preview), and hidden it would hold that for good.
+    /// `false` by default.
+    fn closes_when_hidden(&self) -> bool {
+        false
+    }
     /// The user asked to pin (`Some(true)`) or unpin (`Some(false)`) the popup. Asked after every event and taken.
     fn take_pin_request(&mut self) -> Option<bool> {
         None

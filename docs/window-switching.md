@@ -181,7 +181,7 @@ Rules (`dock::hover_preview::Machine`, pure; `now` is passed in, one timer at `d
 | Pointer on an icon whose app has ≥ 1 live window (the click path's probe: alive, visible, not cloaked), setting on | Wait `OPEN_MS` = 400 ms, then open. Another such icon in the meantime restarts the wait; leaving the dock or going to an icon without a preview cancels it |
 | An icon with a preview while one is open, or one closed < `SWITCH_MS` = 300 ms ago | Open that icon's preview **at once** (the old one is closed after the new content exists) |
 | Pointer off both the icon and the preview | Close after `GRACE_MS` = 300 ms. Moving from the icon up into the preview, across the gap, cancels the grace (the preview posts `Entered` / `Left` to the dock, `dock::wm::PREVIEW`); back on the icon cancels it too |
-| Click on an icon (the normal click action runs, `multi_window_click` included), right click (menu), a drag starts, another menu or popover opens, the dock hides or slides to another monitor, a display change, the setting turned off, Esc with the pointer on the preview | Close at once |
+| Click on an icon (the normal click action runs, `multi_window_click` included), right click (menu), a drag starts, another menu or popover opens, the dock hides or slides to another monitor, a display change, the setting turned off, the Alt+Tab overlay opens, a fullscreen app on the preview's monitor (`popup::sync_pinned` closes it: the dock is hidden there too, nothing else would end it) | Close at once |
 | The preview closes by itself (a pick, its last window gone) | The machine goes to rest (`Closed`) |
 
 An auto-hiding dock stays up while a preview is open (it is held like a menu). While a preview is open for an icon, that
@@ -197,9 +197,11 @@ when the preview is shown and all released when it closes.
 No activation: the popup is pinned (`Mode::Pinned`: its input window is `WS_EX_NOACTIVATE`, clicks reach it through
 `MA_NOACTIVATE`) and `Content::engages()` is false, so a press does not make it take the foreground as it does for a
 pinned popover. The pick calls `apps::focus::bring_to_front` with `Entitlement::Click` (§2.5): our process got the user's
-click, and the grant and `SetForegroundWindow` run in that turn of input. Esc cannot reach a window without the keyboard:
-the dock registers Esc as a hot key (`dock::wm::HOTKEY_ESC_PREVIEW`) **only while the pointer is on the open preview**, as it
-does for a drag (the key is swallowed from other programs for that time).
+click, and the grant and `SetForegroundWindow` run in that turn of input. There is no Esc: a window without the keyboard
+cannot hear it, and a global hot key would swallow Esc from the user's program. The preview ends on the grace, a click, a
+menu and the other rows above. Every close the dock does not ask for (a pick, a fullscreen app, the last window gone)
+reaches it as `Closed`; the signals carry the preview's number (`lParam`), and the dock ignores those of a preview that is
+not the current one.
 
 Cost: nothing runs at rest. The timer is armed only while a delay or a grace waits; thumbnails exist only while the
 preview is on screen.
@@ -464,13 +466,13 @@ The app writes `acked` (and `ended` when the session finishes for any reason) to
 `WS_EX_APPWINDOW`, not a tool window, not cloaked so this virtual desktop only, not ours, not a shell window), most
 recently activated first (the model's MRU; at start-up the scan's z-order), **kept only when they are on the monitor
 the switcher opens on** (§3.1; `switcher::monitor::keep_on`, pure). A window's monitor is
-`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)`; a minimised window's is the one its restore rectangle is on
-(`GetWindowPlacement` `rcNormalPosition`, workspace coordinates: the middle of the rectangle plus the primary monitor's
-work-area offset [U], then `MonitorFromPoint`), so it is listed where it comes back. A window whose monitor cannot be
-read stays. The list keeps MRU order; the first selection (§3.1) applies to the filtered list. A list pushed during the
-session (a window came or went) is filtered the same way. Minimised windows are listed at their MRU place. Windows 11's
-options "all desktops" and browser tabs are not offered. An empty list (no window on that monitor): no overlay, the
-session ends at once (`ended`), Alt's release does nothing.
+`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)` for every window: for a minimised one Windows uses its rectangle from
+before it was minimised (the API's documented behaviour), so it is listed where it comes back. A window whose monitor
+cannot be read stays. The list keeps MRU order; the first selection (§3.1) applies to the filtered list. A list pushed
+during the session (a window came or went) is filtered the same way. Minimised windows are listed at their MRU place.
+Windows 11's options "all desktops" and browser tabs are not offered. **An empty list (no window on the monitor under the
+cursor) does nothing** (owner decision, 2026-12-06): no overlay, no fallback to another monitor, the session ends at once
+(`ended`), Alt's release does nothing.
 
 **MRU catch-up.** The model's MRU changes when the foreground event is taken, which can come after the next Alt+Tab. At
 `Open` the app first takes the window in front as the most recent one when the model lacks it

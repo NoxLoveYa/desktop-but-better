@@ -20,7 +20,7 @@ fn nothing_runs_at_rest() {
     let t0 = Instant::now();
     let mut m = Machine::new();
     assert_eq!(m.deadline(), None);
-    assert!(!m.is_open() && !m.wants_esc());
+    assert!(!m.is_open());
     assert_eq!(m.hover(t0, None), None);
     assert_eq!(m.timer(t0), None);
     assert_eq!(m.deadline(), None);
@@ -147,7 +147,7 @@ fn moving_from_the_icon_up_into_the_preview_keeps_it_open() {
     m.preview_entered(at(t0, 1100));
     assert_eq!(m.deadline(), None, "the grace is cancelled");
     assert_eq!(m.timer(at(t0, 5000)), None);
-    assert!(m.is_open() && m.wants_esc());
+    assert!(m.is_open());
 }
 
 #[test]
@@ -167,7 +167,6 @@ fn leaving_the_preview_closes_it_after_the_grace_unless_the_pointer_goes_back() 
     m.hover(at(t0, 1000), None);
     m.preview_entered(at(t0, 1100));
     m.preview_left(at(t0, 2000));
-    assert!(!m.wants_esc(), "Esc is wanted only with the pointer on it");
     assert_eq!(m.deadline(), Some(at(t0, 2000 + GRACE_MS)));
     // Back down on the icon in time.
     m.hover(at(t0, 2100), Some(A));

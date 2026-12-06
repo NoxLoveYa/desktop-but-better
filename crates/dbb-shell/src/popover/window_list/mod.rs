@@ -308,12 +308,23 @@ impl Content for WindowList {
         snapshot::set_closed(self.open);
         // The dock hears of every close but a replacement (the preview that took its place is the current one).
         if self.preview && preview::take_current(self.open) {
-            preview::post(preview::Signal::Closed);
+            preview::post(preview::Signal::Closed, self.open);
         }
     }
 
     fn pin_id(&self) -> Option<&'static str> {
         self.preview.then_some(preview::ID)
+    }
+
+    /// The hover preview holds the dock through its own state (`preview_hash`), not as a menu: its close must not tell the
+    /// dock that a menu closed (a right click closes it first, then opens the menu that holds the dock).
+    fn announces_close(&self) -> bool {
+        !self.preview
+    }
+
+    /// A fullscreen app hides the dock too: the hover preview closes (the dock lets go of it) rather than hides.
+    fn closes_when_hidden(&self) -> bool {
+        self.preview
     }
 
     /// A press on the preview never makes it take the foreground: the user's window keeps it.

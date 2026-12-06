@@ -41,21 +41,31 @@ impl Signal {
     }
 }
 
-/// Posts `signal` to the app window, where the dock takes it. Never from a place that cannot wait for the app: it is a
-/// post.
-pub(super) fn post(signal: Signal) {
-    crate::msgs::post(crate::dock::wm::PREVIEW, signal.code(), 0);
+/// Posts `signal` of the preview `number` to the app window, where the dock takes it (`number` in `lParam`: the dock
+/// drops what a preview that was replaced says, see [`is_latest`]). Never from a place that cannot wait for the app: it
+/// is a post.
+pub(super) fn post(signal: Signal, number: u64) {
+    crate::msgs::post(crate::dock::wm::PREVIEW, signal.code(), number as isize);
 }
 
 thread_local! {
     /// The number (`snapshot::set_open`) of the preview that is open, 0 for none: a preview that another one replaced
     /// must not report a close that is not the dock's.
     static CURRENT: Cell<u64> = const { Cell::new(0) };
+    /// The number of the preview made last; kept after it closed, so its `Closed` (posted, not yet taken) still counts.
+    static LATEST: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The preview `number` is the one that is open now.
 pub(super) fn set_current(number: u64) {
     CURRENT.set(number);
+    LATEST.set(number);
+}
+
+/// A signal of preview `number` (from the message's `lParam`) is the latest preview's: `false` for one that another
+/// preview replaced and for 0 (no number), whose entered, left or closed is not the current state's business.
+pub fn is_latest(number: u64) -> bool {
+    number != 0 && LATEST.get() == number
 }
 
 /// The preview `number` closed: `true` when it was the current one (and nothing is current any more).

@@ -577,10 +577,12 @@ action's worker thread (no cache, nothing read at menu open) the `*.customDestin
 `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations` are read, each up to 1 MiB. A file holds shell links, each
 after the 16 bytes of `CLSID_ShellLink`; every link is loaded with `IPersistStream::Load` and read through `IShellLinkW`
 and its property store (`System.Title`, `System.AppUserModel.ID`, `IsDestListSeparator`; separators and links that do
-not load are skipped; titles like `@{...}` or `ms-resource:` go through `SHLoadIndirectString`). The app's tasks are
-those with its AUMID (case-insensitive), else those whose target is its image path. The task is the first whose title
-holds "new window" or "new browser window", else the first whose arguments hold `new-window` or are exactly
-`-browser`; a title or arguments with "private", "incognito" or "inprivate" are never taken. A link with an AUMID and no
+not load are skipped). The app's tasks are those with its AUMID (case-insensitive) that have no target or its image
+path as target (a foreign target is rejected), else those whose target is its image path and whose AUMID is not set to
+another one (a web app with its own AUMID does not get its browser's tasks). Titles like `@{...}` or `ms-resource:` go
+through `SHLoadIndirectString` only for the app's tasks. The task is the first whose title holds "new window" or "new
+browser window", else the first whose arguments hold `new-window` or are exactly `-browser`; a task whose title or
+arguments hold "private", "incognito" or "inprivate" is never taken. A link with an AUMID and no
 target (Arc, Dia) runs through `IApplicationActivationManager::ActivateApplication(aumid, arguments)`; any other link is
 a `ShellExecute` of its target with its arguments and working directory. With no task, or when it does not start, the
 row starts the app as before (pinned target, AUMID, else image path); the log says which path was taken. An app without

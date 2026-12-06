@@ -65,6 +65,35 @@ impl Mode {
     }
 }
 
+/// What `sync_pinned` does with one pinned popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Its monitor is gone, or it has no use hidden (`closes_when_hidden`) and a fullscreen app covers its monitor.
+    Close,
+    /// Stays; hidden (`true`) while a fullscreen app runs on its monitor.
+    Keep { hidden: bool },
+}
+
+/// The fate of a pinned popup on `device` (`None`: on no monitor at all) when the monitors are `present` and a fullscreen
+/// app runs on `fullscreen`. `closes_when_hidden`: the popup would be left on screen with nothing to end it (the dock's
+/// hover preview, whose dock is hidden by the fullscreen app too).
+pub fn fate(
+    device: Option<&str>,
+    present: &[String],
+    fullscreen: &[String],
+    closes_when_hidden: bool,
+) -> Fate {
+    let Some(device) = device.filter(|d| present.iter().any(|p| p == d)) else {
+        return Fate::Close;
+    };
+    let hidden = fullscreen.iter().any(|f| f == device);
+    if hidden && closes_when_hidden {
+        Fate::Close
+    } else {
+        Fate::Keep { hidden }
+    }
+}
+
 /// Whether a closing or pinning popup gives the foreground back to the window the user had (`previous`): not when a pick
 /// opens another popup at once (`handed_over`), and only when nobody else took the foreground since (a click on another
 /// program is the user's choice and stays).

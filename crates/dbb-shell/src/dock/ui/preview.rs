@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use windows::Win32::{
     Foundation::HWND,
-    UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE},
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
 };
 
@@ -50,7 +49,7 @@ impl Preview {
         }
     }
 
-    /// A click, a menu, a drag, the dock going away, Esc or a display change: the preview, or the wait for it, is over.
+    /// A click, a menu, a drag, the dock going away or a display change: the preview, or the wait for it, is over.
     pub(super) fn close(&mut self) {
         let action = self.machine.close(Instant::now());
         self.apply(action);
@@ -167,7 +166,7 @@ impl View {
 
 impl DockUi {
     /// After the pointer, the timer, a signal of the preview or a close: opens what the machine asked for, brings the views,
-    /// the timer and the Esc hot key in line with it.
+    /// and the timer in line with it.
     pub(super) fn run_preview(&mut self, bars: &mut [crate::bar::window::BarWindow]) {
         if let Some(icon) = self.shared.preview.to_open.take() {
             let mut shown = false;
@@ -187,11 +186,10 @@ impl DockUi {
                 v.set_preview(b, want);
             }
         });
-        self.sync_esc();
         self.sync_preview_timer();
     }
 
-    /// Closes the hover preview, or the wait for it: a menu opened, the display changed, Esc, the setting went off.
+    /// Closes the hover preview, or the wait for it: a menu opened, the display changed, the Alt+Tab overlay opened, the setting went off.
     pub fn hover_close(&mut self, bars: &mut [BarWindow]) {
         self.shared.preview.close();
         self.run_preview(bars);
@@ -209,7 +207,12 @@ impl DockUi {
     }
 
     /// The preview told the dock something (`wm::PREVIEW`).
-    pub(super) fn on_preview_signal(&mut self, bars: &mut [BarWindow], code: usize) {
+    ///
+    /// `number`: the preview that said it (`lParam`). What a preview that another one replaced says is not the state's.
+    pub(super) fn on_preview_signal(&mut self, bars: &mut [BarWindow], code: usize, number: u64) {
+        if !preview::is_latest(number) {
+            return;
+        }
         let now = Instant::now();
         match Signal::from_code(code) {
             Some(Signal::Entered) => self.shared.preview.machine.preview_entered(now),
@@ -251,7 +254,6 @@ impl DockUi {
     /// A dock window is going away: nothing of the preview may outlive it.
     pub(super) fn preview_forget(&mut self) {
         self.shared.preview.close();
-        self.sync_esc();
         self.sync_preview_timer();
     }
 
@@ -276,33 +278,6 @@ impl DockUi {
             None => unsafe {
                 let _ = KillTimer(hwnd, wm::TIMER_PREVIEW);
             },
-        }
-    }
-
-    /// Esc is a global hot key only while the pointer is on the open preview: it never has the keyboard focus (it must
-    /// not take it from the user's window), so this is how Esc reaches us.
-    fn sync_esc(&mut self) {
-        let want = self.shared.preview.machine.wants_esc();
-        if want == self.esc_armed {
-            return;
-        }
-        self.esc_armed = want;
-        let hwnd = Some(HWND(self.app_hwnd as *mut _));
-        // SAFETY: plain calls with our own window and a fixed id; a failed registration (another program holds Esc) only
-        // means Esc does not close the preview, and freeing a hot key that is not registered is an error value.
-        unsafe {
-            if want {
-                if let Err(e) = RegisterHotKey(
-                    hwnd,
-                    wm::HOTKEY_ESC_PREVIEW,
-                    MOD_NOREPEAT,
-                    u32::from(VK_ESCAPE.0),
-                ) {
-                    log::debug!("dock: preview Esc hot key: {e}");
-                }
-            } else {
-                let _ = UnregisterHotKey(hwnd, wm::HOTKEY_ESC_PREVIEW);
-            }
         }
     }
 }

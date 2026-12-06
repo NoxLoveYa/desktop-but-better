@@ -57,14 +57,26 @@ fn a_window_whose_monitor_is_unknown_is_kept() {
 }
 
 #[test]
-fn the_restore_point_is_the_middle_of_the_rectangle_moved_by_the_work_area_offset() {
-    let rect = Rect {
-        left: 100,
-        top: 50,
-        right: 500,
-        bottom: 250,
-    };
-    assert_eq!(restore_point(rect, (0, 0)), (300, 150));
-    // A taskbar of 48 px at the top and 60 at the left of the primary monitor.
-    assert_eq!(restore_point(rect, (60, 48)), (360, 198));
+fn the_monitor_of_a_window_decides_for_every_window_minimised_or_not() {
+    // `home` is `MonitorFromWindow`: for the minimised window 5 it answers where the window was before (the right).
+    let list: Vec<SwitchEntry> = (1..=5).map(|h| entry(h, h == 5)).collect();
+    let mut asked = Vec::new();
+    let kept = keep_on(list, RIGHT, |e| {
+        asked.push(e.hwnd);
+        home(e)
+    });
+    assert_eq!(hwnds(&kept), [2, 4, 5]);
+    assert_eq!(
+        asked,
+        [1, 2, 3, 4, 5],
+        "one answer per window, no other rule"
+    );
+}
+
+#[test]
+fn a_monitor_with_no_windows_gives_an_empty_list_and_no_other_monitor_is_tried() {
+    // Owner decision (docs/window-switching.md 3.6): nothing opens, whatever the other monitors hold.
+    let list = vec![entry(1, false), entry(2, false), entry(5, true)];
+    let on_third = keep_on(list, 33, home);
+    assert!(on_third.is_empty());
 }

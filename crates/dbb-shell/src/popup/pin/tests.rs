@@ -183,3 +183,35 @@ fn unpinning_makes_the_popup_the_active_one_and_displaces_what_was_active() {
     assert_eq!(hosts.unpin(0), Some(Fake("calendar", Some("calendar"))));
     assert_eq!(names(&hosts), (Some("volume"), vec![]));
 }
+
+fn devices(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+#[test]
+fn a_pinned_popup_is_hidden_with_a_fullscreen_app_and_closed_with_its_monitor() {
+    let present = devices(&["A", "B"]);
+    let full = devices(&["B"]);
+    assert_eq!(
+        fate(Some("A"), &present, &full, false),
+        Fate::Keep { hidden: false }
+    );
+    assert_eq!(
+        fate(Some("B"), &present, &full, false),
+        Fate::Keep { hidden: true }
+    );
+    assert_eq!(fate(Some("C"), &present, &full, false), Fate::Close);
+    assert_eq!(fate(None, &present, &full, false), Fate::Close);
+}
+
+#[test]
+fn the_hover_preview_closes_instead_of_hiding_so_the_dock_lets_go_of_it() {
+    let present = devices(&["A", "B"]);
+    let full = devices(&["B"]);
+    assert_eq!(fate(Some("B"), &present, &full, true), Fate::Close);
+    // On a monitor without a fullscreen app it stays.
+    assert_eq!(
+        fate(Some("A"), &present, &full, true),
+        Fate::Keep { hidden: false }
+    );
+}
