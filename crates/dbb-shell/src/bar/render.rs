@@ -132,6 +132,8 @@ pub fn look(glass: &Glass, env: &Env) -> Look {
         scheme: scheme_value(glass.scheme, env.dark_theme),
         opacity: glass.opacity,
         edge_dark: glass.edge_dark,
+        blur: glass.blur,
+        refraction: glass.refraction,
         paint,
         scheme_auto: glass.scheme == Scheme::Auto,
     }

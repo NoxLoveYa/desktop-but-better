@@ -8,7 +8,7 @@
 //! Nothing here reads a clock or a window. The per-frame path (`Slots::fill_with`, `frame_into`) reuses the vectors
 //! it is given.
 
-use dbb_config::Dock;
+use dbb_config::{Dock, IndicatorStyle};
 use dbb_glass::RectF;
 
 use crate::bar::scale;
@@ -21,6 +21,9 @@ pub const INDICATOR_GAP: i32 = 8;
 pub const INDICATOR_H: i32 = 3;
 pub const INDICATOR_W: i32 = 18;
 pub const INDICATOR_W_FG: i32 = 30;
+/// `dock.indicator_style = dot`: the circle's diameter at 100 % (never under [`MIN_DOT`] device pixels).
+pub const INDICATOR_DOT: i32 = 5;
+pub const MIN_DOT: f32 = 3.0;
 /// Room above the highest icon for the name label (text height plus the gap to the icon).
 pub const LABEL_ZONE: i32 = 26;
 /// `lift` hover effect: the icon rises by this much (visual-design 1).
@@ -54,8 +57,15 @@ pub struct Params {
     pub indicator_h: f32,
     pub indicator_w: f32,
     pub indicator_w_fg: f32,
+    /// `dock.indicator_style`. The room the indicator takes (`indicator_gap`, `indicator_h`) is the bar's whatever the
+    /// style says, so the icons never move when it changes.
+    pub indicator_style: IndicatorStyle,
+    /// Diameter of the `dot` style.
+    pub indicator_dot: f32,
     pub lift: f32,
     pub label_zone: f32,
+    /// `dock.magnify_spread`: the radius of influence of magnification, in icon pitches.
+    pub spread: f32,
 }
 
 impl Params {
@@ -75,8 +85,11 @@ impl Params {
             indicator_h: s(INDICATOR_H).max(2.0),
             indicator_w: s(INDICATOR_W),
             indicator_w_fg: s(INDICATOR_W_FG),
+            indicator_style: d.indicator_style,
+            indicator_dot: s(INDICATOR_DOT).max(MIN_DOT),
             lift: s(LIFT_PX),
             label_zone: s(LABEL_ZONE),
+            spread: d.magnify_spread,
         };
         p.with_icon(s(d.icon_px as i32))
     }

@@ -113,6 +113,7 @@ fn shared(pins: &[&str]) -> Shared {
             pinned: pins.iter().map(pin).collect(),
             ..Dock::default()
         },
+        accent: crate::dock::render::DEFAULT_ACCENT,
         apps: Vec::new(),
         slots: Vec::new(),
         reordered: false,

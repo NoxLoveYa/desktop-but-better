@@ -181,6 +181,109 @@ fn a_narrow_monitor_clamps_everything_to_the_room() {
 }
 
 #[test]
+fn the_radius_at_the_default_fraction_is_what_the_dock_always_had() {
+    for h in 16..=256 {
+        assert_eq!(corner_radius(h, 0.375), (h * 3 + 4) / 8, "glass height {h}");
+    }
+    assert_eq!(Dock::default().corner_radius, 0.375);
+    assert_eq!(metrics(&dock(), 96, 6).radius, 30);
+}
+
+#[test]
+fn the_corner_radius_is_a_fraction_of_the_glass_height_kept_in_range() {
+    // 79 px glass: 0.25 gives 20, 0.5 gives 40 (39.5 rounds up), the default 30.
+    let r = |f| {
+        metrics(
+            &Dock {
+                corner_radius: f,
+                ..dock()
+            },
+            96,
+            6,
+        )
+        .radius
+    };
+    assert_eq!((r(0.25), r(0.375), r(0.5)), (20, 30, 40));
+    // Out of range or not a number: the nearest end, or today's.
+    assert_eq!((r(0.0), r(9.0), r(f32::NAN)), (20, 40, 30));
+    // Only the radius moves: the sizes and the window are the same.
+    let (a, b) = (
+        metrics(&dock(), 96, 6),
+        metrics(
+            &Dock {
+                corner_radius: 0.5,
+                ..dock()
+            },
+            96,
+            6,
+        ),
+    );
+    assert_eq!(
+        Metrics {
+            radius: a.radius,
+            ..b
+        },
+        a
+    );
+    // The geometry carries it to the piece the window draws.
+    let g = |f| {
+        geometry(
+            &Dock {
+                corner_radius: f,
+                ..dock()
+            },
+            96,
+            &icons(7),
+            2542.0,
+        )
+    };
+    assert_eq!(piece(&g(0.5).metrics).radius, 40);
+    assert_eq!(
+        (g(0.25).max_w, g(0.25).metrics.head),
+        (g(0.5).max_w, g(0.5).metrics.head)
+    );
+}
+
+#[test]
+fn the_spread_is_the_magnify_radius_in_pitches() {
+    let g = |spread| {
+        geometry(
+            &Dock {
+                magnify_spread: spread,
+                ..dock()
+            },
+            96,
+            &icons(7),
+            2542.0,
+        )
+    };
+    // 2.5 is the curve of today.
+    assert_eq!(g(2.5), geometry(&dock(), 96, &icons(7), 2542.0));
+    // A wider spread lifts more neighbours: a wider glass, so a wider window; a narrower one, a narrower glass.
+    let (narrow, today, wide) = (g(1.5), g(2.5), g(4.0));
+    assert!(narrow.max_w < today.max_w && today.max_w < wide.max_w);
+    assert!(narrow.bound_w < today.bound_w && today.bound_w < wide.bound_w);
+    // Nothing else changes: the glass at rest, the scale and the height of the window.
+    for s in [&narrow, &wide] {
+        assert_eq!(
+            (s.rest_w, s.scale, s.effect, s.metrics.head),
+            (today.rest_w, today.scale, today.effect, today.metrics.head)
+        );
+    }
+    // The widest state still fits the monitor.
+    let tight = geometry(
+        &Dock {
+            magnify_spread: 4.0,
+            ..dock()
+        },
+        96,
+        &icons(7),
+        560.0,
+    );
+    assert!(tight.max_w <= 560.0);
+}
+
+#[test]
 fn the_scale_follows_the_monitor() {
     let g = geometry(&dock(), 144, &icons(7), 5000.0);
     assert_eq!(g.params.icon, 84.0);

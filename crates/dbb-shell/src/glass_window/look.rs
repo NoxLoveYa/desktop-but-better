@@ -30,6 +30,10 @@ pub struct Look {
     pub opacity: f32,
     /// `glass.edge_dark`.
     pub edge_dark: f32,
+    /// `glass.blur`: times today's blur.
+    pub blur: f32,
+    /// `glass.refraction`: times today's lens bending.
+    pub refraction: f32,
     pub paint: Paint,
     /// `glass.scheme` is `auto`: in refraction the scheme follows the luma of the backdrop under the glass instead of
     /// the Windows theme (`dbb_glass::scheme`), and `scheme` above then holds the value in use.
@@ -43,6 +47,8 @@ impl Default for Look {
             scheme: 1.0,
             opacity: 1.0,
             edge_dark: 0.5,
+            blur: 1.0,
+            refraction: 1.0,
             paint: Paint::Glass,
             scheme_auto: false,
         }
@@ -108,6 +114,10 @@ pub fn base_params(look: &Look, size: [f32; 2], radius: f32, dpi: u32) -> GlassP
         appearance: look.appearance,
         scheme,
         edge_dark: if high_contrast { 1.0 } else { look.edge_dark },
+        // Both are times today's value; 1 leaves the defaults bit for bit. Only the refraction path draws the lens,
+        // option B's DWM blur cannot go below its own host blur, and `flatten` zeroes the lens.
+        blur_scale: d.blur_scale * look.blur.max(0.0),
+        lens_disp_rel: d.lens_disp_rel * look.refraction.max(0.0),
         rim_width_px: (d.rim_width_px * hair).max(HAIRLINE_FLOOR_PX),
         dark_width_px: (d.dark_width_px * hair).max(HAIRLINE_FLOOR_PX),
         dark_offset_px: d.dark_offset_px * hair,

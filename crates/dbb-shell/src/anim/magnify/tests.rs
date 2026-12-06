@@ -65,3 +65,24 @@ fn the_cursor_between_two_icons_picks_the_nearer() {
     // The cursor is 0.9 pitch from the first icon and 1.1 from the third.
     assert!(out[0] > out[2]);
 }
+
+#[test]
+fn the_spread_sets_the_radius_in_pitches_and_2_5_is_today() {
+    let today = Magnify::new(DEFAULT_MAGNIFICATION, PITCH);
+    let same = Magnify::with_spread(DEFAULT_MAGNIFICATION, PITCH, 2.5);
+    assert_eq!(today, same);
+    assert_eq!(today.radius, PITCH * INFLUENCE_PITCHES);
+    for d in [0.0, 10.0, 56.0, 100.0, 139.0, 140.0, 500.0] {
+        assert_eq!(today.scale(d), same.scale(d), "distance {d}");
+    }
+    let wide = Magnify::with_spread(1.6, PITCH, 4.0);
+    let narrow = Magnify::with_spread(1.6, PITCH, 1.5);
+    assert_eq!((wide.radius, narrow.radius), (4.0 * PITCH, 1.5 * PITCH));
+    // Two pitches away: the wide curve still lifts the icon, the narrow one is done.
+    assert!(wide.scale(2.0 * PITCH) > 1.0);
+    assert_eq!(narrow.scale(2.0 * PITCH), 1.0);
+    // Out of range or not a number: clamped, or today's.
+    assert_eq!(Magnify::with_spread(1.6, PITCH, 9.0).radius, 4.0 * PITCH);
+    assert_eq!(Magnify::with_spread(1.6, PITCH, 0.1).radius, 1.5 * PITCH);
+    assert_eq!(Magnify::with_spread(1.6, PITCH, f32::NAN), today);
+}

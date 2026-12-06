@@ -49,6 +49,7 @@ impl View {
             app_hwnd,
             animator,
             settings: Dock::default(),
+            accent: render::DEFAULT_ACCENT,
             slots: Vec::new(),
             kinds: Vec::new(),
             geom: None,
@@ -112,6 +113,7 @@ impl View {
         if self.settings != sh.settings {
             self.settings = sh.settings.clone();
         }
+        self.accent = sh.accent;
         // A slide goes on only in `follow` and while the layout is for the monitor it expects: another mode or
         // monitor (settings, unplugged) ends it where the dock stands.
         let cut = self.slide.as_ref().and_then(|s| {
@@ -335,7 +337,7 @@ impl View {
         }
         self.compute_frame();
         let Some(g) = self.geom else { return };
-        let scheme = glass.look().scheme;
+        let (scheme, paint) = (glass.look().scheme, glass.look().paint);
         render::draw(
             glass,
             &Drawing {
@@ -345,6 +347,7 @@ impl View {
                 radius: g.metrics.radius as f32,
                 has_image: &self.has_image,
                 scheme,
+                accent: render::indicator_accent(&self.settings, self.accent, paint),
                 previous: self.drawn,
                 raised: self
                     .drag
@@ -427,7 +430,11 @@ impl View {
         if self.state.inside && self.drag.is_none() {
             match g.effect {
                 HoverEffect::Magnify => {
-                    let mg = Magnify::new(g.scale, g.params.icon + g.params.gap);
+                    let mg = Magnify::with_spread(
+                        g.scale,
+                        g.params.icon + g.params.gap,
+                        g.params.spread,
+                    );
                     magnify::target_scales(
                         &g.params,
                         &self.kinds,
