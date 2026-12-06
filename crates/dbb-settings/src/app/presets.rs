@@ -68,7 +68,15 @@ impl Running {
 
     fn undo_preset(&mut self) {
         self.flush();
-        let (Some(path), Some(undo)) = (self.path.clone(), self.ui.presets.undo().cloned()) else {
+        let Some(undo) = self.ui.presets.undo().cloned() else {
+            return;
+        };
+        // As `apply_preset`: the file is written only when nothing of the page waits to be saved.
+        let Some(path) = self.path.clone().filter(|_| self.model.queue.is_empty()) else {
+            self.set_status(
+                "Settings cannot be saved now, so the undo was not made.",
+                true,
+            );
             return;
         };
         match model::undo_in_file(&path, &undo) {

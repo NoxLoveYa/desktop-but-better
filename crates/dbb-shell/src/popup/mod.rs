@@ -56,12 +56,15 @@ mod dispatch;
 mod handle;
 mod host;
 mod input;
+mod keys;
 mod options;
 pub mod pin;
 pub mod place;
 pub mod pool;
 pub mod screen;
 mod window;
+
+pub use keys::shift_down;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;

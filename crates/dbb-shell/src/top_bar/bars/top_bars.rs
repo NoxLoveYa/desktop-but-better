@@ -181,7 +181,7 @@ impl TopBars {
         crate::trace::step("top draw");
     }
 
-    /// The names worker resolved some app names ([`super::names::WM_APP_NAMES`]): `true` when the fronts are to be
+    /// The names worker resolved some app names ([`crate::apps::names::WM_APP_NAMES`]): `true` when the fronts are to be
     /// synced again ([`TopBars::sync_fronts`]) so the bars show them.
     pub fn take_names(&mut self) -> bool {
         self.names.take_ready()

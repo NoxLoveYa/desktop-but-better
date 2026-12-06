@@ -231,7 +231,7 @@ fn the_icon_message_belongs_to_the_app_alone() {
         WM_APP_CLOCK,
         WM_APP_WALLPAPER,
         WM_APP_TRAY_FRAME,
-        crate::top_bar::names::WM_APP_NAMES,
+        crate::apps::names::WM_APP_NAMES,
         msgs::WM_APP_MEDIA,
     ] {
         assert_ne!(other, WM_APP_ICONS);

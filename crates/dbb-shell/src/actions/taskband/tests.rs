@@ -248,7 +248,7 @@ fn taskband_dry_run() {
     ));
     println!("{} link files", files.len());
     let pins = pins_from(&records, &files, &pins::process_env, &|a| {
-        crate::top_bar::names::apps_folder_name(a)
+        crate::apps::names::apps_folder_name(a)
     });
     for p in &pins {
         println!("PIN {p:?}");

@@ -74,7 +74,7 @@ fn the_ids_do_not_clash_with_the_skeleton_or_the_dock() {
         WM_APP_CLOCK,
         WM_APP_WALLPAPER,
         WM_APP_TRAY_FRAME,
-        crate::top_bar::names::WM_APP_NAMES,
+        crate::apps::names::WM_APP_NAMES,
     ];
     for (i, a) in own.iter().enumerate() {
         assert!(own[i + 1..].iter().all(|b| a != b));

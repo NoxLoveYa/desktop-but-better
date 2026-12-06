@@ -22,7 +22,9 @@ pub mod icons;
 pub mod identity;
 pub mod launch;
 pub mod model;
+pub mod names;
 pub mod pending;
+pub mod targets;
 
 pub use hook::Tracker;
 pub use model::Model;

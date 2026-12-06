@@ -29,7 +29,7 @@ use super::session::{Input, Outcome, Session};
 use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, SwitchEntry};
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
-use crate::popup::{CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::popup::{self, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Slots, Thumbs};
 
 /// How long the glass stays hidden after the first Tab [U: tune against Windows' feel].
@@ -99,17 +99,10 @@ impl Hooks {
             },
             close: crate::apps::focus::close,
             end: super::end,
-            shift_down,
+            shift_down: popup::shift_down,
             take_list,
         }
     }
-}
-
-fn shift_down() -> bool {
-    const VK_SHIFT: i32 = 0x10;
-    // SAFETY: a plain call.
-    (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_SHIFT) } as u16) & 0x8000
-        != 0
 }
 
 /// How a switch to a window is made.

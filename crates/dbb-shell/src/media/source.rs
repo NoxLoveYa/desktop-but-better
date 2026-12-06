@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 
 use crate::apps::launch::Target;
 use crate::apps::{AppId, Hwnd};
-use crate::top_bar::names;
+use crate::apps::names;
 
 /// More names than this in the cache and it starts over (a session never has this many players).
 const MAX_CACHED: usize = 128;

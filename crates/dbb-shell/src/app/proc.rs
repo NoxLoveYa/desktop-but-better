@@ -244,7 +244,7 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             a.quit(Quit::All);
         }),
         // The names worker resolved the name of an app that became the front: the bars draw it.
-        top_bar::names::WM_APP_NAMES => with_app(tag, |a| {
+        crate::apps::names::WM_APP_NAMES => with_app(tag, |a| {
             if a.top.take_names() {
                 a.sync_fronts();
             }

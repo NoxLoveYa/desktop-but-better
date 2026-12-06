@@ -1,7 +1,6 @@
 //! What the popover reads from the media model and what it does to it, behind one small interface so the tests can stand
 //! in for the system (`Hooks`).
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 
 use super::rules::Clock;
 use crate::apps::click::ClickAction;
@@ -80,7 +79,7 @@ impl Hooks {
             read: read_live,
             act: act_live,
             now: now_live,
-            shift: shift_live,
+            shift: crate::popup::shift_down,
         }
     }
 }
@@ -133,18 +132,9 @@ fn open_app(target: AppTarget, running: Option<&AppId>) {
 }
 
 fn now_live() -> Clock {
-    // The wall clock as FILETIME ticks (100 ns since 1601): `SystemTime` reads `GetSystemTimePreciseAsFileTime`.
-    const UNIX_TO_FILETIME: i64 = 116_444_736_000_000_000;
-    let utc = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| (d.as_nanos() / 100) as i64 + UNIX_TO_FILETIME);
     Clock {
         ms: dbb_win::media::now_ms(),
-        utc,
+        utc: dbb_win::media::filetime_now(),
     }
 }
 
-fn shift_live() -> bool {
-    // SAFETY: a plain call.
-    unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) as u16 & 0x8000 != 0 }
-}

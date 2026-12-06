@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 
 pub use model::{List, Pick};
 pub use snapshot::{submit, update, Snapshot};
@@ -40,7 +39,7 @@ use crate::apps::{
 };
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
-use crate::popup::{place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::popup::{self, place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 use crate::window_cards::{
     layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Slots, ThumbSource, Thumbs,
     View,
@@ -72,8 +71,7 @@ impl Hooks {
             close: focus::close,
             minimized: |h| focus::probe(h).minimized,
             title: identity::title,
-            // SAFETY: a plain call.
-            shift: || unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0,
+            shift: popup::shift_down,
         }
     }
 }

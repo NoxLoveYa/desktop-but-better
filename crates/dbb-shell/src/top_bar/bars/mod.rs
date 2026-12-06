@@ -72,7 +72,7 @@ pub const TIMER_TRAY_DWELL: usize = 0x63;
 /// is done (`wParam` = [`WALLPAPER_READ`]).
 pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x61;
 /// One frame of the top bars' clock (`WPARAM`/`LPARAM`: `dbb_win::frame_clock::Frame`), posted only while a tray row moves.
-/// (`WM_APP + 0x62` is `names::WM_APP_NAMES`.)
+/// (`WM_APP + 0x62` is `apps::names::WM_APP_NAMES`.)
 pub const WM_APP_TRAY_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x64;
 pub const WALLPAPER_CHANGED: usize = 0;
 pub const WALLPAPER_READ: usize = 1;
@@ -444,7 +444,7 @@ pub struct TopBars {
     /// The front app of every monitor as of the last [`TopBars::sync_fronts`]; a bar that is made again (hot-plug,
     /// `top_bar.enabled` toggled) shows its monitor's front app at once.
     fronts: HashMap<String, FrontView>,
-    names: super::names::Names,
+    names: crate::apps::names::Names,
     clock_text: String,
     /// What the volume, network, battery and tray items show.
     status: Status,
