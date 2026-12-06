@@ -5,6 +5,7 @@
 pub enum Page {
     General,
     Appearance,
+    Presets,
     TopBar,
     Dock,
     Pinned,
@@ -13,9 +14,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Appearance,
+        Page::Presets,
         Page::TopBar,
         Page::Dock,
         Page::Pinned,
@@ -28,6 +30,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Appearance => "Appearance",
+            Page::Presets => "Presets",
             Page::TopBar => "Top bar",
             Page::Dock => "Dock",
             Page::Pinned => "Pinned apps",
@@ -41,6 +44,7 @@ impl Page {
         match self {
             Page::General => "general",
             Page::Appearance => "appearance",
+            Page::Presets => "presets",
             Page::TopBar => "top-bar",
             Page::Dock => "dock",
             Page::Pinned => "pinned",
@@ -54,6 +58,7 @@ impl Page {
         match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
             "general" => Some(Page::General),
             "appearance" => Some(Page::Appearance),
+            "presets" | "preset" => Some(Page::Presets),
             "top-bar" | "topbar" | "top" => Some(Page::TopBar),
             "dock" => Some(Page::Dock),
             "pinned" | "pinned-apps" | "pins" => Some(Page::Pinned),

@@ -23,6 +23,19 @@ fn page_names_ignore_case_and_accept_short_forms() {
 }
 
 #[test]
+fn the_presets_page_follows_appearance_and_has_short_forms() {
+    assert_eq!(Page::Presets.title(), "Presets");
+    assert_eq!(Page::Presets.arg(), "presets");
+    assert_eq!(Page::from_arg("preset"), Some(Page::Presets));
+    assert_eq!(Page::from_arg("Presets"), Some(Page::Presets));
+    assert_eq!(Page::Presets.index(), Page::Appearance.index() + 1);
+    assert_eq!(
+        parse_args(&args(&["--page", "presets"])).unwrap().page,
+        Some(Page::Presets)
+    );
+}
+
+#[test]
 fn page_argument_forms() {
     assert_eq!(parse_args(&[]).unwrap(), Args::default());
     assert_eq!(

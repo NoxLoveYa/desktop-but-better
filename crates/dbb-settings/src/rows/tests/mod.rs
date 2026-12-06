@@ -53,7 +53,7 @@ fn pages_with_rows_and_pages_drawn_by_hand() {
     for p in [Page::General, Page::Appearance, Page::TopBar, Page::Dock] {
         assert!(rows_of(p).next().is_some(), "{p:?}");
     }
-    for p in [Page::Pinned, Page::Advanced, Page::About] {
+    for p in [Page::Presets, Page::Pinned, Page::Advanced, Page::About] {
         assert!(rows_of(p).next().is_none(), "{p:?}");
     }
     // Rows of one card are next to each other, so the window can draw card after card.

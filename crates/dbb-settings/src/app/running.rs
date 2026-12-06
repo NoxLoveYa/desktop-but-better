@@ -85,6 +85,9 @@ impl Running {
             me.wanted.request();
             me.start_wallpaper();
         }
+        if page == Page::Presets {
+            me.reload_presets();
+        }
         Ok(me)
     }
 

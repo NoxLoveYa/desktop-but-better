@@ -23,6 +23,9 @@ impl Running {
             self.ui.page = page;
             self.ui.confirm_reset = false;
             self.status = self.status.take().filter(|s| s.error);
+            if page == Page::Presets {
+                self.reload_presets();
+            }
             if page == Page::Appearance {
                 // Opening the page takes a fresh snapshot (an animated wallpaper has moved on).
                 self.wanted.request();
@@ -31,12 +34,19 @@ impl Running {
         }
     }
 
-    fn set_status(&mut self, text: impl Into<String>, error: bool) {
+    pub(super) fn set_status(&mut self, text: impl Into<String>, error: bool) {
         let text = text.into();
         if error {
             log::warn!("{text}");
         }
         self.status = Some(Status { text, error });
+    }
+
+    /// An error line goes once the thing that caused it has worked.
+    pub(super) fn clear_error(&mut self) {
+        if self.status.as_ref().is_some_and(|s| s.error) {
+            self.status = None;
+        }
     }
 
     pub(super) fn perform(&mut self, action: Action) {
@@ -81,6 +91,7 @@ impl Running {
                 Err(e) => self.set_status(format!("Could not restore the taskbar: {e}"), true),
             },
             Action::ResetSettings => self.reset(),
+            Action::Presets(action) => self.presets_action(action),
         }
     }
 
@@ -98,6 +109,7 @@ impl Running {
         if !self.model.change(key, value) {
             return;
         }
+        self.ui.presets.note_change(key);
         let due = Instant::now() + if urgent { Duration::ZERO } else { WRITE_DELAY };
         self.write_due = Some(self.write_due.map_or(due, |d| d.min(due)));
         if key.starts_with("glass.") {
