@@ -1,0 +1,245 @@
+//! The media popover (docs/media-player.md 6): the app's name and the pin, the cover, the title, artist and album, the seek
+//! bar with the times, the transport row, the "Other players" and the "Open <app>" row.
+//!
+//! ```text
+//! layout.rs   the boxes at any scale, what lies under the pointer
+//! rules.rs    what a session allows (disabled states), the seek arithmetic
+//! model.rs    what is read from `crate::media` and what is asked of it (`Hooks`, replaced in the tests)
+//! input.rs    pointer, keys, the seek drag, the one-shot tick
+//! paint.rs    the glass, the plate, the header, the cover, the texts and the seek bar
+//! controls.rs the transport row, the "Other players" list, the open row
+//! images.rs   what each image slot holds; the cover, the app icon or the note in a box
+//! slots.rs    the slots of the window's content model
+//! ```
+//!
+//! Nothing runs while the popover is closed. Open, it follows `WM_APP_MEDIA` through `external_changed` (the app calls
+//! `popup::content_changed` when something shown changed) and has one timer: a one-shot re-armed with the model's
+//! `tick_delay_ms`, only while the shown session plays, has a timeline and no seek drag is in progress (docs 4.3). The
+//! popover asks the worker for the timeline and the large cover while it is open and for nothing when it closes.
+
+use dbb_glass::RectF;
+use dbb_win::backdrop::Rect;
+
+use super::{fit_dpi, pin::Pinnable, plan as plan_of, IRect};
+use crate::apps::icons::IconCache;
+use crate::glass_window::{GlassWindow, Look};
+use crate::menu::style::{self, px, Hc};
+use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+
+mod controls;
+mod images;
+mod input;
+mod layout;
+mod model;
+mod paint;
+mod rules;
+mod slots;
+
+use layout::{Layout, Target, COVER};
+use model::{Act, Hooks, Snap};
+use rules::Pending;
+
+pub struct Media {
+    snap: Option<Snap>,
+    layout: Layout,
+    anchor: Anchor,
+    work: Rect,
+    /// The glass rectangle on the screen.
+    glass: Rect,
+    /// The scale in use, and the one the popover was asked for (`dpi` shrinks to fit the work area when rows are added).
+    dpi: u32,
+    base_dpi: u32,
+    hc: Hc,
+    hover: Option<Target>,
+    focus: Option<Target>,
+    /// The target a press went down on (a click needs the release on it).
+    pressed: Option<Target>,
+    /// The seek knob is held: the part of the track (0.0 to 1.0) it is at.
+    drag: Option<f32>,
+    pending: Option<Pending>,
+    /// Between `opened` and `closed`.
+    open: bool,
+    /// The one-shot timer is armed.
+    armed: bool,
+    /// What each image slot holds.
+    pics: Vec<Option<images::Pic>>,
+    /// Started with the first icon; its worker ends with the popover.
+    icons: Option<IconCache>,
+    hooks: Hooks,
+}
+
+/// The scale to use, the layout and the glass rectangle for `rows` rows of other players.
+fn geometry(anchor: Anchor, work: Rect, base: u32, rows: usize) -> (u32, Layout, Rect) {
+    let first = Layout::new(base, rows);
+    let dpi = fit_dpi(base, (first.w, first.h), work);
+    let layout = if dpi == base {
+        first
+    } else {
+        Layout::new(dpi, rows)
+    };
+    let glass = place::place(
+        anchor,
+        (layout.w, layout.h),
+        work,
+        px(style::ANCHOR_GAP, dpi),
+    );
+    (dpi, layout, glass)
+}
+
+fn rows_of(snap: &Option<Snap>) -> usize {
+    snap.as_ref().map_or(0, |s| s.others.len())
+}
+
+impl Media {
+    /// The popover under `anchor` on the monitor with work area `work`, showing what plays now.
+    pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
+        Self::with(anchor, work, dpi, Hooks::live())
+    }
+
+    fn with(anchor: Anchor, work: Rect, dpi: u32, hooks: Hooks) -> Self {
+        let snap = (hooks.read)();
+        let (used, layout, glass) = geometry(anchor, work, dpi, rows_of(&snap));
+        Self {
+            snap,
+            layout,
+            anchor,
+            work,
+            glass,
+            dpi: used,
+            base_dpi: dpi,
+            hc: style::system_hc(),
+            hover: None,
+            focus: None,
+            pressed: None,
+            drag: None,
+            pending: None,
+            open: false,
+            armed: false,
+            pics: Vec::new(),
+            icons: None,
+            hooks,
+        }
+    }
+
+    /// The large cover's box in physical pixels at the scale in use.
+    fn cover_px(&self) -> u32 {
+        px(COVER, self.dpi).max(1) as u32
+    }
+
+    /// Reads the model again and says what to do: close when nothing is shown, redraw when something shown changed.
+    fn reread(&mut self) -> Reply {
+        let Some(new) = (self.hooks.read)() else {
+            // Nothing is shown any more: there is nothing left to control.
+            return Reply {
+                redraw: false,
+                close: true,
+                timer: TimerRequest::Keep,
+            };
+        };
+        if self.snap.as_ref() == Some(&new) {
+            return Reply::IDLE;
+        }
+        let old = self.snap.replace(new);
+        self.after_change(old.as_ref());
+        Reply {
+            redraw: true,
+            close: false,
+            timer: self.timer(true),
+        }
+    }
+
+    /// What follows from a new state: a drag or a pending seek on another session or track ends, the focus leaves what is
+    /// gone, and the popover takes the size the number of rows asks for.
+    fn after_change(&mut self, old: Option<&Snap>) {
+        let id = |s: Option<&Snap>| s.map(|s| s.session().id);
+        if id(old) != id(self.snap.as_ref()) {
+            self.drag = None;
+            self.pending = None;
+            self.hover = None;
+            self.pressed = None;
+        }
+        let timeline = self.snap.as_ref().and_then(|s| s.session().timeline);
+        if self.pending.is_some_and(|p| timeline != Some(p.from)) {
+            self.pending = None;
+        }
+        let rows = rows_of(&self.snap);
+        if rows != self.layout.rows.len() {
+            let (dpi, layout, glass) = geometry(self.anchor, self.work, self.base_dpi, rows);
+            let scaled = dpi != self.dpi;
+            (self.dpi, self.layout, self.glass) = (dpi, layout, glass);
+            self.hover = None;
+            self.pressed = None;
+            if scaled && self.open {
+                (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
+            }
+        }
+        if self.focus.is_some_and(|t| !self.present(t)) {
+            self.focus = None;
+        }
+    }
+}
+
+impl Content for Media {
+    fn max_levels(&self) -> usize {
+        1
+    }
+
+    fn plan(&mut self) -> Vec<Plan> {
+        vec![plan_of(self.glass, self.dpi)]
+    }
+
+    fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
+        if level == 0 {
+            self.paint_all(win, glass, look);
+        }
+    }
+
+    fn event(&mut self, event: Event) -> Reply {
+        self.on_event(event)
+    }
+
+    /// The media state changed: the popover follows (a track change redraws in place) and closes when nothing is shown.
+    fn external_changed(&mut self) -> Reply {
+        self.reread()
+    }
+
+    /// The icon worker has an icon: `apps::icons` posts `WM_APP_POPOVER_TIME`, the message the app turns into
+    /// `time_changed` (a real time change only makes the popover look again, which costs nothing).
+    fn time_changed(&mut self) -> Reply {
+        let ready = self.icons.as_mut().is_some_and(|c| !c.pump().is_empty());
+        Reply {
+            redraw: ready,
+            close: false,
+            timer: TimerRequest::Keep,
+        }
+    }
+
+    /// On screen: the worker reads the timeline and the large cover from now on, and the tick starts when it applies.
+    fn opened(&mut self) -> TimerRequest {
+        self.open = true;
+        (self.hooks.act)(Act::Timeline(true));
+        (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
+        self.timer(true)
+    }
+
+    fn closed(&mut self, _: CloseReason) {
+        if std::mem::take(&mut self.open) {
+            (self.hooks.act)(Act::Timeline(false));
+            (self.hooks.act)(Act::CoverPx(None));
+        }
+        self.armed = false;
+    }
+}
+
+impl Pinnable for Media {
+    fn id(&self) -> &'static str {
+        "media"
+    }
+
+    fn pin_rect(&self) -> IRect {
+        self.layout.pin
+    }
+}
+
+#[cfg(test)]
+mod tests;
