@@ -12,7 +12,8 @@ use super::present::present;
 use super::{
     select, BarState, FrontView, Gdi, Geometry, GlyphPx, Reading, TopBars, WallpaperRead,
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WALLPAPER_CHANGED, WALLPAPER_READ,
-    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME, WM_APP_WALLPAPER,
+    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_MEDIA_ICON, WM_APP_TRAY_FRAME,
+    WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
 use crate::apps::Model;
@@ -84,6 +85,20 @@ impl TopBars {
             self.fronts.get(&bar.device),
             &self.status,
         );
+        // This bar's size is known now: the cover box the media model is asked for and what the item draws (the settings
+        // `top_bar.media_artist`, `media_cover` and the island are read by `present` itself).
+        if self.sync_media(settings) {
+            if let Some(st) = self.states.get_mut(&bar.device) {
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&bar.device),
+                    &self.status,
+                );
+            }
+        }
         arm_clock(settings);
         placed
     }
@@ -193,6 +208,7 @@ impl TopBars {
     ) {
         match msg {
             WM_APP_TRAY_FRAME => self.on_tray_frame(wp, lp, bars, settings),
+            WM_APP_MEDIA_ICON => self.on_media_icon(bars, settings),
             WM_APP_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_START => {

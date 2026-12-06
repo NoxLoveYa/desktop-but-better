@@ -2,6 +2,7 @@ use super::*;
 
 use crate::msgs;
 
+mod media;
 mod motion;
 mod plates;
 mod tray;

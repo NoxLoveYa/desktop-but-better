@@ -280,7 +280,7 @@ impl App {
             }
         }
         if update.changed {
-            // TODO(P5): the bar item follows here (`self.top.on_media(&mut self.top_bars, &self.settings)`).
+            self.top.on_media(&mut self.top_bars, &self.settings);
             crate::popup::content_changed();
         }
     }

@@ -276,6 +276,7 @@ fn frame_of(n: u32) -> (Frame, Option<crate::top_bar::tray_motion::Layout>) {
                 expanded: true,
                 icons: n as usize,
             }),
+            media: None,
         },
         &Fake,
     );

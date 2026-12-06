@@ -9,7 +9,8 @@ use super::{
     GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME, ITEMS,
     QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW,
     QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY_PLATE, QUAD_VOLUME,
-    QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_NAME, TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
+    QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME,
+    TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
 };
 use crate::bar::Rect;
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
@@ -150,13 +151,15 @@ pub(super) fn paint(
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
 
-/// The texts: name, title, clock and battery percentage.
+/// The texts: name, title, clock, battery percentage, and the media item's title and artist.
 fn paint_labels(glass: &mut GlassWindow, frame: &Frame, colours: &Colours<'_>) {
     let labels = [
         (TEXT_NAME, &frame.name, Item::AppName),
         (TEXT_TITLE, &frame.title, Item::AppName),
         (TEXT_CLOCK, &frame.clock, Item::Clock),
         (TEXT_BATTERY, &frame.battery_text, Item::Battery),
+        (TEXT_MEDIA_TITLE, &frame.media_title, Item::MediaInfo),
+        (TEXT_MEDIA_ARTIST, &frame.media_artist, Item::MediaInfo),
     ];
     for (slot, label, item) in labels {
         let Some(l) = label else {

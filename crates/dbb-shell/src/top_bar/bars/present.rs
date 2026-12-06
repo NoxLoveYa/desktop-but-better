@@ -2,7 +2,9 @@
 
 use dbb_config::Settings;
 
+use super::media_state::media_inputs;
 use super::paint::paint;
+use super::paint_media::paint_media;
 use super::paint_tray::{MotionPaint, TrayPaint};
 use super::plates::{ink_of, place, strip_line};
 use super::{BarState, FrontView, Gdi, Geometry, Status};
@@ -60,6 +62,15 @@ pub(super) fn present(
         &ink,
         tray,
     );
+    paint_media(
+        bar.glass(),
+        frame,
+        &mut st.glyphs,
+        st.pointer,
+        &look,
+        &ink,
+        status.media.as_ref(),
+    );
     let line = background.then(|| {
         (
             compose::strip_line(g.window.width(), g.strip_h),
@@ -100,6 +111,7 @@ fn compose_frame(
             expanded: st.tray_shown,
             icons: t.icons.len(),
         }),
+        media: media_inputs(settings, status.media.as_ref()),
     };
     let still = st.key.as_ref().is_none_or(|k| {
         (k.window_w, k.strip_h, k.dpi) == (inputs.window_w, inputs.strip_h, inputs.dpi)

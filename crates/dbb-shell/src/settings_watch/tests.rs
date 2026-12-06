@@ -105,6 +105,26 @@ fn each_element_background_is_a_live_layout_change_and_no_look_change() {
 }
 
 #[test]
+fn what_the_media_item_shows_is_a_live_layout_change_and_no_look_change() {
+    for k in [
+        "top_bar.media_artist",
+        "top_bar.media_cover",
+        "top_bar.item_background.media",
+    ] {
+        assert_eq!(
+            plan(&keys(&[k])),
+            Apply {
+                layout: true,
+                ..Apply::default()
+            },
+            "{k}"
+        );
+    }
+    // The item itself starts or stops the media service, which the app does by the key.
+    assert!(!plan(&keys(&["top_bar.media"])).any());
+}
+
+#[test]
 fn keys_nobody_reads_yet_and_an_empty_list_apply_nothing() {
     assert!(!plan(&keys(&["clock.format", "start_at_signin"])).any());
     assert!(!plan(&[]).any());

@@ -2,6 +2,7 @@ use super::*;
 use dbb_win::text::Weight;
 
 mod cuts;
+mod media;
 mod plates;
 mod tray;
 
@@ -41,6 +42,7 @@ fn inputs() -> Inputs {
         network: None,
         battery: None,
         tray: None,
+        media: None,
     }
 }
 

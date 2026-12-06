@@ -156,6 +156,7 @@ fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
             expanded: false,
             icons: 3,
         }),
+        media: None,
     };
     let frame = compose::compose(&inputs, &Ruler);
     let all = dbb_config::ItemBackground {
