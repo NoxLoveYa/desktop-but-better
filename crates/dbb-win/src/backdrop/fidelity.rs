@@ -161,6 +161,14 @@ pub fn is_placeholder(source: (i32, i32), window: Rect) -> bool {
             || (window.height() - PLACEHOLDER_SIZE.1).abs() > 16)
 }
 
+/// True when `source` is bigger than the window itself could be: a thumbnail's source is at most the window's frame (the
+/// invisible resize border is at most 16 px), so a bigger one is DWM's picture for a window with no surface, whatever size
+/// that picture has on this build (200x109, 200x110, ... seen on 26300). Only for windows on the screen: a minimised
+/// window's rectangle is not its size.
+pub fn is_bigger_than_window(source: (i32, i32), window: Rect) -> bool {
+    source.0 > window.width() + 16 || source.1 > window.height() + 16
+}
+
 /// A window of a bottom-to-top list with its rectangle (the part of a list entry this module
 /// needs).
 pub trait HasRect {

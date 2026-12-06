@@ -101,6 +101,21 @@ fn the_no_preview_placeholder_is_told_from_a_real_window() {
 }
 
 #[test]
+fn a_source_bigger_than_its_window_is_the_no_preview_picture_whatever_its_size() {
+    let tiny = r(0, 0, 16, 16);
+    // The placeholder of any size on any run (200x109, 200x110, 200x111 ...) behind a 16x16 window.
+    assert!(is_bigger_than_window((200, 109), tiny));
+    assert!(is_bigger_than_window((200, 111), tiny));
+    assert!(is_bigger_than_window((33, 16), tiny));
+    // A real window reports its frame less the invisible border, never more than 16 px over.
+    assert!(!is_bigger_than_window((16, 16), tiny));
+    assert!(!is_bigger_than_window((2560, 1392), r(-8, -8, 2568, 1400)));
+    assert!(!is_bigger_than_window((2576, 1408), r(0, 0, 2560, 1392)));
+    // A DPI-virtualised window reports a smaller source, not a bigger one.
+    assert!(!is_bigger_than_window((1280, 720), r(0, 0, 1920, 1080)));
+}
+
+#[test]
 fn styles_decide_whether_a_window_can_occlude() {
     assert!(is_opaque_style(0));
     assert!(!is_opaque_style(WS_EX_LAYERED.0));

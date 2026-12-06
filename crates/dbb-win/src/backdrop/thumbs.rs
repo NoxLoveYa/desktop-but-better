@@ -24,7 +24,7 @@ use windows::Win32::{
 
 use super::{
     anim::{eligibility::animates, Animator, Pose},
-    fidelity::{hwnd, is_placeholder, layered_opacity},
+    fidelity::{hwnd, is_bigger_than_window, is_placeholder, layered_opacity},
     geometry::{layout_thumbnail, shadow_margin, Margin, Rect, Region},
     windows_set::{window_dpi, window_margin, WinEntry},
 };
@@ -315,7 +315,8 @@ impl ThumbSet {
         let Ok(size) = (unsafe { DwmQueryThumbnailSourceSize(handle) }) else {
             return false;
         };
-        is_placeholder((size.cx, size.cy), rect)
+        let source = (size.cx, size.cy);
+        is_placeholder(source, rect) || is_bigger_than_window(source, rect)
     }
 
     /// Makes the registered thumbnails the list `entries` (bottom to top). The longest common
