@@ -106,6 +106,33 @@ fn an_early_or_stale_callback_waits_for_the_kept_frame_and_never_loses_it() {
 }
 
 #[test]
+fn a_quiet_spell_with_no_frame_ends_with_elapsed_and_is_armed_once() {
+    let mut r: Recheck<&str> = Recheck::default();
+    assert_eq!(r.on_quiet(1_100 * MS, 1_000 * MS), Some(100 * MS));
+    assert_eq!(r.on_quiet(1_100 * MS, 1_010 * MS), None, "already armed");
+    assert_eq!(r.on_deadline(1_050 * MS), Due::Wait(50 * MS), "early");
+    assert_eq!(r.on_deadline(1_100 * MS), Due::Elapsed);
+    assert_eq!(r.on_deadline(1_101 * MS), Due::Nothing, "once");
+    // A frame checked on its own ends the spell: the callback on its way finds nothing.
+    assert_eq!(r.on_quiet(1_300 * MS, 1_200 * MS), Some(100 * MS));
+    assert!(r.on_frame());
+    assert_eq!(r.on_deadline(1_300 * MS), Due::Nothing);
+}
+
+#[test]
+fn a_frame_kept_in_a_quiet_spell_is_checked_at_its_end() {
+    let mut r = Recheck::default();
+    assert_eq!(r.on_quiet(1_100 * MS, 1_000 * MS), Some(100 * MS));
+    assert_eq!(
+        r.on_skip("a", 1_100 * MS, 1_040 * MS),
+        None,
+        "armed already"
+    );
+    assert_eq!(r.on_deadline(1_100 * MS), Due::Check("a"));
+    assert_eq!(r.on_deadline(1_101 * MS), Due::Nothing);
+}
+
+#[test]
 fn a_late_frame_is_checked_at_once() {
     let mut r = Recheck::default();
     // The frame arrives after its own deadline passed (a busy handler): the delay is never zero or negative.

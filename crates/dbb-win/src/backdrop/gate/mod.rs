@@ -51,9 +51,11 @@ use windows::{
 
 use super::{capture::D3d, geometry::Region};
 
+mod pace;
 mod recheck;
 mod wait;
 
+pub use pace::Pace;
 pub use recheck::{skips_probe, Due, Recheck};
 pub use wait::{release_after, PoolWait, WaitHandle};
 

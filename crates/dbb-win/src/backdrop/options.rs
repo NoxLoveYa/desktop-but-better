@@ -39,7 +39,9 @@ pub struct MirrorOptions {
     /// one-shot timer, armed only while one is kept, checks it when the interval ends if no newer frame was checked
     /// first (the capture sends frames only on change, so none might come). Costs: a real change after a quiet spell
     /// shows at most this much late, and never stays off the glass. Zero checks every frame (owner, 2026-12-05: 100 ms;
-    /// docs/qa/m2-results.md, finding 3).
+    /// docs/qa/m2-results.md, finding 3). While the spell lasts the capture also runs at this interval instead of
+    /// [`capture_interval_100ns`](Self::capture_interval_100ns) (GPU path with the pixel gate, when this is the longer
+    /// of the two), and goes back at its end: no change shows later than with the fast interval throughout.
     pub pixel_recheck: Duration,
     /// Every window of this process is left out of the backdrop, whatever the z-order and whenever it was made (a menu's
     /// mirror never shows a bar, another popup, a bar made by a hot-plug). Off by default: a bar lists exactly the

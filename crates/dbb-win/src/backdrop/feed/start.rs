@@ -11,16 +11,17 @@ use windows::{
 
 use super::{
     handler::{Handler, HandlerCell},
-    FeedKeep, FeedParams, Shared, Steps, Target, WindowFeed, POOL_BUFFERS,
+    FeedKeep, FeedParams, LaidOut, Shared, Steps, Target, WindowFeed, POOL_BUFFERS,
 };
 use crate::{
     backdrop::{
         anim::probe::LandingProbe,
-        capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
+        capture::{
+            item_for_window, lock, CaptureSession, D3d, IntervalSwitch, Reader, SessionOptions,
+        },
         device_pool::{self, Removal, Taken},
         error::{win32, BackdropError, Result},
-        gate::{Event, PoolWait, Recheck},
-        geometry::Region,
+        gate::{Event, Pace, PoolWait},
         share::{GpuHandles, SharedRing},
         source::{SourceCounters, Wake},
         tap::FrameTap,
@@ -40,6 +41,18 @@ impl WindowFeed {
         keep: &mut FeedKeep,
         steps: &mut Steps,
     ) -> Result<Self> {
+        Self::start_with(params, counters, keep, steps, true)
+    }
+
+    /// [`start`](Self::start); `idle_slow` false keeps the capture interval at the owner's value (the behaviour before the
+    /// slow interval of a quiet spell, for a before / after measurement).
+    pub(crate) fn start_with(
+        params: FeedParams,
+        counters: Arc<SourceCounters>,
+        keep: &mut FeedKeep,
+        steps: &mut Steps,
+        idle_slow: bool,
+    ) -> Result<Self> {
         let FeedParams {
             hwnd,
             region,
@@ -54,7 +67,11 @@ impl WindowFeed {
             probe,
             cancelled,
         } = params;
-        let shared = new_shared(tag);
+        // A quiet spell runs the capture at the recheck interval ([`Pace`]): only where a spell exists at all (the GPU path
+        // with the pixel gate) and is longer than the interval the owner asked for.
+        let pace = (idle_slow && gpu.is_some() && pixel_gate && recheck_100ns > interval_100ns)
+            .then(|| Arc::new(IntervalSwitch::new(interval_100ns, recheck_100ns)));
+        let shared = new_shared(tag, pace);
         let stop = Arc::new(Event::new(true).map_err(win32("CreateEventW"))?);
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
         // made on it before the session starts.
@@ -85,6 +102,11 @@ impl WindowFeed {
         let session = steps.time("capture session", || {
             start_session(d3d, item, interval_100ns, handler)
         })?;
+        // Without the timer that ends a quiet spell the interval would stay slow: it is never set.
+        if let (Some(pace), Some(_)) = (&shared.pace, &timer) {
+            pace.attach(session.interval_setter());
+            shared.region.attach(pace);
+        }
         Ok(Self {
             shared,
             timer,
@@ -101,9 +123,10 @@ impl WindowFeed {
 }
 
 /// What the pool thread and the UI thread share, at the start of a session.
-fn new_shared(tag: Arc<Mutex<Region>>) -> Arc<Shared> {
+fn new_shared(tag: Arc<LaidOut>, pace: Option<Arc<IntervalSwitch>>) -> Arc<Shared> {
     Arc::new(Shared {
         region: tag,
+        pace,
         target: Mutex::new(Target {
             ring: None,
             epoch: 0,
@@ -234,7 +257,8 @@ fn new_handler(
         probe: parts.probe,
         stop: stop.clone(),
         d3d: d3d.clone(),
-        held: Recheck::default(),
+        // Only with the timer: it ends the slow interval.
+        held: Pace::new(shared.pace.clone().filter(|_| timer.is_some())),
         kept: Default::default(),
         timer: timer.as_ref().map(OneShot::handle),
         blocked: Default::default(),

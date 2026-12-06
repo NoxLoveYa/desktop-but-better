@@ -30,6 +30,8 @@ pub enum Due<T> {
     Wait(i64),
     /// The frame to handle now, as if checked normally.
     Check(T),
+    /// A quiet spell ([`Recheck::on_quiet`]) is over and no frame was kept: nothing to check.
+    Elapsed,
 }
 
 /// The newest frame that [`skips_probe`] dropped unchecked, kept until the recheck interval is over.
@@ -43,6 +45,8 @@ pub enum Due<T> {
 #[derive(Debug)]
 pub struct Recheck<T> {
     held: Option<(T, i64)>,
+    /// The end of a quiet spell that no frame is kept for ([`on_quiet`](Self::on_quiet)).
+    quiet_until: Option<i64>,
     /// A timer is armed (or its callback is on its way).
     armed: bool,
 }
@@ -51,6 +55,7 @@ impl<T> Default for Recheck<T> {
     fn default() -> Self {
         Self {
             held: None,
+            quiet_until: None,
             armed: false,
         }
     }
@@ -69,15 +74,26 @@ impl<T> Recheck<T> {
         }
     }
 
+    /// A check said "same pixels" and the quiet spell ends at `deadline` (same clock as `now`), whether or not a frame
+    /// is kept for it by then: the timer fires at the end ([`Due::Elapsed`] when none is). Returns the delay in 100 ns
+    /// to arm the timer for, when no timer is armed.
+    pub fn on_quiet(&mut self, deadline: i64, now: i64) -> Option<i64> {
+        self.quiet_until = Some(deadline);
+        if self.armed {
+            None
+        } else {
+            self.armed = true;
+            Some((deadline - now).max(1))
+        }
+    }
+
     /// The timer fired at `now`.
     pub fn on_deadline(&mut self, now: i64) -> Due<T> {
         match self.held.take() {
-            None => {
-                self.armed = false;
-                Due::Nothing
-            }
+            None => self.on_quiet_deadline(now),
             Some((frame, deadline)) if now >= deadline => {
                 self.armed = false;
+                self.quiet_until = None;
                 Due::Check(frame)
             }
             Some(held) => {
@@ -89,10 +105,27 @@ impl<T> Recheck<T> {
         }
     }
 
+    /// The timer fired with no frame kept.
+    fn on_quiet_deadline(&mut self, now: i64) -> Due<T> {
+        match self.quiet_until {
+            Some(until) if now < until => Due::Wait(until - now),
+            Some(_) => {
+                self.armed = false;
+                self.quiet_until = None;
+                Due::Elapsed
+            }
+            None => {
+                self.armed = false;
+                Due::Nothing
+            }
+        }
+    }
+
     /// A frame is checked on its own (or the feed restarts): the kept frame is stale. Returns whether a timer is armed
     /// (the caller disarms it; a callback already on its way finds nothing).
     pub fn on_frame(&mut self) -> bool {
         self.held = None;
+        self.quiet_until = None;
         std::mem::take(&mut self.armed)
     }
 

@@ -49,8 +49,12 @@ use windows::{
 use super::error::{win32, BackdropError, Result};
 
 mod frame;
+mod interval;
+#[cfg(test)]
+mod spike;
 
 pub use frame::{FrameView, RetainedFrame};
+pub use interval::{IntervalSwitch, Setter};
 
 /// Locks a mutex, ignoring poisoning (the data stays usable: counters and mailboxes).
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
