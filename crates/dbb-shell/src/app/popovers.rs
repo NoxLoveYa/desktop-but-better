@@ -267,12 +267,12 @@ impl App {
     /// open media popover follow.
     pub(super) fn on_media(&mut self) {
         msgs::take_media();
-        self.media_update();
+        self.media_update(false);
     }
 
     /// The grace of a shown session that left (or of a title that went empty) ran out: the rule picks again.
     pub(super) fn on_media_grace(&mut self) {
-        self.media_update();
+        self.media_update(false);
     }
 
     /// `top_bar.media` decides whether the media worker runs: no thread, manager or event while it is off (the item and an
@@ -284,12 +284,13 @@ impl App {
         } else {
             crate::media::stop();
         }
-        self.media_update();
+        // The setting changed: the bars take the item again whatever the model says (off: they release the volume watcher).
+        self.media_update(true);
     }
 
     /// Reads the media state and applies the rule (`media::update`), arms the one-shot for the end of a grace, and tells the
     /// bars and an open popover when something they show changed.
-    fn media_update(&mut self) {
+    fn media_update(&mut self, force: bool) {
         let update = crate::media::update();
         // SAFETY: our own window and timer id; setting it again restarts it, killing one that is not set fails, which is fine.
         unsafe {
@@ -302,7 +303,7 @@ impl App {
                 }
             }
         }
-        if update.changed {
+        if update.changed || force {
             self.top.on_media(&mut self.top_bars, &self.settings);
             crate::popup::content_changed();
         }

@@ -266,6 +266,19 @@ fn queued_volumes_merge_only_within_one_scope() {
 }
 
 #[test]
+fn a_retarget_forgets_the_old_apps_level_until_the_new_one_is_read() {
+    with_queue(level(0.5, false), |queue| {
+        assert!(state().is_some());
+        start(target("other", None, None), || {}).unwrap();
+        assert_eq!(state(), None, "the old app's level is not shown");
+        assert!(matches!(queue.try_recv(), Ok(Job::Target(_))));
+        // The worker's read of the new app comes in through `publish`.
+        assert!(lock(&SHARED).publish(Some(level(0.5, false))));
+        assert_eq!(state(), Some(level(0.5, false)));
+    });
+}
+
+#[test]
 fn nothing_runs_before_start_or_after_stop() {
     let _one = lock(&ONE_AT_A_TIME);
     stop();

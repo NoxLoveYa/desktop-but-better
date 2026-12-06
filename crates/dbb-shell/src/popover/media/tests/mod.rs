@@ -28,14 +28,22 @@ thread_local! {
     static LOG: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
     static CLOCK: Cell<Clock> = const { Cell::new(Clock { ms: 1000, utc: BASE }) };
     static SHIFT: Cell<bool> = const { Cell::new(false) };
+    static OPENED: Cell<bool> = const { Cell::new(true) };
 }
 
 fn read() -> Option<Snap> {
     SNAP.with(|s| s.borrow().clone())
 }
 
-fn act(a: Act) {
+fn act(a: Act) -> bool {
+    let open = matches!(a, Act::Open { .. });
     LOG.with(|l| l.borrow_mut().push(a));
+    open && OPENED.with(Cell::get)
+}
+
+/// Whether the system raised or started the app for an `Act::Open` (the hook's answer).
+pub(super) fn set_opened(raised: bool) {
+    OPENED.with(|o| o.set(raised));
 }
 
 fn now() -> Clock {

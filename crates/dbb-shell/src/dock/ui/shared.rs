@@ -136,8 +136,9 @@ pub(super) fn take_launched() -> Vec<AppId> {
     std::mem::take(&mut *LAUNCHED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// The closure for `launch::run`: runs on the launch thread, posts [`wm::LAUNCHED`] after a success.
-pub(super) fn launch_done(
+/// The closure for `launch::run`: runs on the launch thread, posts [`wm::LAUNCHED`] after a success. The media popover's
+/// "Open <app>" uses it too (`app`: the app window).
+pub(crate) fn launch_done(
     id: Option<AppId>,
     app: isize,
     ids: Vec<AppId>,

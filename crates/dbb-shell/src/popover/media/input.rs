@@ -112,8 +112,9 @@ impl Media {
             },
         };
         let closes = target == Target::Open;
-        self.gave_foreground |= closes;
-        (self.hooks.act)(act);
+        // Only an "Open" that raised or started the app gives the foreground away (nothing to do: the user's window is
+        // given back as for any close).
+        self.gave_foreground |= (self.hooks.act)(act) && closes;
         closes
     }
 

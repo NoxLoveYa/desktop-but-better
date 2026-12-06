@@ -136,6 +136,9 @@ pub fn start(target: Target, notify: impl Fn() + Send + 'static) -> Result<(), S
     if let Some(s) = service.as_ref() {
         if matches!(s.done.try_recv(), Err(TryRecvError::Empty)) {
             let _ = s.jobs.send(Job::Target(target));
+            // The old app's level is not the new one's: nothing is shown until the worker has read it (it publishes the
+            // change). A set job still pending finds no level to hold, so it keeps nothing of the old app either.
+            lock(&SHARED).level = None;
             return Ok(());
         }
         let _ = s.jobs.send(Job::Stop);

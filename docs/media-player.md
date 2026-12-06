@@ -230,6 +230,9 @@ worker stops with the last owner's `stop`; with no owner nothing exists.
   not overwrite a set that is still queued (`Shared::pending`).
 - **Fallback**: no session of the app (it is not playing, or not known): the level is the default device's master volume and
   says `Scope::System`; the row labels it "System 43%". A session appearing moves the row to the app at once.
+- **Retarget**: `start` on a running worker points it at the new app and clears the shared level at once, so the old app's
+  level is never shown for the new one; the worker publishes the new app's level when it has read it (also when it equals
+  the old one).
 - Calls: `start(target, notify)` (runs already: it retargets), `retarget`, `stop`, `state() -> Option<Level>`,
   `set_volume`, `set_muted`. The shell side is `media::volume` (the target from the session's AUMID and `AppId`).
 
@@ -250,9 +253,21 @@ From `aumid`, first match wins:
    per AUMID; the icon goes through `apps::icons` with `Target { aumid }`.
 3. The AUMID itself, without `.exe` and without a package suffix; no icon (`Glyph::MusicNote`).
 
-"Open <app>" uses the same match: activate the app's front window (`apps::launch::activate`), else launch
-`shell:AppsFolder\<aumid>` (`apps::launch::launch`). A browser comes to the front with whatever tab it has; no API
-selects the tab.
+"Open <app>" is a **left click on the app's dock icon**, decided from the window model (`media::app_of`, a copy of the
+model's apps that the app refreshes on every change of the dock's view) by the dock's own rule (`apps::click::decide`),
+except that nothing is minimised:
+
+- a window of the app behind another one is activated (`apps::launch::activate`), a minimised one is restored; the most
+  recently active window is the one;
+- the app's window already in front: nothing happens (the dock would minimise it);
+- no window of the app (not running, or hidden in the tray): launched as the dock launches a pin (`apps::launch::run`):
+  through `source.icon` (the app's path target) when the source has one, else `shell:AppsFolder\<aumid>`. The launch is
+  reported to the window model like a dock click's (`dock::ui::launch_done` → `Tracker::launched`): the dock icon
+  bounces, and a second "Open" while the app starts finds it (`media::app_in`) and does nothing.
+
+The popover closes (a pinned one stays) and keeps the foreground away from the user's window only when the click raised
+or started an app; with nothing to do the user's window is given back as for any close. A browser comes to the front with
+whatever tab it has; no API selects the tab.
 
 ## 5. Top bar item ("compact")
 
@@ -305,7 +320,8 @@ hover, no plate. It is part of the item's slide: `Frame::media_shifted` moves it
   with `top_bar.scale`. Ink: the item's (`Item::MediaVolume`): track at 0.28, the filled part up to the knob at 0.9 (0.4
   while the app is muted), the knob solid.
 - Input: **press** on the plate jumps the knob to the pointer; **drag** follows it, and the bar **captures the mouse**
-  (`SetCapture` on the bar's input window, released when the button goes up or the pointer is lost), so the drag goes on
+  (`SetCapture` on the bar's input window, released when the button goes up; a capture taken away, `WM_CAPTURECHANGED`,
+  forwarded as `Pointer::Cancel`, ends the drag too), so the drag goes on
   outside the bar and triggers no tray or media click; the wheel over the plate steps 5 % a notch (`media_volume::WHEEL_STEP`,
   a high-precision wheel adds up). x maps linearly onto the track, whole percent, clamped to 0 and 100 %. Hover (and drag) shows
   the hover plate over the whole slider, stronger while dragging. A raise above 0 unmutes, as in the popover.

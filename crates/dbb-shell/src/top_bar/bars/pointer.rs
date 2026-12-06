@@ -49,7 +49,7 @@ impl TopBars {
             | input::Pointer::Down(_, x, y)
             | input::Pointer::Up(_, x, y) => st.pos = Some((x, y)),
             input::Pointer::Leave => st.pos = None,
-            input::Pointer::Wheel(_) => {}
+            input::Pointer::Wheel(_) | input::Pointer::Cancel => {}
         }
         let Some(frame) = st.frame.as_ref() else {
             return true;

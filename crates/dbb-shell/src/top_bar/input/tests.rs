@@ -220,6 +220,21 @@ fn leaving_the_window_ends_a_drag() {
 }
 
 #[test]
+fn a_lost_capture_ends_a_drag() {
+    let mut s = State::default();
+    s.apply(Pointer::Down(Button::Left, 230, 5), with_slider);
+    assert!(s.dragging());
+    let out = s.apply(Pointer::Cancel, with_slider);
+    assert!(out.redraw && out.click.is_none() && out.drag.is_none());
+    assert!(!s.dragging());
+    assert_eq!(s.pressed, None);
+    assert_eq!(s.apply(Pointer::Move(260, 5), with_slider).drag, None);
+    // The cancel the system sends for our own release finds nothing pressed.
+    assert!(!s.apply(Pointer::Cancel, with_slider).redraw);
+    assert_eq!(decode(WM_CAPTURECHANGED, 0), Some(Pointer::Cancel));
+}
+
+#[test]
 fn the_wheel_over_the_slider_is_reported_with_its_item() {
     let mut s = State::default();
     s.apply(Pointer::Move(230, 5), with_slider);

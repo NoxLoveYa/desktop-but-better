@@ -284,6 +284,8 @@ impl Content for Media {
     }
 
     fn closed(&mut self, _: CloseReason) {
+        // The host asked `gives_foreground` before it told us: the flag is of this close only.
+        self.gave_foreground = false;
         if std::mem::take(&mut self.open) {
             (self.hooks.act)(Act::Timeline(false));
             (self.hooks.act)(Act::CoverPx(None));
@@ -301,6 +303,11 @@ impl Pinnable for Media {
 
     fn pin_rect(&self) -> IRect {
         self.layout.pin
+    }
+
+    /// A pinned popover stays open after an "Open": the foreground it left to the app is not a close's.
+    fn kept_open(&mut self) {
+        self.gave_foreground = false;
     }
 }
 
