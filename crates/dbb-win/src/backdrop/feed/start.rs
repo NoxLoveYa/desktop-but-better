@@ -84,7 +84,7 @@ impl WindowFeed {
             stop: stop.clone(),
             d3d: d3d.clone(),
             held: Recheck::default(),
-            kept_texture: None,
+            kept: Default::default(),
             timer: timer.as_ref().map(OneShot::handle),
         };
         let handler = Arc::new(HandlerCell(Mutex::new(handler)));

@@ -1,6 +1,51 @@
-use super::handler::{held_is_current, Held};
+use std::{cell::Cell, rc::Rc};
+
+use super::handler::{held_is_current, Held, Kept};
 use super::*;
 use crate::clock::dwm_flush;
+
+/// Counts how many of its kind are alive: a stand-in for a pinned capture frame.
+struct Pin(Rc<Cell<usize>>);
+
+impl Pin {
+    fn new(alive: &Rc<Cell<usize>>) -> Self {
+        alive.set(alive.get() + 1);
+        Self(alive.clone())
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+#[test]
+fn a_quiet_spell_pins_one_frame_at_most_and_keeps_the_newest() {
+    let alive = Rc::new(Cell::new(0));
+    let mut kept = Kept::default();
+    for n in 1..=50 {
+        let pin = (Pin::new(&alive), n);
+        // The newest frame is retained before the one kept before is released: two at the instant of the swap.
+        assert!(alive.get() <= 2);
+        kept.hold(pin);
+        assert_eq!(alive.get(), 1, "frame {n}: the older frame was released");
+    }
+    assert_eq!(
+        kept.take().map(|(_, n)| n),
+        Some(50),
+        "the newest is checked"
+    );
+    assert_eq!(alive.get(), 0, "taken and dropped: the buffer is back");
+    assert!(kept.take().is_none());
+    kept.hold((Pin::new(&alive), 51));
+    kept.release();
+    assert_eq!(
+        alive.get(),
+        0,
+        "a frame checked on its own releases the kept one"
+    );
+}
 
 #[test]
 fn a_frame_of_a_window_that_has_not_taken_its_size_is_not_a_frame_of_the_region() {

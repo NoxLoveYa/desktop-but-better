@@ -5,7 +5,10 @@
 //! [`item_for_window`]) or, for tools and tests that want to see the real screen, a monitor
 //! ([`item_for_monitor`]).
 
-use std::sync::{Arc, Mutex};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex},
+};
 
 use windows::{
     core::{factory, IInspectable, Interface},
@@ -291,6 +294,51 @@ pub struct FrameView {
     /// Frames of the same batch that were closed unread because a newer one was waiting (the
     /// handler was still busy with the one before).
     pub skipped_before: u32,
+    /// The capture frame, until the handler [`retain`](Self::retain)s it; closed after the handler call otherwise.
+    frame: RefCell<Option<Direct3D11CaptureFrame>>,
+}
+
+impl FrameView {
+    /// A view of `texture` that is not a live capture frame (a retained one, see [`RetainedFrame`]): nothing to close.
+    pub fn detached(texture: ID3D11Texture2D, size: (u32, u32), time: i64) -> Self {
+        Self {
+            texture,
+            size,
+            content: size,
+            time,
+            dirty_count: None,
+            skipped_before: 0,
+            frame: RefCell::new(None),
+        }
+    }
+
+    /// Takes the capture frame out of the view, so it is not closed when the handler returns: its pool buffer stays
+    /// pinned (DWM cannot write into it) until the [`RetainedFrame`] is dropped. `None` for a detached view or the
+    /// second call. Keep one at most: the pool has few buffers.
+    pub fn retain(&self) -> Option<RetainedFrame> {
+        let frame = self.frame.take()?;
+        Some(RetainedFrame {
+            texture: self.texture.clone(),
+            size: self.size,
+            frame,
+        })
+    }
+}
+
+/// A capture frame that outlives its handler call: it closes (returns its buffer to the pool) when dropped, on any
+/// thread.
+pub struct RetainedFrame {
+    /// The frame's texture (on the session's device), valid while this is alive.
+    pub texture: ID3D11Texture2D,
+    /// Its size in pixels.
+    pub size: (u32, u32),
+    frame: Direct3D11CaptureFrame,
+}
+
+impl Drop for RetainedFrame {
+    fn drop(&mut self) {
+        let _ = self.frame.Close();
+    }
 }
 
 /// How a capture session is set up.
@@ -469,10 +517,16 @@ fn on_frames(
                 time,
                 dirty_count,
                 skipped_before: std::mem::take(&mut skipped),
+                frame: RefCell::new(Some(frame)),
             };
             handler(d3d, &view);
+            // Closed here unless the handler retained it.
+            if let Some(frame) = view.frame.take() {
+                let _ = frame.Close();
+            }
+        } else {
+            let _ = frame.Close();
         }
-        let _ = frame.Close();
     }
 }
 impl Drop for CaptureSession {

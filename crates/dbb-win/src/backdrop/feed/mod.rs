@@ -13,7 +13,7 @@
 //!   of frame time has passed, and the first frame after that is checked again; a check that says "changed" publishes
 //!   at once and every frame is checked until the next "same pixels". A start, a resume, a region change, a dropped
 //!   frame (`forget_published`) and a tap's wish for pixels all end the quiet spell. The newest frame dropped
-//!   unchecked is copied aside and a one-shot timer ([`OneShot`], armed only while one is kept) checks it when the
+//!   unchecked is kept (its pool buffer stays pinned, no copy; a newer one replaces it) and a one-shot timer ([`OneShot`], armed only while one is kept) checks it when the
 //!   interval ends, unless a newer frame was checked first ([`Recheck`]): the capture sends frames only on change, so
 //!   a change inside the interval would otherwise stay off the glass until something else redraws;
 //! * **CPU path**: the pixels are read back, the monitor's edge is repeated over the part of the
@@ -51,8 +51,9 @@ use crate::monitor::MonitorInfo;
 mod handler;
 mod start;
 
-/// Frames in the capture pool.
-const POOL_BUFFERS: i32 = 3;
+/// Frames in the capture pool: the one the handler works on, one kept frame of a quiet spell
+/// ([`Handler::hold_skipped`]) and two for DWM to write into.
+const POOL_BUFFERS: i32 = 4;
 
 /// How long the steps of a start took, in milliseconds, in order (for the log: where a start spends its time).
 #[derive(Clone, Debug, Default)]
