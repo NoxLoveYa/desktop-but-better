@@ -413,6 +413,7 @@ dependencies = [
  "wgpu",
  "windows",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 

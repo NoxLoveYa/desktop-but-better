@@ -20,3 +20,5 @@ windows = { workspace = true }
 # `#[implement]` (effect graph objects) and `Vector2` need the support crates by name.
 windows-core = { workspace = true }
 windows-numerics = { workspace = true }
+# `IAsyncOperation` for the media module's async calls (the `windows` crate does not re-export it).
+windows-future = { workspace = true }
