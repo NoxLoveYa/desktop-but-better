@@ -29,6 +29,43 @@ use crate::{
     win,
 };
 
+/// Prints the adapter and the present path.
+fn print_adapter(present: &PresentInfo, gfx: &Gfx) {
+    outln!(
+        "adapter: {} ({:?}) | present: DirectComposition, alpha {}, {}, {} | timestamps: {}",
+        present.adapter,
+        gfx.gpu.info.backend,
+        present.alpha_mode,
+        present.format,
+        present.present_mode,
+        present.timestamps
+    );
+}
+
+/// Starts the refresh hot key; the name to show in the panel.
+fn start_hotkey(proxy: &EventLoopProxy<UserEvent>) -> String {
+    let hotkey_proxy = proxy.clone();
+    match win::spawn_hotkey(move || {
+        let _ = hotkey_proxy.send_event(UserEvent::RefreshHotkey);
+    }) {
+        Ok(()) => win::HOTKEY_NAME.to_string(),
+        Err(e) => {
+            outln!("hotkey {} unavailable: {e}", win::HOTKEY_NAME);
+            format!("{} unavailable", win::HOTKEY_NAME)
+        }
+    }
+}
+
+/// What the bubble's window and scene start out as.
+fn applied_of(window_size: [u32; 2], settings: &Settings) -> Applied {
+    Applied {
+        window_size,
+        shape: Shape::from_params(&settings.glass),
+        card: settings.card,
+        paused: settings.pause_capture,
+    }
+}
+
 impl Running {
     pub(crate) fn new(
         args: &Args,
@@ -49,35 +86,12 @@ impl Running {
         } = create_bubble(args, &settings, el)?;
         let panel = create_panel(el, &gfx, monitor_origin)?;
 
-        outln!(
-            "adapter: {} ({:?}) | present: DirectComposition, alpha {}, {}, {} | timestamps: {}",
-            present.adapter,
-            gfx.gpu.info.backend,
-            present.alpha_mode,
-            present.format,
-            present.present_mode,
-            present.timestamps
-        );
-
-        let hotkey_proxy = proxy.clone();
-        let hotkey = match win::spawn_hotkey(move || {
-            let _ = hotkey_proxy.send_event(UserEvent::RefreshHotkey);
-        }) {
-            Ok(()) => win::HOTKEY_NAME.to_string(),
-            Err(e) => {
-                outln!("hotkey {} unavailable: {e}", win::HOTKEY_NAME);
-                format!("{} unavailable", win::HOTKEY_NAME)
-            }
-        };
+        print_adapter(&present, &gfx);
+        let hotkey = start_hotkey(proxy);
 
         let mut run = Self {
             proxy: proxy.clone(),
-            applied: Applied {
-                window_size: window,
-                shape: Shape::from_params(&settings.glass),
-                card: settings.card,
-                paused: settings.pause_capture,
-            },
+            applied: applied_of(window, &settings),
             scheme: SchemeState::new(settings.glass.scheme),
             gfx,
             bubble: Bubble {
@@ -126,25 +140,31 @@ impl Running {
                 .then(Vec::new),
             click_audit: None,
         };
-        outln!("{}", run.affinity_line("startup"));
+        run.start(args, proxy)?;
+        Ok(run)
+    }
+
+    /// The startup report, the first scheme and rect, and the first backdrop (live or snapshot).
+    fn start(&mut self, args: &Args, proxy: &EventLoopProxy<UserEvent>) -> Result<(), String> {
+        outln!("{}", self.affinity_line("startup"));
         outln!(
             "dpi: per-monitor v2 {} (rects are device pixels); drop-refresh margin {} px, history {} ms",
             if per_monitor_v2() { "yes" } else { "NO" },
-            run.exclude_margin(),
+            self.exclude_margin(),
             EXCLUDE_HISTORY.as_millis()
         );
-        outln!("{}", run.stage_line());
+        outln!("{}", self.stage_line());
         // Pinned scheme modes need no measurement: take the value now.
-        run.scheme_retarget();
-        run.record_rect();
+        self.scheme_retarget();
+        self.record_rect();
 
         if args.live {
-            run.set_live(true, proxy)?;
+            self.set_live(true, proxy)?;
         } else {
-            run.initial_due = Some(Instant::now() + INITIAL_SNAPSHOT_DELAY);
+            self.initial_due = Some(Instant::now() + INITIAL_SNAPSHOT_DELAY);
         }
-        run.panel.window.request_redraw();
-        Ok(run)
+        self.panel.window.request_redraw();
+        Ok(())
     }
 
     /// Startup, default mode: grab the monitor while the bubble has never been on screen,
