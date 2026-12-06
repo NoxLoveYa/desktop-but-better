@@ -798,8 +798,21 @@ applies the difference. No polling.
 | `top_bar.background` | false | bool | Settings window, Top bar > Background ("Glass background") |
 | `top_bar.background_opacity` | 70 | 0..100 (percent, whole) | Settings window, Top bar > Background ("Opacity"; usable only while the background is on) |
 | `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
+| `clock.date_format` | `"ddd d MMM"` | none \| a `GetDateFormatEx` picture, 1..32 characters (planned, `settings-presets.md` 1.2) | Settings window, Top bar > Clock ("Date") |
+| `glass.blur`, `glass.refraction` | 1.0, 1.0 | 0..2 (`blur_scale`), 0..2 (times `lens_disp_rel`, refraction only) (planned) | Settings window, Appearance > Glass ("Blur", "Lens") |
+| `dock.corner_radius` | 0.375 | 0.25..0.5, fraction of the glass height (planned) | Settings window, Dock > Dock ("Corner roundness") |
+| `dock.gap_px`, `dock.padding_px`, `dock.bottom_gap_px` | 8, 18, 6 | 0..32, 0..48, 0..48 | Settings window, Dock > Dock (rows planned) |
+| `dock.indicator_style`, `dock.indicator_color` | `"bar"`, `"ink"` | bar \| dot \| none; ink \| accent (planned) | Settings window, Dock > Indicators |
+| `dock.magnify_spread` | 2.5 | 1.5..4.0 icon pitches (planned) | Settings window, Dock > Icons ("Magnification spread") |
+| `dock.bounce` | true | bool (planned) | Settings window, Dock > Icons ("Bounce on launch") |
+| `motion.animations`, `motion.speed` | true, 1.0 | bool (Windows' "Animation effects" off wins); 0.5..2.0 (planned) | Settings window, Appearance > Motion |
+| `accent.color`, `accent.highlights` | `"default"`, false | default (#3D7BFF) \| system \| `#rrggbb`; bool (planned) | Settings window, Appearance > Accent |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
+
+Setting presets (planned, `settings-presets.md`): a preset holds the look and behaviour keys only; which keys is
+decided there (2.2) by an explicit list in `dbb-config`, and every new key must be put in that list or in the excluded
+one.
 
 `top_bar.scale` and `dock.scale` multiply every size of the top bar and of the dock at layout time (the layout DPI is the
 monitor's DPI times the bar's scale, `bar::ui_dpi`). The `*_px` keys keep their meaning as sizes at scale 1.0. A change
