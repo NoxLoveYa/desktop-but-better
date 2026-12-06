@@ -209,9 +209,11 @@ shows the requested position until the next timeline event or 2 s, on the same t
 
 ### 4.4a The source app's volume (`dbb_win::audio::app`)
 
-For the popover's volume row (6.1). **Registered only while the popover is open** (`start` on `opened`, `stop` on
-`closed`, `stop` while a pinned one is hidden under a fullscreen app, `start` again when it is back); nothing exists
-before or after.
+For the popover's volume row (6.1) and the top bar's volume slider (5.2a). **Registered only while somebody needs it**,
+and there are two owners (`media::volume::Owner`): the popover (`start` on `opened`, `stop` on `closed`, `stop` while a
+pinned one is hidden under a fullscreen app, `start` again when it is back) and the bar (`start` while the item and
+`top_bar.media_volume` are on, pointed at the shown session's app; `stop` when either goes or the last bar goes). The
+worker stops with the last owner's `stop`; with no owner nothing exists.
 
 - One worker thread `audio-app` (MTA, the pattern of `audio`): the default output device's `IAudioSessionManager2`
   (`RegisterSessionNotification`: a browser's session appears when its audio starts), the sessions that belong to the
@@ -266,8 +268,10 @@ selects the tab.
   cluster stays intact; the one item with text stands alone next to the clock.
 
 ```text
-[⊞] Firefox  YouTube – Mozilla Firefox      Sat 5 Dec 12:05   [▣ Song title  Artist ⏮ ⏸ ⏭] [‹ tray] [🔈][wifi][▭ 83%][🔔]
+[⊞] Firefox  YouTube – Mozilla Firefox      Sat 5 Dec 12:05   [▣ Song title  Artist ⏮ ⏸ ⏭ ──●──] | [‹ tray] [🔈][wifi][▭ 83%][🔔]
 ```
+
+The thin line before the tray row is the divider (5.2a); the slider after the buttons is the app's own volume (5.2a).
 
 ### 5.2 Contents and sizes (scale 1.0, 100 % DPI; the default scale 0.75 gives about three quarters)
 
@@ -280,8 +284,41 @@ Strip 37 px, plates 33 px tall (inset 2 px top and bottom, as every item).
 | Title | 13 px regular (the bar's text style, floor 12 px), 100 % | Cut with an ellipsis |
 | Artist | 13 px regular, 70 % (`style::TITLE_OPACITY`), 8 px after the title | `top_bar.media_artist` off: none. Dropped first when it would be shorter than 48 px (the name/title rule of the left group, `fit_texts`) |
 | Previous, play/pause, next | glyph box 14, plate 28 × 33 each (`PAD_X` on both sides), plates touch | Play shows `MediaPause` while Playing, `MediaPlay` otherwise |
-| Gap after the item | 6 | Before the tray chevron (or the speaker) |
-| Full width | 7 + 20 + 6 + ≤ 200 + 7 + 3 × 28 + 6 = **≤ 330** (≤ about 248 at 0.75) | |
+| Volume slider (`top_bar.media_volume`) | After the next button: plate 78 × 33 (`PAD_X` + 64 px track + `PAD_X`), track 64 × 4 (radius 2), knob 12 px | See 5.2a. Only with an audio session; the first thing dropped on a narrower bar |
+| Gap after the item | 6 | Before the tray chevron (or the speaker); the divider (5.2a) stands in the middle of it when the tray row follows |
+| Full width | 7 + 20 + 6 + ≤ 200 + 7 + 3 × 28 + 6 = **≤ 330** (≤ about 248 at 0.75); with the slider 78 more: **≤ 408** | |
+
+#### 5.2a The divider and the volume slider
+
+**Divider.** A thin vertical line between the item and the tray row, drawn like the dock's divider between pinned and
+running apps (`dock/layout.rs`, `dock/render.rs`): 1 px wide, a share of the strip tall (3/5, the dock's 48 of about 79),
+the ink at 0.28 opacity. It stands in the middle of the 6 px gap after the item (3 px from the item's end), centred
+vertically, in the ink behind the gap (the tray icons' ink: no item's plate decides it). Shown only while **both** the item and
+the tray row (its chevron, which the row always keeps; expanded: before the first icon) are on the bar. No click, no
+hover, no plate. It is part of the item's slide: `Frame::media_shifted` moves it with the item while the tray row runs.
+
+**Slider.** The playing app's **own** volume (not the system volume), the number the popover's volume row shows for
+`Scope::App` (4.4a). After the next button, inside the item (inside the plate with `top_bar.item_background.media`):
+
+- Track 64 px long and 4 px thick (radius 2), the knob a 12 px circle whose centre runs from the track's left edge (0 %) to its
+  right edge (100 %); the plate (hover and click area) is the track and `PAD_X` on both sides, 33 px tall. All sizes scale
+  with `top_bar.scale`. Ink: the item's (`Item::MediaVolume`): track at 0.28, the filled part up to the knob at 0.9 (0.4
+  while the app is muted), the knob solid.
+- Input: **press** on the plate jumps the knob to the pointer; **drag** follows it, and the bar **captures the mouse**
+  (`SetCapture` on the bar's input window, released when the button goes up or the pointer is lost), so the drag goes on
+  outside the bar and triggers no tray or media click; the wheel over the plate steps 5 % a notch (`media_volume::WHEEL_STEP`,
+  a high-precision wheel adds up). x maps linearly onto the track, whole percent, clamped to 0 and 100 %. Hover (and drag) shows
+  the hover plate over the whole slider, stronger while dragging. A raise above 0 unmutes, as in the popover.
+- Value and updates: `media::volume::state()` (the popover's watcher, 4.4a): the loudest of the app's sessions, **live** through
+  `IAudioSessionEvents::OnSimpleVolumeChanged` (and the session create / disconnect events); no polling. The change posts
+  `WM_APP_MEDIA`, `media::update` reports it, the bars draw again only when the percent or the muted flag changed. A set from
+  the bar is drawn at once (the watcher keeps it while the write is pending).
+- **No session: no slider.** `Scope::System` (the fallback of the popover's row), no level yet, or an app with no audio
+  session (an Arc tab, say) draws no slider and reserves no room.
+- The watcher runs while the item is on a bar and `top_bar.media_volume` is on (even where the bar has no room for the
+  slider), retargeted when the shown session changes; it stops when either goes (and with the last bar).
+- Pointer: like the media buttons, the slider is not under the pointer while the tray row runs its slide (`tray_motion::live`);
+  after the run the pointer is looked up again.
 
 Glyphs: **our own vector glyphs** in `dbb_win::glyph` (`MediaPrevious`, `MediaPlay`, `MediaPause`, `MediaNext`,
 `Shuffle`, `Repeat`, `RepeatOne`, `MusicNote`), like every status item: same tint, hard shadow copy and box rules. The
@@ -299,8 +336,10 @@ strip decides). **Disabled** buttons (`Is*Enabled` false): 35 % opacity, no hove
 | Previous (`Item::MediaPrev`) | `Command::Previous` (the app decides between restart and previous track) | Nothing | Plate |
 | Play/pause (`Item::MediaPlay`) | `Command::PlayPause` | Nothing | Plate |
 | Next (`Item::MediaNext`) | `Command::Next` | Nothing | Plate |
+| Volume slider (`Item::MediaVolume`) | Press jumps, drag follows (5.2a); never a click | Nothing | Plate over the slider |
 
-The release counts on the item the press went down on (existing `input::State`). The wheel does nothing here. A
+The release counts on the item the press went down on (existing `input::State`). The wheel does nothing here, except over
+the volume slider (5 % a notch). A
 button click never opens the popover and never takes the foreground.
 
 ### 5.4 Narrow bars
@@ -312,7 +351,9 @@ by one pure function (`top_bar/media_row.rs::fit`, unit-tested), given the room 
 2. The tray row then fits into what is left (its icons yield first, into "more", as today).
 3. With less room the media item steps down, then goes; the chevron goes last (as today).
 
-So, from a wide to a narrow bar, what goes first: tray icons into "more" → artist → title cut down to 48 px →
+So, from a wide to a narrow bar, what goes first: tray icons into "more" → **the volume slider** (it stays only while
+the title and artist are whole; no text is cut for it, and its room is never taken from the tray row's chevron) → artist →
+title cut down to 48 px →
 title gone (cover + 3 buttons) → previous and next gone (cover + play/pause) → the media item gone → the tray row
 gone → volume, network, battery, bell (unchanged). The left text is not touched while the clock is shown (as today).
 
@@ -321,7 +362,7 @@ gone → volume, network, battery, bell (unchanged). The left text is not touche
 Shown when `top_bar.media` is on, the worker is `available`, and §3 yields a session. Hidden otherwise, with the
 1500 ms grace of §3 for a shown session that vanishes. Every bar (every monitor) shows the same session.
 
-`top_bar.item_background.media`: one glass plate behind the whole item (cover, text and the three buttons), like the
+`top_bar.item_background.media`: one glass plate behind the whole item (cover, text, the three buttons and the slider), like the
 app island (`Frame::media_island`), drawn in by `plate_gap_inset` on both sides; the hover plates of the four parts sit
 above it.
 
@@ -429,6 +470,7 @@ timeline subscription and the tick of §4.3; while a fullscreen app hides it, `s
 | `top_bar.media` | true | bool | Items > "Media": "What is playing in Spotify, browsers and other players that report to Windows, with previous, play/pause and next. A click on the title opens the player. VLC 3 needs the vlc-win10smtc plugin." |
 | `top_bar.media_artist` | true | bool | Items > "Media: artist": "Show the artist after the title." (usable only while Media is on) |
 | `top_bar.media_cover` | true | bool | Items > "Media: cover": "Show the cover art left of the title." (usable only while Media is on) |
+| `top_bar.media_volume` | true | bool | Items > "Media: volume": "A slider after the buttons for the playing app's own volume, when the bar has room and the app has an audio session." (usable only while Media is on; the release defaults file holds it too) |
 | `top_bar.item_background.media` | false | bool | Backgrounds > "Media": "A plate behind the media item." |
 
 All live through `settings_watch`. `top_bar.media` off: the worker stops (no thread, no manager, no event tokens), the
@@ -443,6 +485,7 @@ item and the popover go (a pinned media popover closes).
 | On, playing, popover closed | wakes on `WM_APP_MEDIA` only when a shown field changes: track change, play/pause, controls, cover ready, a session added or removed | wakes on the apps' properties and playback events (no timeline subscription); drops repeats | none |
 | Popover open or pinned, playing | the above, plus timeline events and the tick of §4.3 (1 Hz for a normal track, at most 10 Hz) | timeline events of the shown session | the popover's one-shot |
 | Popover open, paused | input and changes only | as above | none |
+| Slider on the bar (`top_bar.media_volume`) | wakes on `WM_APP_MEDIA` when the app's volume changes (a bar draws again only when the percent or mute flag changed); nothing while it stays | `audio-app` blocked on its channel; wakes on the app's `OnSimpleVolumeChanged`, session create or end, device change | none |
 
 Memory: the worker thread, the GSMTC proxies and one cover cache (§4.4, under 1.3 MiB at 200 %). No new GPU resource
 in the bar beyond one image slot per bar (a 20 to 40 px cover) and the glyph images.

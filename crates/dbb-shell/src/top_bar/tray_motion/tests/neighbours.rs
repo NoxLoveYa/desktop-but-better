@@ -9,6 +9,7 @@ fn the_media_item_is_out_of_the_pointers_reach_only_while_the_row_moves() {
         Item::MediaPrev,
         Item::MediaPlay,
         Item::MediaNext,
+        Item::MediaVolume,
     ] {
         assert!(live(item, false) && !live(item, true), "{item:?}");
     }
@@ -135,6 +136,7 @@ fn media_inputs() -> Inputs {
             prev: true,
             play: true,
             next: true,
+            volume: true,
         }),
         ..inputs(None)
     }

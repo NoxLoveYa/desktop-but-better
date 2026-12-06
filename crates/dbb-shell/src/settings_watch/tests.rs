@@ -109,6 +109,7 @@ fn what_the_media_item_shows_is_a_live_layout_change_and_no_look_change() {
     for k in [
         "top_bar.media_artist",
         "top_bar.media_cover",
+        "top_bar.media_volume",
         "top_bar.item_background.media",
     ] {
         assert_eq!(

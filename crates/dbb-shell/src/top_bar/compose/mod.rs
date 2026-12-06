@@ -31,7 +31,7 @@ mod tray;
 
 pub use background::{background, background_shown, strip_line};
 pub use left::left_text;
-pub use media::{MediaBoxes, COVER_PX as MEDIA_COVER_PX};
+pub use media::{MediaBoxes, SliderBoxes, COVER_PX as MEDIA_COVER_PX};
 pub use plates::{has_plate, plate_reserve, plates};
 
 use fit::Cursor;
@@ -112,6 +112,8 @@ pub enum Item {
     MediaPrev,
     MediaPlay,
     MediaNext,
+    /// The media item's volume slider: a press or a drag sets the playing app's volume, the wheel steps it.
+    MediaVolume,
 }
 
 /// How wide a line of text is drawn.

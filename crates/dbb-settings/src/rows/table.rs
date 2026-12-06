@@ -217,6 +217,7 @@ pub const ROWS: &[Row] = &[
     ),
     when("top_bar.media", "true", row(Page::TopBar, "Items", "top_bar.media_artist", "Media: artist", "Show the artist after the title.", Control::Toggle)),
     when("top_bar.media", "true", row(Page::TopBar, "Items", "top_bar.media_cover", "Media: cover", "Show the cover art left of the title.", Control::Toggle)),
+    when("top_bar.media", "true", row(Page::TopBar, "Items", "top_bar.media_volume", "Media: volume", "A slider after the buttons for the playing app's own volume, when the bar has room and the app has an audio session.", Control::Toggle)),
     row(
         Page::TopBar,
         "Items",

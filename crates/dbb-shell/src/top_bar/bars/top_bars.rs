@@ -110,6 +110,7 @@ impl TopBars {
         self.states.remove(device);
         crate::tray::rects::forget(device);
         if self.states.is_empty() {
+            self.stop_volume_watch();
             kill_timer(TIMER_CLOCK);
             kill_timer(TIMER_START);
             kill_timer(TIMER_WALLPAPER);

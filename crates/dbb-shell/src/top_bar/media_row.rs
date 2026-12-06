@@ -1,6 +1,7 @@
 //! The media item of the top bar: what it holds and what of it fits (docs/media-player.md 5). Pure.
 //!
 //! ```text
+//! widest   [cover  Title  Artist  ⏮ ⏸ ⏭  ──●──]  | [‹ tray]   the volume slider is the first thing to go
 //! wide     [cover  Title  Artist  ⏮ ⏸ ⏭]  [‹ tray]
 //! narrow   [cover  Tit…  ⏮ ⏸ ⏭]            artist first, then the title cut down to MIN_TEXT
 //! narrower [cover ⏮ ⏸ ⏭]                   the title goes
@@ -27,6 +28,9 @@ pub struct MediaInputs {
     pub prev: bool,
     pub play: bool,
     pub next: bool,
+    /// The slider for the app's own volume is wanted: `top_bar.media_volume` is on and the app has an audio session whose
+    /// level is known. Whether it fits is [`fit`]'s.
+    pub volume: bool,
 }
 
 /// The sizes the plan is made with, in pixels at the bar's DPI.
@@ -41,6 +45,8 @@ pub struct Sizes {
     pub text_gap: i32,
     /// A button's plate.
     pub button: i32,
+    /// The volume slider's plate; 0: no slider is wanted.
+    pub slider: i32,
     /// Between the item and what is left of it (the tray chevron, or the speaker).
     pub after: i32,
     /// The widest title with artist.
@@ -77,7 +83,9 @@ pub struct Plan {
     /// The artist's ink width, cut or whole; `None`: dropped.
     pub artist: Option<i32>,
     pub buttons: Buttons,
-    /// The item's width, from the left edge of its first plate to the right edge of the last one.
+    /// The volume slider follows the buttons.
+    pub slider: bool,
+    /// The item's width, from the left edge of its first plate to the right edge of the last one (the slider's included).
     pub width: i32,
 }
 
@@ -135,9 +143,27 @@ fn fit_text(s: &Sizes, texts: Texts, budget: i32) -> (Option<i32>, Option<i32>) 
 }
 
 /// What fits into `room` pixels with `beside` pixels kept for what comes after the item (the tray chevron; 0 without a tray
-/// row), from the most to the least: cover, title and artist and the three buttons, down to the title cut to `min_text`;
-/// then cover and three buttons; then cover and play/pause; then nothing (`None`).
+/// row), from the most to the least: the volume slider after the buttons (only when `s.slider` is set); cover, title and
+/// artist and the three buttons, down to the title cut to `min_text`; then cover and three buttons; then cover and
+/// play/pause; then nothing (`None`). The slider is the first thing dropped: it stays only while everything else is as
+/// wide as it would be with all the room there is, so no title or artist is cut for it.
 pub fn fit(room: i32, beside: i32, s: &Sizes, cover: bool, texts: Texts) -> Option<Plan> {
+    if s.slider > 0 {
+        let widest = fit_plain(i32::MAX / 4, 0, s, cover, texts);
+        let with = fit_plain(room - s.slider, beside, s, cover, texts);
+        if let Some(plan) = with.filter(|p| Some(*p) == widest) {
+            return Some(Plan {
+                slider: true,
+                width: plan.width + s.slider,
+                ..plan
+            });
+        }
+    }
+    fit_plain(room, beside, s, cover, texts)
+}
+
+/// [`fit`] without the slider.
+fn fit_plain(room: i32, beside: i32, s: &Sizes, cover: bool, texts: Texts) -> Option<Plan> {
     let free = room - beside - s.after;
     let buttons = |b: Buttons| match b {
         Buttons::All => 3 * s.button,
@@ -152,6 +178,7 @@ pub fn fit(room: i32, beside: i32, s: &Sizes, cover: bool, texts: Texts) -> Opti
             title,
             artist,
             buttons: Buttons::All,
+            slider: false,
             width: with_text + t + artist.map_or(0, |a| s.text_gap + a),
         });
     }
@@ -164,6 +191,7 @@ pub fn fit(room: i32, beside: i32, s: &Sizes, cover: bool, texts: Texts) -> Opti
             title: None,
             artist: None,
             buttons,
+            slider: false,
             width,
         })
 }

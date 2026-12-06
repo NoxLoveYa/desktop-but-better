@@ -59,6 +59,9 @@ pub struct Outcome {
     pub click: Option<(Button, Item)>,
     /// The wheel turned over this item (the one under the pointer): the item and the delta.
     pub wheel: Option<(Item, i32)>,
+    /// The slider's knob goes to this window x: the left button went down on the slider, or moved while held there (the
+    /// pointer may be anywhere then: the bar holds the capture).
+    pub drag: Option<i32>,
 }
 
 /// Hover and press state of one bar.
@@ -74,7 +77,10 @@ impl State {
         let before = *self;
         let mut out = Outcome::default();
         match event {
-            Pointer::Move(x, y) => self.hover = item_at(x, y),
+            Pointer::Move(x, y) => {
+                self.hover = item_at(x, y);
+                out.drag = self.dragging().then_some(x);
+            }
             // Leaving the window cancels a press: its button-up would not reach us (no capture).
             Pointer::Leave => *self = State::default(),
             // The wheel changes neither hover nor press; the hover is where the pointer was last seen on an item.
@@ -82,6 +88,7 @@ impl State {
             Pointer::Down(button, x, y) => {
                 self.hover = item_at(x, y);
                 self.pressed = self.hover.map(|item| (button, item));
+                out.drag = self.dragging().then_some(x);
             }
             Pointer::Up(button, x, y) => {
                 self.hover = item_at(x, y);
@@ -97,6 +104,11 @@ impl State {
         }
         out.redraw = *self != before;
         out
+    }
+
+    /// The left button is held on the volume slider: moves set the volume, wherever the pointer is.
+    pub fn dragging(&self) -> bool {
+        self.pressed == Some((Button::Left, Item::MediaVolume))
     }
 
     /// The item drawn pressed: the one the held button went down on while the pointer is still on it.

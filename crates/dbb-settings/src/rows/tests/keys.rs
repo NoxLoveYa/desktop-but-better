@@ -5,7 +5,7 @@ use dbb_config::{changed_keys, AccentColor};
 use super::*;
 
 /// Every new row: key, page, card, label.
-const NEW_ROWS: [(&str, Page, &str, &str); 23] = [
+const NEW_ROWS: [(&str, Page, &str, &str); 24] = [
     (
         "switcher.enabled",
         Page::General,
@@ -42,6 +42,12 @@ const NEW_ROWS: [(&str, Page, &str, &str); 23] = [
         "Media: artist",
     ),
     ("top_bar.media_cover", Page::TopBar, "Items", "Media: cover"),
+    (
+        "top_bar.media_volume",
+        Page::TopBar,
+        "Items",
+        "Media: volume",
+    ),
     (
         "top_bar.item_background.media",
         Page::TopBar,
@@ -96,6 +102,7 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("top_bar.media", Value::Bool(false)),
         ("top_bar.media_artist", Value::Bool(false)),
         ("top_bar.media_cover", Value::Bool(false)),
+        ("top_bar.media_volume", Value::Bool(false)),
         ("top_bar.item_background.media", Value::Bool(true)),
         ("glass.blur", Value::Num(1.5)),
         ("glass.refraction", Value::Num(0.5)),
@@ -138,6 +145,7 @@ fn the_defaults_of_the_new_keys_are_todays_behaviour() {
         ("top_bar.media", Some(Value::Bool(true))),
         ("top_bar.media_artist", Some(Value::Bool(true))),
         ("top_bar.media_cover", Some(Value::Bool(true))),
+        ("top_bar.media_volume", Some(Value::Bool(true))),
         ("top_bar.item_background.media", Some(Value::Bool(false))),
         ("glass.blur", Some(Value::Num(1.0))),
         ("glass.refraction", Some(Value::Num(1.0))),
@@ -295,6 +303,7 @@ fn rows_wait_for_the_switch_they_depend_on() {
         ("motion.speed", "motion.animations", Value::Bool(false)),
         ("top_bar.media_artist", "top_bar.media", Value::Bool(false)),
         ("top_bar.media_cover", "top_bar.media", Value::Bool(false)),
+        ("top_bar.media_volume", "top_bar.media", Value::Bool(false)),
         (
             "switcher.in_fullscreen",
             "switcher.enabled",

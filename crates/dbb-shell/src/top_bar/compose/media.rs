@@ -20,10 +20,26 @@ const COVER_GAP: i32 = 6;
 const TEXT_GAP: i32 = 8;
 /// A button's glyph box; its plate is this plus the padding on both sides.
 const GLYPH_PX: i32 = 14;
-/// Between the item and the tray chevron (or the speaker).
+/// Between the item and the tray chevron (or the speaker). The divider stands in the middle of it when the tray row follows.
 const AFTER: i32 = 6;
 /// The widest title with artist.
 const TEXT_MAX: i32 = 200;
+/// The volume slider's track: its length, thickness and the knob's diameter. The slider's plate is the track and the
+/// padding on both sides.
+const SLIDER_TRACK: i32 = 64;
+const SLIDER_TRACK_H: i32 = 4;
+const SLIDER_KNOB: i32 = 12;
+/// The divider's height as a share of the strip (the dock's divider: 48 of a 79 px glass, about 0.6); its width is 1 px.
+const DIVIDER_SHARE: (i32, i32) = (3, 5);
+
+/// The volume slider: its plate (hover and click area), the track the knob runs on and the knob's diameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliderBoxes {
+    pub plate: Rect,
+    /// The knob's centre is at the track's left edge for 0 % and at its right edge for 100 %.
+    pub track: Rect,
+    pub knob: i32,
+}
 
 /// Where the item's parts are, window pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +56,13 @@ pub struct MediaBoxes {
     pub play_glyph: Glyph,
     /// Which buttons can be clicked: a disabled one is drawn dim and is under no pointer.
     pub on: [bool; 3],
-    /// The whole item, previous to next: the glass plate behind it (`top_bar.item_background.media`) and the popover's
-    /// anchor.
+    /// The volume slider after the buttons; `None`: not wanted, no room, or the app has no audio session.
+    pub slider: Option<SliderBoxes>,
+    /// The whole item, previous to the slider or next: the glass plate behind it (`top_bar.item_background.media`) and the
+    /// popover's anchor.
     pub island: Rect,
+    /// The thin vertical line between the item and the tray row; `None` without the row. No click, no hover.
+    pub divider: Option<Rect>,
 }
 
 impl MediaBoxes {
@@ -76,13 +96,18 @@ struct Planned<'a> {
     reserve: i32,
 }
 
-fn sizes(g: &Geo) -> Sizes {
+fn sizes(g: &Geo, slider: bool) -> Sizes {
     Sizes {
         pad: g.pad,
         cover: g.s(COVER_PX),
         cover_gap: g.s(COVER_GAP),
         text_gap: g.s(TEXT_GAP),
         button: g.s(GLYPH_PX) + 2 * g.pad,
+        slider: if slider {
+            g.s(SLIDER_TRACK) + 2 * g.pad
+        } else {
+            0
+        },
         after: g.s(AFTER),
         text_max: g.s(TEXT_MAX),
         min_text: g.s(MIN_TITLE),
@@ -115,7 +140,7 @@ fn plan<'a>(
     cur: &Cursor,
 ) -> Option<Planned<'a>> {
     let input = i.media.as_ref()?;
-    let s = sizes(g);
+    let s = sizes(g, input.volume);
     let title = place(measure, &input.title, style);
     let artist = input
         .artist
@@ -161,10 +186,47 @@ pub(super) fn with_tray(
     cur.floor += reserve;
     let tray = tray::items(i, g, cur, areas);
     cur.floor -= reserve;
-    let media = planned
+    let mut media = planned
         .and_then(|p| place_item(p, g, cur, areas))
         .unwrap_or_default();
+    // The divider stands between the item and the tray row (its chevron, which the row always keeps).
+    if let Some(boxes) = media.boxes.as_mut().filter(|_| tray.chevron.is_some()) {
+        boxes.divider = Some(divider(g, boxes.island.right));
+    }
     (tray, media)
+}
+
+/// The divider in the middle of the gap after an item that ends at `right`: a line of 1 px (at least), a share of the
+/// strip tall, centred vertically.
+fn divider(g: &Geo, right: i32) -> Rect {
+    let x = right + g.s(AFTER) / 2;
+    let h = (g.strip_h * DIVIDER_SHARE.0 / DIVIDER_SHARE.1)
+        .max(2)
+        .min(g.strip_h - 2 * g.plate_inset);
+    let top = (g.strip_h - h) / 2;
+    Rect {
+        left: x,
+        top,
+        right: x + g.s(1).max(1),
+        bottom: top + h,
+    }
+}
+
+/// The slider's plate at `left` (it takes `s.slider` of the row) and its track and knob.
+fn slider_boxes(g: &Geo, left: i32, s: &Sizes) -> SliderBoxes {
+    let plate = g.plate(left, left + s.slider);
+    let h = g.s(SLIDER_TRACK_H).max(2);
+    let top = (g.strip_h - h) / 2;
+    SliderBoxes {
+        plate,
+        track: Rect {
+            left: plate.left + s.pad,
+            top,
+            right: plate.right - s.pad,
+            bottom: top + h,
+        },
+        knob: g.s(SLIDER_KNOB).max(h + 2),
+    }
 }
 
 /// Takes the item's place at the inner end of the group and lays its parts out. `None`: the cursor had no room (the plan
@@ -216,6 +278,14 @@ fn place_item(
     let prev = all.then(|| button(Item::MediaPrev));
     let play = button(Item::MediaPlay);
     let next = all.then(|| button(Item::MediaNext));
+    let slider = fit.slider.then(|| {
+        let boxes = slider_boxes(g, boxes_left, &s);
+        areas.push(Area {
+            item: Item::MediaVolume,
+            rect: boxes.plate,
+        });
+        boxes
+    });
     let boxes = MediaBoxes {
         cover,
         cover_radius: g.s(COVER_RADIUS),
@@ -228,7 +298,9 @@ fn place_item(
             Glyph::MediaPlay
         },
         on: [input.prev, input.play, input.next],
+        slider,
         island: g.plate(left, left + fit.width),
+        divider: None,
     };
     Some(MediaPlaced {
         boxes: Some(boxes),

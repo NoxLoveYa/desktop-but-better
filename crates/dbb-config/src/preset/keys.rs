@@ -32,6 +32,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "top_bar.media",
     "top_bar.media_artist",
     "top_bar.media_cover",
+    "top_bar.media_volume",
     "dock.scale",
     "dock.height_px",
     "dock.icon_px",

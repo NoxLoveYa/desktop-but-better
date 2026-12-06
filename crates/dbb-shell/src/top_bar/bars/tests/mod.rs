@@ -5,6 +5,7 @@ use crate::msgs;
 mod media;
 mod motion;
 mod plates;
+mod slider;
 mod tray;
 mod wallpaper;
 
@@ -33,6 +34,9 @@ fn the_click_table() {
     // An icon's clicks are the app's: they are not in the table.
     assert_eq!(action(Left, Item::TrayIcon(0)), None);
     assert_eq!(action(Right, Item::TrayIcon(0)), None);
+    // The slider's presses and drags are not clicks: they set the volume, and a click on it does nothing else.
+    assert_eq!(action(Left, Item::MediaVolume), None);
+    assert_eq!(action(Right, Item::MediaVolume), None);
 }
 
 #[test]

@@ -15,10 +15,11 @@ fn song() -> MediaInputs {
         prev: true,
         play: true,
         next: true,
+        volume: false,
     }
 }
 
-fn with_media(width: i32) -> Inputs {
+pub(super) fn with_media(width: i32) -> Inputs {
     Inputs {
         window_w: width,
         media: Some(song()),
@@ -28,7 +29,7 @@ fn with_media(width: i32) -> Inputs {
 }
 
 /// How much of the item a frame keeps, from the most (5) to the least (0); -1: no item.
-fn level(f: &Frame) -> i32 {
+pub(super) fn level(f: &Frame) -> i32 {
     let Some(m) = &f.media else { return -1 };
     let cut = |l: &Label| l.style.max_width.is_some();
     match (&f.media_title, &f.media_artist) {

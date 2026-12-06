@@ -135,6 +135,13 @@ fn window_previews_on_hover_are_on_in_the_code_and_the_release_defaults() {
 }
 
 #[test]
+fn the_media_volume_slider_is_on_in_the_code_and_the_release_defaults() {
+    assert!(Settings::default().top_bar.media_volume);
+    assert!(release_defaults().top_bar.media_volume);
+    assert!(RELEASE_DEFAULTS_JSON.contains("\"media_volume\": true"));
+}
+
+#[test]
 fn the_code_defaults_are_not_the_release_defaults() {
     // The code defaults stay what a key missing from a user's file takes.
     let (code, release) = (Settings::default(), release_defaults());
