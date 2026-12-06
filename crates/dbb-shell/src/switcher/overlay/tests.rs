@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::apps::{icons::Notify, AppId};
+use crate::apps::{focus::Way, icons::Notify, AppId};
 use crate::switcher::keys::{VK_DELETE, VK_ESCAPE, VK_RETURN, VK_TAB};
 
 thread_local! {
@@ -22,7 +22,7 @@ fn hooks() -> Hooks {
     Hooks {
         activate: |h, e| {
             note(format!("activate {h} {e:?}"));
-            Way::Plain
+            Activated::of(Way::Plain)
         },
         close: |h| note(format!("close {h}")),
         end: |id| note(format!("end {id}")),

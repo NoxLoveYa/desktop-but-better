@@ -34,6 +34,8 @@ pub struct Trace {
     /// The tick of the hook's `Commit` (Alt's release), when one arrived.
     pub commit_tick: Option<u32>,
     pub end: Option<End>,
+    /// What each step of the raise did (`glass_window::Raise::describe`, plus the retry); empty when nothing was raised.
+    pub raise: String,
 }
 
 impl Trace {
@@ -54,8 +56,13 @@ impl Trace {
                 way,
             }) => {
                 let way = way.map_or("-".to_string(), |w| format!("{w:?}"));
+                let steps = if self.raise.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", self.raise)
+                };
                 format!(
-                    "switched to {hwnd:#x} (entry {}/{}), {how:?}, activation {way}",
+                    "switched to {hwnd:#x} (entry {}/{}), {how:?}, activation {way}{steps}",
                     index + 1,
                     self.windows
                 )

@@ -87,6 +87,8 @@ pub const TIMER_WORK_AREA: usize = 9;
 /// The end of a media grace (`media::select::GRACE_MS`): the shown session left, or its title went empty. A one-shot, armed
 /// only at that moment.
 pub const TIMER_MEDIA_GRACE: usize = 10;
+/// The one retry of an Alt+Tab switch the system refused (`apps::focus::RETRY_MS` after it): a one-shot, killed when it runs.
+pub const TIMER_ACTIVATE_RETRY: usize = 11;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 

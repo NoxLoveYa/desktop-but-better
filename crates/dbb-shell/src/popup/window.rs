@@ -15,7 +15,7 @@ use windows::Win32::{
         WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
         WM_ERASEBKGND, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
         WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE,
+        WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WS_EX_NOACTIVATE,
     },
 };
 
@@ -23,7 +23,7 @@ use super::{
     control::release,
     dispatch::{dispatch_from, hwnd},
     handle::forget_messages_of,
-    input::{button_event, key_event, Keyed},
+    input::{button_event, key_event, syscommand_swallowed, Keyed},
     options::{refraction_setting, takes_alt_keys},
     pool, screen, CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
     SPI_SETWORKAREA, TIMER_ID, WM_MOUSELEAVE,
@@ -273,6 +273,10 @@ fn pointer_message(window: HWND, from: isize, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 /// The keyboard and the timer. `None`: not one of them.
 fn key_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
+    if msg == WM_SYSCOMMAND && syscommand_swallowed(wp.0, takes_alt_keys(from)) {
+        // Never into menu mode, whichever way the key message reached `DefWindowProc` (Alt, F10, Alt+Space).
+        return Some(LRESULT(0));
+    }
     if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from)) {
         if let Keyed::Event(event) = keyed {
             dispatch_from(from, Raw::Event(event));

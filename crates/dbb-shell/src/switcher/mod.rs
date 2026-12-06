@@ -5,7 +5,6 @@
 //! * [`session`]: the selection and what each input does to it. Pure.
 //! * [`overlay`]: the `popup::Content` that shows the cards and carries out the session's decisions.
 //! * [`keys`]: the machine (key events in, swallow and a post to the UI out), the post encoding. Pure.
-//! * [`monitor`]: which windows belong to the monitor the switcher opens on. Pure.
 //! * [`trace`]: the one log line of a session.
 //! * [`rules`]: what to do to the hook to match the wish, when a WinEvent means Windows' switcher ran, raw event to
 //!   machine input. Pure.
@@ -20,7 +19,6 @@
 mod hook;
 mod keys;
 mod life;
-pub mod monitor;
 pub mod overlay;
 #[cfg(test)]
 mod replay;

@@ -17,6 +17,16 @@ pub const SWITCHER_CLASSES: &[&str] = &["XamlExplorerHostIslandWindow"];
 const LLKHF_ALTDOWN: u32 = 0x20;
 const LLKHF_UP: u32 = 0x80;
 
+/// `LLKHF_INJECTED` of `KBDLLHOOKSTRUCT::flags`.
+const LLKHF_INJECTED: u32 = 0x10;
+/// `dwExtraInfo` of the keys the hook sends itself ("DBMK"): the machine skips these and only these.
+pub const MASK_TAG: usize = 0x4442_4D4B;
+
+/// Whether an event is the hook's own mask key: injected, and carrying [`MASK_TAG`].
+pub fn is_own_key(flags: u32, extra: usize) -> bool {
+    flags & LLKHF_INJECTED != 0 && extra == MASK_TAG
+}
+
 /// What the thread does to its keyboard hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -65,6 +75,7 @@ pub fn key_of(vk: u32, flags: u32, time: u32, mods: (bool, bool, bool)) -> Key {
         ctrl: mods.1,
         win: mods.2,
         now: time,
+        injected: false,
     }
 }
 

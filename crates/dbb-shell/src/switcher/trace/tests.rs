@@ -33,6 +33,28 @@ fn a_quick_tap_line_says_who_was_switched_to_and_how_long_the_tap_took() {
 }
 
 #[test]
+fn a_refused_raise_puts_its_steps_in_the_line() {
+    let mut t = trace();
+    t.raise = "front before 0x5 pid 9 (ours); plain refused (error 0)".into();
+    t.end = Some(End::Switched {
+        hwnd: 0x20,
+        index: 1,
+        how: Activation::Held,
+        way: Some(Way::Failed),
+    });
+    let line = t.line(CloseReason::Content);
+    assert!(
+        line.contains(
+            "activation Failed [front before 0x5 pid 9 (ours); plain refused (error 0)]; front"
+        ),
+        "{line}"
+    );
+    // A switch that called nothing has no steps to show.
+    t.raise.clear();
+    assert!(!t.line(CloseReason::Content).contains('['));
+}
+
+#[test]
 fn a_session_that_ended_without_the_hook_says_so() {
     let line = trace().line(CloseReason::Dismissed);
     assert!(line.contains("closed without a switch"), "{line}");

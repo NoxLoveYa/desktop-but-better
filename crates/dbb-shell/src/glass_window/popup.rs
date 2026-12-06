@@ -15,15 +15,12 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::HWND,
-        System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                BringWindowToTop, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW,
-                GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow,
-                SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, LWA_ALPHA,
-                SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                DestroyWindow, GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                ShowWindow, GWL_EXSTYLE, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -31,113 +28,27 @@ use windows::{
 
 use super::{
     native::{self, default_proc, Pair, WndProc},
+    raise::{acquire, Way},
     GlassWindow,
 };
-
-/// How [`take_foreground`] got the foreground.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Way {
-    /// `SetForegroundWindow` was enough: our process had the last input.
-    Plain,
-    /// It needed our thread to share the input state of the foreground thread for the call.
-    Attached,
-    /// Neither worked: the keyboard will not reach the window.
-    Failed,
-}
-
-/// `true` when the call has to be made from the foreground thread's input state: there is another thread in front.
-fn needs_attach(foreground_thread: u32, our_thread: u32) -> bool {
-    foreground_thread != 0 && foreground_thread != our_thread
-}
-
-fn is_foreground(h: HWND) -> bool {
-    // SAFETY: a plain call.
-    let front = unsafe { GetForegroundWindow() };
-    front == h
-}
-
-fn set_foreground(h: HWND) -> bool {
-    // SAFETY: a plain call with a handle by value (ours, or another app's: a stale handle fails).
-    unsafe {
-        let _ = SetForegroundWindow(h);
-    }
-    is_foreground(h)
-}
 
 /// Makes `h` (one of our visible, activatable windows) the foreground window and gives it the keyboard focus.
 ///
 /// Windows only lets a process take the foreground when it received the last input event (the user's click on one
 /// of our bars is that event), or when it already is the foreground process; any other call is turned into a flashing
-/// taskbar button. 1. The plain call, made at once, while the click is still the last input. 2. When that is refused
-/// (another process got input in between, or the foreground lock is held), the last resort documented for the
-/// restriction: join the input state of the foreground thread with `AttachThreadInput` for the length of one
-/// `SetForegroundWindow` call, so that the system sees the request from the thread that owns the foreground.
-/// The result is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
+/// taskbar button. The steps are those of [`super::raise`]: the plain call, made at once, then the attach fallback
+/// documented for the restriction. The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
+/// reports success for some refusals.
 pub fn take_foreground(h: HWND) -> Way {
-    let way = acquire(h, true);
-    if way != Way::Failed {
+    let raise = acquire(h, true);
+    if raise.way != Way::Failed {
         // SAFETY: a plain call on our own window, which is now the active one.
         unsafe {
             let _ = SetFocus(Some(h));
         }
     }
-    log::debug!("popup foreground: {way:?}");
-    way
-}
-
-/// Brings `h`, a window of **another app** (a launched app's new window), to the front. As [`take_foreground`] but
-/// without the keyboard focus, which only the window's own thread may set. `attach`: the fallback may borrow the
-/// foreground thread's input state; the caller passes `false` when the user has given input elsewhere since the click
-/// that entitles us (Windows then flashes the taskbar button instead of pulling the app in front of what they type in).
-pub fn raise_foreground(h: HWND, attach: bool) -> Way {
-    let way = acquire(h, attach);
-    log::debug!(
-        "app window {:#x} to the front: {way:?} (attach allowed: {attach})",
-        h.0 as isize
-    );
-    way
-}
-
-fn acquire(h: HWND, attach: bool) -> Way {
-    if set_foreground(h) {
-        Way::Plain
-    } else if attach {
-        attach_and_set(h)
-    } else {
-        Way::Failed
-    }
-}
-
-fn attach_and_set(h: HWND) -> Way {
-    // SAFETY: plain calls; the attachment is undone before returning, whatever the result.
-    unsafe {
-        let ours = GetCurrentThreadId();
-        let front = GetForegroundWindow();
-        // A hung foreground window never reads its input queue: attaching to its thread would stall ours with it.
-        if !front.0.is_null() && IsHungAppWindow(front).as_bool() {
-            return Way::Failed;
-        }
-        // The same for the window to raise (a launched app that is still starting): the raise would wait on its thread.
-        if IsHungAppWindow(h).as_bool() {
-            return Way::Failed;
-        }
-        let theirs = if front.0.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(front, None)
-        };
-        if !needs_attach(theirs, ours) || !AttachThreadInput(ours, theirs, true).as_bool() {
-            return Way::Failed;
-        }
-        let _ = BringWindowToTop(h);
-        let taken = set_foreground(h);
-        let _ = AttachThreadInput(ours, theirs, false);
-        if taken {
-            Way::Attached
-        } else {
-            Way::Failed
-        }
-    }
+    log::debug!("popup foreground: {:?}: {}", raise.way, raise.describe());
+    raise.way
 }
 
 /// The class of the visible window of every popup: composition only, never activates.
@@ -263,6 +174,3 @@ impl GlassWindow {
         self.set_refraction_hidden(true);
     }
 }
-
-#[cfg(test)]
-mod tests;

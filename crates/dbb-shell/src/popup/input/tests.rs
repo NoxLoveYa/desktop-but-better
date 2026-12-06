@@ -131,6 +131,22 @@ fn with_the_alt_option_alt_keys_reach_the_content_and_never_the_system() {
 }
 
 #[test]
+fn the_menu_command_never_reaches_the_system_for_a_content_that_takes_the_alt_keys() {
+    // SC_KEYMENU, with the low four bits the system sets (the way it was started: Alt, F10, Alt+Space).
+    for wp in [0xF100, 0xF101, 0xF10F] {
+        assert!(syscommand_swallowed(wp, true), "{wp:#x}");
+        assert!(
+            !syscommand_swallowed(wp, false),
+            "{wp:#x} without the option"
+        );
+    }
+    // Close, move, size, the screen saver and the system menu's other commands are not touched.
+    for wp in [0xF060, 0xF010, 0xF000, 0xF140, 0xF020, 0xF0F0] {
+        assert!(!syscommand_swallowed(wp, true), "{wp:#x}");
+    }
+}
+
+#[test]
 fn alt_f4_still_closes_a_popup_that_takes_the_alt_keys() {
     assert_eq!(key_event(WM_SYSKEYDOWN, VK_F4, true), None);
 }

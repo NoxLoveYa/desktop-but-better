@@ -28,7 +28,7 @@ use super::keys::Cmd;
 use super::session::{Input, Outcome, Session};
 use super::trace::{End, Trace};
 use crate::apps::{
-    focus::{Entitlement, Way},
+    focus::{Activated, Entitlement},
     icons::IconCache,
     launch::Target,
     Hwnd, SwitchEntry,
@@ -92,8 +92,8 @@ fn take_list() -> Option<Vec<SwitchEntry>> {
 /// What the overlay does outside itself; the tests put their own.
 #[derive(Clone, Copy)]
 pub struct Hooks {
-    /// Brings a window to the front; how it went.
-    pub activate: fn(Hwnd, Entitlement) -> Way,
+    /// Brings a window to the front; how it went, step by step.
+    pub activate: fn(Hwnd, Entitlement) -> Activated,
     /// Asks a window to close.
     pub close: fn(Hwnd),
     /// The session is over (the hook's `ended`).
@@ -107,13 +107,18 @@ pub struct Hooks {
 impl Hooks {
     pub fn real() -> Self {
         Self {
-            activate: crate::apps::focus::bring_to_front,
+            activate: bring_to_front,
             close: crate::apps::focus::close,
             end: super::end,
             shift_down: popup::shift_down,
             take_list,
         }
     }
+}
+
+/// The switch itself: a refused raise is tried once more from a one-shot timer, after the overlay is gone.
+fn bring_to_front(hwnd: Hwnd, how: Entitlement) -> Activated {
+    crate::apps::focus::bring_to_front_with(hwnd, how, true)
 }
 
 /// How a switch to a window is made.
@@ -268,12 +273,14 @@ impl Overlay {
         let found = self.entries.iter().position(|e| e.hwnd == hwnd);
         let minimized = found.is_some_and(|i| self.entries[i].minimized);
         let how = activation(hwnd, self.session.origin_front(), minimized, self.fg_taken);
-        let way = match how {
+        let activated = match how {
             Activation::Nothing => None,
             Activation::Held => Some((self.hooks.activate)(hwnd, Entitlement::Foreground)),
             Activation::Click => Some((self.hooks.activate)(hwnd, Entitlement::click_now())),
         };
-        self.gives_foreground = way.is_some();
+        self.gives_foreground = activated.is_some();
+        let way = activated.as_ref().map(|a| a.way);
+        self.trace.raise = activated.map(|a| a.detail).unwrap_or_default();
         self.trace.end = Some(End::Switched {
             hwnd,
             index: found.unwrap_or(0),
