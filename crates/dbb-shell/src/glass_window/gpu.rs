@@ -1587,6 +1587,40 @@ mod tests {
     }
 
     #[test]
+    fn the_flat_strips_corner_pixels_are_those_of_its_interior() {
+        // The owner's bar (scale 0.75: 28 px high, refraction, strip and a plate): the strip's own glass leaves no bright
+        // or seamed pixel at a corner. A white square seen there came from the backdrop (a window in the mirror), not
+        // from the strip.
+        const W: [u32; 2] = [2560, 28];
+        for plate in [false, true] {
+            let Some(mut rig) = rig_sized(W, Some(32)) else { return };
+            rig.content.set_piece(0, RectF { x: 0.0, y: 0.0, w: W[0] as f32, h: W[1] as f32 }, 0.0);
+            rig.content.set_piece_flat(0, true);
+            rig.content.set_piece_reads_backdrop(0, true);
+            if plate {
+                rig.content.set_piece(1, RectF { x: 1200.0, y: 2.0, w: 120.0, h: 24.0 }, 12.0);
+                rig.content.set_piece_reads_backdrop(1, true);
+            }
+            assert!(rig.owed());
+            let target = rig.gpu.target("probe layer", W[0], W[1]);
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut enc = rig.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            rig.scene.encode_layer(&mut enc, &view, None);
+            rig.gpu.queue.submit([enc.finish()]);
+            let px = rig.gpu.read_rgba8(&target);
+            let at = |x: u32, y: u32| {
+                let i = ((y * W[0] + x) * 4) as usize;
+                [px[i], px[i + 1], px[i + 2], px[i + 3]]
+            };
+            let inner = at(100, 14);
+            assert_eq!(inner[3], 255, "plate {plate}: the strip is opaque");
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (8, 8), (W[0] - 1, 0), (0, W[1] - 1), (W[0] - 1, W[1] - 1), (100, 0), (100, W[1] - 1)] {
+                assert_eq!(at(x, y), inner, "plate {plate}: corner pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn a_dropped_piece_leaves_the_scene() {
         let Some(mut rig) = rig() else { return };
         rig.content.set_piece(0, rect(6.0, 220.0), 16.0);
