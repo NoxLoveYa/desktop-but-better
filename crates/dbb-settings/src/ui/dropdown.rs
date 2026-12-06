@@ -82,31 +82,9 @@ fn popup_pos(button: Rect, size: egui::Vec2, limit: Rect) -> egui::Pos2 {
     egui::pos2(x, y)
 }
 
-/// The button and, while open, the list. Returns the index of the row picked this frame. `force_open` opens the list
-/// (the `--open-dropdown` dev switch).
-pub fn show(
-    ui: &mut Ui,
-    pal: &Palette,
-    key: &str,
-    width: f32,
-    current: &str,
-    items: &[Item],
-    force_open: bool,
-) -> Option<usize> {
-    let id = ui.make_persistent_id(("dropdown", key));
-    let ctx = ui.ctx().clone();
-    let enabled = ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, BUTTON_H), Sense::click());
-    let response = if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    };
-    let mut st: State = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    let was_open = st.open;
-    let mut picked = None;
-
-    let (down, up, enter, esc) = if was_open {
+/// The keys the list takes while it is open: down, up, enter or space, escape.
+fn read_keys(ui: &mut Ui, was_open: bool) -> (bool, bool, bool, bool) {
+    if was_open {
         ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -118,63 +96,85 @@ pub fn show(
         })
     } else {
         (false, false, false, false)
-    };
-    let items_ok = !items.is_empty();
-    if was_open && items_ok {
-        st.hot = st.hot.min(items.len() - 1);
-        if down {
-            st.hot = next_enabled(items, st.hot, 1);
-        }
-        if up {
-            st.hot = next_enabled(items, st.hot, -1);
-        }
-        if enter && items[st.hot].enabled {
-            picked = Some(st.hot);
-        }
     }
-    if enabled && items_ok {
-        // A click on the button toggles it (a key press that picked a row must not close and reopen it).
-        if response.clicked() && !enter {
-            st.open = !st.open;
-            if st.open {
-                st.hot = start_row(items);
-            }
-        }
-        if !was_open
-            && response.has_focus()
-            && ctx.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp))
-        {
-            st.open = true;
-            st.hot = start_row(items);
-        }
-        if force_open && !st.open {
-            st.open = true;
-            st.hot = start_row(items);
-        }
-    }
-    if st.open {
-        // Keep the arrow keys and Escape for the list while it is open.
-        response.request_focus();
-        ctx.memory_mut(|m| {
-            m.set_focus_lock_filter(
-                response.id,
-                egui::EventFilter {
-                    tab: false,
-                    horizontal_arrows: false,
-                    vertical_arrows: true,
-                    escape: true,
-                },
-            )
-        });
-    }
-    if esc || picked.is_some() {
-        st.open = false;
-    }
+}
 
-    // The button.
+/// The keyboard moves the hot row; enter on an enabled row picks it.
+fn step_keys(items: &[Item], st: &mut State, down: bool, up: bool, enter: bool) -> Option<usize> {
+    let mut picked = None;
+    st.hot = st.hot.min(items.len() - 1);
+    if down {
+        st.hot = next_enabled(items, st.hot, 1);
+    }
+    if up {
+        st.hot = next_enabled(items, st.hot, -1);
+    }
+    if enter && items[st.hot].enabled {
+        picked = Some(st.hot);
+    }
+    picked
+}
+
+/// A click, an arrow key on the focused button or the dev switch opens (or toggles) the list.
+fn step_open(
+    ctx: &egui::Context,
+    response: &egui::Response,
+    items: &[Item],
+    st: &mut State,
+    was_open: bool,
+    enter: bool,
+    force_open: bool,
+) {
+    // A click on the button toggles it (a key press that picked a row must not close and reopen it).
+    if response.clicked() && !enter {
+        st.open = !st.open;
+        if st.open {
+            st.hot = start_row(items);
+        }
+    }
+    if !was_open
+        && response.has_focus()
+        && ctx.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp))
+    {
+        st.open = true;
+        st.hot = start_row(items);
+    }
+    if force_open && !st.open {
+        st.open = true;
+        st.hot = start_row(items);
+    }
+}
+
+/// Keeps the arrow keys and Escape for the list while it is open.
+fn lock_focus(ctx: &egui::Context, response: &egui::Response) {
+    // Keep the arrow keys and Escape for the list while it is open.
+    response.request_focus();
+    ctx.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            response.id,
+            egui::EventFilter {
+                tab: false,
+                horizontal_arrows: false,
+                vertical_arrows: true,
+                escape: true,
+            },
+        )
+    });
+}
+
+/// The button: the pill, the current value, the chevron and the focus ring.
+fn paint_button(
+    ui: &mut Ui,
+    pal: &Palette,
+    rect: Rect,
+    response: &egui::Response,
+    open: bool,
+    current: &str,
+    enabled: bool,
+) {
     let fill = if !enabled {
         pal.control.gamma_multiply(0.5)
-    } else if st.open {
+    } else if open {
         pal.control_active
     } else if response.hovered() {
         pal.control_hover
@@ -206,7 +206,7 @@ pub fn show(
         12.0,
         ink.gamma_multiply(0.75),
     );
-    if response.has_focus() && !st.open {
+    if response.has_focus() && !open {
         ui.painter().rect_stroke(
             rect.expand(2.0),
             CornerRadius::same(BUTTON_RADIUS + 2),
@@ -214,11 +214,33 @@ pub fn show(
             StrokeKind::Outside,
         );
     }
+}
 
-    // The list. It is drawn while open and during the fade-out that follows.
-    let t = ctx.animate_bool_with_time(id.with("fade"), st.open, FADE);
-    if t > 0.0 && items_ok {
-        let galleys: Vec<_> = items
+/// What the open list needs to paint and to read the pointer.
+struct Dropdown<'a> {
+    id: egui::Id,
+    pal: &'a Palette,
+    /// The button the list hangs from, and its widget id.
+    button: Rect,
+    button_id: egui::Id,
+    width: f32,
+    items: &'a [Item],
+}
+
+/// Where the popup is and how the pointer treats it this frame.
+struct Plate {
+    rect: Rect,
+    size: egui::Vec2,
+    moved: bool,
+    live: bool,
+}
+
+impl Dropdown<'_> {
+    /// The list: the plate and its rows, fading in and out. The row clicked this frame.
+    fn paint(&self, ui: &mut Ui, ctx: &egui::Context, t: f32, st: &mut State) -> Option<usize> {
+        let pal = self.pal;
+        let galleys: Vec<_> = self
+            .items
             .iter()
             .map(|it| {
                 let color = if it.enabled { pal.text } else { pal.weak };
@@ -228,90 +250,187 @@ pub fn show(
             .collect();
         let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
         let size = egui::vec2(
-            width.max(widest + ROW_PAD_L + CHECK_COL + ROW_PAD_R + 2.0 * INSET),
-            items.len() as f32 * ROW_H + 2.0 * INSET,
+            self.width
+                .max(widest + ROW_PAD_L + CHECK_COL + ROW_PAD_R + 2.0 * INSET),
+            self.items.len() as f32 * ROW_H + 2.0 * INSET,
         );
-        let pos = popup_pos(rect, size, ctx.content_rect().shrink(POPUP_EDGE));
+        let pos = popup_pos(self.button, size, ctx.content_rect().shrink(POPUP_EDGE));
         let live = st.open;
-        Area::new(id.with("popup"))
+        Area::new(self.id.with("popup"))
             .order(Order::Foreground)
             .fixed_pos(pos)
             .constrain(false)
             .interactable(live)
-            .show(&ctx, |ui| {
+            .show(ctx, |ui| {
                 ui.set_opacity(t);
-                // The area snaps its position to the pixel grid: paint where it really is.
-                let (popup, _) = ui.allocate_exact_size(size, Sense::hover());
-                let strength = if pal.dark { 0.5 } else { 0.22 };
-                shadow::paint(ui.painter(), popup, f32::from(POPUP_RADIUS), 16.0, strength);
-                ui.painter()
-                    .rect_filled(popup, CornerRadius::same(POPUP_RADIUS), pal.menu_fill);
-                ui.painter().rect_stroke(
-                    popup,
-                    CornerRadius::same(POPUP_RADIUS),
-                    Stroke::new(1.0, pal.menu_border),
-                    StrokeKind::Inside,
-                );
-                let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
-                for (i, (item, galley)) in items.iter().zip(galleys).enumerate() {
-                    let row = Rect::from_min_size(
-                        popup.min + egui::vec2(INSET, INSET + i as f32 * ROW_H),
-                        egui::vec2(size.x - 2.0 * INSET, ROW_H),
-                    );
-                    let sense = if live && item.enabled {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    };
-                    let r = ui.interact(row, id.with(("row", i)), sense);
-                    if live && item.enabled {
-                        if r.hovered() && moved {
-                            st.hot = i;
-                        }
-                        if r.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if r.clicked() {
-                            picked = Some(i);
-                        }
-                    }
-                    if live && st.hot == i && item.enabled {
-                        ui.painter().rect_filled(
-                            row,
-                            CornerRadius::same(ROW_RADIUS),
-                            pal.menu_hover,
-                        );
-                    }
-                    let ink = if item.enabled { pal.text } else { pal.weak };
-                    if item.selected {
-                        icons::paint(
-                            ui,
-                            Glyph::Check,
-                            egui::pos2(row.left() + ROW_PAD_L + 7.0, row.center().y),
-                            14.0,
-                            ink,
-                        );
-                    }
-                    let text_pos = egui::pos2(
-                        row.left() + ROW_PAD_L + CHECK_COL,
-                        row.center().y - galley.size().y / 2.0,
-                    );
-                    ui.painter().galley(text_pos, galley, ink);
-                }
-                // A press outside both the list and the button closes it.
-                if live {
-                    let outside = ui.input(|i| {
-                        i.pointer
-                            .any_pressed()
-                            .then(|| i.pointer.interact_pos())
-                            .flatten()
-                    });
-                    if outside.is_some_and(|p| !popup.contains(p) && !rect.contains(p)) {
-                        st.open = false;
-                        ui.ctx().memory_mut(|m| m.surrender_focus(response.id));
-                    }
-                }
+                self.paint_popup(ui, size, live, galleys, st)
+            })
+            .inner
+    }
+
+    /// The plate, its rows and the press outside that closes the list.
+    fn paint_popup(
+        &self,
+        ui: &mut Ui,
+        size: egui::Vec2,
+        live: bool,
+        galleys: Vec<std::sync::Arc<egui::Galley>>,
+        st: &mut State,
+    ) -> Option<usize> {
+        let pal = self.pal;
+        let mut picked = None;
+        // The area snaps its position to the pixel grid: paint where it really is.
+        let (popup, _) = ui.allocate_exact_size(size, Sense::hover());
+        let strength = if pal.dark { 0.5 } else { 0.22 };
+        shadow::paint(ui.painter(), popup, f32::from(POPUP_RADIUS), 16.0, strength);
+        ui.painter()
+            .rect_filled(popup, CornerRadius::same(POPUP_RADIUS), pal.menu_fill);
+        ui.painter().rect_stroke(
+            popup,
+            CornerRadius::same(POPUP_RADIUS),
+            Stroke::new(1.0, pal.menu_border),
+            StrokeKind::Inside,
+        );
+        let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let plate = Plate {
+            rect: popup,
+            size,
+            moved,
+            live,
+        };
+        for (i, (item, galley)) in self.items.iter().zip(galleys).enumerate() {
+            if let Some(row) = self.paint_row(ui, &plate, i, item, galley, st) {
+                picked = Some(row);
+            }
+        }
+        // A press outside both the list and the button closes it.
+        if live {
+            let outside = ui.input(|i| {
+                i.pointer
+                    .any_pressed()
+                    .then(|| i.pointer.interact_pos())
+                    .flatten()
             });
+            if outside.is_some_and(|p| !popup.contains(p) && !self.button.contains(p)) {
+                st.open = false;
+                ui.ctx().memory_mut(|m| m.surrender_focus(self.button_id));
+            }
+        }
+        picked
+    }
+
+    /// One row: its hit area, hover, check mark and label. `Some(i)` when it was clicked.
+    fn paint_row(
+        &self,
+        ui: &mut Ui,
+        plate: &Plate,
+        i: usize,
+        item: &Item,
+        galley: std::sync::Arc<egui::Galley>,
+        st: &mut State,
+    ) -> Option<usize> {
+        let pal = self.pal;
+        let (popup, size, moved, live) = (plate.rect, plate.size, plate.moved, plate.live);
+        let mut picked = None;
+        let row = Rect::from_min_size(
+            popup.min + egui::vec2(INSET, INSET + i as f32 * ROW_H),
+            egui::vec2(size.x - 2.0 * INSET, ROW_H),
+        );
+        let sense = if live && item.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let r = ui.interact(row, self.id.with(("row", i)), sense);
+        if live && item.enabled {
+            if r.hovered() && moved {
+                st.hot = i;
+            }
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                picked = Some(i);
+            }
+        }
+        if live && st.hot == i && item.enabled {
+            ui.painter()
+                .rect_filled(row, CornerRadius::same(ROW_RADIUS), pal.menu_hover);
+        }
+        let ink = if item.enabled { pal.text } else { pal.weak };
+        if item.selected {
+            icons::paint(
+                ui,
+                Glyph::Check,
+                egui::pos2(row.left() + ROW_PAD_L + 7.0, row.center().y),
+                14.0,
+                ink,
+            );
+        }
+        let text_pos = egui::pos2(
+            row.left() + ROW_PAD_L + CHECK_COL,
+            row.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(text_pos, galley, ink);
+        picked
+    }
+}
+
+/// The button and, while open, the list. Returns the index of the row picked this frame. `force_open` opens the list
+/// (the `--open-dropdown` dev switch).
+pub fn show(
+    ui: &mut Ui,
+    pal: &Palette,
+    key: &str,
+    width: f32,
+    current: &str,
+    items: &[Item],
+    force_open: bool,
+) -> Option<usize> {
+    let id = ui.make_persistent_id(("dropdown", key));
+    let ctx = ui.ctx().clone();
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, BUTTON_H), Sense::click());
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let mut st: State = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let was_open = st.open;
+    let mut picked = None;
+
+    let (down, up, enter, esc) = read_keys(ui, was_open);
+    let items_ok = !items.is_empty();
+    if was_open && items_ok {
+        picked = step_keys(items, &mut st, down, up, enter);
+    }
+    if enabled && items_ok {
+        step_open(&ctx, &response, items, &mut st, was_open, enter, force_open);
+    }
+    if st.open {
+        lock_focus(&ctx, &response);
+    }
+    if esc || picked.is_some() {
+        st.open = false;
+    }
+
+    paint_button(ui, pal, rect, &response, st.open, current, enabled);
+
+    // The list. It is drawn while open and during the fade-out that follows.
+    let t = ctx.animate_bool_with_time(id.with("fade"), st.open, FADE);
+    if t > 0.0 && items_ok {
+        let list = Dropdown {
+            id,
+            pal,
+            button: rect,
+            button_id: response.id,
+            width,
+            items,
+        };
+        if let Some(i) = list.paint(ui, &ctx, t, &mut st) {
+            picked = Some(i);
+        }
         if picked.is_some() {
             st.open = false;
             ctx.memory_mut(|m| m.surrender_focus(response.id));
