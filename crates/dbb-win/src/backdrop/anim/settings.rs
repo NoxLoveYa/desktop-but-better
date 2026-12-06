@@ -201,9 +201,18 @@ impl AnimOptions {
     }
 }
 
-/// The compositor frame of a display with `refresh_hz` (0 counts as 1 Hz: no division by zero).
+/// The refresh rate assumed when the system does not say.
+const UNKNOWN_REFRESH_HZ: u32 = 60;
+
+/// The compositor frame of a display with `refresh_hz`. 0 and 1 are the "hardware default" some RDP and virtual
+/// displays report: unknown, so 60 Hz (a 1 Hz frame would put the post delay at 500 ms).
 pub fn frame_ms(refresh_hz: u32) -> f64 {
-    1000.0 / f64::from(refresh_hz.max(1))
+    let hz = if refresh_hz <= 1 {
+        UNKNOWN_REFRESH_HZ
+    } else {
+        refresh_hz
+    };
+    1000.0 / f64::from(hz)
 }
 
 /// The two animation switches of the user's settings, read (never written). `None`: the query

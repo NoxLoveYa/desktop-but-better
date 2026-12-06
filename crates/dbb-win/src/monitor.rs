@@ -27,7 +27,7 @@ pub struct MonitorInfo {
     pub w: u32,
     /// Height in physical pixels.
     pub h: u32,
-    /// Current refresh rate in Hz (0 when the system does not say).
+    /// Current refresh rate in Hz (0 when the system does not say, or says 0 or 1: "hardware default").
     pub refresh_hz: u32,
 }
 
@@ -61,6 +61,16 @@ pub fn secondary_monitor() -> Option<MonitorInfo> {
     all.into_iter()
         .filter(|&m| m != primary)
         .find_map(|m| monitor_info(HMONITOR(m as *mut c_void)))
+}
+
+/// `dmDisplayFrequency` as a refresh rate: 0 and 1 mean "hardware default" (some RDP and virtual displays), so
+/// they count as unknown (0), not as a 1 Hz display.
+fn known_refresh(dm_display_frequency: u32) -> u32 {
+    if dm_display_frequency <= 1 {
+        0
+    } else {
+        dm_display_frequency
+    }
 }
 
 /// The rectangle of `monitor`, or `None` when the system does not know the handle.
@@ -99,7 +109,7 @@ pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {
     }
     .as_bool()
     {
-        mode.dmDisplayFrequency
+        known_refresh(mode.dmDisplayFrequency)
     } else {
         0
     };

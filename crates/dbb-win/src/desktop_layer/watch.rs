@@ -143,7 +143,8 @@ fn run(callback: Callback, ready: std::sync::mpsc::Sender<Result<u32, String>>) 
     let mut msg = MSG::default();
     // SAFETY: the loop of this thread's one window; `GetMessageW` sleeps until a message comes.
     unsafe {
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        // `-1` (an error) must end the loop too, which `as_bool` would not.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

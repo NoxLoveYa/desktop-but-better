@@ -2,45 +2,20 @@
 
 use std::sync::atomic::Ordering;
 
-use windows::{
-    core::{s, w},
-    Win32::{
-        Foundation::{HANDLE, HWND, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::{
-            LibraryLoader::{GetProcAddress, LoadLibraryW},
-            Threading::{
-                GetCurrentThread, SetThreadPriority, SetWaitableTimer, WaitForMultipleObjects,
-                WaitForSingleObject, INFINITE, THREAD_PRIORITY_HIGHEST,
-            },
-        },
-        UI::WindowsAndMessaging::PostMessageW,
+use windows::Win32::{
+    Foundation::{HANDLE, HWND, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{
+        GetCurrentThread, SetThreadPriority, WaitForSingleObject, INFINITE, THREAD_PRIORITY_HIGHEST,
     },
+    UI::WindowsAndMessaging::PostMessageW,
 };
 
 use super::{ack_state, post_delay_100ns, AckState, Pacer, Shared, ACK_TIMEOUT};
-use crate::clock::qpc_100ns;
+use crate::{
+    clock::qpc_100ns,
+    compositor_wait::{compositor_clock_wait, wait_delay, WaitForCompositorClock},
+};
 use std::sync::Arc;
-
-/// `DCompositionWaitForCompositorClock(count, handles, timeout_ms)`: `WAIT_OBJECT_0 + index` when one of
-/// `handles` is signalled, `WAIT_OBJECT_0 + count` when the compositor clock ticks, `WAIT_TIMEOUT`.
-pub(super) type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
-
-/// Looked up once at run time: an import would keep the program from starting on a Windows without it.
-pub(super) fn compositor_clock_wait() -> Option<WaitForCompositorClock> {
-    static FUNCTION: std::sync::OnceLock<Option<WaitForCompositorClock>> =
-        std::sync::OnceLock::new();
-    *FUNCTION.get_or_init(|| {
-        // SAFETY: plain calls with constant strings; the library stays loaded for the process.
-        let lib = unsafe { LoadLibraryW(w!("dcomp.dll")) }.ok()?;
-        let address = unsafe { GetProcAddress(lib, s!("DCompositionWaitForCompositorClock")) }?;
-        // SAFETY: the exported function has this signature (dcomp.h).
-        Some(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(
-                address,
-            )
-        })
-    })
-}
 
 pub(super) struct ThreadContext {
     pub(super) shared: Arc<Shared>,
@@ -49,19 +24,6 @@ pub(super) struct ThreadContext {
     pub(super) hwnd: isize,
     pub(super) message: u32,
     pub(super) delay_frames: f64,
-}
-
-/// Waits `delay` (100 ns) on `timer`, or until `event` is signalled; `true` when the delay elapsed,
-/// `false` when the event fired (a state change: the caller looks at its flags again).
-fn wait_delay(event: HANDLE, timer: HANDLE, delay: i64) -> bool {
-    // A negative due time is relative.
-    // SAFETY: both handles are live for the clock thread's life.
-    if unsafe { SetWaitableTimer(timer, &-delay.max(1), 0, None, None, false) }.is_err() {
-        return true;
-    }
-    // SAFETY: as above.
-    let result = unsafe { WaitForMultipleObjects(&[timer, event], false, INFINITE) };
-    result.0 == WAIT_OBJECT_0.0
 }
 
 /// The clock thread: parked while no animation runs, else one tick and one posted frame per compositor frame.

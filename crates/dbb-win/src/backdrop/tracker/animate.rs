@@ -9,9 +9,9 @@ use super::super::{
         curves::curves_for, eligibility::animates, probe::LandingRecord, Animation,
         Kind as AnimKind,
     },
-    geometry::{Margin, Rect},
-    thumbs::Posing,
-    windows_set::{frame_bounds, reach, visible_region, window_dpi, window_rect},
+    geometry::{shadow_margin, Margin, Rect},
+    thumbs::{self, Posing},
+    windows_set::{frame_bounds, reach, visible_region, window_rect},
 };
 use super::{
     exit::{deferred_rebuild_due, under_of},
@@ -48,9 +48,35 @@ fn flight(rect: Rect, p: (f32, f32)) -> Rect {
     })
 }
 
-/// `dpi / 96` of window `h`, 1 for a window that is gone.
-fn dpi_scale_of(h: isize) -> f32 {
-    window_dpi(h) as f32 / 96.0
+/// The DPI whose shadow margin is the widest a window has (500 % scaling is the top of Windows' range, 480 is the
+/// nearest standard step): [`far_from`] must not ask the window for its own.
+const WIDEST_SHADOW_DPI: u32 = 480;
+
+/// Whether a window at `rect` (and at `prev`, where it was before) is surely nowhere near `clip`: with the widest
+/// shadow and the slack of [`ThumbTracker::reaches`], neither rectangle nor anything between them touches it.
+fn far_from(rect: Rect, prev: Option<Rect>, clip: &Rect) -> bool {
+    let range = prev.map_or(rect, |p| rect.union(&p));
+    let slack = Margin {
+        left: 16,
+        top: 16,
+        right: 16,
+        bottom: 16,
+    };
+    slack
+        .grow(shadow_margin(WIDEST_SHADOW_DPI).grow(range))
+        .intersect(clip)
+        .is_none()
+}
+
+/// The visible frame of a window that now has window rectangle `rect`, from the pair `(rect_before, visible_before)`
+/// it had: the invisible border stays the same.
+fn shift_visible(rect_before: Rect, visible_before: Rect, rect: Rect) -> Rect {
+    Rect {
+        left: rect.left + (visible_before.left - rect_before.left),
+        top: rect.top + (visible_before.top - rect_before.top),
+        right: rect.right + (visible_before.right - rect_before.right),
+        bottom: rect.bottom + (visible_before.bottom - rect_before.bottom),
+    }
 }
 
 impl ThumbTracker {
@@ -70,7 +96,7 @@ impl ThumbTracker {
                 if !animates(h) || !self.reaches(h, rect) {
                     return false;
                 }
-                (rect, dpi_scale_of(h))
+                (rect, thumbs::dpi_scale(h))
             }
             // A window that leaves is already in the set (so it reaches the region), and the
             // window itself may be gone: what the thumbnail remembers is what there is.
@@ -86,7 +112,7 @@ impl ThumbTracker {
                 let (rect, dpi_scale, animated) = match self.set.info(h) {
                     Some(i) => (i.rect, i.dpi_scale, i.animated),
                     None => match self.rects.get(&h) {
-                        Some(&r) => (r, dpi_scale_of(h), animates(h)),
+                        Some(&r) => (r, thumbs::dpi_scale(h), animates(h)),
                         None => return false,
                     },
                 };
@@ -107,7 +133,7 @@ impl ThumbTracker {
                 if !animates(h) {
                     return false;
                 }
-                let dpi_scale = dpi_scale_of(h);
+                let dpi_scale = thumbs::dpi_scale(h);
                 let b = self.button_for(rect, dpi_scale);
                 if !self.reaches(h, flight(rect, b)) {
                     return false;
@@ -146,7 +172,7 @@ impl ThumbTracker {
             h,
             at,
             new,
-            dpi_scale_of(h),
+            thumbs::dpi_scale(h),
             Morph::From { old, visible },
             None,
         );
@@ -173,8 +199,7 @@ impl ThumbTracker {
     /// ([`fallback_button`]).
     fn button_for(&self, rect: Rect, dpi_scale: f32) -> (f32, f32) {
         let known = *self.shared.button.lock().unwrap_or_else(|p| p.into_inner());
-        known
-            .unwrap_or_else(|| fallback_button(rect, if dpi_scale > 0.0 { dpi_scale } else { 1.0 }))
+        known.unwrap_or_else(|| fallback_button(rect, dpi_scale))
     }
 
     /// Starts the animation (the checks are done).
@@ -205,7 +230,7 @@ impl ThumbTracker {
             kind,
             t0,
             rect,
-            dpi_scale: if dpi_scale > 0.0 { dpi_scale } else { 1.0 },
+            dpi_scale,
             under,
             from,
             visible,
@@ -331,12 +356,44 @@ impl ThumbTracker {
         );
     }
 
+    /// A location change of a window that is not listed and nowhere near the region, before and after: nothing
+    /// to lay out and no morph to start. Only what a later morph or minimise needs is kept, with the cheap calls: no
+    /// DWM query for the visible frame (the old border offsets are applied to the new rectangle), no DPI query.
+    fn note_far_window(&mut self, h: isize, rect: Rect, prev: Option<Rect>) {
+        if !is_iconic(h) {
+            self.rects.insert(h, rect);
+            let visible = match (prev, self.visibles.get(&h)) {
+                (Some(pr), Some(pv)) => shift_visible(pr, *pv, rect),
+                _ => rect,
+            };
+            self.visibles.insert(h, visible);
+            // Kept in step, so a later location change does not read as a zoom change.
+            if is_zoomed(h) {
+                self.zoomed.insert(h);
+            } else {
+                self.zoomed.remove(&h);
+            }
+        }
+        self.shared
+            .stats
+            .ignored_moves
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// A window moved or resized: a maximise or restore-down morph starts, or its thumbnail is
     /// laid out again, or the list changes because it now reaches the region (or no longer does).
     pub(super) fn on_location(&mut self, h: isize, at: i64) {
         let Some(rect) = window_rect(h) else {
             return;
         };
+        let prev = self.rects.get(&h).copied();
+        if !self.set.contains(h)
+            && self.animator.get(h).is_none()
+            && far_from(rect, prev, &self.region().rect())
+        {
+            self.note_far_window(h, rect, prev);
+            return;
+        }
         // A minimised window is parked far off screen: its rectangle is not one to remember.
         if !is_iconic(h) {
             let old = self.rects.insert(h, rect);

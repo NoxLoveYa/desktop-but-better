@@ -271,3 +271,109 @@ fn a_window_that_is_gone_never_starts_an_animation() {
     assert_eq!(shared.stats.opens.load(Ordering::Relaxed), 0);
     assert!(tracker.animator.is_empty());
 }
+
+/// A window that is never shown, at `x`, `y`: its rectangle is what the tracker reads. The caller destroys it.
+fn parked(x: i32, y: i32) -> isize {
+    use super::super::{mirror_window::create_window, source::HideMode};
+    create_window(Region { x, y, w: 50, h: 50 }, HideMode::Under)
+        .expect("a window")
+        .0 as isize
+}
+
+fn destroy(h: isize) {
+    // SAFETY: the window was made by the test, on this thread.
+    let _ = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::DestroyWindow(super::super::fidelity::hwnd(h))
+    };
+}
+
+fn send(tracker: &mut ThumbTracker, kind: Kind, hwnd: isize) {
+    tracker.handle(Event::Window {
+        kind,
+        hwnd,
+        at: qpc_100ns(),
+    });
+}
+
+#[test]
+fn show_hide_and_cloak_of_a_window_that_misses_the_region_do_not_rebuild() {
+    let region = Region {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let (mut tracker, shared) = tracker(vec![], region);
+    let rebuilds = || shared.stats.rebuilds.load(Ordering::Relaxed);
+    let (far, near) = (parked(20_000, 20_000), parked(10, 10));
+    let start = rebuilds();
+    for kind in [Kind::Show, Kind::Hide, Kind::Cloaked, Kind::Uncloaked] {
+        send(&mut tracker, kind, far);
+    }
+    assert_eq!(rebuilds(), start, "nothing near the region changed");
+    for (i, kind) in [Kind::Show, Kind::Hide, Kind::Cloaked, Kind::Uncloaked]
+        .into_iter()
+        .enumerate()
+    {
+        send(&mut tracker, kind, near);
+        assert_eq!(
+            rebuilds(),
+            start + 1 + i as u64,
+            "{kind:?} of a window on the region"
+        );
+    }
+    // The structural events that name no window still rebuild.
+    send(&mut tracker, Kind::Reorder, 8);
+    assert_eq!(rebuilds(), start + 5);
+    destroy(far);
+    destroy(near);
+}
+
+#[test]
+fn a_location_change_far_from_the_region_is_ignored_and_one_that_enters_it_is_picked_up() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let region = Region {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let (mut tracker, shared) = tracker(vec![], region);
+    let rebuilds = || shared.stats.rebuilds.load(Ordering::Relaxed);
+    let ignored = || shared.stats.ignored_moves.load(Ordering::Relaxed);
+    let far = parked(20_000, 20_000);
+    let (start, ignored_before) = (rebuilds(), ignored());
+    send(&mut tracker, Kind::Location, far);
+    assert_eq!(rebuilds(), start);
+    assert_eq!(ignored(), ignored_before + 1);
+    let remembered = tracker
+        .rects
+        .get(&far)
+        .copied()
+        .expect("its rectangle is kept");
+    assert_eq!((remembered.left, remembered.top), (20_000, 20_000));
+    // It moves onto the region: the list is made again.
+    // SAFETY: our own window, moved on this thread.
+    unsafe {
+        SetWindowPos(
+            super::super::fidelity::hwnd(far),
+            None,
+            10,
+            10,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .expect("moved");
+    send(&mut tracker, Kind::Location, far);
+    assert_eq!(
+        rebuilds(),
+        start + 1,
+        "a window that reaches the region is picked up"
+    );
+    assert_eq!(ignored(), ignored_before + 1);
+    destroy(far);
+}

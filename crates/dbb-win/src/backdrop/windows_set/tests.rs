@@ -80,6 +80,69 @@ fn the_shadow_counts_as_part_of_the_window_only_when_asked() {
 }
 
 #[test]
+fn a_window_that_misses_the_region_costs_no_fidelity_query() {
+    let clip = Rect {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 50,
+    };
+    let window = |left: i32| Rect {
+        left,
+        top: 0,
+        right: left + 200,
+        bottom: 300,
+    };
+    let margin = shadow_margin(96);
+    let never =
+        || -> bool { panic!("the DWM query must not run for a window that misses the region") };
+    // Far away, and gone: no query.
+    assert_eq!(
+        entry_if_reaching(5, Some(window(5_000)), margin, &clip, never),
+        None
+    );
+    assert_eq!(entry_if_reaching(5, None, margin, &clip, never), None);
+    // Only the shadow reaches the region: the query runs and decides.
+    let shadow_only = window(100 + margin.left - 1);
+    let listed = entry_if_reaching(5, Some(shadow_only), margin, &clip, || false);
+    assert_eq!(
+        listed,
+        Some(WinEntry {
+            hwnd: 5,
+            rect: shadow_only
+        })
+    );
+    assert_eq!(
+        entry_if_reaching(5, Some(shadow_only), margin, &clip, || true),
+        None
+    );
+    // One pixel more and the shadow misses too.
+    let missed = window(100 + margin.left);
+    assert_eq!(
+        entry_if_reaching(5, Some(missed), margin, &clip, never),
+        None
+    );
+}
+
+#[test]
+fn touches_counts_the_shadow_only_when_asked() {
+    let clip = Rect {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 50,
+    };
+    let near = Rect {
+        left: 110,
+        top: 0,
+        right: 300,
+        bottom: 300,
+    };
+    assert!(!touches(1, near, false, &clip));
+    assert!(touches(1, near, true, &clip));
+}
+
+#[test]
 fn the_visible_region_is_the_part_on_a_monitor() {
     let region = Region {
         x: 10,

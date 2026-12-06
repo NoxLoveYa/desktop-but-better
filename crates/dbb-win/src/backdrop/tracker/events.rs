@@ -7,6 +7,7 @@ use super::super::{
     anim::{curves::curves_for, Kind as AnimKind},
     fidelity::WindowFacts,
     win_events::Kind,
+    windows_set,
 };
 use super::{is_zoomed, ThumbTracker};
 
@@ -33,7 +34,10 @@ impl ThumbTracker {
                     _ => {}
                 }
                 if kind.is_structural() {
-                    self.rebuild();
+                    // A cloak of a window that is nowhere near the region changes nothing in the list.
+                    if kind != Kind::Cloaked || self.can_change_list(h) {
+                        self.rebuild();
+                    }
                 } else if kind == Kind::Location {
                     self.on_location(h, at);
                 }
@@ -115,7 +119,22 @@ impl ThumbTracker {
         if self.set.contains(h) && !self.animator.is_exiting(h) {
             self.begin(AnimKind::Hide, h, at);
         }
-        self.rebuild();
+        if self.can_change_list(h) {
+            self.rebuild();
+        }
+    }
+
+    /// Whether a show, hide or cloak of window `h` can change the list: the window is in it (or animates), or it
+    /// reaches the region. One that does not changes nothing a rebuild would find, and a rebuild costs a DWM query
+    /// per window below the mirror. A window that moves into the region later is picked up by its location event
+    /// ([`on_location`](Self::on_location)). A window whose rectangle is not known (gone) counts: it may have been
+    /// anywhere.
+    fn can_change_list(&self, h: isize) -> bool {
+        self.set.contains(h)
+            || self.animator.get(h).is_some()
+            || windows_set::window_rect(h).is_none_or(|rect| {
+                windows_set::touches(h, rect, self.options.shadows, &self.region().rect())
+            })
     }
 
     /// A window was shown or uncloaked. Only the first show of a window DWM draws is an "open": a
@@ -141,6 +160,8 @@ impl ThumbTracker {
         } else if drawn {
             self.seen.insert(h);
         }
-        self.rebuild();
+        if self.can_change_list(h) {
+            self.rebuild();
+        }
     }
 }

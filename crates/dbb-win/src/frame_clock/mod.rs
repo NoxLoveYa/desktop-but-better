@@ -40,13 +40,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use windows::{
-    core::PCWSTR,
-    Win32::{
-        Foundation::{CloseHandle, E_FAIL, HANDLE, HWND, LPARAM, WPARAM},
-        System::Threading::{CreateEventW, CreateWaitableTimerExW, SetEvent},
-    },
+use windows::Win32::{
+    Foundation::{CloseHandle, E_FAIL, HANDLE, HWND, LPARAM, WPARAM},
+    System::Threading::{CreateEventW, SetEvent},
 };
+
+use crate::compositor_wait::high_resolution_timer;
 
 mod pacing;
 mod tick;
@@ -59,10 +58,6 @@ const _: () = assert!(
     std::mem::size_of::<usize>() == 8,
     "the frame clock needs a 64-bit target"
 );
-
-/// `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` and `TIMER_ALL_ACCESS`.
-const TIMER_HIGH_RESOLUTION: u32 = 0x2;
-const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
 
 /// The longest post delay, in frames (S1a-2: 0.5 is not allowed).
 pub const MAX_POST_DELAY_FRAMES: f64 = 0.25;
@@ -243,16 +238,7 @@ impl FrameClock {
         // SAFETY: a plain call creating an unnamed event.
         let event = unsafe { CreateEventW(None, false, false, None) }?;
         // A timer that cannot be made leaves the post undelayed and the fallback on the event wait.
-        // SAFETY: a plain call creating an unnamed timer.
-        let timer = unsafe {
-            CreateWaitableTimerExW(
-                None,
-                PCWSTR::null(),
-                TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS,
-            )
-        }
-        .map_or(0, |t| t.0 as isize);
+        let timer = high_resolution_timer();
         let shared = Arc::new(Shared::default());
         let ctx = ThreadContext {
             shared: shared.clone(),
