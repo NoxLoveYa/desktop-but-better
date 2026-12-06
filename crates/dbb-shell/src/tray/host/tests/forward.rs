@@ -9,7 +9,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::tray::host::explorer::{explorer_tray_not, taskbar_created};
 use crate::tray::host::forward::{
-    forward_plan, DepthGuard, ForwardPlan, Payload, SendMode, FORWARD_LOG, MAX_FORWARD_DEPTH,
+    app_answer, forward_plan, DepthGuard, ForwardPlan, Payload, SendMode, FORWARD_LOG,
+    MAX_FORWARD_DEPTH,
 };
 
 #[test]
@@ -233,7 +234,7 @@ fn forwarding_inside_a_forward_is_bounded_and_a_foreign_close_or_end_of_session_
     fake_explorer::HOST.store(raw(ours), Ordering::SeqCst);
 
     nested_forwards_are_bounded(ours, &host);
-    explorers_answer_is_the_apps_answer(ours);
+    explorers_answer_is_the_apps_answer_only_for_what_the_host_does_not_hold(ours);
     a_foreign_close_goes_to_explorer(ours, &host);
     a_bare_end_of_session_is_not_the_systems(ours);
     a_process_exit_message_is_believed_only_for_a_process_that_ended(ours, &host);
@@ -268,8 +269,10 @@ fn nested_forwards_are_bounded(ours: HWND, host: &HostHandle) {
     assert_eq!(DepthGuard::depth(), 0, "the test thread forwards nothing");
 }
 
-/// 2. A tray message the host holds is still answered by explorer, once the nesting is over.
-fn explorers_answer_is_the_apps_answer(ours: HWND) {
+/// 2. A tray call on an icon the host holds is answered `TRUE` by the host whatever explorer says (it answers 7 here), a
+///    repeated add included; a call on an icon the host does not hold gets explorer's answer. Explorer gets every call.
+fn explorers_answer_is_the_apps_answer_only_for_what_the_host_does_not_hold(ours: HWND) {
+    use dbb_win::tray::payload::{NIF_TIP, NIM_DELETE, NIM_MODIFY};
     fake_explorer::RE_ENTER.store(false, Ordering::SeqCst);
     // SAFETY: a stock icon handle needs no cleanup.
     let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }
@@ -281,16 +284,60 @@ fn explorers_answer_is_the_apps_answer(ours: HWND) {
         hicon: icon,
         ..Spec::default()
     };
+    let before = fake_explorer::COPYDATA.load(Ordering::SeqCst);
     assert_eq!(
         send_copydata(ours, DW_DATA_TRAY, &build(&add)),
-        fake_explorer::NESTED_ANSWER,
-        "explorer's answer is the app's answer"
-    );
-    assert_eq!(
-        crate::tray::snapshot().len(),
         1,
-        "and the icon is held anyway"
+        "an add we took is TRUE, not explorer's FALSE"
     );
+    assert_eq!(crate::tray::snapshot().len(), 1, "the icon is held");
+    let again = Spec {
+        hicon: 0,
+        flags: NIF_TIP,
+        tip: "again".into(),
+        ..add
+    };
+    assert_eq!(
+        send_copydata(ours, DW_DATA_TRAY, &build(&again)),
+        1,
+        "a repeated add of a held icon is TRUE"
+    );
+    assert_eq!(crate::tray::snapshot().len(), 1, "still one icon");
+    assert_eq!(
+        crate::tray::snapshot()[0].tip,
+        "again",
+        "and the repeated add updated it"
+    );
+    for (message, uid) in [(NIM_MODIFY, 90), (NIM_DELETE, 91)] {
+        let unknown = Spec {
+            message,
+            uid,
+            ..Spec::default()
+        };
+        assert_eq!(
+            send_copydata(ours, DW_DATA_TRAY, &build(&unknown)),
+            fake_explorer::NESTED_ANSWER,
+            "message {message} of an icon we do not hold: explorer's answer"
+        );
+    }
+    assert_eq!(
+        fake_explorer::COPYDATA.load(Ordering::SeqCst) - before,
+        4,
+        "explorer got every call"
+    );
+    assert_eq!(crate::tray::snapshot().len(), 1);
+}
+
+#[test]
+fn what_the_app_is_told_is_ours_for_a_held_icon_and_explorers_for_the_rest() {
+    use windows::Win32::Foundation::LRESULT;
+    let explorer_false = Some(LRESULT(0));
+    assert_eq!(app_answer(true, explorer_false), LRESULT(1));
+    assert_eq!(app_answer(true, Some(LRESULT(42))), LRESULT(1));
+    assert_eq!(app_answer(false, explorer_false), LRESULT(0));
+    assert_eq!(app_answer(false, Some(LRESULT(42))), LRESULT(42));
+    assert_eq!(app_answer(true, None), LRESULT(1));
+    assert_eq!(app_answer(false, None), LRESULT(0));
 }
 
 /// 3. A WM_CLOSE from another program goes to explorer; the host stays.

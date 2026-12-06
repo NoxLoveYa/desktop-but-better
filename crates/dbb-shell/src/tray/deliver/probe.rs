@@ -112,8 +112,8 @@ fn windows_of(pid: u32) -> Vec<Window> {
     args.found
 }
 
-/// Who has the foreground now: `pid 1234 "Class"`.
-fn foreground() -> String {
+/// Who has the foreground now: `pid 1234 "Class" (the app's)`, or `(not the app's)` when it is not process `app`.
+fn foreground(app: u32) -> String {
     // SAFETY: plain calls; `pid` is a live local.
     unsafe {
         let h = GetForegroundWindow();
@@ -122,7 +122,15 @@ fn foreground() -> String {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        format!("pid {pid} {:?}", class_of(h))
+        format!(
+            "pid {pid} {:?} ({})",
+            class_of(h),
+            if pid == app {
+                "the app's"
+            } else {
+                "not the app's"
+            }
+        )
     }
 }
 
@@ -142,7 +150,7 @@ pub(super) fn later(pid: u32) {
                 "tray click probe {} ms later: pid {pid} has {}; foreground {}; pointer ({}, {})",
                 AFTER.as_millis(),
                 describe_windows(windows_of(pid)),
-                foreground(),
+                foreground(pid),
                 cursor.x,
                 cursor.y
             );

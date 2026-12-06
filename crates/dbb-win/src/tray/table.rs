@@ -102,7 +102,8 @@ pub enum Outcome {
     Deleted,
     Focus,
     VersionSet(u32),
-    /// `NIM_ADD` of an icon that exists (explorer refuses it too).
+    /// `NIM_ADD` of an icon that exists, from a window of another process than its (living) owner: explorer refuses it too.
+    /// The owner's own repeated `NIM_ADD` is [`Outcome::Modified`].
     DuplicateAdd,
     /// `NIM_MODIFY`, `NIM_DELETE`, `NIM_SETFOCUS` or `NIM_SETVERSION` of an icon we do not know (explorer may).
     UnknownIcon,
@@ -200,11 +201,16 @@ impl IconTable {
         let key = self.key_for(p);
         match p.message {
             NIM_ADD => {
-                if let Some(old) = self.icons.get(&key) {
+                if let Some(old) = self.icons.get_mut(&key) {
                     if old.owner_pid != 0 && caller != old.owner_pid && !alive(old.owner_pid) {
                         self.icons.remove(&key);
-                    } else {
+                    } else if foreign(old, &p.nid, caller, alive) {
                         return Outcome::DuplicateAdd;
+                    } else {
+                        // The owner added its icon again (an app that repeats the call until it is told it worked, or
+                        // started again): the call carries the icon's new state, so it is applied like a modify.
+                        merge(old, &p.nid, caller);
+                        return Outcome::Modified;
                     }
                 }
                 if self.icons.len() >= MAX_ICONS {
