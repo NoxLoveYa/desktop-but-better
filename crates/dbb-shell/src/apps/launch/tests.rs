@@ -131,6 +131,41 @@ fn an_elevated_start_without_a_path_fails_without_starting_anything() {
 }
 
 #[test]
+fn a_dock_activation_asks_for_the_retry_and_keeps_the_click_as_its_entitlement() {
+    use focus::{Activated, Entitlement, Way};
+    let click = Entitlement::Click { at: 5_000 };
+    let mut seen = None;
+    let done = activate_with(7, click, |h, e, retry| {
+        seen = Some((h, e, retry));
+        Activated::of(Way::AttachedTarget)
+    });
+    assert_eq!(seen, Some((7, click, true)));
+    assert_eq!(done.way, Way::AttachedTarget);
+    // The attach fallback and the grant are allowed while the click is still the last input (the mouse may settle).
+    assert!(click.is_last_input(Some(5_000)));
+    assert!(click.is_last_input(Some(5_000 + super::super::pending::INPUT_GRACE_MS)));
+}
+
+#[test]
+fn a_minimise_is_one_request_per_window_in_order_with_nothing_in_between() {
+    let mut calls = Vec::new();
+    let queued = minimize_with(&[3, 1, 2], focus::Entitlement::Click { at: 1 }, |h| {
+        calls.push(h);
+        h != 1
+    });
+    assert_eq!(calls, vec![3, 1, 2]);
+    assert_eq!(queued, vec![true, false, true]);
+}
+
+#[test]
+fn the_age_of_the_click_is_read_on_the_wrapping_tick_clock() {
+    use focus::Entitlement;
+    assert_eq!(Entitlement::Click { at: 100 }.age_ms(107), Some(7));
+    assert_eq!(Entitlement::Click { at: u32::MAX - 1 }.age_ms(3), Some(5));
+    assert_eq!(Entitlement::Foreground.age_ms(3), None);
+}
+
+#[test]
 fn only_a_non_blank_path_counts_as_a_path() {
     assert!(Target::from_path("a.exe").has_path());
     assert!(!Target::from_path("  ").has_path());

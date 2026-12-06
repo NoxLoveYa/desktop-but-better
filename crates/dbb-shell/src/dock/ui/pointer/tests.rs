@@ -102,6 +102,48 @@ fn a_click_while_the_app_starts_is_ignored_but_a_new_instance_is_not() {
     assert_eq!(click_of(&i, Button::Left, true, false), ClickAction::Launch);
 }
 
+fn apply(s: &mut input::State, kind: input::Kind, under: Option<usize>) -> Vec<input::Effect> {
+    let mut out = Vec::new();
+    s.apply(input::Mouse::new(kind, 0.0, 0.0), under, &mut out);
+    out
+}
+
+fn is_click(e: &input::Effect, item: usize) -> bool {
+    matches!(e, input::Effect::Click { item: i, button: Button::Left, .. } if *i == item)
+}
+
+#[test]
+fn the_dock_clicks_on_the_button_up_in_the_same_turn_with_no_wait_for_a_second_click() {
+    let mut s = input::State::default();
+    apply(&mut s, input::Kind::Move, Some(2));
+    // The press alone does nothing yet: no early click, and nothing is left waiting after the release.
+    assert!(!apply(&mut s, input::Kind::LeftDown, Some(2))
+        .iter()
+        .any(|e| is_click(e, 2)));
+    let up = apply(&mut s, input::Kind::LeftUp, Some(2));
+    assert!(up.iter().any(|e| is_click(e, 2)), "{up:?}");
+    // A release with no press (the second half of a stale double click) clicks nothing.
+    assert!(apply(&mut s, input::Kind::LeftUp, Some(2)).is_empty());
+}
+
+#[test]
+fn two_quick_clicks_on_one_icon_are_two_clicks_not_one_double_click() {
+    let mut s = input::State::default();
+    apply(&mut s, input::Kind::Move, Some(1));
+    let mut clicks = 0;
+    for _ in 0..2 {
+        apply(&mut s, input::Kind::LeftDown, Some(1));
+        clicks += apply(&mut s, input::Kind::LeftUp, Some(1))
+            .iter()
+            .filter(|e| is_click(e, 1))
+            .count();
+    }
+    assert_eq!(clicks, 2);
+    // The input windows have no `CS_DBLCLKS`: a second press arrives as `WM_LBUTTONDOWN`. A double-click message would
+    // be dropped by the decoder, so it must never be asked for.
+    assert!(input::decode(0x0203, 0).is_none());
+}
+
 #[test]
 fn the_window_mode_of_the_settings_reaches_the_table() {
     // No window is alive here, so both modes start the app; the point is that the mode is passed on and not dropped.
