@@ -4,7 +4,8 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 
 use super::rules::Clock;
-use crate::apps::launch::{self, ClickAction, Target as AppTarget};
+use crate::apps::click::ClickAction;
+use crate::apps::launch::{self, Target as AppTarget};
 use crate::media::{self, Command, Session, Source, View};
 
 /// What the popover shows: the shown session, the app behind it, and the other players.

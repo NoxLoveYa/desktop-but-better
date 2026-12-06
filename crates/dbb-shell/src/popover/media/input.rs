@@ -140,7 +140,11 @@ impl Media {
                 self.pending = self.pending.filter(|p| now.ms < p.until);
                 (changed, force) = (true, true);
             }
-            Event::Wheel { .. } => {}
+            // Not opted in (`wants_middle`, `wants_alt_keys`): never delivered.
+            Event::Wheel { .. }
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => {}
         }
         Reply {
             redraw: changed,
