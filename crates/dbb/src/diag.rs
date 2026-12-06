@@ -36,6 +36,23 @@ fn report(
     let mut out = String::new();
     let _ = writeln!(out, "dbb {} --diag (read-only)", env!("CARGO_PKG_VERSION"));
 
+    windows_version(&mut out, s);
+    shell_line(&mut out, s);
+    taskbars(&mut out, s);
+    abm_state(&mut out, s);
+    monitors(&mut out, s);
+    foreground(&mut out, s);
+    state_file(&mut out, state_text, state_path);
+
+    let _ = writeln!(
+        out,
+        "instance running: {}",
+        if s.instance_running { "yes" } else { "no" }
+    );
+    out
+}
+
+fn windows_version(out: &mut String, s: &Snapshot) {
     match s.version {
         Some(v) => {
             let verdict = if state::build_supported(v.build) {
@@ -56,14 +73,18 @@ fn report(
             let _ = writeln!(out, "windows: RtlGetVersion failed");
         }
     }
+}
 
+fn shell_line(out: &mut String, s: &Snapshot) {
     let _ = writeln!(
         out,
         "shell: pid {} (desktop window hwnd {:#x})",
         opt(s.shell_pid),
         s.shell_hwnd
     );
+}
 
+fn taskbars(out: &mut String, s: &Snapshot) {
     let kept = s.taskbars.iter().filter(|t| t.rejected.is_none()).count();
     let _ = writeln!(
         out,
@@ -86,14 +107,18 @@ fn report(
                 .unwrap_or_default()
         );
     }
+}
 
+fn abm_state(out: &mut String, s: &Snapshot) {
     let _ = writeln!(
         out,
         "ABM_GETSTATE: {:#x} (auto-hide {})",
         s.abm_state,
         if s.abm_state & 1 != 0 { "on" } else { "off" }
     );
+}
 
+fn monitors(out: &mut String, s: &Snapshot) {
     let _ = writeln!(out, "monitors: {}", s.monitors.len());
     for m in &s.monitors {
         let _ = writeln!(
@@ -105,7 +130,9 @@ fn report(
             rect(&m.rc_work)
         );
     }
+}
 
+fn foreground(out: &mut String, s: &Snapshot) {
     match &s.foreground {
         Some(w) => {
             let _ = writeln!(
@@ -118,7 +145,13 @@ fn report(
             let _ = writeln!(out, "foreground: none");
         }
     }
+}
 
+fn state_file(
+    out: &mut String,
+    state_text: Option<Result<String, String>>,
+    state_path: Option<&PathBuf>,
+) {
     let shown = state_path
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "(LOCALAPPDATA not set)".into());
@@ -148,13 +181,6 @@ fn report(
             }
         }
     }
-
-    let _ = writeln!(
-        out,
-        "instance running: {}",
-        if s.instance_running { "yes" } else { "no" }
-    );
-    out
 }
 
 fn opt(v: Option<u32>) -> String {
