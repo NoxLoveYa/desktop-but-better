@@ -32,7 +32,7 @@ use crate::{
 mod chain;
 mod plan;
 
-pub use chain::BlurChain;
+pub use chain::{BlurChain, BlurPassSizes};
 pub use plan::RegionUpdate;
 
 /// Taps per side after pairing (radius 32 px, sigma up to ~10.6).

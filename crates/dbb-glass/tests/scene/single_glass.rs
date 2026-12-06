@@ -38,6 +38,26 @@ fn single_glass_scene_equals_glass_renderer_in_both_modes() {
 }
 
 #[test]
+fn pass_sizes_describe_every_labelled_pass() {
+    let ctx = Ctx::new();
+    let item = glass([320, 180], 2.0, true);
+    let rect = item.params.draw_rect(item.centre);
+    let mut layer = ctx.layer_scene(&ctx.backdrop, [rect.x, rect.y], [rect.w, rect.h]);
+    layer.insert(0, ItemKind::Glass(item));
+    assert!(layer.prepare(&ctx.gpu).expect("prepare"));
+    let sizes = layer.pass_sizes();
+    assert_eq!(sizes.len(), layer.passes().len(), "one text per pass");
+    // The blur is decimated by 2 (half-res): both passes say so, the last pass is the layer's own size.
+    assert!(sizes[0].contains(" 1/2"), "{sizes:?}");
+    assert!(sizes[1].contains(" 1/2"), "{sizes:?}");
+    assert_eq!(
+        sizes.last().map(String::as_str),
+        Some(&*format!("{}x{}", rect.w, rect.h))
+    );
+    ctx.no_errors();
+}
+
+#[test]
 fn quarter_resolution_scene_equals_glass_renderer_at_appearance_one() {
     let ctx = Ctx::new();
     let base = glass([320, 180], 2.0, false).params;

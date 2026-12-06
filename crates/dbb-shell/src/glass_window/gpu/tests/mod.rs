@@ -6,8 +6,10 @@ use super::*;
 use crate::glass_window::content::QuadSpec;
 use dbb_glass::{Alpha, Fill, Gpu, LayerPipelines, RectF};
 
+mod bench;
 mod dock;
 mod scene;
+mod timing;
 mod warm;
 
 /// A top bar window at 100 %: the 37 px strip plus the 4 px film.

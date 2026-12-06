@@ -24,7 +24,9 @@ impl GlassWindow {
         else {
             return;
         };
+        crate::trace::count("bd-taken", 0);
         if self.refraction.region != Some(frame.region) {
+            crate::trace::count("bd-stale", 0);
             self.refraction.stats.stale += 1;
             self.drop_source_frame();
             return;
@@ -44,6 +46,7 @@ impl GlassWindow {
                 if !uploaded {
                     self.drop_source_frame();
                 } else {
+                    crate::trace::count("bd-uploaded", 0);
                     self.refraction.pace.done(now);
                     self.backdrop_new = true;
                     // A dock animation presents a frame at every compositor frame: this one rides on the next of them
