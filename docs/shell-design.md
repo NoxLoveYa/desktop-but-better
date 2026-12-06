@@ -512,6 +512,12 @@ bar window (HWND)
     - **Measured** (unit level, `popup::pool` test `fifty_menus_need_far_fewer_capture_sessions_with_buckets_and_a_pool`,
       the same 50 menus with submenus of five sizes for both policies): 136 capture sessions before, 28 after. In the
       product `popup pool:` lines at debug level give the sessions started so far (`dbb_win::backdrop::capture::sessions_started`).
+    - **Bars keep their sessions too** (`glass_window/refraction/hold.rs`). `glass.mode` leaving refraction parks a bar's
+      source for a minute (suspended as under a fullscreen app) instead of ending it; coming back within the minute resumes
+      it, and after it the source ends in the background (the one deadline timer covers it). A margin change (`glass.blur`,
+      `glass.appearance`) is not a new session: the region's growth is the running session's, in 32 px buckets, and only
+      a need above it makes a new one (with half as much again, so a slider dragged upward crosses few), or a need under
+      half the area that has been the same bucket for 10 s. The trace counts `sessions` (id 0 a new source, 1 a new size).
     Not measured on the desktop (it was in use): the open-to-liquid time of a menu (a parked session resumes with a settle
     job, one `DwmFlush`, instead of a start: expected a few frames).
 
