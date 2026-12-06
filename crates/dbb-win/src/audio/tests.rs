@@ -1,3 +1,4 @@
+use super::worker::coalesce;
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;

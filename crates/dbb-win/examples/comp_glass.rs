@@ -18,7 +18,7 @@
 use std::time::{Duration, Instant};
 
 use dbb_glass::{
-    wgpu, Fill, GlassParams, ItemKind, LayerPipelines, Quad, RectF, Scene, SceneOutput, FORMAT,
+    wgpu, Fill, GlassParams, Gpu, ItemKind, LayerPipelines, Quad, RectF, Scene, SceneOutput, FORMAT,
 };
 use dbb_win::{
     comp::{
@@ -26,7 +26,7 @@ use dbb_win::{
         REQUIRED_EX_STYLE,
     },
     dpi, monitor,
-    surface::{LayerDevice, PresentRequest},
+    surface::{LayerDevice, PresentRequest, WindowSurface},
 };
 use windows::{
     core::w,
@@ -175,30 +175,8 @@ fn describe(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn run() -> Result<u32, String> {
-    dpi::make_dpi_aware();
-    let mon = monitor::secondary_monitor()
-        .or_else(|| monitor::monitor_at(0, 0))
-        .ok_or("no monitor")?;
-    let (x0, y0) = (
-        mon.x + (mon.w as i32 - SIZE[0] as i32) / 2,
-        mon.y + (mon.h as i32 - SIZE[1] as i32) / 2,
-    );
-    println!(
-        "window at ({x0}, {y0}) on the {} monitor",
-        if monitor::secondary_monitor().is_some() {
-            "secondary"
-        } else {
-            "primary"
-        }
-    );
-
-    let hwnd = create_window(x0, y0).map_err(describe)?;
-    let host = CompHost::new().map_err(describe)?;
-    let glass =
-        GlassTarget::new(&host, hwnd, [SIZE[0] as f32, SIZE[1] as f32]).map_err(describe)?;
-    let overlay = OverlayTarget::new(hwnd).map_err(describe)?;
-
+/// The two sprites: A red, resized by `set_rect`; B blue, a clip-only island.
+fn add_sprites(glass: &GlassTarget) -> Result<(GlassSprite, GlassSprite), String> {
     let red = solid_look([0.8, 0.1, 0.1], [0.1, 0.3, 0.8]);
     let blue = solid_look([0.1, 0.1, 0.8], [0.0; 3]);
     // Sprite look from GlassParams as the shell will: just exercise the mapping.
@@ -233,6 +211,118 @@ fn run() -> Result<u32, String> {
         30.0,
     )
     .map_err(describe)?;
+    Ok((a, b))
+}
+
+/// The green quad drawn over sprite A.
+fn green_quad() -> ItemKind {
+    ItemKind::Quad(Quad {
+        rect: RectF {
+            x: 60.0,
+            y: 40.0,
+            w: 40.0,
+            h: 40.0,
+        },
+        corner_radius_px: 8.0,
+        fill: Fill::Solid([0.1, 0.8, 0.2, 1.0]),
+        image: None,
+        opacity: 1.0,
+    })
+}
+
+/// Draws the scene on the overlay's surface (once, when it has something to draw) and commits the visual.
+fn present_scene(gpu: &Gpu, scene: &mut Scene, surface: &WindowSurface) -> Result<(), String> {
+    if scene.prepare(gpu).map_err(describe)? {
+        let frame = match surface.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            _ => return Err("surface not presentable".into()),
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        scene.encode_layer(&mut encoder, &view, None);
+        gpu.queue.submit([encoder.finish()]);
+        gpu.queue.present(frame);
+    }
+    debug_assert_eq!(surface.config.format, FORMAT);
+    surface.commit_visual()
+}
+
+/// At 0.8 s: the veils, the quad over A and A's clipped corner.
+fn check_start(checks: &mut Checks, x0: i32, y0: i32) {
+    let (px, py) = (|lx: i32| x0 + lx, |ly: i32| y0 + ly);
+    println!("-- 0.8 s");
+    checks.near("sprite A (red veil)", pixel(px(250), py(60)), [204, 26, 26]);
+    checks.near(
+        "sprite B (blue veil, clip only)",
+        pixel(px(600), py(60)),
+        [26, 26, 204],
+    );
+    checks.near("wgpu quad over A", pixel(px(80), py(60)), [26, 204, 51]);
+    checks.not(
+        "A's rounded corner is clipped",
+        pixel(px(21), py(21)),
+        [204, 26, 26],
+    );
+}
+
+/// At 1.5 s: B inside and outside its shrunk clip.
+fn check_shrunk_clip(checks: &mut Checks, x0: i32, y0: i32) {
+    let (px, py) = (|lx: i32| x0 + lx, |ly: i32| y0 + ly);
+    println!("-- 1.5 s");
+    checks.near(
+        "B inside its shrunk clip",
+        pixel(px(430), py(60)),
+        [26, 26, 204],
+    );
+    checks.not(
+        "B outside its shrunk clip",
+        pixel(px(600), py(60)),
+        [26, 26, 204],
+    );
+}
+
+/// At 2.3 s: A on its opaque fallback colour, the quad still over it.
+fn check_fallback(checks: &mut Checks, x0: i32, y0: i32) {
+    let (px, py) = (|lx: i32| x0 + lx, |ly: i32| y0 + ly);
+    println!("-- 2.3 s");
+    checks.near(
+        "sprite A, opaque fallback colour",
+        pixel(px(250), py(60)),
+        [26, 77, 204],
+    );
+    checks.near(
+        "wgpu quad still over A",
+        pixel(px(80), py(60)),
+        [26, 204, 51],
+    );
+}
+
+fn run() -> Result<u32, String> {
+    dpi::make_dpi_aware();
+    let mon = monitor::secondary_monitor()
+        .or_else(|| monitor::monitor_at(0, 0))
+        .ok_or("no monitor")?;
+    let (x0, y0) = (
+        mon.x + (mon.w as i32 - SIZE[0] as i32) / 2,
+        mon.y + (mon.h as i32 - SIZE[1] as i32) / 2,
+    );
+    println!(
+        "window at ({x0}, {y0}) on the {} monitor",
+        if monitor::secondary_monitor().is_some() {
+            "secondary"
+        } else {
+            "primary"
+        }
+    );
+
+    let hwnd = create_window(x0, y0).map_err(describe)?;
+    let host = CompHost::new().map_err(describe)?;
+    let glass =
+        GlassTarget::new(&host, hwnd, [SIZE[0] as f32, SIZE[1] as f32]).map_err(describe)?;
+    let overlay = OverlayTarget::new(hwnd).map_err(describe)?;
+
+    let (mut a, mut b) = add_sprites(&glass)?;
 
     // The wgpu side: the surface from the overlay's visual, a scene with one green quad.
     let (device, surface, choice) =
@@ -252,35 +342,8 @@ fn run() -> Result<u32, String> {
             clear: wgpu::Color::TRANSPARENT,
         },
     );
-    scene.insert(
-        10,
-        ItemKind::Quad(Quad {
-            rect: RectF {
-                x: 60.0,
-                y: 40.0,
-                w: 40.0,
-                h: 40.0,
-            },
-            corner_radius_px: 8.0,
-            fill: Fill::Solid([0.1, 0.8, 0.2, 1.0]),
-            image: None,
-            opacity: 1.0,
-        }),
-    );
-    if scene.prepare(gpu).map_err(describe)? {
-        let frame = match surface.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            _ => return Err("surface not presentable".into()),
-        };
-        let view = frame.texture.create_view(&Default::default());
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        scene.encode_layer(&mut encoder, &view, None);
-        gpu.queue.submit([encoder.finish()]);
-        gpu.queue.present(frame);
-    }
-    debug_assert_eq!(surface.config.format, FORMAT);
-    surface.commit_visual()?;
+    scene.insert(10, green_quad());
+    present_scene(gpu, &mut scene, &surface)?;
     host.commit().map_err(describe)?;
 
     // SAFETY: plain call on the window made above.
@@ -288,23 +351,9 @@ fn run() -> Result<u32, String> {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let mut checks = Checks { failed: 0 };
-    let (px, py) = (|lx: i32| x0 + lx, |ly: i32| y0 + ly);
 
     pump_until(at(800));
-    println!("-- 0.8 s");
-    checks.near("sprite A (red veil)", pixel(px(250), py(60)), [204, 26, 26]);
-    checks.near(
-        "sprite B (blue veil, clip only)",
-        pixel(px(600), py(60)),
-        [26, 26, 204],
-    );
-    checks.near("wgpu quad over A", pixel(px(80), py(60)), [26, 204, 51]);
-    checks.not(
-        "A's rounded corner is clipped",
-        pixel(px(21), py(21)),
-        [204, 26, 26],
-    );
-
+    check_start(&mut checks, x0, y0);
     pump_until(at(1000));
     // B's clip shrinks to the left half; the sprite stays at its bounds.
     b.set_rect(
@@ -319,33 +368,11 @@ fn run() -> Result<u32, String> {
     .map_err(describe)?;
     host.commit().map_err(describe)?;
     pump_until(at(1500));
-    println!("-- 1.5 s");
-    checks.near(
-        "B inside its shrunk clip",
-        pixel(px(430), py(60)),
-        [26, 26, 204],
-    );
-    checks.not(
-        "B outside its shrunk clip",
-        pixel(px(600), py(60)),
-        [26, 26, 204],
-    );
-
+    check_shrunk_clip(&mut checks, x0, y0);
     a.set_fallback(true).map_err(describe)?;
     host.commit().map_err(describe)?;
     pump_until(at(2300));
-    println!("-- 2.3 s");
-    checks.near(
-        "sprite A, opaque fallback colour",
-        pixel(px(250), py(60)),
-        [26, 77, 204],
-    );
-    checks.near(
-        "wgpu quad still over A",
-        pixel(px(80), py(60)),
-        [26, 204, 51],
-    );
-
+    check_fallback(&mut checks, x0, y0);
     pump_until(at(3000));
     // The window dies with the process; the overlay and the device drop after their surface.
     drop((a, b, glass));

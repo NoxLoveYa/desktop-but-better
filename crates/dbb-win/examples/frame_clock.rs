@@ -61,9 +61,10 @@ fn ms(t: f64) -> f64 {
     t / 10_000.0
 }
 
-fn main() {
+/// A message-only window: it has no visuals and never shows.
+fn create_window() -> HWND {
     // SAFETY: plain calls; a message-only window of the system's STATIC class.
-    let hwnd = unsafe {
+    unsafe {
         let module = GetModuleHandleW(None).expect("module");
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -80,7 +81,48 @@ fn main() {
             None,
         )
     }
-    .expect("window");
+    .expect("window")
+}
+
+/// Prints the spacing of the compositor ticks that were posted.
+fn print_tick_spacing(frames: &[(Frame, i64)]) {
+    let gaps: Vec<f64> = frames
+        .windows(2)
+        .filter(|w| !w[0].0.from_timeout && !w[1].0.from_timeout)
+        .map(|w| (w[1].0.target - w[0].0.target) as f64)
+        .collect();
+    if !gaps.is_empty() {
+        let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+        let var = gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len() as f64;
+        let max = gaps.iter().fold(0.0f64, |a, g| a.max(*g));
+        println!(
+            "tick spacing (posted frames; ticks dropped while a message was unhandled make multiples): mean {:.3} ms, sd {:.3} ms, max {:.3} ms",
+            ms(mean),
+            ms(var.sqrt()),
+            ms(max)
+        );
+    }
+}
+
+/// Prints how late the messages arrived after their tick.
+fn print_arrival_delay(frames: &[(Frame, i64)]) {
+    let mut late: Vec<f64> = frames
+        .iter()
+        .map(|(f, arrived)| (arrived - f.target) as f64)
+        .collect();
+    if !late.is_empty() {
+        late.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "message arrival after its tick: median {:.3} ms, p99 {:.3} ms, max {:.3} ms",
+            ms(late[late.len() / 2]),
+            ms(late[(late.len() * 99 / 100).min(late.len() - 1)]),
+            ms(late[late.len() - 1])
+        );
+    }
+}
+
+fn main() {
+    let hwnd = create_window();
 
     let clock = FrameClock::new(hwnd, WM_FRAME, FrameClockOptions::default()).expect("clock");
 
@@ -122,35 +164,8 @@ fn main() {
             1e7 / last.period as f64
         );
     }
-    let gaps: Vec<f64> = frames
-        .windows(2)
-        .filter(|w| !w[0].0.from_timeout && !w[1].0.from_timeout)
-        .map(|w| (w[1].0.target - w[0].0.target) as f64)
-        .collect();
-    if !gaps.is_empty() {
-        let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
-        let var = gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len() as f64;
-        let max = gaps.iter().fold(0.0f64, |a, g| a.max(*g));
-        println!(
-            "tick spacing (posted frames; ticks dropped while a message was unhandled make multiples): mean {:.3} ms, sd {:.3} ms, max {:.3} ms",
-            ms(mean),
-            ms(var.sqrt()),
-            ms(max)
-        );
-    }
-    let mut late: Vec<f64> = frames
-        .iter()
-        .map(|(f, arrived)| (arrived - f.target) as f64)
-        .collect();
-    if !late.is_empty() {
-        late.sort_by(|a, b| a.total_cmp(b));
-        println!(
-            "message arrival after its tick: median {:.3} ms, p99 {:.3} ms, max {:.3} ms",
-            ms(late[late.len() / 2]),
-            ms(late[(late.len() * 99 / 100).min(late.len() - 1)]),
-            ms(late[late.len() - 1])
-        );
-    }
+    print_tick_spacing(&frames);
+    print_arrival_delay(&frames);
 
     // Parked again: 2 s with no wake-up.
     let before = clock.stats();

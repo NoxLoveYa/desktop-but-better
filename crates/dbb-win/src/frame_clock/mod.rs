@@ -34,32 +34,25 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc,
     },
     thread::{self, JoinHandle},
 };
 
 use windows::{
-    core::{s, w, PCWSTR},
+    core::PCWSTR,
     Win32::{
-        Foundation::{
-            CloseHandle, E_FAIL, HANDLE, HWND, LPARAM, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-            WPARAM,
-        },
-        System::{
-            LibraryLoader::{GetProcAddress, LoadLibraryW},
-            Threading::{
-                CreateEventW, CreateWaitableTimerExW, GetCurrentThread, SetEvent,
-                SetThreadPriority, SetWaitableTimer, WaitForMultipleObjects, WaitForSingleObject,
-                INFINITE, THREAD_PRIORITY_HIGHEST,
-            },
-        },
-        UI::WindowsAndMessaging::PostMessageW,
+        Foundation::{CloseHandle, E_FAIL, HANDLE, HWND, LPARAM, WPARAM},
+        System::Threading::{CreateEventW, CreateWaitableTimerExW, SetEvent},
     },
 };
 
-use crate::clock::qpc_100ns;
+mod pacing;
+mod tick;
+
+pub use pacing::{ack_state, post_delay_100ns, AckState, Pacer, PeriodEstimator, RunCount};
+use tick::{clock_thread, ThreadContext};
 
 // The frame travels in `WPARAM` as a 64-bit QPC time.
 const _: () = assert!(
@@ -152,168 +145,6 @@ impl Frame {
     }
 }
 
-/// The frame period from compositor tick times: the median of the last intervals.
-#[derive(Clone, Debug)]
-pub struct PeriodEstimator {
-    ring: [i64; RING],
-    len: usize,
-    head: usize,
-    last: Option<i64>,
-}
-
-impl Default for PeriodEstimator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PeriodEstimator {
-    pub fn new() -> Self {
-        Self {
-            ring: [0; RING],
-            len: 0,
-            head: 0,
-            last: None,
-        }
-    }
-
-    /// The compositor ticked at `at` (100 ns). An interval of 0 or less, or longer than 100 ms, is not
-    /// kept.
-    pub fn tick(&mut self, at: i64) {
-        if let Some(last) = self.last {
-            let interval = at - last;
-            if interval > 0 && interval <= MAX_INTERVAL {
-                self.ring[self.head] = interval;
-                self.head = (self.head + 1) % RING;
-                self.len = (self.len + 1).min(RING);
-            }
-        }
-        self.last = Some(at);
-    }
-
-    /// The clock was parked: the next tick starts a new interval. The measured period stays (the
-    /// display has not changed).
-    pub fn interrupted(&mut self) {
-        self.last = None;
-    }
-
-    /// The period, 100 ns: the median of the measured intervals, [`NOMINAL_PERIOD`] before there are
-    /// enough.
-    pub fn period(&self) -> i64 {
-        if self.len < MIN_SAMPLES {
-            return NOMINAL_PERIOD;
-        }
-        let mut sorted = [0i64; RING];
-        sorted[..self.len].copy_from_slice(&self.ring[..self.len]);
-        let sorted = &mut sorted[..self.len];
-        sorted.sort_unstable();
-        let mid = sorted.len() / 2;
-        if sorted.len() % 2 == 1 {
-            sorted[mid]
-        } else {
-            (sorted[mid - 1] + sorted[mid]) / 2
-        }
-    }
-}
-
-/// What the clock thread decides per wake-up, apart from the waiting: the period, and the frame to post.
-#[derive(Clone, Debug, Default)]
-pub struct Pacer {
-    estimator: PeriodEstimator,
-}
-
-impl Pacer {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The wait returned at `now`; `from_clock`: because the compositor clock ticked (not a timeout).
-    pub fn on_wake(&mut self, now: i64, from_clock: bool) -> Frame {
-        if from_clock {
-            self.estimator.tick(now);
-        }
-        Frame {
-            target: now,
-            period: self.estimator.period(),
-            from_timeout: !from_clock,
-        }
-    }
-
-    /// The clock parks.
-    pub fn parked(&mut self) {
-        self.estimator.interrupted();
-    }
-
-    pub fn period(&self) -> i64 {
-        self.estimator.period()
-    }
-}
-
-/// How many animations run. The clock is on while the count is above 0.
-#[derive(Debug, Default)]
-pub struct RunCount(AtomicU32);
-
-impl RunCount {
-    /// One more animation. `true` when it is the first (the clock must start).
-    pub fn acquire(&self) -> bool {
-        self.0.fetch_add(1, Ordering::SeqCst) == 0
-    }
-
-    /// One animation fewer. `true` when it was the last (the clock must park). A release without an
-    /// acquire changes nothing and returns `false`.
-    pub fn release(&self) -> bool {
-        let mut n = self.0.load(Ordering::SeqCst);
-        while n > 0 {
-            match self
-                .0
-                .compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return n == 1,
-                Err(now) => n = now,
-            }
-        }
-        false
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.0.load(Ordering::SeqCst) > 0
-    }
-
-    pub fn get(&self) -> u32 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-/// The post delay in 100 ns for `frames` of a `period` frame.
-pub fn post_delay_100ns(frames: f64, period: i64) -> i64 {
-    let frames = if frames.is_finite() {
-        frames.clamp(0.0, MAX_POST_DELAY_FRAMES)
-    } else {
-        0.0
-    };
-    (frames * period as f64).round() as i64
-}
-
-/// Where the last posted frame stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AckState {
-    /// Acknowledged (or none posted): the next frame may go.
-    Free,
-    /// In flight for less than [`ACK_TIMEOUT`]: the tick is skipped.
-    Waiting,
-    /// In flight for [`ACK_TIMEOUT`] or more: the next frame goes anyway.
-    Overdue,
-}
-
-/// The state of the last frame message at `now`; `posted_at` is when it was posted (both QPC, 100 ns).
-pub fn ack_state(pending: bool, now: i64, posted_at: i64) -> AckState {
-    match pending {
-        false => AckState::Free,
-        true if now - posted_at >= ACK_TIMEOUT => AckState::Overdue,
-        true => AckState::Waiting,
-    }
-}
-
 /// Counters of the clock thread (a snapshot).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -389,27 +220,6 @@ impl Shared {
             }
         }
     }
-}
-
-/// `DCompositionWaitForCompositorClock(count, handles, timeout_ms)`: `WAIT_OBJECT_0 + index` when one of
-/// `handles` is signalled, `WAIT_OBJECT_0 + count` when the compositor clock ticks, `WAIT_TIMEOUT`.
-type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
-
-/// Looked up once at run time: an import would keep the program from starting on a Windows without it.
-fn compositor_clock_wait() -> Option<WaitForCompositorClock> {
-    static FUNCTION: std::sync::OnceLock<Option<WaitForCompositorClock>> =
-        std::sync::OnceLock::new();
-    *FUNCTION.get_or_init(|| {
-        // SAFETY: plain calls with constant strings; the library stays loaded for the process.
-        let lib = unsafe { LoadLibraryW(w!("dcomp.dll")) }.ok()?;
-        let address = unsafe { GetProcAddress(lib, s!("DCompositionWaitForCompositorClock")) }?;
-        // SAFETY: the exported function has this signature (dcomp.h).
-        Some(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(
-                address,
-            )
-        })
-    })
 }
 
 /// The frame clock of one window. Dropping it stops and joins the thread.
@@ -540,136 +350,6 @@ impl FrameClock {
 impl Drop for FrameClock {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-struct ThreadContext {
-    shared: Arc<Shared>,
-    event: isize,
-    timer: isize,
-    hwnd: isize,
-    message: u32,
-    delay_frames: f64,
-}
-
-/// Waits `delay` (100 ns) on `timer`, or until `event` is signalled; `true` when the delay elapsed,
-/// `false` when the event fired (a state change: the caller looks at its flags again).
-fn wait_delay(event: HANDLE, timer: HANDLE, delay: i64) -> bool {
-    // A negative due time is relative.
-    // SAFETY: both handles are live for the clock thread's life.
-    if unsafe { SetWaitableTimer(timer, &-delay.max(1), 0, None, None, false) }.is_err() {
-        return true;
-    }
-    // SAFETY: as above.
-    let result = unsafe { WaitForMultipleObjects(&[timer, event], false, INFINITE) };
-    result.0 == WAIT_OBJECT_0.0
-}
-
-fn clock_thread(ctx: ThreadContext) {
-    let shared = &*ctx.shared;
-    let event = HANDLE(ctx.event as *mut _);
-    let timer = HANDLE(ctx.timer as *mut _);
-    // One small thing per compositor frame, on time: a late tick is a frame in the wrong place. The
-    // priority costs nothing while the thread is parked.
-    // SAFETY: the pseudo handle of the current thread is always valid.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-    let wait_for_clock = compositor_clock_wait();
-    let mut pacer = Pacer::new();
-    loop {
-        if shared.quit.load(Ordering::SeqCst) {
-            break;
-        }
-        if !shared.count.is_running() {
-            // Parked: no wake-up until an animation starts (or the clock is stopped).
-            pacer.parked();
-            shared.clear_pending();
-            // SAFETY: event is live for the thread's life.
-            unsafe { WaitForSingleObject(event, INFINITE) };
-            continue;
-        }
-        let period = pacer.period();
-        // A wait that times out ticks: twice a frame, at least 8 ms and at most 50.
-        let timeout_ms = ((period * 2) as f64 / 10_000.0).ceil().clamp(8.0, 50.0) as u32;
-        let result = match wait_for_clock {
-            // SAFETY: `wait` has the signature of DCompositionWaitForCompositorClock; event is one
-            // live handle.
-            Some(wait) => unsafe { wait(1, &event, timeout_ms) },
-            None => WAIT_FAILED.0,
-        };
-        let woke_at = qpc_100ns();
-        shared.wakeups.fetch_add(1, Ordering::Relaxed);
-        let from_clock = match result {
-            // The control event: a state change, look at the flags again.
-            r if r == WAIT_OBJECT_0.0 => continue,
-            // `WAIT_OBJECT_0 + count`: the compositor clock ticked.
-            1 => {
-                shared.clock_ticks.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            r if r == WAIT_TIMEOUT.0 => {
-                shared.timeout_ticks.fetch_add(1, Ordering::Relaxed);
-                false
-            }
-            // Failed at once (not available, an error status): wait one frame, so the thread cannot spin.
-            _ => {
-                shared.timeout_ticks.fetch_add(1, Ordering::Relaxed);
-                if ctx.timer != 0 {
-                    if !wait_delay(event, timer, period) {
-                        continue;
-                    }
-                } else {
-                    // SAFETY: as above.
-                    let ms = (period as f64 / 10_000.0).ceil().max(1.0) as u32;
-                    if unsafe { WaitForSingleObject(event, ms) } == WAIT_OBJECT_0 {
-                        continue;
-                    }
-                }
-                false
-            }
-        };
-        let mut frame = pacer.on_wake(woke_at, from_clock);
-        if !from_clock {
-            // The wait itself was the delay: the tick is at the end of it.
-            frame.target = qpc_100ns();
-        }
-        let overdue = match ack_state(
-            shared.pending(),
-            woke_at,
-            shared.posted_at.load(Ordering::SeqCst),
-        ) {
-            AckState::Free => false,
-            AckState::Waiting => {
-                shared.skipped.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-            // The last frame was never acknowledged: post this one on top of it.
-            AckState::Overdue => true,
-        };
-        // The delay, counted from the compositor's tick. A control event during it drops this tick.
-        if from_clock && ctx.timer != 0 {
-            let delay = post_delay_100ns(ctx.delay_frames, frame.period) - (qpc_100ns() - woke_at);
-            if delay > 0 && !wait_delay(event, timer, delay) {
-                continue;
-            }
-        }
-        // Only this thread sets the flag, so a tick that was free (or overdue) is still one here. An acknowledgement
-        // that landed during the delay above is not a resend: count one only when the old frame was still in flight.
-        shared.posted_at.store(qpc_100ns(), Ordering::SeqCst);
-        let (generation, was_pending) = shared.begin_post();
-        if overdue && was_pending {
-            let n = shared.resent.fetch_add(1, Ordering::Relaxed) + 1;
-            log::warn!("frame clock: the last frame was not acknowledged for {} ms; posting again ({n} so far)", ACK_TIMEOUT / 10_000);
-        }
-        let (wparam, lparam) = frame.to_message_generation(generation);
-        // SAFETY: a plain call; a window that is gone makes it fail, which is handled below.
-        let posted =
-            unsafe { PostMessageW(Some(HWND(ctx.hwnd as *mut _)), ctx.message, wparam, lparam) };
-        if posted.is_ok() {
-            shared.posted.fetch_add(1, Ordering::Relaxed);
-        } else {
-            // Nobody will acknowledge it.
-            shared.ack(generation);
-        }
     }
 }
 
