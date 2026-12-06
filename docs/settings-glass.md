@@ -222,7 +222,7 @@ Its actions map onto `ThumbnailMirror`:
 | Move (title-strip drag, `drag_window`) | The move loop (`WM_ENTERSIZEMOVE` … `WM_EXITSIZEMOVE`) is treated as paused: show B, `suspend`. At the exit, `set_region` and `resume` (a settle job and one `DwmFlush`, no new session) | A capture that follows a moving window lags by a frame or two, and the glass would swim. The dock's slide pauses its source for the same reason. [U: owner taste; the alternative is to stay live with `set_region` on every `WindowEvent::Moved`] |
 | Resize (edge drag) | The same loop pauses. At the exit: the same bucket → resume; a new bucket → a new session (one per finished resize, not one per step) | R12 |
 | Snap, maximise, keyboard move | No loop messages: `WindowEvent::Moved` / `Resized` → `set_region`, plus a `region_resized` hand-over when the bucket changed | |
-| Window area above **4 Mpx** (for example maximised on a 4K monitor) | `env_ok = false` → option B, with one info log line | Ring of 4 slots × 33 MB at 4K; [U: threshold] |
+| Window area above 4 Mpx (for example maximised on a 4K monitor) | **No cap** (owner, 2026-12-06: "no limit"): refraction stays on at any size; log the region size once at info | Ring of 4 slots × 33 MB at 4K: accepted |
 | Covered by other windows | No change: the source keeps running and frames still come when something behind changes | Full occlusion has no cheap signal. The cost equals a pinned popover's. |
 | Minimised (`WM_SIZE` `SIZE_MINIMIZED`) or hidden (`WM_SHOWWINDOW` false) | Paused: `suspend` (thumbnails dropped, hooks off, mirror at 1 px, no frames). Restore → `resume` | R6 |
 | Activation or z-order change (`WM_WINDOWPOSCHANGED` without `SWP_NOZORDER`) | `source.glass_raised()`, so the mirror sits directly under the window again | The settings window is not topmost, and every activation re-stacks it |
@@ -423,17 +423,16 @@ then `tools\style\check.ps1 <touched paths>`. Builds run at idle priority with 2
 | Risk | Mitigation |
 |---|---|
 | A trimmed card's shading changes while it scrolls (glow over the whole height) [U] | P4's `glass-lab` check before the scene code depends on it; fallbacks in §4.3 |
-| GPU and DWM cost of a window about 6× the top bar's area under motion [U] | Measured in P7; the 30 fps knob; the 4 Mpx cap; option B during move and resize |
+| GPU and DWM cost of a window about 6× the top bar's area under motion [U] | Measured in P7; the 30 fps knob; option B during move and resize (no size cap, owner) |
 | The mirror under a non-topmost, often re-stacked window lags one activation behind | Re-raise on every z-order change (`glass_raised`); one frame of a wrong backdrop at worst |
 | Two apps open at once write the same file | `dbb_config::update` writes only the queued keys; both reload on change (already built) |
 | The P0 and P1 moves conflict with agents in other worktrees | P0 only when `glass_window/` is free; P1 touches only `dbb-settings` |
 | egui primitives replayed without `update_buffers` [U: egui-wgpu keeps its buffers between frames] | P4 test with a backdrop frame after a UI frame; if it fails, run `update_buffers` on the cached jobs (CPU copy, still no UI run) |
 | Several glass items over a full-window body cost more than expected | At most 8 cards in the scene; the farthest fall back to their veil |
 
-**Open questions for the owner** (none blocks P0–P3):
+**Owner answers (2026-12-06):**
 
-1. In refraction, should a dragged window go to option B for the length of the drag (recommended, cheap and never
-   swims), or stay live with a lag of 1–2 frames?
-2. Sidebar: a floating glass pane inset 8 px (recommended, Liquid Glass style), or a flush pane as in classic?
-3. Radii and veil alphas of §5.2 are first guesses [U: taste]; tune them after the first look in P4.
-4. The 4 Mpx cap for refraction (a maximised window on a 4K monitor goes to option B): acceptable?
+1. Drag: option B for the length of a move or resize, live again after (as recommended).
+2. Sidebar: the floating glass pane inset 8 px (as recommended).
+3. Radii and veil alphas of §5.2 stay first guesses; tune them after the first look in P4.
+4. No size cap: refraction stays on for any window size (the 4 Mpx cap is dropped; see §4.4).
