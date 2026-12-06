@@ -58,7 +58,7 @@ use super::{
     options::MirrorOptions,
     thumbs::{Posing, ThumbSet},
     win_events::Event,
-    windows_set::{self, behind, frame_bounds, Rules},
+    windows_set::{self, behind, frame_bounds, Rules, WinEntry},
 };
 use crate::clock::{qpc_100ns, thread_cycles};
 
@@ -247,45 +247,8 @@ impl ThumbTracker {
         };
         let found = behind(self.mirror, self.region(), &self.own, &rules);
         let mut list = found.entries;
-        // A window whose zoom state changed is announced by a location change that comes after the
-        // structural events (the reorder and the foreground change of the call): until it arrives
-        // the window keeps the rectangle it had, because DWM still shows it there (a maximise
-        // changes nothing visible for 95 ms) and the list would put its thumbnail at the new one a
-        // frame early.
-        if self.options.anim.active() && self.options.anim.kinds.morphs() {
-            for e in &mut list {
-                if is_zoomed(e.hwnd) != self.zoomed.contains(&e.hwnd)
-                    && !self.sizing.contains(&e.hwnd)
-                    && self.animator.get(e.hwnd).is_none()
-                {
-                    if let Some(&old) = self.rects.get(&e.hwnd) {
-                        e.rect = old;
-                    }
-                }
-            }
-        }
-        // A minimise is announced after the window is already minimised (the first event is the
-        // reorder that sends it to the bottom of the z-order, ahead of `MINIMIZESTART`): a
-        // registered window that is minimised now and not in the list starts its animation here,
-        // with the order it had before (a minimised window is at the bottom of the new one).
-        let minimised: Vec<isize> = self
-            .set
-            .windows()
-            .filter(|&h| {
-                self.animator.get(h).is_none() && !list.iter().any(|e| e.hwnd == h) && is_iconic(h)
-            })
-            .collect();
-        if !minimised.is_empty() {
-            let now = qpc_100ns();
-            let at = if now - self.event_at < 500_000 {
-                self.event_at
-            } else {
-                now
-            };
-            for h in minimised {
-                self.begin(AnimKind::Minimize, h, at);
-            }
-        }
+        self.hold_zoom_rects(&mut list);
+        self.begin_minimises(&list);
         self.order = found.order;
         exit::merge_exiting(&mut list, self.animator.exiting());
         // A z-order change under a leaving window (closing the foreground window activates the
@@ -313,6 +276,51 @@ impl ThumbTracker {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = list;
         self.sync_clock();
+    }
+
+    /// A window whose zoom state changed is announced by a location change that comes after the
+    /// structural events (the reorder and the foreground change of the call): until it arrives
+    /// the window keeps the rectangle it had, because DWM still shows it there (a maximise
+    /// changes nothing visible for 95 ms) and the list would put its thumbnail at the new one a
+    /// frame early.
+    fn hold_zoom_rects(&self, list: &mut [WinEntry]) {
+        if self.options.anim.active() && self.options.anim.kinds.morphs() {
+            for e in list {
+                if is_zoomed(e.hwnd) != self.zoomed.contains(&e.hwnd)
+                    && !self.sizing.contains(&e.hwnd)
+                    && self.animator.get(e.hwnd).is_none()
+                {
+                    if let Some(&old) = self.rects.get(&e.hwnd) {
+                        e.rect = old;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A minimise is announced after the window is already minimised (the first event is the
+    /// reorder that sends it to the bottom of the z-order, ahead of `MINIMIZESTART`): a
+    /// registered window that is minimised now and not in the list starts its animation here,
+    /// with the order it had before (a minimised window is at the bottom of the new one).
+    fn begin_minimises(&mut self, list: &[WinEntry]) {
+        let minimised: Vec<isize> = self
+            .set
+            .windows()
+            .filter(|&h| {
+                self.animator.get(h).is_none() && !list.iter().any(|e| e.hwnd == h) && is_iconic(h)
+            })
+            .collect();
+        if !minimised.is_empty() {
+            let now = qpc_100ns();
+            let at = if now - self.event_at < 500_000 {
+                self.event_at
+            } else {
+                now
+            };
+            for h in minimised {
+                self.begin(AnimKind::Minimize, h, at);
+            }
+        }
     }
 
     /// The clock runs exactly while an animation does.
