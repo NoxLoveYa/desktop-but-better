@@ -119,6 +119,18 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
         println!("TIMESTAMP_QUERY not supported by this adapter: no GPU timings.");
         return;
     }
+    let rows = timing_rows(gpu, backdrop, centre, base);
+    print_timing_table(&rows, backdrop, centre, base);
+    print_half_res_quality(gpu, backdrop, centre, base);
+}
+
+/// One timed row per configuration of the table.
+fn timing_rows(
+    gpu: &Gpu,
+    backdrop: &wgpu::Texture,
+    centre: [i32; 2],
+    base: &GlassParams,
+) -> Vec<Row> {
     let (bw, bh) = (backdrop.width(), backdrop.height());
     let full_screen = Rect {
         x: 0,
@@ -202,7 +214,16 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
             ),
         ));
     }
+    rows
+}
 
+fn print_timing_table(
+    rows: &[Row],
+    backdrop: &wgpu::Texture,
+    centre: [i32; 2],
+    base: &GlassParams,
+) {
+    let (bw, bh) = (backdrop.width(), backdrop.height());
     println!(
         "\n## GPU time per pass, µs, mean over {FRAMES} frames after {WARMUP} warm-up (backdrop {bw}x{bh}, glass 400x160, draw rect {}x{})\n",
         base.draw_rect(centre).w,
@@ -210,7 +231,7 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
     );
     println!("| configuration | blur H | blur V | glass pass | blur H+V | all passes |");
     println!("|---|---|---|---|---|---|");
-    for r in &rows {
+    for r in rows {
         let blur = r
             .blur_h
             .as_ref()
@@ -228,7 +249,17 @@ pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassPa
             blur.unwrap_or(0.0) + r.glass.mean
         );
     }
+}
 
+fn print_half_res_quality(
+    gpu: &Gpu,
+    backdrop: &wgpu::Texture,
+    centre: [i32; 2],
+    base: &GlassParams,
+) {
+    let bw = backdrop.width();
+    // Blur pinned to a sigma and a full / half resolution, whatever Appearance says.
+    let with = |sigma: f32, half: bool| base.clone().with_blur(sigma, if half { 2 } else { 1 });
     println!(
         "\n## Half-resolution blur quality (glass rect, RGB levels 0-255, vs full-res blur)\n"
     );
