@@ -1,0 +1,323 @@
+//! The mouse over a bar: hover and click, the gestures on the tray icons in the bar, the wheel and what a click does.
+
+use dbb_config::Settings;
+use windows::Win32::Foundation::HWND;
+
+use super::platform::{double_click_ms, kill_timer, open_start, set_timer, tick_ms};
+use super::present::present;
+use super::{action, Action, TopBars, TIMER_TRAY_DWELL};
+use crate::bar::window::BarWindow;
+use crate::bar::Rect;
+use crate::msgs;
+use crate::top_bar::compose::Item;
+use crate::top_bar::input::{self, Button};
+use crate::top_bar::menus::{self, Anchor, AppTarget};
+use crate::top_bar::tray_row::{self, Dwell};
+use crate::top_bar::{system, tip};
+use crate::tray::Delivery;
+use crate::volume;
+
+/// The tip's distance under the bar, at 100 %.
+const TIP_GAP: i32 = 3;
+
+impl TopBars {
+    /// A mouse message of an input window, as the window forwards it (`window`: the low 32 bits of its handle, `msg`
+    /// the mouse message, `lparam` its position). Returns `false` when the window is not a top bar's, so the caller
+    /// can offer it to the dock.
+    pub fn on_mouse(
+        &mut self,
+        window: u32,
+        msg: u32,
+        lparam: isize,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+    ) -> bool {
+        let Some((device, st)) = self
+            .states
+            .iter_mut()
+            .find(|(_, s)| s.input as usize as u32 == window)
+        else {
+            return false;
+        };
+        let Some(event) = input::decode(msg, lparam) else {
+            return true;
+        };
+        match event {
+            input::Pointer::Move(x, y)
+            | input::Pointer::Down(_, x, y)
+            | input::Pointer::Up(_, x, y) => st.pos = Some((x, y)),
+            input::Pointer::Leave => st.pos = None,
+            input::Pointer::Wheel(_) => {}
+        }
+        let Some(frame) = st.frame.as_ref() else {
+            return true;
+        };
+        let before = st.pointer.hover;
+        let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
+        let after = st.pointer.hover;
+        if after != Some(Item::Volume) {
+            // A notch is not added up across two visits of the item.
+            self.wheel.reset();
+        }
+        let device = device.clone();
+        if before != after
+            && (matches!(before, Some(Item::TrayIcon(_)))
+                || matches!(after, Some(Item::TrayIcon(_))))
+        {
+            self.tray_hover(&device, after);
+        }
+        if outcome.redraw {
+            if let (Some(bar), Some(st)) = (
+                bars.iter_mut().find(|b| b.device == device),
+                self.states.get_mut(&device),
+            ) {
+                present(
+                    st,
+                    bar,
+                    settings,
+                    &self.clock_text,
+                    self.fronts.get(&device),
+                    &self.status,
+                );
+            }
+        }
+        if let Some((Item::Volume, delta)) = outcome.wheel {
+            self.wheel_volume(delta, bars, settings);
+        }
+        if let Some((button, item)) = outcome.click {
+            match (item, action(button, item)) {
+                (Item::TrayIcon(n), _) => self.tray_click(&device, button, usize::from(n)),
+                (_, Some(Action::TrayToggle)) => self.toggle_tray(&device, bars, settings),
+                (_, Some(a)) => self.run(a, &device, item),
+                (_, None) => {}
+            }
+        }
+        true
+    }
+
+    // --- the tray icons in the bar ------------------------------------------------------------------------------------
+
+    /// The screen rectangle of an item's plate on bar `device`, with that bar's monitor.
+    fn plate_on_screen(&self, device: &str, item: Item) -> Option<(Rect, Rect)> {
+        let st = self.states.get(device)?;
+        let (g, area) = (st.geometry?, st.frame.as_ref()?.area(item)?);
+        let rect = Rect {
+            left: g.window.left + area.left,
+            top: g.window.top + area.top,
+            right: g.window.left + area.right,
+            bottom: g.window.top + area.bottom,
+        };
+        Some((rect, g.monitor))
+    }
+
+    /// Posts `events` to tray icon `i` of the list, with the icon's place in the bar as the anchor (`(0, 0)` when the icon is
+    /// not drawn any more: only a `NIN_POPUPCLOSE` can come to one). Returns `true` when something was posted.
+    pub(super) fn tray_send(&self, device: &str, i: usize, events: Vec<u32>) -> bool {
+        let Some(v) = self.status.tray.as_ref().and_then(|t| t.icons.get(i)) else {
+            return false;
+        };
+        let anchor = self
+            .plate_on_screen(device, Item::TrayIcon(i as u16))
+            .map_or((0, 0), |(r, _)| tray_row::anchor_of(r));
+        let d = Delivery {
+            hwnd: v.hwnd,
+            pid: v.pid,
+            callback_msg: v.callback_msg,
+            uid: v.uid,
+            version: v.version,
+            events,
+            anchor,
+        };
+        crate::tray::deliver(&d) > 0
+    }
+
+    /// The pointer moved onto tray icon `to` of bar `device`, or off the icons (`to` is any other item or none): the icon is
+    /// told (`WM_MOUSEMOVE`, `NIN_POPUPCLOSE`), its tip waits for the dwell, and a tip that is up goes.
+    pub(super) fn tray_hover(&mut self, device: &str, to: Option<Item>) {
+        let Some(view) = self.status.tray.as_ref() else {
+            return;
+        };
+        let on = match to {
+            Some(Item::TrayIcon(n)) => Some(usize::from(n)),
+            _ => None,
+        };
+        // The same icon again (the bars were drawn again under a pointer that did not move): its tip stays.
+        if self.gestures.is_on(&view.icons, on) {
+            return;
+        }
+        let hover = self.gestures.hover_to(&view.icons, on);
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        for (i, events) in hover.send {
+            self.tray_send(device, i, events);
+        }
+        self.tray_device = on.map(|_| device.to_string());
+        if hover.dwell {
+            set_timer(TIMER_TRAY_DWELL, crate::popover::tray::HOVER_DWELL_MS);
+        } else {
+            kill_timer(TIMER_TRAY_DWELL);
+        }
+    }
+
+    /// The pointer rested on its tray icon: a version 4 icon that draws its own pop-up is sent `NIN_POPUPOPEN`; any other with a
+    /// tip gets the tip in a label under it.
+    pub(super) fn on_tray_dwell(&mut self) {
+        let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone())
+        else {
+            return;
+        };
+        match self.gestures.dwell(&view.icons) {
+            Dwell::None => {}
+            Dwell::Popup(i, events) => {
+                self.tray_send(&device, i, events);
+            }
+            Dwell::Tip(i) => {
+                let Some(((plate, monitor), v)) = self
+                    .plate_on_screen(&device, Item::TrayIcon(i as u16))
+                    .zip(view.icons.get(i))
+                else {
+                    return;
+                };
+                let dpi = self
+                    .states
+                    .get(&device)
+                    .and_then(|s| s.geometry)
+                    .map_or(96, |g| g.dpi);
+                let (cx, y) = tray_row::anchor_of(plate);
+                let text = crate::popover::tray::tip_line(&v.tip);
+                tip::show(
+                    HWND(msgs::app_hwnd() as *mut _),
+                    &text,
+                    cx,
+                    y + crate::bar::scale(TIP_GAP, dpi),
+                    monitor.left,
+                    monitor.right,
+                    dpi,
+                );
+            }
+        }
+    }
+
+    /// A click on tray icon `n` of bar `device`: the app is told, synchronously in this turn (it is allowed to take the
+    /// foreground first, `tray::deliver`), and the tip goes.
+    fn tray_click(&mut self, device: &str, button: Button, n: usize) {
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        kill_timer(TIMER_TRAY_DWELL);
+        let Some(view) = self.status.tray.as_ref() else {
+            return;
+        };
+        let (now, double) = (tick_ms(), double_click_ms());
+        let Some(events) = self
+            .gestures
+            .click(&view.icons, n, button == Button::Left, now, double)
+        else {
+            return;
+        };
+        self.tray_send(device, n, events);
+    }
+
+    /// The bars were laid out again (an icon came or went, the row opened or closed): what is under each pointer is looked up
+    /// in the new frame, as the pointer has not moved, and an icon that is now there gets its `WM_MOUSEMOVE` (the first icon
+    /// leaving shifts the slots: the same slot may hold another icon). The bars whose hover changed are drawn again.
+    pub(super) fn rehover(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let devices: Vec<String> = self.states.keys().cloned().collect();
+        for device in devices {
+            let Some(st) = self.states.get_mut(&device) else {
+                continue;
+            };
+            let (Some((x, y)), Some(frame)) = (st.pos, st.frame.as_ref()) else {
+                continue;
+            };
+            let (now, was) = (frame.item_at(x, y), st.pointer.hover);
+            st.pointer.hover = now;
+            if matches!(now, Some(Item::TrayIcon(_))) || matches!(was, Some(Item::TrayIcon(_))) {
+                self.tray_hover(&device, now);
+            }
+            if now != was {
+                if let (Some(bar), Some(st)) = (
+                    bars.iter_mut().find(|b| b.device == device),
+                    self.states.get_mut(&device),
+                ) {
+                    present(
+                        st,
+                        bar,
+                        settings,
+                        &self.clock_text,
+                        self.fronts.get(&device),
+                        &self.status,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The wheel turned over the volume item: whole notches move the volume by [`volume::WHEEL_STEP_PERCENT`] each. The
+    /// new value is set at once (`dbb_win::audio::set_volume` keeps it for the next notch) and drawn from there.
+    fn wheel_volume(&mut self, delta: i32, bars: &mut [BarWindow], settings: &Settings) {
+        let notches = self.wheel.push(delta);
+        let state = dbb_win::audio::state();
+        if notches == 0 || !state.available {
+            return;
+        }
+        let target = volume::stepped(state.percent(), notches);
+        if target != state.percent() || state.muted {
+            dbb_win::audio::set_volume(target as f32 / 100.0);
+            self.on_audio(bars, settings);
+        }
+    }
+
+    fn run(&mut self, a: Action, device: &str, item: Item) {
+        let owner = msgs::app_hwnd();
+        match a {
+            Action::Start => open_start(None),
+            Action::Notifications => {
+                system::open_notification_centre();
+            }
+            // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs.
+            Action::TrayToggle => {}
+            Action::DbbMenu
+            | Action::AppMenu
+            | Action::Calendar
+            | Action::VolumePopover
+            | Action::NetworkPopover
+            | Action::BatteryPopover
+            | Action::TrayPopover => {
+                let Some(st) = self.states.get(device) else {
+                    return;
+                };
+                let (Some(g), Some(area)) =
+                    (st.geometry, st.frame.as_ref().and_then(|f| f.area(item)))
+                else {
+                    return;
+                };
+                let anchor = Anchor {
+                    rect: Rect {
+                        left: g.window.left + area.left,
+                        top: g.window.top + area.top,
+                        right: g.window.left + area.right,
+                        bottom: g.window.top + area.bottom,
+                    },
+                    device: device.to_string(),
+                    dpi: g.dpi,
+                };
+                match (a, self.fronts.get(device)) {
+                    (Action::DbbMenu, _) => menus::open_dbb_menu(anchor, owner),
+                    (Action::Calendar, _) => menus::open_calendar(anchor),
+                    (Action::VolumePopover, _) => menus::open_volume(anchor),
+                    (Action::NetworkPopover, _) => menus::open_network(anchor),
+                    (Action::BatteryPopover, _) => menus::open_battery(anchor),
+                    (Action::TrayPopover, _) => menus::open_tray(anchor),
+                    (_, Some(f)) => menus::open_app_menu(
+                        anchor,
+                        AppTarget {
+                            app: f.app.clone(),
+                            window: f.window,
+                            name: f.name.clone(),
+                        },
+                        owner,
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+}

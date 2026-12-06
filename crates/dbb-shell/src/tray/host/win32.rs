@@ -1,0 +1,278 @@
+//! The steps of a host with Win32 calls: the window class and window, the z-order hook, the thread's message loop and
+//! what undoes them.
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Instant;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, RegisterClassExW,
+    SetTimer, TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use super::explorer::{
+    broadcast_taskbar_created, find_explorer_tray, on_reorder, raise_to_top, taskbar_created,
+    EVENT_OBJECT_REORDER, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+};
+use super::messages::{end_watch, wndproc};
+use super::steps::{RaiseLimiter, RebroadcastGate, Steps};
+use super::{
+    raw, wide, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
+    RAISE_AFTER_BROADCAST_MS, RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG, TIMER_RAISE_A,
+    TIMER_RAISE_B,
+};
+use crate::tray::icons::Cache;
+pub(super) struct Win32Steps {
+    class: Vec<u16>,
+    hwnd: Option<HWND>,
+    /// Processes the broadcast leaves out: this one and the guard. Kept here, not in the state: the last broadcast comes
+    /// after `destroy` has cleared the state.
+    skip: Vec<u32>,
+    isolated: bool,
+    forward_to: Option<isize>,
+    shared: Arc<Shared>,
+    gen: u64,
+}
+
+impl Win32Steps {
+    pub(super) fn new(opts: Options, shared: Arc<Shared>, gen: u64) -> Self {
+        let mut skip = opts.skip_pids;
+        skip.push(std::process::id());
+        let isolated = opts.isolated_class.is_some();
+        let class = wide(opts.isolated_class.as_deref().unwrap_or(CLASS));
+        Self {
+            class,
+            hwnd: None,
+            skip,
+            isolated,
+            forward_to: opts.forward_to,
+            shared,
+            gen,
+        }
+    }
+
+    /// Registers the window class of the host.
+    fn register_class(&self) -> Result<HMODULE, String> {
+        // SAFETY: no arguments.
+        let inst =
+            unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandle: {e}"))?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst.into(),
+            lpszClassName: PCWSTR(self.class.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: `wc` and the class name outlive the call.
+        if unsafe { RegisterClassExW(&wc) } == 0 {
+            return Err(format!(
+                "RegisterClassEx({CLASS}): {}",
+                windows::core::Error::from_thread()
+            ));
+        }
+        Ok(inst)
+    }
+
+    /// Makes the host's window (a message-only one in an isolated host); the class goes again when it cannot be made.
+    fn make_window(&self, inst: HMODULE) -> Result<HWND, String> {
+        // An empty title and a hidden, unowned popup that is not in the shell process: the guard (`discover()`) and the
+        // window model ignore it. 1 x 1 at 0,0: it is never shown.
+        // SAFETY: the class is registered; every pointer outlives the call.
+        let made = unsafe {
+            CreateWindowExW(
+                if self.isolated {
+                    WS_EX_NOACTIVATE
+                } else {
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                },
+                PCWSTR(self.class.as_ptr()),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                self.isolated.then_some(HWND_MESSAGE),
+                None,
+                Some(inst.into()),
+                None,
+            )
+        };
+        let hwnd = match made {
+            Ok(h) => h,
+            Err(e) => {
+                // SAFETY: the class was registered above by this module.
+                let _ = unsafe { UnregisterClassW(PCWSTR(self.class.as_ptr()), Some(inst.into())) };
+                return Err(format!("CreateWindowEx({CLASS}): {e}"));
+            }
+        };
+        Ok(hwnd)
+    }
+
+    /// The window exists: the statics and the state of its thread, explorer's window and the z-order hook.
+    /// Returns explorer's tray window (0: none).
+    fn install(&mut self, hwnd: HWND) -> isize {
+        self.hwnd = Some(hwnd);
+        HOST_HWND.store(raw(hwnd), Ordering::Release);
+        SHARED.with(|s| *s.borrow_mut() = Some(self.shared.clone()));
+        let explorer = if self.isolated {
+            0
+        } else {
+            find_explorer_tray(raw(hwnd)).map_or(0, |(h, _)| h)
+        };
+        // One hook for the z-order of the desktop's windows, on this thread (it pumps messages): out of context, so the
+        // callback runs here, between two messages. Our own process's windows are skipped.
+        let hook = (!self.isolated)
+            .then(|| {
+                // SAFETY: a plain call; the callback is a plain function that only arms a timer.
+                unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_REORDER,
+                        EVENT_OBJECT_REORDER,
+                        None,
+                        Some(on_reorder),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                }
+            })
+            .filter(|h| !h.is_invalid());
+        if hook.is_none() && !self.isolated {
+            log::warn!("tray host: no z-order hook; the window is raised after the broadcast only");
+        }
+        let state = State {
+            ours: raw(hwnd),
+            explorer,
+            cache: Cache::default(),
+            watches: HashMap::new(),
+            limiter: RaiseLimiter::default(),
+            gate: RebroadcastGate::default(),
+            parse_errors: 0,
+            forward: !self.isolated || self.forward_to.is_some(),
+            fixed_target: self.forward_to,
+            real: !self.isolated,
+            skip: self.skip.clone(),
+            ending: false,
+            start: Instant::now(),
+            reorder_hook: hook,
+        };
+        STATE.with(|s| *s.borrow_mut() = Some(state));
+        explorer
+    }
+
+    /// The message queue exists: a stop can be posted to the thread.
+    fn announce(&self, hwnd: HWND, explorer: isize) {
+        log::info!(
+            "tray host: window {:#x} (class {CLASS}), explorer's tray window {explorer:#x}",
+            raw(hwnd)
+        );
+        // The message queue exists now (the window made it): a stop can be posted to the thread. A stop asked for before is
+        // seen by `cancelled`.
+        self.shared.hwnd.store(raw(hwnd), Ordering::SeqCst);
+        // SAFETY: no arguments.
+        let tid = unsafe { GetCurrentThreadId() };
+        HOST_TID.store(tid, Ordering::SeqCst);
+        self.shared.tid.store(tid, Ordering::SeqCst);
+    }
+}
+
+impl Steps for Win32Steps {
+    fn create(&mut self) -> Result<(), String> {
+        RAISE_ARMED.store(false, Ordering::Release);
+        TASKBAR_CREATED_MSG.store(taskbar_created(), Ordering::Release);
+        let inst = self.register_class()?;
+        let hwnd = self.make_window(inst)?;
+        let explorer = self.install(hwnd);
+        self.announce(hwnd, explorer);
+        Ok(())
+    }
+
+    fn cancelled(&self) -> bool {
+        self.shared.close.load(Ordering::SeqCst)
+    }
+
+    fn ready(&mut self) {
+        // The guard hears of the window from this thread, before the broadcast sends any app to it: if the UI dies right after,
+        // the guard already knows it must tell the apps to go back. (The UI posts the same value when it hears `EV_READY`.)
+        if !self.isolated {
+            crate::guard::tray_hosting_from_host(true);
+        }
+        crate::msgs::post_tray_host(self.gen, EV_READY);
+    }
+
+    fn raise(&mut self) {
+        let Some(h) = self.hwnd.filter(|_| !self.isolated) else {
+            return;
+        };
+        raise_to_top(raw(h));
+        for (id, ms) in [TIMER_RAISE_A, TIMER_RAISE_B]
+            .into_iter()
+            .zip(RAISE_AFTER_BROADCAST_MS)
+        {
+            // SAFETY: one-shot timers on our own window, killed when they fire.
+            unsafe { SetTimer(Some(h), id, ms, None) };
+        }
+    }
+
+    fn broadcast(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let ok = broadcast_taskbar_created(&self.skip);
+        log::info!(
+            "tray host: TaskbarCreated broadcast {}",
+            if ok { "posted" } else { "failed" }
+        );
+    }
+
+    fn pump(&mut self) {
+        let mut msg = MSG::default();
+        // SAFETY: the standard message loop of the window's thread; `msg` outlives the calls. It ends on `WM_QUIT`, which
+        // only this process's `HostHandle::close` (a thread message) or the window's own `WM_DESTROY` post.
+        unsafe {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    fn destroy(&mut self) {
+        HOST_HWND.store(0, Ordering::Release);
+        HOST_TID.store(0, Ordering::SeqCst);
+        let state = STATE.with(|s| s.borrow_mut().take());
+        if let Some(mut s) = state {
+            if let Some(h) = s.reorder_hook.take() {
+                // SAFETY: the hook came from `SetWinEventHook` on this thread.
+                let _ = unsafe { UnhookWinEvent(h) };
+            }
+            for (_, w) in s.watches.drain() {
+                end_watch(w, true);
+            }
+        }
+        // SAFETY: the window belongs to this thread; destroying a window that is gone fails harmlessly.
+        unsafe {
+            if let Some(h) = self.hwnd.take() {
+                if IsWindow(Some(h)).as_bool() {
+                    let _ = DestroyWindow(h);
+                }
+            }
+            if let Ok(inst) = GetModuleHandleW(None) {
+                let _ = UnregisterClassW(PCWSTR(self.class.as_ptr()), Some(inst.into()));
+            }
+        }
+        // The icons are gone with the window: apps put them back in explorer's tray.
+        crate::tray::clear_model();
+        SHARED.with(|s| *s.borrow_mut() = None);
+        log::info!("tray host: window destroyed, class unregistered");
+        log::debug!("tray host: counters {:?}", self.shared.counters);
+    }
+}
