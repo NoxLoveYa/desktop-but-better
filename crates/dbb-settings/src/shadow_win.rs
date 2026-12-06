@@ -228,18 +228,7 @@ impl Inner {
         pad: u32,
         scale: f32,
     ) -> Result<(), String> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: ow,
-                biHeight: -oh,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let info = dib_info(ow, oh);
         let mut bits: *mut c_void = std::ptr::null_mut();
         // SAFETY: plain GDI calls on handles made here and released before returning; `bits` points to `ow * oh * 4` zeroed
         // bytes that live as long as the DIB section, and the slice made from it is not used after `DeleteObject`.
@@ -300,6 +289,22 @@ impl Inner {
             ReleaseDC(None, screen);
             result
         }
+    }
+}
+
+/// The header of a top-down 32-bit DIB of `ow` by `oh` pixels.
+fn dib_info(ow: i32, oh: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: ow,
+            biHeight: -oh,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

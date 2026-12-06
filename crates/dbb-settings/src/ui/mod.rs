@@ -213,6 +213,31 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
     let mut side_ui = ui.new_child(UiBuilder::new().max_rect(side.shrink2(egui::vec2(8.0, 0.0))));
     sidebar(&mut side_ui, state, pal, out);
 
+    scrolling_page(ui, state, view, out, full, main);
+
+    if glass {
+        window_buttons(ui, full, pal, out);
+        resize_edges(ui, full, out);
+        // The hairline goes over everything, on the rounded outline.
+        ui.painter().rect_stroke(
+            full.shrink(0.5),
+            CornerRadius::same(radius),
+            Stroke::new(1.0, pal.hairline),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The page, in a scroll area with its overlay bar, in the `main` part of the window.
+fn scrolling_page(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &View,
+    out: &mut Vec<Action>,
+    full: Rect,
+    main: Rect,
+) {
+    let pal = &view.pal;
     // The page scrolls under an overlay bar (`scrollbar.rs`) in the gutter at the right edge. The scroll area reaches the
     // window's edge (the wheel works over the gutter) but the content keeps `CONTENT_PAD` on both sides, so no card ever
     // lies under the bar and the padding is symmetric.
@@ -255,18 +280,6 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
     state
         .scroll
         .paint(ui, track, near, pal, offset, view, content);
-
-    if glass {
-        window_buttons(ui, full, pal, out);
-        resize_edges(ui, full, out);
-        // The hairline goes over everything, on the rounded outline.
-        ui.painter().rect_stroke(
-            full.shrink(0.5),
-            CornerRadius::same(radius),
-            Stroke::new(1.0, pal.hairline),
-            egui::StrokeKind::Inside,
-        );
-    }
 }
 
 /// Minimise and close, small and quiet, at the top right.
