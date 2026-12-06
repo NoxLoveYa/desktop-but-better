@@ -94,7 +94,7 @@ pub struct Palette {
 }
 
 /// The toggle's "on" colour and the selection colour: #3d7bff.
-const ACCENT: Color32 = Color32::from_rgb(0x3d, 0x7b, 0xff);
+pub const ACCENT: Color32 = Color32::from_rgb(0x3d, 0x7b, 0xff);
 const DANGER_DARK: Color32 = Color32::from_rgb(255, 105, 97);
 const DANGER_LIGHT: Color32 = Color32::from_rgb(200, 38, 38);
 
@@ -299,6 +299,18 @@ fn visuals(p: &Palette) -> Visuals {
         w.expansion = 0.0;
     }
     v
+}
+
+/// The glass app's visuals for the accent in use: the accent reaches egui's own selection and link colours.
+pub fn install_glass(ctx: &egui::Context, accent: Color32, highlights: bool) {
+    ctx.set_visuals_of(
+        Theme::Dark,
+        visuals(&glass_palette(0.0, accent, highlights)),
+    );
+    ctx.set_visuals_of(
+        Theme::Light,
+        visuals(&glass_palette(1.0, accent, highlights)),
+    );
 }
 
 /// Installs both schemes of `flavor`. `ctx.set_theme` then picks one.
