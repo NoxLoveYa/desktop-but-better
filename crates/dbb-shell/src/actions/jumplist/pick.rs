@@ -74,6 +74,58 @@ fn tasks_of_app<'a>(tasks: &'a [Task], aumid: Option<&str>, image: Option<&str>)
         .collect()
 }
 
+/// Why no task was picked, for the log: how many tasks were read, and for each task that names this app (by AUMID or
+/// image) why it was rejected. Tasks of other apps are only counted.
+pub(super) fn explain_no_match(
+    tasks: &[Task],
+    aumid: Option<&str>,
+    image: Option<&str>,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> String {
+    let aumid = aumid.map(str::trim).filter(|a| !a.is_empty());
+    let image = image.map(normal_path).filter(|p| !p.is_empty());
+    let mine = tasks_of_app(tasks, aumid, image.as_deref());
+    let same_aumid = |t: &Task| {
+        aumid
+            .zip(task_aumid(t))
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    let same_image = |t: &Task| {
+        image
+            .as_deref()
+            .zip(t.path.as_deref())
+            .is_some_and(|(i, p)| i == normal_path(p))
+    };
+    let related: Vec<String> = tasks
+        .iter()
+        .filter(|t| same_aumid(t) || same_image(t))
+        .map(|t| {
+            let title = resolve_title(t.title.clone(), &resolve);
+            let reason = if !runnable(t) {
+                "nothing to run"
+            } else if !mine.iter().any(|m| std::ptr::eq(*m, t)) {
+                if same_aumid(t) {
+                    "AUMID matches but its path is not the app's image"
+                } else {
+                    "belongs to another AUMID"
+                }
+            } else if is_private_task(&title, t.args.as_deref()) {
+                "private"
+            } else {
+                "not a new window task"
+            };
+            format!("{} rejected: {reason}", t.describe())
+        })
+        .collect();
+    format!(
+        "{} tasks read, {} for this app{}{}",
+        tasks.len(),
+        related.len(),
+        if related.is_empty() { "" } else { ": " },
+        related.join("; ")
+    )
+}
+
 /// The task that opens a new window of the app: a title that says "new window" (or "new browser window"), else
 /// arguments that say it. A private, incognito or InPrivate task (by its title or its arguments) is never picked.
 ///

@@ -12,7 +12,8 @@ use windows::{
     core::{Interface, HSTRING, PWSTR},
     Win32::{
         Storage::EnhancedStorage::{
-            PKEY_AppUserModel_ID, PKEY_AppUserModel_IsDestListSeparator, PKEY_Title,
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_IsDestListSeparator, PKEY_Link_Arguments,
+            PKEY_Title,
         },
         System::Com::{
             CoCreateInstance, CoTaskMemFree, IPersistStream,
@@ -76,7 +77,7 @@ const LINK_HEADER_SIZE: [u8; 4] = [0x4C, 0, 0, 0];
 /// Where the data of each link starts and ends: after a `CLSID_ShellLink`, up to the next one (or the end). The
 /// header of every link holds that same CLSID (preceded by its header size); that one is part of the link's data, not
 /// the start of an entry.
-fn link_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
+pub(super) fn link_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
     let mut starts = Vec::new();
     let mut at = 0;
     while let Some(i) = bytes
@@ -174,15 +175,33 @@ fn load_task(data: &[u8]) -> Option<Task> {
         let _ = link.GetWorkingDirectory(&mut dir);
 
         let title = property_string(&store, &PKEY_Title).unwrap_or_default();
+        let aumid = property_string(&store, &PKEY_AppUserModel_ID).and_then(non_empty);
+        // A packaged app's link (Arc, Dia) targets an AppsFolder item, not a file: it has no arguments in its string
+        // data (they are the `System.Link.Arguments` property) and `GetPath` makes up `<some folder>\<AUMID>`.
+        let args = non_empty(units_to_string(&args))
+            .or_else(|| property_string(&store, &PKEY_Link_Arguments).and_then(non_empty));
+        let path = non_empty(units_to_string(&path))
+            .filter(|p| !is_apps_folder_path(p, aumid.as_deref()))
+            .map(|p| expand_env(&p, crate::actions::process_env));
         Some(Task {
             // As stored: the indirect ones are resolved only for the tasks of the app that asks (`pick`).
             title,
-            path: non_empty(units_to_string(&path))
-                .map(|p| expand_env(&p, crate::actions::process_env)),
-            args: non_empty(units_to_string(&args)),
+            path,
+            args,
             dir: non_empty(units_to_string(&dir))
                 .map(|d| expand_env(&d, crate::actions::process_env)),
-            aumid: property_string(&store, &PKEY_AppUserModel_ID).and_then(non_empty),
+            aumid,
         })
     }
+}
+
+/// The path `GetPath` shows for a link to an AppsFolder item: its last component is the item's AUMID, so it names no
+/// file. Such a link is started through its AUMID.
+pub(super) fn is_apps_folder_path(path: &str, aumid: Option<&str>) -> bool {
+    let name = path
+        .trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next();
+    name.zip(aumid.map(str::trim))
+        .is_some_and(|(n, a)| !a.is_empty() && n.eq_ignore_ascii_case(a))
 }

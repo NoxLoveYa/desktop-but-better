@@ -8,7 +8,8 @@ use windows::{
     core::{Interface, HSTRING},
     Win32::{
         Storage::EnhancedStorage::{
-            PKEY_AppUserModel_ID, PKEY_AppUserModel_IsDestListSeparator, PKEY_Title,
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_IsDestListSeparator, PKEY_Link_Arguments,
+            PKEY_Title,
         },
         System::Com::{
             CoCreateInstance, IPersistStream, StructuredStorage::PROPVARIANT, CLSCTX_INPROC_SERVER,
@@ -17,6 +18,8 @@ use windows::{
         UI::Shell::{IShellLinkW, PropertiesSystem::IPropertyStore, SHCreateMemStream, ShellLink},
     },
 };
+
+mod packaged;
 
 use super::pick;
 use super::read::{
@@ -32,6 +35,8 @@ struct Spec<'a> {
     args: Option<&'a str>,
     title: &'a str,
     aumid: Option<&'a str>,
+    /// `System.Link.Arguments` as a property, not in the link's string data (as a packaged app's link has it).
+    link_args: Option<&'a str>,
     separator: bool,
 }
 
@@ -53,6 +58,11 @@ fn link_bytes(s: &Spec) -> Vec<u8> {
         if let Some(id) = s.aumid {
             store
                 .SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(id))
+                .unwrap();
+        }
+        if let Some(a) = s.link_args {
+            store
+                .SetValue(&PKEY_Link_Arguments, &PROPVARIANT::from(a))
                 .unwrap();
         }
         if s.separator {
@@ -97,6 +107,18 @@ fn arc_task() -> Spec<'static> {
     Spec {
         title: "New window",
         args: Some("--arc-new-window"),
+        aumid: Some("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"),
+        ..Spec::default()
+    }
+}
+
+/// Arc's real link (read-only dump of this PC): an AppsFolder item for the target, so `GetPath` makes up
+/// `<folder>\<AUMID>`; the arguments are only the `System.Link.Arguments` property.
+fn arc_packaged_link() -> Spec<'static> {
+    Spec {
+        title: "New window",
+        path: Some(r"C:\Users\someone\Desktop\TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"),
+        link_args: Some("--arc-new-window"),
         aumid: Some("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"),
         ..Spec::default()
     }
