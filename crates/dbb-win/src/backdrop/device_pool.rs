@@ -398,7 +398,8 @@ impl Notify for Removal {
 #[derive(Clone)]
 struct Handle3d {
     d3d: D3d,
-    watch: Option<Arc<RemovedWatch>>,
+    /// Ends with the last handle to the device (the registry's, once the last holder let go).
+    _watch: Option<Arc<RemovedWatch>>,
 }
 
 // SAFETY: see above.
@@ -407,13 +408,13 @@ unsafe impl Send for Handle3d {}
 impl Handle3d {
     /// A handle that only identifies the device (no watch).
     fn plain(d3d: D3d) -> Self {
-        Self { d3d, watch: None }
+        Self { d3d, _watch: None }
     }
 
     /// A handle with a watch on the device's removal.
     fn watched(d3d: D3d) -> Self {
         let watch = RemovedWatch::new(&d3d).map(Arc::new);
-        Self { d3d, watch }
+        Self { d3d, _watch: watch }
     }
 
     fn raw(&self) -> isize {

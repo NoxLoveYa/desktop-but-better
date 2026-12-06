@@ -40,7 +40,7 @@ use windows::Graphics::Capture::GraphicsCaptureItem;
 
 use super::{
     anim::probe::LandingProbe,
-    capture::{lock, CaptureSession, D3d},
+    capture::{lock, CaptureSession},
     device_pool::{self, Lease},
     frame::BackdropFrame,
     gate::{Event, PoolWait},

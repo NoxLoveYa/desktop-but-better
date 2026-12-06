@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use super::handler::{held_is_current, Blocked, Held, Kept};
 use super::*;
-use crate::clock::dwm_flush;
+use crate::{backdrop::capture::D3d, clock::dwm_flush};
 
 /// Counts how many of its kind are alive: a stand-in for a pinned capture frame.
 struct Pin(Rc<Cell<usize>>);

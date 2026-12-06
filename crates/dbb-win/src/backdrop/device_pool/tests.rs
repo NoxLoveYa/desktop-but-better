@@ -333,20 +333,18 @@ fn start_together(
             let makers = makers.clone();
             thread::spawn(move || {
                 let sink = Flag::default();
-                loop {
-                    match lend_or_claim(reg, made, A, &sink, || None) {
-                        Claimed::Lent(d, _) => return Some(d.id),
-                        Claimed::Make => {
-                            let k = makers.fetch_add(1, Ordering::SeqCst);
-                            // Making a device takes the driver a while.
-                            thread::sleep(Duration::from_millis(100));
-                            if fail_first && k == 0 {
-                                abandon_making(reg, made, A);
-                                return None;
-                            }
-                            finish_making(reg, made, A, &dev(7), sink);
-                            return Some(7);
+                match lend_or_claim(reg, made, A, &sink, || None) {
+                    Claimed::Lent(d, _) => Some(d.id),
+                    Claimed::Make => {
+                        let k = makers.fetch_add(1, Ordering::SeqCst);
+                        // Making a device takes the driver a while.
+                        thread::sleep(Duration::from_millis(100));
+                        if fail_first && k == 0 {
+                            abandon_making(reg, made, A);
+                            return None;
                         }
+                        finish_making(reg, made, A, &dev(7), sink);
+                        Some(7)
                     }
                 }
             })
@@ -409,7 +407,7 @@ fn a_real_device_has_a_removal_watch_that_ends_with_its_handle() {
         return;
     };
     let handle = Handle3d::watched(d3d.clone());
-    assert!(handle.watch.is_some(), "the device reports its removal");
+    assert!(handle._watch.is_some(), "the device reports its removal");
     assert!(!handle.removed());
     let copy = handle.clone();
     drop(handle);
