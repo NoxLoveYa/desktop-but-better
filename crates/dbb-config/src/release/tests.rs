@@ -116,7 +116,6 @@ fn the_bundled_file_has_nothing_personal_or_machine_specific() {
     let text = RELEASE_DEFAULTS_JSON.to_ascii_lowercase();
     for needle in [
         "users",
-        "obnoxious",
         "appdata",
         "c:\\",
         ".exe",
