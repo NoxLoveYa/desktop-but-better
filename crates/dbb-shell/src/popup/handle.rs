@@ -1,0 +1,171 @@
+//! `Host::handle`: what one raw message does to a popup.
+
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_CANCEL, TME_LEAVE, TRACKMOUSEEVENT,
+};
+
+use super::{dispatch::hwnd, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply, FAR, QUEUE};
+
+impl Host {
+    /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
+    /// `user_window`: for a press on a pinned popup, the window the user had (see `Hosts::user_window`), else 0.
+    pub(super) fn handle(&mut self, raw: Raw, user_window: isize) -> Outcome {
+        if let Some(outcome) = self.closing(raw) {
+            return outcome;
+        }
+        let reply = match self.reply_to(raw, user_window) {
+            Ok(reply) => reply,
+            Err(outcome) => return outcome,
+        };
+        if reply.close {
+            return Outcome::Close(CloseReason::Content);
+        }
+        if reply.redraw {
+            let plans = self.content.plan();
+            if plans.is_empty() {
+                return Outcome::Close(CloseReason::Content);
+            }
+            self.sync(plans);
+        }
+        self.apply_timer(reply.timer);
+        match self.content.take_pin_request() {
+            Some(true) if !self.mode.is_pinned() => Outcome::Pin,
+            Some(false) if self.mode.is_pinned() => Outcome::Unpin,
+            _ => Outcome::Stay,
+        }
+    }
+
+    /// The messages that end the popup (or are ignored by a pinned one) without the content hearing of them. `None`:
+    /// not one of them.
+    fn closing(&self, raw: Raw) -> Option<Outcome> {
+        match raw {
+            Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
+            Raw::DismissActive => Some(if self.mode.is_pinned() {
+                Outcome::Stay
+            } else {
+                Outcome::Close(CloseReason::Dismissed)
+            }),
+            Raw::System => Some(if self.mode.system_change_closes() {
+                Outcome::Close(CloseReason::Dismissed)
+            } else {
+                Outcome::Stay
+            }),
+            _ => None,
+        }
+    }
+
+    /// The reply of the content to `raw`, or (`Err`) the answer of the host when the content hears nothing: the
+    /// messages for the windows and the refraction sources never reach it.
+    fn reply_to(&mut self, raw: Raw, user_window: isize) -> Result<Reply, Outcome> {
+        match raw {
+            Raw::Lost => self.lost(),
+            Raw::Leave => {
+                self.tracking = false;
+                Ok(self.content.event(Event::MouseMove { x: FAR, y: FAR }))
+            }
+            Raw::Event(Event::MouseDown { x, y, .. })
+                if self.mode.outside_press_closes() && !self.over_glass(x, y) =>
+            {
+                Err(Outcome::Close(CloseReason::Dismissed))
+            }
+            Raw::Event(event) => {
+                if event == Event::Timer {
+                    let window = self.timer_window();
+                    self.timer.fired(window);
+                }
+                if self.mode.is_pinned() {
+                    self.pinned_pointer(event, user_window);
+                }
+                Ok(self.content.event(event))
+            }
+            Raw::TimeChanged => Ok(self.content.time_changed()),
+            Raw::External => Ok(self.content.external_changed()),
+            Raw::Look(look) => {
+                if look != self.look {
+                    self.look = look;
+                    Ok(Reply {
+                        redraw: true,
+                        ..Reply::IDLE
+                    })
+                } else {
+                    Err(Outcome::Stay)
+                }
+            }
+            Raw::Redraw => {
+                // A window with nothing owed costs a flag test.
+                for window in &mut self.windows {
+                    window.draw();
+                }
+                Err(Outcome::Stay)
+            }
+            Raw::Backdrop => {
+                for window in &mut self.windows {
+                    window.on_backdrop_wake();
+                }
+                self.after_backdrop();
+                Err(Outcome::Stay)
+            }
+            Raw::BackdropDeadline => {
+                for window in &mut self.windows {
+                    window.on_backdrop_deadline();
+                }
+                self.after_backdrop();
+                Err(Outcome::Stay)
+            }
+            Raw::Facts => {
+                self.feed_all();
+                Err(Outcome::Stay)
+            }
+            Raw::Retry => {
+                for window in &mut self.windows {
+                    window.retry_refraction();
+                }
+                self.after_backdrop();
+                Err(Outcome::Stay)
+            }
+            // Answered by `closing` before.
+            Raw::Dismiss | Raw::DismissActive | Raw::System => Err(Outcome::Stay),
+        }
+    }
+
+    /// Activation, focus or capture was lost: the reply of the content, or the end of the popup.
+    fn lost(&mut self) -> Result<Reply, Outcome> {
+        // The capture may be what went: a flag that says "held" would keep a pinned popup from taking it again.
+        if self.captured && !self.has_capture() {
+            self.captured = false;
+        }
+        match self.mode.on_lost(self.foreground_is_ours()) {
+            Lost::Close => Err(Outcome::Close(CloseReason::Dismissed)),
+            // The user went to another program: a pinned popup lets the foreground go and stays.
+            Lost::Disengage => {
+                self.disengage();
+                Ok(self.content.event(Event::CaptureLost))
+            }
+            // The popup keeps the foreground but lost the mouse capture (or focus): the button-up that would end a
+            // press or a drag may never arrive.
+            Lost::Stay => Ok(self.content.event(Event::CaptureLost)),
+        }
+    }
+}
+
+/// `TrackMouseEvent` on `window` is cancelled: no `WM_MOUSELEAVE` comes for it later (the window may belong to another
+/// popup by then).
+pub(super) fn cancel_tracking(window: isize) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_CANCEL | TME_LEAVE,
+        hwndTrack: hwnd(window),
+        dwHoverTime: 0,
+    };
+    // SAFETY: a live local and a window of ours; a window that is gone fails.
+    let _ = unsafe { TrackMouseEvent(&mut track) };
+}
+
+/// Drops what is queued for `windows`: the messages that hiding them sent (activation, focus, capture) are for a popup that
+/// is over, and the next popup may own these very windows.
+pub(super) fn forget_messages_of(windows: &[isize]) {
+    let _ = QUEUE.try_with(|q| {
+        q.borrow_mut()
+            .retain(|m| m.win == 0 || !windows.contains(&m.win))
+    });
+}

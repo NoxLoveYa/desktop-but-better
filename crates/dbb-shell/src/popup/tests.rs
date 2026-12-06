@@ -1,4 +1,9 @@
+use super::dispatch::{
+    dispatch, holds_capture, pump, release_capture_of, restore_foreground, take_handover,
+};
+use super::window::rounded_spans;
 use super::*;
+use windows::Win32::UI::{Input::KeyboardAndMouse::SetCapture, WindowsAndMessaging::WM_TIMER};
 
 #[test]
 fn the_window_is_the_glass_and_its_film() {
