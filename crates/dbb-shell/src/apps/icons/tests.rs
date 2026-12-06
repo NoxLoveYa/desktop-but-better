@@ -42,10 +42,10 @@ fn the_aumid_names_the_icon_when_both_are_set() {
 fn a_key_is_requested_once() {
     let mut c = Cache::default();
     let k = key("a.exe", 56);
-    assert!(matches!(c.lookup(&k), Lookup::Request));
-    assert!(matches!(c.lookup(&k), Lookup::Pending));
+    assert!(matches!(c.lookup(&k, Asker::Other), Lookup::Request));
+    assert!(matches!(c.lookup(&k, Asker::Other), Lookup::Pending));
     assert!(c.finish(&k, Some(img(1))));
-    assert!(matches!(c.lookup(&k), Lookup::Ready(_)));
+    assert!(matches!(c.lookup(&k, Asker::Other), Lookup::Ready(_)));
     assert!(c.ready(&k).is_some());
     // A second result for a finished key is ignored.
     assert!(!c.finish(&k, Some(img(2))));
@@ -56,10 +56,13 @@ fn a_key_is_requested_once() {
 fn failures_stay_failed() {
     let mut c = Cache::default();
     let k = key("gone.exe", 56);
-    c.lookup(&k);
+    c.lookup(&k, Asker::Other);
     assert!(c.finish(&k, None));
-    assert!(matches!(c.lookup(&k), Lookup::Failed));
-    assert!(matches!(c.lookup(&k), Lookup::Failed), "never asked again");
+    assert!(matches!(c.lookup(&k, Asker::Other), Lookup::Failed));
+    assert!(
+        matches!(c.lookup(&k, Asker::Other), Lookup::Failed),
+        "never asked again"
+    );
 }
 
 fn job(retried: bool) -> Job {
@@ -121,8 +124,8 @@ fn a_retry_waits_for_its_time_and_holds_nobody_up() {
 fn a_result_for_a_dropped_key_is_ignored() {
     let mut c = Cache::default();
     let k = key("a.exe", 56);
-    c.lookup(&k);
-    c.forget_px(&[56]);
+    c.lookup(&k, Asker::Dock);
+    c.forget_px(Asker::Dock, &[56]);
     assert!(!c.finish(&k, Some(img(1))));
     assert!(c.ready(&k).is_none());
 }
@@ -131,11 +134,11 @@ fn a_result_for_a_dropped_key_is_ignored() {
 fn a_dpi_change_drops_the_old_sizes_only() {
     let mut c = Cache::default();
     let (old, new) = (key("a.exe", 56), key("a.exe", 84));
-    c.lookup(&old);
-    c.lookup(&new);
+    c.lookup(&old, Asker::Dock);
+    c.lookup(&new, Asker::Dock);
     c.finish(&old, Some(img(1)));
     c.finish(&new, Some(img(2)));
-    c.forget_px(&[56]);
+    c.forget_px(Asker::Dock, &[56]);
     assert!(c.ready(&old).is_none());
     assert!(c.ready(&new).is_some());
 }
@@ -150,12 +153,74 @@ fn every_user_of_the_ui_thread_gets_the_one_cache() {
 fn forgetting_a_size_leaves_the_others() {
     let mut c = IconCache::new(Notify { hwnd: 0, msg: 0 });
     let (a, b) = (key("a.exe", 56), key("a.exe", 32));
-    c.cache.lookup(&a);
-    c.cache.lookup(&b);
+    c.cache.lookup(&a, Asker::Dock);
+    c.cache.lookup(&b, Asker::Dock);
     c.cache.finish(&a, Some(img(1)));
     c.cache.finish(&b, Some(img(2)));
-    c.forget_px(&[56]);
+    c.forget_px(Asker::Dock, &[56]);
     assert!(c.cache.ready(&a).is_none() && c.cache.ready(&b).is_some());
+}
+
+#[test]
+fn a_size_another_user_asked_for_stays_when_the_dock_forgets_it() {
+    let mut c = Cache::default();
+    let (shared, dock_only) = (key("a.exe", 56), key("b.exe", 56));
+    c.lookup(&shared, Asker::Dock);
+    c.lookup(&shared, Asker::Other);
+    c.lookup(&dock_only, Asker::Dock);
+    c.finish(&shared, Some(img(1)));
+    c.finish(&dock_only, Some(img(2)));
+    c.forget_px(Asker::Dock, &[56]);
+    assert!(c.ready(&shared).is_some(), "a popover still draws it");
+    assert!(c.ready(&dock_only).is_none(), "only the dock asked");
+    // The dock no longer asks: when it asks again it is asked once more.
+    assert!(matches!(c.lookup(&dock_only, Asker::Dock), Lookup::Request));
+    // Another forget by the dock leaves what only the others ask for.
+    c.forget_px(Asker::Dock, &[56]);
+    assert!(c.ready(&shared).is_some());
+}
+
+#[test]
+fn a_size_holds_a_limited_number_of_entries_and_drops_the_oldest_asked() {
+    let mut c = Cache::default();
+    let keys: Vec<IconKey> = (0..PER_SIZE_CAP + 1)
+        .map(|i| key(&format!("{i}.exe"), 56))
+        .collect();
+    let other_size = key("x.exe", 32);
+    c.lookup(&other_size, Asker::Other);
+    c.finish(&other_size, Some(img(9)));
+    for k in &keys[..PER_SIZE_CAP] {
+        c.lookup(k, Asker::Other);
+        c.finish(k, Some(img(1)));
+    }
+    // Key 0 is asked again: key 1 is now the one asked for longest ago.
+    assert!(matches!(c.lookup(&keys[0], Asker::Other), Lookup::Ready(_)));
+    assert!(matches!(
+        c.lookup(&keys[PER_SIZE_CAP], Asker::Other),
+        Lookup::Request
+    ));
+    assert!(c.ready(&keys[0]).is_some());
+    assert!(c.ready(&keys[1]).is_none(), "the oldest asked went");
+    assert!(c.ready(&keys[2]).is_some());
+    assert!(c.ready(&other_size).is_some(), "the cap is per size");
+    assert_eq!(c.map.keys().filter(|k| k.px == 56).count(), PER_SIZE_CAP);
+}
+
+#[test]
+fn a_pending_entry_is_never_the_one_that_goes() {
+    let mut c = Cache::default();
+    let keys: Vec<IconKey> = (0..PER_SIZE_CAP + 1)
+        .map(|i| key(&format!("{i}.exe"), 56))
+        .collect();
+    // Every request is still on its way: nothing finished can go, so the map grows past the cap rather than lose one.
+    for k in &keys {
+        assert!(matches!(c.lookup(k, Asker::Other), Lookup::Request));
+    }
+    assert_eq!(c.map.len(), PER_SIZE_CAP + 1);
+    assert!(
+        c.finish(&keys[0], Some(img(1))),
+        "the result of the first still lands"
+    );
 }
 
 #[test]

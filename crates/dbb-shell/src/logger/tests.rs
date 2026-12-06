@@ -56,3 +56,40 @@ fn a_running_log_moves_aside_at_the_limit_and_starts_again() {
     assert_eq!(sink.bytes, new);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_log_that_cannot_move_aside_is_emptied_and_keeps_its_limit() {
+    let dir = std::env::temp_dir().join(format!("dbb-logger-stuck-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dbb-shell.log");
+    // A directory where the `.old` file goes: the rename cannot succeed.
+    fs::create_dir_all(path.with_extension("log.old")).unwrap();
+    let mut sink = Sink {
+        out: BufWriter::new(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap(),
+        ),
+        path: path.clone(),
+        bytes: 0,
+    };
+    let line = "x".repeat(99_999) + "\n";
+    for _ in 0..25 {
+        sink.write(&line, true);
+    }
+    let len = fs::metadata(&path).unwrap().len();
+    assert!(
+        len <= MAX_BYTES,
+        "the file stays under the limit, holds {len}"
+    );
+    assert_eq!(sink.bytes, len, "the count follows the file");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("it was emptied"),
+        "one line says what happened"
+    );
+    assert!(text.ends_with(&line), "the newest line is the last");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -375,15 +375,17 @@ impl Tracker {
     /// Looks at every window again (start-up, overflow, explorer restart) and takes the foreground window.
     pub fn rescan(&mut self) -> Delta {
         let now = self.now();
-        let mut list: Vec<(Hwnd, Facts)> = top_level_windows()
+        let windows = top_level_windows();
+        // The hook thread lets the `Destroy` of these windows through. Before the identity reads, which are slow: a window
+        // that closes meanwhile still has its `Destroy` heard, and the scan result is not left with a window that is gone.
+        with_shared(|s| s.known.extend(windows.iter().copied()));
+        let mut list: Vec<(Hwnd, Facts)> = windows
             .into_iter()
             .filter_map(|h| identity::read(h, self.our_pid, self.model.app_of(h)).map(|f| (h, f)))
             .collect();
         // The scan order is the model's "most recently active first" until the first activations: an always-on-top
         // window is not taken for the front of its monitor because it is on top (the sort is stable).
         list.sort_by_key(|(h, _)| is_topmost(*h));
-        // The hook thread lets the `Destroy` of these windows through.
-        with_shared(|s| s.known.extend(list.iter().map(|(h, _)| *h)));
         let mut delta = self.model.apply(Event::Scan(list), now);
         // SAFETY: no preconditions.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;

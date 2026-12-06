@@ -50,6 +50,7 @@ pub mod mode;
 mod native;
 mod popup;
 pub mod refraction;
+mod stop_threads;
 
 use dbb_glass::RectF;
 use dbb_win::{
@@ -67,6 +68,7 @@ pub use gpu::{
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::{raise_foreground, PopupSpec, Way};
+pub use stop_threads::{join_all as join_source_stops, EXIT_WAIT as SOURCE_STOP_WAIT};
 
 use content::{Content, PieceData};
 use gpu::Render;

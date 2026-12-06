@@ -335,6 +335,11 @@ fn end_app() -> u32 {
         if let Some(a) = app.as_mut() {
             a.shutdown();
         }
+        // The app (and with it every window, so every source) is gone before the join.
+        drop(app);
+        // The sources of the bars and popups end on threads of their own: the process must not exit under them (a DLL
+        // unload with a capture session still closing). A thread that does not end in time is logged and left.
+        crate::glass_window::join_source_stops(crate::glass_window::SOURCE_STOP_WAIT);
         code
     })
 }

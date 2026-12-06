@@ -261,14 +261,16 @@ impl ThumbnailMirror {
     /// tracker's hook thread (unhooked and joined, which waits for the thread to wake) are ended on a short-lived thread
     /// of their own; only the mirror window is destroyed here, on the thread that made it. For a mirror that stops while
     /// the user is working (a popup's, after its pool time ran out). Falls back to a plain `stop` when no thread can be
-    /// made.
-    pub fn stop_in_background(&mut self) {
+    /// made. The thread's handle comes back (`None` when there was nothing to end, or no thread): a process that ends
+    /// joins it for a short time, so it does not unload DLLs under a thread that still runs.
+    pub fn stop_in_background(&mut self) -> Option<thread::JoinHandle<()>> {
         self.want_feed = false;
         if let Some(job) = self.job.take() {
             job.cancelled.store(true, Ordering::Release);
         }
         let feed = self.feed.take().map(FeedBox);
         let tracking = self.tracking.take().map(|t| WatcherBox(t.watcher));
+        let mut handle = None;
         if feed.is_some() || tracking.is_some() {
             // The pieces travel in a cell the closure owns, so a failed spawn can still end them here.
             let cell = Arc::new(std::sync::Mutex::new(Some((feed, tracking))));
@@ -281,10 +283,13 @@ impl ThumbnailMirror {
                         end_pieces(feed, tracking);
                     }
                 });
-            if spawned.is_err() {
-                let taken = cell.lock().unwrap_or_else(|p| p.into_inner()).take();
-                if let Some((feed, tracking)) = taken {
-                    end_pieces(feed, tracking);
+            match spawned {
+                Ok(h) => handle = Some(h),
+                Err(_) => {
+                    let taken = cell.lock().unwrap_or_else(|p| p.into_inner()).take();
+                    if let Some((feed, tracking)) = taken {
+                        end_pieces(feed, tracking);
+                    }
                 }
             }
         }
@@ -292,6 +297,7 @@ impl ThumbnailMirror {
             // SAFETY: the window was created by this source, on this thread.
             let _ = unsafe { DestroyWindow(hwnd) };
         }
+        handle
     }
 
     /// Starts like [`BackdropSource::start`] but returns once the mirror window exists: the tracker and the capture
