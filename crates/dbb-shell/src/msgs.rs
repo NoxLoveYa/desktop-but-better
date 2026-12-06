@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},
 };
 
 /// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the
@@ -200,11 +200,30 @@ pub fn app_hwnd() -> isize {
     APP_HWND.load(Ordering::Acquire)
 }
 
-/// `false` when nothing was posted (no app window, or the post failed).
-fn post(msg: u32, w: usize, l: isize) -> bool {
+/// Posts `msg` to the app window from any thread (a worker, a window procedure's relay, a hook). `false` when nothing was
+/// posted (no app window, or the post failed).
+pub fn post(msg: u32, w: usize, l: isize) -> bool {
     let h = app_hwnd();
     // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
     h != 0 && unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(l)) }.is_ok()
+}
+
+/// Sets (or restarts: a one-shot re-arm) the timer `id` of the app window; nothing without one.
+pub fn set_timer(id: usize, ms: u32) {
+    let h = app_hwnd();
+    if h != 0 {
+        // SAFETY: our own window; setting the same id again restarts the timer.
+        unsafe { SetTimer(Some(HWND(h as *mut _)), id, ms, None) };
+    }
+}
+
+/// Kills the timer `id` of the app window; killing one that is not set is an error value only.
+pub fn kill_timer(id: usize) {
+    let h = app_hwnd();
+    if h != 0 {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(HWND(h as *mut _)), id) };
+    }
 }
 
 /// Posts a message guarded by a one-in-flight `flag`: nothing when one is already queued; a failed post clears the flag

@@ -23,13 +23,13 @@ use windows::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW,
-                RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-                HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-                WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW,
+                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST,
+                IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -85,17 +85,8 @@ pub fn take_move() -> Option<(u32, isize)> {
 
 fn post_input(wparam: usize, lparam: isize) {
     let msg = INPUT_MSG.load(Ordering::Acquire);
-    let app = crate::msgs::app_hwnd();
-    if msg != 0 && app != 0 {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe {
-            PostMessageW(
-                Some(HWND(app as *mut _)),
-                msg,
-                WPARAM(wparam),
-                LPARAM(lparam),
-            )
-        };
+    if msg != 0 {
+        crate::msgs::post(msg, wparam, lparam);
     }
 }
 

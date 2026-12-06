@@ -22,9 +22,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
-                PostMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW,
-                SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
+                RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
                 WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
@@ -96,18 +96,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 fn post(hwnd: HWND, over: isize) {
-    let app = crate::msgs::app_hwnd();
-    if app != 0 {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe {
-            PostMessageW(
-                Some(HWND(app as *mut _)),
-                wm::TRIGGER,
-                WPARAM(hwnd.0 as usize),
-                LPARAM(over),
-            )
-        };
-    }
+    crate::msgs::post(wm::TRIGGER, hwnd.0 as usize, over);
 }
 
 /// The trigger window of one dock. Hidden until [`Trigger::place`].

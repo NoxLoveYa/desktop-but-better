@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, RegisterClassExW, SetTimer, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -280,34 +280,12 @@ fn is_intl_change(lp: LPARAM) -> bool {
 
 /// The clock needs its text and timer made again (posted: the sender may be explorer in the middle of our call).
 fn post_clock() {
-    let app = msgs::app_hwnd();
-    if app != 0 {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                Some(HWND(app as *mut _)),
-                top_bar::WM_APP_CLOCK,
-                WPARAM(0),
-                LPARAM(0),
-            )
-        };
-    }
+    msgs::post(top_bar::WM_APP_CLOCK, 0, 0);
 }
 
 /// The top bars read the wallpaper again (posted: the sender may be explorer in the middle of our call).
 fn post_wallpaper_changed() {
-    let app = msgs::app_hwnd();
-    if app != 0 {
-        // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                Some(HWND(app as *mut _)),
-                top_bar::WM_APP_WALLPAPER,
-                WPARAM(top_bar::WALLPAPER_CHANGED),
-                LPARAM(0),
-            )
-        };
-    }
+    msgs::post(top_bar::WM_APP_WALLPAPER, top_bar::WALLPAPER_CHANGED, 0);
 }
 
 fn create_app_window() -> Result<HWND, String> {
