@@ -220,13 +220,16 @@ impl Steps for Win32Steps {
             return;
         }
         match with_state(|s| s.gate.allow(s.start.elapsed().as_millis() as u64)) {
-            Some(true) => settle::broadcast("host start"),
+            Some(true) => settle::broadcast("host start", false),
             Some(false) => log::warn!("tray host: the start's broadcast was refused by the gate"),
             None => {
-                let ok = broadcast_taskbar_created(&self.skip);
+                let posted = broadcast_taskbar_created(&self.skip, 0, false);
                 log::info!(
                     "tray host: TaskbarCreated broadcast {}",
-                    if ok { "posted" } else { "failed" }
+                    posted.map_or("failed".to_owned(), |p| format!(
+                        "posted to {} windows",
+                        p.windows
+                    ))
                 );
             }
         }

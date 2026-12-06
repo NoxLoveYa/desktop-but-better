@@ -52,6 +52,24 @@ pub fn needs_raise(first: isize, ours: isize) -> bool {
     first != 0 && first != ours
 }
 
+/// When a z-order event is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckWhen {
+    /// In the event's own call: the re-add window of a broadcast is open and an app may add its icon this very moment.
+    Now,
+    /// After the debounce (25 ms): a burst of events costs one check.
+    Debounced,
+}
+
+/// `in_settle`: the re-add window of a broadcast is open ([`RebroadcastGate::in_settle`]).
+pub fn check_when(in_settle: bool) -> CheckWhen {
+    if in_settle {
+        CheckWhen::Now
+    } else {
+        CheckWhen::Debounced
+    }
+}
+
 /// The checks of the z-order after a broadcast, in milliseconds after it: apps re-add their icons in the first fraction of a
 /// second, slow ones within about two. The last check ends the window and the host logs how many icons it holds.
 pub const SETTLE_CHECKS_MS: [u32; 4] = [60, 400, 1000, 2000];
@@ -176,4 +194,18 @@ impl RebroadcastGate {
 /// A window of process `pid` is told `TaskbarCreated` unless it is one of `skip`'s.
 pub fn broadcast_target(pid: u32, skip: &[u32]) -> bool {
     !skip.contains(&pid)
+}
+
+/// The windows of explorer's taskbar (the primary one and the secondary ones). Not told `TaskbarCreated`: answering it, the
+/// taskbar put itself above our window (explorer's other windows, which re-add the shell's own icons on it, are told).
+pub fn taskbar_class(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// Whether the window of process `pid` with class `class` is posted `TaskbarCreated`: not a taskbar window, not of a process
+/// in `skip`, and, in a **retry** (`held`: the process owns an icon we hold), only a process that holds none: one that
+/// already put its icon with us would delete and add it again for nothing, and an add made in that churn may land on
+/// explorer's taskbar.
+pub fn window_target(pid: u32, class: &str, skip: &[u32], held: bool) -> bool {
+    !taskbar_class(class) && broadcast_target(pid, skip) && !held
 }

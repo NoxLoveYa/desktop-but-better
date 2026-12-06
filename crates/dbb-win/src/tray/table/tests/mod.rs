@@ -2,6 +2,7 @@ use super::*;
 use crate::tray::payload::synth::{build, Spec};
 use crate::tray::payload::{parse, Tier, NIF_INFO};
 
+mod adopt;
 mod guid;
 
 fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {

@@ -105,7 +105,8 @@ pub enum Outcome {
     /// `NIM_ADD` of an icon that exists, from a window of another process than its (living) owner: explorer refuses it too.
     /// The owner's own repeated `NIM_ADD` is [`Outcome::Modified`].
     DuplicateAdd,
-    /// `NIM_MODIFY`, `NIM_DELETE`, `NIM_SETFOCUS` or `NIM_SETVERSION` of an icon we do not know (explorer may).
+    /// `NIM_MODIFY` (that is not [`adoptable`]), `NIM_DELETE`, `NIM_SETFOCUS` or `NIM_SETVERSION` of an icon we do not know
+    /// (explorer may). An adoptable `NIM_MODIFY` is [`Outcome::Added`].
     UnknownIcon,
     /// `NIM_SETVERSION` with a version other than 0, 3, 4.
     BadVersion(u32),
@@ -115,10 +116,27 @@ pub enum Outcome {
     Refused,
 }
 
+/// `NIM_SETVERSION` calls for icons we did not know yet that are remembered (version, caller's process) until the icon
+/// arrives by an adopted `NIM_MODIFY`. Bounded: hostile senders cannot grow it.
+const MAX_PENDING_VERSIONS: usize = 64;
+
 #[derive(Default)]
 pub struct IconTable {
     icons: HashMap<IconKey, Icon>,
     next_seq: u64,
+    pending_versions: HashMap<IconKey, (u32, u32)>,
+}
+
+/// Whether a `NIM_MODIFY` of an icon we do not hold carries enough to show it and call back: a window, a callback message
+/// and a picture, from a window whose process is known (`caller`). An app whose `NIM_ADD` went to explorer's hidden tray
+/// (our window was not first at that moment) keeps updating its icon, so the next update brings it to us.
+pub fn adoptable(nid: &Nid, caller: u32) -> bool {
+    caller != 0
+        && nid.hwnd != 0
+        && nid.flags & NIF_MESSAGE != 0
+        && nid.callback_msg != 0
+        && nid.flags & NIF_ICON != 0
+        && nid.hicon != 0
 }
 
 /// Apply the fields the call's flags select to `icon` (`NIM_ADD` and `NIM_MODIFY` share this). `caller`: the process of the
@@ -213,32 +231,20 @@ impl IconTable {
                         return Outcome::Modified;
                     }
                 }
-                if self.icons.len() >= MAX_ICONS {
-                    return Outcome::TableFull;
-                }
-                self.next_seq += 1;
-                let mut icon = Icon {
-                    key: key.clone(),
-                    hwnd: 0,
-                    uid: 0,
-                    version: 0,
-                    callback_msg: 0,
-                    hicon: 0,
-                    tip: String::new(),
-                    state: 0,
-                    show_tip: false,
-                    seq: self.next_seq,
-                    owner_pid: 0,
-                };
-                merge(&mut icon, &p.nid, caller);
-                self.icons.insert(key, icon);
-                Outcome::Added
+                // A new icon starts at version 0 (what an earlier `NIM_SETVERSION` said is not the new add's).
+                self.pending_versions.remove(&key);
+                self.insert(key, &p.nid, caller, 0)
             }
             NIM_MODIFY => match self.icons.get_mut(&key) {
                 Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
                 Some(icon) => {
                     merge(icon, &p.nid, caller);
                     Outcome::Modified
+                }
+                None if adoptable(&p.nid, caller) => {
+                    // The icon's add went to explorer: take it as an add (at the version the same process set, if any).
+                    let version = self.take_version(&key, caller);
+                    self.insert(key, &p.nid, caller, version)
                 }
                 None => Outcome::UnknownIcon,
             },
@@ -248,7 +254,10 @@ impl IconTable {
                     self.icons.remove(&key);
                     Outcome::Deleted
                 }
-                None => Outcome::UnknownIcon,
+                None => {
+                    self.pending_versions.remove(&key);
+                    Outcome::UnknownIcon
+                }
             },
             NIM_SETFOCUS => {
                 if self.icons.contains_key(&key) {
@@ -260,7 +269,10 @@ impl IconTable {
             NIM_SETVERSION => {
                 let v = p.nid.version_or_timeout;
                 match self.icons.get_mut(&key) {
-                    None => Outcome::UnknownIcon,
+                    None => {
+                        self.remember_version(key, v, caller);
+                        Outcome::UnknownIcon
+                    }
                     Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
                     Some(_) if !matches!(v, 0 | NOTIFYICON_VERSION | NOTIFYICON_VERSION_4) => {
                         Outcome::BadVersion(v)
@@ -273,6 +285,49 @@ impl IconTable {
             }
             _ => Outcome::UnknownIcon,
         }
+    }
+
+    /// `NIM_SETVERSION` of an icon explorer holds: if its next `NIM_MODIFY` reaches us, the icon is adopted at this version.
+    fn remember_version(&mut self, key: IconKey, version: u32, caller: u32) {
+        if caller != 0
+            && matches!(version, NOTIFYICON_VERSION | NOTIFYICON_VERSION_4)
+            && (self.pending_versions.len() < MAX_PENDING_VERSIONS
+                || self.pending_versions.contains_key(&key))
+        {
+            self.pending_versions.insert(key, (version, caller));
+        }
+    }
+
+    /// The version `caller` set for `key` before the icon arrived (0: none, or set by another process).
+    fn take_version(&mut self, key: &IconKey, caller: u32) -> u32 {
+        match self.pending_versions.remove(key) {
+            Some((v, pid)) if pid == caller => v,
+            _ => 0,
+        }
+    }
+
+    /// A new icon from a call (`NIM_ADD`, or a `NIM_MODIFY` taken as one) at `version`.
+    fn insert(&mut self, key: IconKey, nid: &Nid, caller: u32, version: u32) -> Outcome {
+        if self.icons.len() >= MAX_ICONS {
+            return Outcome::TableFull;
+        }
+        self.next_seq += 1;
+        let mut icon = Icon {
+            key: key.clone(),
+            hwnd: 0,
+            uid: 0,
+            version,
+            callback_msg: 0,
+            hicon: 0,
+            tip: String::new(),
+            state: 0,
+            show_tip: false,
+            seq: self.next_seq,
+            owner_pid: 0,
+        };
+        merge(&mut icon, nid, caller);
+        self.icons.insert(key, icon);
+        Outcome::Added
     }
 
     /// Whether an icon is owned by process `pid`.

@@ -1,9 +1,38 @@
 use crate::tray::host::steps::{
-    raise_verdict, RaiseLimiter, RebroadcastGate, Verdict, SETTLE_CHECKS_MS,
+    check_when, needs_raise, raise_verdict, CheckWhen, RaiseLimiter, RebroadcastGate, Verdict,
+    SETTLE_CHECKS_MS,
 };
 
 const OURS: isize = 0x10;
 const EXPLORER: isize = 0x20;
+
+#[test]
+fn a_z_order_event_in_the_re_add_window_is_checked_at_once_and_otherwise_after_the_debounce() {
+    let mut g = RebroadcastGate::default();
+    assert_eq!(
+        check_when(g.in_settle(0)),
+        CheckWhen::Debounced,
+        "no broadcast yet"
+    );
+    assert!(g.allow(1000));
+    assert_eq!(check_when(g.in_settle(1010)), CheckWhen::Now);
+    assert_eq!(
+        check_when(g.in_settle(1000 + RebroadcastGate::SETTLE_MS)),
+        CheckWhen::Debounced,
+        "the window is over"
+    );
+}
+
+#[test]
+fn between_two_posts_our_window_is_raised_exactly_when_another_taskbar_is_found_first() {
+    // The per-post check of the broadcast is `needs_raise` on what `FindWindow` returns.
+    assert!(!needs_raise(OURS, OURS), "ours first: no raise");
+    assert!(
+        needs_raise(EXPLORER, OURS),
+        "explorer's first: raise before the next post"
+    );
+    assert!(!needs_raise(0, OURS), "no taskbar window at all");
+}
 
 #[test]
 fn a_check_that_finds_our_window_first_costs_the_raise_budget_nothing() {
