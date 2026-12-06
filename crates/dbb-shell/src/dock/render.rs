@@ -141,7 +141,7 @@ pub fn indicator_accent(
 }
 
 /// The Start item's Windows glyph is this percentage of the item's icon square, centred in it.
-const START_GLYPH_PCT: u32 = 60;
+const START_GLYPH_PCT: u32 = 80;
 
 /// The square the Windows glyph of the Start item fills inside its icon-sized tile at `r`.
 pub fn start_glyph_rect(r: RectF) -> RectF {

@@ -37,7 +37,7 @@ fn the_start_glyph_is_centred_in_its_tile_and_rasterised_to_match() {
     };
     let g = start_glyph_rect(tile);
     assert!(
-        (g.w - 33.6).abs() < 1e-3 && (g.h - 33.6).abs() < 1e-3,
+        (g.w - 44.8).abs() < 1e-3 && (g.h - 44.8).abs() < 1e-3,
         "{g:?}"
     );
     assert!(
@@ -55,7 +55,7 @@ fn the_start_glyph_is_centred_in_its_tile_and_rasterised_to_match() {
     );
     assert_eq!(
         (start_glyph_px(90), start_glyph_px(56), start_glyph_px(0)),
-        (54, 34, 1)
+        (72, 45, 1)
     );
 }
 
