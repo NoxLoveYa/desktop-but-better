@@ -185,6 +185,12 @@ impl<C: ClockControl> BarMotion<C> {
         self.row.drawn()
     }
 
+    /// How far the media item, left of the row, is drawn from its place in the frame while a run is on, in pixels (0 at
+    /// rest): it slides with the row's edge.
+    pub(super) fn neighbour_shift(&self) -> f32 {
+        self.row.neighbour_shift()
+    }
+
     /// Something holds the clock (tests).
     #[cfg(test)]
     pub(super) fn is_animating(&self) -> bool {

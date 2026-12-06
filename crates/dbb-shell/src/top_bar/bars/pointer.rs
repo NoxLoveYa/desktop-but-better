@@ -55,7 +55,8 @@ impl TopBars {
             return true;
         };
         let before = st.pointer.hover;
-        // While the tray row moves its icons are not under the pointer: nothing is hovered or clicked mid-slide.
+        // While the tray row moves its icons and the media item that slides with it are not under the pointer: nothing is
+        // hovered or clicked mid-slide.
         let moving = st.motion.running();
         let outcome = st.pointer.apply(event, |x, y| {
             frame.item_at(x, y).filter(|i| live(*i, moving))

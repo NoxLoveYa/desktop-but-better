@@ -38,10 +38,16 @@ pub(super) fn present(
         .and_then(|f| tray_motion::layout_of(f, icons));
     st.motion.retarget(layout, still);
     st.motion.remember(icons);
-    let Some(frame) = st.frame.as_ref() else {
+    let Some(at_rest) = st.frame.as_ref() else {
         return;
     };
-    tray_rects::publish(&bar.device, &g, frame, icons);
+    tray_rects::publish(&bar.device, &g, at_rest, icons);
+    // While the tray row moves, the media item left of it slides with the row's edge (the frame stays the final layout).
+    let shifted = st
+        .motion
+        .drawn()
+        .map(|_| at_rest.media_shifted(st.motion.neighbour_shift().round() as i32));
+    let frame = shifted.as_ref().unwrap_or(at_rest);
     let look = *bar.glass().look();
     let pct = settings.top_bar.background_opacity;
     let background = compose::background_shown(settings.top_bar.background, pct);

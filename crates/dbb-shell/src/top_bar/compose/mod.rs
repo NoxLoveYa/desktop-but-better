@@ -25,6 +25,7 @@ mod fit;
 mod left;
 mod media;
 mod plates;
+mod shift;
 mod status;
 mod tray;
 

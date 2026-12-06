@@ -322,3 +322,43 @@ fn the_island_goes_with_the_other_plates_left_to_right() {
         [Item::Clock, Item::MediaInfo, Item::Volume, Item::Bell]
     );
 }
+
+#[test]
+fn shifting_the_item_moves_its_parts_and_nothing_else() {
+    let f = frame(&with_media(1920));
+    let g = f.media_shifted(-25);
+    let (m, n) = (f.media.unwrap(), g.media.unwrap());
+    let by = |a: Rect, b: Rect| (b.left - a.left, b.right - a.right);
+    assert_eq!(by(m.island, n.island), (-25, -25));
+    assert_eq!(by(m.cover.unwrap(), n.cover.unwrap()), (-25, -25));
+    assert_eq!(by(m.play, n.play), (-25, -25));
+    assert_eq!(by(m.prev.unwrap(), n.prev.unwrap()), (-25, -25));
+    assert_eq!(by(m.next.unwrap(), n.next.unwrap()), (-25, -25));
+    let title = |f: &Frame| f.media_title.as_ref().unwrap().origin[0];
+    assert_eq!(title(&g), title(&f) - 25.0);
+    for item in [
+        Item::MediaInfo,
+        Item::MediaPrev,
+        Item::MediaPlay,
+        Item::MediaNext,
+    ] {
+        assert_eq!(by(f.area(item).unwrap(), g.area(item).unwrap()), (-25, -25));
+    }
+    // The rest of the bar stays: the clock, the left text, the tray row and the status items; areas stay left to right.
+    for item in [
+        Item::Logo,
+        Item::Clock,
+        Item::Tray,
+        Item::Volume,
+        Item::Bell,
+    ] {
+        assert_eq!(f.area(item), g.area(item), "{item:?}");
+    }
+    assert_eq!(
+        (&f.clock, &f.tray_icons, f.tray),
+        (&g.clock, &g.tray_icons, g.tray)
+    );
+    assert!(g.areas.windows(2).all(|w| w[0].rect.left <= w[1].rect.left));
+    // No shift, no change.
+    assert_eq!(f.media_shifted(0), f);
+}

@@ -31,6 +31,8 @@ fn open(ids: &[u32]) -> Option<Layout> {
     Some(Layout {
         open: true,
         origin: ORIGIN,
+        pad: 7.0,
+        base: ORIGIN - 15.0,
         slots: ids
             .iter()
             .enumerate()
@@ -43,6 +45,8 @@ fn closed() -> Option<Layout> {
     Some(Layout {
         open: false,
         origin: ORIGIN,
+        pad: 7.0,
+        base: ORIGIN - 15.0,
         slots: Vec::new(),
     })
 }
@@ -410,3 +414,5 @@ fn the_layout_of_a_frame_is_its_icons_in_list_order_next_to_the_chevron() {
     let frame = compose::compose(&inputs(None), &Fake);
     assert_eq!(layout_of(&frame, &icons), None);
 }
+
+mod neighbours;
