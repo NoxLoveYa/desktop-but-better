@@ -141,6 +141,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 struct Running {
+    /// Which app this is: it picks the palette (and so the skin of the plates) and the sibling exe.
     flavor: Flavor,
     window: Arc<Window>,
     gfx: Gfx,

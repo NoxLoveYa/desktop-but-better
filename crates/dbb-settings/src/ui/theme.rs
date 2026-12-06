@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::Flavor;
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme,
     Visuals,
@@ -36,9 +37,19 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("ui-bold".into()))
 }
 
+/// How the plates (the sidebar, the cards, the open list of a dropdown) are painted (`ui::skin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// Plain egui fills: what the classic app has always drawn.
+    Classic,
+    /// The plates are also reported to the glass layer, which draws real glass under their veils.
+    Glass,
+}
+
 /// Every colour the window uses, for one scheme.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    pub surface: Surface,
     pub dark: bool,
     pub text: Color32,
     pub weak: Color32,
@@ -49,10 +60,13 @@ pub struct Palette {
     /// A tint over the whole glass body, under everything else: the "dark veil" of the window.
     pub veil: Color32,
     pub card_fill: Color32,
+    /// A card that stands out (the preview of a pasted preset): the card's fill in the classic palette.
+    pub hero_fill: Color32,
     pub divider: Color32,
     pub sidebar_fill: Color32,
-    /// The selected sidebar row.
+    /// The selected sidebar row, and the ink on it.
     pub selected: Color32,
+    pub selected_text: Color32,
     /// A hovered sidebar row or window button.
     pub hover: Color32,
     /// Buttons, dropdown pills and text fields.
@@ -87,6 +101,7 @@ const DANGER_LIGHT: Color32 = Color32::from_rgb(200, 38, 38);
 pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
+            surface: Surface::Classic,
             dark,
             text: Color32::from_rgb(245, 245, 247),
             weak: Color32::from_white_alpha(153),
@@ -95,9 +110,11 @@ pub fn palette(dark: bool) -> Palette {
             danger: DANGER_DARK,
             veil: Color32::from_black_alpha(70),
             card_fill: Color32::from_white_alpha(20),
+            hero_fill: Color32::from_white_alpha(20),
             divider: Color32::from_white_alpha(18),
             sidebar_fill: Color32::from_white_alpha(10),
             selected: Color32::from_white_alpha(30),
+            selected_text: Color32::from_rgb(245, 245, 247),
             hover: Color32::from_white_alpha(15),
             control: Color32::from_white_alpha(26),
             control_hover: Color32::from_white_alpha(40),
@@ -115,6 +132,7 @@ pub fn palette(dark: bool) -> Palette {
         }
     } else {
         Palette {
+            surface: Surface::Classic,
             dark,
             text: Color32::from_rgb(22, 22, 26),
             weak: Color32::from_black_alpha(140),
@@ -123,9 +141,11 @@ pub fn palette(dark: bool) -> Palette {
             danger: DANGER_LIGHT,
             veil: Color32::from_white_alpha(40),
             card_fill: Color32::from_white_alpha(120),
+            hero_fill: Color32::from_white_alpha(120),
             divider: Color32::from_black_alpha(18),
             sidebar_fill: Color32::from_white_alpha(60),
             selected: Color32::from_black_alpha(22),
+            selected_text: Color32::from_rgb(22, 22, 26),
             hover: Color32::from_black_alpha(12),
             control: Color32::from_white_alpha(170),
             control_hover: Color32::from_white_alpha(215),
@@ -142,6 +162,108 @@ pub fn palette(dark: bool) -> Palette {
             menu_hover: Color32::from_black_alpha(20),
         }
     }
+}
+
+/// The palette of `flavor` in the dark or the light scheme.
+pub fn palette_for(flavor: Flavor, dark: bool) -> Palette {
+    match flavor {
+        Flavor::Classic => palette(dark),
+        Flavor::Glass => glass_palette(if dark { 0.0 } else { 1.0 }, ACCENT, false),
+    }
+}
+
+/// Alpha 0 to 1 as a byte.
+fn alpha(a: f32) -> u8 {
+    (a * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// The strength of a pressed plate against a hovered one (the shell's `PRESSED_FACTOR`).
+const PRESSED: f32 = 1.6;
+
+/// The palette of the glass app (`docs/settings-glass.md` 5.2 and 5.3): the ink of the shell's menus (white on dark glass,
+/// black on light glass) and a veil per plate. `scheme` is 0 for dark and 1 for light, as in the shell's `Look`; between
+/// the two every colour is interpolated, and `dark` flips at 0.5. `highlights` (`accent.highlights`) fills the selected
+/// sidebar row with the accent.
+pub fn glass_palette(scheme: f32, accent: Color32, highlights: bool) -> Palette {
+    let t = scheme.clamp(0.0, 1.0);
+    let (d, l) = (palette(true), palette(false));
+    // Ink alphas (dark, light): white ink on dark glass, black on light.
+    let ink = |dark: f32, light: f32| {
+        lerp_color(
+            Color32::from_white_alpha(alpha(dark)),
+            Color32::from_black_alpha(alpha(light)),
+            t,
+        )
+    };
+    // Veils and fills that are white in both schemes.
+    let white = |dark: f32, light: f32| {
+        lerp_color(
+            Color32::from_white_alpha(alpha(dark)),
+            Color32::from_white_alpha(alpha(light)),
+            t,
+        )
+    };
+    let (hover, hover_light) = (0.17, 0.11);
+    let on_accent = on_accent(accent);
+    let text = ink(0.92, 0.92);
+    let boost = |a: f32| (a * PRESSED).min(1.0);
+    let control = (0.10, 0.55);
+    Palette {
+        surface: Surface::Glass,
+        dark: t < 0.5,
+        text,
+        weak: ink(0.55, 0.55),
+        on_accent,
+        accent,
+        danger: lerp_color(d.danger, l.danger, t),
+        veil: lerp_color(d.veil, l.veil, t),
+        card_fill: white(0.06, 0.35),
+        hero_fill: white(0.10, 0.45),
+        divider: ink(0.16, 0.12),
+        sidebar_fill: white(0.04, 0.20),
+        selected: if highlights {
+            accent
+        } else {
+            ink(boost(hover), boost(hover_light))
+        },
+        selected_text: if highlights { on_accent } else { text },
+        hover: ink(hover, hover_light),
+        control: white(control.0, control.1),
+        control_hover: white(boost(control.0), boost(control.1)),
+        control_active: white(boost(boost(control.0)), boost(boost(control.1))),
+        track: ink(0.22, 0.16),
+        toggle_off: ink(0.22, 0.16),
+        hairline: ink(0.16, 0.12),
+        scroll: lerp_color(d.scroll, l.scroll, t),
+        scroll_hot: lerp_color(d.scroll_hot, l.scroll_hot, t),
+        page: lerp_color(d.page, l.page, t),
+        popup: lerp_color(d.popup, l.popup, t),
+        menu_fill: white(0.10, 0.45),
+        menu_border: ink(0.16, 0.12),
+        menu_hover: ink(hover, hover_light),
+    }
+}
+
+/// The ink on the accent colour: white under a luma of 0.6, else near-black (the shell's `accent::on_accent`).
+fn on_accent(accent: Color32) -> Color32 {
+    let c = |v: u8| f32::from(v) / 255.0;
+    let luma = 0.2126 * c(accent.r()) + 0.7152 * c(accent.g()) + 0.0722 * c(accent.b());
+    if luma < 0.6 {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(22, 22, 26)
+    }
+}
+
+/// `a` to `b` by `t`, channel by channel.
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_premultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
 }
 
 fn visuals(p: &Palette) -> Visuals {
@@ -179,10 +301,10 @@ fn visuals(p: &Palette) -> Visuals {
     v
 }
 
-/// Installs both schemes. `ctx.set_theme` then picks one.
-pub fn install(ctx: &egui::Context) {
-    ctx.set_visuals_of(Theme::Dark, visuals(&palette(true)));
-    ctx.set_visuals_of(Theme::Light, visuals(&palette(false)));
+/// Installs both schemes of `flavor`. `ctx.set_theme` then picks one.
+pub fn install(ctx: &egui::Context, flavor: Flavor) {
+    ctx.set_visuals_of(Theme::Dark, visuals(&palette_for(flavor, true)));
+    ctx.set_visuals_of(Theme::Light, visuals(&palette_for(flavor, false)));
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 5.0);
@@ -276,3 +398,6 @@ fn fonts(choice: UiFont) -> FontDefinitions {
     );
     defs
 }
+
+#[cfg(test)]
+mod tests;
