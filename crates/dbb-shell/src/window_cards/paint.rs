@@ -29,10 +29,13 @@ const Q_CLOSE_PLATE: usize = 3;
 const Q_CLOSE: usize = 4;
 
 /// Quad slots the painter uses from [`Slots::quad`].
+#[cfg(test)]
 pub const QUAD_SLOTS: usize = MAX_VISIBLE * QUADS_PER_CARD;
 /// Image slots: an icon and a big icon per card, then the close glyph shared by all.
+#[cfg(test)]
 pub const IMAGE_SLOTS: usize = MAX_VISIBLE * 2 + 1;
 /// Text slots: the title of each card.
+#[cfg(test)]
 pub const TEXT_SLOTS: usize = MAX_VISIBLE;
 
 /// Where in the window's slot numbering the painter works (so a popover's own pieces stay clear of it).
@@ -159,14 +162,6 @@ impl CardPainter {
             clear_card(pen.win, self.slots, k);
         }
         self.drawn = layout.cards.len();
-    }
-
-    /// Clears everything the painter drew.
-    pub fn clear(&mut self, win: &mut GlassWindow) {
-        for k in 0..self.drawn {
-            clear_card(win, self.slots, k);
-        }
-        self.drawn = 0;
     }
 
     /// Puts the close glyph into its image slot at `px`.

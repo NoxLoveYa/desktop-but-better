@@ -19,6 +19,7 @@ mod popovers;
 mod proc;
 mod run;
 mod shell;
+mod switch;
 
 pub use run::run;
 
@@ -187,6 +188,8 @@ struct App {
     popup_dock: Option<isize>,
     /// How far the retry of a layout that explorer did not answer has got (`finish_layout`).
     relayout: RelayoutBackoff,
+    /// The Alt+Tab switcher: its hook thread, the facts that decide the hook and the cards' icons (`switch`).
+    switch: switch::SwitchState,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.

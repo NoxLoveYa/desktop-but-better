@@ -51,6 +51,8 @@ impl App {
         if delta.any() {
             self.sync_media_fronts();
         }
+        // An open Alt+Tab overlay follows the windows.
+        self.on_switch_apps(delta);
         if timed {
             crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }

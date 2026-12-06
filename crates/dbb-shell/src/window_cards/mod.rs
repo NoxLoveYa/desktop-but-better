@@ -32,11 +32,9 @@ mod paint;
 mod select;
 mod thumbs;
 
-pub use layout::{
-    fit_thumb, layout, CardRects, CardsLayout, Limits, Mode, Sizes, LIST_MAX_ROWS, MAX_VISIBLE,
-};
-pub use paint::{
-    CardPainter, CardView, Icons, Marks, Slots, View, IMAGE_SLOTS, QUAD_SLOTS, TEXT_SLOTS,
-};
-pub use select::{scroll_into_view, scrolled, step, Hit, Move};
+#[cfg(test)]
+pub use layout::LIST_MAX_ROWS;
+pub use layout::{layout, CardsLayout, Limits, Mode};
+pub use paint::{CardPainter, CardView, Marks, Slots, View};
+pub use select::{step, Hit, Move};
 pub use thumbs::{ThumbSource, Thumbs};

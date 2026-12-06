@@ -32,16 +32,11 @@ mod popup;
 mod reentry;
 mod refraction_triggers;
 mod settings_watch;
-// Nothing calls the switcher until the app wiring (WS-H, docs/window-switching.md 6): remove this attribute there.
-#[allow(dead_code, unused_imports)]
 mod switcher;
 mod top_bar;
 mod trace;
 mod tray;
 mod volume;
-// The dock's window list uses the row mode; the grid mode, the slot counts and the rest of the API are the switcher's
-// (WS-H, docs/window-switching.md 6): remove this attribute there.
-#[allow(dead_code, unused_imports)]
 mod window_cards;
 
 use std::process::ExitCode;

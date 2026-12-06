@@ -21,6 +21,8 @@ use super::{arm_relayout, App, Quit};
 impl App {
     pub(super) fn on_monitors(&mut self) {
         msgs::take_monitors();
+        // A display change is a long stall for the system: the Alt+Tab hook may have been dropped.
+        self.reinstall_switcher();
         let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         let changes = monitors::diff(&self.monitors, &new);
         self.monitors = new;
@@ -93,6 +95,8 @@ impl App {
     /// [`App::judge_fullscreen`] on a reading made by the caller.
     fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
         let now = reading.judge(&self.monitors);
+        // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
+        self.feed_switcher(&now);
         let (mut start_timer, mut hide) = (false, false);
         for (m, now) in self.monitors.iter().zip(now) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
@@ -345,6 +349,9 @@ impl App {
         }
         if hooks.accent {
             self.sync_accent();
+        }
+        if hooks.switcher {
+            self.sync_switcher();
         }
     }
 

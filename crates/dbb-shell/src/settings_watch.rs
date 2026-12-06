@@ -43,6 +43,8 @@ pub struct Hooks {
     pub motion: bool,
     /// `dock.bounce`: the docks take it for the next app that starts.
     pub bounce: bool,
+    /// `switcher.*`: the Alt+Tab hook is wanted or not, and stays over fullscreen apps or not.
+    pub switcher: bool,
 }
 
 /// The [`Hooks`] for `keys` (dotted keys of `dbb_config::changed_keys`).
@@ -51,6 +53,7 @@ pub fn hooks(keys: &[String]) -> Hooks {
         accent: keys.iter().any(|k| k.starts_with("accent.")),
         motion: keys.iter().any(|k| k.starts_with("motion.")),
         bounce: keys.iter().any(|k| k == "dock.bounce"),
+        switcher: keys.iter().any(|k| k.starts_with("switcher.")),
     }
 }
 

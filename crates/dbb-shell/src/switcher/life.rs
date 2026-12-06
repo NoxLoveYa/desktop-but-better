@@ -78,6 +78,7 @@ impl Life {
     }
 
     /// The thread said its queue exists.
+    #[cfg(test)]
     pub fn ready(&self) -> bool {
         matches!(self.phase, Phase::Running { ready: true })
     }

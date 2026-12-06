@@ -226,16 +226,19 @@ impl Machine {
     }
 
     /// True while a session is open and the machine swallows keys.
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         matches!(self.state, State::Open { .. })
     }
 
     /// True after the UI failed to answer: Alt+Tab is Windows' until the UI takes a later session.
+    #[cfg(test)]
     pub fn is_stale(&self) -> bool {
         self.stale.is_some()
     }
 
     /// The number of the last session opened.
+    #[cfg(test)]
     pub fn session(&self) -> u32 {
         self.session
     }
