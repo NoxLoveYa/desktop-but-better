@@ -37,9 +37,12 @@ fn the_start_glyph_is_centred_in_its_tile_and_rasterised_to_match() {
     };
     let g = start_glyph_rect(tile);
     assert!(
-        (g.w - 44.8).abs() < 1e-3 && (g.h - 44.8).abs() < 1e-3,
+        (g.w - 64.96).abs() < 1e-3 && (g.h - 64.96).abs() < 1e-3,
         "{g:?}"
     );
+    // The ink is 18 of the glyph's 24 units: 87 % of the tile, like a typical app icon.
+    let ink = g.w * 18.0 / 24.0 / tile.w;
+    assert!((0.85..=0.90).contains(&ink), "ink share {ink}");
     assert!(
         (g.x + g.w / 2.0 - 128.0).abs() < 1e-3 && (g.y + g.h / 2.0 - 68.0).abs() < 1e-3,
         "centred: {g:?}"
@@ -55,7 +58,7 @@ fn the_start_glyph_is_centred_in_its_tile_and_rasterised_to_match() {
     );
     assert_eq!(
         (start_glyph_px(90), start_glyph_px(56), start_glyph_px(0)),
-        (72, 45, 1)
+        (105, 65, 1)
     );
 }
 
