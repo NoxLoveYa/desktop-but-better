@@ -31,7 +31,7 @@
 //! here polls. The boxes ([`Layout`]) and the answers to input are pure and unit-tested; the icons, the delivery and the
 //! clock are injected.
 
-use dbb_glass::{Alpha, Fill, RectF};
+use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
 
 use dbb_win::tray::table::{
@@ -40,9 +40,8 @@ use dbb_win::tray::table::{
 };
 
 use super::{
-    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, Z_ICON,
-    Z_PLATE,
+    measure, pin::Pinnable, plan as plan_of, IRect, Measurer, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
@@ -77,129 +76,10 @@ const QUAD_ICON: usize = 2; // MAX_SHOWN slots
 const IMAGE_ICON: usize = 0; // MAX_SHOWN slots
 const TEXT_TIP: usize = 0;
 
-/// How many icons a row holds when `count` are shown.
-pub fn columns(count: usize) -> usize {
-    (if count <= FEW { COLS } else { COLS_MANY })
-        .min(count)
-        .max(1)
-}
+mod layout;
+mod paint;
 
-/// Where everything is, in glass pixels.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
-    pub w: i32,
-    pub h: i32,
-    /// The first row: the tip on the left, the pin at the right end.
-    pub header: IRect,
-    pub separator: IRect,
-    /// One cell per icon, row by row.
-    pub cells: Vec<IRect>,
-    pub cols: usize,
-    pub pin: IRect,
-}
-
-impl Layout {
-    /// `count` icons (at least one cell row is made); `hint_w`: the width of the header's resting text.
-    pub fn new(dpi: u32, count: usize, hint_w: i32) -> Self {
-        let count = count.min(MAX_SHOWN);
-        let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
-        let cols = columns(count);
-        let cell = px(CELL, dpi);
-        let grid_w = cols as i32 * cell;
-        let header_min = 2 * (pad + inset) + hint_w + pin_room(dpi);
-        let w = px(MIN_W, dpi)
-            .max(2 * pad + grid_w)
-            .max(header_min.min(px(style::MAX_WIDTH, dpi)));
-        let header = IRect {
-            x: pad,
-            y: pad,
-            w: w - 2 * pad,
-            h: px(style::ROW_H, dpi),
-        };
-        let separator = IRect {
-            x: pad,
-            y: header.y + header.h,
-            w: w - 2 * pad,
-            h: px(style::SEPARATOR_H, dpi),
-        };
-        let x0 = pad + (w - 2 * pad - grid_w) / 2;
-        let y0 = separator.y + separator.h;
-        let cells: Vec<IRect> = (0..count)
-            .map(|i| IRect {
-                x: x0 + (i % cols) as i32 * cell,
-                y: y0 + (i / cols) as i32 * cell,
-                w: cell,
-                h: cell,
-            })
-            .collect();
-        let rows = count.div_ceil(cols).max(1) as i32;
-        Self {
-            w,
-            h: y0 + rows * cell + pad,
-            header,
-            separator,
-            cells,
-            cols,
-            pin: pin_box(header, dpi),
-        }
-    }
-
-    /// The icon under a point of the glass.
-    pub fn icon_at(&self, x: i32, y: i32) -> Option<usize> {
-        self.cells.iter().position(|c| c.contains(x, y))
-    }
-
-    /// The picture's box inside a cell (centred), `icon` pixels on a side.
-    pub fn picture(&self, i: usize, icon: i32) -> IRect {
-        let c = self.cells[i];
-        IRect {
-            x: c.x + (c.w - icon) / 2,
-            y: c.y + (c.h - icon) / 2,
-            w: icon,
-            h: icon,
-        }
-    }
-
-    /// The cell of the icon one step on in `dir` from `from`, staying inside the grid: `Left`/`Right` walk the row and carry
-    /// on into the next, `Up`/`Down` keep the column.
-    pub fn step(&self, from: usize, dir: Step) -> usize {
-        let n = self.cells.len();
-        if n == 0 {
-            return 0;
-        }
-        match dir {
-            Step::Prev => from.saturating_sub(1),
-            Step::Next => (from + 1).min(n - 1),
-            Step::Up => {
-                if from >= self.cols {
-                    from - self.cols
-                } else {
-                    from
-                }
-            }
-            Step::Down => {
-                if from + self.cols < n {
-                    from + self.cols
-                } else {
-                    from
-                }
-            }
-            Step::First => 0,
-            Step::Last => n - 1,
-        }
-    }
-}
-
-/// A move of the keyboard focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Prev,
-    Next,
-    Up,
-    Down,
-    First,
-    Last,
-}
+pub use layout::{Layout, Step};
 
 /// What the popover reads and does outside itself.
 #[derive(Clone, Copy)]
@@ -450,41 +330,6 @@ impl Tray {
             timer: TimerRequest::Keep,
         }
     }
-
-    /// The header's text: the tip of the icon under the pointer (or focused), else a resting line.
-    fn header_text(&self) -> String {
-        match self.hover.or(self.focus).and_then(|i| self.icons.get(i)) {
-            Some(v) => tip_line(&v.tip),
-            None => HEADER_HINT.to_owned(),
-        }
-    }
-
-    /// Puts each icon's picture in its image slot, again only when it changed.
-    fn upload(&mut self, win: &mut GlassWindow) {
-        if self.uploaded.len() != self.icons.len() {
-            // Slots past the new count are emptied.
-            for slot in self.icons.len()..self.uploaded.len() {
-                win.clear_image(IMAGE_ICON + slot);
-            }
-            self.uploaded.resize(self.icons.len(), 0);
-        }
-        for (i, v) in self.icons.iter().enumerate() {
-            let Some(img) = &v.image else {
-                if self.uploaded[i] != 0 {
-                    win.clear_image(IMAGE_ICON + i);
-                    self.uploaded[i] = 0;
-                }
-                continue;
-            };
-            if self.uploaded[i] == img.hash {
-                continue;
-            }
-            match win.set_image(IMAGE_ICON + i, &img.rgba, img.w, img.h, Alpha::Straight) {
-                Ok(()) => self.uploaded[i] = img.hash,
-                Err(e) => log::warn!("tray popover: picture of {:?}: {e}", v.tip),
-            }
-        }
-    }
 }
 
 /// The tip as one line: its lines, trimmed and joined; "Untitled" when there is none.
@@ -524,103 +369,10 @@ impl Content for Tray {
         let origin = [glass.x, glass.y];
         win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
         self.upload(win);
-        let measure = self.measure;
-        let label = style::styles(dpi).label;
-        let solid =
-            |z: i32, rect: RectF, radius: f32, fill: [f32; 4], image: Option<usize>| QuadSpec {
-                z,
-                rect,
-                radius,
-                fill: Fill::Solid(fill),
-                image,
-                opacity: 1.0,
-            };
-
-        // The plate under the icon the pointer is on (or, without a pointer, the focused one), stronger while pressed.
-        let lit = self
-            .hover
-            .or(self.focus)
-            .filter(|i| *i < self.layout.cells.len());
-        match lit {
-            Some(i) => {
-                let pressed = self.pressed.is_some_and(|(p, primary)| p == i && primary);
-                win.set_quad(
-                    QUAD_PLATE,
-                    solid(
-                        Z_PLATE,
-                        self.layout.cells[i].shifted(origin),
-                        px(style::ROW_RADIUS, dpi) as f32,
-                        pal.plate_of(pressed),
-                        None,
-                    ),
-                );
-            }
-            None => win.clear_quad(QUAD_PLATE),
-        }
-
-        // The pictures. An icon without one (the app gave none, or it could not be read) is a dim disc.
-        let side = px(ICON_PX, dpi);
-        for (i, v) in self.icons.iter().enumerate() {
-            let rect = self.layout.picture(i, side).shifted(origin);
-            if v.image.is_some() {
-                // White fill: the picture's own colours (the quad's fill tints the texel).
-                win.set_quad(
-                    QUAD_ICON + i,
-                    solid(
-                        Z_ICON,
-                        rect,
-                        0.0,
-                        [1.0, 1.0, 1.0, 1.0],
-                        Some(IMAGE_ICON + i),
-                    ),
-                );
-            } else {
-                win.set_quad(
-                    QUAD_ICON + i,
-                    solid(Z_ICON, rect, side as f32 / 2.0, pal.dim, None),
-                );
-            }
-        }
-        for i in self.icons.len()..MAX_SHOWN {
-            win.clear_quad(QUAD_ICON + i);
-        }
-
-        // The separator under the header.
-        let inset = px(style::ROW_PAD_X, dpi);
-        let s = self.layout.separator;
-        let line = IRect {
-            x: s.x + inset,
-            y: s.y + s.h / 2,
-            w: s.w - 2 * inset,
-            h: px(1, dpi).max(1),
-        };
-        win.set_quad(
-            QUAD_SEP,
-            solid(
-                super::Z_MARK,
-                line.shifted(origin),
-                0.0,
-                pal.separator,
-                None,
-            ),
-        );
-
-        // The header: the tip of the icon under the pointer, cut before the pin button.
-        let h = self.layout.header;
-        let room = (h.w - 2 * inset - pin_room(dpi)).max(1) as u32;
-        let text_h = measure("0", &label).1;
-        let ink = if lit.is_some() { pal.text } else { pal.dim };
-        put_text(
-            win,
-            TEXT_TIP,
-            &self.header_text(),
-            label.with_max_width(room),
-            [
-                origin[0] + (h.x + inset) as f32,
-                origin[1] + h.y as f32 + (h.h - text_h) as f32 / 2.0,
-            ],
-            ink,
-        );
+        let lit = self.paint_plate(win, origin, &pal);
+        self.paint_icons(win, origin, &pal);
+        self.paint_separator(win, origin, &pal);
+        self.paint_header(win, origin, &pal, lit);
     }
 
     fn event(&mut self, event: Event) -> Reply {
