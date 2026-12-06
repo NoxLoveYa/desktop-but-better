@@ -7,6 +7,7 @@
 //! icon colour. Other code can build its own drawings from [`shape::Shape`] and
 //! [`raster::coverage`].
 
+mod media;
 pub mod raster;
 mod set;
 pub mod shape;
@@ -125,11 +126,27 @@ pub enum Glyph {
     BatteryCharging4,
     /// A full battery with a bolt.
     BatteryCharging5,
+    /// A bar and a triangle pointing left (previous track).
+    MediaPrevious,
+    /// A triangle pointing right, optically centred (play).
+    MediaPlay,
+    /// Two bars (pause).
+    MediaPause,
+    /// A triangle pointing right and a bar (next track).
+    MediaNext,
+    /// Two crossing arrows.
+    Shuffle,
+    /// Two arrows round a loop.
+    Repeat,
+    /// The repeat loop with a "1" in it (repeat the track).
+    RepeatOne,
+    /// An eighth note (a track without a cover).
+    MusicNote,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 54] = [
+    pub const ALL: [Glyph; 62] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -184,6 +201,14 @@ impl Glyph {
         Self::BatteryCharging3,
         Self::BatteryCharging4,
         Self::BatteryCharging5,
+        Self::MediaPrevious,
+        Self::MediaPlay,
+        Self::MediaPause,
+        Self::MediaNext,
+        Self::Shuffle,
+        Self::Repeat,
+        Self::RepeatOne,
+        Self::MusicNote,
     ];
 }
 
