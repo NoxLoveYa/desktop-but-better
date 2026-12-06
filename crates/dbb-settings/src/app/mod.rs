@@ -6,14 +6,17 @@
 //! drawn by us and asked for only when something changed.
 
 mod actions;
+mod launch;
 mod presets;
 mod running;
+
+pub use launch::run;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbb_settings::{model::Model, page::Page};
+use crate::{model::Model, page::Page};
 use dbb_win::comp::{SystemEvent, SystemSnapshot, SystemWatch};
 use winit::{
     application::ApplicationHandler,
@@ -26,7 +29,7 @@ use crate::gfx::Gfx;
 use crate::os::{DbbJob, DbbOutcome};
 use crate::preview::{Picture, Preview};
 use crate::ui::{Env, Status, UiState};
-use crate::wallpaper;
+use crate::{wallpaper, Flavor};
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -52,6 +55,7 @@ const WRITE_DELAY: Duration = Duration::from_millis(250);
 const RELOAD_DELAY: Duration = Duration::from_millis(80);
 
 pub struct App {
+    flavor: Flavor,
     page: Option<Page>,
     /// Dev switch (`--monitor secondary`): open on the secondary monitor.
     secondary: bool,
@@ -67,6 +71,7 @@ pub struct App {
 
 impl App {
     pub fn new(
+        flavor: Flavor,
         page: Option<Page>,
         secondary: bool,
         scroll_to: Option<u32>,
@@ -74,6 +79,7 @@ impl App {
         proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         Self {
+            flavor,
             page,
             secondary,
             scroll_to,
@@ -93,6 +99,7 @@ impl ApplicationHandler<UserEvent> for App {
         el.set_control_flow(ControlFlow::Wait);
         match Running::new(
             el,
+            self.flavor,
             &self.proxy,
             self.page.unwrap_or(Page::General),
             self.secondary,

@@ -49,8 +49,8 @@ fn busy_settings() -> Settings {
 /// and the buttons answer with the actions of `PresetAction`.
 #[test]
 fn the_presets_page_draws_each_of_its_states() {
+    use crate::presets::{Mode, PresetAction};
     use dbb_config::preset::{self, folder};
-    use dbb_settings::presets::{Mode, PresetAction};
 
     let dir = std::env::temp_dir().join(format!("dbb-settings-ui-presets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,10 +1,10 @@
 //! The Presets page (`docs/settings-presets.md` 2.11): the buttons, the name field, the preview of a paste and the list of
-//! built-in and saved presets. Drawn by hand; the model is `dbb_settings::presets`.
+//! built-in and saved presets. Drawn by hand; the model is `crate::presets`.
 
-use dbb_config::preset::MAX_NAME_CHARS;
-use dbb_settings::presets::{
+use crate::presets::{
     ChangeRow, Entry, Kind, Mode, PresetAction, PresetsState, Preview, SCROLL_AFTER,
 };
+use dbb_config::preset::MAX_NAME_CHARS;
 use egui::{Align, Key, Layout, Margin, RichText, ScrollArea, Ui};
 
 use super::theme::{self, Palette};

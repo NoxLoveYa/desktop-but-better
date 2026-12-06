@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::presets::{self as model, PresetAction};
 use dbb_config::preset::{self, folder::FolderError, Preset};
-use dbb_settings::presets::{self as model, PresetAction};
 use dbb_win::window::hwnd_of;
 
 use crate::clipboard;

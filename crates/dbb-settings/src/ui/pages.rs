@@ -1,7 +1,7 @@
 //! The content of each page. General, Appearance, Top bar and Dock come from the row table; Presets, Pinned apps, Advanced
 //! and About are drawn by hand.
 
-use dbb_settings::{
+use crate::{
     page::Page,
     pins,
     rows::{rows_of, Row},
