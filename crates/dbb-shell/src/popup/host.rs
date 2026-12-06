@@ -21,6 +21,9 @@ use super::{
 };
 use crate::glass_window::{GlassWindow, PopupSpec};
 
+/// The windows of a popup and the size each keeps (`Host::make_windows`).
+type Made = (Vec<GlassWindow>, Vec<(i32, i32)>);
+
 impl Host {
     /// `handover`: the window the previous popup left to return to (its pick opened this one), taken by `open`.
     /// `fullscreen`: a pinned popup on one of these devices starts hidden (nothing is shown over the fullscreen app).
@@ -86,7 +89,7 @@ impl Host {
         sizes: &[(i32, i32)],
         mut parked: Vec<Option<GlassWindow>>,
         active: bool,
-    ) -> Result<(Vec<GlassWindow>, Vec<(i32, i32)>), String> {
+    ) -> Result<Made, String> {
         let n = wanted.len();
         let mut windows = Vec::with_capacity(n);
         let mut floors = Vec::with_capacity(n);
