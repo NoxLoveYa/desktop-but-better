@@ -1,5 +1,5 @@
 use super::*;
-use crate::tray::payload::{parse, NIM_DELETE};
+use crate::tray::payload::{parse, NIF_GUID, NIM_DELETE};
 use crate::tray::table::{restore_key, IconKey, IconTable, Outcome, MAX_ICONS as TABLE_MAX};
 
 fn icon(uid: u32) -> SavedIcon {
@@ -192,24 +192,6 @@ fn base64_round_trips_every_length_and_refuses_what_is_not_base64() {
 }
 
 #[test]
-fn the_probe_names_the_icon_and_carries_no_data() {
-    let p = parse(&probe_payload(0x10, 5, None)).unwrap();
-    assert_eq!(
-        (p.message, p.nid.hwnd, p.nid.uid, p.nid.flags),
-        (NIM_MODIFY, 0x10, 5, 0)
-    );
-    assert_eq!(p.nid.hicon, 0);
-    assert!(p.nid.tip.is_empty());
-    // A GUID icon is named by the GUID, which needs `NIF_GUID` and nothing else.
-    let p = parse(&probe_payload(0x10, 5, Some([3; 16]))).unwrap();
-    assert_eq!(p.nid.flags, NIF_GUID);
-    assert_eq!(p.nid.guid, Some([3; 16]));
-    // An all-zero GUID is no GUID.
-    let p = parse(&probe_payload(0x10, 5, Some([0; 16]))).unwrap();
-    assert_eq!(p.nid.flags, 0);
-}
-
-#[test]
 fn a_restored_icon_is_an_add_from_its_process_at_its_saved_state() {
     let mut t = IconTable::default();
     assert_eq!(t.restore(&icon(0)), Outcome::Added);
@@ -257,6 +239,8 @@ fn an_icon_that_is_held_or_was_deleted_lately_is_not_restored() {
     // Deleted by the app: by its window and id, or by its GUID.
     t.apply(&parse(&build(&spec(NIM_DELETE, 4))).unwrap());
     assert_eq!(t.restore(&icon(4)), Outcome::UnknownIcon);
+    assert!(t.was_deleted(&icon(4)));
+    assert!(!t.was_deleted(&icon(0)), "held is not deleted");
     let mut named = spec(NIM_DELETE, 6);
     named.flags = NIF_GUID;
     named.guid = [8; 16];

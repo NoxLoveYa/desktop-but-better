@@ -280,8 +280,8 @@ fn an_icon_is_put_back_only_when_every_check_holds() {
     );
     assert_eq!(
         fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
-        1,
-        "explorer was asked about the one icon the cheap checks let through"
+        0,
+        "explorer is not asked: its reply to a call without data does not tell a held icon from an unknown one"
     );
     let back = crate::tray::snapshot()
         .into_iter()
@@ -304,52 +304,77 @@ fn an_icon_is_put_back_only_when_every_check_holds() {
 }
 
 #[test]
-fn explorer_saying_false_or_nothing_keeps_the_icons_out() {
+fn a_held_icon_is_restored_whatever_explorer_would_answer_and_explorer_is_not_asked() {
     let _one = one_host();
     {
+        // Explorer's reply to a call without data is FALSE for a held icon too (measured 2026-12-06): it decides nothing.
         let rig = rig("false", None, |h| vec![saved(h, 1), saved(h, 2)]);
         fake_explorer::FALSE_ANSWER.store(true, Ordering::SeqCst);
         let asked = fake_explorer::COPYDATA.load(Ordering::SeqCst);
         assert_eq!(saved_uids(), [1, 2]);
         rig.end_of_the_window();
-        assert_eq!(held_uids(), Vec::<u32>::new(), "explorer holds neither");
+        assert_eq!(held_uids(), [1, 2]);
         assert_eq!(
             fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
-            2,
-            "both were asked"
+            0,
+            "nothing was sent to explorer"
         );
         assert_eq!(
             saved_uids(),
-            Vec::<u32>::new(),
-            "a definite FALSE removes the entries"
+            [1, 2],
+            "both are held now, so both are listed"
         );
         rig.app.settled();
-        assert_eq!(
-            app::TOLD.load(Ordering::SeqCst),
-            0,
-            "no app is told for an icon not put back"
-        );
+        assert_eq!(app::TOLD.load(Ordering::SeqCst), 1, "the app is told once");
+        fake_explorer::FALSE_ANSWER.store(false, Ordering::SeqCst);
     }
     {
-        // No window to ask (no answer at all): the first question ends the questions.
+        // A window that does not answer is no reason to wait or to keep the icons out.
         let rig = rig("silent", Some(DEAD), |h| vec![saved(h, 1), saved(h, 2)]);
         FORWARD_LOG
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         rig.end_of_the_window();
-        assert_eq!(held_uids(), Vec::<u32>::new());
-        assert_eq!(
-            FORWARD_LOG.lock().unwrap_or_else(|p| p.into_inner()).len(),
-            1,
-            "one wait for a silent explorer, not one per icon"
-        );
-        assert_eq!(
-            saved_uids(),
-            [1, 2],
-            "no answer decides nothing: the one asked and the one never asked stay for the next start"
+        assert_eq!(held_uids(), [1, 2]);
+        assert!(
+            FORWARD_LOG
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty(),
+            "no wait for explorer at all"
         );
     }
+}
+
+#[test]
+fn the_check_that_failed_is_named() {
+    use crate::tray::host::restore::{same_program, Gone, Skipped};
+    let _one = one_host();
+    let app = app::start(&format!("dbb_restore_app_named_{}", std::process::id()));
+    assert_eq!(same_program(&saved(app.hwnd, 1)), Ok(()));
+    assert_eq!(same_program(&saved(DEAD, 1)), Err(Gone::Window));
+    let mut pid = saved(app.hwnd, 1);
+    pid.pid += 1;
+    assert_eq!(same_program(&pid), Err(Gone::Pid));
+    let mut exe = saved(app.hwnd, 1);
+    exe.exe = "c:\\somewhere\\other.exe".into();
+    assert_eq!(same_program(&exe), Err(Gone::Exe));
+    let names: Vec<&str> = [
+        Skipped::Held,
+        Skipped::Deleted,
+        Skipped::Gone(Gone::Window),
+        Skipped::Gone(Gone::Pid),
+        Skipped::Gone(Gone::Exe),
+        Skipped::Undecided,
+    ]
+    .iter()
+    .map(|s| s.name())
+    .collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), names.len(), "each reason reads differently");
 }
 
 #[test]

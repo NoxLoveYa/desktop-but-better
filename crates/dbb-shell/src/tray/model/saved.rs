@@ -226,8 +226,13 @@ impl Model {
         self.table.can_restore(s)
     }
 
+    /// Whether the app deleted the icon `s` lately (see `IconTable::was_deleted`).
+    pub fn was_deleted(&self, s: &SavedIcon) -> bool {
+        self.table.was_deleted(s)
+    }
+
     /// Puts the icon `s` back with its saved picture `image` (`None`: it had none). The caller checked that the window, the
-    /// process and the executable are the saved ones and that explorer holds the icon.
+    /// process and the executable are the saved ones.
     pub fn restore(&mut self, s: &SavedIcon, image: Option<Arc<Image>>) -> Applied {
         let before = self.views();
         let outcome = self.table.restore(s);

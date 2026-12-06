@@ -10,10 +10,6 @@
 //! base64: the file stays small, and the app's next update replaces the picture anyway.
 
 use super::order::parse_guid;
-use super::payload::{
-    synth::{build, Spec},
-    NIF_GUID, NIM_MODIFY,
-};
 use super::policy::WM_USER;
 use serde_json::{json, Map, Value};
 
@@ -203,28 +199,6 @@ impl SavedSet {
                 .collect(),
         })
     }
-}
-
-/// The `Shell_NotifyIcon` call (`NIM_MODIFY`, the wire layout of this process) that asks explorer whether it holds the icon
-/// `(hwnd, uid)`, or `guid` when it has one, without changing anything: `uFlags` names the members that carry data
-/// ([`NOTIFYICONDATA`]), and the call carries none, so explorer has nothing to apply. A GUID icon is named by its GUID,
-/// which needs `NIF_GUID` (it only says the member is valid). Explorer's reply is `TRUE` for an icon it holds and `FALSE`
-/// for one it does not (observed, as for an adopted update: not documented).
-///
-/// [`NOTIFYICONDATA`]: https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw
-pub fn probe_payload(hwnd: isize, uid: u32, guid: Option<[u8; 16]>) -> Vec<u8> {
-    let guid = guid.filter(|g| *g != [0; 16]);
-    build(&Spec {
-        message: NIM_MODIFY,
-        hwnd,
-        uid,
-        flags: if guid.is_some() { NIF_GUID } else { 0 },
-        callback_msg: 0,
-        hicon: 0,
-        tip: String::new(),
-        guid: guid.unwrap_or([0; 16]),
-        ..Spec::default()
-    })
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
