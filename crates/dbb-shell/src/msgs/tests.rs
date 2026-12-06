@@ -148,3 +148,11 @@ fn the_msgs_block_stays_below_the_menu_message() {
         "the msgs block reached the menu's message: move the menu's"
     );
 }
+
+#[test]
+fn a_display_change_is_told_to_the_monitors_handler_once() {
+    assert!(!take_display_change());
+    post_display_change();
+    assert!(take_display_change());
+    assert!(!take_display_change(), "once");
+}

@@ -180,6 +180,7 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
 
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static BACKDROP_PENDING: AtomicBool = AtomicBool::new(false);
@@ -237,6 +238,18 @@ fn post_once(flag: &AtomicBool, msg: u32) {
 /// Posts [`WM_APP_MONITORS`] unless one is already queued (a display change arrives once per window).
 pub fn post_monitors() {
     post_once(&MONITORS_PENDING, WM_APP_MONITORS);
+}
+
+/// `WM_DISPLAYCHANGE` arrived: [`post_monitors`], and the handler is told it was a display change ([`take_display_change`]),
+/// not only a scale or work-area change.
+pub fn post_display_change() {
+    DISPLAY_CHANGED.store(true, Ordering::Release);
+    post_monitors();
+}
+
+/// `true` once after [`post_display_change`]: a long stall for the system, in which the Alt+Tab hook may have been dropped.
+pub fn take_display_change() -> bool {
+    DISPLAY_CHANGED.swap(false, Ordering::AcqRel)
 }
 
 /// The handler calls this first, so a change during the handler queues the next one.

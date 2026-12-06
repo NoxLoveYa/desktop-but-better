@@ -58,7 +58,7 @@ pub(super) unsafe extern "system" fn app_proc(
 fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let result = match msg {
         WM_DISPLAYCHANGE => {
-            msgs::post_monitors();
+            msgs::post_display_change();
             crate::glass_window::display_changed();
             // The layer under the strips may look different now (resolution, arrangement): read it again.
             post_wallpaper_changed();

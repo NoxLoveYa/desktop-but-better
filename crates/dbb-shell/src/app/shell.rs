@@ -23,11 +23,15 @@ use super::{arm_relayout, App, Quit};
 impl App {
     pub(super) fn on_monitors(&mut self) {
         msgs::take_monitors();
-        // A display change is a long stall for the system: the Alt+Tab hook may have been dropped.
-        self.reinstall_switcher();
+        let display_changed = msgs::take_display_change();
         let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         let changes = monitors::diff(&self.monitors, &new);
         self.monitors = new;
+        // A display change is a long stall for the system: the Alt+Tab hook may have been dropped. A scale or work-area
+        // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
+        if display_changed || !changes.is_empty() {
+            self.reinstall_switcher();
+        }
         if changes.is_empty() {
             return;
         }
