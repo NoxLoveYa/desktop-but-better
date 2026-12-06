@@ -296,7 +296,7 @@ impl Host {
                 self.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok();
             }
             event if event.is_press() => {
-                if self.mode.press_engages() {
+                if self.mode.press_engages() && self.content.engages() {
                     self.engage(user_window);
                 }
                 if !self.captured || !self.has_capture() {

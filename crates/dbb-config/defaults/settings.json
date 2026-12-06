@@ -46,6 +46,7 @@
     "label_style": "plain",
     "label_offset_px": 9,
     "multi_window_click": "recent",
+    "hover_previews": true,
     "indicator_style": "bar",
     "start_button": true
   },

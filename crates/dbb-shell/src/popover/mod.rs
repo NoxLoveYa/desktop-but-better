@@ -104,6 +104,9 @@ pub enum Request {
     Media { anchor: Anchor },
     /// The windows of the app of a dock icon, above it (the snapshot is kept by `window_list::submit`).
     Windows { anchor: Anchor },
+    /// The same cards as a hover preview: pinned, never activating, replacing the preview that is open (the snapshot is
+    /// kept by `window_list::submit_preview`).
+    Preview { anchor: Anchor },
 }
 
 impl Request {
@@ -116,7 +119,8 @@ impl Request {
             | Request::Battery { anchor }
             | Request::Tray { anchor }
             | Request::Media { anchor }
-            | Request::Windows { anchor } => anchor,
+            | Request::Windows { anchor }
+            | Request::Preview { anchor } => anchor,
         }
     }
 
@@ -131,6 +135,7 @@ impl Request {
             Request::Tray { .. } => "tray",
             Request::Media { .. } => "media",
             Request::Windows { .. } => "windows",
+            Request::Preview { .. } => window_list::preview::ID,
         }
     }
 }
@@ -189,6 +194,11 @@ pub fn take_pending() -> Option<Request> {
 /// popups stay). Asking for a widget that is pinned closes that popover instead (and gives back the foreground a menu
 /// left for it). `version`: what the About popover shows.
 pub fn open(ctx: &Context<'_>, request: Request, version: &str) -> Result<(), String> {
+    // A hover preview is pinned from the start and replaces the one that is open (`open_as` closes it once the new
+    // content exists); asking for it never toggles.
+    if let Request::Preview { .. } = request {
+        return open_as(ctx, request, version, true, &[]);
+    }
     if toggles_pinned(request.id(), popup::close_pinned, popup::return_handover) {
         return Ok(());
     }
@@ -265,6 +275,21 @@ impl Made {
     }
 }
 
+/// Keeps what `request`'s popover is made from, the latest of each widget (`LAST`).
+fn remember(request: Request, work: Rect, dpi: u32, hc: Hc) {
+    LAST.with(|l| {
+        let mut last = l.borrow_mut();
+        last.retain(|m| m.request.id() != request.id());
+        last.push(Made {
+            request,
+            work,
+            dpi,
+            hc,
+            accent: crate::accent::rgb(),
+        });
+    });
+}
+
 fn open_as(
     ctx: &Context<'_>,
     request: Request,
@@ -278,17 +303,11 @@ fn open_as(
     let credits = installed_credits();
     // Read before the content is made: a change in between makes the popover stale, which is the safe side.
     let hc = style::system_hc();
-    LAST.with(|l| {
-        let mut last = l.borrow_mut();
-        last.retain(|m| m.request.id() != request.id());
-        last.push(Made {
-            request,
-            work,
-            dpi,
-            hc,
-            accent: crate::accent::rgb(),
-        });
-    });
+    // A hover preview is not made again when its monitor changes: the dock closes it then.
+    let preview = matches!(request, Request::Preview { .. });
+    if !preview {
+        remember(request, work, dpi, hc);
+    }
     let mut tries = 0;
     loop {
         let mut content: Box<dyn popup::Content> = match request {
@@ -320,12 +339,19 @@ fn open_as(
             }
             // Never pinned: a pick or a click elsewhere ends it, like a menu.
             Request::Windows { .. } => Box::new(window_list::WindowList::new(anchor, work, dpi)),
+            Request::Preview { .. } => {
+                Box::new(window_list::WindowList::new_preview(anchor, work, dpi))
+            }
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| {
             fit_dpi(dpi, (p.glass.width(), p.glass.height()), work)
         });
         if fit >= dpi || tries == FIT_TRIES {
+            if preview {
+                // After the new content exists (it is the open list now, so the old one's close forgets nothing of it).
+                popup::close_pinned(window_list::preview::ID);
+            }
             return if pinned {
                 popup::open_pinned(ctx, content, fullscreen)
             } else {

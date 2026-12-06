@@ -298,6 +298,12 @@ pub trait Content {
     /// of its own over the popup (a thumbnail layer) raises them again. Also worth doing in [`Content::opened`].
     /// Nothing by default.
     fn raised(&mut self) {}
+    /// A press on this popup, while it is pinned, makes it take the foreground so the keyboard reaches it. `false`: it
+    /// never activates and clicks reach it through `MA_NOACTIVATE` only (the dock's hover preview: the user's window
+    /// keeps the foreground and the keyboard). `true` by default.
+    fn engages(&self) -> bool {
+        true
+    }
     /// The widget this popup shows when it can be pinned: the pinned list holds one popup per widget, and asking for the
     /// widget again while it is pinned closes it. `None` (a menu) cannot be pinned.
     fn pin_id(&self) -> Option<&'static str> {

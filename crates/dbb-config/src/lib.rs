@@ -254,6 +254,9 @@ pub struct Dock {
     pub indicator_color: IndicatorColor,
     /// A click on an app with two or more windows.
     pub multi_window_click: MultiWindowClick,
+    /// The pointer resting on a running app's icon shows its windows as live thumbnail cards above the icon
+    /// (`docs/window-switching.md` 2.4b).
+    pub hover_previews: bool,
     /// Name label above the hovered icon.
     pub label: bool,
     pub label_weight: LabelWeight,
@@ -387,6 +390,7 @@ impl Default for Dock {
             indicator_style: IndicatorStyle::default(),
             indicator_color: IndicatorColor::default(),
             multi_window_click: MultiWindowClick::default(),
+            hover_previews: true,
             label: true,
             label_weight: LabelWeight::default(),
             label_px: range::DOCK_LABEL_PX.default as u32,

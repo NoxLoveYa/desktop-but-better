@@ -26,6 +26,7 @@ mod dock_ui;
 mod hide;
 mod icons;
 mod pointer;
+mod preview;
 mod shared;
 mod slide;
 mod view;
@@ -108,6 +109,10 @@ pub struct DockUi {
     timer_at: Option<Instant>,
     /// The icon sizes the docks asked the shared cache for at the last `retain_icons`.
     icon_sizes: Vec<u32>,
+    /// When the one timer of the hover preview is set to fire (`sync_preview_timer`), `None` when it is not set.
+    preview_timer_at: Option<Instant>,
+    /// Esc is registered as a hot key (the pointer is on the open hover preview).
+    esc_armed: bool,
 }
 
 /// Does what a click on the Start button asks: the top bar's own paths (the post of `SC_TASKLIST` with the Win key as
@@ -190,6 +195,9 @@ struct View {
     trigger_over: bool,
     /// A menu of this dock is open (set at the right click, cleared when the popup closes).
     menu_held: bool,
+    /// The hash of the icon of this dock whose hover preview is open (or asked for): its label is hidden, and an
+    /// auto-hiding dock stays up.
+    preview_hash: Option<u64>,
     /// When the dock hides if nothing changes (the leave timer); see `DockUi::sync_timer`.
     leave_at: Option<Instant>,
     /// A fullscreen app runs on the dock's monitor: no trigger there.

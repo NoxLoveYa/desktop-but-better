@@ -247,6 +247,15 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
             "{k}"
         );
     }
+    // The hover preview is a live state too: its key lays nothing out and runs only its own hook.
+    assert!(!plan(&keys(&["dock.hover_previews"])).any());
+    assert_eq!(
+        hooks(&keys(&["dock.hover_previews"])),
+        Hooks {
+            hover_previews: true,
+            ..Hooks::default()
+        }
+    );
     // The keys of the other plans run no hook.
     assert_eq!(
         hooks(&keys(&[

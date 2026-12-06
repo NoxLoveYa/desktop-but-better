@@ -87,6 +87,7 @@ impl View {
             trigger: None,
             trigger_over: false,
             menu_held: false,
+            preview_hash: None,
             leave_at: None,
             fullscreen: false,
         }

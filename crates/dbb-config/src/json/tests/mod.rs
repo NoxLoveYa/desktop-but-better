@@ -129,6 +129,7 @@ fn every_key_survives_a_round_trip() {
         indicator_style: IndicatorStyle::Dot,
         indicator_color: IndicatorColor::Accent,
         multi_window_click: MultiWindowClick::Recent,
+        hover_previews: false,
         label: false,
         label_weight: LabelWeight::Bold,
         label_px: 16,

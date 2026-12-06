@@ -128,6 +128,8 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("dock::wm::TRIGGER", crate::dock::wm::TRIGGER),
     ("dock::wm::AUTOHIDE", crate::dock::wm::AUTOHIDE),
     ("dock::wm::POPUP_CLOSED", crate::dock::wm::POPUP_CLOSED),
+    ("dock::wm::PREVIEW", crate::dock::wm::PREVIEW),
+    ("dock::wm::PREVIEW_TIMER", crate::dock::wm::PREVIEW_TIMER),
     (
         "apps::icons::WM_APP_ICONS",
         crate::apps::icons::WM_APP_ICONS,
@@ -171,6 +173,7 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
     ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
     ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
     ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
+    ("dock::wm::TIMER_PREVIEW", crate::dock::wm::TIMER_PREVIEW),
     ("bars::TIMER_CLOCK", crate::top_bar::TIMER_CLOCK),
     ("bars::TIMER_START", crate::top_bar::TIMER_START),
     ("bars::TIMER_WALLPAPER", crate::top_bar::TIMER_WALLPAPER),

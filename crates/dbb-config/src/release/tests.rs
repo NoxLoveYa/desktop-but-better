@@ -73,6 +73,7 @@ fn owner() -> Settings {
     s.dock.label_style = LabelStyle::Plain;
     s.dock.label_offset_px = 9;
     s.dock.multi_window_click = MultiWindowClick::Recent;
+    s.dock.hover_previews = true;
     s.dock.indicator_style = IndicatorStyle::Bar;
     s.dock.start_button = true;
     s.clock.format = "system".into();
@@ -119,6 +120,13 @@ fn the_bundled_file_has_nothing_personal_or_machine_specific() {
     ] {
         assert!(!text.contains(needle), "{needle}");
     }
+}
+
+#[test]
+fn window_previews_on_hover_are_on_in_the_code_and_the_release_defaults() {
+    assert!(Settings::default().dock.hover_previews);
+    assert!(release_defaults().dock.hover_previews);
+    assert!(RELEASE_DEFAULTS_JSON.contains("\"hover_previews\": true"));
 }
 
 #[test]

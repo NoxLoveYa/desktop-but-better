@@ -21,6 +21,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("dock.magnify_spread", json!(2.5)),
         ("dock.bounce", json!(true)),
         ("dock.multi_window_click", json!("list")),
+        ("dock.hover_previews", json!(true)),
         ("clock.date_format", json!("ddd d MMM")),
         ("motion.animations", json!(true)),
         ("motion.speed", json!(1.0)),
@@ -65,6 +66,7 @@ fn a_file_without_the_new_keys_reads_as_before() {
     assert_eq!(s.dock.indicator_style, IndicatorStyle::Bar);
     assert_eq!(s.dock.indicator_color, IndicatorColor::Ink);
     assert_eq!(s.dock.multi_window_click, MultiWindowClick::List);
+    assert!(s.dock.hover_previews);
     assert_eq!(s.clock.date_format, "ddd d MMM");
     assert_eq!(s.motion, Motion::default());
     assert_eq!(s.accent.color, AccentColor::Default);
@@ -112,7 +114,8 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
                         "item_background": {"media": "on"}},
             "glass": {"blur": "soft", "refraction": true},
             "dock": {"corner_radius": [], "indicator_style": "star", "indicator_color": 3,
-                     "magnify_spread": "wide", "bounce": "no", "multi_window_click": "cycle"},
+                     "magnify_spread": "wide", "bounce": "no", "multi_window_click": "cycle",
+                     "hover_previews": "yes"},
             "clock": {"date_format": 5},
             "motion": {"animations": 1, "speed": "fast"},
             "accent": {"color": "orange", "highlights": "yes"},
@@ -265,6 +268,10 @@ fn changed_keys_report_each_new_key() {
     assert_eq!(
         change(|s| s.dock.multi_window_click = MultiWindowClick::Recent),
         ["dock.multi_window_click"]
+    );
+    assert_eq!(
+        change(|s| s.dock.hover_previews = false),
+        ["dock.hover_previews"]
     );
     assert_eq!(
         change(|s| s.clock.date_format = "d MMM".into()),

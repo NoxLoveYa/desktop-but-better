@@ -51,6 +51,7 @@ impl DockUi {
                 slide_cut: false,
                 front: dodge::Fronts::default(),
                 monitors: Vec::new(),
+                preview: Default::default(),
             },
             views: Vec::new(),
             animations: true,
@@ -58,6 +59,8 @@ impl DockUi {
             dev_label: None,
             timer_at: None,
             icon_sizes: Vec::new(),
+            preview_timer_at: None,
+            esc_armed: false,
         }
     }
 
@@ -137,6 +140,8 @@ impl DockUi {
         if let Some(i) = self.views.iter().position(|v| v.bar == bar) {
             // A drag in the bar that goes: its Esc hot key goes too.
             let _ = self.views.remove(i).end_drag(false);
+            // So does a hover preview above it.
+            self.preview_forget();
         }
         self.retain_icons();
         self.sync_timer();
@@ -367,6 +372,7 @@ impl DockUi {
         if std::mem::take(&mut self.shared.reordered) {
             self.sync_views(bars);
         }
+        self.run_preview(bars);
         self.sync_timer();
     }
 
@@ -384,7 +390,16 @@ impl DockUi {
         match msg {
             wm::FRAME => {
                 self.on_frame(bars, monitors, wparam, lparam);
+                self.preview_dock_check(bars);
                 self.sync_timer();
+                Delta::default()
+            }
+            wm::PREVIEW => {
+                self.on_preview_signal(bars, wparam);
+                Delta::default()
+            }
+            wm::PREVIEW_TIMER => {
+                self.on_preview_timer(bars);
                 Delta::default()
             }
             wm::TRIGGER => {

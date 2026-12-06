@@ -103,6 +103,7 @@ fn get_dock(s: &Settings, key: &str) -> Option<Value> {
         "dock.indicator_style" => name(d.indicator_style),
         "dock.indicator_color" => name(d.indicator_color),
         "dock.multi_window_click" => name(d.multi_window_click),
+        "dock.hover_previews" => Value::Bool(d.hover_previews),
         "dock.label" => Value::Bool(d.label),
         "dock.label_weight" => name(d.label_weight),
         "dock.label_px" => Value::Num(f64::from(d.label_px)),
@@ -255,6 +256,7 @@ fn set_dock(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "dock.multi_window_click" => {
             done(choice::<MultiWindowClick>(v).map(|c| d.multi_window_click = c))
         }
+        "dock.hover_previews" => done(flag(v).map(|b| d.hover_previews = b)),
         "dock.label" => done(flag(v).map(|b| d.label = b)),
         "dock.label_weight" => done(choice::<LabelWeight>(v).map(|c| d.label_weight = c)),
         "dock.label_px" => done(num_of(key, v).map(|n| d.label_px = n as u32)),

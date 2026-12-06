@@ -107,6 +107,7 @@ fn dock_value(s: &Settings) -> Value {
         "indicator_style": s.dock.indicator_style.name(),
         "indicator_color": s.dock.indicator_color.name(),
         "multi_window_click": s.dock.multi_window_click.name(),
+        "hover_previews": s.dock.hover_previews,
         "label": s.dock.label,
         "label_weight": s.dock.label_weight.name(),
         "label_px": s.dock.label_px,

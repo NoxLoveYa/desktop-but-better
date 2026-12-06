@@ -124,6 +124,7 @@ fn shared(pins: &[&str]) -> Shared {
         slide_cut: false,
         front: dodge::Fronts::default(),
         monitors: Vec::new(),
+        preview: Default::default(),
     };
     sh.rebuild();
     sh
@@ -268,6 +269,7 @@ fn launches_that_succeeded_are_handed_over_once() {
 }
 
 mod bounce;
+mod preview;
 
 #[test]
 fn the_shared_monitor_list_follows_the_layout_and_is_kept_when_nothing_moved() {
