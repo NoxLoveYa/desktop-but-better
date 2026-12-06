@@ -21,6 +21,8 @@
 //! * [`hit_test`]: which pixels of a glass window take input. One [`hit_test::HitTest`] per
 //!   input window, no global state, so a bar and a dock can live in one process.
 //! * [`text`]: one line of CPU text, rasterised with GDI (styles, ellipsis, shadow).
+//! * [`thumbnail`]: a live DWM thumbnail of another window (RAII, told only what changed) and the click-through layer
+//!   window it draws into, for the window list and the Alt+Tab switcher.
 //! * [`glyph`]: our own icon set, drawn from vector primitives and rasterised at any size.
 //! * [`wallpaper`]: how light the wallpaper is under a strip of a monitor (placement maths, decode, `IDesktopWallpaper`).
 //! * [`desktop_layer`]: the wallpaper as it is on screen (also when a program renders it), captured through a DWM
@@ -62,6 +64,7 @@ pub mod network;
 pub mod power;
 pub mod surface;
 pub mod text;
+pub mod thumbnail;
 pub mod tray;
 pub mod wallpaper;
 pub mod window;
