@@ -211,22 +211,7 @@ impl GlassParams {
         let shadow_radius_px = self.shadow_radius_rel * min_side;
         let shadow_offset_px = self.shadow_offset_rel * min_side;
 
-        // The shadow fades out `shadow_radius_px + |offset|` outside the silhouette; the spill
-        // reads `spill_dist_px` outside it, plus one pixel for the bilinear tap; the dark line
-        // is a Gaussian centred `dark_offset_px` inside the silhouette, visible out to about
-        // 2.5 widths (past that it is under half an 8-bit level).
-        let mut margin = self.margin_px.max(MIN_MARGIN_PX);
-        if self.shadow_opacity > 0.0 {
-            let reach = shadow_radius_px.max(0.0) + shadow_offset_px.abs();
-            margin = margin.max(reach.ceil() as u32);
-        }
-        if self.spill > 0.0 && !self.overlay {
-            margin = margin.max(self.spill_dist_px.max(0.0).ceil() as u32 + 1);
-        }
-        if self.edge_dark > 0.0 {
-            let reach = 2.5 * self.dark_width_px - self.dark_offset_px;
-            margin = margin.max(reach.ceil().max(0.0) as u32);
-        }
+        let margin = self.margin(shadow_radius_px, shadow_offset_px);
 
         Resolved {
             sigma_px,
@@ -244,6 +229,27 @@ impl GlassParams {
             margin,
             draw_size: self.draw_size(margin),
         }
+    }
+
+    /// Extra pixels rasterised around the glass: the shadow, the spill and the dark line reach.
+    fn margin(&self, shadow_radius_px: f32, shadow_offset_px: f32) -> u32 {
+        // The shadow fades out `shadow_radius_px + |offset|` outside the silhouette; the spill
+        // reads `spill_dist_px` outside it, plus one pixel for the bilinear tap; the dark line
+        // is a Gaussian centred `dark_offset_px` inside the silhouette, visible out to about
+        // 2.5 widths (past that it is under half an 8-bit level).
+        let mut margin = self.margin_px.max(MIN_MARGIN_PX);
+        if self.shadow_opacity > 0.0 {
+            let reach = shadow_radius_px.max(0.0) + shadow_offset_px.abs();
+            margin = margin.max(reach.ceil() as u32);
+        }
+        if self.spill > 0.0 && !self.overlay {
+            margin = margin.max(self.spill_dist_px.max(0.0).ceil() as u32 + 1);
+        }
+        if self.edge_dark > 0.0 {
+            let reach = 2.5 * self.dark_width_px - self.dark_offset_px;
+            margin = margin.max(reach.ceil().max(0.0) as u32);
+        }
+        margin
     }
 
     /// Size of the draw rect for this margin: the glass plus the margin on both sides, 0 for
