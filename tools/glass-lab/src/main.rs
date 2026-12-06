@@ -74,6 +74,20 @@ fn run() -> Result<(), String> {
         diagnose::run(&params);
     }
 
+    let backdrops = load_backdrops(&args)?;
+    let failed_checks = if args.layers {
+        run_layers_demo(&gpu, &args, &params, &backdrops)?
+    } else if args.appearance_sweep {
+        run_appearance_sweep(&gpu, &args, &params, backdrops)?
+    } else {
+        run_default(&gpu, &args, &params, backdrops)?
+    };
+
+    finish(&gpu, failed_checks)
+}
+
+/// The pattern backdrop, and the wallpaper unless `--no-wallpaper`.
+fn load_backdrops(args: &cli::Args) -> Result<Vec<backdrop::Backdrop>, String> {
     let mut backdrops = vec![backdrop::pattern([
         (backdrop::PATTERN_W / 2) as i32,
         (backdrop::PATTERN_H / 2) as i32,
@@ -89,59 +103,87 @@ fn run() -> Result<(), String> {
             Err(e) => return Err(e),
         }
     }
+    Ok(backdrops)
+}
 
+/// The layer demo scenes, with the timing rows under `--bench`. Returns the failed checks.
+fn run_layers_demo(
+    gpu: &Gpu,
+    args: &cli::Args,
+    params: &GlassParams,
+    backdrops: &[backdrop::Backdrop],
+) -> Result<usize, String> {
     let upload = |bd: &backdrop::Backdrop| gpu.upload_rgba8(bd.name, &bd.rgba, bd.w, bd.h);
     let mut failed_checks = 0;
-    if args.layers {
-        // The layer scenes only: pattern and wallpaper, no other checks.
-        let textures: Vec<_> = backdrops.iter().map(upload).collect();
-        for (bd, texture) in backdrops.iter().zip(&textures) {
-            if !args.no_render {
-                failed_checks += layers_demo::run(&gpu, bd, texture, &params, &args.out)?;
-            }
-            if args.bench && bd.name == "pattern" {
-                let centre = layers_demo::centre_of([bd.w, bd.h]);
-                bench::run(&gpu, texture, centre, &params);
-                failed_checks += bench::run_layers(&gpu, texture, &params)?;
-            }
-        }
-    } else if args.appearance_sweep {
-        // Check C only: the sweep has its own backdrop set and writes its own files.
-        backdrops.push(backdrop::night());
-        let textures: Vec<_> = backdrops.iter().map(upload).collect();
-        let items: Vec<_> = backdrops.iter().zip(&textures).collect();
-        failed_checks += look::appearance_sweep(&gpu, &items, &params, &args.out)?;
-    } else {
-        backdrops.push(backdrop::flat());
-        // The first `full` backdrops get every check; the adaptivity backdrops (check B) only
-        // their PNGs and the layer checks, to keep the run short.
-        let full = backdrops.len();
+    // The layer scenes only: pattern and wallpaper, no other checks.
+    let textures: Vec<_> = backdrops.iter().map(upload).collect();
+    for (bd, texture) in backdrops.iter().zip(&textures) {
         if !args.no_render {
-            backdrops.extend([
-                backdrop::flat_dark(),
-                backdrop::flat_light(),
-                backdrop::night(),
-                backdrop::daylight(),
-            ]);
+            failed_checks += layers_demo::run(gpu, bd, texture, params, &args.out)?;
         }
-        let textures: Vec<_> = backdrops.iter().map(upload).collect();
-        for (i, (bd, texture)) in backdrops.iter().zip(&textures).enumerate() {
-            let centre = [(bd.w / 2) as i32, (bd.h / 2) as i32];
-            if !args.no_render {
-                failed_checks +=
-                    default_run::render_set(&gpu, bd, texture, centre, &params, &args, i < full)?;
-            }
-            if args.bench && bd.name == "pattern" {
-                bench::run(&gpu, texture, centre, &params);
-            }
-        }
-        if !args.no_render {
-            let items: Vec<_> = backdrops.iter().zip(&textures).collect();
-            failed_checks += look::adaptivity(&gpu, &items);
+        if args.bench && bd.name == "pattern" {
+            let centre = layers_demo::centre_of([bd.w, bd.h]);
+            bench::run(gpu, texture, centre, params);
+            failed_checks += bench::run_layers(gpu, texture, params)?;
         }
     }
+    Ok(failed_checks)
+}
 
-    finish(&gpu, failed_checks)
+/// Check C only. Returns the failed rows.
+fn run_appearance_sweep(
+    gpu: &Gpu,
+    args: &cli::Args,
+    params: &GlassParams,
+    mut backdrops: Vec<backdrop::Backdrop>,
+) -> Result<usize, String> {
+    let upload = |bd: &backdrop::Backdrop| gpu.upload_rgba8(bd.name, &bd.rgba, bd.w, bd.h);
+    let mut failed_checks = 0;
+    // Check C only: the sweep has its own backdrop set and writes its own files.
+    backdrops.push(backdrop::night());
+    let textures: Vec<_> = backdrops.iter().map(upload).collect();
+    let items: Vec<_> = backdrops.iter().zip(&textures).collect();
+    failed_checks += look::appearance_sweep(gpu, &items, params, &args.out)?;
+    Ok(failed_checks)
+}
+
+/// The plain run: every check on the first backdrops, the PNGs of the adaptivity backdrops.
+fn run_default(
+    gpu: &Gpu,
+    args: &cli::Args,
+    params: &GlassParams,
+    mut backdrops: Vec<backdrop::Backdrop>,
+) -> Result<usize, String> {
+    let upload = |bd: &backdrop::Backdrop| gpu.upload_rgba8(bd.name, &bd.rgba, bd.w, bd.h);
+    let mut failed_checks = 0;
+    backdrops.push(backdrop::flat());
+    // The first `full` backdrops get every check; the adaptivity backdrops (check B) only
+    // their PNGs and the layer checks, to keep the run short.
+    let full = backdrops.len();
+    if !args.no_render {
+        backdrops.extend([
+            backdrop::flat_dark(),
+            backdrop::flat_light(),
+            backdrop::night(),
+            backdrop::daylight(),
+        ]);
+    }
+    let textures: Vec<_> = backdrops.iter().map(upload).collect();
+    for (i, (bd, texture)) in backdrops.iter().zip(&textures).enumerate() {
+        let centre = [(bd.w / 2) as i32, (bd.h / 2) as i32];
+        if !args.no_render {
+            failed_checks +=
+                default_run::render_set(gpu, bd, texture, centre, params, args, i < full)?;
+        }
+        if args.bench && bd.name == "pattern" {
+            bench::run(gpu, texture, centre, params);
+        }
+    }
+    if !args.no_render {
+        let items: Vec<_> = backdrops.iter().zip(&textures).collect();
+        failed_checks += look::adaptivity(gpu, &items);
+    }
+    Ok(failed_checks)
 }
 
 /// Waits for the GPU, prints the wgpu error count and turns errors and FAILED rows into `Err`.
