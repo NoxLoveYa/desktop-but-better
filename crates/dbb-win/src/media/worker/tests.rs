@@ -13,6 +13,13 @@ fn the_errors_of_a_lost_service_are_told_from_ordinary_failures() {
 }
 
 #[test]
+fn the_retry_waits_longer_after_each_failure_up_to_a_minute() {
+    let secs: Vec<u64> = (0..8).map(|n| retry_delay(n).as_secs()).collect();
+    assert_eq!(secs, [5, 10, 20, 40, 60, 60, 60, 60]);
+    assert_eq!(retry_delay(u32::MAX).as_secs(), 60, "no overflow");
+}
+
+#[test]
 fn a_dead_session_is_a_resync_while_the_manager_still_lists_sessions() {
     // RPC_E_DISCONNECTED, RPC_E_INVALID_OBJECT, RPC_S_SERVER_UNAVAILABLE.
     for code in [0x8001_0108_u32, 0x8001_0114, 0x8007_06BA] {
