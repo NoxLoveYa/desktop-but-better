@@ -18,6 +18,8 @@ mod clipboard;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod glass;
+#[cfg(windows)]
 mod logger;
 #[cfg(windows)]
 mod os;

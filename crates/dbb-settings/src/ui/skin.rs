@@ -35,8 +35,6 @@ impl Role {
 }
 
 /// One plate of the frame: where it is (in points) and what it is.
-// The glass layer reads these (P4); until then only the tests do.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plate {
     pub rect: Rect,
@@ -54,7 +52,6 @@ pub fn begin(ctx: &Context) {
 }
 
 /// The plates of this frame, in paint order; the collector is empty afterwards.
-#[allow(dead_code)] // the glass layer takes them (P4)
 pub fn take(ctx: &Context) -> Vec<Plate> {
     ctx.data_mut(|d| d.remove_temp::<Vec<Plate>>(plates_id()))
         .unwrap_or_default()

@@ -121,6 +121,7 @@ pub fn res_file(version_data: &[u8]) -> Vec<u8> {
 
 /// Writes the resource for the binary `original_filename` (described as `description`) and links it. Windows MSVC
 /// targets only; any other target gets nothing.
+#[allow(dead_code)] // a build script of a package with several binaries uses `emit_bin` instead
 pub fn emit(description: &str, original_filename: &str) {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../build/version_res.rs");
@@ -132,4 +133,19 @@ pub fn emit(description: &str, original_filename: &str) {
     fs::write(&out, res_file(&version_info(description, original_filename, &version))).expect("write the version resource");
     // For every target of the package: the binary, and the test executables (their FileDescription is checked).
     println!("cargo:rustc-link-arg={}", out.display());
+}
+
+/// [`emit`] for one binary `bin` of a package that has several: each binary links its own resource, and nothing else
+/// does. Not every build script uses both functions.
+#[allow(dead_code)]
+pub fn emit_bin(bin: &str, description: &str, original_filename: &str) {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../build/version_res.rs");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set for build scripts")).join(format!("{bin}.res"));
+    fs::write(&out, res_file(&version_info(description, original_filename, &version))).expect("write the version resource");
+    println!("cargo:rustc-link-arg-bin={bin}={}", out.display());
 }

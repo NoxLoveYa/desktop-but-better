@@ -128,7 +128,7 @@ settings window (winit HWND, no redirection bitmap, no native frame)            
     body GlassSprite (host backdrop, rect = client, radius 14 pt)   visible in option B; hidden one compositor frame
                                                                      after the first refraction present (shell 5.4)
   DComp target, topmost: OverlayTarget visual -> wgpu swap chain (premultiplied)
-    each present:  1. blit of the glass layer texture (cached)
+    each present:  1. the glass layer texture (cached), as egui's bottom textured quad (P4: the swap chain allows no copy)
                    2. egui primitives (fresh on a UI frame, replayed on a backdrop frame)
 glass layer texture (window size, FORMAT, premultiplied): drawn by one dbb_glass::Scene in Layer mode,
   only when the scene is dirty
@@ -200,17 +200,23 @@ Its actions map onto `ThumbnailMirror`:
 ### 4.3 Canvas and region
 
 - **Region** = window rect grown by `grow` on every side. `grow` = max(blur reach of the body, `PLATE_TRIM` + the
-  largest plate margin), rounded up to 8 px. `PLATE_TRIM` = the plate radius + 2 px.
+  largest plate margin), rounded up to 8 px. `PLATE_TRIM` = the plate radius + 2 px at least; see "Checked in P4"
+  below for the rule P4 uses.
 - **Canvas** = region size in refraction. In option B it is the window grown by the same `grow` (a never-written
   texture that only sets the canvas size). The layer sits at `origin = (grow, grow)`.
 - **Plate trim.** A plate rect `R` is cut to `R âˆ© window.grown(PLATE_TRIM)`. That keeps its draw rect inside the canvas
   (the scene refuses one outside it). The cut edge lies at least radius + 2 px outside the window, and the layer crops
   to the window, so the cut never shows. A plate wholly outside `window.grown(PLATE_TRIM)` is not in the scene. Cards
   therefore scroll under the window edge exactly as egui clips them today.
-  - [U] Do the glow terms (`glow_top`, `glow_bottom`) depend on the full height of a piece? If they do, a trimmed card
-    changes its shading while it scrolls. P4 checks this once in `glass-lab`: compare a trimmed and an untrimmed piece
-    over their common visible part. If they differ, P4 trims only the sides that leave the window and accepts the
-    small visible change, or the owner decides.
+  - **Checked in P4** (`glass/layer/tests.rs`, `a_cut_card_is_shaded_like_the_whole_card`, headless GPU): the glow
+    terms depend only on the distance to the edge, but the glow width, the shadow reach, the lens and the blur are
+    fractions of the piece's *shorter side* (`GlassParams::resolve`). A cut card whose height is cut below its width
+    changed all of them while it scrolled, and the cut edge's own glow (`exp(-depth / width)`) leaked up to 5 levels into
+    the window at a 16 px trim. The rule is therefore, in `glass/pieces.rs`: (1) the size-relative fields of the cut
+    piece are scaled by `shorter(whole) / shorter(cut)`, so they resolve to the pixels of the whole piece (`pinned`);
+    (2) the trim is per piece, `max(radius + 2, 3.6 × glow width)` up to a cap of 48 pt (`trim_of`), and `grow` is the cap
+    plus 24 pt of shadow room; (3) every piece's shadow is fitted to that fixed room, so the shading never depends on the
+    scroll position. With the rule a cut card equals the whole card to within one level.
 - **Size buckets (R12).** In refraction the region's size is rounded up to a whole 128 px (as the popups do). A small
   resize then keeps its capture session. The canvas, the layer and the swap chain keep the exact window size; only the
   region and the canvas grow.

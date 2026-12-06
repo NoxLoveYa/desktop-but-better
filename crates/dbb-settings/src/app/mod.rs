@@ -6,6 +6,7 @@
 //! drawn by us and asked for only when something changed.
 
 mod actions;
+mod frame;
 mod launch;
 mod presets;
 mod running;
@@ -26,6 +27,7 @@ use winit::{
 };
 
 use crate::gfx::Gfx;
+use crate::glass::{Glass, WindowMsg};
 use crate::os::{DbbJob, DbbOutcome};
 use crate::preview::{Picture, Preview};
 use crate::ui::{Env, Status, UiState};
@@ -47,6 +49,8 @@ pub enum UserEvent {
     DesktopChanged,
     /// `dbb.exe` finished the job it was started for.
     Dbb(DbbJob, DbbOutcome),
+    /// A message of the glass window (the hook of `glass::hooks`): minimised, size loop, z-order.
+    Window(WindowMsg),
 }
 
 /// A slider that keeps moving is written at most this often (and once more when it is let go).
@@ -143,6 +147,9 @@ impl ApplicationHandler<UserEvent> for App {
 struct Running {
     /// Which app this is: it picks the palette (and so the skin of the plates) and the sibling exe.
     flavor: Flavor,
+    /// The glass app's own parts; `None` in the classic app and when the glass window fell back to the opaque one. Before
+    /// the window: its hook comes off the window before the window goes.
+    glass: Option<Glass>,
     window: Arc<Window>,
     gfx: Gfx,
     ctx: egui::Context,

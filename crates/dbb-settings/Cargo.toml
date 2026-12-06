@@ -14,6 +14,10 @@ path = "src/lib.rs"
 name = "dbb-settings"
 path = "src/main.rs"
 
+[[bin]]
+name = "dbb-settings-glass"
+path = "src/bin/glass.rs"
+
 [dependencies]
 # Not in [workspace.dependencies] (the root Cargo.toml is limited to the members line for this package).
 dbb-config = { path = "../dbb-config" }
