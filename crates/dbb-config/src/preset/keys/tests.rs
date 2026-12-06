@@ -88,6 +88,9 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "dock.unpinned",
         "monitors",
         "start_at_signin",
+        // docs/window-switching.md: the switcher keys are never part of a shared preset.
+        "switcher.enabled",
+        "switcher.in_fullscreen",
     ];
     spec.sort_unstable();
     assert_eq!(local, spec);

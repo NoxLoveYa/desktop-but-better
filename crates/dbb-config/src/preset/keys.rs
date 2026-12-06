@@ -28,6 +28,10 @@ pub const PRESET_KEYS: &[&str] = &[
     "top_bar.item_background.network",
     "top_bar.item_background.battery",
     "top_bar.item_background.bell",
+    "top_bar.item_background.media",
+    "top_bar.media",
+    "top_bar.media_artist",
+    "top_bar.media_cover",
     "dock.scale",
     "dock.height_px",
     "dock.icon_px",
@@ -50,6 +54,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "dock.bounce",
     "dock.indicator_style",
     "dock.indicator_color",
+    "dock.multi_window_click",
     "clock.format",
     "clock.date_format",
     "clock.seconds",
@@ -75,6 +80,9 @@ pub const LOCAL_KEYS: &[&str] = &[
     "dock.unpinned",
     "monitors",
     "start_at_signin",
+    // A pasted preset must never install a keyboard hook (`docs/window-switching.md`).
+    "switcher.enabled",
+    "switcher.in_fullscreen",
 ];
 
 /// Whether `key` is a preset key.
