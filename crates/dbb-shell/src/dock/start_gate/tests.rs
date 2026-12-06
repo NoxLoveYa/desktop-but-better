@@ -50,6 +50,40 @@ fn a_request_after_start_left_replaces_one_that_still_waited() {
     assert_eq!(g.timeout(), None, "the old request is gone");
 }
 
+/// `Start is in front` as the dock reads it for a Start host window in the given cloaked state (`top_bar::start_is_front`:
+/// only an open Start counts).
+fn start_in_front(cloaked: bool) -> bool {
+    use crate::top_bar::{start_front_of, StartFront};
+    let host = "C:\\Windows\\SystemApps\\x\\SearchHost.exe";
+    start_front_of("Windows.UI.Core.CoreWindow", host, cloaked) == StartFront::Open
+}
+
+#[test]
+fn a_left_click_waits_for_a_visible_start_to_close_and_not_for_a_cloaked_one() {
+    // Visible Start in front: the click is kept, Start is closed, the click goes when Start left the foreground.
+    let mut g = Gate::default();
+    assert_eq!(g.request("click", start_in_front(false)), Act::CloseAndWait);
+    assert_eq!(g.foreground(start_in_front(false)), None);
+    assert_eq!(g.foreground(false), Some("click"));
+    // A closed Start still in front (cloaked): nothing to close, nothing to wait for; the click goes now.
+    let mut g = Gate::default();
+    assert_eq!(g.request("click", start_in_front(true)), Act::Open("click"));
+    assert!(!g.waiting());
+    assert_eq!(g.timeout(), None);
+}
+
+#[test]
+fn a_cloaked_start_neither_holds_the_label_back_nor_counts_as_start_open() {
+    let open = start_in_front(true);
+    assert!(
+        label_allowed(true, open),
+        "the closed Start does not hide the label"
+    );
+    // Start was open, then closed and cloaked: the label of the icon under the cursor comes back.
+    assert_eq!(label_step(true, open, false, Some(2)), LabelStep::Show(2));
+    assert!(!label_allowed(true, start_in_front(false)));
+}
+
 #[test]
 fn the_label_needs_the_setting_and_a_closed_start() {
     assert!(label_allowed(true, false));

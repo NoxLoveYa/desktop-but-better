@@ -377,6 +377,12 @@ impl View {
             self.open_list(bar, i, &windows, front);
             return;
         }
+        if let ClickAction::Activate { hwnd, .. } = action {
+            // An open Start holds the foreground: it is closed first, and the window comes forward when it has left.
+            menus::activate(hwnd, self.monitor);
+            sh.preview.close();
+            return;
+        }
         let target = item.target.clone().unwrap_or_default();
         let id = target.app_id();
         launch::run(

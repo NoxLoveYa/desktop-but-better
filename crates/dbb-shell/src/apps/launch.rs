@@ -126,12 +126,14 @@ impl Target {
 /// caller's view of the window and is not trusted: the window is probed now. One `info` line, named by `source`, says how
 /// it went.
 pub fn activate(source: Source, hwnd: super::Hwnd, _restore: bool) {
-    activate_with(
-        source,
-        hwnd,
-        focus::Entitlement::click_now(),
-        focus::bring_to_front_with,
-    );
+    activate_entitled(source, hwnd, focus::Entitlement::click_now());
+}
+
+/// [`activate`] for a click that was handled earlier (`e`, taken in its handler): the dock holds a click back while an open
+/// Start closes (`dock::menus::activate`) and activates when Start has left the foreground. The age of the click is in the
+/// log line; other input since the click ends the entitlement (`focus::Entitlement::is_last_input`).
+pub fn activate_entitled(source: Source, hwnd: super::Hwnd, e: focus::Entitlement) {
+    activate_with(source, hwnd, e, focus::bring_to_front_with);
 }
 
 /// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry)`), for the tests.

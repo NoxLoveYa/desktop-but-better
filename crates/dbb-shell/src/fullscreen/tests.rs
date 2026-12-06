@@ -196,6 +196,43 @@ fn start_on_the_game_monitor_brings_its_bars_back_and_leaves_the_other_games_alo
 }
 
 #[test]
+fn a_cloaked_start_on_the_game_monitor_leaves_it_fullscreen_but_a_visible_one_does_not() {
+    // Windows leaves the cloaked host of a closed Start as the foreground window over the game on B.
+    let closed = surface_focus(false, B_HANDLE);
+    assert_eq!(closed, Focus::Clear);
+    assert!(says(closed, Some(game(B)), B), "B stays fullscreen");
+    assert!(
+        !says(closed, None, A),
+        "and says nothing for a free monitor"
+    );
+    // The same surface on the screen: as built for the Win key.
+    let open = surface_focus(true, B_HANDLE);
+    assert_eq!(open, Focus::Shell(B_HANDLE));
+    assert!(!says(open, Some(game(B)), B));
+    // The bars never come back for the closed one: the state machine sees fullscreen throughout.
+    let mut b = FullscreenState::default();
+    assert_eq!(
+        b.observe_start(says(Focus::App(game(B)), None, B), false),
+        Step::Hide
+    );
+    assert_eq!(
+        b.observe_start(says(closed, Some(game(B)), B), false),
+        Step::None
+    );
+    assert!(b.hidden() && !b.restoring());
+}
+
+#[test]
+fn every_listed_shell_surface_class_is_a_surface_and_the_desktop_and_taskbars_are_not() {
+    for class in SURFACE_CLASSES {
+        assert!(is_surface_class(class), "{class}");
+    }
+    for class in ["Progman", "WorkerW", "Shell_TrayWnd", "Notepad"] {
+        assert!(!is_surface_class(class), "{class}");
+    }
+}
+
+#[test]
 fn start_on_the_other_monitor_changes_nothing_on_the_game_monitor() {
     // The game is on B, A has a browser; Start opens on A.
     let start_on_a = Focus::Shell(A_HANDLE);

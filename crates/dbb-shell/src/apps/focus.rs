@@ -5,7 +5,9 @@
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
 //! the raise never attaches to a hung thread. Never `SwitchToThisWindow`, never synthetic input, except the Alt+Tab
-//! switcher's one opt-in key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]). The switcher's and the
+//! switcher's one opt-in key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]). A click first unlocks the
+//! foreground (`LSFW_UNLOCK`, [`Plan::unlock`]); the dock waits for a visible Start to close before it asks
+//! (`dock::menus::activate`). The switcher's and the
 //! dock click's activation may be tried once more after it was refused (`retry`); a raise refused to the end brings the
 //! window to the top of the z-order without activating it (`zorder`, `Way::Raised`).
 
@@ -188,6 +190,8 @@ pub struct Facts {
     pub popup: Option<Popup>,
     /// The input that entitles us is still the last one ([`Entitlement::is_last_input`]).
     pub click_is_last_input: bool,
+    /// The entitlement is the user's click ([`Entitlement::Click`]), not a foreground we hold.
+    pub click: bool,
     /// `IsHungAppWindow` of the window.
     pub target_hung: bool,
 }
@@ -205,6 +209,9 @@ pub struct Plan {
     pub attach: bool,
     /// `AllowSetForegroundWindow` for the app's processes first: only while we are entitled.
     pub grant: bool,
+    /// `LockSetForegroundWindow(LSFW_UNLOCK)` before the plain call: only for a click that is still the last input (we
+    /// just received it); a held foreground has no lock to undo, and the switcher and the retry never ask.
+    pub unlock: bool,
 }
 
 /// Pure decision of [`bring_to_front`]. `None`: nothing to do (dead, hidden or cloaked, or in front and not minimised).
@@ -221,6 +228,7 @@ pub fn plan(f: &Facts) -> Option<Plan> {
         restore: f.live.minimized,
         attach: f.click_is_last_input && !f.target_hung,
         grant: f.click_is_last_input,
+        unlock: f.click && f.click_is_last_input,
     })
 }
 
@@ -250,6 +258,7 @@ fn read_facts(h: Hwnd, e: Entitlement) -> Facts {
         front_is_target: usable && front_root() == h,
         popup: if usable { read_popup(h) } else { None },
         click_is_last_input: e.is_last_input(super::hook::last_input_tick()),
+        click: matches!(e, Entitlement::Click { .. }),
         // SAFETY: a plain call that does not wait on the window.
         target_hung: usable && unsafe { IsHungAppWindow(hwnd(h)) }.as_bool(),
     }
@@ -353,8 +362,12 @@ pub fn bring_to_front_keyed(
             grant(h);
         }
     }
-    let raise =
-        crate::glass_window::raise_foreground_keyed(hwnd(plan.foreground_to), plan.attach, key);
+    let raise = crate::glass_window::raise_foreground_keyed(
+        hwnd(plan.foreground_to),
+        plan.attach,
+        key,
+        plan.unlock,
+    );
     let mut way = raise.way;
     let mut detail = raise.describe();
     let next = zorder::after_first_raise(way, retry, plan.grant);

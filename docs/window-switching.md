@@ -247,6 +247,19 @@ The order, and why:
    foreground, or our process received the last input); it lets the app's own activation code (the restore below, a
    frame handing focus to its content process) succeed instead of flashing. `ASFW_ANY` stays for launches only
    (unknown pid, `launch::allow_foreground`).
+3b. **Unlock** (a click only, `Plan::unlock`: `Entitlement::Click` still the last input; owner, 2026-12-06).
+    `LockSetForegroundWindow(LSFW_UNLOCK)` right before the plain call; the result is in the raise steps
+    (`unlock: ok` or `unlock: refused(<error>)`). Why: a refused dock click with Start's host in the foreground (a closed,
+    cloaked `SearchHost.exe` that Windows leaves as the foreground window over a fullscreen game) was refused with error 0
+    for every attempt. Microsoft documents `LSFW_UNLOCK` as "enables calls to `SetForegroundWindow`" and says the system
+    re-enables them itself on Alt or on a foreground change it makes; it does not say who may call it (the remark is
+    written for the foreground process), so a refusal is possible and only logged. Only the unlock: never `LSFW_LOCK`, no
+    input is injected, never `SwitchToThisWindow`. The window list's and the menus' held foreground and the switcher do
+    not unlock; the one retry does not either. **Start in front:** an *open* Start holds the foreground and the click
+    waits for it (`dock::menus::activate`, `dock::start_gate`: close it with the shell's `SC_TASKLIST` post, activate when
+    `WM_APP_FOREGROUND` shows Start left the foreground, or after `start_gate::WAIT_MS` = 300 ms); a *closed* (cloaked)
+    Start in front is not waited for: the unlock, the plain call, the attach, the retry and the z-order raise run as
+    usual, and the raise steps say `front is a closed shell window (cloaked)`.
 4. **Foreground** `SetForegroundWindow(target)` from the UI thread, in the turn of the user's input, checked with
    `GetForegroundWindow` (equal to the target or its root). Refused and `attach` (the input is still the last one,
    neither window hung): the `glass_window::raise_foreground` attach fallback: the thread of the foreground window
@@ -296,7 +309,8 @@ Rejected:
   mask key (§3.3): that is a different key (`VK 0xE8`, no Alt), sent when the hook swallows an Alt+Tab, so Alt's release
   opens no menu; it is skipped while a fullscreen app is in front unless `switcher.in_fullscreen` is on (§3.3, "Games
   and anti-cheat"), and the dock click's activation still sends nothing.
-- **`LockSetForegroundWindow`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: changes a system-wide setting.
+- **`LockSetForegroundWindow(LSFW_LOCK)`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: change a system-wide
+  setting. (`LSFW_UNLOCK` on a click is used: step 3b.)
 
 Minimise and restore animation: `ShowWindowAsync(SW_MINIMIZE / SW_RESTORE)` lets DWM animate when the user's "Animate
 windows when minimising and maximising" is on; we draw nothing. DWM aims the minimise at the rectangle explorer gives for

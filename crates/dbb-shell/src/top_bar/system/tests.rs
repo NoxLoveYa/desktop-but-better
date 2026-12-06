@@ -19,6 +19,19 @@ fn start_is_the_core_window_of_its_host_process() {
 }
 
 #[test]
+fn a_cloaked_start_host_is_closed_not_open_and_a_visible_one_is_open() {
+    const HOST: &str = "C:\\Windows\\SystemApps\\x\\SearchHost.exe";
+    const CLASS: &str = "Windows.UI.Core.CoreWindow";
+    assert_eq!(start_front_of(CLASS, HOST, false), StartFront::Open);
+    assert_eq!(start_front_of(CLASS, HOST, true), StartFront::Closed);
+    // Not Start's host: cloaked or not, it says nothing about Start.
+    for cloaked in [false, true] {
+        assert_eq!(start_front_of("Notepad", HOST, cloaked), StartFront::No);
+        assert_eq!(start_front_of(CLASS, "", cloaked), StartFront::No);
+    }
+}
+
+#[test]
 fn the_power_menu_keys_are_win_x_pressed_in_order_and_released_in_reverse() {
     let keys: Vec<(u16, bool)> = WIN_X.iter().map(|(k, up)| (k.0, *up)).collect();
     assert_eq!(

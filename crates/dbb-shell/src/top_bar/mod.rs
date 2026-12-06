@@ -37,6 +37,9 @@ pub use bars::{
 pub(crate) use bars::{
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WM_APP_TRAY_FRAME,
 };
+/// What the dock's start gate tests read Start's state from (the pure classifier of the foreground window).
+#[cfg(test)]
+pub(crate) use system::{start_front_of, StartFront};
 
 use crate::bar::scale;
 

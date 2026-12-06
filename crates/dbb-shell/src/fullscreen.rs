@@ -177,6 +177,31 @@ const SURFACE_CLASSES: [&str; 5] = [
     "Shell_InputSwitchTopLevelWindow",
 ];
 
+/// Is `class` the class of a shell surface that opens on a monitor ([`SURFACE_CLASSES`])?
+pub fn is_surface_class(class: &str) -> bool {
+    SURFACE_CLASSES.contains(&class)
+}
+
+/// What a foreground shell surface says: [`Focus::Shell`] for its `monitor` while it is on the screen; a closed one
+/// (cloaked, hidden or minimised) says nothing, like the desktop and the taskbars. Windows leaves the cloaked host of a
+/// closed Start as the foreground window when the game it came from does not take the focus back, and that must not
+/// un-fullscreen the game's monitor.
+fn surface_focus(on_screen: bool, monitor: isize) -> Focus {
+    if on_screen {
+        Focus::Shell(monitor)
+    } else {
+        Focus::Clear
+    }
+}
+
+/// Is `h` a shell surface that is closed: its window is still there (still the foreground window, for one) but cloaked?
+/// The raise logs it (`front is a closed shell window (cloaked)`).
+pub fn is_cloaked_surface(h: isize) -> bool {
+    h != 0
+        && is_surface_class(&windows_set::class_name(h))
+        && dbb_win::window::is_cloaked(HWND(h as *mut _))
+}
+
 /// Does the window whose frame is `frame` sit on `monitor`? By its centre, so a fullscreen window whose frame is a pixel
 /// larger than its monitor is not taken for a window of the next one.
 fn is_on(frame: Rect, monitor: Rect) -> bool {
@@ -345,19 +370,16 @@ fn read_focus() -> Focus {
     if pid == unsafe { GetCurrentProcessId() } || fullscreen::is_task_switcher_class(&class) {
         return Focus::Keep;
     }
-    if SURFACE_CLASSES.contains(&class.as_str()) {
+    if is_surface_class(&class) {
         // SAFETY: plain window queries on a handle that may have gone away (they then fail).
         let on_screen = dbb_win::window::is_visible(fg)
             && !unsafe { IsIconic(fg) }.as_bool()
             && !dbb_win::window::is_cloaked(fg);
-        if on_screen {
-            // The monitor the system puts the window on, not its frame centre: Start's host is a big window that is not
-            // always centred on the monitor it opened on.
-            // SAFETY: no preconditions.
-            let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-            return Focus::Shell(monitor.0 as isize);
-        }
-        return Focus::Clear;
+        // The monitor the system puts the window on, not its frame centre: Start's host is a big window that is not
+        // always centred on the monitor it opened on.
+        // SAFETY: no preconditions.
+        let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+        return surface_focus(on_screen, monitor.0 as isize);
     }
     match candidate_of(fg.0 as isize) {
         Some(c) => Focus::App(c),

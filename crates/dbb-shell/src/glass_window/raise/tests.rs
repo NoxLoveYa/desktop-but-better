@@ -140,6 +140,8 @@ fn the_description_names_every_step() {
     let raise = Raise {
         way: Way::AttachedTarget,
         before: front,
+        front_cloaked_shell: false,
+        unlock: None,
         plain_error: Some(5),
         menu: Some(MenuMode {
             menu: true,
@@ -171,6 +173,55 @@ fn the_description_names_every_step() {
     assert!(s.contains("IN MENU MODE"), "{s}");
     assert!(s.contains("attach target thread 9: Taken"), "{s}");
     assert!(s.contains("front after none"), "{s}");
+}
+
+#[test]
+fn the_description_names_the_unlock_and_a_closed_shell_window_in_front() {
+    let raise = Raise {
+        way: Way::Failed,
+        before: Front {
+            hwnd: 0x370a48,
+            pid: 38424,
+            thread: 7,
+            ours: false,
+        },
+        front_cloaked_shell: false,
+        unlock: None,
+        plain_error: Some(0),
+        menu: None,
+        attempts: Vec::new(),
+        attach_denied: false,
+        front_fullscreen: false,
+        target_fullscreen: false,
+        mask_keys: 0,
+        after_mask: None,
+        after: Front::default(),
+    };
+    let quiet = raise.describe();
+    assert!(
+        !quiet.contains("unlock") && !quiet.contains("cloaked"),
+        "{quiet}"
+    );
+    let ok = Raise {
+        front_cloaked_shell: true,
+        unlock: Some(Ok(())),
+        ..raise.clone()
+    }
+    .describe();
+    assert!(
+        ok.contains("front is a closed shell window (cloaked)"),
+        "{ok}"
+    );
+    assert!(ok.contains("; unlock: ok; plain refused"), "{ok}");
+    let refused = Raise {
+        unlock: Some(Err(5)),
+        ..raise
+    }
+    .describe();
+    assert!(
+        refused.contains("; unlock: refused(5); plain refused"),
+        "{refused}"
+    );
 }
 
 #[test]
