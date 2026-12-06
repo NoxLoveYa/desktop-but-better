@@ -131,13 +131,6 @@ fn timing_rows(
     centre: [i32; 2],
     base: &GlassParams,
 ) -> Vec<Row> {
-    let (bw, bh) = (backdrop.width(), backdrop.height());
-    let full_screen = Rect {
-        x: 0,
-        y: 0,
-        w: bw,
-        h: bh,
-    };
     // Blur pinned to a sigma and a full / half resolution, whatever Appearance says.
     let with = |sigma: f32, half: bool| base.clone().with_blur(sigma, if half { 2 } else { 1 });
 
@@ -177,6 +170,28 @@ fn timing_rows(
             ),
         ));
     }
+    blur_rows(gpu, backdrop, centre, base, &mut rows);
+    rows
+}
+
+/// The rows with a blur pinned to a sigma, rect only and over the whole backdrop.
+fn blur_rows(
+    gpu: &Gpu,
+    backdrop: &wgpu::Texture,
+    centre: [i32; 2],
+    base: &GlassParams,
+    rows: &mut Vec<Row>,
+) {
+    let (bw, bh) = (backdrop.width(), backdrop.height());
+    let full_screen = Rect {
+        x: 0,
+        y: 0,
+        w: bw,
+        h: bh,
+    };
+    // Blur pinned to a sigma and a full / half resolution, whatever Appearance says.
+    let with = |sigma: f32, half: bool| base.clone().with_blur(sigma, if half { 2 } else { 1 });
+
     for (sigma, half) in [(2.0, false), (2.0, true), (6.0, false), (6.0, true)] {
         rows.push(bench_final(
             gpu,
@@ -214,7 +229,6 @@ fn timing_rows(
             ),
         ));
     }
-    rows
 }
 
 fn print_timing_table(
