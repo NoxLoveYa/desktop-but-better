@@ -181,7 +181,7 @@ pub fn drops_leaving(current: &[isize], wanted: &[isize], leaving: impl Fn(isize
 }
 
 /// `dpi / 96` of a window (a DPI of 0, a window that is gone, counts as 96).
-fn dpi_scale(src: isize) -> f32 {
+pub(super) fn dpi_scale(src: isize) -> f32 {
     match window_dpi(src) {
         0 => 1.0,
         dpi => dpi as f32 / 96.0,

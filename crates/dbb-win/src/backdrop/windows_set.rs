@@ -184,6 +184,29 @@ pub struct Behind {
     pub order: Vec<isize>,
 }
 
+/// The list entry of window `h` at `rect` (`None`: gone) when its shadow `margin` reaches `clip` and `skipped` (the
+/// fidelity rule, a DWM query per window) says no. The cheap rectangle test runs first, so a window nowhere near
+/// the region costs no query.
+fn entry_if_reaching(
+    h: isize,
+    rect: Option<Rect>,
+    margin: Margin,
+    clip: &Rect,
+    skipped: impl FnOnce() -> bool,
+) -> Option<WinEntry> {
+    let rect = rect?;
+    margin.grow(rect).intersect(clip)?;
+    if skipped() {
+        return None;
+    }
+    Some(WinEntry { hwnd: h, rect })
+}
+
+/// Whether window `h` at `rect`, with its shadow when `shadows`, touches `clip`.
+pub fn touches(h: isize, rect: Rect, shadows: bool, clip: &Rect) -> bool {
+    reach(h, rect, shadows).intersect(clip).is_some()
+}
+
 /// The windows below `mirror` that intersect `region`, bottom to top, and the whole order under the
 /// mirror. `own` are windows of ours that are never part of the backdrop (the glass, its input
 /// window, the mirror).
@@ -215,12 +238,10 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
         .filter(|&&h| !left_out(h) && h != mirror)
         .filter(|&&h| rules.include.is_none_or(|accept| accept(h)))
         .filter_map(|&h| {
-            if WindowFacts::read(h).skip_reason().is_some() {
-                return None;
-            }
-            let rect = window_rect(h)?;
-            reach(h, rect, rules.shadows).intersect(&clip)?;
-            Some(WinEntry { hwnd: h, rect })
+            let margin = window_margin(h, rules.shadows);
+            entry_if_reaching(h, window_rect(h), margin, &clip, || {
+                WindowFacts::read(h).skip_reason().is_some()
+            })
         })
         .collect();
     entries.reverse();

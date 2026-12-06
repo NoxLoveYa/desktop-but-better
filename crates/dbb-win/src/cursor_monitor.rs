@@ -12,6 +12,14 @@
 //!   when no check is armed, a one-shot timer of `delay_ms` is armed; when it fires the owner reads the cursor
 //!   position and feeds [`Dwell`]. A moving mouse costs at most `1000 / delay_ms` checks a second, a still one none.
 //!   The dwell timer's own firing re-reads the cursor, so a jump by `SetCursorPos` is still caught there.
+//!
+//!   A mouse reports 1000 to 8000 times a second, and every report is a `WM_INPUT` for this thread. So the first
+//!   `WM_INPUT` of a burst also *unregisters* the device ([`Gate`]): no report reaches the thread until the check
+//!   timer fires, which registers it again and then asks for the check.
+//!
+//!   The registration is **per process** (one target window for the mouse usage, whoever registers last wins, and
+//!   a removal removes it for everyone). So there is at most one live [`CursorWake`] per process: `start` fails
+//!   while another exists, and no other code of the process may register raw mouse input.
 
 use std::cell::Cell;
 
@@ -158,6 +166,46 @@ pub fn monitor_at<M>(
         .map(|r| r.0)
 }
 
+/// Whether the raw mouse input is delivered, for [`CursorWake`] (pure; the window procedure does the calls).
+///
+/// `Listening`: registered, the next `WM_INPUT` starts a burst. `Waiting`: the check timer runs and the device is
+/// unregistered; a `WM_INPUT` that was already queued is a straggler and changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    /// Registered, no check pending.
+    #[default]
+    Listening,
+    /// A check is pending (the timer runs) and the device is unregistered.
+    Waiting,
+}
+
+impl Gate {
+    /// A `WM_INPUT` arrived. `true` for the first of a burst: arm the timer (then [`arm_failed`](Self::arm_failed)
+    /// when that fails, else unregister the device).
+    pub fn on_input(&mut self) -> bool {
+        let first = *self == Gate::Listening;
+        *self = Gate::Waiting;
+        first
+    }
+
+    /// The timer could not be armed: stay registered and listen again.
+    pub fn arm_failed(&mut self) {
+        *self = Gate::Listening;
+    }
+
+    /// The check timer fired. `true` when a check was pending: register the device again, then ask for the check.
+    pub fn on_timer(&mut self) -> bool {
+        let pending = *self == Gate::Waiting;
+        *self = Gate::Listening;
+        pending
+    }
+
+    /// Registering the device again failed: the timer is armed again to try once more.
+    pub fn register_failed(&mut self) {
+        *self = Gate::Waiting;
+    }
+}
+
 // --- the wake-up source ----------------------------------------------------------------------------------------------
 
 /// One-shot timer id of the trailing check, on the source's own window.
@@ -166,8 +214,33 @@ const CHECK_TIMER: usize = 1;
 /// How many `WM_INPUT` messages the source has received (for the shell's `DBB_TRACE` wake-up counts).
 pub static WM_INPUT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A [`CursorWake`] is alive: the raw-input registration is process-wide, so there is only one.
+static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The claim on [`LIVE`], released when dropped (also when `start` fails half way).
+struct Claim;
+
+impl Claim {
+    fn take() -> Option<Self> {
+        LIVE.compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+        .then_some(Claim)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        LIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 struct Inner {
-    armed: Cell<bool>,
+    gate: Cell<Gate>,
     delay_ms: u32,
     notify: Box<dyn Fn()>,
 }
@@ -177,6 +250,8 @@ struct Inner {
 pub struct CursorWake {
     hwnd: HWND,
     inner: *mut Inner,
+    /// Dropped after `Drop::drop` has unregistered the device.
+    _claim: Claim,
 }
 
 unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -187,19 +262,33 @@ unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         match msg {
             WM_INPUT => {
                 WM_INPUT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if !inner.armed.replace(true) {
+                let mut gate = inner.gate.get();
+                if gate.on_input() {
                     // SAFETY: our own window and timer id; a failure only means no check this time.
                     if unsafe { SetTimer(Some(hwnd), CHECK_TIMER, inner.delay_ms, None) } == 0 {
-                        inner.armed.set(false);
+                        gate.arm_failed();
+                    } else {
+                        // No more reports until the check: a failure leaves them coming, and the gate ignores them.
+                        let _ = register(HWND::default(), RIDEV_REMOVE);
                     }
+                    inner.gate.set(gate);
                 }
                 // `WM_INPUT` needs `DefWindowProc` for the system's cleanup of the input data.
             }
             WM_TIMER if wp.0 == CHECK_TIMER => {
                 // SAFETY: as above.
                 let _ = unsafe { KillTimer(Some(hwnd), CHECK_TIMER) };
-                inner.armed.set(false);
-                (inner.notify)();
+                let mut gate = inner.gate.get();
+                if gate.on_timer() {
+                    // Registered again before the check, so motion after the cursor was read is not lost.
+                    if register(hwnd, RIDEV_INPUTSINK).is_err() {
+                        gate.register_failed();
+                        // SAFETY: as above. If this fails too the source stays deaf; nothing more can be done here.
+                        let _ = unsafe { SetTimer(Some(hwnd), CHECK_TIMER, inner.delay_ms, None) };
+                    }
+                    inner.gate.set(gate);
+                    (inner.notify)();
+                }
                 return LRESULT(0);
             }
             _ => {}
@@ -219,11 +308,22 @@ fn device(hwnd: HWND, flags: RAWINPUTDEVICE_FLAGS) -> RAWINPUTDEVICE {
     }
 }
 
+/// Registers (or, with `RIDEV_REMOVE`, removes) the raw mouse input of this process for window `hwnd`.
+fn register(hwnd: HWND, flags: RAWINPUTDEVICE_FLAGS) -> windows::core::Result<()> {
+    // SAFETY: a live one-element array with its size; the window is ours (null for a removal).
+    unsafe { RegisterRawInputDevices(&[device(hwnd, flags)], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
 impl CursorWake {
     /// Registers for raw mouse input (also while another window is in front). `notify` runs on this thread, from its
     /// message loop, `delay_ms` after the first `WM_INPUT` of a burst and then again after the next one; it should
     /// only post a message (see the app's rules) and read the cursor there.
+    ///
+    /// Only one source can be alive in a process (the registration is process-wide): this fails while another
+    /// exists.
     pub fn start(delay_ms: u32, notify: impl Fn() + 'static) -> Result<Self, String> {
+        let claim = Claim::take()
+            .ok_or("another cursor wake-up source is alive (raw input is per process)")?;
         // SAFETY: plain calls with literals; the procedure is `extern "system"` and never unwinds.
         let hwnd = unsafe {
             let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -253,21 +353,18 @@ impl CursorWake {
             .map_err(|e| format!("CreateWindowExW(cursor wake): {e}"))?
         };
         let inner = Box::into_raw(Box::new(Inner {
-            armed: Cell::new(false),
+            gate: Cell::new(Gate::default()),
             delay_ms,
             notify: Box::new(notify),
         }));
         // SAFETY: our window; the pointer stays valid until `drop` clears it.
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize) };
-        let this = Self { hwnd, inner };
-        // SAFETY: a live one-element array with its size; the window is ours.
-        unsafe {
-            RegisterRawInputDevices(
-                &[device(hwnd, RIDEV_INPUTSINK)],
-                size_of::<RAWINPUTDEVICE>() as u32,
-            )
-        }
-        .map_err(|e| format!("RegisterRawInputDevices: {e}"))?;
+        let this = Self {
+            hwnd,
+            inner,
+            _claim: claim,
+        };
+        register(hwnd, RIDEV_INPUTSINK).map_err(|e| format!("RegisterRawInputDevices: {e}"))?;
         Ok(this)
     }
 }

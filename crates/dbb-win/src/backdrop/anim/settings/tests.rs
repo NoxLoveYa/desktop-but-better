@@ -69,8 +69,11 @@ fn the_lead_is_in_compositor_frames() {
     };
     assert_eq!(options.lead_100ns(1000.0 / 280.0, None), 35_714);
     assert!((frame_ms(144) - 6.944).abs() < 1e-3);
-    // A display that reports no refresh rate is not a division by zero.
-    assert!(frame_ms(0).is_finite());
+    // A display that reports no refresh rate (0, or 1 for "hardware default") is a 60 Hz one, not 1 Hz.
+    for hz in [0, 1] {
+        assert!((frame_ms(hz) - 1000.0 / 60.0).abs() < 1e-9, "{hz}");
+    }
+    assert!((frame_ms(2) - 500.0).abs() < 1e-9);
 }
 
 #[test]
@@ -87,8 +90,8 @@ fn the_product_lead_is_the_fixed_constant_and_ignores_an_estimate() {
     let fixed = options.lead_100ns(frame, None);
     assert_eq!(fixed, 62_500);
     assert_eq!(options.lead_100ns(frame, Some(123_456)), fixed);
-    // A refresh rate of 0 counts as 1 Hz through `frame_ms`: finite, no division by zero.
-    assert!(options.lead_100ns(frame_ms(0), None) > 0);
+    // A refresh rate of 0 counts as 60 Hz through `frame_ms`: 1.5 frames of 16.7 ms.
+    assert_eq!(options.lead_100ns(frame_ms(0), None), 250_000);
 }
 
 #[test]
@@ -106,6 +109,6 @@ fn a_measured_lead_is_the_seed_until_an_estimate_exists_and_then_the_estimate_pl
     assert_eq!(options.lead_100ns(frame, Some(120_000)), 30_000);
     assert!(
         options.lead_100ns(frame_ms(0), None) < 0,
-        "a zero refresh rate is the 1 Hz frame, not a division by zero"
+        "a zero refresh rate is the 60 Hz frame"
     );
 }

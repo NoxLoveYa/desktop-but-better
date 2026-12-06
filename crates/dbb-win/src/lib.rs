@@ -49,6 +49,7 @@ pub mod audio;
 pub mod backdrop;
 pub mod clock;
 pub mod comp;
+mod compositor_wait;
 pub mod cursor_monitor;
 pub mod desktop_layer;
 pub mod dpi;

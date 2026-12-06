@@ -32,16 +32,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use windows::{
-    core::{s, w, PCWSTR},
-    Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
-        System::Threading::{
-            CreateEventW, CreateWaitableTimerExW, GetCurrentThread, SetEvent, SetThreadPriority,
-            SetWaitableTimer, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
-            THREAD_PRIORITY_HIGHEST,
-        },
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{
+        CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, WaitForSingleObject, INFINITE,
+        THREAD_PRIORITY_HIGHEST,
     },
 };
 
@@ -49,38 +44,13 @@ use super::super::{
     error::{win32, BackdropError, Result},
     win_events::post_command,
 };
-use crate::clock::{qpc_100ns, thread_cycles};
-
-/// `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` and `TIMER_ALL_ACCESS`.
-const TIMER_HIGH_RESOLUTION: u32 = 0x2;
-const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+use crate::{
+    clock::{qpc_100ns, thread_cycles},
+    compositor_wait::{compositor_clock_wait, high_resolution_timer, wait_delay},
+};
 
 /// How long after the compositor's tick the update is posted, in compositor frames.
 pub const DEFAULT_POST_DELAY_FRAMES: f64 = 0.5;
-
-/// `DCompositionWaitForCompositorClock(count, handles, timeout_ms)`: waits until the compositor clock
-/// ticks (`WAIT_OBJECT_0 + count`), one of `handles` is signalled (`WAIT_OBJECT_0 + index`) or
-/// `timeout_ms` has passed (`WAIT_TIMEOUT`).
-type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
-
-/// The function, looked up once at run time: an import (raw-dylib) of a function that an older
-/// `dcomp.dll` does not export would keep the whole program from starting. `None`: not there, the
-/// clock falls back to timed waits.
-fn compositor_clock_wait() -> Option<WaitForCompositorClock> {
-    static FUNCTION: std::sync::OnceLock<Option<WaitForCompositorClock>> =
-        std::sync::OnceLock::new();
-    *FUNCTION.get_or_init(|| {
-        // SAFETY: plain calls with constant strings; the library stays loaded for the process.
-        let lib = unsafe { LoadLibraryW(w!("dcomp.dll")) }.ok()?;
-        let address = unsafe { GetProcAddress(lib, s!("DCompositionWaitForCompositorClock")) }?;
-        // SAFETY: the exported function has this signature (dcomp.h).
-        Some(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(
-                address,
-            )
-        })
-    })
-}
 
 /// What the clock thread and the tracker share.
 #[derive(Debug, Default)]
@@ -149,16 +119,7 @@ impl AnimClock {
         let thread_shared = shared.clone();
         let event_value = event.0 as isize;
         // A timer that cannot be made leaves the post undelayed: the ticks still work, less steadily.
-        // SAFETY: a plain call creating an unnamed timer.
-        let timer = unsafe {
-            CreateWaitableTimerExW(
-                None,
-                PCWSTR::null(),
-                TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS,
-            )
-        }
-        .map_or(0, |t| t.0 as isize);
+        let timer = high_resolution_timer();
         let delay = if timer == 0 {
             0
         } else {
@@ -234,19 +195,6 @@ impl Drop for AnimClock {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// Waits `delay` (100 ns) on `timer`, or until `event` is signalled; false when the event was (a state
-/// change: the caller looks at its flags again).
-fn wait_delay(event: HANDLE, timer: HANDLE, delay: i64) -> bool {
-    // A negative due time is relative.
-    // SAFETY: both handles are live for the clock thread's life.
-    if unsafe { SetWaitableTimer(timer, &-delay, 0, None, None, false) }.is_err() {
-        return true;
-    }
-    // SAFETY: as above.
-    let result = unsafe { WaitForMultipleObjects(&[timer, event], false, INFINITE) };
-    result.0 == WAIT_OBJECT_0.0
 }
 
 fn clock_thread(

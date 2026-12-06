@@ -121,3 +121,53 @@ fn a_point_belongs_to_the_monitor_that_holds_it() {
     assert_eq!(monitor_at(rects, 100, 1440), None);
     assert_eq!(monitor_at(rects, -3000, 0), None);
 }
+
+#[test]
+fn the_first_input_of_a_burst_arms_the_check_and_the_rest_are_stragglers() {
+    let mut g = Gate::default();
+    assert_eq!(g, Gate::Listening);
+    assert!(g.on_input(), "the first one arms the timer and unregisters");
+    assert_eq!(g, Gate::Waiting);
+    // Reports that were already queued when the device was removed.
+    assert!(!g.on_input());
+    assert!(!g.on_input());
+    assert_eq!(g, Gate::Waiting);
+}
+
+#[test]
+fn the_check_registers_the_device_again_once_and_a_new_burst_starts() {
+    let mut g = Gate::default();
+    assert!(g.on_input());
+    assert!(g.on_timer(), "a check was pending");
+    assert_eq!(g, Gate::Listening);
+    assert!(!g.on_timer(), "a stray timer message asks for nothing");
+    assert!(g.on_input(), "the next burst arms again");
+}
+
+#[test]
+fn a_timer_that_cannot_be_armed_leaves_the_device_registered() {
+    let mut g = Gate::default();
+    assert!(g.on_input());
+    g.arm_failed();
+    assert_eq!(g, Gate::Listening);
+    assert!(g.on_input(), "the next report tries again");
+}
+
+#[test]
+fn a_failed_registration_keeps_the_check_pending_for_another_try() {
+    let mut g = Gate::default();
+    g.on_input();
+    assert!(g.on_timer());
+    g.register_failed();
+    assert_eq!(g, Gate::Waiting);
+    assert!(!g.on_input(), "no second timer: the retry is already armed");
+    assert!(g.on_timer(), "the retry fires and registers again");
+}
+
+#[test]
+fn only_one_source_can_be_alive_per_process() {
+    let first = Claim::take().expect("nothing else holds it");
+    assert!(Claim::take().is_none(), "raw input is per process");
+    drop(first);
+    assert!(Claim::take().is_some(), "released with the source");
+}
