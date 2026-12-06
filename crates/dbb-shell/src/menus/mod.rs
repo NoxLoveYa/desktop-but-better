@@ -36,7 +36,7 @@ use crate::actions::{self, Action, AppRef};
 use crate::menu::{MenuModel, Row};
 
 /// Posted to the app window by [`submit`]: a menu was asked for; the handler calls [`take_pending`] and [`build`]. Clear
-/// of `msgs` (1 to 8), `menu::WM_APP_MENU` (+40), the dock (+0x40 to +0x46) and the clock (+0x60).
+/// of `msgs` (1 to 0x16), `menu::WM_APP_MENU` (+0x28), the dock (+0x40 to +0x49) and the top bars (+0x60 to +0x64).
 pub const WM_APP_MENU_OPEN: u32 = WM_APP + 0x70;
 
 /// Window rows a dock icon menu lists at most.

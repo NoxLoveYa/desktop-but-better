@@ -58,9 +58,9 @@ use crate::volume;
 use tray_anim::{BarMotion, TrayClock};
 
 /// The time or the locale changed (`WM_TIMECHANGE`, `WM_SETTINGCHANGE` "intl"): the app posts it. Well above the
-/// `msgs` block (1 to 8) and the dock's block (`dock::wm`, 0x40 to 0x46).
+/// `msgs` block (1 to 0x16) and the dock's block (`dock::wm`, 0x40 to 0x49). All ids are in `msgs::APP_MESSAGES`.
 pub const WM_APP_CLOCK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x60;
-/// The clock's one-shot timer (timer ids: `msgs` 1 and 2, the dock 0x40).
+/// The clock's one-shot timer (timer ids: `msgs` 1 to 10, the dock 0x40 and 0x41; all in `msgs::APP_TIMERS`).
 pub const TIMER_CLOCK: usize = 0x60;
 /// The one-shot timer of the Start check.
 pub const TIMER_START: usize = 0x61;

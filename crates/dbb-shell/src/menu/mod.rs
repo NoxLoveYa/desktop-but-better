@@ -47,7 +47,8 @@ pub use crate::popup::{Anchor, Context};
 
 /// Posted to the owner window when an item was picked: `wParam` = the item's `id`, `lParam` = 0. The picking menu is
 /// closed and the foreground is back with the user's window when this arrives.
-// The number is clear of the `msgs::WM_APP_*` values (1 to 8) and of the ones later packages take (apps: 16 and up).
+// The number (0x28) is clear of the `msgs::WM_APP_*` values (1 to 0x16); `msgs::APP_MESSAGES` lists every id and a test
+// fails when two are equal or the `msgs` block reaches this one.
 pub const WM_APP_MENU: u32 = WM_APP + 40;
 
 /// Opens `model` next to `anchor` (screen pixels) on the monitor the anchor is on; closes any popup that is open.

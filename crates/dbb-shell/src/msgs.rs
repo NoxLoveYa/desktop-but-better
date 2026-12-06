@@ -90,6 +90,94 @@ pub const TIMER_MEDIA_GRACE: usize = 10;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x16` (room up to `0x27`),
+/// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x49`, `apps::icons` `0x42`, the top bars and `apps::names` `0x60..=0x64`,
+/// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`. A new id is added here and to the test that
+/// compares them (it fails when two are equal).
+#[cfg(test)]
+pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
+    ("WM_APP_ABN", WM_APP_ABN),
+    ("WM_APP_APPBAR", WM_APP_APPBAR),
+    ("WM_APP_MONITORS", WM_APP_MONITORS),
+    ("WM_APP_FULLSCREEN", WM_APP_FULLSCREEN),
+    ("WM_APP_QUIT", WM_APP_QUIT),
+    ("WM_APP_SYSTEM", WM_APP_SYSTEM),
+    ("WM_APP_TASKBAR", WM_APP_TASKBAR),
+    ("WM_APP_RESTART", WM_APP_RESTART),
+    ("WM_APP_CURSOR", WM_APP_CURSOR),
+    ("WM_APP_WAKE", WM_APP_WAKE),
+    ("WM_APP_REVEAL", WM_APP_REVEAL),
+    ("WM_APP_BOOT", WM_APP_BOOT),
+    ("WM_APP_BACKDROP", WM_APP_BACKDROP),
+    ("WM_APP_RETRY_REFRACTION", WM_APP_RETRY_REFRACTION),
+    ("WM_APP_AUDIO", WM_APP_AUDIO),
+    ("WM_APP_NETWORK", WM_APP_NETWORK),
+    ("WM_APP_BATTERY", WM_APP_BATTERY),
+    ("WM_APP_FOREGROUND", WM_APP_FOREGROUND),
+    ("WM_APP_TRAY", WM_APP_TRAY),
+    ("WM_APP_TRAY_HOST", WM_APP_TRAY_HOST),
+    ("WM_APP_EXPLORER_ANSWERED", WM_APP_EXPLORER_ANSWERED),
+    ("WM_APP_MEDIA", WM_APP_MEDIA),
+    ("menu::WM_APP_MENU", crate::menu::WM_APP_MENU),
+    ("dock::wm::FRAME", crate::dock::wm::FRAME),
+    ("dock::wm::APPS", crate::dock::wm::APPS),
+    ("dock::wm::LAUNCHED", crate::dock::wm::LAUNCHED),
+    ("dock::wm::INPUT", crate::dock::wm::INPUT),
+    ("dock::wm::TIMER", crate::dock::wm::TIMER),
+    ("dock::wm::TASKBAR", crate::dock::wm::TASKBAR),
+    ("dock::wm::TRIGGER", crate::dock::wm::TRIGGER),
+    ("dock::wm::AUTOHIDE", crate::dock::wm::AUTOHIDE),
+    ("dock::wm::POPUP_CLOSED", crate::dock::wm::POPUP_CLOSED),
+    (
+        "apps::icons::WM_APP_ICONS",
+        crate::apps::icons::WM_APP_ICONS,
+    ),
+    (
+        "apps::names::WM_APP_NAMES",
+        crate::apps::names::WM_APP_NAMES,
+    ),
+    ("bars::WM_APP_CLOCK", crate::top_bar::WM_APP_CLOCK),
+    ("bars::WM_APP_WALLPAPER", crate::top_bar::WM_APP_WALLPAPER),
+    ("bars::WM_APP_TRAY_FRAME", crate::top_bar::WM_APP_TRAY_FRAME),
+    ("menus::WM_APP_MENU_OPEN", crate::menus::WM_APP_MENU_OPEN),
+    (
+        "popover::WM_APP_POPOVER_OPEN",
+        crate::popover::WM_APP_POPOVER_OPEN,
+    ),
+    (
+        "popover::WM_APP_POPOVER_TIME",
+        crate::popover::WM_APP_POPOVER_TIME,
+    ),
+    ("switcher::WM_APP_SWITCH", crate::switcher::WM_APP_SWITCH),
+    (
+        "switcher::WM_APP_SWITCH_HOOK",
+        crate::switcher::WM_APP_SWITCH_HOOK,
+    ),
+];
+
+/// Every timer id of the app window and the bars' windows (the tray host's and the popups' timers belong to windows of
+/// their own). A new id is added here, to the test that compares them.
+#[cfg(test)]
+pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
+    ("TIMER_RELAYOUT", TIMER_RELAYOUT),
+    ("TIMER_FULLSCREEN_RESTORE", TIMER_FULLSCREEN_RESTORE),
+    ("TIMER_RUN_END", TIMER_RUN_END),
+    ("TIMER_FOLLOW", TIMER_FOLLOW),
+    ("TIMER_SIM_CURSOR", TIMER_SIM_CURSOR),
+    ("TIMER_WARM_DEADLINE", TIMER_WARM_DEADLINE),
+    ("TIMER_FOREGROUND_SETTLE", TIMER_FOREGROUND_SETTLE),
+    ("TIMER_MENU_START", TIMER_MENU_START),
+    ("TIMER_WORK_AREA", TIMER_WORK_AREA),
+    ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
+    ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
+    ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
+    ("bars::TIMER_CLOCK", crate::top_bar::TIMER_CLOCK),
+    ("bars::TIMER_START", crate::top_bar::TIMER_START),
+    ("bars::TIMER_WALLPAPER", crate::top_bar::TIMER_WALLPAPER),
+    ("bars::TIMER_TRAY_DWELL", crate::top_bar::TIMER_TRAY_DWELL),
+    ("appbar::notice::TIMER_POS", crate::appbar::TIMER_POS),
+];
+
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);

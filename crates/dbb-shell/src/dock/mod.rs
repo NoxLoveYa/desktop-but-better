@@ -42,8 +42,8 @@ pub const FILM: i32 = 9;
 /// Icon slots the placeholder glass is sized for until the model exists (W6a).
 pub const PLACEHOLDER_SLOTS: i32 = 6;
 
-/// Messages and the timer the dock's wiring uses. They sit well above the `msgs` block so that packages that add
-/// `WM_APP + n` there do not collide.
+/// Messages and the timers the dock's wiring uses. They sit well above the `msgs` block (1 to 0x16, room to 0x27) so
+/// that ids added there do not collide; `msgs::APP_MESSAGES` and `APP_TIMERS` list them all.
 pub mod wm {
     use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
