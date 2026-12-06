@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     Accent, AccentColor, Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin, Scheme, Switcher,
-    TrayExpanded,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin, Scheme, SettingsApp,
+    Switcher, TrayExpanded,
 };
 
 mod diff;

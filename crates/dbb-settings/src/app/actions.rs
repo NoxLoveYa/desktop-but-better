@@ -92,6 +92,11 @@ impl Running {
                     self.set_status(e, true);
                 }
             }
+            Action::OpenOtherApp => {
+                if let Err(e) = os::open_other(self.flavor) {
+                    self.set_status(e, true);
+                }
+            }
             Action::WriteNow => {
                 if !self.model.queue.is_empty() {
                     self.write_due = Some(Instant::now());

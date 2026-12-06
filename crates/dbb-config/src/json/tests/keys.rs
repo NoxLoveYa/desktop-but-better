@@ -28,6 +28,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("accent.highlights", json!(false)),
         ("switcher.enabled", json!(false)),
         ("switcher.in_fullscreen", json!(false)),
+        ("settings_app", json!("classic")),
     ]
 }
 
@@ -116,7 +117,8 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
             "clock": {"date_format": 5},
             "motion": {"animations": 1, "speed": "fast"},
             "accent": {"color": "orange", "highlights": "yes"},
-            "switcher": {"enabled": "yes", "in_fullscreen": 1}
+            "switcher": {"enabled": "yes", "in_fullscreen": 1},
+            "settings_app": "plasma"
         }"#,
     )
     .unwrap();
@@ -288,6 +290,27 @@ fn changed_keys_report_each_new_key() {
         change(|s| s.switcher.in_fullscreen = true),
         ["switcher.in_fullscreen"]
     );
+}
+
+#[test]
+fn settings_app_round_trips_and_a_bad_value_falls_back_to_classic() {
+    assert_eq!(SettingsApp::NAMES, ["classic", "glass"]);
+    assert_eq!(Settings::default().settings_app, SettingsApp::Classic);
+    let s = Settings {
+        settings_app: SettingsApp::Glass,
+        ..Settings::default()
+    };
+    assert_eq!(at(&to_value(&s), "settings_app"), Some(&json!("glass")));
+    let p = parse(&to_json(&s)).unwrap();
+    assert_eq!(p.settings, s);
+    assert!(p.warnings.is_empty());
+    assert_eq!(changed_keys(&Settings::default(), &s), ["settings_app"]);
+    for bad in ["\"Glass\"", "\"\"", "3", "null"] {
+        let p = parse(&format!(r#"{{"settings_app": {bad}}}"#)).unwrap();
+        assert_eq!(p.settings.settings_app, SettingsApp::Classic, "{bad}");
+        assert_eq!(p.warnings.len(), 1, "{bad}");
+        assert!(p.warnings[0].starts_with("settings_app:"), "{bad}");
+    }
 }
 
 #[test]

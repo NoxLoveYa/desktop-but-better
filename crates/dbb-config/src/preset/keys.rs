@@ -79,6 +79,7 @@ pub const LOCAL_KEYS: &[&str] = &[
     "dock.windows_pins",
     "dock.unpinned",
     "monitors",
+    "settings_app",
     "start_at_signin",
     // A pasted preset must never install a keyboard hook (`docs/window-switching.md`).
     "switcher.enabled",

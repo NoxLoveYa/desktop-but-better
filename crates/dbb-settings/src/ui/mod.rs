@@ -63,6 +63,8 @@ pub enum Action {
     OpenLogs,
     OpenSettingsFile,
     OpenCredits,
+    /// "Open the other settings window": starts the sibling exe on the Advanced page.
+    OpenOtherApp,
     RestoreTaskbar,
     ResetSettings,
     /// The Presets page asked for something (apply, copy, paste, save, rename, delete, undo).
