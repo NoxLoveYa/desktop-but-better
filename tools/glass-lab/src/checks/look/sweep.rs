@@ -3,7 +3,7 @@
 use std::{ops::Range, path::Path};
 
 use super::{
-    bands::{bands, blurred_mean_luma},
+    bands::{bands, blurred_mean_luma, Bands},
     glass_rect, verdict,
 };
 use crate::{
@@ -47,6 +47,48 @@ impl Limit {
         } else {
             format!("{} .. {}", self.lo, self.hi)
         }
+    }
+}
+
+/// The saved crop: the glass with `CROP_MARGIN` of context on every side.
+fn crop_around(glass: Rect) -> Rect {
+    Rect {
+        x: glass.x - CROP_MARGIN,
+        y: glass.y - CROP_MARGIN,
+        w: glass.w + 2 * CROP_MARGIN as u32,
+        h: glass.h + 2 * CROP_MARGIN as u32,
+    }
+}
+
+/// The mid and coarse band rows of one appearance.
+fn print_band_rows(
+    backdrop: &str,
+    appearance: f32,
+    b: &Bands,
+    reference: &Bands,
+    mid_limit: Limit,
+    coarse_limit: Limit,
+    tally: &mut Tally,
+) {
+    for (name, got, want, limit) in [
+        ("mid 5..25", b.mid, reference.mid, mid_limit),
+        ("coarse 25..121", b.coarse, reference.coarse, coarse_limit),
+    ] {
+        let ratio = got / want;
+        let result = if want < MIN_BACKDROP_BAND_STD {
+            tally.not_measured += 1;
+            "n/a (backdrop band std < 1 level)".to_string()
+        } else {
+            let ok = limit.contains(ratio);
+            tally.failed += usize::from(!ok);
+            tally.rows += 1;
+            verdict(ok).to_string()
+        };
+        println!(
+            "| {} | {appearance} | {name} | {got:.2} | {want:.2} | {ratio:.3} | {} | {result} |",
+            backdrop,
+            limit.text(),
+        );
     }
 }
 
@@ -172,12 +214,7 @@ fn sweep_backdrop(
     let inset = straight_inset(base.corner_radius_px, BAND_ROWS.start);
     let xs = glass.x + inset..glass.x + glass.w as i32 - inset;
     let ys = glass.y + BAND_ROWS.start..glass.y + BAND_ROWS.end;
-    let crop = Rect {
-        x: glass.x - CROP_MARGIN,
-        y: glass.y - CROP_MARGIN,
-        w: glass.w + 2 * CROP_MARGIN as u32,
-        h: glass.h + 2 * CROP_MARGIN as u32,
-    };
+    let crop = crop_around(glass);
     let save_crop = |name: &str, rgba: &[u8]| -> Result<(), String> {
         let image = Image {
             rgba: rgba.to_vec(),
@@ -200,26 +237,15 @@ fn sweep_backdrop(
         save_crop(&format!("{stem}.png"), &image)?;
         let b = bands(&image, bd.w, ys.clone(), xs.clone());
         means.push(b.mean);
-        for (name, got, want, limit) in [
-            ("mid 5..25", b.mid, reference.mid, mid_limit),
-            ("coarse 25..121", b.coarse, reference.coarse, coarse_limit),
-        ] {
-            let ratio = got / want;
-            let result = if want < MIN_BACKDROP_BAND_STD {
-                tally.not_measured += 1;
-                "n/a (backdrop band std < 1 level)".to_string()
-            } else {
-                let ok = limit.contains(ratio);
-                tally.failed += usize::from(!ok);
-                tally.rows += 1;
-                verdict(ok).to_string()
-            };
-            println!(
-                "| {} | {appearance} | {name} | {got:.2} | {want:.2} | {ratio:.3} | {} | {result} |",
-                bd.name,
-                limit.text(),
-            );
-        }
+        print_band_rows(
+            bd.name,
+            appearance,
+            &b,
+            &reference,
+            mid_limit,
+            coarse_limit,
+            tally,
+        );
     }
     let spread = means.iter().copied().fold(f64::MIN, f64::max)
         - means.iter().copied().fold(f64::MAX, f64::min);
