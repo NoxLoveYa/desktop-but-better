@@ -174,8 +174,23 @@ impl Dock {
                 params: params.clone(),
             },
         );
+        self.icons(&mut b, centre, params)?;
+        let label = self.label(&mut b, centre)?;
+        let badge = self.button(&mut b, centre, params);
+
+        self.extra(&mut b, centre);
+        Ok(b.finish(canvas, self.stage_px, panel, label, badge))
+    }
+
+    /// A centred row of icons above the panel's centre.
+    fn icons(
+        &self,
+        b: &mut Builder<'_>,
+        centre: [i32; 2],
+        params: &GlassParams,
+    ) -> Result<(), SceneError> {
         let (cx, cy) = (centre[0] as f32, centre[1] as f32);
-        let [width, height] = params.size_px;
+        let [_, height] = params.size_px;
 
         // Icons: a centred row 10 px above the centre; side 0.35 of the height, gap a quarter.
         let side = (0.35 * height).round();
@@ -193,7 +208,11 @@ impl Dock {
             };
             b.quad(self.icons_z, rect, side / 4.0, WHITE, Some(image));
         }
+        Ok(())
+    }
 
+    /// The label under the icons, when the layout has one. Returns its rect.
+    fn label(&self, b: &mut Builder<'_>, centre: [i32; 2]) -> Result<Option<Rect>, SceneError> {
         let label = match self.label_z {
             Some(z) => {
                 let [w, h] = art::LABEL_SIZE;
@@ -215,7 +234,12 @@ impl Dock {
             }
             None => None,
         };
+        Ok(label)
+    }
 
+    /// The glass button over the icons, with its badge. Returns the badge rect.
+    fn button(&self, b: &mut Builder<'_>, centre: [i32; 2], params: &GlassParams) -> Option<RectF> {
+        let [width, _] = params.size_px;
         let mut badge = None;
         if let Some(z) = self.button_z {
             // 80 px from the panel's right edge, a little below the icon row: it overlaps the
@@ -250,9 +274,7 @@ impl Dock {
                 badge = Some(rect);
             }
         }
-
-        self.extra(&mut b, centre);
-        Ok(b.finish(canvas, self.stage_px, panel, label, badge))
+        badge
     }
 
     /// `extra_quads` small gradient rounded squares, 24 px with an 8 px gap, 8 per row.
