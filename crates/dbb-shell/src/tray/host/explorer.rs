@@ -4,7 +4,9 @@ use std::sync::atomic::Ordering;
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
+use windows::Win32::UI::Accessibility::{
+    SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK, WINEVENTPROC,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetDesktopWindow, PostMessageW, RegisterWindowMessageW, SetTimer,
     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -75,32 +77,135 @@ pub(super) fn raise_if_needed() {
     raise_to_top(ours);
 }
 
+// --- the z-order hooks ----------------------------------------------------------------------------------------------
+//
+// Our window can only fall below explorer's taskbar when something raises explorer's. Two hooks cover that and nothing
+// else (a desktop-wide `EVENT_OBJECT_REORDER` woke this thread about 130 times a second at idle, for every process):
+//
+// * `EVENT_OBJECT_REORDER` for **explorer's process only** (`idProcess`): the taskbar raising itself (auto-hide, a
+//   full-screen app closing, `TaskbarCreated`) is a `SetWindowPos` call from an explorer thread. Another program that
+//   raises itself goes above both topmost windows and does not change their order.
+// * `EVENT_SYSTEM_FOREGROUND`, desktop-wide: a click on the taskbar makes it the foreground window, which raises it
+//   within the topmost band from the input path, not necessarily from an explorer thread. Foreground changes are a few per
+//   user action and none at idle.
+//
+// The reorder hook follows explorer: it is made again for the new pid when explorer restarts (`follow_explorer`).
+
+pub(super) const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 pub(super) const EVENT_OBJECT_REORDER: u32 = 0x8004;
 pub(super) const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 pub(super) const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 
-/// The desktop announced a z-order change of its windows: one timer checks the order shortly after the first of a burst.
-/// Every call is a wake-up of the thread: it is counted (`Counters::reorder_events`, `DBB_TRACE`'s `tray-reorder`).
-pub(super) unsafe extern "system" fn on_reorder(
+/// The process the reorder hook listens to: explorer's (`pid` of its taskbar window), `None` while there is none. `0` would
+/// make `SetWinEventHook` listen to every process, the very thing this avoids.
+pub(super) fn explorer_hook_pid(pid: u32) -> Option<u32> {
+    (pid != 0).then_some(pid)
+}
+
+/// The reorder hook must be made again: explorer runs now (`now` is not 0) under another pid than the hooked one (`hooked`,
+/// 0: none).
+pub(super) fn needs_rehook(hooked: u32, now: u32) -> bool {
+    now != 0 && now != hooked
+}
+
+/// Whether a hook call arms the z-order check: a reorder only when it is the desktop's own (its children's are not about
+/// the top-level order); a foreground change always.
+pub(super) fn arms_check(event: u32, on_desktop: bool) -> bool {
+    match event {
+        EVENT_OBJECT_REORDER => on_desktop,
+        EVENT_SYSTEM_FOREGROUND => true,
+        _ => false,
+    }
+}
+
+fn set_hook(event: u32, proc: WINEVENTPROC, pid: u32) -> Option<HWINEVENTHOOK> {
+    // SAFETY: a plain call; the callback is a plain function that only arms a timer. Out of context: it runs on this thread
+    // between two messages. Our own process's windows are skipped.
+    let hook = unsafe {
+        SetWinEventHook(
+            event,
+            event,
+            None,
+            proc,
+            pid,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    (!hook.is_invalid()).then_some(hook)
+}
+
+/// The reorder hook for explorer's process `pid` (`None`: no explorer to listen to, or the hook failed).
+pub(super) fn reorder_hook(pid: u32) -> Option<HWINEVENTHOOK> {
+    set_hook(
+        EVENT_OBJECT_REORDER,
+        Some(on_z_event),
+        explorer_hook_pid(pid)?,
+    )
+}
+
+/// The foreground hook (every process).
+pub(super) fn foreground_hook() -> Option<HWINEVENTHOOK> {
+    set_hook(EVENT_SYSTEM_FOREGROUND, Some(on_z_event), 0)
+}
+
+/// Explorer may run under a new pid (it restarted): the reorder hook listens to the new one. A hook that cannot be made keeps
+/// the old one (harmless: it hears nothing).
+fn follow_explorer() {
+    let Some((ours, hooked)) = with_state(|s| s.real.then_some((s.ours, s.reorder_pid))).flatten()
+    else {
+        return;
+    };
+    let pid = find_explorer_tray(ours).map_or(0, |(_, p)| p);
+    if !needs_rehook(hooked, pid) {
+        return;
+    }
+    let Some(new) = reorder_hook(pid) else {
+        log::warn!("tray host: no z-order hook for explorer's process {pid}");
+        return;
+    };
+    let old = with_state(|s| {
+        s.reorder_pid = pid;
+        s.reorder_hook.replace(new)
+    })
+    .flatten();
+    if let Some(old) = old {
+        // SAFETY: the hook came from `SetWinEventHook` on this thread and is not used again.
+        let _ = unsafe { UnhookWinEvent(old) };
+    }
+    log::debug!("tray host: z-order hook now listens to explorer's process {pid}");
+}
+
+/// A z-order event: one timer checks the order shortly after the first of a burst. Every call is a wake-up of the thread: it
+/// is counted (`Counters::reorder_events` and `foreground_events`, `DBB_TRACE`'s `tray-reorder` and `tray-foreground`).
+unsafe extern "system" fn on_z_event(
     _hook: HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     hwnd: HWND,
     _object: i32,
     _child: i32,
     _thread: u32,
     _time: u32,
 ) {
-    guarded("the z-order hook", (), || reorder_event(hwnd));
+    guarded("the z-order hook", (), || z_event(event, hwnd));
 }
 
-fn reorder_event(hwnd: HWND) {
-    bump(|c| &c.reorder_events);
-    crate::trace::count("tray-reorder", 0);
+fn z_event(event: u32, hwnd: HWND) {
+    if event == EVENT_SYSTEM_FOREGROUND {
+        bump(|c| &c.foreground_events);
+        crate::trace::count("tray-foreground", 0);
+    } else {
+        bump(|c| &c.reorder_events);
+        crate::trace::count("tray-reorder", 0);
+    }
     // SAFETY: a plain call.
-    if hwnd != unsafe { GetDesktopWindow() } {
+    let on_desktop = hwnd == unsafe { GetDesktopWindow() };
+    if !arms_check(event, on_desktop) {
         return;
     }
-    bump(|c| &c.reorder_desktop);
+    if event == EVENT_OBJECT_REORDER {
+        bump(|c| &c.reorder_desktop);
+    }
     let ours = HOST_HWND.load(Ordering::Acquire);
     if ours != 0 && !RAISE_ARMED.swap(true, Ordering::AcqRel) {
         // SAFETY: a one-shot timer on our own window (this thread), killed when it fires.
@@ -154,6 +259,8 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
     })
     .unwrap_or((false, false));
     if real {
+        // The new explorer has its own pid: the reorder hook listens to it from now on.
+        follow_explorer();
         log::info!("tray host: explorer restarted (TaskbarCreated): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms");
         // Through the same limiter as every raise: a program that sends `TaskbarCreated` in a loop cannot make us raise in one.
         if allowed {
@@ -169,6 +276,8 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
 
 /// The timer after a restart: raise again, tell the apps again (at most once per [`RebroadcastGate::MIN_GAP_MS`]).
 pub(super) fn on_restart_timer() {
+    // Explorer's window may not have existed yet at `TaskbarCreated`: look again (no-op when the hook already follows it).
+    follow_explorer();
     let Some((ours, raise, allowed, skip)) = with_state(|s| {
         let now = s.start.elapsed().as_millis() as u64;
         (

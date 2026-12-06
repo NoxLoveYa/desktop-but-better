@@ -10,7 +10,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Accessibility::UnhookWinEvent;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, RegisterClassExW,
     SetTimer, TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, WNDCLASSEXW, WS_EX_NOACTIVATE,
@@ -18,8 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::explorer::{
-    broadcast_taskbar_created, find_explorer_tray, on_reorder, raise_to_top, taskbar_created,
-    EVENT_OBJECT_REORDER, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    broadcast_taskbar_created, find_explorer_tray, foreground_hook, raise_to_top, reorder_hook,
+    taskbar_created,
 };
 use super::messages::{end_watch, wndproc};
 use super::steps::{RaiseLimiter, RebroadcastGate, Steps};
@@ -122,31 +122,22 @@ impl Win32Steps {
         self.hwnd = Some(hwnd);
         HOST_HWND.store(raw(hwnd), Ordering::Release);
         SHARED.with(|s| *s.borrow_mut() = Some(self.shared.clone()));
-        let explorer = if self.isolated {
-            0
+        let (explorer, explorer_pid) = if self.isolated {
+            (0, 0)
         } else {
-            find_explorer_tray(raw(hwnd)).map_or(0, |(h, _)| h)
+            find_explorer_tray(raw(hwnd)).unwrap_or((0, 0))
         };
-        // One hook for the z-order of the desktop's windows, on this thread (it pumps messages): out of context, so the
-        // callback runs here, between two messages. Our own process's windows are skipped.
-        let hook = (!self.isolated)
-            .then(|| {
-                // SAFETY: a plain call; the callback is a plain function that only arms a timer.
-                unsafe {
-                    SetWinEventHook(
-                        EVENT_OBJECT_REORDER,
-                        EVENT_OBJECT_REORDER,
-                        None,
-                        Some(on_reorder),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
-                }
-            })
-            .filter(|h| !h.is_invalid());
-        if hook.is_none() && !self.isolated {
-            log::warn!("tray host: no z-order hook; the window is raised after the broadcast only");
+        // The z-order hooks, on this thread (it pumps messages): reorders of explorer's process only and every foreground
+        // change (see `explorer.rs`). Without explorer there is no reorder hook yet; `TaskbarCreated` makes it.
+        let reorder_hook = (!self.isolated)
+            .then(|| reorder_hook(explorer_pid))
+            .flatten();
+        let foreground_hook = (!self.isolated).then(foreground_hook).flatten();
+        if foreground_hook.is_none() && !self.isolated {
+            log::warn!("tray host: no foreground hook; the window is raised after the broadcast and on explorer's reorders only");
+        }
+        if reorder_hook.is_none() && !self.isolated {
+            log::warn!("tray host: no z-order hook for explorer yet (pid {explorer_pid})");
         }
         let state = State {
             ours: raw(hwnd),
@@ -162,7 +153,13 @@ impl Win32Steps {
             skip: self.skip.clone(),
             ending: false,
             start: Instant::now(),
-            reorder_hook: hook,
+            reorder_hook,
+            reorder_pid: if reorder_hook.is_some() {
+                explorer_pid
+            } else {
+                0
+            },
+            foreground_hook,
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         explorer
@@ -250,7 +247,10 @@ impl Steps for Win32Steps {
         HOST_TID.store(0, Ordering::SeqCst);
         let state = STATE.with(|s| s.borrow_mut().take());
         if let Some(mut s) = state {
-            if let Some(h) = s.reorder_hook.take() {
+            for h in [s.reorder_hook.take(), s.foreground_hook.take()]
+                .into_iter()
+                .flatten()
+            {
                 // SAFETY: the hook came from `SetWinEventHook` on this thread.
                 let _ = unsafe { UnhookWinEvent(h) };
             }

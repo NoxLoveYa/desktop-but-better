@@ -1,6 +1,9 @@
 #[cfg(panic = "unwind")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use crate::tray::host::explorer::{
+    arms_check, explorer_hook_pid, needs_rehook, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
+};
 use crate::tray::host::steps::{
     broadcast_target, needs_raise, run_steps, RaiseLimiter, RebroadcastGate, Steps,
 };
@@ -163,6 +166,46 @@ fn after_an_explorer_restart_the_apps_are_told_again_at_most_once_in_a_while() {
     let mut flood = RebroadcastGate::default();
     let made = (0..1000u64).filter(|t| flood.allow(*t)).count();
     assert_eq!(made, 1);
+}
+
+#[test]
+fn the_reorder_hook_listens_to_explorer_and_never_to_every_process() {
+    assert_eq!(explorer_hook_pid(4242), Some(4242));
+    assert_eq!(
+        explorer_hook_pid(0),
+        None,
+        "pid 0 would hook every process: no hook until explorer is found"
+    );
+}
+
+#[test]
+fn the_hook_follows_explorer_to_a_new_pid_and_waits_while_there_is_none() {
+    assert!(needs_rehook(0, 4242), "first time explorer is found");
+    assert!(
+        needs_rehook(4242, 5000),
+        "explorer restarted under a new pid"
+    );
+    assert!(!needs_rehook(4242, 4242), "same explorer: keep the hook");
+    assert!(
+        !needs_rehook(4242, 0),
+        "explorer not found just now: no hook for pid 0, the old one stays"
+    );
+    assert!(!needs_rehook(0, 0));
+}
+
+#[test]
+fn only_the_desktops_reorders_and_every_foreground_change_arm_the_z_order_check() {
+    assert!(arms_check(EVENT_OBJECT_REORDER, true));
+    assert!(
+        !arms_check(EVENT_OBJECT_REORDER, false),
+        "a window's children reordered: not the top-level order"
+    );
+    assert!(arms_check(EVENT_SYSTEM_FOREGROUND, true));
+    assert!(
+        arms_check(EVENT_SYSTEM_FOREGROUND, false),
+        "a click on the taskbar reports the taskbar, not the desktop"
+    );
+    assert!(!arms_check(0x8002, true), "any other event does nothing");
 }
 
 #[test]
