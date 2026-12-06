@@ -111,3 +111,48 @@ fn a_media_post_that_fails_clears_the_one_in_flight_flag() {
     take_media();
     assert!(!MEDIA_PENDING.load(Ordering::Acquire));
 }
+
+#[test]
+fn every_message_id_of_the_app_window_is_its_own() {
+    let mut seen: Vec<(u32, &str)> = Vec::new();
+    for &(name, id) in APP_MESSAGES {
+        assert!(id > WM_APP, "{name} is not a WM_APP + n message");
+        if let Some((_, other)) = seen.iter().find(|(v, _)| *v == id) {
+            panic!("{name} and {other} are both WM_APP + {:#x}", id - WM_APP);
+        }
+        seen.push((id, name));
+    }
+}
+
+#[test]
+fn every_timer_id_of_the_app_window_is_its_own() {
+    let mut seen: Vec<(usize, &str)> = Vec::new();
+    for &(name, id) in APP_TIMERS {
+        if let Some((_, other)) = seen.iter().find(|(v, _)| *v == id) {
+            panic!("{name} and {other} are both timer {id:#x}");
+        }
+        seen.push((id, name));
+    }
+}
+
+#[test]
+fn the_msgs_block_stays_below_the_menu_message() {
+    let top = APP_MESSAGES
+        .iter()
+        .filter(|(n, _)| n.starts_with("WM_APP_") && !n.contains("::"))
+        .map(|&(_, id)| id)
+        .max()
+        .unwrap();
+    assert!(
+        top < crate::menu::WM_APP_MENU,
+        "the msgs block reached the menu's message: move the menu's"
+    );
+}
+
+#[test]
+fn a_display_change_is_told_to_the_monitors_handler_once() {
+    assert!(!take_display_change());
+    post_display_change();
+    assert!(take_display_change());
+    assert!(!take_display_change(), "once");
+}

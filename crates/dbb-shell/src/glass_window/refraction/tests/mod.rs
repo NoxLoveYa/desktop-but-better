@@ -1,6 +1,7 @@
 use super::geometry::{frame_delay_for, pinned_blur};
 use super::throttle::{Go, Throttle};
 use super::*;
+use crate::glass_window::mode::Phase;
 use dbb_glass::RectF;
 
 mod geometry;

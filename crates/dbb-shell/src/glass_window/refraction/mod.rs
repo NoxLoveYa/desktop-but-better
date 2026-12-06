@@ -39,7 +39,7 @@ use dbb_win::{
 use super::{
     content::PieceData,
     look::{flat_glass_params, glass_params, Look},
-    mode::{Action, Failure, Inputs, Machine, Phase},
+    mode::{Action, Failure, Inputs, Machine},
     GlassWindow,
 };
 
@@ -204,21 +204,19 @@ impl Refraction {
         (self.machine.is_live() && look.scheme_auto).then(|| self.scheme.value())
     }
 
+    #[cfg(test)]
     pub fn stats(&self) -> Stats {
         self.stats
     }
 
-    pub fn phase(&self) -> Phase {
+    #[cfg(test)]
+    pub fn phase(&self) -> super::mode::Phase {
         self.machine.phase()
     }
 
     /// The running source, if any.
     pub(super) fn source_mut(&mut self) -> Option<&mut ThumbnailMirror> {
         self.source.as_mut()
-    }
-
-    pub(super) fn shown(&self) -> bool {
-        self.shown
     }
 
     pub(super) fn set_shown(&mut self, shown: bool) {

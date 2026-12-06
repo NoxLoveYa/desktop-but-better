@@ -145,7 +145,6 @@ impl BarWindow {
     }
 
     /// The glass window, for the content of the bar (icons, text, per-frame glass): W7a and W7b draw through it.
-    #[allow(dead_code)] // first caller: the dock and top bar content (W7a, W7b)
     pub fn glass(&mut self) -> &mut GlassWindow {
         &mut self.glass
     }

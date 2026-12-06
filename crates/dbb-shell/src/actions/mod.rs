@@ -8,10 +8,6 @@
 //!
 //! `AppRef` and `WindowRef` are the minimal view of the W5 model this package needs. They are defined here because
 //! `apps/mod.rs` did not exist when this was written; W14 builds them from `apps::Model` (a few field copies).
-//!
-//! Nothing calls this yet (W14 wires the menus, the first-start code of `app.rs` calls `import_pins_once`), hence the
-//! module-wide `dead_code` allowance.
-#![allow(dead_code)]
 
 mod exec;
 mod force_quit;
@@ -255,13 +251,6 @@ pub fn sync_pins() -> Option<pin_sync::Report> {
             None
         }
     }
-}
-
-/// Plans and performs in one go, with the real settings file. Returns the steps (for tests and logging).
-pub fn run(action: &Action, app: &AppRef, others: &[AppRef], pins: &[Pin]) -> Vec<Step> {
-    let steps = plan(action, app, others, pins);
-    perform(&steps, dbb_config::settings_path().as_deref());
-    steps
 }
 
 #[cfg(test)]

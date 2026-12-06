@@ -182,6 +182,7 @@ impl Content {
         dropped
     }
 
+    #[cfg(test)]
     pub fn piece_count(&self) -> usize {
         self.pieces.len()
     }

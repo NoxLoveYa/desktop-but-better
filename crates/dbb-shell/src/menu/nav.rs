@@ -113,6 +113,7 @@ impl Nav {
         self.levels.get(level + 1).map(|l| l.parent_row)
     }
 
+    #[cfg(test)]
     pub fn pending(&self) -> Option<Pending> {
         self.pending
     }

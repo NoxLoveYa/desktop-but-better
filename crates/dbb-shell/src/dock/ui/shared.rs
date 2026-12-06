@@ -12,6 +12,7 @@ use super::window_exists;
 use crate::apps::icons::IconCache;
 use crate::apps::pending;
 use crate::apps::{AppId, AppInfo};
+use crate::bar::Rect;
 use crate::dock::dodge;
 use crate::dock::items::{self, Slot};
 use crate::dock::layout::{self};
@@ -192,9 +193,24 @@ pub(super) struct Shared {
     /// The foreground window and the front window of every monitor as `app.rs` last read them (`dodge::read`): what an
     /// auto-hiding dock judges its cover by.
     pub(super) front: dodge::Fronts,
+    /// The rectangles of the monitors as the last layout got them: what the reveal trigger of an auto-hiding dock
+    /// looks at for a monitor below it (`autohide::monitor_below`). The app owns the list; no enumeration here.
+    pub(super) monitors: Vec<Rect>,
 }
 
 impl Shared {
+    /// The monitors of the layout that starts now (the list is only rebuilt when a rectangle differs).
+    pub(super) fn set_monitors(&mut self, monitors: &[MonitorDesc]) {
+        if !self
+            .monitors
+            .iter()
+            .copied()
+            .eq(monitors.iter().map(|m| m.rect))
+        {
+            self.monitors = monitors.iter().map(|m| m.rect).collect();
+        }
+    }
+
     pub(super) fn rebuild(&mut self) {
         self.slots = items::with_start(
             items::build(

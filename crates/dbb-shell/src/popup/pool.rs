@@ -168,6 +168,7 @@ impl<T> Pool<T> {
         self.parked.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.parked.is_empty()
     }

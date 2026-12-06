@@ -1,3 +1,4 @@
+#[cfg(panic = "unwind")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::tray::host::steps::{
@@ -91,6 +92,9 @@ fn a_stop_asked_for_before_the_window_was_announced_destroys_it_and_tells_nobody
     );
 }
 
+// The tests that panic need `panic = "unwind"`: the release profile aborts (`Cargo.toml`), where a panic in the host
+// ends the process and the guard is the recovery (docs/shell-design.md 6.5). `cargo test` always unwinds.
+#[cfg(panic = "unwind")]
 #[test]
 fn a_panic_in_the_loop_still_destroys_the_window_and_tells_the_apps_to_go_back_to_explorer() {
     let mut f = Fake {

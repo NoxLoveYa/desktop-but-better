@@ -350,7 +350,7 @@ impl App {
             return false;
         };
         let what = crate::trace::label(|| format!("dock layout + draw on {}", dock.device));
-        crate::trace::timed(&what, || self.dock_ui.layout(dock, m)).wants_retry()
+        crate::trace::timed(&what, || self.dock_ui.layout(dock, m, &self.monitors)).wants_retry()
     }
 
     /// What follows the layout of the bars: the retry when explorer hung or did not answer (backing off: 1, 2, 4, 8, 16, 30 s,

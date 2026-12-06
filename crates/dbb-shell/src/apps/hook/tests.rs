@@ -100,8 +100,8 @@ fn name_hooks_follow_the_front_threads() {
 #[test]
 fn a_notification_that_could_not_be_posted_does_not_stay_in_flight() {
     // A window handle that does not exist: `PostMessageW` fails.
-    SHARED.with(|s| {
-        *s.borrow_mut() = Shared {
+    with_shared(|s| {
+        *s = Shared {
             notify: Some((0x7E57_0007, 0x8000)),
             ..Shared::default()
         }
@@ -111,7 +111,7 @@ fn a_notification_that_could_not_be_posted_does_not_stay_in_flight() {
         hwnd: 1,
     });
     assert!(
-        !SHARED.with(|s| s.borrow().posted),
+        !with_shared(|s| s.posted),
         "nobody will answer it: the flag stays clear"
     );
     assert_eq!(
@@ -119,12 +119,70 @@ fn a_notification_that_could_not_be_posted_does_not_stay_in_flight() {
         1,
         "the record is kept for the next turn"
     );
-    SHARED.with(|s| *s.borrow_mut() = Shared::default());
+    with_shared(|s| *s = Shared::default());
+}
+
+#[test]
+fn the_hook_thread_posts_top_level_windows_and_known_ones_only() {
+    // A tooltip, a menu or a child window of any app: not top level, never told of: no wake-up.
+    for e in [
+        EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_HIDE,
+        EVENT_OBJECT_CLOAKED,
+        EVENT_OBJECT_UNCLOAKED,
+    ] {
+        assert!(!thread::hears(e, false, false), "{e:#x}");
+        assert!(thread::hears(e, true, false), "{e:#x}");
+        assert!(
+            thread::hears(e, false, true),
+            "{e:#x}: a window being destroyed has no parent any more"
+        );
+    }
+    // The callback runs after the window is gone: a `Destroy` passes for a window told of before, never for others.
+    assert!(!thread::hears(EVENT_OBJECT_DESTROY, false, false));
+    assert!(thread::hears(EVENT_OBJECT_DESTROY, false, true));
+    for e in [
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_SYSTEM_MINIMIZEEND,
+    ] {
+        assert!(thread::hears(e, false, false), "{e:#x}");
+    }
+}
+
+#[test]
+fn a_destroy_passes_once_for_a_window_the_tracker_was_told_of() {
+    with_shared(|s| *s = Shared::default());
+    // A child window's show and destroy: nothing is queued.
+    assert!(!with_shared(|s| s.hear(EVENT_OBJECT_SHOW, 10, false)));
+    assert!(!with_shared(|s| s.hear(EVENT_OBJECT_DESTROY, 10, false)));
+    // A top-level window: its show, a shell hook code for another one, then the destroys.
+    assert!(with_shared(|s| s.hear(EVENT_OBJECT_SHOW, 20, true)));
+    push(Raw::Shell {
+        code: HSHELL_WINDOWCREATED,
+        hwnd: 30,
+    });
+    assert!(with_shared(|s| s.hear(EVENT_OBJECT_DESTROY, 20, false)));
+    assert!(with_shared(|s| s.hear(EVENT_OBJECT_DESTROY, 30, false)));
+    assert!(
+        !with_shared(|s| s.hear(EVENT_OBJECT_DESTROY, 20, false)),
+        "the window was dropped from the known ones"
+    );
+    // The shell hook's own destroy drops a window too.
+    assert!(with_shared(|s| s.hear(EVENT_OBJECT_SHOW, 40, true)));
+    push(Raw::Shell {
+        code: HSHELL_WINDOWDESTROYED,
+        hwnd: 40,
+    });
+    assert!(!with_shared(|s| s.hear(EVENT_OBJECT_DESTROY, 40, false)));
+    assert_eq!(take_queue().0.len(), 6);
+    with_shared(|s| *s = Shared::default());
 }
 
 #[test]
 fn the_queue_posts_one_notification_and_overflow_asks_for_a_scan() {
-    SHARED.with(|s| *s.borrow_mut() = Shared::default());
+    with_shared(|s| *s = Shared::default());
     // No notify target: records are queued, nothing is posted.
     push(Raw::Win {
         event: EVENT_OBJECT_SHOW,

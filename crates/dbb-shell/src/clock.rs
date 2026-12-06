@@ -100,21 +100,22 @@ fn date_text(t: &SYSTEMTIME, picture: &str, locale: &Locale) -> Option<String> {
 
 fn date_picture_text(t: &SYSTEMTIME, picture: &str, locale: &Locale) -> Option<String> {
     let picture = wide(picture);
-    let mut buf = [0u16; 64];
-    // SAFETY: `t`, `picture`, the locale name and `buf` are live for the call; the call writes at most `buf.len()` units.
-    // With a picture the flags must be 0 (`LOCALE_NOUSEROVERRIDE` is refused: "Invalid flags"); the picture is ours, so
-    // there is nothing for a user override to change but the names, which it does not touch.
-    let n = unsafe {
-        GetDateFormatEx(
-            locale.name(),
-            ENUM_DATE_FORMATS_FLAGS(0),
-            Some(t),
-            PCWSTR(picture.as_ptr()),
-            Some(&mut buf),
-            PCWSTR::null(),
-        )
-    };
-    text(&buf, n)
+    read_text(|buf| {
+        // SAFETY: `t`, `picture`, the locale name and `buf` (when there is one) are live for the call; the call writes at
+        // most `buf.len()` units. With a picture the flags must be 0 (`LOCALE_NOUSEROVERRIDE` is refused: "Invalid
+        // flags"); the picture is ours, so there is nothing for a user override to change but the names, which it does
+        // not touch.
+        unsafe {
+            GetDateFormatEx(
+                locale.name(),
+                ENUM_DATE_FORMATS_FLAGS(0),
+                Some(t),
+                PCWSTR(picture.as_ptr()),
+                buf,
+                PCWSTR::null(),
+            )
+        }
+    })
 }
 
 fn system_time_text(t: &SYSTEMTIME, seconds: bool, locale: &Locale) -> Option<String> {
@@ -134,17 +135,26 @@ fn time_text(t: &SYSTEMTIME, picture: Option<&str>, flags: u32, locale: &Locale)
     } else {
         locale.flags | flags
     };
-    let mut buf = [0u16; 64];
-    // SAFETY: as in `date_text`; `format` points into `picture`, which lives to the end of the function.
-    let n = unsafe {
-        GetTimeFormatEx(
-            locale.name(),
-            TIME_FORMAT_FLAGS(flags),
-            Some(t),
-            format,
-            Some(&mut buf),
-        )
-    };
+    read_text(|buf| {
+        // SAFETY: as in `date_text`; `format` points into `picture`, which lives to the end of the function.
+        unsafe {
+            GetTimeFormatEx(
+                locale.name(),
+                TIME_FORMAT_FLAGS(flags),
+                Some(t),
+                format,
+                buf,
+            )
+        }
+    })
+}
+
+/// The text of a `Get*FormatEx` call, which `call` makes with the buffer it is given. The size comes first (no buffer:
+/// the call returns the units it needs, the NUL included), so a custom picture of any length is not cut or dropped.
+fn read_text(mut call: impl FnMut(Option<&mut [u16]>) -> i32) -> Option<String> {
+    let size = usize::try_from(call(None)).ok().filter(|n| *n > 1)?;
+    let mut buf = vec![0u16; size];
+    let n = call(Some(&mut buf));
     text(&buf, n)
 }
 

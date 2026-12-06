@@ -50,6 +50,7 @@ impl DockUi {
                 reordered: false,
                 slide_cut: false,
                 front: dodge::Fronts::default(),
+                monitors: Vec::new(),
             },
             views: Vec::new(),
             animations: true,
@@ -103,7 +104,13 @@ impl DockUi {
     /// Reserves the strip of `bar`, sizes and places its window for the items and settings of [`DockUi::prepare`], and
     /// draws. Everything is laid out at the monitor's DPI times `dock.scale` (`bar::ui_dpi`). Called for every dock on
     /// every relayout (settings, monitor, explorer); the first call of a bar makes its view.
-    pub fn layout(&mut self, bar: &mut BarWindow, monitor: &MonitorDesc) -> Placed {
+    pub fn layout(
+        &mut self,
+        bar: &mut BarWindow,
+        monitor: &MonitorDesc,
+        monitors: &[MonitorDesc],
+    ) -> Placed {
+        self.shared.set_monitors(monitors);
         let at = match self.views.iter().position(|v| v.bar == bar.hwnd()) {
             Some(i) => i,
             None => {
@@ -190,7 +197,7 @@ impl DockUi {
         if let Some(v) = self.views.iter_mut().find(|v| v.bar == bar.hwnd()) {
             if v.fullscreen != on {
                 v.fullscreen = on;
-                v.sync_trigger();
+                v.sync_trigger(&self.shared.monitors);
                 // A trigger that is hidden is not under the cursor.
                 v.trigger_over &= !on;
                 v.sync_over(bar);

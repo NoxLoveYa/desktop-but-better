@@ -25,8 +25,6 @@
 //! // dismissed (Escape, an outside click, focus loss).
 //! ```
 
-#![allow(dead_code)] // first callers: the menu wiring (W14)
-
 mod layout;
 mod model;
 mod nav;
@@ -37,17 +35,16 @@ pub(crate) mod style;
 
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::WM_APP};
 
-#[allow(unused_imports)] // `Row` is for the menu builders (W14)
 pub use model::{MenuModel, Row};
 
 use crate::popup::{self, screen};
-#[allow(unused_imports)]
 // for the callers: `menu::open(&menu::Context {..}, .., menu::Anchor::Below(..), ..)`
 pub use crate::popup::{Anchor, Context};
 
 /// Posted to the owner window when an item was picked: `wParam` = the item's `id`, `lParam` = 0. The picking menu is
 /// closed and the foreground is back with the user's window when this arrives.
-// The number is clear of the `msgs::WM_APP_*` values (1 to 8) and of the ones later packages take (apps: 16 and up).
+// The number (0x28) is clear of the `msgs::WM_APP_*` values (1 to 0x16); `msgs::APP_MESSAGES` lists every id and a test
+// fails when two are equal or the `msgs` block reaches this one.
 pub const WM_APP_MENU: u32 = WM_APP + 40;
 
 /// Opens `model` next to `anchor` (screen pixels) on the monitor the anchor is on; closes any popup that is open.
@@ -72,14 +69,4 @@ pub fn open(
     )
     .with_hands_over(hands_over);
     popup::open(ctx, Box::new(menu))
-}
-
-/// Closes the open menu without a pick (a bar was clicked, the display changed).
-pub fn dismiss() {
-    popup::dismiss();
-}
-
-/// A menu (or another popup) is open.
-pub fn is_open() -> bool {
-    popup::is_open()
 }

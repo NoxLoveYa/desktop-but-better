@@ -252,3 +252,53 @@ fn a_layout_or_settings_pass_keeps_the_bars_of_a_fullscreen_monitor_down() {
     assert_eq!(b.observe(says(Focus::Clear, None, B)), Step::StartRestore);
     assert_eq!(b.restore_due(says(Focus::Clear, None, B)), Step::Restore);
 }
+
+#[test]
+fn each_monitor_has_its_own_restore_delay_and_one_timer_waits_for_the_earliest() {
+    let t0 = Instant::now();
+    let delay = Duration::from_millis(u64::from(RESTORE_DELAY_MS));
+    let (mut a, mut b) = (FullscreenState::default(), FullscreenState::default());
+    for s in [&mut a, &mut b] {
+        s.observe(true);
+    }
+    assert_eq!(a.observe(false), Step::StartRestore);
+    a.arm(t0);
+    // Monitor B's game leaves 300 ms later: it must not restart A's delay.
+    let t1 = t0 + Duration::from_millis(300);
+    assert_eq!(b.observe(false), Step::StartRestore);
+    b.arm(t1);
+    assert_eq!(a.restore_deadline(), Some(t0 + delay));
+    assert_eq!(b.restore_deadline(), Some(t1 + delay));
+    let deadlines = [a, b].into_iter().filter_map(|s| s.restore_deadline());
+    assert_eq!(next_restore_ms(deadlines, t1), Some(RESTORE_DELAY_MS - 300));
+    // At A's deadline only A is over; the timer is armed again for B.
+    let at = t0 + delay;
+    assert!(a.delay_over(at) && !b.delay_over(at));
+    assert_eq!(a.restore_due(false), Step::Restore);
+    let deadlines = [a, b].into_iter().filter_map(|s| s.restore_deadline());
+    assert_eq!(next_restore_ms(deadlines, at), Some(300));
+    assert!(b.delay_over(t1 + delay));
+}
+
+#[test]
+fn the_restore_timer_waits_at_least_a_millisecond_and_not_at_all_without_a_deadline() {
+    let now = Instant::now();
+    assert_eq!(next_restore_ms([], now), None);
+    assert_eq!(
+        next_restore_ms([now - Duration::from_secs(1)], now),
+        Some(1)
+    );
+    assert_eq!(
+        next_restore_ms([now + Duration::from_secs(2)], now),
+        Some(2000)
+    );
+    let mut s = FullscreenState::default();
+    s.observe(true);
+    assert!(!s.delay_over(now), "not restoring: nothing is due");
+    assert_eq!(s.restore_deadline(), None);
+    s.observe(false);
+    assert!(s.delay_over(now), "restoring and never armed: due at once");
+    s.arm(now);
+    s.observe(true);
+    assert_eq!(s.restore_deadline(), None, "the app came back");
+}

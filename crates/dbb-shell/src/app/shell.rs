@@ -1,5 +1,7 @@
 //! Reactions to the system: monitors, explorer, fullscreen, foreground, theme and settings changes.
 
+use std::time::Instant;
+
 use dbb_win::comp::SystemWatch;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -10,7 +12,7 @@ use crate::bar::render;
 use crate::bar::window::Kind;
 use crate::dock::dodge;
 use crate::dock::wm as dock_wm;
-use crate::fullscreen::{self, Step, RESTORE_DELAY_MS};
+use crate::fullscreen::{self, Step};
 use crate::monitors;
 use crate::msgs::{self, *};
 use crate::settings_watch;
@@ -21,11 +23,15 @@ use super::{arm_relayout, App, Quit};
 impl App {
     pub(super) fn on_monitors(&mut self) {
         msgs::take_monitors();
-        // A display change is a long stall for the system: the Alt+Tab hook may have been dropped.
-        self.reinstall_switcher();
+        let display_changed = msgs::take_display_change();
         let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         let changes = monitors::diff(&self.monitors, &new);
         self.monitors = new;
+        // A display change is a long stall for the system: the Alt+Tab hook may have been dropped. A scale or work-area
+        // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
+        if display_changed || !changes.is_empty() {
+            self.reinstall_switcher();
+        }
         if changes.is_empty() {
             return;
         }
@@ -98,6 +104,7 @@ impl App {
         // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
         self.feed_switcher(&now);
         let (mut start_timer, mut hide) = (false, false);
+        let at = Instant::now();
         for (m, now) in self.monitors.iter().zip(now) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
             match state.observe(now) {
@@ -105,22 +112,30 @@ impl App {
                     log::info!("fullscreen app on {}: bars drop out of topmost", m.device);
                     hide = true;
                 }
-                Step::StartRestore => start_timer = true,
+                Step::StartRestore => {
+                    // This monitor's delay runs from now, whatever the others' timers were doing.
+                    state.arm(at);
+                    start_timer = true;
+                }
                 _ => {}
             }
         }
         if start_timer {
-            // SAFETY: our own window and timer id.
-            unsafe {
-                SetTimer(
-                    Some(self.hwnd),
-                    TIMER_FULLSCREEN_RESTORE,
-                    RESTORE_DELAY_MS,
-                    None,
-                )
-            };
+            self.arm_restore_timer(at);
         }
         hide
+    }
+
+    /// Arms the one restore timer for the earliest delay of any monitor (a timer that is set again restarts, so it is
+    /// never set for a later one than the earliest still waiting).
+    fn arm_restore_timer(&self, now: Instant) {
+        let deadlines = self
+            .fullscreen
+            .values()
+            .filter_map(|s| s.restore_deadline());
+        if let Some(ms) = fullscreen::next_restore_ms(deadlines, now) {
+            msgs::set_timer(TIMER_FULLSCREEN_RESTORE, ms);
+        }
     }
 
     /// The foreground window changed, moved, hid or showed (the fullscreen watcher's hooks), the window model changed (a
@@ -192,13 +207,16 @@ impl App {
         // SAFETY: our own window and timer id.
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE) };
         let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        let at = Instant::now();
         for (m, now) in self.monitors.iter().zip(now) {
             if let Some(state) = self.fullscreen.get_mut(&m.device) {
-                if state.restore_due(now) == Step::Restore {
+                // A monitor whose delay has not ended yet waits for the timer armed below.
+                if state.delay_over(at) && state.restore_due(now) == Step::Restore {
                     log::info!("fullscreen app left {}: bars topmost again", m.device);
                 }
             }
         }
+        self.arm_restore_timer(at);
         self.apply_z_order();
         self.update_follow();
     }

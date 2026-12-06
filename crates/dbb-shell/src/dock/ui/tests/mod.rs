@@ -121,6 +121,7 @@ fn shared(pins: &[&str]) -> Shared {
         reordered: false,
         slide_cut: false,
         front: dodge::Fronts::default(),
+        monitors: Vec::new(),
     };
     sh.rebuild();
     sh
@@ -509,3 +510,36 @@ fn launches_that_succeeded_are_handed_over_once() {
 }
 
 mod bounce;
+
+#[test]
+fn the_shared_monitor_list_follows_the_layout_and_is_kept_when_nothing_moved() {
+    let desk = |left: i32| crate::monitors::MonitorDesc {
+        device: format!("\\\\.\\DISPLAY{left}"),
+        handle: 1,
+        rect: crate::bar::Rect {
+            left,
+            top: 0,
+            right: left + 1920,
+            bottom: 1080,
+        },
+        dpi: 96,
+        refresh_hz: 60,
+        primary: left == 0,
+    };
+    let mut sh = shared(&[]);
+    assert!(sh.monitors.is_empty());
+    sh.set_monitors(&[desk(0), desk(1920)]);
+    assert_eq!(
+        sh.monitors.iter().map(|r| r.left).collect::<Vec<_>>(),
+        [0, 1920]
+    );
+    let first = sh.monitors.as_ptr();
+    sh.set_monitors(&[desk(0), desk(1920)]);
+    assert_eq!(
+        sh.monitors.as_ptr(),
+        first,
+        "the same rectangles: not rebuilt"
+    );
+    sh.set_monitors(&[desk(0)]);
+    assert_eq!(sh.monitors.len(), 1, "a monitor went");
+}

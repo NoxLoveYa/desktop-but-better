@@ -59,8 +59,8 @@ use crate::msgs;
 use crate::popup::{self, screen, Plan};
 pub use crate::popup::{Anchor, Context};
 
-/// Posted to the app window by [`submit`]. Clear of `msgs` (1 to 10), `menu::WM_APP_MENU` (+40), the dock (+0x40 to
-/// +0x46), the clock (+0x60, +0x61), the menu request (+0x70) and the popover request (+0x72).
+/// Posted to the app window by [`submit`]. Clear of `msgs` (1 to 0x16), `menu::WM_APP_MENU` (+0x28), the dock (+0x40 to
+/// +0x49), the top bars (+0x60 to +0x64) and the menu request (+0x70); `msgs::APP_MESSAGES` lists them all.
 pub const WM_APP_POPOVER_OPEN: u32 = WM_APP + 0x72;
 /// Posted to the app window when the system time or time zone changed: an open popover reads the date again.
 pub const WM_APP_POPOVER_TIME: u32 = WM_APP + 0x73;

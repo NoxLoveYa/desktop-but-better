@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},
 };
 
 /// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the
@@ -90,8 +90,97 @@ pub const TIMER_MEDIA_GRACE: usize = 10;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x16` (room up to `0x27`),
+/// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x49`, `apps::icons` `0x42`, the top bars and `apps::names` `0x60..=0x64`,
+/// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`. A new id is added here and to the test that
+/// compares them (it fails when two are equal).
+#[cfg(test)]
+pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
+    ("WM_APP_ABN", WM_APP_ABN),
+    ("WM_APP_APPBAR", WM_APP_APPBAR),
+    ("WM_APP_MONITORS", WM_APP_MONITORS),
+    ("WM_APP_FULLSCREEN", WM_APP_FULLSCREEN),
+    ("WM_APP_QUIT", WM_APP_QUIT),
+    ("WM_APP_SYSTEM", WM_APP_SYSTEM),
+    ("WM_APP_TASKBAR", WM_APP_TASKBAR),
+    ("WM_APP_RESTART", WM_APP_RESTART),
+    ("WM_APP_CURSOR", WM_APP_CURSOR),
+    ("WM_APP_WAKE", WM_APP_WAKE),
+    ("WM_APP_REVEAL", WM_APP_REVEAL),
+    ("WM_APP_BOOT", WM_APP_BOOT),
+    ("WM_APP_BACKDROP", WM_APP_BACKDROP),
+    ("WM_APP_RETRY_REFRACTION", WM_APP_RETRY_REFRACTION),
+    ("WM_APP_AUDIO", WM_APP_AUDIO),
+    ("WM_APP_NETWORK", WM_APP_NETWORK),
+    ("WM_APP_BATTERY", WM_APP_BATTERY),
+    ("WM_APP_FOREGROUND", WM_APP_FOREGROUND),
+    ("WM_APP_TRAY", WM_APP_TRAY),
+    ("WM_APP_TRAY_HOST", WM_APP_TRAY_HOST),
+    ("WM_APP_EXPLORER_ANSWERED", WM_APP_EXPLORER_ANSWERED),
+    ("WM_APP_MEDIA", WM_APP_MEDIA),
+    ("menu::WM_APP_MENU", crate::menu::WM_APP_MENU),
+    ("dock::wm::FRAME", crate::dock::wm::FRAME),
+    ("dock::wm::APPS", crate::dock::wm::APPS),
+    ("dock::wm::LAUNCHED", crate::dock::wm::LAUNCHED),
+    ("dock::wm::INPUT", crate::dock::wm::INPUT),
+    ("dock::wm::TIMER", crate::dock::wm::TIMER),
+    ("dock::wm::TASKBAR", crate::dock::wm::TASKBAR),
+    ("dock::wm::TRIGGER", crate::dock::wm::TRIGGER),
+    ("dock::wm::AUTOHIDE", crate::dock::wm::AUTOHIDE),
+    ("dock::wm::POPUP_CLOSED", crate::dock::wm::POPUP_CLOSED),
+    (
+        "apps::icons::WM_APP_ICONS",
+        crate::apps::icons::WM_APP_ICONS,
+    ),
+    (
+        "apps::names::WM_APP_NAMES",
+        crate::apps::names::WM_APP_NAMES,
+    ),
+    ("bars::WM_APP_CLOCK", crate::top_bar::WM_APP_CLOCK),
+    ("bars::WM_APP_WALLPAPER", crate::top_bar::WM_APP_WALLPAPER),
+    ("bars::WM_APP_TRAY_FRAME", crate::top_bar::WM_APP_TRAY_FRAME),
+    ("menus::WM_APP_MENU_OPEN", crate::menus::WM_APP_MENU_OPEN),
+    (
+        "popover::WM_APP_POPOVER_OPEN",
+        crate::popover::WM_APP_POPOVER_OPEN,
+    ),
+    (
+        "popover::WM_APP_POPOVER_TIME",
+        crate::popover::WM_APP_POPOVER_TIME,
+    ),
+    ("switcher::WM_APP_SWITCH", crate::switcher::WM_APP_SWITCH),
+    (
+        "switcher::WM_APP_SWITCH_HOOK",
+        crate::switcher::WM_APP_SWITCH_HOOK,
+    ),
+];
+
+/// Every timer id of the app window and the bars' windows (the tray host's and the popups' timers belong to windows of
+/// their own). A new id is added here, to the test that compares them.
+#[cfg(test)]
+pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
+    ("TIMER_RELAYOUT", TIMER_RELAYOUT),
+    ("TIMER_FULLSCREEN_RESTORE", TIMER_FULLSCREEN_RESTORE),
+    ("TIMER_RUN_END", TIMER_RUN_END),
+    ("TIMER_FOLLOW", TIMER_FOLLOW),
+    ("TIMER_SIM_CURSOR", TIMER_SIM_CURSOR),
+    ("TIMER_WARM_DEADLINE", TIMER_WARM_DEADLINE),
+    ("TIMER_FOREGROUND_SETTLE", TIMER_FOREGROUND_SETTLE),
+    ("TIMER_MENU_START", TIMER_MENU_START),
+    ("TIMER_WORK_AREA", TIMER_WORK_AREA),
+    ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
+    ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
+    ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
+    ("bars::TIMER_CLOCK", crate::top_bar::TIMER_CLOCK),
+    ("bars::TIMER_START", crate::top_bar::TIMER_START),
+    ("bars::TIMER_WALLPAPER", crate::top_bar::TIMER_WALLPAPER),
+    ("bars::TIMER_TRAY_DWELL", crate::top_bar::TIMER_TRAY_DWELL),
+    ("appbar::notice::TIMER_POS", crate::appbar::TIMER_POS),
+];
+
 static APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static MONITORS_PENDING: AtomicBool = AtomicBool::new(false);
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PENDING: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static BACKDROP_PENDING: AtomicBool = AtomicBool::new(false);
@@ -112,11 +201,30 @@ pub fn app_hwnd() -> isize {
     APP_HWND.load(Ordering::Acquire)
 }
 
-/// `false` when nothing was posted (no app window, or the post failed).
-fn post(msg: u32, w: usize, l: isize) -> bool {
+/// Posts `msg` to the app window from any thread (a worker, a window procedure's relay, a hook). `false` when nothing was
+/// posted (no app window, or the post failed).
+pub fn post(msg: u32, w: usize, l: isize) -> bool {
     let h = app_hwnd();
     // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
     h != 0 && unsafe { PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(l)) }.is_ok()
+}
+
+/// Sets (or restarts: a one-shot re-arm) the timer `id` of the app window; nothing without one.
+pub fn set_timer(id: usize, ms: u32) {
+    let h = app_hwnd();
+    if h != 0 {
+        // SAFETY: our own window; setting the same id again restarts the timer.
+        unsafe { SetTimer(Some(HWND(h as *mut _)), id, ms, None) };
+    }
+}
+
+/// Kills the timer `id` of the app window; killing one that is not set is an error value only.
+pub fn kill_timer(id: usize) {
+    let h = app_hwnd();
+    if h != 0 {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(HWND(h as *mut _)), id) };
+    }
 }
 
 /// Posts a message guarded by a one-in-flight `flag`: nothing when one is already queued; a failed post clears the flag
@@ -130,6 +238,18 @@ fn post_once(flag: &AtomicBool, msg: u32) {
 /// Posts [`WM_APP_MONITORS`] unless one is already queued (a display change arrives once per window).
 pub fn post_monitors() {
     post_once(&MONITORS_PENDING, WM_APP_MONITORS);
+}
+
+/// `WM_DISPLAYCHANGE` arrived: [`post_monitors`], and the handler is told it was a display change ([`take_display_change`]),
+/// not only a scale or work-area change.
+pub fn post_display_change() {
+    DISPLAY_CHANGED.store(true, Ordering::Release);
+    post_monitors();
+}
+
+/// `true` once after [`post_display_change`]: a long stall for the system, in which the Alt+Tab hook may have been dropped.
+pub fn take_display_change() -> bool {
+    DISPLAY_CHANGED.swap(false, Ordering::AcqRel)
 }
 
 /// The handler calls this first, so a change during the handler queues the next one.

@@ -120,6 +120,7 @@ impl Machine {
     }
 
     /// The failure that keeps refraction off until a retry trigger.
+    #[cfg(test)]
     pub fn failure(&self) -> Option<Failure> {
         self.failure
     }

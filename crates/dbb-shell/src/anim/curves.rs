@@ -15,6 +15,7 @@ pub const REORDER_DURATION: Duration = Duration::from_millis(150);
 /// One hop of the launch bounce (about 0.8 s).
 pub const BOUNCE_HOP: Duration = Duration::from_millis(800);
 /// Hops per bounce: two. While the app is starting the bounce repeats until it is cancelled.
+#[cfg(test)]
 pub const BOUNCE_HOPS: u32 = 2;
 /// Magnification follow: spring stiffness (mass 1, so the angular frequency is its square root, about
 /// 30 rad/s) and damping ratio (slightly under 1: a trace of overshoot) [U: tune].
@@ -100,6 +101,7 @@ pub struct Spring {
 }
 
 impl Spring {
+    #[cfg(test)]
     pub fn new(value: f32, target: f32, stiffness: f32, damping_ratio: f32) -> Self {
         Self {
             value,

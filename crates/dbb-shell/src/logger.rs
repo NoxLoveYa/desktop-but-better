@@ -1,9 +1,12 @@
 //! A small file logger for the UI: `%LOCALAPPDATA%\desktop-but-better\logs\dbb-shell.log`, next to the guard's
-//! `dbb.log`. A log over 1 MB is renamed to `dbb-shell.log.old` when the UI starts. Debug builds also write to stderr.
+//! `dbb.log`. A log over 1 MB is renamed to `dbb-shell.log.old` when the UI starts and again whenever a run writes that
+//! much (the count is of the bytes this process wrote, so a long run keeps at most about 2 MB). Debug builds also write
+//! to stderr.
 //! The level comes from `DBB_LOG` (default `info`). Lines are flushed on `info` and above and at exit.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -12,8 +15,16 @@ use log::{LevelFilter, Log, Metadata, Record};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
+/// The open log file and how much it holds.
+struct Sink {
+    out: BufWriter<File>,
+    path: PathBuf,
+    /// Bytes in the file: what it held when it was opened, plus what this process wrote.
+    bytes: u64,
+}
+
 struct Logger {
-    out: Mutex<Option<BufWriter<File>>>,
+    out: Mutex<Option<Sink>>,
     start: OnceLock<Instant>,
 }
 
@@ -22,8 +33,15 @@ static LOGGER: Logger = Logger {
     start: OnceLock::new(),
 };
 
-fn open() -> Option<File> {
-    let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+/// Whether `incoming` more bytes must go to a fresh file: the file holds `bytes` and would pass [`MAX_BYTES`]. A file
+/// that holds nothing is never rotated (a line longer than the limit still gets written).
+fn rotates(bytes: u64, incoming: usize) -> bool {
+    bytes > 0 && bytes + incoming as u64 > MAX_BYTES
+}
+
+/// Opens the log (appending), after renaming one that is already over the limit to `dbb-shell.log.old`.
+fn open() -> Option<Sink> {
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
         .join("desktop-but-better")
         .join("logs")
         .join("dbb-shell.log");
@@ -31,7 +49,42 @@ fn open() -> Option<File> {
     if fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_BYTES) {
         let _ = fs::rename(&path, path.with_extension("log.old"));
     }
-    OpenOptions::new().create(true).append(true).open(path).ok()
+    let bytes = fs::metadata(&path).map_or(0, |m| m.len());
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    Some(Sink {
+        out: BufWriter::new(file),
+        path,
+        bytes,
+    })
+}
+
+impl Sink {
+    /// Writes a line; first moves the file aside when the line would take it over the limit (the old one is replaced).
+    fn write(&mut self, line: &str, flush: bool) {
+        if rotates(self.bytes, line.len()) {
+            let _ = self.out.flush();
+            let _ = fs::rename(&self.path, self.path.with_extension("log.old"));
+            // No new file (the folder is gone): the old writer goes on, and the count starts again.
+            if let Ok(file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                self.out = BufWriter::new(file);
+            }
+            self.bytes = 0;
+        }
+        if self.out.write_all(line.as_bytes()).is_ok() {
+            self.bytes += line.len() as u64;
+        }
+        if flush {
+            let _ = self.out.flush();
+        }
+    }
 }
 
 /// Lines at `info` and above reach the file at once: the guard stops a UI by killing it and a crash (0xc0000005) never
@@ -63,19 +116,16 @@ impl Log for Logger {
         #[cfg(debug_assertions)]
         eprint!("{line}");
         if let Ok(mut guard) = self.out.lock() {
-            if let Some(out) = guard.as_mut() {
-                let _ = out.write_all(line.as_bytes());
-                if flushes(record.level()) {
-                    let _ = out.flush();
-                }
+            if let Some(sink) = guard.as_mut() {
+                sink.write(&line, flushes(record.level()));
             }
         }
     }
 
     fn flush(&self) {
         if let Ok(mut guard) = self.out.lock() {
-            if let Some(out) = guard.as_mut() {
-                let _ = out.flush();
+            if let Some(sink) = guard.as_mut() {
+                let _ = sink.out.flush();
             }
         }
     }
@@ -84,7 +134,7 @@ impl Log for Logger {
 pub fn init() {
     let _ = LOGGER.start.set(Instant::now());
     if let Ok(mut guard) = LOGGER.out.lock() {
-        *guard = open().map(BufWriter::new);
+        *guard = open();
     }
     let level = std::env::var("DBB_LOG")
         .ok()

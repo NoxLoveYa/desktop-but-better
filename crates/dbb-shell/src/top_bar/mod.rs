@@ -32,6 +32,11 @@ pub use bars::{
     close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars,
     WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER,
 };
+/// The ids `msgs::APP_MESSAGES` and `APP_TIMERS` list.
+#[cfg(test)]
+pub(crate) use bars::{
+    TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WM_APP_TRAY_FRAME,
+};
 
 use crate::bar::scale;
 
