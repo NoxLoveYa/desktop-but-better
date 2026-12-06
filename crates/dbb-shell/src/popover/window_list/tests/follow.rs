@@ -110,11 +110,28 @@ fn an_update_goes_through_the_snapshot_to_the_content() {
 
 #[test]
 fn closing_the_popup_forgets_the_list() {
-    snapshot::set_open(Some(AppId::Path("c:\\a.exe".into())));
     let mut l = list(2, None);
+    l.open = snapshot::set_open(Some(AppId::Path("c:\\a.exe".into())));
     l.closed(CloseReason::Dismissed);
     assert!(
         !snapshot::update_with(|_| None, || {}),
         "no list is open any more"
     );
+}
+
+#[test]
+fn a_list_that_another_list_replaced_leaves_the_new_one_open_when_it_closes() {
+    // The popover makes the new content (which opens its list) before it closes the old one.
+    let mut old = list(2, None);
+    old.open = snapshot::set_open(Some(AppId::Path("c:\\a.exe".into())));
+    let mut new = list(3, None);
+    new.open = snapshot::set_open(Some(AppId::Path("c:\\b.exe".into())));
+    old.closed(CloseReason::Dismissed);
+    assert!(
+        snapshot::update_with(|id| Some(AppInfo { id: id.clone(), ..app(&[1, 2]) }), || {}),
+        "the new list still follows its app"
+    );
+    assert!(new.external_changed().redraw, "it takes the update");
+    new.closed(CloseReason::Dismissed);
+    assert!(!snapshot::update_with(|_| None, || {}), "now none is open");
 }

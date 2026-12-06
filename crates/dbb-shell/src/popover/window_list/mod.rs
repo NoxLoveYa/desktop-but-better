@@ -108,14 +108,18 @@ pub struct WindowList {
     thumbs: Thumbs,
     icons: Option<IconCache>,
     hooks: Hooks,
+    /// The number `snapshot::set_open` gave this list (0: none).
+    open: u64,
 }
 
 impl WindowList {
     /// The list asked for by `window_list::submit`, under `anchor` on the monitor with work area `work`.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
         let snapshot = snapshot::current();
-        snapshot::set_open(snapshot.app.clone());
-        Self::with(anchor, work, dpi, snapshot, Hooks::system())
+        let open = snapshot::set_open(snapshot.app.clone());
+        let mut this = Self::with(anchor, work, dpi, snapshot, Hooks::system());
+        this.open = open;
+        this
     }
 
     fn with(anchor: Anchor, work: Rect, dpi: u32, snapshot: Snapshot, hooks: Hooks) -> Self {
@@ -145,6 +149,7 @@ impl WindowList {
             thumbs: Thumbs::new(),
             icons: None,
             hooks,
+            open: 0,
         };
         this.layout.show(this.list.selected());
         this
@@ -286,7 +291,7 @@ impl Content for WindowList {
 
     fn closed(&mut self, _: CloseReason) {
         self.thumbs.release();
-        snapshot::set_open(None);
+        snapshot::set_closed(self.open);
     }
 }
 

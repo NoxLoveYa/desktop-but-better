@@ -146,6 +146,9 @@ pub struct Params {
     /// The work area of the monitor, and its scale.
     pub work: Rect,
     pub dpi: u32,
+    /// Where the cursor was at open (screen pixels). Windows sends a `WM_MOUSEMOVE` when a window appears under a still
+    /// cursor: moves are ignored until the cursor leaves this point.
+    pub cursor: (i32, i32),
 }
 
 /// A press that may become a click.
@@ -168,6 +171,8 @@ pub struct Overlay {
     hc: Hc,
     hover: Option<usize>,
     hover_close: bool,
+    /// The cursor point at open, until a move away from it (see [`Params::cursor`]).
+    rest: Option<(i32, i32)>,
     pressed: Option<Pressed>,
     /// Wheel units not yet worth a row.
     wheel: i32,
@@ -210,6 +215,7 @@ impl Overlay {
             hc: style::system_hc(),
             hover: None,
             hover_close: false,
+            rest: Some(params.cursor),
             pressed: None,
             wheel: 0,
             fg_taken: true,

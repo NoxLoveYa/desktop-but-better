@@ -196,6 +196,16 @@ fn open_point() -> (i32, i32) {
     (0, 0)
 }
 
+/// The cursor position, `(i32::MIN, i32::MIN)` when it cannot be read (no move then equals it).
+fn cursor_pos() -> (i32, i32) {
+    let mut p = POINT::default();
+    // SAFETY: a plain call with a live local.
+    match unsafe { GetCursorPos(&mut p) } {
+        Ok(()) => (p.x, p.y),
+        Err(_) => (i32::MIN, i32::MIN),
+    }
+}
+
 impl App {
     /// `switcher.*` changed (or the app starts): the hook follows the settings; one that is off while an overlay is open
     /// closes it.
@@ -313,6 +323,7 @@ impl App {
                 id,
                 work,
                 dpi,
+                cursor: cursor_pos(),
             },
             icons,
             Hooks::real(),

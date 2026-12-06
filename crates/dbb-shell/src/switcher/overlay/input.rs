@@ -53,6 +53,11 @@ impl Overlay {
 
     /// The pointer moved: the card under it is selected and shows its close glyph.
     fn point(&mut self, x: i32, y: i32) -> Reply {
+        match self.rest {
+            // The move the window's own appearance caused: not the user's.
+            Some(at) if at == (x, y) => return Reply::IDLE,
+            _ => self.rest = None,
+        }
         let hit = self.hit(x, y);
         let (hover, close) = (hit.map(|h| h.index), hit.is_some_and(|h| h.close));
         let marks_changed = (hover, close) != (self.hover, self.hover_close);
