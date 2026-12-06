@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMess
 
 use super::{rects, snapshot, window_alive};
 
+mod menu;
 mod probe;
 
 /// One click, hover or key for an app: which window gets which callback events, and where the pointer is.
@@ -108,6 +109,8 @@ pub fn deliver(d: &Delivery) -> usize {
     rects::strip::follow(d.anchor);
     let hwnd = HWND(d.hwnd as *mut _);
     let (mut posted, mut grant, mut sent) = (0, String::from("none"), Vec::new());
+    // Before the posts: the app may show its menu at once. A menu that opens on another monitor than the icon is moved.
+    let watching = d.wants_foreground() && menu::start(d.pid, d.anchor);
     for act in d.acts() {
         match act {
             Act::Allow(pid) => grant = allow(pid),
@@ -151,6 +154,9 @@ pub fn deliver(d: &Delivery) -> usize {
         if posted > 0 {
             probe::later(d.pid);
         }
+    }
+    if watching && posted == 0 {
+        menu::cancel();
     }
     if posted == 0 && !window_alive(d.hwnd) {
         let _ = snapshot();
