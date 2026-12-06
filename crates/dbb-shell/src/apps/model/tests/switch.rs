@@ -101,6 +101,21 @@ fn the_switch_list_is_every_window_most_recent_first_with_minimised_ones_in_plac
     assert!(Model::new().switch_list().is_empty());
 }
 
+#[test]
+fn the_switch_list_is_not_filtered_by_monitor() {
+    let mut m = Model::new();
+    seen(&mut m, 1, "c:\\a.exe", "a1", D1);
+    seen(&mut m, 2, "c:\\b.exe", "b1", D2);
+    seen(&mut m, 3, "c:\\c.exe", "c1", "\\\\.\\DISPLAY3");
+    for h in [1, 2, 3] {
+        m.apply(Event::Activated(h), 0);
+    }
+    let list = m.switch_list();
+    assert_eq!(list.iter().map(|e| e.hwnd).collect::<Vec<_>>(), [3, 2, 1]);
+    let monitors: std::collections::HashSet<_> = list.iter().map(|e| e.monitor.clone()).collect();
+    assert_eq!(monitors.len(), 3, "windows of three monitors, all listed");
+}
+
 /// The window an Alt+Tab opened with `front` in front selects first (before any further Tab).
 fn first_pick(m: &Model, front: Hwnd) -> Hwnd {
     let list: Vec<Hwnd> = m.switch_list().iter().map(|e| e.hwnd).collect();

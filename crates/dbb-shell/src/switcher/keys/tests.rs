@@ -372,6 +372,110 @@ fn reset_forgets_an_open_session() {
     assert_eq!(m.step(alt(down(VK_ESCAPE, 1100)), NONE), Verdict::PASS);
 }
 
+// --- the mask key ----------------------------------------------------------------------------------------------------
+
+/// The key as the hook gives it for the mask key it sent itself.
+fn own(k: Key) -> Key {
+    Key {
+        injected: true,
+        ..k
+    }
+}
+
+#[test]
+fn the_mask_key_is_asked_for_once_per_session_open() {
+    let mut m = Machine::new(0);
+    let mut masks = 0;
+    let mut opens = 0;
+    for round in 0..3u32 {
+        let t = 1000 * (round + 1);
+        // Alt+Tab opens the session; Tab again, Shift+Tab, a session key, Tab up and Alt up are not opens.
+        let ui = acked(round + 1);
+        let mut run = |k: Key, ui: UiState| {
+            let v = m.step(k, ui);
+            masks += u32::from(v.mask);
+            opens += u32::from(matches!(
+                v.post,
+                Some(Post {
+                    cmd: Cmd::Open { .. },
+                    ..
+                })
+            ));
+            v
+        };
+        let first = run(alt(down(VK_TAB, t)), NONE);
+        assert!(first.mask && first.swallow, "the swallowed first Tab");
+        for k in [
+            alt(down(VK_TAB, t + 10)),
+            alt(shift(down(VK_TAB, t + 20))),
+            alt(down(VK_RIGHT, t + 30)),
+            alt(up(VK_TAB, t + 40)),
+            alt(down(0x41, t + 50)),
+        ] {
+            assert!(!run(k, ui).mask, "{k:?}");
+        }
+        assert!(!run(up(VK_LMENU, t + 60), ui).mask);
+    }
+    assert_eq!((opens, masks), (3, 3), "one mask key per session open");
+}
+
+#[test]
+fn no_mask_key_when_no_session_opens() {
+    let mut m = Machine::new(0);
+    for k in [
+        down(VK_TAB, 1), // no Alt
+        Key {
+            ctrl: true,
+            ..alt(down(VK_TAB, 2))
+        }, // Ctrl+Alt+Tab
+        Key {
+            win: true,
+            ..alt(down(VK_TAB, 3))
+        }, // Win+Alt+Tab
+        alt(up(VK_TAB, 4)), // Tab up
+        alt(down(0x41, 5)),
+    ] {
+        assert!(!m.step(k, NONE).mask, "{k:?}");
+    }
+    // A UI that did not answer: the session is given up, the next Tab is Windows' (and gets no mask key).
+    assert!(m.step(alt(down(VK_TAB, 100)), NONE).mask);
+    assert_eq!(
+        m.step(alt(down(VK_TAB, 100 + STALE_MS + 1)), NONE),
+        Verdict::PASS
+    );
+    assert_eq!(
+        m.step(alt(down(VK_TAB, 100 + STALE_MS + 2)), NONE),
+        Verdict::PASS
+    );
+}
+
+#[test]
+fn the_machine_ignores_the_keys_the_hook_sent_itself() {
+    let mut m = Machine::new(0);
+    // Idle: Alt+mask key changes nothing, and an injected Alt+Tab does not open a session.
+    assert_eq!(
+        m.step(own(alt(down(MASK_VK as u32, 1))), NONE),
+        Verdict::PASS
+    );
+    assert_eq!(m.step(own(alt(down(VK_TAB, 2))), NONE), Verdict::PASS);
+    assert!(!m.is_open());
+    // Open: our keys neither swallow nor post, and a late one does not end a session that the UI never took.
+    let (mut m, ui) = open_machine();
+    for k in [
+        own(alt(down(MASK_VK as u32, 1001))),
+        own(alt(up(MASK_VK as u32, 1002))),
+        own(alt(up(VK_LMENU, 1003))),
+        own(alt(down(VK_ESCAPE, 1004))),
+        own(alt(down(VK_TAB, 1005))),
+    ] {
+        assert_eq!(m.step(k, ui), Verdict::PASS, "{k:?}");
+        assert!(m.is_open(), "{k:?}");
+    }
+    assert_eq!(m.session(), 1);
+    // The real Alt release still commits.
+    assert_eq!(post_of(m.step(up(VK_LMENU, 1100), ui)), Cmd::Commit);
+}
+
 // --- the message encoding --------------------------------------------------------------------------------------------
 
 #[test]

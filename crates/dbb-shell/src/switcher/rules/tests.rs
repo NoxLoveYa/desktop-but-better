@@ -79,6 +79,17 @@ fn flags_become_up_and_alt() {
 }
 
 #[test]
+fn only_the_hooks_own_tagged_key_is_its_own() {
+    assert!(is_own_key(0x10, MASK_TAG));
+    assert!(is_own_key(0x10 | 0x80, MASK_TAG), "the key up");
+    // Another program's injected key (a macro tool, a mouse button mapped to Alt+Tab) is input like any other.
+    assert!(!is_own_key(0x10, 0));
+    assert!(!is_own_key(0x10, MASK_TAG + 1));
+    // The tag without the injected flag cannot come from our `SendInput`.
+    assert!(!is_own_key(0, MASK_TAG));
+}
+
+#[test]
 fn only_a_tab_press_needs_the_modifier_states() {
     assert!(needs_modifiers(VK_TAB, 0x20));
     assert!(!needs_modifiers(VK_TAB, 0x80));

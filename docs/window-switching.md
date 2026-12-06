@@ -22,8 +22,8 @@ Background: `shell-design.md` §6.1 (dock), §6.2 (window tracking), §4.4 (full
 3. **Alt+Tab switcher**, off by default (`switcher.enabled`): a `WH_KEYBOARD_LL` hook on a thread of its own that only
    swallows Tab while Alt is held, and every key of an open session. The overlay is a popup that takes the foreground
    at the first Tab (so Alt's release never reaches the app behind it), shows its glass after 120 ms (a quick tap
-   switches without showing anything), lists the windows of the monitor under the cursor (per window, most recent
-   first, this virtual desktop) with live thumbnails, and switches on Alt's release. Windows' own switcher takes over
+   switches without showing anything), opens on the monitor under the cursor and lists every window of every monitor
+   (per window, most recent first, this virtual desktop) with live thumbnails, and switches on Alt's release. Windows' own switcher takes over
    whenever ours cannot run: hook not installed, an elevated window in front, the secure desktop, a fullscreen app in
    front (unless `switcher.in_fullscreen`), a UI that does not answer within 300 ms.
    `RegisterHotKey(MOD_ALT, VK_TAB)` is refused by Windows (§3.2, [M]).
@@ -311,10 +311,11 @@ with its `AppId`, title, monitor, minimised flag) and `Tracker::switch_list()`. 
   that: switch to the selected window without ever showing the glass or registering a thumbnail.
 - **Per window, not per app**, as Windows: two windows of one app are two cards. Recommended because Alt+Tab is used to
   reach a particular window; per-app grouping is the dock's job.
-- **Monitor**: the one under the mouse cursor (`GetCursorPos` + `MonitorFromPoint(.., MONITOR_DEFAULTTONEAREST)`, once
-  at `Open`), and the list holds only the windows on it (§3.6). Not the foreground window's monitor (owner,
-  2026-12-06): the cursor says where the user is looking when several monitors hold windows. If the front window is on
-  another monitor, the first selection is the first entry of this monitor's list.
+- **Monitor**: the overlay opens on the monitor under the mouse cursor (`GetCursorPos` +
+  `MonitorFromPoint(.., MONITOR_DEFAULTTONEAREST)`, once at `Open`) and lists the windows of every monitor (§3.6).
+  Opens under the cursor, lists every window of every monitor (owner, 2026-12-06, revised): the first version listed
+  only the windows of that monitor; the owner wants all of them. Not the foreground window's monitor: the cursor says
+  where the user is looking. The first selection is the same on every monitor (§3.5).
 
 ### 3.2 Input capture: options
 
@@ -349,7 +350,8 @@ closed). Output: `swallow: bool` and an optional `Post { cmd, session, vk }`. St
 | State | Event | Condition | Result |
 |---|---|---|---|
 | any | Shift, Ctrl, Alt, Win keys | — | pass, no post (an `Open` session also posts `Commit` on Alt up, below) |
-| Idle | Tab down | `alt && !ctrl && !win && !stale` | `Open { session + 1 }`, swallow, post `Open { reverse: shift }` |
+| Idle | Tab down | `alt && !ctrl && !win && !stale` | `Open { session + 1 }`, swallow, post `Open { reverse: shift }`, **send the mask key** (once per open) |
+| any | an event of our own mask key (injected, `dwExtraInfo` = our tag) | — | pass, no state change |
 | Idle | anything else | — | pass |
 | Open | Alt up | — | post `Commit`, pass (other programs keep a true key state), go `Idle` |
 | Open | Tab down | UI took this session (`acked == session`) | swallow, post `Next` / `Prev` (shift) |
@@ -357,6 +359,28 @@ closed). Output: `swallow: bool` and an optional `Post { cmd, session, vk }`. St
 | Open | any key | `ended == session` (the UI closed it: a click, Esc, focus lost) | go `Idle`, then treat the key as in `Idle` |
 | Open | Esc, arrows, Home, End, Enter, Delete, W (down) | — | swallow, post `Key(vk)` |
 | Open | any other key down or up, Tab up | — | swallow |
+
+**Mask key** (owner report 2026-12-06: about half of the switches did not reach the foreground). The hook swallows the
+Tab, so the app that had the focus sees Alt go down and, later, up with nothing in between. Windows takes that for a lone
+Alt, and on its release the app enters **menu mode** (`SC_KEYMENU`); while a menu is active `SetForegroundWindow` is
+refused (one of its documented conditions). So when a session opens the hook sends one key Windows leaves unassigned
+(`VK 0xE8`), down and up, with `SendInput` from its own procedure, as AutoHotkey's `MenuMaskKey` does. A key between
+Alt's press and release means Alt's release opens no menu anywhere. The two events carry `LLKHF_INJECTED` and our tag in
+`dwExtraInfo`; the procedure is called for them too (same thread) and the machine passes them without a state change.
+Keys other programs inject are not ours and are handled like typed ones (a mouse button mapped to Alt+Tab still opens a
+session). Alt's release itself is not swallowed, so the system and the other programs keep a true key state. The overlay's
+input window also never enters menu mode (§3.4): no `DefWindowProc` for Alt, F10 or `SC_KEYMENU` while a session is on.
+
+**Mask key** (owner report 2026-12-06: about half of the switches did not reach the foreground). The hook swallows the
+Tab, so the app that had the focus sees Alt go down and, later, up with nothing in between. Windows takes that for a lone
+Alt, and on its release the app enters **menu mode** (`SC_KEYMENU`); while a menu is active `SetForegroundWindow` is
+refused (one of its documented conditions). So when a session opens the hook sends one key Windows leaves unassigned
+(`VK 0xE8`), down and up, with `SendInput` from its own procedure, as AutoHotkey's `MenuMaskKey` does. A key between
+Alt's press and release means Alt's release opens no menu anywhere. The two events carry `LLKHF_INJECTED` and our tag in
+`dwExtraInfo`; the procedure is called for them too (same thread) and the machine passes them without a state change.
+Keys other programs inject are not ours and are handled like typed ones (a mouse button mapped to Alt+Tab still opens a
+session). Alt's release itself is not swallowed, so the system and the other programs keep a true key state. The overlay's
+input window also never enters menu mode (§3.4): no `DefWindowProc` for Alt, F10 or `SC_KEYMENU` while a session is on.
 
 `stale` clears when the UI takes any later session number (it acknowledges stale `Open` posts too, §3.5). The `Open`
 post carries the tick; the UI ignores (but acknowledges) an `Open` older than 300 ms, so a UI that wakes late never
@@ -423,8 +447,10 @@ A `popup::Content` opened by the app on the `Open` post, on the host with four s
 - **Keys** from the hook arrive as `WM_APP + 0x80` posts; the app turns them into `popup::send_key(vk)` /
   session commands. With `Content::wants_alt_keys()` the host also turns `WM_SYSKEYDOWN` into `Event::Key` and an Alt
   `WM_KEYUP` / `WM_SYSKEYUP` into `Event::AltUp` (and does not pass them to `DefWindowProc`, so Alt alone never opens a
-  system menu): the path the session uses if the hook died mid-session. Commands are idempotent: a `Commit` from the
-  hook and an `AltUp` from the window end one session once.
+  system menu): the path the session uses if the hook died mid-session. `WM_SYSKEYUP`, `WM_SYSCHAR` and `WM_SYSCOMMAND`
+  with `SC_KEYMENU` (Alt, F10, Alt+Space) are answered without `DefWindowProc` too (`popup::input::syscommand_swallowed`):
+  the overlay's thread never enters menu mode. Commands are idempotent: a `Commit` from the hook and an `AltUp` from the
+  window end one session once.
 - Dismissal is the host's: focus lost, outside click (capture), display change, `WM_CLOSE` all cancel.
 
 **Layout** (`window_cards::layout`, grid mode; design px at 100 %, times the monitor's DPI / 96; no scale key):
@@ -464,15 +490,11 @@ The app writes `acked` (and `ended` when the session finishes for any reason) to
 
 `Tracker::switch_list()` (§2.7): the tracked windows (the taskbar rule of §6.2: visible, unowned or
 `WS_EX_APPWINDOW`, not a tool window, not cloaked so this virtual desktop only, not ours, not a shell window), most
-recently activated first (the model's MRU; at start-up the scan's z-order), **kept only when they are on the monitor
-the switcher opens on** (§3.1; `switcher::monitor::keep_on`, pure). A window's monitor is
-`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)` for every window: for a minimised one Windows uses its rectangle from
-before it was minimised (the API's documented behaviour), so it is listed where it comes back. A window whose monitor
-cannot be read stays. The list keeps MRU order; the first selection (§3.1) applies to the filtered list. A list pushed
-during the session (a window came or went) is filtered the same way. Minimised windows are listed at their MRU place.
-Windows 11's options "all desktops" and browser tabs are not offered. **An empty list (no window on the monitor under the
-cursor) does nothing** (owner decision, 2026-12-06): no overlay, no fallback to another monitor, the session ends at once
-(`ended`), Alt's release does nothing.
+recently activated first (the model's MRU; at start-up the scan's z-order), **of every monitor, not filtered** (owner,
+2026-12-06, revised: the first version kept only the windows of the monitor the overlay opens on). A list pushed during
+the session (a window came or went) is the same unfiltered list. Minimised windows are listed at their MRU place.
+Windows 11's options "all desktops" and browser tabs are not offered. **An empty list (no window at all) does nothing**:
+no overlay, the session ends at once (`ended`), Alt's release does nothing.
 
 **MRU catch-up.** The model's MRU changes when the foreground event is taken, which can come after the next Alt+Tab. At
 `Open` the app first takes the window in front as the most recent one when the model lacks it
@@ -491,6 +513,18 @@ content's event handler, **then** the popup closes with `gives_foreground()` tru
 foreground back) and the thumbnails go. Selected window = the window in front already and not minimised: nothing to
 do, the popup closes and the host's restore is skipped. Cancel: the host's normal close, which gives the foreground back
 to the window that had it.
+
+**The raise** (`glass_window::raise`, pure plan `attach_plan`). 1. The plain `SetForegroundWindow` (our overlay is the
+foreground process, which Windows allows), checked with `GetForegroundWindow`. 2. Refused: join another thread's input
+state for one call (`AttachThreadInput`, `BringWindowToTop`, `SetForegroundWindow`, detach): the foreground window's
+thread when another program is in front, then the **target's** thread; when our own overlay is in front, the target's
+thread is the only one left to join. Never a hung thread. 3. Refused again: `focus` schedules one retry on a one-shot
+timer (`msgs::TIMER_ACTIVATE_RETRY`, `RETRY_MS` = 25 ms, so the overlay is gone), made only if `GetLastInputInfo` is
+unchanged since the refusal (no key or mouse move meanwhile) and only once (the retry never schedules another). The
+retry logs its own line (`activate 0x..: retry after the refusal: ...`). Never `SwitchToThisWindow`.
+The session's log line carries the steps: the foreground before (window, pid, ours or not), `GetLastError` after the
+refused call, whether the foreground thread was in menu mode (`GetGUIThreadInfo`), each attach and its result, the
+foreground after, and `retry in 25 ms` when one was scheduled.
 
 ### 3.8 Settings
 
@@ -629,8 +663,8 @@ possible; not by agents):
 6. No custom minimise target (`HSHELL_GETMINRECT`): DWM animates as it does today.
 7. Alt+Tab capture by `WH_KEYBOARD_LL` on a dedicated high-priority thread; `RegisterHotKey` is refused ([M]).
 8. The overlay takes the foreground at the first Tab (glass hidden for 120 ms); a quick tap switches without showing.
-9. Per-window list, MRU order, this virtual desktop; the monitor under the cursor, only its windows (owner, 2026-12-06;
-   a minimised window counts on the monitor its restore rectangle is on).
+9. Per-window list, MRU order, this virtual desktop; opens under the cursor, lists every window of every monitor
+   (owner, 2026-12-06, revised; the empty-monitor rule and `switcher::monitor` are gone).
 10. Close keys: Delete and W; Q unused. Hover moves the selection.
 11. Option B glass for the switcher even in refraction mode; the dock list follows `glass.mode` like other popovers.
 12. Hook uninstalled while a fullscreen app is in front (default), on lock, and when the setting is off; re-installed

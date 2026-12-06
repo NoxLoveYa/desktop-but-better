@@ -19,6 +19,9 @@ pub const VK_RIGHT: u32 = 0x27;
 pub const VK_DOWN: u32 = 0x28;
 pub const VK_DELETE: u32 = 0x2E;
 pub const VK_W: u32 = 0x57;
+/// The "menu mask key": a virtual key Windows leaves unassigned. The hook sends it once, with Alt held, when it swallows
+/// the first Tab of a session, so Alt's release is no longer a lone Alt and opens no menu in the app that has the focus.
+pub const MASK_VK: u16 = 0xE8;
 const VK_SHIFT: u32 = 0x10;
 const VK_CONTROL: u32 = 0x11;
 const VK_MENU: u32 = 0x12;
@@ -47,6 +50,9 @@ pub struct Key {
     pub win: bool,
     /// `GetTickCount` of the event's moment.
     pub now: u32,
+    /// The hook's own key (the mask key, [`MASK_VK`]): the machine never sees it. Keys other programs inject (a macro tool,
+    /// a mouse button mapped to Alt+Tab) are not this: they are handled like typed ones.
+    pub injected: bool,
 }
 
 /// What the UI has told us, read from two atomics at every event.
@@ -132,22 +138,27 @@ pub struct Verdict {
     pub swallow: bool,
     /// Tell the UI.
     pub post: Option<Post>,
+    /// Send the mask key ([`MASK_VK`], down and up) now: true for the swallowed Tab that opens a session, nothing else.
+    pub mask: bool,
 }
 
 impl Verdict {
     const PASS: Verdict = Verdict {
         swallow: false,
         post: None,
+        mask: false,
     };
     const SWALLOW: Verdict = Verdict {
         swallow: true,
         post: None,
+        mask: false,
     };
 
     fn swallow_and(session: u32, cmd: Cmd, tick: u32) -> Verdict {
         Verdict {
             swallow: true,
             post: Some(Post { cmd, session, tick }),
+            mask: false,
         }
     }
 }
@@ -245,6 +256,10 @@ impl Machine {
 
     /// Runs one event.
     pub fn step(&mut self, k: Key, ui: UiState) -> Verdict {
+        if k.injected {
+            // Our own mask key: not input, no state to move.
+            return Verdict::PASS;
+        }
         if self.stale.is_some_and(|at| ui.acked != at) {
             self.stale = None;
         }
@@ -272,7 +287,11 @@ impl Machine {
         }
         self.session = self.session.wrapping_add(1).max(1);
         self.state = State::Open { since: k.now };
-        Verdict::swallow_and(self.session, Cmd::Open { reverse: k.shift }, k.now)
+        Verdict {
+            // The app in front has Alt down and gets no Tab: without a key in between, Alt's release opens its menu.
+            mask: true,
+            ..Verdict::swallow_and(self.session, Cmd::Open { reverse: k.shift }, k.now)
+        }
     }
 
     fn open(&mut self, k: Key) -> Verdict {
@@ -287,6 +306,7 @@ impl Machine {
                         session: self.session,
                         tick: k.now,
                     }),
+                    mask: false,
                 };
             }
             return Verdict::PASS;

@@ -23,21 +23,22 @@ use windows::Win32::System::Threading::{
     THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetMessageW, PeekMessageW, PostMessageW,
     PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
     PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_USER,
 };
 
-use super::keys::{Cmd, Machine, Post};
+use super::keys::{Cmd, Key, Machine, Post};
 use super::rules::{
-    key_of, needs_modifiers, plan, winevent_reinstalls, Step, EVENT_SYSTEM_FOREGROUND,
+    is_own_key, key_of, needs_modifiers, plan, winevent_reinstalls, Step, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_SWITCHSTART,
 };
 use super::{WM_APP_SWITCH, WM_APP_SWITCH_HOOK};
 
+mod keyio;
 mod ui;
+use keyio::{read_modifiers, send_mask_key};
 pub use ui::{ack, end};
 use ui::{ui_state, COUNTERS, LAST_SESSION};
 
@@ -210,11 +211,13 @@ fn run(gen: u64, opts: Options, shared: Arc<Shared>) {
     // Remove the hooks before the end is announced.
     HOOKS.with(|h| h.borrow_mut().remove_all());
     log::debug!(
-        "switcher hook thread {gen}: ends; events {}, swallowed {}, posts {}, post failures {}, reinstalls {}",
+        "switcher hook thread {gen}: ends; events {}, swallowed {}, posts {}, post failures {}, mask keys {} ({} failed), reinstalls {}",
         COUNTERS.events.load(Ordering::Relaxed),
         COUNTERS.swallowed.load(Ordering::Relaxed),
         COUNTERS.posts.load(Ordering::Relaxed),
         COUNTERS.post_failures.load(Ordering::Relaxed),
+        COUNTERS.masks.load(Ordering::Relaxed),
+        COUNTERS.mask_failures.load(Ordering::Relaxed),
         COUNTERS.reinstalls.load(Ordering::Relaxed),
     );
 }
@@ -407,7 +410,11 @@ fn on_key(lparam: LPARAM) -> bool {
         (false, false, false)
     };
     let mut machine = MACHINE.get();
-    let verdict = machine.step(key_of(kb.vkCode, flags, kb.time, mods), ui_state());
+    let key = Key {
+        injected: is_own_key(flags, kb.dwExtraInfo),
+        ..key_of(kb.vkCode, flags, kb.time, mods)
+    };
+    let verdict = machine.step(key, ui_state());
     COUNTERS.events.fetch_add(1, Ordering::Relaxed);
     let mut swallow = verdict.swallow;
     if let Some(post) = verdict.post {
@@ -424,6 +431,10 @@ fn on_key(lparam: LPARAM) -> bool {
     MACHINE.set(machine);
     if swallow {
         COUNTERS.swallowed.fetch_add(1, Ordering::Relaxed);
+        if verdict.mask {
+            // After the machine is stored: the two events this sends come back through this procedure (and are skipped).
+            send_mask_key();
+        }
     }
     swallow
 }
@@ -447,22 +458,6 @@ fn send(app: isize, post: Post) -> bool {
     };
     counter.fetch_add(1, Ordering::Relaxed);
     ok
-}
-
-fn read_modifiers() -> (bool, bool, bool) {
-    const VK_SHIFT: i32 = 0x10;
-    const VK_CONTROL: i32 = 0x11;
-    const VK_LWIN: i32 = 0x5B;
-    const VK_RWIN: i32 = 0x5C;
-    let held = |vk: i32| {
-        // SAFETY: a plain call.
-        (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0
-    };
-    (
-        held(VK_SHIFT),
-        held(VK_CONTROL),
-        held(VK_LWIN) || held(VK_RWIN),
-    )
 }
 
 // --- Windows' own switcher appeared ------------------------------------------------------------------------------------

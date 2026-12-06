@@ -68,6 +68,15 @@ for the same problem. **No code was copied.**
   memory before the write, and no `SHFreeShared` of the caller's block.
   [`src/ManagedShell.AppBar/AppBarManager.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/AppBarManager.cs)
 
+### AutoHotkey
+
+[AutoHotkey](https://www.autohotkey.com/) (GPL-2.0) documents the **menu mask key** (`A_MenuMaskKey`, default `vkE8`):
+when a hotkey hides a modifier press from the app in front, the script sends one unassigned key while the modifier is
+down, so the modifier's release is not a lone Alt or Windows key and opens no menu or Start menu. The Alt+Tab switcher
+(`dbb-shell` `switcher::hook`) does the same when it swallows the first Tab, and skips its own tagged keys in the machine.
+No code was read or copied; the technique comes from the documentation
+([`A_MenuMaskKey`](https://www.autohotkey.com/docs/v2/Variables.htm#MenuMaskKey)).
+
 ### Documentation
 
 Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`.

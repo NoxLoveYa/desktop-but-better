@@ -97,6 +97,16 @@ fn is_alt(vk: u32) -> bool {
     matches!(vk, VK_MENU | VK_LMENU | VK_RMENU)
 }
 
+/// `SC_KEYMENU`: the system command that starts the menu mode of a window (Alt alone, F10, Alt+Space, Alt+letter).
+const SC_KEYMENU: usize = 0xF100;
+
+/// A `WM_SYSCOMMAND` with `wParam` `wp` that a content taking the Alt keys must not hand to `DefWindowProc`: the menu mode
+/// it starts would refuse every later `SetForegroundWindow` (a menu being active is one of the documented refusals).
+/// The low four bits of the command belong to the system.
+pub(super) fn syscommand_swallowed(wp: usize, alt_keys: bool) -> bool {
+    alt_keys && wp & 0xFFF0 == SC_KEYMENU
+}
+
 /// The key message `msg` with the virtual key `vk`. `alt_keys`: the content asked for [`super::Content::wants_alt_keys`].
 /// `None`: the message is not the host's (it goes to `DefWindowProc`, which is what Alt+F4 needs: it stays a close
 /// request even for a content that takes the Alt keys).

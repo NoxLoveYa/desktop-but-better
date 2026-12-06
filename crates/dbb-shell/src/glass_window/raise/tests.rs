@@ -1,0 +1,93 @@
+use super::*;
+
+fn threads(ours: u32, front: u32, target: u32) -> Threads {
+    Threads {
+        ours,
+        front,
+        front_hung: false,
+        target,
+        target_hung: false,
+    }
+}
+
+#[test]
+fn attaching_needs_another_thread_in_front() {
+    assert!(needs_attach(7, 3), "another program's thread is in front");
+    assert!(
+        !needs_attach(3, 3),
+        "our own thread is in front: nothing to join"
+    );
+    assert!(!needs_attach(0, 3), "no foreground window: nothing to join");
+}
+
+#[test]
+fn with_our_own_window_in_front_the_raise_joins_the_target() {
+    // The overlay holds the foreground: its thread is ours, so the only thread left to join is the target's.
+    assert_eq!(attach_plan(&threads(3, 3, 9)), [Join::Target(9)]);
+    // No foreground window at all (in transition): the same.
+    assert_eq!(attach_plan(&threads(3, 0, 9)), [Join::Target(9)]);
+}
+
+#[test]
+fn with_another_program_in_front_the_raise_joins_its_thread_first_then_the_target() {
+    assert_eq!(
+        attach_plan(&threads(3, 7, 9)),
+        [Join::Front(7), Join::Target(9)]
+    );
+    // The target's own thread is the one in front: one join covers both.
+    assert_eq!(attach_plan(&threads(3, 9, 9)), [Join::Front(9)]);
+}
+
+#[test]
+fn a_hung_thread_is_never_joined() {
+    let mut t = threads(3, 7, 9);
+    t.front_hung = true;
+    assert_eq!(
+        attach_plan(&t),
+        [Join::Target(9)],
+        "a hung front is skipped"
+    );
+    t.target_hung = true;
+    assert!(
+        attach_plan(&t).is_empty(),
+        "a hung target is never raised by joining"
+    );
+    let mut ours = threads(3, 3, 9);
+    ours.target_hung = true;
+    assert!(attach_plan(&ours).is_empty());
+}
+
+#[test]
+fn a_target_on_our_own_thread_or_with_no_thread_has_nothing_to_join() {
+    assert!(attach_plan(&threads(3, 3, 3)).is_empty());
+    assert!(attach_plan(&threads(3, 3, 0)).is_empty());
+    assert_eq!(attach_plan(&threads(3, 7, 3)), [Join::Front(7)]);
+}
+
+#[test]
+fn the_description_names_every_step() {
+    let front = Front {
+        hwnd: 0x10,
+        pid: 42,
+        thread: 7,
+        ours: true,
+    };
+    let raise = Raise {
+        way: Way::AttachedTarget,
+        before: front,
+        plain_error: Some(5),
+        menu: Some(MenuMode {
+            menu: true,
+            ..MenuMode::default()
+        }),
+        attempts: vec![(Join::Target(9), Outcome::Taken)],
+        attach_denied: false,
+        after: Front::default(),
+    };
+    let s = raise.describe();
+    assert!(s.contains("0x10 pid 42 (ours)"), "{s}");
+    assert!(s.contains("plain refused (error 5"), "{s}");
+    assert!(s.contains("IN MENU MODE"), "{s}");
+    assert!(s.contains("attach target thread 9: Taken"), "{s}");
+    assert!(s.contains("front after none"), "{s}");
+}

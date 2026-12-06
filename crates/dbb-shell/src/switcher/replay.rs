@@ -10,7 +10,10 @@ use super::overlay::{self, Hooks, Overlay, Params};
 use super::session::{admit, Opening};
 use crate::apps::icons::{IconCache, Notify};
 use crate::apps::model::{Event as ModelEvent, Facts, Model};
-use crate::apps::{focus::Way, AppId, Hwnd};
+use crate::apps::{
+    focus::{Activated, Way},
+    AppId, Hwnd,
+};
 use crate::popup::{CloseReason, Content, Event};
 use dbb_win::backdrop::Rect;
 
@@ -26,7 +29,7 @@ fn hooks() -> Hooks {
     Hooks {
         activate: |h, _| {
             ACTIVATED.with(|a| a.borrow_mut().push(h));
-            Way::Plain
+            Activated::of(Way::Plain)
         },
         close: |_| {},
         end: |id| ENDED.with(|e| e.set(id)),

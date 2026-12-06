@@ -4,7 +4,8 @@
 //!
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
-//! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`.
+//! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`. The switcher's activation
+//! may be tried once more after it was refused (`retry`).
 
 use windows::{
     core::w,
@@ -262,6 +263,32 @@ fn grant(h: Hwnd) {
 /// The way it went is logged at debug level (`Plain`, `Attached` or `Failed`): a dead, hidden or cloaked window is
 /// `Failed`; a window already in front and not minimised is `Plain` and nothing is called.
 pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
+    bring_to_front_with(h, e, false).way
+}
+
+/// How an activation went, with the steps for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activated {
+    pub way: Way,
+    /// What each step did (the foreground before and after, why a call was refused, the attaches); empty when nothing
+    /// was called.
+    pub detail: String,
+}
+
+impl Activated {
+    /// An activation with nothing to tell but its way.
+    pub fn of(way: Way) -> Self {
+        Activated {
+            way,
+            detail: String::new(),
+        }
+    }
+}
+
+/// [`bring_to_front`] with the steps reported. `retry`: a refused raise is tried once more, a few ms later, from a
+/// one-shot timer ([`on_retry_timer`]): the Alt+Tab switcher asks for it, because the overlay that held the foreground is
+/// gone by then, and only while the user gives no input meanwhile.
+pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
     let facts = read_facts(h, e);
     let Some(plan) = plan(&facts) else {
         let way = if facts.live.usable() {
@@ -270,7 +297,7 @@ pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
             Way::Failed
         };
         log::debug!("activate {h:#x}: nothing to do ({:?}): {way:?}", facts.live);
-        return way;
+        return Activated::of(way);
     };
     if plan.grant {
         grant(plan.foreground_to);
@@ -278,15 +305,29 @@ pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
             grant(h);
         }
     }
-    let way = crate::glass_window::raise_foreground(hwnd(plan.foreground_to), plan.attach);
+    let raise = crate::glass_window::raise_foreground(hwnd(plan.foreground_to), plan.attach);
     if plan.restore {
         // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window. After the
         // raise on purpose: the window's own activation then runs in a process that owns the foreground.
         let _ = unsafe { ShowWindowAsync(hwnd(h), SW_RESTORE) };
     }
-    log::debug!("activate {h:#x}: {way:?} ({plan:?}, {e:?})");
-    way
+    let mut detail = raise.describe();
+    if retry::schedules(raise.way == Way::Failed, retry, false) {
+        retry::schedule(retry::Pending {
+            target: h,
+            foreground_to: plan.foreground_to,
+            input: super::hook::last_input_tick(),
+        });
+        detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
+    }
+    log::debug!("activate {h:#x}: {:?} ({plan:?}, {e:?})", raise.way);
+    Activated {
+        way: raise.way,
+        detail,
+    }
 }
+
+pub use retry::on_timer as on_retry_timer;
 
 /// Minimises a window, asynchronously (DWM animates it when the user's setting says so).
 pub fn minimize(h: Hwnd) {
@@ -303,6 +344,8 @@ pub fn close(h: Hwnd) {
         log::debug!("WM_CLOSE to {h:#x}: {e}");
     }
 }
+
+mod retry;
 
 #[cfg(test)]
 mod tests;

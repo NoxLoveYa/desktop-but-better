@@ -33,6 +33,9 @@ pub(super) struct Counters {
     pub swallowed: AtomicU32,
     pub posts: AtomicU32,
     pub post_failures: AtomicU32,
+    /// Mask keys sent, and the ones `SendInput` did not take.
+    pub masks: AtomicU32,
+    pub mask_failures: AtomicU32,
     pub reinstalls: AtomicU32,
 }
 
@@ -41,5 +44,7 @@ pub(super) static COUNTERS: Counters = Counters {
     swallowed: AtomicU32::new(0),
     posts: AtomicU32::new(0),
     post_failures: AtomicU32::new(0),
+    masks: AtomicU32::new(0),
+    mask_failures: AtomicU32::new(0),
     reinstalls: AtomicU32::new(0),
 };
