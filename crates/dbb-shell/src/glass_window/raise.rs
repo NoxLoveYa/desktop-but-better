@@ -5,15 +5,17 @@
 //! process, or the foreground process is not in menu mode and the lock is not held, among others. The order of the steps:
 //!
 //! 1. the plain `SetForegroundWindow`, made at once;
-//! 2. when it is refused, join the input state of another thread for the length of one call (`AttachThreadInput`): the
+//! 2. when it is refused over a fullscreen app of another process and the Alt+Tab switcher offers its [`MaskKey`] (opt-in,
+//!    `switcher.in_fullscreen`): one unassigned key (never Alt), then the plain call once more;
+//! 3. when it is still refused, join the input state of another thread for the length of one call (`AttachThreadInput`): the
 //!    thread of the foreground window when another program is in front, then the thread of the **target** (the only
 //!    thread left to join when our own window is in front: its own thread is the one that is refused). The thread of a
 //!    **fullscreen app** is never joined (a kernel anti-cheat may read it as tampering), and neither is the thread of a
 //!    **fullscreen target** (restored frame for a minimised one); `BringWindowToTop` is skipped when it would put the
 //!    target over a fullscreen app in front on the same monitor;
-//! 3. every step is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
+//! 4. every step is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
 //!
-//! Never `SwitchToThisWindow`, never synthetic input, never an attach to a hung thread.
+//! Never `SwitchToThisWindow`, never synthetic input except that one opt-in key, never an attach to a hung thread.
 
 use windows::Win32::{
     Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR},
@@ -103,6 +105,48 @@ pub fn attach_plan(t: &Threads) -> Vec<Join> {
         plan.push(Join::Target(t.target));
     }
     plan
+}
+
+/// The one injected key of a raise, offered by the Alt+Tab switcher only when the owner opted in (`switcher.in_fullscreen`):
+/// a fullscreen app of another process in front refuses `SetForegroundWindow`, and one unassigned key (not Alt) sent just
+/// before the second call is what lets Windows through. The game's anti-cheat sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct MaskKey {
+    /// Key pairs the session may still send; `0`: none.
+    pub left: u8,
+    /// Sends one pair; `true` when both events were taken.
+    pub send: fn() -> bool,
+}
+
+/// One step of a refused plain raise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rung {
+    /// One mask key, then the plain call again (never joins a thread).
+    MaskKey,
+    Attach(Join),
+}
+
+/// The steps after a refused plain call, in order: the mask key first (only with a pair left, and only when a fullscreen
+/// app of another process is in front), then the attaches of [`attach_plan`]. The caller's one retry and the z-order
+/// raise come after these (`apps::focus::zorder::after_first_raise`).
+pub fn rungs(
+    keys_left: u8,
+    front_fullscreen: bool,
+    front_ours: bool,
+    attach: Vec<Join>,
+) -> Vec<Rung> {
+    let mut steps = Vec::with_capacity(attach.len() + 1);
+    if keys_left > 0 && front_fullscreen && !front_ours {
+        steps.push(Rung::MaskKey);
+    }
+    steps.extend(attach.into_iter().map(Rung::Attach));
+    steps
+}
+
+/// A fullscreen app of another process is the foreground window (`fullscreen::is_fullscreen_app`).
+pub fn foreground_other_fullscreen() -> bool {
+    let front = Front::read();
+    front.hwnd != 0 && !front.ours && crate::fullscreen::is_fullscreen_app(front.hwnd)
 }
 
 /// Who is in front.
@@ -215,6 +259,9 @@ pub struct Raise {
     pub front_fullscreen: bool,
     /// The window to raise is a fullscreen app (or comes back as one): its thread was not joined.
     pub target_fullscreen: bool,
+    /// Mask key pairs sent over the fullscreen app in front (0 or 1), and whether the foreground came after it.
+    pub mask_keys: u8,
+    pub after_mask: Option<bool>,
     /// The foreground after the last call.
     pub after: Front,
 }
@@ -238,6 +285,12 @@ impl Raise {
         }
         if self.target_fullscreen {
             s.push_str("; target is a fullscreen app: its thread is not joined");
+        }
+        if let Some(taken) = self.after_mask {
+            s.push_str(&format!(
+                "; mask key sent over the fullscreen app (its anti-cheat sees it); fg after mask: {}",
+                if taken { "taken" } else { "refused" }
+            ));
         }
         for (join, outcome) in &self.attempts {
             let what = match join {
@@ -313,6 +366,13 @@ fn attached_set(h: HWND, other: u32, to_top: bool) -> Outcome {
 
 /// Makes `h` the foreground window, and says how. `attach`: the fallback may join another thread's input state.
 pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
+    acquire_keyed(h, attach, None)
+}
+
+/// [`acquire`] with the switcher's one injected key (`key`): after a refused plain call, over a fullscreen app of another
+/// process, one mask key is sent and the plain call is made once more, before any attach. Needs `attach` (the input that
+/// entitles us is still the last one).
+pub(super) fn acquire_keyed(h: HWND, attach: bool, key: Option<MaskKey>) -> Raise {
     let before = Front::read();
     let (taken, error) = set_foreground(h);
     let mut raise = Raise {
@@ -324,6 +384,8 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
         attach_denied: false,
         front_fullscreen: false,
         target_fullscreen: false,
+        mask_keys: 0,
+        after_mask: None,
         after: before,
     };
     if taken {
@@ -336,42 +398,66 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
     if !attach {
         raise.attach_denied = true;
     } else {
-        // SAFETY: a plain call.
-        let ours = unsafe { GetCurrentThreadId() };
         // Read only now that the plain call was refused: a raise that works pays nothing for it.
         raise.front_fullscreen = !before.ours && crate::fullscreen::is_fullscreen_app(before.hwnd);
         raise.target_fullscreen = crate::fullscreen::is_fullscreen_target(h.0 as isize);
-        let plan = attach_plan(&Threads {
-            ours,
-            front: before.thread,
-            front_hung: hung(HWND(before.hwnd as *mut _)),
-            front_fullscreen: raise.front_fullscreen,
-            target: thread_of(h),
-            target_hung: hung(h),
-            target_fullscreen: raise.target_fullscreen,
-        });
-        let to_top = !covers_fullscreen_front(
-            raise.front_fullscreen,
-            monitor_of(HWND(before.hwnd as *mut _)),
-            monitor_of(h),
-        );
-        for join in plan {
-            let other = match join {
-                Join::Front(t) | Join::Target(t) => t,
-            };
-            let outcome = attached_set(h, other, to_top);
-            raise.attempts.push((join, outcome));
-            if outcome == Outcome::Taken {
-                raise.way = match join {
-                    Join::Front(_) => Way::Attached,
-                    Join::Target(_) => Way::AttachedTarget,
-                };
-                break;
-            }
-        }
+        run_rungs(h, key, &mut raise);
     }
     raise.after = Front::read();
     raise
+}
+
+/// The steps after the refused plain call ([`rungs`]), until one takes the foreground.
+fn run_rungs(h: HWND, key: Option<MaskKey>, raise: &mut Raise) {
+    let before = raise.before;
+    // SAFETY: a plain call.
+    let ours = unsafe { GetCurrentThreadId() };
+    let plan = attach_plan(&Threads {
+        ours,
+        front: before.thread,
+        front_hung: hung(HWND(before.hwnd as *mut _)),
+        front_fullscreen: raise.front_fullscreen,
+        target: thread_of(h),
+        target_hung: hung(h),
+        target_fullscreen: raise.target_fullscreen,
+    });
+    let to_top = !covers_fullscreen_front(
+        raise.front_fullscreen,
+        monitor_of(HWND(before.hwnd as *mut _)),
+        monitor_of(h),
+    );
+    let keys_left = key.map_or(0, |k| k.left);
+    for rung in rungs(keys_left, raise.front_fullscreen, before.ours, plan) {
+        match rung {
+            Rung::MaskKey => {
+                let Some(key) = key else { continue };
+                if !(key.send)() {
+                    continue;
+                }
+                raise.mask_keys = 1;
+                let (taken, _) = set_foreground(h);
+                raise.after_mask = Some(taken);
+                if taken {
+                    raise.way = Way::Plain;
+                    return;
+                }
+            }
+            Rung::Attach(join) => {
+                let other = match join {
+                    Join::Front(t) | Join::Target(t) => t,
+                };
+                let outcome = attached_set(h, other, to_top);
+                raise.attempts.push((join, outcome));
+                if outcome == Outcome::Taken {
+                    raise.way = match join {
+                        Join::Front(_) => Way::Attached,
+                        Join::Target(_) => Way::AttachedTarget,
+                    };
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Brings `h`, a window of **another app** (a launched app's new window, a switcher target), to the front. As
@@ -379,7 +465,13 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
 /// borrow another thread's input state; the caller passes `false` when the user has given input elsewhere since the click
 /// that entitles us (Windows then flashes the taskbar button instead of pulling the app in front of what they type in).
 pub fn raise_foreground(h: HWND, attach: bool) -> Raise {
-    let raise = acquire(h, attach);
+    raise_foreground_keyed(h, attach, None)
+}
+
+/// [`raise_foreground`] for the Alt+Tab switcher's commit, which may send the one mask key over a fullscreen app
+/// ([`MaskKey`]; `None` for every other caller: the dock click and the window list never inject).
+pub fn raise_foreground_keyed(h: HWND, attach: bool, key: Option<MaskKey>) -> Raise {
+    let raise = acquire_keyed(h, attach, key);
     log::debug!(
         "app window {:#x} to the front: {:?} (attach allowed: {attach}): {}",
         h.0 as isize,

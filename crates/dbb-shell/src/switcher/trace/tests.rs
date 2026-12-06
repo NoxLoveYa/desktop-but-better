@@ -77,6 +77,25 @@ fn a_commit_far_from_the_open_is_not_a_tap_time() {
 }
 
 #[test]
+fn the_keys_sent_over_a_fullscreen_app_are_in_the_line_only_when_there_were_some() {
+    let mut t = trace();
+    t.end = Some(End::Cancelled);
+    assert!(!t.line(CloseReason::Content).contains("mask keys"));
+    t.masks = Report {
+        hook: 1,
+        ui: 1,
+        after: Some(true),
+    };
+    let line = t.line(CloseReason::Content);
+    assert!(
+        line.contains(
+            "UI took Open after 4 ms, mask keys over a fullscreen app: 2 (hook 1, ui 1), fg after mask: taken, closed"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_cancel_and_a_nothing_to_do_switch_are_named() {
     let mut t = trace();
     t.end = Some(End::Cancelled);

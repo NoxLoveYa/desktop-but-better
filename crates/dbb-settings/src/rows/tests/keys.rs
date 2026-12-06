@@ -339,6 +339,16 @@ fn the_switcher_rows_say_it_is_experimental_and_off_in_fullscreen_games() {
     assert!(matches!(full.control, Control::Toggle));
     assert!(full.hint.contains("full-screen game"), "{}", full.hint);
     assert!(full.hint.contains("default"), "{}", full.hint);
+    assert!(
+        full.hint.contains("two unassigned key presses (0xE8)"),
+        "{}",
+        full.hint
+    );
+    assert!(
+        full.hint.contains("anti-cheat sees them") && full.hint.contains("not recommended"),
+        "{}",
+        full.hint
+    );
 }
 
 #[test]

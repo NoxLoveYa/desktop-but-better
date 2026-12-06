@@ -277,7 +277,10 @@ impl Host {
             }
             if !self.visible[i] && !self.hidden {
                 let activate = i == 0 && !self.mode.is_pinned();
-                let taken = window.show_popup(activate);
+                let mut taken = window.show_popup(activate);
+                if !taken && activate && self.content.retry_foreground() {
+                    taken = window.activate();
+                }
                 if !taken {
                     log::warn!("popup: the foreground was not given to the popup, not even by joining the foreground thread; keyboard input will not reach it");
                 }

@@ -4,7 +4,8 @@
 //!
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
-//! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`. The switcher's and the
+//! the raise never attaches to a hung thread. Never `SwitchToThisWindow`, never synthetic input, except the Alt+Tab
+//! switcher's one opt-in key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]). The switcher's and the
 //! dock click's activation may be tried once more after it was refused (`retry`); a raise refused to the end brings the
 //! window to the top of the z-order without activating it (`zorder`, `Way::Raised`).
 
@@ -27,7 +28,7 @@ use windows::{
 };
 
 use super::Hwnd;
-pub use crate::glass_window::Way;
+pub use crate::glass_window::{MaskKey, Way};
 
 /// Why the caller may take the foreground now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +303,10 @@ pub struct Activated {
     /// What each step did (the foreground before and after, why a call was refused, the attaches); empty when nothing
     /// was called.
     pub detail: String,
+    /// Mask key pairs the raise sent over a fullscreen app (the switcher's opt-in; 0 or 1), and whether the foreground
+    /// came after it.
+    pub mask_keys: u8,
+    pub after_mask: Option<bool>,
 }
 
 impl Activated {
@@ -310,6 +315,8 @@ impl Activated {
         Activated {
             way,
             detail: String::new(),
+            mask_keys: 0,
+            after_mask: None,
         }
     }
 }
@@ -318,6 +325,18 @@ impl Activated {
 /// one-shot timer ([`on_retry_timer`]): the Alt+Tab switcher asks for it, because the overlay that held the foreground is
 /// gone by then, and the dock click does (`launch::activate`); only while the user gives no other input meanwhile.
 pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
+    bring_to_front_keyed(h, e, retry, None)
+}
+
+/// [`bring_to_front_with`] for the Alt+Tab switcher: `key` is its one injected key over a fullscreen app (`None`: the dock
+/// click, the window list and the menus never inject). The order of a refused activation: the plain call, the mask key
+/// and the plain call again, the attach to the target's thread, the one retry (without a key), the z-order raise.
+pub fn bring_to_front_keyed(
+    h: Hwnd,
+    e: Entitlement,
+    retry: bool,
+    key: Option<MaskKey>,
+) -> Activated {
     let facts = read_facts(h, e);
     let Some(plan) = plan(&facts) else {
         let way = if facts.live.usable() {
@@ -334,7 +353,8 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
             grant(h);
         }
     }
-    let raise = crate::glass_window::raise_foreground(hwnd(plan.foreground_to), plan.attach);
+    let raise =
+        crate::glass_window::raise_foreground_keyed(hwnd(plan.foreground_to), plan.attach, key);
     let mut way = raise.way;
     let mut detail = raise.describe();
     let next = zorder::after_first_raise(way, retry, plan.grant);
@@ -358,7 +378,12 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
         detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
     }
     log::debug!("activate {h:#x}: {way:?} ({plan:?}, {e:?})");
-    Activated { way, detail }
+    Activated {
+        way,
+        detail,
+        mask_keys: raise.mask_keys,
+        after_mask: raise.after_mask,
+    }
 }
 
 pub use retry::on_timer as on_retry_timer;

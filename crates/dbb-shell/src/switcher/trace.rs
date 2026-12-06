@@ -1,6 +1,7 @@
 //! The one log line of an Alt+Tab session: what a failed quick tap leaves in `dbb-shell.log` (`docs/window-switching.md`
 //! 3.5). Pure: the overlay fills a [`Trace`] while the session runs and logs [`Trace::line`] when it closes.
 
+use super::fgkey::Report;
 use super::overlay::Activation;
 use crate::apps::{focus::Way, Hwnd};
 use crate::popup::CloseReason;
@@ -36,6 +37,8 @@ pub struct Trace {
     pub end: Option<End>,
     /// What each step of the raise did (`glass_window::Raise::describe`, plus the retry); empty when nothing was raised.
     pub raise: String,
+    /// The keys sent over a fullscreen app and what followed (`switcher.in_fullscreen`).
+    pub masks: Report,
 }
 
 impl Trace {
@@ -75,8 +78,12 @@ impl Trace {
             .map_or("no Alt release from the hook".to_string(), |ms| {
                 format!("Alt released {ms} ms after Tab")
             });
+        let masks = self
+            .masks
+            .line()
+            .map_or(String::new(), |m| format!(", {m}"));
         format!(
-            "switcher: session {} {end}; front {:#x}, {} windows, glass {}, {tap}, UI took Open after {} ms, closed ({reason:?})",
+            "switcher: session {} {end}; front {:#x}, {} windows, glass {}, {tap}, UI took Open after {} ms{masks}, closed ({reason:?})",
             self.id,
             self.front,
             self.windows,

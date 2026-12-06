@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
 
+use super::fgkey;
 use super::keys::Cmd;
 use super::session::{Input, Outcome, Session};
 use super::trace::{End, Trace};
@@ -92,8 +93,14 @@ fn take_list() -> Option<Vec<SwitchEntry>> {
 /// What the overlay does outside itself; the tests put their own.
 #[derive(Clone, Copy)]
 pub struct Hooks {
-    /// Brings a window to the front; how it went, step by step.
-    pub activate: fn(Hwnd, Entitlement) -> Activated,
+    /// Brings a window to the front; how it went, step by step. The last argument: the mask key pairs the raise may send
+    /// over a fullscreen app (`fgkey`).
+    pub activate: fn(Hwnd, Entitlement, u8) -> Activated,
+    /// `switcher.in_fullscreen` is on: keys may go over a fullscreen app.
+    pub keys_allowed: fn() -> bool,
+    /// At open, the foreground was refused: sends one mask key over a fullscreen app of another process when `left`
+    /// allows it. `true`: sent.
+    pub open_key: fn(u8) -> bool,
     /// Asks a window to close.
     pub close: fn(Hwnd),
     /// The session is over (the hook's `ended`).
@@ -108,6 +115,8 @@ impl Hooks {
     pub fn real() -> Self {
         Self {
             activate: bring_to_front,
+            keys_allowed: fgkey::allowed,
+            open_key: fgkey::send_at_open,
             close: crate::apps::focus::close,
             end: super::end,
             shift_down: popup::shift_down,
@@ -116,9 +125,10 @@ impl Hooks {
     }
 }
 
-/// The switch itself: a refused raise is tried once more from a one-shot timer, after the overlay is gone.
-fn bring_to_front(hwnd: Hwnd, how: Entitlement) -> Activated {
-    crate::apps::focus::bring_to_front_with(hwnd, how, true)
+/// The switch itself: a refused raise is tried once more from a one-shot timer, after the overlay is gone. Over a fullscreen
+/// app it may send the mask key first (`left` pairs, `fgkey`).
+fn bring_to_front(hwnd: Hwnd, how: Entitlement, left: u8) -> Activated {
+    crate::apps::focus::bring_to_front_keyed(hwnd, how, true, fgkey::mask_key(left))
 }
 
 /// How a switch to a window is made.
@@ -182,6 +192,10 @@ pub struct Overlay {
     mouse: Pointer,
     /// The popup got the foreground.
     fg_taken: bool,
+    /// Mask key pairs the UI sent over a fullscreen app in this session (open and commit), and whether the foreground
+    /// came after the last one.
+    ui_keys: u8,
+    after_mask: Option<bool>,
     /// The switch was made: the host must not give the foreground back.
     gives_foreground: bool,
     thumbs: Thumbs,
@@ -229,6 +243,8 @@ impl Overlay {
             rest: Some(params.cursor),
             mouse: Pointer::default(),
             fg_taken: true,
+            ui_keys: 0,
+            after_mask: None,
             gives_foreground: false,
             thumbs: Thumbs::new(),
             live: 0,
@@ -273,15 +289,24 @@ impl Overlay {
         let found = self.entries.iter().position(|e| e.hwnd == hwnd);
         let minimized = found.is_some_and(|i| self.entries[i].minimized);
         let how = activation(hwnd, self.session.origin_front(), minimized, self.fg_taken);
+        let left = fgkey::keys_left((self.hooks.keys_allowed)(), self.ui_keys);
         let activated = match how {
             Activation::Nothing => None,
             Activation::Held => {
                 // Still set: `closed` takes it, after this switch. The retry measures the user's other input from it.
                 let commit = COMMIT_TICK.with(Cell::get);
-                Some((self.hooks.activate)(hwnd, Entitlement::Switch { commit }))
+                Some((self.hooks.activate)(
+                    hwnd,
+                    Entitlement::Switch { commit },
+                    left,
+                ))
             }
-            Activation::Click => Some((self.hooks.activate)(hwnd, Entitlement::click_now())),
+            Activation::Click => Some((self.hooks.activate)(hwnd, Entitlement::click_now(), left)),
         };
+        if let Some(a) = &activated {
+            self.ui_keys += a.mask_keys;
+            self.after_mask = a.after_mask.or(self.after_mask);
+        }
         self.gives_foreground = activated.is_some();
         let way = activated.as_ref().map(|a| a.way);
         self.trace.raise = activated.map(|a| a.detail).unwrap_or_default();
@@ -404,6 +429,11 @@ impl Content for Overlay {
         // Whatever ended it (a switch, Esc, a click outside, focus lost): the hook's machine goes back to idle.
         (self.hooks.end)(self.id);
         self.trace.shown = self.session.shown();
+        self.trace.masks = fgkey::Report {
+            hook: u8::from(super::fullscreen_mask_in(self.id)),
+            ui: self.ui_keys,
+            after: self.after_mask,
+        };
         self.trace.commit_tick = COMMIT_TICK.with(Cell::take);
         log::info!("{}", self.trace.line(reason));
     }
@@ -424,8 +454,18 @@ impl Content for Overlay {
         true
     }
 
+    fn retry_foreground(&mut self) -> bool {
+        let left = fgkey::keys_left((self.hooks.keys_allowed)(), self.ui_keys);
+        let sent = (self.hooks.open_key)(left);
+        self.ui_keys += u8::from(sent);
+        sent
+    }
+
     fn foreground_result(&mut self, taken: bool) {
         self.fg_taken = taken;
+        if self.ui_keys > 0 {
+            self.after_mask = Some(taken);
+        }
         if !taken {
             let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
             crate::trace::count("switch-fg-refused", n);
