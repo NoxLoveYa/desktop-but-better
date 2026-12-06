@@ -324,8 +324,6 @@ pub struct Settings {
     pub accent: Accent,
     pub switcher: Switcher,
     pub monitors: Monitors,
-    /// Which settings window opens. Machine-local, never in presets.
-    pub settings_app: SettingsApp,
     /// Stored by the guard in `Run`, mirrored here.
     pub start_at_signin: bool,
 }

@@ -8,15 +8,13 @@ use crate::{
     pins,
     rows::Value,
 };
-use dbb_win::comp::GlassLook;
 use dbb_win::window::hwnd_of;
 use winit::window::{ResizeDirection, Theme};
 
 use crate::gfx::glass_look;
 use crate::os::{self, DbbJob, DbbOutcome};
-use crate::ui::{theme, Action, Edge, Status, WINDOW_RADIUS};
+use crate::ui::{Action, Edge, Status};
 
-use super::running::glass_inputs;
 use super::{Running, UserEvent, WRITE_DELAY};
 
 /// With edits waiting, does a reload write them now? Yes when no write is planned or the planned one is due; a write
@@ -91,11 +89,6 @@ impl Running {
             Action::OpenSettingsFile => self.open_settings_file(),
             Action::OpenCredits => {
                 if let Some(Err(e)) = self.env.credits.as_deref().map(os::open_path) {
-                    self.set_status(e, true);
-                }
-            }
-            Action::OpenOtherApp => {
-                if let Err(e) = os::open_other(self.flavor) {
                     self.set_status(e, true);
                 }
             }
@@ -236,13 +229,11 @@ impl Running {
     pub(super) fn apply_look(&mut self) {
         let dark = is_dark(self.model.settings.glass.scheme, self.sys.dark_theme);
         let appearance = self.model.settings.glass.appearance;
-        let glass_changed = self.refresh_glass(dark);
-        if (dark, appearance) == self.applied && !glass_changed {
+        if (dark, appearance) == self.applied {
             return;
         }
         self.applied = (dark, appearance);
-        let look = self.sprite_look(dark, appearance);
-        self.gfx.set_look(&look, dark);
+        self.gfx.set_look(&glass_look(appearance, !dark), dark);
         self.window
             .set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
         self.ctx.set_theme(if dark {
@@ -251,39 +242,6 @@ impl Running {
             egui::Theme::Light
         });
         self.window.request_redraw();
-    }
-
-    /// The glass app follows the whole `glass.*` look and `accent.*`. `true` when either changed.
-    fn refresh_glass(&mut self, dark: bool) -> bool {
-        let inputs = glass_inputs(
-            &self.model.settings,
-            dark,
-            self.system.as_ref(),
-            self.sys.advanced_effects,
-        );
-        let Some(glass) = self.glass.as_mut() else {
-            return false;
-        };
-        let changed = glass.set_look(inputs.look) | glass.set_accent(inputs.accent);
-        if changed {
-            theme::install_glass(&self.ctx, inputs.accent.color, inputs.accent.highlights);
-        }
-        changed
-    }
-
-    /// The window body's sprite: the classic window's from `glass.appearance` and the scheme; the glass app's from the full
-    /// look, made for the window's size now (the blur follows the shorter side).
-    pub(super) fn sprite_look(&self, dark: bool, appearance: f32) -> GlassLook {
-        let Some(glass) = &self.glass else {
-            return glass_look(appearance, !dark);
-        };
-        let size = self.window.inner_size();
-        let scale = self.window.scale_factor() as f32;
-        glass.look().sprite(
-            [size.width.max(1) as f32, size.height.max(1) as f32],
-            WINDOW_RADIUS * scale,
-            (96.0 * scale).round().max(1.0) as u32,
-        )
     }
 
     fn open_settings_file(&mut self) {

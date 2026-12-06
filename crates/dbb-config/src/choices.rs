@@ -106,16 +106,6 @@ choice_enum! {
 }
 
 choice_enum! {
-    /// `settings_app`: which settings window the shell opens (`docs/settings-glass.md` 3).
-    SettingsApp {
-        /// `dbb-settings.exe` (default).
-        Classic => "classic",
-        /// `dbb-settings-glass.exe`.
-        Glass => "glass",
-    } default Classic
-}
-
-choice_enum! {
     /// `monitors`: which monitors get a top bar.
     Monitors {
         All => "all",

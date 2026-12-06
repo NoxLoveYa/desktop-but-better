@@ -7,7 +7,6 @@ pub mod pages;
 pub mod presets;
 pub mod scrollbar;
 pub mod shadow;
-pub mod skin;
 pub mod theme;
 pub mod widgets;
 
@@ -64,8 +63,6 @@ pub enum Action {
     OpenLogs,
     OpenSettingsFile,
     OpenCredits,
-    /// "Open the other settings window": starts the sibling exe on the Advanced page.
-    OpenOtherApp,
     RestoreTaskbar,
     ResetSettings,
     /// The Presets page asked for something (apply, copy, paste, save, rename, delete, undo).
@@ -194,16 +191,22 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
     // The glass window has no margin: its shadow is a window of its own behind it.
     let full = ui.max_rect();
     let radius = if glass { WINDOW_RADIUS as u8 } else { 0 };
-    skin::begin(ui.ctx());
     if glass {
-        skin::fill(ui, pal, full, CornerRadius::same(radius), skin::Role::Body);
+        ui.painter()
+            .rect_filled(full, CornerRadius::same(radius), pal.veil);
     } else {
         ui.painter().rect_filled(full, CornerRadius::ZERO, pal.page);
     }
     let side = Rect::from_min_max(full.min, egui::pos2(full.min.x + SIDEBAR_W, full.max.y));
     let main = Rect::from_min_max(egui::pos2(side.max.x, full.min.y), full.max);
-    let geom = SideGeom::new(pal, full, side, radius);
-    skin::fill(ui, pal, geom.plate, geom.radius, skin::Role::Sidebar);
+    let side_radius = CornerRadius {
+        nw: radius,
+        sw: radius,
+        ne: 0,
+        se: 0,
+    };
+    ui.painter()
+        .rect_filled(side, side_radius, pal.sidebar_fill);
 
     // The drag strip goes first: whatever is drawn over it later takes the pointer first.
     if glass {
@@ -220,8 +223,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>
         }
     }
 
-    let mut side_ui = ui.new_child(UiBuilder::new().max_rect(geom.content));
-    sidebar(&mut side_ui, state, pal, &geom, out);
+    let mut side_ui = ui.new_child(UiBuilder::new().max_rect(side.shrink2(egui::vec2(8.0, 0.0))));
+    sidebar(&mut side_ui, state, pal, out);
 
     scrolling_page(ui, state, view, out, full, main);
 
@@ -311,8 +314,7 @@ fn window_buttons(ui: &mut Ui, full: Rect, pal: &Palette, out: &mut Vec<Action>)
             } else {
                 pal.hover
             };
-            ui.painter()
-                .rect_filled(rect, skin::radius(pal, 6, 9), fill);
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
         }
         icons::paint(
             ui,
@@ -400,60 +402,16 @@ fn resize_edges(ui: &mut Ui, full: Rect, out: &mut Vec<Action>) {
     }
 }
 
-/// Where the sidebar's plate is and how its content sits in it. Classic: the plate is the window's left strip, rounded at
-/// the window's corners. Glass: a floating plate inset 8 from the window edge (`docs/settings-glass.md` 5.2).
-struct SideGeom {
-    plate: Rect,
-    radius: CornerRadius,
-    /// The rect the title and the rows are laid out in.
-    content: Rect,
-    /// The title's left-centre, from the content's top-left.
-    title: egui::Vec2,
-    /// The first row's top, from the content's top.
-    rows_top: f32,
-}
-
-impl SideGeom {
-    fn new(pal: &Palette, full: Rect, side: Rect, window_radius: u8) -> Self {
-        if pal.surface == theme::Surface::Glass {
-            let plate = Rect::from_min_max(
-                full.min + egui::vec2(8.0, 8.0),
-                egui::pos2(side.max.x, full.max.y - 8.0),
-            );
-            Self {
-                plate,
-                radius: CornerRadius::same(12),
-                content: plate.shrink(6.0),
-                title: egui::vec2(8.0, 22.0),
-                rows_top: 50.0,
-            }
-        } else {
-            Self {
-                plate: side,
-                radius: CornerRadius {
-                    nw: window_radius,
-                    sw: window_radius,
-                    ne: 0,
-                    se: 0,
-                },
-                content: side.shrink2(egui::vec2(8.0, 0.0)),
-                title: egui::vec2(10.0, 28.0),
-                rows_top: 56.0,
-            }
-        }
-    }
-}
-
-fn sidebar(ui: &mut Ui, state: &UiState, pal: &Palette, geom: &SideGeom, out: &mut Vec<Action>) {
+fn sidebar(ui: &mut Ui, state: &UiState, pal: &Palette, out: &mut Vec<Action>) {
     let origin = ui.max_rect().min;
     ui.painter().text(
-        origin + geom.title,
+        egui::pos2(origin.x + 10.0, origin.y + 28.0),
         Align2::LEFT_CENTER,
         "dbb settings",
         theme::bold(14.0),
         pal.text,
     );
-    ui.add_space(geom.rows_top);
+    ui.add_space(56.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     for page in Page::ALL {
         let (rect, response) =
@@ -466,18 +424,17 @@ fn sidebar(ui: &mut Ui, state: &UiState, pal: &Palette, geom: &SideGeom, out: &m
         } else {
             Color32::TRANSPARENT
         };
-        let row_radius = skin::radius(pal, 8, 9);
-        ui.painter().rect_filled(rect, row_radius, fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
         if response.has_focus() && !selected {
             ui.painter().rect_stroke(
                 rect,
-                row_radius,
+                CornerRadius::same(8),
                 Stroke::new(1.5, pal.accent),
                 egui::StrokeKind::Inside,
             );
         }
         let ink = if selected {
-            pal.selected_text
+            pal.text
         } else {
             pal.text.gamma_multiply(0.82)
         };

@@ -7,7 +7,6 @@ use egui::{
     Area, CornerRadius, CursorIcon, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui,
 };
 
-use super::skin::{self, Role};
 use super::theme::{self, Palette};
 use super::{icons, shadow, POPUP_EDGE};
 
@@ -284,13 +283,8 @@ impl Dropdown<'_> {
         let (popup, _) = ui.allocate_exact_size(size, Sense::hover());
         let strength = if pal.dark { 0.5 } else { 0.22 };
         shadow::paint(ui.painter(), popup, f32::from(POPUP_RADIUS), 16.0, strength);
-        skin::fill(
-            ui,
-            pal,
-            popup,
-            CornerRadius::same(POPUP_RADIUS),
-            Role::Popup,
-        );
+        ui.painter()
+            .rect_filled(popup, CornerRadius::same(POPUP_RADIUS), pal.menu_fill);
         ui.painter().rect_stroke(
             popup,
             CornerRadius::same(POPUP_RADIUS),

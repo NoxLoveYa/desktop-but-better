@@ -2,7 +2,7 @@
 //! window (found by its class) and exits. `--page <name>` rides in the message, so "Dock settings…" lands on the Dock
 //! page of the window that is already open.
 
-use crate::{page::Page, Flavor};
+use crate::page::Page;
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -15,17 +15,21 @@ use windows::{
     },
 };
 
+use crate::gfx::CLASS_NAME;
+
 /// Posted to the first window: `wParam` is the page index plus one, or 0 for "just come to the front".
 pub const WM_SHOW_PAGE: u32 = WM_APP + 0x51;
 
 /// True for the first instance. The mutex lives until the process ends. When the mutex cannot be made the answer is also
 /// true: two windows are better than none.
-pub fn claim(flavor: Flavor) -> bool {
-    let name = wide(flavor.mutex());
-    // SAFETY: plain calls; `name` is NUL-terminated and outlives the call; the handle is either closed here or kept
-    // (leaked) for the life of the process.
+pub fn claim() -> bool {
+    // SAFETY: plain calls; the handle is either closed here or kept (leaked) for the life of the process.
     unsafe {
-        match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+        match CreateMutexW(
+            None,
+            false,
+            windows::core::w!("Local\\desktop-but-better.settings"),
+        ) {
             Ok(handle) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
                     let _ = CloseHandle(handle);
@@ -49,10 +53,10 @@ const FIRST_WINDOW_STEP: std::time::Duration = std::time::Duration::from_millis(
 
 /// [`activate_first`], waiting a little for a first instance that is still opening its window, so the page of a second
 /// launch (`--page dock`) is not lost. This short-lived process has nothing else to do. Logs when it gave up.
-pub fn activate_first_waiting(flavor: Flavor, page: Option<Page>) -> bool {
+pub fn activate_first_waiting(page: Option<Page>) -> bool {
     let started = std::time::Instant::now();
     loop {
-        if activate_first(flavor, page) {
+        if activate_first(page) {
             return true;
         }
         if started.elapsed() >= FIRST_WINDOW_WAIT {
@@ -65,8 +69,11 @@ pub fn activate_first_waiting(flavor: Flavor, page: Option<Page>) -> bool {
 
 /// Brings the first instance's window to the front and, with `page`, on that page. False when no such window exists
 /// (the first instance is still starting up).
-pub fn activate_first(flavor: Flavor, page: Option<Page>) -> bool {
-    let class = wide(flavor.class_name());
+pub fn activate_first(page: Option<Page>) -> bool {
+    let class: Vec<u16> = CLASS_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: `class` is NUL-terminated and outlives the call; the window belongs to another process and every call
     // below tolerates a window that has gone away.
     unsafe {
@@ -81,9 +88,4 @@ pub fn activate_first(flavor: Flavor, page: Option<Page>) -> bool {
         let _ = SetForegroundWindow(hwnd);
         true
     }
-}
-
-/// `s` as a NUL-terminated UTF-16 string.
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }

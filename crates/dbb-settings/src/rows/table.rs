@@ -43,7 +43,6 @@ const MULTI_WINDOW_CLICKS: &[ChoiceOpt] = &[
     opt("list", "Shows its windows"),
     opt("recent", "Brings the last one forward"),
 ];
-const SETTINGS_APPS: &[ChoiceOpt] = &[opt("classic", "Classic"), opt("glass", "Glass")];
 const ACCENT_COLORS: &[(&str, &str)] = &[("default", "dbb blue"), ("system", "Windows accent")];
 const DATE_FORMATS: &[(&str, &str)] = &[
     ("ddd d MMM", "Fri 4 Dec"),
@@ -310,6 +309,4 @@ pub const ROWS: &[Row] = &[
         px(range::DOCK_LABEL_OFFSET_PX),
     )),
     row(Page::Dock, "Clicks", "dock.multi_window_click", "Clicking an app with several windows", "", Control::Choice(MULTI_WINDOW_CLICKS)),
-    // Advanced (the other cards of the page are drawn by hand)
-    row(Page::Advanced, "Settings window", "settings_app", "Settings window", "Used the next time Settings opens.", Control::Choice(SETTINGS_APPS)),
 ];

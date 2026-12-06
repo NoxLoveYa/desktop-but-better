@@ -1,14 +1,6 @@
 use super::*;
 
 #[test]
-fn the_other_exe_is_the_sibling_flavor_in_the_same_folder() {
-    let classic = Path::new(r"C:\dbb\dbb-settings.exe");
-    let glass = Path::new(r"C:\dbb\dbb-settings-glass.exe");
-    assert_eq!(other_exe(classic, Flavor::Classic), glass);
-    assert_eq!(other_exe(glass, Flavor::Glass), classic);
-}
-
-#[test]
 fn exit_code_0_is_done_for_every_job() {
     for job in [
         DbbJob::Restore,

@@ -1,8 +1,7 @@
 use super::open::window_refs;
-use super::pick::{apply_edit, choose_settings_exe, settings_exe, Ctx, Edit, Outcome};
+use super::pick::{apply_edit, settings_exe, Ctx, Edit, Outcome};
 use super::*;
 use crate::apps::{AppId, AppInfo};
-use dbb_config::SettingsApp;
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -199,38 +198,11 @@ fn edits_change_only_their_key() {
 
 #[test]
 fn the_settings_exe_sits_next_to_the_shell() {
-    let shell = Path::new(r"C:\dbb\dbb-shell.exe");
     assert_eq!(
-        settings_exe(shell, SettingsApp::Classic),
+        settings_exe(Path::new(r"C:\dbb\dbb-shell.exe")),
         PathBuf::from(r"C:\dbb\dbb-settings.exe")
     );
-    assert_eq!(
-        settings_exe(shell, SettingsApp::Glass),
-        PathBuf::from(r"C:\dbb\dbb-settings-glass.exe")
-    );
     assert_eq!(Page::Dock.arg(), "dock");
-}
-
-#[test]
-fn the_glass_exe_is_used_when_it_is_there_and_the_classic_one_when_it_is_missing() {
-    let shell = Path::new(r"C:\dbb\dbb-shell.exe");
-    let classic = PathBuf::from(r"C:\dbb\dbb-settings.exe");
-    let glass = PathBuf::from(r"C:\dbb\dbb-settings-glass.exe");
-    // Glass asked and present.
-    assert_eq!(
-        choose_settings_exe(shell, SettingsApp::Glass, |_| true),
-        (glass.clone(), false)
-    );
-    // Glass asked and missing: classic, flagged for the log.
-    assert_eq!(
-        choose_settings_exe(shell, SettingsApp::Glass, |p| p == classic),
-        (classic.clone(), true)
-    );
-    // Classic asked: never looks for the glass exe, never falls back.
-    assert_eq!(
-        choose_settings_exe(shell, SettingsApp::Classic, |p| p == glass),
-        (classic, false)
-    );
 }
 
 #[test]

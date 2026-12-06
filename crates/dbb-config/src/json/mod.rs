@@ -49,7 +49,6 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
 
     let mut r = Reader::root(root, &mut w);
     let monitors = r.choice("monitors");
-    let settings_app = r.choice("settings_app");
     let start_at_signin = r.flag("start_at_signin", false);
 
     let settings = Settings {
@@ -61,7 +60,6 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         accent,
         switcher,
         monitors,
-        settings_app,
         start_at_signin,
     };
     Ok(Parsed {

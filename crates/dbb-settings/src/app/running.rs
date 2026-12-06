@@ -7,7 +7,7 @@ use crate::{
     model::{is_dark, Model},
     page::Page,
 };
-use dbb_config::Settings;
+use dbb_config::{GlassMode, Settings};
 use dbb_win::comp::{SystemEvent, SystemSnapshot, SystemWatch};
 use winit::{
     dpi::PhysicalPosition,
@@ -16,17 +16,16 @@ use winit::{
     window::Window,
 };
 
-use crate::gfx::{self, glass_look, Gfx, Opened};
-use crate::glass::{ink::Accent, look::Look, Glass, Inputs};
-use crate::ui::{theme, Env, Status, UiState};
-use crate::{os, wallpaper, watch, Flavor};
+use crate::gfx::{self, glass_look, Gfx, Opened, Painted};
+use crate::preview::{self, Preview};
+use crate::ui::{self, theme, Env, Status, UiState, View};
+use crate::{os, wallpaper, watch};
 
 use super::{Running, UserEvent, RELOAD_DELAY};
 
 impl Running {
     pub(super) fn new(
         el: &ActiveEventLoop,
-        flavor: Flavor,
         proxy: &EventLoopProxy<UserEvent>,
         page: Page,
         secondary: bool,
@@ -43,31 +42,24 @@ impl Running {
         let appearance = settings.glass.appearance;
         let position = start_position(secondary);
         let Opened { window, mut gfx } =
-            gfx::open(el, flavor, &glass_look(appearance, !dark), dark, position)?;
+            gfx::open(el, &glass_look(appearance, !dark), dark, position)?;
         if !sys.advanced_effects {
             gfx.set_tint(true);
         }
 
-        // The opaque fallback of the glass app looks like the classic window: the glass skin needs the glass.
-        let skin = if gfx.is_glass() {
-            flavor
-        } else {
-            Flavor::Classic
-        };
-        let (ctx, state, mut renderer) = create_egui(&window, &gfx, skin, dark);
-        let glass = (skin == Flavor::Glass).then(|| {
-            let inputs = glass_inputs(&settings, dark, system.as_ref(), sys.advanced_effects);
-            theme::install_glass(&ctx, inputs.accent.color, inputs.accent.highlights);
-            Glass::new(&window, &gfx.dev.gpu, &mut renderer, proxy, inputs)
-        });
+        let (ctx, state, renderer) = create_egui(&window, &gfx, dark);
 
-        let env = make_env(path.clone(), gfx.is_glass());
+        let env = Env {
+            logs_dir: dbb_config::settings_dir().map(|d| d.join("logs")),
+            settings_file: path.clone(),
+            credits: os::find_credits(),
+            glass: gfx.is_glass(),
+            picking: false,
+        };
         watch::spawn(proxy.clone());
         let desktop_watch = watch_desktop(proxy);
         window.request_redraw();
         let mut me = Self {
-            flavor,
-            glass,
             window,
             gfx,
             ctx,
@@ -94,24 +86,14 @@ impl Running {
             repaint_at: None,
             dbb_busy: false,
         };
-        me.start(page, dark);
-        Ok(me)
-    }
-
-    /// What the first frame needs besides the fields: the glass app's sprite, made for the real size and scale of the
-    /// window (which `gfx::open` did not know), and the data of the page that opens first.
-    fn start(&mut self, page: Page, dark: bool) {
-        if self.glass.is_some() {
-            let look = self.sprite_look(dark, self.applied.1);
-            self.gfx.set_look(&look, dark);
-        }
         if page == Page::Appearance {
-            self.wanted.request();
-            self.start_wallpaper();
+            me.wanted.request();
+            me.start_wallpaper();
         }
         if page == Page::Presets {
-            self.reload_presets();
+            me.reload_presets();
         }
+        Ok(me)
     }
 
     /// Starts the wallpaper snapshot when one is due and the Appearance page is shown.
@@ -180,9 +162,6 @@ impl Running {
             UserEvent::System(SystemEvent::AdvancedEffects(on)) => {
                 self.sys.advanced_effects = on;
                 self.gfx.set_tint(!on);
-                if let Some(glass) = self.glass.as_mut() {
-                    glass.set_effects(on);
-                }
                 self.window.request_redraw();
             }
             UserEvent::System(SystemEvent::ColorValues) => {
@@ -220,18 +199,6 @@ impl Running {
                 self.wanted.changed(Instant::now());
                 self.start_wallpaper();
             }
-            UserEvent::Window(msg) => {
-                // Option B follows the window by itself; P5's refraction pauses its source on `paused`.
-                if let Some(glass) = self.glass.as_mut() {
-                    if glass.facts.apply(msg) {
-                        log::debug!(
-                            "glass window {:?}: paused = {}",
-                            glass.facts,
-                            glass.facts.paused()
-                        );
-                    }
-                }
-            }
             UserEvent::Wallpaper(picture) => {
                 self.wanted.finished();
                 self.start_wallpaper();
@@ -244,6 +211,36 @@ impl Running {
                 }
             }
         }
+    }
+
+    /// The preview strip as a texture, drawn again only when the look, the size or the backdrop changed. `None` off the
+    /// Appearance page (nothing is drawn there) and when the strip cannot be drawn.
+    fn update_preview(&mut self, window_px: [u32; 2]) -> Option<egui::TextureId> {
+        if self.ui.page != Page::Appearance {
+            return None;
+        }
+        let g = &self.model.settings.glass;
+        let look = preview::Look {
+            appearance: g.appearance,
+            opacity: g.opacity,
+            edge_dark: g.edge_dark,
+            blur: g.blur,
+            refraction: g.refraction,
+            light: !self.applied.0,
+            refracting: g.mode == GlassMode::Refraction,
+        };
+        let ppp = self.window.scale_factor() as f32;
+        let logical = ui::preview_size(window_px[0] as f32 / ppp);
+        let picture = &self.picture;
+        let gpu = &self.gfx.dev.gpu;
+        let preview = self.preview.get_or_insert_with(|| {
+            let mut p = Preview::new(gpu);
+            if let Some(pic) = picture {
+                p.set_picture(pic.clone());
+            }
+            p
+        });
+        preview.update(gpu, &mut self.renderer, logical, ppp, look)
     }
 
     /// The deadlines that have come are served; the next one is returned.
@@ -272,6 +269,74 @@ impl Running {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    fn render(&mut self) {
+        let size = self.window.inner_size();
+        // Minimised: the window has a 0 client size or the 160 x 28 caption of the taskbar (egui's layout asserts on it
+        // in debug builds).
+        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
+            return;
+        }
+        self.repaint_at = None;
+        let pal = theme::palette(self.applied.0);
+        let preview = self.update_preview([size.width, size.height]);
+        let raw = self.state.take_egui_input(&self.window);
+        let mut actions = Vec::new();
+        let full = {
+            let view = View {
+                settings: &self.model.settings,
+                pal,
+                status: self.status.as_ref(),
+                env: &self.env,
+                preview,
+            };
+            let ui_state = &mut self.ui;
+            self.ctx
+                .run_ui(raw, |ui| ui::show(ui, ui_state, &view, &mut actions))
+        };
+        self.state
+            .handle_platform_output(&self.window, full.platform_output);
+
+        let mut again = false;
+        match full
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+        {
+            Some(d) if d.is_zero() => again = true,
+            Some(d) if d < Duration::from_secs(3600) => self.repaint_at = Some(Instant::now() + d),
+            _ => {}
+        }
+        let jobs = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        let clear = if self.gfx.is_glass() {
+            wgpu::Color::TRANSPARENT
+        } else {
+            let c = pal.page;
+            wgpu::Color {
+                r: f64::from(c.r()) / 255.0,
+                g: f64::from(c.g()) / 255.0,
+                b: f64::from(c.b()) / 255.0,
+                a: 1.0,
+            }
+        };
+        if self.gfx.paint(
+            &mut self.renderer,
+            &jobs,
+            full.textures_delta,
+            full.pixels_per_point,
+            clear,
+        ) == Painted::Again
+        {
+            again = true;
+        }
+        again |= !actions.is_empty();
+        for action in actions {
+            self.perform(action);
+        }
+        if again {
+            self.window.request_redraw();
+        }
     }
 }
 
@@ -302,31 +367,6 @@ fn load_settings(path: Option<&std::path::Path>) -> (Settings, Vec<String>, Opti
         }
     };
     (settings, warnings, status)
-}
-
-/// What the glass app draws from `settings` in the scheme `dark`; `system` gives the Windows accent, `effects` says
-/// whether Windows' transparency effects are on.
-pub(super) fn glass_inputs(
-    settings: &Settings,
-    dark: bool,
-    system: Option<&SystemWatch>,
-    effects: bool,
-) -> Inputs {
-    Inputs {
-        look: Look::of(&settings.glass, dark),
-        accent: Accent::resolve(&settings.accent, system.and_then(SystemWatch::accent)),
-        effects,
-    }
-}
-
-fn make_env(settings_file: Option<std::path::PathBuf>, glass: bool) -> Env {
-    Env {
-        logs_dir: dbb_config::settings_dir().map(|d| d.join("logs")),
-        settings_file,
-        credits: os::find_credits(),
-        glass,
-        picking: false,
-    }
 }
 
 /// Watches the Windows theme and transparency settings; their state now.
@@ -370,11 +410,10 @@ fn start_position(secondary: bool) -> Option<PhysicalPosition<i32>> {
 fn create_egui(
     window: &Window,
     gfx: &Gfx,
-    flavor: Flavor,
     dark: bool,
 ) -> (egui::Context, egui_winit::State, egui_wgpu::Renderer) {
     let ctx = egui::Context::default();
-    theme::install(&ctx, flavor);
+    theme::install(&ctx);
     ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {

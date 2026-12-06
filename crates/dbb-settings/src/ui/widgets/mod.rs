@@ -11,7 +11,6 @@ use egui::{
 
 use self::slider::slider;
 use super::dropdown::{self, Item};
-use super::skin::{self, Role};
 use super::theme::{self, Palette};
 use super::{Action, UiState};
 
@@ -22,8 +21,6 @@ const MIN_ROW_H: f32 = 40.0;
 pub const CARD_PAD_X: f32 = 14.0;
 /// Radius of a card (the mockup's ~10 px).
 const CARD_RADIUS: u8 = 10;
-/// Radius of a card plate in the glass look.
-const GLASS_CARD_RADIUS: u8 = 12;
 /// Radius of the dropdown pills, buttons and text fields.
 const PILL_RADIUS: u8 = 6;
 /// Height of a pill control.
@@ -34,17 +31,6 @@ pub const HINT_SIZE: f32 = 11.5;
 
 /// A titled group of rows on a rounded translucent plate. Rows are separated by hairlines.
 pub fn card(ui: &mut Ui, pal: &Palette, title: &str, add_rows: impl FnOnce(&mut Ui)) {
-    card_with(ui, pal, title, Role::Card, add_rows);
-}
-
-/// [`card`] with the plate of `role` (a `Hero` for the preview of a pasted preset).
-pub fn card_with(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    role: Role,
-    add_rows: impl FnOnce(&mut Ui),
-) {
     if !title.is_empty() {
         ui.add_space(4.0);
         ui.label(
@@ -54,18 +40,15 @@ pub fn card_with(
         );
         ui.add_space(-2.0);
     }
-    let slot = skin::slot(ui);
-    let rect = Frame::new()
+    Frame::new()
+        .fill(pal.card_fill)
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
         .inner_margin(Margin::symmetric(CARD_PAD_X as i8, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             add_rows(ui);
-        })
-        .response
-        .rect;
-    let radius = skin::radius(pal, CARD_RADIUS, GLASS_CARD_RADIUS);
-    skin::fill_slot(ui, slot, pal, rect, radius, role);
+        });
     ui.add_space(14.0);
 }
 
@@ -291,7 +274,7 @@ fn toggle(ui: &mut Ui, pal: &Palette, key: &str, on: &mut bool) -> egui::Respons
         .ctx()
         .animate_bool_with_time(ui.scope_id().with(key), *on, 0.12);
     let enabled = ui.is_enabled();
-    let mut track = theme::lerp_color(pal.toggle_off, pal.accent, t);
+    let mut track = lerp_color(pal.toggle_off, pal.accent, t);
     if !enabled {
         track = track.gamma_multiply(0.5);
     }
@@ -312,6 +295,16 @@ fn toggle(ui: &mut Ui, pal: &Palette, key: &str, on: &mut bool) -> egui::Respons
         );
     }
     response
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_premultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
 }
 
 /// Gives the pill look to dropdowns and buttons built inside `add`: 24 px tall, radius 6, a translucent fill.

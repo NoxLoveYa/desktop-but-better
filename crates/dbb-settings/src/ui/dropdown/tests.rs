@@ -37,7 +37,7 @@ fn the_popup_opens_below_with_its_right_edge_on_the_button_and_flips_up_without_
 #[test]
 fn an_open_list_settles_and_a_forced_open_one_picks_with_the_keyboard() {
     let ctx = egui::Context::default();
-    theme::install(&ctx, crate::Flavor::Classic);
+    theme::install(&ctx);
     let pal = theme::palette(true);
     let list = items(&[(true, true), (false, true), (false, true)]);
     let frame = |t: f64, force: bool, keys: Vec<egui::Event>| {

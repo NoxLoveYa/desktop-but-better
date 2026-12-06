@@ -1,6 +1,5 @@
-//! A small file logger: `%LOCALAPPDATA%\desktop-but-better\logs\dbb-settings.log` (`dbb-settings-glass.log` for the glass
-//! flavor), next to the guard's `dbb.log` and the shell's `dbb-shell.log`. A log over 1 MB is renamed to
-//! `dbb-settings.log.old` at start. Debug builds also write to
+//! A small file logger: `%LOCALAPPDATA%\desktop-but-better\logs\dbb-settings.log`, next to the guard's `dbb.log` and the
+//! shell's `dbb-shell.log`. A log over 1 MB is renamed to `dbb-settings.log.old` at start. Debug builds also write to
 //! stderr. The level comes from `DBB_LOG` (default `info`). Lines are flushed on `warn` and above and at exit.
 
 use std::fs::{self, File, OpenOptions};
@@ -10,8 +9,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use log::{LevelFilter, Log, Metadata, Record};
-
-use crate::Flavor;
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -25,10 +22,10 @@ static LOGGER: Logger = Logger {
     start: OnceLock::new(),
 };
 
-fn open(flavor: Flavor) -> Option<File> {
+fn open() -> Option<File> {
     let path = dbb_config::settings_dir()?
         .join("logs")
-        .join(format!("{}.log", flavor.log_name()));
+        .join("dbb-settings.log");
     fs::create_dir_all(path.parent()?).ok()?;
     if fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_BYTES) {
         let _ = fs::rename(&path, path.with_extension("log.old"));
@@ -74,10 +71,10 @@ impl Log for Logger {
     }
 }
 
-pub fn init(flavor: Flavor) {
+pub fn init() {
     let _ = LOGGER.start.set(Instant::now());
     if let Ok(mut guard) = LOGGER.out.lock() {
-        *guard = open(flavor).map(BufWriter::new);
+        *guard = open().map(BufWriter::new);
     }
     let level = std::env::var("DBB_LOG")
         .ok()
