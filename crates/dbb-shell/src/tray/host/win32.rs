@@ -23,7 +23,7 @@ use super::explorer::{
 };
 use super::messages::{end_watch, wndproc};
 use super::settle;
-use super::steps::{RaiseLimiter, RebroadcastGate, Steps};
+use super::steps::{OncePerPid, RaiseLimiter, RebroadcastGate, Steps};
 use super::{
     raw, wide, with_state, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
     RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG,
@@ -142,10 +142,12 @@ impl Win32Steps {
         let state = State {
             ours: raw(hwnd),
             explorer,
+            seen_explorer: (explorer, explorer_pid),
             cache: Cache::default(),
             watches: HashMap::new(),
             limiter: RaiseLimiter::default(),
             gate: RebroadcastGate::default(),
+            reannounced: OncePerPid::default(),
             settle: None,
             parse_errors: 0,
             forward: !self.isolated || self.forward_to.is_some(),

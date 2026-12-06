@@ -66,16 +66,32 @@ const MAX_SENDERS: usize = 64;
 /// The key the programs beyond [`MAX_SENDERS`] share (and the senders we cannot name).
 const OTHERS: u32 = u32::MAX;
 
+/// A sender that has not called for this long is forgotten (its buckets would be full again anyway), so the table does not
+/// fill with processes that ended.
+const IDLE_MS: u64 = 5 * 60_000;
+/// The idle senders are looked for at most this often (one pass over [`MAX_SENDERS`] entries).
+const SWEEP_EVERY_MS: u64 = 60_000;
+
+/// One sending process: its two buckets and when it last called.
+#[derive(Clone, Copy, Debug)]
+struct Sender {
+    structural: Bucket,
+    chatter: Bucket,
+    last_ms: u64,
+}
+
 /// The rate limit of the call log, per sending process: structural calls 24 at once and one more every 2 s, chatter 3 at
-/// once and one more every 30 s.
+/// once and one more every 30 s. A sender idle for [`IDLE_MS`] is dropped.
 #[derive(Debug, Default)]
 pub struct CallLog {
-    senders: HashMap<u32, (Bucket, Bucket)>,
+    senders: HashMap<u32, Sender>,
+    last_sweep_ms: u64,
 }
 
 impl CallLog {
     /// Whether a call of `kind` from process `pid` (0: unknown) gets a line at `now_ms`.
     pub fn allow(&mut self, pid: u32, kind: Kind, now_ms: u64) -> bool {
+        self.sweep(now_ms);
         let key = if pid == 0
             || (!self.senders.contains_key(&pid) && self.senders.len() >= MAX_SENDERS)
         {
@@ -83,16 +99,26 @@ impl CallLog {
         } else {
             pid
         };
-        let (structural, chatter) = self.senders.entry(key).or_insert_with(|| {
-            (
-                Bucket::new(24, 2_000, now_ms),
-                Bucket::new(3, 30_000, now_ms),
-            )
+        let sender = self.senders.entry(key).or_insert_with(|| Sender {
+            structural: Bucket::new(24, 2_000, now_ms),
+            chatter: Bucket::new(3, 30_000, now_ms),
+            last_ms: now_ms,
         });
+        sender.last_ms = now_ms;
         match kind {
-            Kind::Structural => structural.allow(now_ms),
-            Kind::Chatter => chatter.allow(now_ms),
+            Kind::Structural => sender.structural.allow(now_ms),
+            Kind::Chatter => sender.chatter.allow(now_ms),
         }
+    }
+
+    /// Drops the senders idle for [`IDLE_MS`] (at most once per [`SWEEP_EVERY_MS`]).
+    fn sweep(&mut self, now_ms: u64) {
+        if now_ms.saturating_sub(self.last_sweep_ms) < SWEEP_EVERY_MS {
+            return;
+        }
+        self.last_sweep_ms = now_ms;
+        self.senders
+            .retain(|_, s| now_ms.saturating_sub(s.last_ms) <= IDLE_MS);
     }
 }
 

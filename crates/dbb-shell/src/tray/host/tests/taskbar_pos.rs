@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::bar::Rect;
-use crate::tray::host::taskbar_pos::{fits, own_elevated, plan, Leave, Plan};
+use crate::tray::host::taskbar_pos::{block_is_the_calls, fits, own_elevated, plan, Leave, Plan};
 use crate::tray::rects::{self, Place};
 use dbb_taskbar::os::windows::appbar_wire::{wire_message, WIRE_ABD_SIZE};
 use windows::Win32::Foundation::RECT;
@@ -57,12 +57,14 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
     assert_eq!(
         plan(
             &call(ABM_GETTASKBARPOS, 0xc18a, OWN),
+            OWN,
             false,
             Some(top_bar())
         ),
         Plan::Answer {
             shared: 0xc18a,
             process: OWN,
+            hwnd: 0x10,
             edge: ABE_TOP,
             rc: (0, 0, 2560, 37),
         },
@@ -73,7 +75,8 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
         strip: r(-2560, 0, 0, 37),
         monitor: r(-2560, 0, 0, 1440),
     };
-    let Plan::Answer { rc, .. } = plan(&call(ABM_GETTASKBARPOS, 1, OWN), false, Some(left)) else {
+    let Plan::Answer { rc, .. } = plan(&call(ABM_GETTASKBARPOS, 1, OWN), OWN, false, Some(left))
+    else {
         panic!("answered");
     };
     assert_eq!(rc, (-2560, 0, 0, 37));
@@ -82,7 +85,7 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
 #[test]
 fn a_call_we_cannot_answer_safely_is_left_to_explorer() {
     let good = call(ABM_GETTASKBARPOS, 0xc18a, OWN);
-    let leave = |bytes: &[u8], elevated, place| match plan(bytes, elevated, place) {
+    let leave = |bytes: &[u8], elevated, place| match plan(bytes, OWN, elevated, place) {
         Plan::Leave(why) => why,
         a => panic!("answered: {a:?}"),
     };
@@ -90,6 +93,20 @@ fn a_call_we_cannot_answer_safely_is_left_to_explorer() {
         leave(&call(ABM_GETSTATE, 0, OWN), false, Some(top_bar())),
         Leave::NotOurs,
         "another app bar message"
+    );
+    assert_eq!(
+        leave(
+            &call(ABM_GETTASKBARPOS, 0xc18a, OWN + 1),
+            false,
+            Some(top_bar())
+        ),
+        Leave::OtherProcess,
+        "the handle is said to be valid in a process that is not ours: shell32 never writes that"
+    );
+    assert_eq!(
+        leave(&call(ABM_GETTASKBARPOS, 0xc18a, 4), false, Some(top_bar())),
+        Leave::OtherProcess,
+        "a process word of the caller's choosing, even a system process"
     );
     assert_eq!(
         leave(&good[..60], false, Some(top_bar())),
@@ -116,6 +133,22 @@ fn a_call_we_cannot_answer_safely_is_left_to_explorer() {
         Leave::NoBar,
         "no bar laid out: nothing to report"
     );
+}
+
+#[test]
+fn a_block_that_is_not_the_calls_own_copy_is_never_written() {
+    let mut block = [0u32; WIRE_ABD_SIZE / 4];
+    block[0] = WIRE_ABD_SIZE as u32;
+    block[1] = 0x10;
+    assert!(block_is_the_calls(&block, 0x10));
+    assert!(
+        !block_is_the_calls(&block, 0x11),
+        "word 1 is another window than the call's"
+    );
+    block[0] = 0x28 + 4;
+    assert!(!block_is_the_calls(&block, 0x10), "word 0 is not 40");
+    block[0] = 0;
+    assert!(!block_is_the_calls(&block, 0x10), "an empty page");
 }
 
 #[test]
@@ -178,32 +211,36 @@ fn a_taskbar_position_call_is_answered_in_the_callers_block_and_only_when_a_bar_
     let mut host = spawn(1, isolated("taskbarpos")).expect("a thread");
     let ours = window_of(&host);
     let own = std::process::id();
-    let make_block = || {
+    let make_block_with = |patch: &dyn Fn(&mut [u32; 16])| {
         // The caller's copy of its data, as it travels: the first 40 bytes of the wire message.
-        let data = wire_message(ABM_GETTASKBARPOS, &abd(ABE_BOTTOM), 0, 0);
+        let mut data = wire_message(ABM_GETTASKBARPOS, &abd(ABE_BOTTOM), 0, 0);
+        patch(&mut data);
         // SAFETY: `data` is a live local of 64 bytes, 40 of them are copied; the block is made for this process, the one the
         // call is sent to.
         let block = unsafe { SHAllocShared(Some(data.as_ptr().cast()), WIRE_ABD_SIZE as u32, own) };
         assert!(!block.is_invalid(), "SHAllocShared for our own process");
         block
     };
-    let ask = |block: HANDLE| {
+    let make_block = || make_block_with(&|_| {});
+    let ask_as = |block: HANDLE, process: u32| {
         let words = wire_message(
             ABM_GETTASKBARPOS,
             &abd(ABE_BOTTOM),
             block.0 as usize as u64,
-            own,
+            process,
         );
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         send_copydata(ours, 0, &bytes)
     };
+    let ask = |block: HANDLE| ask_as(block, own);
+    let as_made = [0x28, 0x10, 0, ABE_BOTTOM, 1, 2, 3, 4, 0, 0];
 
     // No bar yet.
     let block = make_block();
     assert_eq!(ask(block), 0, "left to explorer (none in an isolated host)");
     assert_eq!(
         read_and_free(block, own),
-        [0x28, 0x10, 0, ABE_BOTTOM, 1, 2, 3, 4, 0, 0],
+        as_made,
         "the block is as the caller made it"
     );
 
@@ -212,13 +249,33 @@ fn a_taskbar_position_call_is_answered_in_the_callers_block_and_only_when_a_bar_
     let block = make_block();
     let reply = ask(block);
     let words = read_and_free(block, own);
-    rects::forget("host-test-pos");
     assert_eq!(reply, 1, "TRUE");
     assert_eq!(
         words,
         [0x28, 0x10, 0, ABE_TOP, 0, 0, 2560, 37, 0, 0],
         "edge and rectangle replaced, the other words kept"
     );
+
+    // With the bar laid out, three calls that must not touch the block: a process word that is not ours, a block whose
+    // window is not the call's, a block whose size word is not 40.
+    let block = make_block();
+    assert_eq!(ask_as(block, own + 1), 0, "another process word");
+    assert_eq!(read_and_free(block, own), as_made, "left as it was");
+    let block = make_block_with(&|d| d[1] = 0x99);
+    assert_eq!(ask(block), 0, "another window in the block");
+    assert_eq!(
+        read_and_free(block, own),
+        [0x28, 0x99, 0, ABE_BOTTOM, 1, 2, 3, 4, 0, 0],
+        "left as it was"
+    );
+    let block = make_block_with(&|d| d[0] = 0x2c);
+    assert_eq!(ask(block), 0, "a block that does not say 40");
+    assert_eq!(
+        read_and_free(block, own),
+        [0x2c, 0x10, 0, ABE_BOTTOM, 1, 2, 3, 4, 0, 0],
+        "left as it was"
+    );
+    rects::forget("host-test-pos");
 
     host.close();
     assert!(host.wait(Duration::from_secs(5)), "the thread ended");

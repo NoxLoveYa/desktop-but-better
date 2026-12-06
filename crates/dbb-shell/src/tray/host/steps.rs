@@ -136,6 +136,28 @@ impl RaiseLimiter {
     }
 }
 
+/// The processes told `TaskbarCreated` about one adopted icon (see `forward::adopt_after_forward`): each at most once per
+/// host start, so an app that answers by deleting and adding its icon is not told again and again. Bounded: a hostile sender
+/// of adoptable calls cannot grow it, and past the bound nobody is told any more.
+#[derive(Default)]
+pub struct OncePerPid {
+    told: Vec<u32>,
+}
+
+impl OncePerPid {
+    pub const MAX: usize = 256;
+
+    /// `true` (and remembered) the first time `pid` is asked about; `false` for a pid we cannot name (0), one asked before,
+    /// and any pid once [`MAX`](Self::MAX) are remembered.
+    pub fn first(&mut self, pid: u32) -> bool {
+        if pid == 0 || self.told.len() >= Self::MAX || self.told.contains(&pid) {
+            return false;
+        }
+        self.told.push(pid);
+        true
+    }
+}
+
 /// How often the host tells the other programs `TaskbarCreated`: a program that answers every `TaskbarCreated` with one of its
 /// own cannot make the host answer in turn without end.
 ///

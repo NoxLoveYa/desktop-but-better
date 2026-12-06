@@ -366,6 +366,25 @@ fn icons_of_a_window_that_is_gone_are_removed_and_the_others_stay() {
 }
 
 #[test]
+fn a_process_that_ended_takes_the_versions_it_set_for_unknown_icons_with_it() {
+    let version_after_adopt = |forget: bool| {
+        let mut m = Model::default();
+        let set = packet(NIM_SETVERSION, |s| s.version_or_timeout = 4);
+        assert_eq!(m.put(&set, None, 500).outcome, Outcome::UnknownIcon);
+        if forget {
+            m.remove_pid(500);
+        }
+        let modify = packet(NIM_MODIFY, |s| s.flags = NIF_MESSAGE | NIF_ICON);
+        assert_eq!(m.put(&modify, None, 500).outcome, Outcome::Adoptable);
+        assert!(m.is_empty(), "nothing is held before explorer says so");
+        assert_eq!(m.adopt(&modify, Some(img(1)), 500).outcome, Outcome::Added);
+        m.views()[0].version
+    };
+    assert_eq!(version_after_adopt(false), 4);
+    assert_eq!(version_after_adopt(true), 0, "what it said went with it");
+}
+
+#[test]
 fn a_process_that_ended_takes_its_icons_with_it() {
     let mut m = Model::default();
     m.put(&packet(NIM_ADD, |s| s.hwnd = 10), Some(img(1)), 500);

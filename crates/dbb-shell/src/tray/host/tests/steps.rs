@@ -2,11 +2,12 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::tray::host::explorer::{
-    arms_check, explorer_hook_pid, needs_rehook, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
+    arms_check, explorer_hook_pid, is_restart, needs_rehook, EVENT_OBJECT_REORDER,
+    EVENT_SYSTEM_FOREGROUND,
 };
 use crate::tray::host::steps::{
-    broadcast_target, needs_raise, run_steps, taskbar_class, window_target, RaiseLimiter,
-    RebroadcastGate, Steps,
+    broadcast_target, needs_raise, run_steps, taskbar_class, window_target, OncePerPid,
+    RaiseLimiter, RebroadcastGate, Steps,
 };
 
 #[derive(Default)]
@@ -192,6 +193,52 @@ fn the_hook_follows_explorer_to_a_new_pid_and_waits_while_there_is_none() {
         "explorer not found just now: no hook for pid 0, the old one stays"
     );
     assert!(!needs_rehook(0, 0));
+}
+
+#[test]
+fn a_taskbar_created_is_a_restart_only_when_explorers_taskbar_is_a_new_one() {
+    let seen = (0x5040a, 4242);
+    assert!(
+        !is_restart(seen, Some(seen)),
+        "another program's TaskbarCreated: same window, same process"
+    );
+    assert!(
+        is_restart(seen, Some((0x6050b, 5000))),
+        "a new window under a new pid"
+    );
+    assert!(
+        is_restart(seen, Some((0x5040a, 5000))),
+        "the same handle value in a new process"
+    );
+    assert!(
+        is_restart(seen, Some((0x6050b, 4242))),
+        "a new window in the same process"
+    );
+    assert!(
+        is_restart((0, 0), Some(seen)),
+        "explorer was missing at the start and is here now"
+    );
+    assert!(
+        !is_restart(seen, None),
+        "no explorer taskbar to follow: nothing to do"
+    );
+    assert!(!is_restart((0, 0), None));
+}
+
+#[test]
+fn an_adopted_icons_process_is_told_taskbar_created_once() {
+    let mut told = OncePerPid::default();
+    assert!(told.first(4242), "the first adopted icon of the process");
+    assert!(!told.first(4242), "never twice in one start");
+    assert!(told.first(4243), "another process has its own turn");
+    assert!(!told.first(0), "a process we cannot name is not told");
+    for pid in 1..OncePerPid::MAX as u32 {
+        told.first(10_000 + pid);
+    }
+    assert!(
+        !told.first(99_999),
+        "bounded: past the limit nobody new is told"
+    );
 }
 
 #[test]

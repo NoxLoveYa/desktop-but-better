@@ -5,7 +5,7 @@ use super::payload::{
     Nid, Packet, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Hostile senders can add icons without end; the table is bounded.
 pub const MAX_ICONS: usize = 4096;
@@ -105,9 +105,14 @@ pub enum Outcome {
     /// `NIM_ADD` of an icon that exists, from a window of another process than its (living) owner: explorer refuses it too.
     /// The owner's own repeated `NIM_ADD` is [`Outcome::Modified`].
     DuplicateAdd,
-    /// `NIM_MODIFY` (that is not [`adoptable`]), `NIM_DELETE`, `NIM_SETFOCUS` or `NIM_SETVERSION` of an icon we do not know
-    /// (explorer may). An adoptable `NIM_MODIFY` is [`Outcome::Added`].
+    /// `NIM_MODIFY` (that is not [`Outcome::Adoptable`]), `NIM_DELETE`, `NIM_SETFOCUS` or `NIM_SETVERSION` of an icon we do
+    /// not know (explorer may).
     UnknownIcon,
+    /// `NIM_MODIFY` of an icon we do not know that carries enough to show and call back ([`adoptable`]) and was not deleted
+    /// lately. Nothing changed: the icon may be one whose add went to explorer, or one the app just deleted. The host adopts
+    /// it ([`IconTable::adopt`], outcome [`Outcome::Added`]) only when explorer, which got the same call, answers `TRUE`
+    /// (it holds the icon).
+    Adoptable,
     /// `NIM_SETVERSION` with a version other than 0, 3, 4.
     BadVersion(u32),
     TableFull,
@@ -117,19 +122,27 @@ pub enum Outcome {
 }
 
 /// `NIM_SETVERSION` calls for icons we did not know yet that are remembered (version, caller's process) until the icon
-/// arrives by an adopted `NIM_MODIFY`. Bounded: hostile senders cannot grow it.
+/// arrives by an adopted `NIM_MODIFY`. Bounded: hostile senders cannot grow it (the oldest is dropped past this).
 const MAX_PENDING_VERSIONS: usize = 64;
+
+/// Keys of icons deleted lately (by the app's own `NIM_DELETE`) that a late `NIM_MODIFY` must not bring back. Bounded, the
+/// oldest dropped first.
+const MAX_DELETED: usize = 32;
 
 #[derive(Default)]
 pub struct IconTable {
     icons: HashMap<IconKey, Icon>,
     next_seq: u64,
-    pending_versions: HashMap<IconKey, (u32, u32)>,
+    /// `(key, version, caller's process)`, oldest first.
+    pending_versions: VecDeque<(IconKey, u32, u32)>,
+    /// Keys deleted lately, oldest first (see [`MAX_DELETED`]).
+    deleted: VecDeque<IconKey>,
 }
 
 /// Whether a `NIM_MODIFY` of an icon we do not hold carries enough to show it and call back: a window, a callback message
 /// and a picture, from a window whose process is known (`caller`). An app whose `NIM_ADD` went to explorer's hidden tray
-/// (our window was not first at that moment) keeps updating its icon, so the next update brings it to us.
+/// (our window was not first at that moment) keeps updating its icon; once explorer says it holds it, the update brings it
+/// to us ([`IconTable::adopt`]).
 pub fn adoptable(nid: &Nid, caller: u32) -> bool {
     caller != 0
         && nid.hwnd != 0
@@ -231,8 +244,10 @@ impl IconTable {
                         return Outcome::Modified;
                     }
                 }
-                // A new icon starts at version 0 (what an earlier `NIM_SETVERSION` said is not the new add's).
-                self.pending_versions.remove(&key);
+                // A new icon starts at version 0 (what an earlier `NIM_SETVERSION` said is not the new add's), and an
+                // add is the app saying the icon exists: a delete before it no longer counts.
+                self.forget_version(&key);
+                self.deleted.retain(|k| *k != key);
                 self.insert(key, &p.nid, caller, 0)
             }
             NIM_MODIFY => match self.icons.get_mut(&key) {
@@ -241,21 +256,28 @@ impl IconTable {
                     merge(icon, &p.nid, caller);
                     Outcome::Modified
                 }
-                None if adoptable(&p.nid, caller) => {
-                    // The icon's add went to explorer: take it as an add (at the version the same process set, if any).
-                    let version = self.take_version(&key, caller);
-                    self.insert(key, &p.nid, caller, version)
+                None if adoptable(&p.nid, caller) && !self.deleted.contains(&key) => {
+                    Outcome::Adoptable
                 }
                 None => Outcome::UnknownIcon,
             },
             NIM_DELETE => match self.icons.get(&key) {
                 Some(icon) if foreign(icon, &p.nid, caller, alive) => Outcome::Refused,
-                Some(_) => {
+                Some(icon) => {
+                    // The key an update that names the icon by window and id only would have.
+                    let by_id = IconKey::Id {
+                        hwnd: icon.hwnd,
+                        uid: icon.uid,
+                    };
                     self.icons.remove(&key);
+                    self.note_deleted(key);
+                    self.note_deleted(by_id);
                     Outcome::Deleted
                 }
                 None => {
-                    self.pending_versions.remove(&key);
+                    // Explorer may have held it: the app's own delete, so a late update must not bring it to us.
+                    self.forget_version(&key);
+                    self.note_deleted(key);
                     Outcome::UnknownIcon
                 }
             },
@@ -287,22 +309,57 @@ impl IconTable {
         }
     }
 
-    /// `NIM_SETVERSION` of an icon explorer holds: if its next `NIM_MODIFY` reaches us, the icon is adopted at this version.
-    fn remember_version(&mut self, key: IconKey, version: u32, caller: u32) {
-        if caller != 0
-            && matches!(version, NOTIFYICON_VERSION | NOTIFYICON_VERSION_4)
-            && (self.pending_versions.len() < MAX_PENDING_VERSIONS
-                || self.pending_versions.contains_key(&key))
+    /// Adopts the icon of a `NIM_MODIFY` that was [`Outcome::Adoptable`]: [`Outcome::Added`], at the version the same process
+    /// set before, if any. The caller makes sure explorer holds the icon (its answer to the same call was `TRUE`): the table
+    /// cannot know. Any other call, an icon that exists, or one deleted lately is [`Outcome::UnknownIcon`], nothing changes.
+    pub fn adopt(&mut self, p: &Packet, caller: u32) -> Outcome {
+        let key = self.key_for(p);
+        if p.message != NIM_MODIFY
+            || self.icons.contains_key(&key)
+            || self.deleted.contains(&key)
+            || !adoptable(&p.nid, caller)
         {
-            self.pending_versions.insert(key, (version, caller));
+            return Outcome::UnknownIcon;
         }
+        let version = self.take_version(&key, caller);
+        self.insert(key, &p.nid, caller, version)
+    }
+
+    /// `NIM_SETVERSION` of an icon explorer holds: if its next `NIM_MODIFY` reaches us, the icon is adopted at this version.
+    /// The oldest of [`MAX_PENDING_VERSIONS`] makes room.
+    fn remember_version(&mut self, key: IconKey, version: u32, caller: u32) {
+        if caller != 0 && matches!(version, NOTIFYICON_VERSION | NOTIFYICON_VERSION_4) {
+            self.forget_version(&key);
+            self.pending_versions.push_back((key, version, caller));
+            while self.pending_versions.len() > MAX_PENDING_VERSIONS {
+                self.pending_versions.pop_front();
+            }
+        }
+    }
+
+    fn forget_version(&mut self, key: &IconKey) {
+        self.pending_versions.retain(|(k, ..)| k != key);
     }
 
     /// The version `caller` set for `key` before the icon arrived (0: none, or set by another process).
     fn take_version(&mut self, key: &IconKey, caller: u32) -> u32 {
-        match self.pending_versions.remove(key) {
-            Some((v, pid)) if pid == caller => v,
+        let at = self.pending_versions.iter().position(|(k, ..)| k == key);
+        match at.and_then(|i| self.pending_versions.remove(i)) {
+            Some((_, v, pid)) if pid == caller => v,
             _ => 0,
+        }
+    }
+
+    /// Forgets the versions process `pid` set for icons we never got (it ended).
+    pub fn forget_pid(&mut self, pid: u32) {
+        self.pending_versions.retain(|(_, _, p)| *p != pid);
+    }
+
+    fn note_deleted(&mut self, key: IconKey) {
+        self.deleted.retain(|k| *k != key);
+        self.deleted.push_back(key);
+        while self.deleted.len() > MAX_DELETED {
+            self.deleted.pop_front();
         }
     }
 
