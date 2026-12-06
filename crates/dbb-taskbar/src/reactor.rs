@@ -12,7 +12,7 @@ use crate::os::Shell;
 use crate::policy::ReassertTimer;
 use crate::reveal::{Foreground, Point, Reveal, Surface};
 use crate::supervise::UiWait;
-use crate::sweep::{Guard, RestoreReport, StateStore, SweepOutcome, SweepReport};
+use crate::sweep::{Guard, RestoreReport, RetryOutcome, StateStore, SweepOutcome, SweepReport};
 use crate::Result;
 
 /// What the OS layer must do after an event.
@@ -249,6 +249,16 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
         self.timers.clear();
         self.reveal.stop(); // the restore shows everything anyway
         self.guard.restore()
+    }
+
+    /// A retired guard's retry of an incomplete restore: runs only while the state file is still ours.
+    pub fn retry_shutdown(&mut self) -> Result<RetryOutcome> {
+        self.guard.retry_restore()
+    }
+
+    /// Show the hidden taskbar windows only (no app-bar message, no state file).
+    pub fn show_hidden_taskbars(&mut self) -> RestoreReport {
+        self.guard.show_hidden_taskbars()
     }
 
     fn request_sweep(&mut self, fx: &mut Effects) {

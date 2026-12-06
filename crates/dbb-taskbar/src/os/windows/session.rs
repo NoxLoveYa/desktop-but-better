@@ -71,25 +71,27 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
 
 /// `WM_ENDSESSION` with `wParam = TRUE` (6.5), on the window procedure's thread. The session ends as soon as this
 /// returns, so the work is finished here. The app-bar part of the restore runs on a short-lived worker (explorer may be
-/// shutting down and `SHAppBarMessage` is a synchronous call into it); we wait at most 1000 ms. Windows are not shown.
-/// The state file goes only when a second `ABM_GETSTATE` confirmed the value, otherwise 6.6 applies at the next run.
-/// Then the loop is asked to end (`WM_CLOSE`): the shutdown there unhooks and finds the restore already done.
+/// shutting down and `SHAppBarMessage` is a synchronous call into it); we wait at most 1000 ms. Windows are not shown
+/// at logoff, but they are for a Restart Manager close (`close_app`): the session goes on, so the taskbar windows are
+/// shown first (`ShowWindowAsync` only). The state file goes only when a second `ABM_GETSTATE` confirmed the value,
+/// otherwise 6.6 applies at the next run. Then the loop is asked to end (`WM_CLOSE`): the shutdown there unhooks and
+/// finds the restore already done (and shows the windows once more if this path did not).
 ///
 /// The hook is not removed first: this thread does not pump messages while it waits, so no callback can run.
-pub fn end_session() {
+pub fn end_session(close_app: bool) {
     if let Some(restore) = SHARED.restore_autohide() {
         if SHARED.claim_restore() {
-            run_end_session_worker(restore);
+            run_end_session_worker(restore, close_app);
         }
     }
     post_close();
 }
 
-fn run_end_session_worker(restore: bool) {
+fn run_end_session_worker(restore: bool, close_app: bool) {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("dbb-end-session".into()).spawn(move || {
         let result = match FileStore::default_location() {
-            Some(store) => sweep::end_session_restore(&mut WinShell::new(), &store, restore),
+            Some(store) => sweep::end_session_job(&mut WinShell::new(), &store, restore, close_app),
             None => Err(crate::Error::StateFile("LOCALAPPDATA is not set".into())),
         };
         let _ = tx.send(result);

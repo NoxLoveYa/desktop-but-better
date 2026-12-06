@@ -328,8 +328,12 @@ impl RelayoutBackoff {
         true
     }
 
-    /// A layout went through: the ladder and the probe round start over, and a probe still out is forgotten.
+    /// A layout went through: the ladder and the probe round start over, and a probe still out is forgotten (its
+    /// generation is retired, so a late answer cannot count for the next probe).
     pub fn reset(&mut self) {
+        if self.probing {
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.used = 0;
         self.probing = false;
         self.probed = false;
@@ -770,6 +774,23 @@ mod tests {
         b.reset();
         assert!(!b.answered(0), "its answer is ignored");
         assert_eq!(b.next_step(|| None), Retry(1000));
+    }
+
+    #[test]
+    fn a_late_answer_of_a_probe_forgotten_by_a_reset_does_not_count_for_the_next_probe() {
+        use RelayoutStep::Probe;
+        let mut b = RelayoutBackoff::default();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+        b.reset();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 1 }, "a new generation");
+        assert!(!b.answered(0), "the old probe's answer");
+        assert!(b.answered(1), "the new probe's own answer");
     }
 
     #[test]

@@ -365,6 +365,52 @@ pub fn end_session_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     Ok(AppBarRestore { target, confirmed })
 }
 
+/// The end-session worker's job (6.5). `close_app`: the message came from a Restart Manager close
+/// (`ENDSESSION_CLOSEAPP`), the session goes on and the shell stays: the taskbar windows are shown first (a
+/// `ShowWindowAsync` per known window, nothing else, never blocking), then the app-bar part runs as at logoff.
+pub fn end_session_job<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+    restore_autohide: bool,
+    close_app: bool,
+) -> Result<AppBarRestore> {
+    if close_app {
+        let shown = restore_taskbars(shell, None).shown;
+        log::info!("end session (close for restart): {shown} taskbar window(s) shown");
+    }
+    end_session_restore(shell, store, restore_autohide)
+}
+
+/// Whose state file is on disk, seen from a process that already tried to restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateClaim {
+    /// The file names this process: its restore may still be owed.
+    Ours,
+    /// No file: `--restore`, the watchdog or an earlier attempt finished the restore.
+    Gone,
+    /// The file names another process, or cannot be understood: it is not ours to apply.
+    Other,
+}
+
+/// `file`: the state file text, `me`: this process.
+pub fn state_claim(file: Option<&str>, me: Identity) -> StateClaim {
+    match file.map(state::parse) {
+        None => StateClaim::Gone,
+        Some(Ok(s)) if s.pid == me.pid && s.pid_created == me.created => StateClaim::Ours,
+        Some(_) => StateClaim::Other,
+    }
+}
+
+/// What a retry of an incomplete restore did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryOutcome {
+    /// The restore ran again.
+    Restored(RestoreReport),
+    /// The state file is gone or not ours: the restore is over, nothing was sent (the user may have changed auto-hide
+    /// since, which would be overwritten with the old value).
+    Skipped(StateClaim),
+}
+
 fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }
 }
@@ -680,6 +726,29 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         }
         self.store.delete()?;
         Ok(report)
+    }
+
+    /// A retry of a restore that was incomplete (the file was kept): runs only while the state file still names this
+    /// process. When it is gone (`--restore` finished) or another process owns it, nothing is sent: the setting may
+    /// have changed since and must not be overwritten. A file that cannot be read counts as ours (the restore must
+    /// stay possible).
+    pub fn retry_restore(&mut self) -> Result<RetryOutcome> {
+        let claim = match self.store.read() {
+            Ok(text) => state_claim(text.as_deref(), self.me),
+            Err(e) => {
+                log::warn!("restore retry: the state file cannot be read ({e}); retrying anyway");
+                StateClaim::Ours
+            }
+        };
+        if claim != StateClaim::Ours {
+            return Ok(RetryOutcome::Skipped(claim));
+        }
+        self.restore().map(RetryOutcome::Restored)
+    }
+
+    /// Show the known taskbar windows that are hidden: no `ABM_GETSTATE`, no `ABM_SETSTATE`, no state file, never blocks.
+    pub fn show_hidden_taskbars(&mut self) -> RestoreReport {
+        restore_taskbars(&mut self.shell, None)
     }
 }
 
@@ -1699,6 +1768,139 @@ mod tests {
             Err(Error::Incomplete(_))
         ));
         assert!(w.borrow().file.is_some());
+    }
+
+    // --- retry of an incomplete restore (a retired guard) ---
+
+    /// A guard (ME) whose restore was incomplete: auto-hide on, original off, windows shown again, file kept.
+    fn retired_guard(w: &W) -> Box<Guard<FakeShell, FakeStore>> {
+        let mut g = start(w); // file: ME, restore off
+        take(w);
+        w.borrow_mut().fail_get = true;
+        assert!(g.restore().is_err());
+        w.borrow_mut().fail_get = false;
+        take(w);
+        g
+    }
+
+    #[test]
+    fn a_restore_retry_with_the_file_gone_sends_nothing() {
+        // `--restore` finished meanwhile and the user then turned auto-hide on in Settings.
+        let w = world(false, 1);
+        let mut g = retired_guard(&w);
+        w.borrow_mut().file = None;
+        w.borrow_mut().autohide = true;
+        assert_eq!(g.retry_restore().unwrap(), RetryOutcome::Skipped(StateClaim::Gone));
+        assert!(take(&w).is_empty(), "no GET, no SET, no delete");
+        assert!(w.borrow().autohide, "the user's choice stands");
+    }
+
+    #[test]
+    fn a_restore_retry_with_another_owner_or_a_junk_file_sends_nothing() {
+        let w = world(false, 1);
+        let mut g = retired_guard(&w);
+        w.borrow_mut().autohide = true;
+        for text in [
+            state::serialize(&StateFile { pid: ME.pid + 1, pid_created: ME.created, restore_autohide: false }),
+            state::serialize(&StateFile { pid: ME.pid, pid_created: ME.created + 1, restore_autohide: false }),
+            "junk".to_string(),
+        ] {
+            w.borrow_mut().file = Some(text.clone());
+            assert_eq!(g.retry_restore().unwrap(), RetryOutcome::Skipped(StateClaim::Other), "{text:?}");
+            assert!(take(&w).is_empty());
+        }
+        assert!(w.borrow().autohide);
+        assert!(w.borrow().file.is_some(), "someone else's file is left alone");
+    }
+
+    #[test]
+    fn a_restore_retry_with_our_file_restores_and_deletes_it() {
+        let w = world(false, 1);
+        let mut g = retired_guard(&w);
+        w.borrow_mut().autohide = true; // a failed first attempt left it on
+        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else { panic!("expected a restore") };
+        assert!(report.complete());
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().file.is_none());
+        assert!(take(&w).contains(&Ev::SetAutohide(false)));
+    }
+
+    #[test]
+    fn a_restore_retry_that_cannot_read_the_file_still_retries() {
+        // Readable at start, locked afterwards.
+        struct Locked(W, std::cell::Cell<bool>);
+        impl StateStore for Locked {
+            fn read(&self) -> Result<Option<String>> {
+                if self.1.get() {
+                    return Err(Error::StateFile("locked".into()));
+                }
+                FakeStore(self.0.clone()).read()
+            }
+            fn write(&self, s: &StateFile) -> Result<()> {
+                FakeStore(self.0.clone()).write(s)
+            }
+            fn delete(&self) -> Result<()> {
+                FakeStore(self.0.clone()).delete()
+            }
+        }
+        let w = world(false, 1);
+        let store = Locked(w.clone(), std::cell::Cell::new(false));
+        let Ok(Started::Guard(mut g)) = Guard::start(FakeShell::new(&w), store, Timings::default(), ME, |_| None) else {
+            panic!("expected a guard")
+        };
+        w.borrow_mut().autohide = true;
+        g.store.1.set(true);
+        take(&w);
+        assert!(matches!(g.retry_restore(), Ok(RetryOutcome::Restored(_))));
+        assert!(take(&w).contains(&Ev::SetAutohide(false)));
+    }
+
+    #[test]
+    fn show_hidden_taskbars_shows_windows_and_sends_no_app_bar_message() {
+        let w = world(true, 2);
+        let mut g = start(&w);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        take(&w);
+        let report = g.show_hidden_taskbars();
+        assert_eq!(report.shown, 2);
+        let ev = take(&w);
+        assert_eq!(ev, [Ev::Show(0x100), Ev::Show(0x101)]);
+        assert!(w.borrow().file.is_some(), "the file stays");
+    }
+
+    #[test]
+    fn state_claim_tells_gone_ours_and_other_apart() {
+        let ours = state::serialize(&StateFile { pid: ME.pid, pid_created: ME.created, restore_autohide: true });
+        assert_eq!(state_claim(None, ME), StateClaim::Gone);
+        assert_eq!(state_claim(Some(&ours), ME), StateClaim::Ours);
+        assert_eq!(state_claim(Some(&ours), Identity { pid: ME.pid, created: ME.created + 1 }), StateClaim::Other);
+        assert_eq!(state_claim(Some("junk"), ME), StateClaim::Other);
+    }
+
+    #[test]
+    fn end_session_for_a_restart_manager_close_shows_the_windows_first() {
+        // close_app: the session goes on, so the hidden taskbar windows come back; the app-bar part runs as at logoff.
+        let w = world(true, 2);
+        for x in &mut w.borrow_mut().windows {
+            x.visible = false;
+        }
+        put_file(&w, false);
+        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), false, true).unwrap();
+        assert_eq!(r, AppBarRestore { target: false, confirmed: true });
+        assert!(w.borrow().windows.iter().all(|x| x.visible));
+        let ev = take(&w);
+        assert_eq!(count(&ev, |e| matches!(e, Ev::Show(_))), 2);
+        assert!(pos(&ev, &Ev::Show(0x101)) < pos(&ev, &Ev::GetState), "the cheap, non-blocking part comes first");
+        assert!(pos(&ev, &Ev::SetAutohide(false)) < pos(&ev, &Ev::StateDelete));
+
+        // A real logoff: windows stay as they are.
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        put_file(&w, false);
+        end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), false, false).unwrap();
+        assert!(!take(&w).iter().any(|e| matches!(e, Ev::Show(_))));
     }
 
     // --- FileStore ---

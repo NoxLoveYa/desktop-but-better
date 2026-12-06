@@ -117,16 +117,20 @@ pub fn decode(msg: u32, wparam: usize, taskbar_created: u32) -> Option<Event> {
 pub enum SessionMsg {
     /// `WM_QUERYENDSESSION`: answer TRUE at once, never veto, do no work.
     Query,
-    /// `WM_ENDSESSION` with `wParam = TRUE`: the session ends after we return.
-    Ending,
+    /// `WM_ENDSESSION` with `wParam = TRUE`: the session ends after we return, unless `close_app` (`lParam` has
+    /// `ENDSESSION_CLOSEAPP`: the Restart Manager closes the app and the session, explorer included, goes on).
+    Ending { close_app: bool },
     /// `WM_ENDSESSION` with `wParam = FALSE`: the logoff was cancelled; do nothing.
     Cancelled,
 }
 
-pub fn session_message(msg: u32, wparam: usize) -> Option<SessionMsg> {
+/// `lParam` bit of `WM_ENDSESSION`: the app is closed for a restart or an update, not because the session ends.
+pub const ENDSESSION_CLOSEAPP: usize = 0x1;
+
+pub fn session_message(msg: u32, wparam: usize, lparam: usize) -> Option<SessionMsg> {
     match msg {
         WM_QUERYENDSESSION => Some(SessionMsg::Query),
-        WM_ENDSESSION if wparam != 0 => Some(SessionMsg::Ending),
+        WM_ENDSESSION if wparam != 0 => Some(SessionMsg::Ending { close_app: lparam & ENDSESSION_CLOSEAPP != 0 }),
         WM_ENDSESSION => Some(SessionMsg::Cancelled),
         _ => None,
     }
@@ -508,11 +512,16 @@ mod tests {
 
     #[test]
     fn session_messages_of_6_5() {
-        assert_eq!(session_message(WM_QUERYENDSESSION, 0), Some(SessionMsg::Query));
-        assert_eq!(session_message(WM_QUERYENDSESSION, 1), Some(SessionMsg::Query));
-        assert_eq!(session_message(WM_ENDSESSION, 1), Some(SessionMsg::Ending));
-        assert_eq!(session_message(WM_ENDSESSION, 0), Some(SessionMsg::Cancelled));
-        assert_eq!(session_message(WM_CLOSE, 1), None);
+        assert_eq!(session_message(WM_QUERYENDSESSION, 0, 0), Some(SessionMsg::Query));
+        assert_eq!(session_message(WM_QUERYENDSESSION, 1, 0), Some(SessionMsg::Query));
+        assert_eq!(session_message(WM_ENDSESSION, 1, 0), Some(SessionMsg::Ending { close_app: false }));
+        assert_eq!(session_message(WM_ENDSESSION, 0, 0), Some(SessionMsg::Cancelled));
+        assert_eq!(session_message(WM_CLOSE, 1, 0), None);
+        // Logoff and shutdown flags are not a Restart Manager close; the close-app bit is.
+        const ENDSESSION_LOGOFF: usize = 0x8000_0000;
+        assert_eq!(session_message(WM_ENDSESSION, 1, ENDSESSION_LOGOFF), Some(SessionMsg::Ending { close_app: false }));
+        assert_eq!(session_message(WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP), Some(SessionMsg::Ending { close_app: true }));
+        assert_eq!(session_message(WM_ENDSESSION, 0, ENDSESSION_CLOSEAPP), Some(SessionMsg::Cancelled));
         // They are not events of the reactor: decode leaves them alone.
         assert_eq!(decode(WM_ENDSESSION, 1, TC), None);
         assert_eq!(decode(WM_QUERYENDSESSION, 0, TC), None);

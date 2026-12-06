@@ -535,7 +535,9 @@ shows normally until `dbb` runs again (autostart is phase 2).
 - `WM_ENDSESSION` with `wParam = TRUE`: the session can end any time after we return, so finish the work before
   returning. [V: WM_ENDSESSION doc] Steps: unhook; run the app-bar part of the restore (5.8 step 3) on a short-lived
   worker thread and wait for it at most 1000 ms, because `SHAppBarMessage` is a synchronous call into an explorer that
-  may itself be shutting down. Skip showing the windows (pointless at logoff). If a second `ABM_GETSTATE` confirms the
+  may itself be shutting down. Skip showing the windows (pointless at logoff), except when `lParam & ENDSESSION_CLOSEAPP`
+  (a Restart Manager close; the session goes on): then show the known taskbar windows first (`ShowWindowAsync` only).
+  The main loop's shutdown also shows them when it finds the restore taken by another path. If a second `ABM_GETSTATE` confirms the
   restored value, delete the state file; otherwise leave it (6.6 then applies at the next run). Then exit.
 - `WM_ENDSESSION` with `wParam = FALSE` (the logoff was cancelled): do nothing.
 - Background: apps get about 5 s at shutdown before Windows offers to close them. [V:

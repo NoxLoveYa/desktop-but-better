@@ -27,7 +27,7 @@ use crate::supervise::{
     MAX_CRASHES, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING,
     MSG_UI_READY, SPI_SETWORKAREA,
 };
-use crate::sweep::{FileStore, Guard, Identity, Started};
+use crate::sweep::{FileStore, Guard, Identity, RetryOutcome, Started};
 use crate::{Config, Error, Result};
 use ::windows::core::{w, PCWSTR};
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
@@ -544,21 +544,40 @@ impl Ctx {
 
     /// 5.8 steps 2 to 5, once per process: the state file is deleted when everything went through.
     fn restore_taskbar(&mut self) {
+        self.run_restore(false);
+    }
+
+    /// A retired guard retries an incomplete restore: only while the state file still names this process (`--restore`
+    /// may have finished, or the user changed auto-hide since; the old value must not overwrite it).
+    fn retry_restore(&mut self) {
+        self.run_restore(true);
+    }
+
+    fn run_restore(&mut self, retry: bool) {
         if self.taskbar_restored {
             return;
         }
         let Some(r) = self.reactor.as_mut() else { return };
-        // One restore path per process (9.3): the end-session handler may have done it already.
+        // One restore path per process (9.3): the end-session handler may have done it already. It puts auto-hide back
+        // but shows no window, and a Restart Manager close (`ENDSESSION_CLOSEAPP`) leaves the session running: show the
+        // known taskbar windows here (`ShowWindowAsync` only, never blocks).
         if !SHARED.claim_restore() {
-            log::info!("restore: done by another path");
+            let shown = r.show_hidden_taskbars().shown;
+            log::info!("restore: done by another path; {shown} taskbar window(s) shown");
             self.taskbar_restored = true;
             return;
         }
-        match r.shutdown() {
-            Ok(report) => {
+        let result = if retry { r.retry_shutdown() } else { r.shutdown().map(RetryOutcome::Restored) };
+        match result {
+            Ok(RetryOutcome::Restored(report)) => {
                 log::info!("restored ({report:?})");
                 self.taskbar_restored = true;
                 EXIT_ERROR.with(|x| *x.borrow_mut() = None); // an earlier incomplete attempt is made good
+            }
+            Ok(RetryOutcome::Skipped(claim)) => {
+                log::info!("restore retry: the state file is {claim:?}; nothing sent, the restore is over");
+                self.taskbar_restored = true;
+                EXIT_ERROR.with(|x| *x.borrow_mut() = None);
             }
             Err(e) => {
                 log::error!("restore: {e}");
@@ -693,7 +712,7 @@ impl Ctx {
             // 3.4 step 3: nothing hides the taskbar again. A restore that was incomplete is tried again on the events that
             // bring explorer back (the claim was given back, so `--quit` retries too).
             if !self.taskbar_restored && retries_restore(ev) {
-                self.restore_taskbar();
+                self.retry_restore();
             }
             return Flow::Continue;
         }
@@ -995,10 +1014,10 @@ fn fire_debug_fault(hwnd: HWND) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // 6.5: never veto, and finish the end-session work before returning (the session ends right after).
-    match session_message(msg, wparam.0) {
+    match session_message(msg, wparam.0, lparam.0 as usize) {
         Some(SessionMsg::Query) => return LRESULT(1),
-        Some(SessionMsg::Ending) => {
-            session::end_session();
+        Some(SessionMsg::Ending { close_app }) => {
+            session::end_session(close_app);
             return LRESULT(0);
         }
         Some(SessionMsg::Cancelled) => return LRESULT(0),
@@ -1316,6 +1335,7 @@ mod tests {
         assert_eq!(events::WM_CLOSE, w32::WM_CLOSE);
         assert_eq!(events::WM_QUERYENDSESSION, w32::WM_QUERYENDSESSION);
         assert_eq!(events::WM_ENDSESSION, w32::WM_ENDSESSION);
+        assert_eq!(events::ENDSESSION_CLOSEAPP, w32::ENDSESSION_CLOSEAPP as usize);
         assert_eq!(events::WM_SETTINGCHANGE, w32::WM_SETTINGCHANGE);
         assert_eq!(events::WM_DISPLAYCHANGE, w32::WM_DISPLAYCHANGE);
         assert_eq!(events::WM_TIMER, w32::WM_TIMER);
