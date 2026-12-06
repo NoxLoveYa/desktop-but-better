@@ -109,6 +109,12 @@ fn retries_restore(ev: Event) -> bool {
     matches!(ev, Event::TaskbarCreated | Event::SettingChange | Event::Resume)
 }
 
+/// Does a restore run from the guard's shutdown (`Event::Close`, `dbb --quit`) check the state file first? Yes once the
+/// guard is retired: an earlier attempt was made, and the file may be gone or another process's by now.
+fn restore_is_retry(retired: bool) -> bool {
+    retired
+}
+
 /// The `start_unanswered` flag after a start attempt: set by a start that got no answer, cleared by every other answer, and
 /// kept by an error (the attempt said nothing about explorer, so the settings/resume retry must not be lost).
 fn unanswered_after(was: bool, outcome: &Result<StartResult>) -> bool {
@@ -331,7 +337,7 @@ impl Ctx {
         self.respawn_at = None;
         self.release_hotkey();
         self.quiesce();
-        self.restore_taskbar();
+        self.run_restore(false); // the first attempt (`retired` is set already): unconditional, clears the reactor's timers
     }
 
     fn release_hotkey(&mut self) {
@@ -543,8 +549,10 @@ impl Ctx {
     }
 
     /// 5.8 steps 2 to 5, once per process: the state file is deleted when everything went through.
+    /// A retired guard already tried (and gave its claim back): this one is a retry too, so `dbb --quit` on it checks the
+    /// state file first and never overwrites a newer choice or a new instance's file.
     fn restore_taskbar(&mut self) {
-        self.run_restore(false);
+        self.run_restore(restore_is_retry(self.retired));
     }
 
     /// A retired guard retries an incomplete restore: only while the state file still names this process (`--restore`
@@ -569,7 +577,7 @@ impl Ctx {
         }
         let result = if retry { r.retry_shutdown() } else { r.shutdown().map(RetryOutcome::Restored) };
         match result {
-            Ok(RetryOutcome::Restored(report)) => {
+            Ok(RetryOutcome::Restored(report) | RetryOutcome::RestoredFileKept(report)) => {
                 log::info!("restored ({report:?})");
                 self.taskbar_restored = true;
                 EXIT_ERROR.with(|x| *x.borrow_mut() = None); // an earlier incomplete attempt is made good
@@ -1362,6 +1370,12 @@ mod tests {
             assert!(retries_restore(ev), "{ev:?}");
         }
         assert!(!retries_restore(Event::Timer) && !retries_restore(Event::Show) && !retries_restore(Event::Sweep));
+    }
+
+    #[test]
+    fn quit_on_a_retired_guard_checks_the_state_file_first() {
+        assert!(restore_is_retry(true), "dbb --quit after an incomplete restore must not overwrite a newer choice");
+        assert!(!restore_is_retry(false), "the first restore is unconditional");
     }
 
     #[test]

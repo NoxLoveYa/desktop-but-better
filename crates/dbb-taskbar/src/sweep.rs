@@ -365,20 +365,69 @@ pub fn end_session_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     Ok(AppBarRestore { target, confirmed })
 }
 
+/// [`end_session_restore`] without the delete: the value is put back and confirmed, the state file stays (its owner is
+/// unknown; the watchdog or the next run finishes the job).
+fn end_session_put_back<S: Shell + ?Sized>(shell: &mut S, restore_autohide: bool) -> Result<AppBarRestore> {
+    struct KeepFile;
+    impl StateStore for KeepFile {
+        fn read(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn write(&self, _: &StateFile) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+    end_session_restore(shell, &KeepFile, restore_autohide)
+}
+
+/// What the end-session worker did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndSession {
+    /// The app-bar part ran; the state file goes when `confirmed` (see [`AppBarRestore`]).
+    Restored(AppBarRestore),
+    /// The app-bar part ran but the state file was kept: its owner could not be told (unreadable or junk).
+    RestoredFileKept(AppBarRestore),
+    /// The state file is gone or another process's: nothing was sent (the user may have changed auto-hide since).
+    Skipped(StateClaim),
+}
+
 /// The end-session worker's job (6.5). `close_app`: the message came from a Restart Manager close
 /// (`ENDSESSION_CLOSEAPP`), the session goes on and the shell stays: the taskbar windows are shown first (a
 /// `ShowWindowAsync` per known window, nothing else, never blocking), then the app-bar part runs as at logoff.
+/// The app-bar part runs only while the state file still names `me` (a retired guard gave its claim back, and a newer
+/// choice or a new instance's file must stay). A file that cannot be read or understood does not stop the restore, but
+/// stays on disk.
 pub fn end_session_job<S: Shell + ?Sized, T: StateStore + ?Sized>(
     shell: &mut S,
     store: &T,
+    me: Option<Identity>,
     restore_autohide: bool,
     close_app: bool,
-) -> Result<AppBarRestore> {
+) -> Result<EndSession> {
     if close_app {
         let shown = restore_taskbars(shell, None).shown;
         log::info!("end session (close for restart): {shown} taskbar window(s) shown");
     }
-    end_session_restore(shell, store, restore_autohide)
+    let claim = match (store.read(), me) {
+        (Ok(text), Some(me)) => state_claim(text.as_deref(), me),
+        (Ok(None), None) => StateClaim::Gone,
+        (Ok(Some(_)), None) => StateClaim::Unknown,
+        (Err(e), _) => {
+            log::warn!("end session: the state file cannot be read ({e}); restoring anyway");
+            StateClaim::Unknown
+        }
+    };
+    match claim {
+        StateClaim::Ours => end_session_restore(shell, store, restore_autohide).map(EndSession::Restored),
+        StateClaim::Unknown => end_session_put_back(shell, restore_autohide).map(EndSession::RestoredFileKept),
+        StateClaim::Gone | StateClaim::Other => {
+            log::info!("end session: the state file is {claim:?}; nothing sent");
+            Ok(EndSession::Skipped(claim))
+        }
+    }
 }
 
 /// Whose state file is on disk, seen from a process that already tried to restore.
@@ -388,8 +437,11 @@ pub enum StateClaim {
     Ours,
     /// No file: `--restore`, the watchdog or an earlier attempt finished the restore.
     Gone,
-    /// The file names another process, or cannot be understood: it is not ours to apply.
+    /// The file names another process: it is not ours to apply.
     Other,
+    /// The file is unreadable or junk. Writes are temp file plus rename, so that is corruption, not another owner: the
+    /// restore stays owed, but the file stays too (its owner is unknown; the watchdog finishes the job).
+    Unknown,
 }
 
 /// `file`: the state file text, `me`: this process.
@@ -397,7 +449,8 @@ pub fn state_claim(file: Option<&str>, me: Identity) -> StateClaim {
     match file.map(state::parse) {
         None => StateClaim::Gone,
         Some(Ok(s)) if s.pid == me.pid && s.pid_created == me.created => StateClaim::Ours,
-        Some(_) => StateClaim::Other,
+        Some(Ok(_)) => StateClaim::Other,
+        Some(Err(_)) => StateClaim::Unknown,
     }
 }
 
@@ -406,6 +459,8 @@ pub fn state_claim(file: Option<&str>, me: Identity) -> StateClaim {
 pub enum RetryOutcome {
     /// The restore ran again.
     Restored(RestoreReport),
+    /// The restore ran again, but the state file stays: its owner is unknown (unreadable or junk).
+    RestoredFileKept(RestoreReport),
     /// The state file is gone or not ours: the restore is over, nothing was sent (the user may have changed auto-hide
     /// since, which would be overwritten with the old value).
     Skipped(StateClaim),
@@ -730,20 +785,28 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
 
     /// A retry of a restore that was incomplete (the file was kept): runs only while the state file still names this
     /// process. When it is gone (`--restore` finished) or another process owns it, nothing is sent: the setting may
-    /// have changed since and must not be overwritten. A file that cannot be read counts as ours (the restore must
-    /// stay possible).
+    /// have changed since and must not be overwritten. A file that cannot be read or understood (corruption: writes are
+    /// atomic) keeps the restore possible with the value in memory, but the file stays: its owner is unknown, and the
+    /// watchdog finishes the job.
     pub fn retry_restore(&mut self) -> Result<RetryOutcome> {
         let claim = match self.store.read() {
             Ok(text) => state_claim(text.as_deref(), self.me),
             Err(e) => {
-                log::warn!("restore retry: the state file cannot be read ({e}); retrying anyway");
-                StateClaim::Ours
+                log::warn!("restore retry: the state file cannot be read ({e}); retrying anyway, file kept");
+                StateClaim::Unknown
             }
         };
-        if claim != StateClaim::Ours {
-            return Ok(RetryOutcome::Skipped(claim));
+        match claim {
+            StateClaim::Ours => self.restore().map(RetryOutcome::Restored),
+            StateClaim::Unknown => {
+                let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
+                if !report.complete() {
+                    return Err(Error::Incomplete("restore did not complete; state file kept"));
+                }
+                Ok(RetryOutcome::RestoredFileKept(report))
+            }
+            StateClaim::Gone | StateClaim::Other => Ok(RetryOutcome::Skipped(claim)),
         }
-        self.restore().map(RetryOutcome::Restored)
     }
 
     /// Show the known taskbar windows that are hidden: no `ABM_GETSTATE`, no `ABM_SETSTATE`, no state file, never blocks.
@@ -1796,14 +1859,13 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_retry_with_another_owner_or_a_junk_file_sends_nothing() {
+    fn a_restore_retry_with_another_owner_sends_nothing() {
         let w = world(false, 1);
         let mut g = retired_guard(&w);
         w.borrow_mut().autohide = true;
         for text in [
             state::serialize(&StateFile { pid: ME.pid + 1, pid_created: ME.created, restore_autohide: false }),
             state::serialize(&StateFile { pid: ME.pid, pid_created: ME.created + 1, restore_autohide: false }),
-            "junk".to_string(),
         ] {
             w.borrow_mut().file = Some(text.clone());
             assert_eq!(g.retry_restore().unwrap(), RetryOutcome::Skipped(StateClaim::Other), "{text:?}");
@@ -1811,6 +1873,32 @@ mod tests {
         }
         assert!(w.borrow().autohide);
         assert!(w.borrow().file.is_some(), "someone else's file is left alone");
+    }
+
+    #[test]
+    fn a_restore_retry_with_a_junk_file_restores_with_the_value_in_memory_and_keeps_the_file() {
+        // Writes are temp file plus rename: junk is corruption, not another owner.
+        let w = world(false, 1);
+        let mut g = retired_guard(&w);
+        w.borrow_mut().autohide = true;
+        w.borrow_mut().file = Some("junk".into());
+        let RetryOutcome::RestoredFileKept(report) = g.retry_restore().unwrap() else { panic!("expected a kept file") };
+        assert!(report.complete());
+        assert!(!w.borrow().autohide, "the value in memory went back");
+        assert_eq!(w.borrow().file.as_deref(), Some("junk"), "the file stays for the watchdog");
+        let ev = take(&w);
+        assert!(ev.contains(&Ev::SetAutohide(false)));
+        assert!(!ev.contains(&Ev::StateDelete));
+    }
+
+    #[test]
+    fn a_restore_retry_with_a_junk_file_that_does_not_complete_is_an_error() {
+        let w = world(false, 1);
+        let mut g = retired_guard(&w);
+        w.borrow_mut().file = Some("junk".into());
+        w.borrow_mut().fail_get = true;
+        assert!(g.retry_restore().is_err(), "the caller gives the claim back and retries later");
+        assert!(w.borrow().file.is_some());
     }
 
     #[test]
@@ -1851,8 +1939,11 @@ mod tests {
         w.borrow_mut().autohide = true;
         g.store.1.set(true);
         take(&w);
-        assert!(matches!(g.retry_restore(), Ok(RetryOutcome::Restored(_))));
-        assert!(take(&w).contains(&Ev::SetAutohide(false)));
+        assert!(matches!(g.retry_restore(), Ok(RetryOutcome::RestoredFileKept(_))));
+        let ev = take(&w);
+        assert!(ev.contains(&Ev::SetAutohide(false)));
+        assert!(!ev.contains(&Ev::StateDelete), "an unreadable file is not deleted blind");
+        assert!(w.borrow().file.is_some());
     }
 
     #[test]
@@ -1876,7 +1967,7 @@ mod tests {
         assert_eq!(state_claim(None, ME), StateClaim::Gone);
         assert_eq!(state_claim(Some(&ours), ME), StateClaim::Ours);
         assert_eq!(state_claim(Some(&ours), Identity { pid: ME.pid, created: ME.created + 1 }), StateClaim::Other);
-        assert_eq!(state_claim(Some("junk"), ME), StateClaim::Other);
+        assert_eq!(state_claim(Some("junk"), ME), StateClaim::Unknown);
     }
 
     #[test]
@@ -1887,8 +1978,8 @@ mod tests {
             x.visible = false;
         }
         put_file(&w, false);
-        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), false, true).unwrap();
-        assert_eq!(r, AppBarRestore { target: false, confirmed: true });
+        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, true).unwrap();
+        assert_eq!(r, EndSession::Restored(AppBarRestore { target: false, confirmed: true }));
         assert!(w.borrow().windows.iter().all(|x| x.visible));
         let ev = take(&w);
         assert_eq!(count(&ev, |e| matches!(e, Ev::Show(_))), 2);
@@ -1899,8 +1990,79 @@ mod tests {
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
         put_file(&w, false);
-        end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), false, false).unwrap();
+        end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
         assert!(!take(&w).iter().any(|e| matches!(e, Ev::Show(_))));
+    }
+
+    /// The identity `put_file` writes.
+    const FILE_OWNER: Identity = Identity { pid: 5, created: 7 };
+
+    #[test]
+    fn end_session_skips_the_app_bar_part_when_the_file_is_gone_or_another_owners() {
+        // A retired guard gave its claim back; the user (or a new instance) changed things since.
+        for text in [
+            None,
+            Some(state::serialize(&StateFile { pid: 6, pid_created: 7, restore_autohide: false })),
+            Some(state::serialize(&StateFile { pid: 5, pid_created: 8, restore_autohide: false })),
+        ] {
+            let w = world(true, 1);
+            w.borrow_mut().file = text.clone();
+            let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
+            let claim = if text.is_none() { StateClaim::Gone } else { StateClaim::Other };
+            assert_eq!(r, EndSession::Skipped(claim), "{text:?}");
+            assert!(w.borrow().autohide, "the user's choice stands");
+            assert_eq!(w.borrow().file, text, "the other owner's file stays");
+            let ev = take(&w);
+            assert!(!ev.iter().any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::StateDelete)), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn end_session_for_a_restart_manager_close_still_shows_the_windows_when_the_file_is_not_ours() {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, true).unwrap();
+        assert_eq!(r, EndSession::Skipped(StateClaim::Gone));
+        assert!(w.borrow().windows[0].visible);
+    }
+
+    #[test]
+    fn end_session_with_an_unreadable_or_junk_file_restores_and_keeps_the_file() {
+        // Junk: corruption, not another owner.
+        let w = world(true, 1);
+        w.borrow_mut().file = Some("junk".into());
+        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
+        assert_eq!(r, EndSession::RestoredFileKept(AppBarRestore { target: false, confirmed: true }));
+        assert!(!w.borrow().autohide);
+        assert_eq!(w.borrow().file.as_deref(), Some("junk"));
+        assert!(!take(&w).contains(&Ev::StateDelete));
+
+        // No identity to compare with: the file is not ours to delete either.
+        let w = world(true, 1);
+        put_file(&w, false);
+        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), None, false, false).unwrap();
+        assert!(matches!(r, EndSession::RestoredFileKept(_)));
+        assert!(w.borrow().file.is_some());
+
+        // A read error.
+        struct Unreadable(W);
+        impl StateStore for Unreadable {
+            fn read(&self) -> Result<Option<String>> {
+                Err(Error::StateFile("locked".into()))
+            }
+            fn write(&self, s: &StateFile) -> Result<()> {
+                FakeStore(self.0.clone()).write(s)
+            }
+            fn delete(&self) -> Result<()> {
+                FakeStore(self.0.clone()).delete()
+            }
+        }
+        let w = world(true, 1);
+        put_file(&w, false);
+        let r = end_session_job(&mut FakeShell::new(&w), &Unreadable(w.clone()), Some(FILE_OWNER), false, false).unwrap();
+        assert!(matches!(r, EndSession::RestoredFileKept(_)));
+        assert!(!w.borrow().autohide);
+        assert!(w.borrow().file.is_some());
     }
 
     // --- FileStore ---
