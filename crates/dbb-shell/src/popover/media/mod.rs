@@ -22,7 +22,6 @@ use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
 
 use super::{fit_dpi, pin::Pinnable, plan as plan_of, IRect};
-use crate::apps::icons::IconCache;
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
 use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
@@ -66,8 +65,6 @@ pub struct Media {
     armed: bool,
     /// What each image slot holds.
     pics: Vec<Option<images::Pic>>,
-    /// Started with the first icon; its worker ends with the popover.
-    icons: Option<IconCache>,
     hooks: Hooks,
 }
 
@@ -120,8 +117,7 @@ impl Media {
             hidden: false,
             armed: false,
             pics: Vec::new(),
-            icons: None,
-            hooks,
+                hooks,
         }
     }
 
@@ -207,12 +203,11 @@ impl Content for Media {
         self.reread()
     }
 
-    /// The icon worker has an icon: `apps::icons` posts `WM_APP_POPOVER_TIME`, the message the app turns into
-    /// `time_changed` (a real time change only makes the popover look again, which costs nothing).
+    /// The app pumped the shared icon cache (`App::on_icons`; a real time change comes the same way): the icons that
+    /// arrived are drawn.
     fn time_changed(&mut self) -> Reply {
-        let ready = self.icons.as_mut().is_some_and(|c| !c.pump().is_empty());
         Reply {
-            redraw: ready,
+            redraw: true,
             close: false,
             timer: TimerRequest::Keep,
         }

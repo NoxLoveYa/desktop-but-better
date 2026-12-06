@@ -33,7 +33,7 @@ pub use snapshot::{submit, update, Snapshot};
 use super::{plan as plan_of, Anchor};
 use crate::apps::{
     focus::{self, Entitlement},
-    icons::{IconCache, IconImage, Notify},
+    icons::{self, IconImage},
     identity,
     launch::Target,
     Hwnd,
@@ -106,7 +106,6 @@ pub struct WindowList {
     picked: Option<Pick>,
     painter: CardPainter,
     thumbs: Thumbs,
-    icons: Option<IconCache>,
     hooks: Hooks,
     /// The number `snapshot::set_open` gave this list (0: none).
     open: u64,
@@ -147,7 +146,6 @@ impl WindowList {
                 text: 0,
             }),
             thumbs: Thumbs::new(),
-            icons: None,
             hooks,
             open: 0,
         };
@@ -236,16 +234,12 @@ impl Content for WindowList {
             marks: self.marks(),
             pal: &pal,
         };
-        let cache = self.icons.get_or_insert_with(|| {
-            IconCache::new(Notify {
-                hwnd: crate::msgs::app_hwnd(),
-                msg: super::WM_APP_POPOVER_TIME,
-            })
-        });
+        let cache = icons::shared();
         let target = &self.target;
-        let mut icons =
-            |_: usize, side: u32| -> Option<Arc<IconImage>> { cache.get(target.as_ref()?, side) };
-        self.painter.paint(win, &self.layout, &view, &mut icons);
+        let mut icon_of = |_: usize, side: u32| -> Option<Arc<IconImage>> {
+            cache.borrow_mut().get(target.as_ref()?, side)
+        };
+        self.painter.paint(win, &self.layout, &view, &mut icon_of);
     }
 
     fn event(&mut self, event: Event) -> Reply {
@@ -260,11 +254,11 @@ impl Content for WindowList {
         }
     }
 
-    /// The icon worker has an icon (`apps::icons` posts `WM_APP_POPOVER_TIME`, which the app turns into this).
+    /// The app pumped the shared icon cache (`App::on_icons`; a real time change comes the same way): the icons that
+    /// arrived are drawn.
     fn time_changed(&mut self) -> Reply {
-        let ready = self.icons.as_mut().is_some_and(|c| !c.pump().is_empty());
         Reply {
-            redraw: ready,
+            redraw: true,
             ..Reply::IDLE
         }
     }

@@ -10,6 +10,8 @@ use windows::Win32::{
 
 use super::window_exists;
 use crate::apps::icons::IconCache;
+use std::cell::RefCell;
+use std::rc::Rc;
 use crate::apps::pending;
 use crate::apps::{AppId, AppInfo};
 use crate::dock::dodge;
@@ -172,10 +174,10 @@ pub fn icon_request_px(g: &Geometry) -> u32 {
     ((g.params.icon * top).ceil() as u32).clamp(16, 256)
 }
 
-/// What every dock shares, computed once: the icon cache, the settings the items come from, the running apps and the
+/// What every dock shares, computed once: the app's icon cache, the settings the items come from, the running apps and the
 /// items built from them.
 pub(super) struct Shared {
-    pub(super) icons: IconCache,
+    pub(super) icons: Rc<RefCell<IconCache>>,
     pub(super) settings: Dock,
     /// The accent colour (`accent.color`), straight RGB.
     pub(super) accent: [f32; 3],

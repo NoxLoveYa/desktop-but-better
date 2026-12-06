@@ -191,7 +191,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// The overlay for `params`; `None` for an empty list. `icons` is kept by the app across sessions.
+    /// The overlay for `params`; `None` for an empty list. `icons` is the app's shared cache.
     pub fn new(params: Params, icons: Rc<RefCell<IconCache>>, hooks: Hooks) -> Option<Self> {
         let hwnds: Vec<Hwnd> = params.entries.iter().map(|e| e.hwnd).collect();
         let mut session = Session::open(hwnds, params.front, params.reverse)?;
@@ -202,8 +202,6 @@ impl Overlay {
             params.dpi,
         );
         session.set_cols(layout.cols);
-        // Icons that arrived while no overlay was open are ready for the first paint.
-        icons.borrow_mut().pump();
         let mut overlay = Self {
             id: params.id,
             entries: params.entries,
@@ -358,10 +356,9 @@ impl Content for Overlay {
     }
 
     fn time_changed(&mut self) -> Reply {
-        // The icon worker's notification (it reuses this message): the icons that arrived are drawn.
-        let arrived = !self.icons.borrow_mut().pump().is_empty();
+        // The app pumped the shared icon cache (it reuses this message): the icons that arrived are drawn.
         Reply {
-            redraw: arrived && self.session.shown(),
+            redraw: self.session.shown(),
             ..Reply::IDLE
         }
     }

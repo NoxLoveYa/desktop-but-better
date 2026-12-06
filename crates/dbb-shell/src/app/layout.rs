@@ -23,9 +23,9 @@ impl App {
     /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
     /// the top bar follows `front` from here (W7b).
     pub(super) fn dock_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> AppsDelta {
-        // The frame clock and the icons are too frequent to time; the others (the window tracker above all) name their
-        // steps when the handler is slow (`trace::end_steps`).
-        let timed = !matches!(msg, dock_wm::FRAME | dock_wm::ICONS);
+        // The frame clock is too frequent to time; the others (the window tracker above all) name their steps when the
+        // handler is slow (`trace::end_steps`).
+        let timed = msg != dock_wm::FRAME;
         if timed {
             crate::trace::begin_steps();
         }
@@ -57,6 +57,17 @@ impl App {
             crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }
         delta
+    }
+
+    /// The icon worker has results (`apps::icons::WM_APP_ICONS`): the shared cache is taken once, and everything that
+    /// draws icons draws again: the docks, the open popup (window list, media popover, Alt+Tab cards) and the media item.
+    pub(super) fn on_icons(&mut self) {
+        if crate::apps::icons::shared().borrow_mut().pump().is_empty() {
+            return;
+        }
+        self.dock_ui.on_icons(&mut self.docks);
+        crate::popup::time_changed();
+        self.top.on_icons(&mut self.top_bars, &self.settings);
     }
 
     /// The top bars show the front app of their monitor, from the tracker's model.

@@ -222,8 +222,11 @@ fn a_bar_without_a_session_starts_with_no_item_and_asks_for_no_cover() {
 }
 
 #[test]
-fn the_icon_messages_belong_to_the_top_bar() {
-    assert!(owns_message(WM_APP_MEDIA_ICON, 0));
+fn the_icon_message_belongs_to_the_app_alone() {
+    use crate::apps::icons::WM_APP_ICONS;
+    // The app pumps the shared cache and tells the dock and the top bars; neither routes the message itself.
+    assert!(!owns_message(WM_APP_ICONS, 0));
+    assert!(!crate::dock::wm::owns(WM_APP_ICONS));
     for other in [
         WM_APP_CLOCK,
         WM_APP_WALLPAPER,
@@ -231,7 +234,6 @@ fn the_icon_messages_belong_to_the_top_bar() {
         crate::top_bar::names::WM_APP_NAMES,
         msgs::WM_APP_MEDIA,
     ] {
-        assert_ne!(other, WM_APP_MEDIA_ICON);
+        assert_ne!(other, WM_APP_ICONS);
     }
-    assert!(!crate::dock::wm::owns(WM_APP_MEDIA_ICON));
 }

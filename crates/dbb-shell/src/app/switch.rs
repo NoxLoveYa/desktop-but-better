@@ -5,9 +5,6 @@
 //! go to the open popup as keys (`overlay::key_of`). The overlay ends the session itself when it closes. Nothing polls:
 //! every input is a message or a setting that changed.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -16,10 +13,9 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 use super::App;
-use crate::apps::icons::{IconCache, Notify};
+use crate::apps::icons;
 use crate::apps::{focus, Delta, SwitchEntry};
 use crate::monitors::MonitorDesc;
-use crate::popover::WM_APP_POPOVER_TIME;
 use crate::popup;
 use crate::switcher::overlay::{self, Hooks, Overlay, Params};
 use crate::switcher::session::{self, Opening};
@@ -78,8 +74,6 @@ pub(super) struct SwitchState {
     enabled: bool,
     /// The session is locked (the hook thread is not wanted then).
     locked: bool,
-    /// The icons of the cards, kept across sessions while the switcher is on.
-    icons: Option<Rc<RefCell<IconCache>>>,
 }
 
 impl SwitchState {
@@ -92,7 +86,6 @@ impl SwitchState {
             hook,
             enabled: false,
             locked: false,
-            icons: None,
         }
     }
 
@@ -101,9 +94,6 @@ impl SwitchState {
         self.enabled = enabled;
         self.hook.set_in_fullscreen(in_fullscreen);
         self.hook.set_wanted(wanted(enabled, self.locked));
-        if !enabled {
-            self.icons = None;
-        }
     }
 
     /// The session locked or unlocked.
@@ -149,18 +139,6 @@ impl SwitchState {
         self.hook.stop();
     }
 
-    /// The icon cache of the overlay, made on first use.
-    fn icons(&mut self, app_hwnd: isize) -> Rc<RefCell<IconCache>> {
-        self.icons
-            .get_or_insert_with(|| {
-                Rc::new(RefCell::new(IconCache::new(Notify {
-                    hwnd: app_hwnd,
-                    // The popup host's "time changed" reaches the overlay, which takes the icons that arrived.
-                    msg: WM_APP_POPOVER_TIME,
-                })))
-            })
-            .clone()
-    }
 }
 
 /// The `HMONITOR` of the foreground window, `None` when there is none.
@@ -314,7 +292,6 @@ impl App {
         let (work, dpi) =
             popup::screen::work_area_at(x, y).ok_or("no monitor to open the switcher on")?;
         let look = self.popup_look(popup::Anchor::Point { x, y });
-        let icons = self.switch.icons(self.hwnd.0 as isize);
         let overlay = Overlay::new(
             Params {
                 entries,
@@ -325,7 +302,7 @@ impl App {
                 dpi,
                 cursor: cursor_pos(),
             },
-            icons,
+            icons::shared(),
             Hooks::real(),
         )
         .ok_or("nothing to switch to")?;

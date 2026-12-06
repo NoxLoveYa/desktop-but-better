@@ -51,8 +51,6 @@ pub mod wm {
     pub const FRAME: u32 = WM_APP + 0x40;
     /// The window tracker has something to process.
     pub const APPS: u32 = WM_APP + 0x41;
-    /// The icon worker has results.
-    pub const ICONS: u32 = WM_APP + 0x42;
     /// A launch thread finished.
     pub const LAUNCHED: u32 = WM_APP + 0x43;
     /// Forwarded mouse input of an input window (`glass_window::unpack_input`).
@@ -76,9 +74,10 @@ pub mod wm {
     pub const HOTKEY_ESC: i32 = 0x40;
 
     /// A message the dock handles through `DockUi::on_message`. [`INPUT`] is not one of them: `app.rs` resolves it
-    /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`.
+    /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`. Nor is the icon
+    /// worker's `apps::icons::WM_APP_ICONS`: the app pumps the shared cache and tells every user (`App::on_icons`).
     pub fn owns(msg: u32) -> bool {
-        (FRAME..=POPUP_CLOSED).contains(&msg) && msg != INPUT
+        (FRAME..=POPUP_CLOSED).contains(&msg) && msg != INPUT && msg != crate::apps::icons::WM_APP_ICONS
     }
 }
 

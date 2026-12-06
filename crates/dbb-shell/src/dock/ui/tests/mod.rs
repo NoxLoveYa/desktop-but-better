@@ -2,6 +2,8 @@ use super::shared::{
     icon_request_px, launch_done, slide_end, take_launched, SlideCheck, SlideEnd, SlidePhase,
 };
 use super::*;
+use std::{cell::RefCell, rc::Rc};
+
 use crate::apps::icons::{IconCache, Notify};
 use crate::apps::AppId;
 use crate::dock::autohide;
@@ -108,7 +110,7 @@ fn shared(pins: &[&str]) -> Shared {
         ..Pin::default()
     };
     let mut sh = Shared {
-        icons: IconCache::new(Notify { hwnd: 0, msg: 0 }),
+        icons: Rc::new(RefCell::new(IconCache::new(Notify { hwnd: 0, msg: 0 }))),
         settings: Dock {
             pinned: pins.iter().map(pin).collect(),
             ..Dock::default()

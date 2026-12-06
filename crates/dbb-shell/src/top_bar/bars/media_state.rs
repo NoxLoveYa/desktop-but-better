@@ -6,8 +6,8 @@ use std::sync::Arc;
 use dbb_config::Settings;
 use windows::Win32::Foundation::HWND;
 
-use super::{TopBars, WM_APP_MEDIA_ICON};
-use crate::apps::icons::{IconCache, IconImage, Notify};
+use super::TopBars;
+use crate::apps::icons::{self, IconImage};
 use crate::bar::window::BarWindow;
 use crate::media::{self, Command, Controls, View};
 use crate::top_bar::compose::MEDIA_COVER_PX;
@@ -80,7 +80,7 @@ pub(super) fn media_inputs(settings: &Settings, draw: Option<&MediaDraw>) -> Opt
 
 impl TopBars {
     /// What the item draws of `view`: the session's texts and buttons, its small cover and, without a cover, the app's
-    /// icon (asked of the icon worker at the bar's cover size; it comes back as [`WM_APP_MEDIA_ICON`]).
+    /// icon (asked of the shared icon cache at the bar's cover size; it comes back through [`TopBars::on_icons`]).
     fn draw_of(&mut self, view: &View, icon_px: u32, want_icon: bool) -> MediaDraw {
         let s = &view.session;
         let source = media::source_of(&s.aumid);
@@ -93,15 +93,7 @@ impl TopBars {
             })
         });
         let icon = match (&source.icon, cover.is_none() && want_icon) {
-            (Some(target), true) => self
-                .icons
-                .get_or_insert_with(|| {
-                    IconCache::new(Notify {
-                        hwnd: crate::msgs::app_hwnd(),
-                        msg: WM_APP_MEDIA_ICON,
-                    })
-                })
-                .get(target, icon_px),
+            (Some(target), true) => icons::shared().borrow_mut().get(target, icon_px),
             _ => None,
         };
         let playing = s.status == media::Status::Playing;
@@ -161,12 +153,10 @@ impl TopBars {
         }
     }
 
-    /// The icon worker has results: the icon of an app that has no cover to show is drawn when it is the shown one.
-    pub(super) fn on_media_icon(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let ready = self.icons.as_mut().map_or(0, |c| c.pump().len());
-        if ready > 0 {
-            self.on_media(bars, settings);
-        }
+    /// The icon cache has results (the app pumped it): the icon of an app that has no cover to show is drawn when it is
+    /// the shown one.
+    pub fn on_icons(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        self.on_media(bars, settings);
     }
 }
 

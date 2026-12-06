@@ -12,7 +12,7 @@ use super::present::present;
 use super::{
     select, BarState, FrontView, Gdi, Geometry, GlyphPx, Reading, TopBars, WallpaperRead,
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WALLPAPER_CHANGED, WALLPAPER_READ,
-    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_MEDIA_ICON, WM_APP_TRAY_FRAME,
+    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME,
     WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
@@ -209,7 +209,6 @@ impl TopBars {
     ) {
         match msg {
             WM_APP_TRAY_FRAME => self.on_tray_frame(wp, lp, bars, settings),
-            WM_APP_MEDIA_ICON => self.on_media_icon(bars, settings),
             WM_APP_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_START => {
