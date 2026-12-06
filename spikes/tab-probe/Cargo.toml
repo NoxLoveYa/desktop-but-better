@@ -1,0 +1,12 @@
+[package]
+name = "tab-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike: where a browser's active tab title lives in UI Automation (Arc, Dia), which events fire on a switch, what it costs. Read only."
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+# `#[implement]` expands to paths in `windows_core`.
+windows-core = { workspace = true }

@@ -14,6 +14,7 @@ members = [
     "spikes/cursor-probe",
     "spikes/tray-host",
     "spikes/start-pos",
+    "spikes/tab-probe",
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",
@@ -67,6 +68,8 @@ windows = { version = "0.62", features = [
     # dbb-shell W5 (AUMID of a window: its property store).
     "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # spikes/tab-probe: UI Automation property-changed handler (VARIANT in its signature).
+    "Win32_System_Ole",
     # dbb-shell pin sync (AUMID of a packaged process: GetApplicationUserModelId).
     "Win32_Storage_Packaging_Appx",
     # dbb-shell W7b (top bar clock: GetDateFormatEx, GetTimeFormatEx).
