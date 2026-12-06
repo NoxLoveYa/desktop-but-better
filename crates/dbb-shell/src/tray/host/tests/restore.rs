@@ -163,6 +163,8 @@ struct Rig {
 fn rig(tag: &str, forward_to: Option<isize>, icons: impl FnOnce(isize) -> Vec<SavedIcon>) -> Rig {
     fake_explorer::FALSE_ANSWER.store(false, Ordering::SeqCst);
     fake_explorer::RE_ENTER.store(false, Ordering::SeqCst);
+    fake_explorer::DELAY_MS.store(0, Ordering::SeqCst);
+    crate::tray::host::restore::TEST_BUDGET_MS.store(3000, Ordering::SeqCst);
     let fake = fake_explorer::start(&format!(
         "dbb_fake_explorer_restore_{tag}_{}",
         std::process::id()
@@ -226,6 +228,16 @@ fn held_uids() -> Vec<u32> {
     v
 }
 
+/// The icons the saved file would have now: the ones held, then the entries of the last run not decided yet.
+fn saved_uids() -> Vec<u32> {
+    crate::tray::model()
+        .saved_set()
+        .icons
+        .iter()
+        .map(|i| i.uid)
+        .collect()
+}
+
 #[test]
 fn an_icon_is_put_back_only_when_every_check_holds() {
     let _one = one_host();
@@ -248,6 +260,11 @@ fn an_icon_is_put_back_only_when_every_check_holds() {
     assert_eq!(rig.call(NIM_ADD, 6, "added"), 1);
     assert_eq!(held_uids(), [6]);
     let asked = fake_explorer::COPYDATA.load(Ordering::SeqCst);
+    assert_eq!(
+        saved_uids(),
+        [6, 1, 2, 3, 4, 5],
+        "before the pass the held icon, then the entries not decided yet"
+    );
 
     rig.end_of_the_window();
 
@@ -255,6 +272,11 @@ fn an_icon_is_put_back_only_when_every_check_holds() {
         held_uids(),
         [1, 6],
         "only icon 1 came back: 2 has no window, 3 and 4 are another program's, 5 was deleted, 6 is held"
+    );
+    assert_eq!(
+        saved_uids(),
+        [6, 1],
+        "every other entry was decided for good (definite reasons), so it left the file"
     );
     assert_eq!(
         fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
@@ -288,12 +310,18 @@ fn explorer_saying_false_or_nothing_keeps_the_icons_out() {
         let rig = rig("false", None, |h| vec![saved(h, 1), saved(h, 2)]);
         fake_explorer::FALSE_ANSWER.store(true, Ordering::SeqCst);
         let asked = fake_explorer::COPYDATA.load(Ordering::SeqCst);
+        assert_eq!(saved_uids(), [1, 2]);
         rig.end_of_the_window();
         assert_eq!(held_uids(), Vec::<u32>::new(), "explorer holds neither");
         assert_eq!(
             fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
             2,
             "both were asked"
+        );
+        assert_eq!(
+            saved_uids(),
+            Vec::<u32>::new(),
+            "a definite FALSE removes the entries"
         );
         rig.app.settled();
         assert_eq!(
@@ -315,6 +343,11 @@ fn explorer_saying_false_or_nothing_keeps_the_icons_out() {
             FORWARD_LOG.lock().unwrap_or_else(|p| p.into_inner()).len(),
             1,
             "one wait for a silent explorer, not one per icon"
+        );
+        assert_eq!(
+            saved_uids(),
+            [1, 2],
+            "no answer decides nothing: the one asked and the one never asked stay for the next start"
         );
     }
 }
@@ -412,3 +445,5 @@ fn a_host_with_nothing_to_ask_puts_nothing_back() {
     host.close();
     assert!(host.wait(Duration::from_secs(5)));
 }
+
+mod pass;

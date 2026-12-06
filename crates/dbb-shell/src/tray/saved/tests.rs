@@ -41,6 +41,25 @@ fn a_missing_file_is_an_empty_list_and_a_broken_one_is_an_error_that_the_loader_
 }
 
 #[test]
+fn a_file_past_the_size_bound_is_an_error_before_it_is_read() {
+    let d = dir("big");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join(FILE_NAME);
+    std::fs::write(
+        &path,
+        format!(
+            "{{\"icons\": [], \"pad\": \"{}\"}}",
+            "x".repeat(MAX_FILE_BYTES as usize)
+        ),
+    )
+    .unwrap();
+    let err = read(&path).unwrap_err();
+    assert!(err.contains("too large"), "{err}");
+    assert_eq!(load_from(&path), SavedSet::default());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn what_is_saved_is_loaded_the_same_and_leaves_no_temp_file() {
     let d = dir("roundtrip");
     let path = d.join(FILE_NAME);

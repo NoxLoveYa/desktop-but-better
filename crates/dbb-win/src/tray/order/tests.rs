@@ -103,6 +103,28 @@ fn a_list_past_the_bound_in_a_file_loses_the_least_recent() {
 }
 
 #[test]
+fn only_the_first_entries_of_a_file_are_looked_at() {
+    let mut icons: Vec<Value> = (0..MAX_PARSED).map(|_| json!(7)).collect();
+    icons.push(json!({ "exe": "c:\\late.exe", "uid": 1 }));
+    let book = OrderBook::from_json(&json!({ "icons": icons }).to_string()).unwrap();
+    assert!(book.is_empty(), "the entry past the bound was not parsed");
+
+    let mut icons: Vec<Value> = (0..MAX_PARSED - 1).map(|_| json!(7)).collect();
+    icons.push(json!({ "exe": "c:\\last.exe", "uid": 1 }));
+    let book = OrderBook::from_json(&json!({ "icons": icons }).to_string()).unwrap();
+    assert_eq!(book.rank(&exe("c:\\last.exe", 1)), Some(0));
+}
+
+#[test]
+fn a_file_of_repeats_gives_one_entry() {
+    let icons: Vec<Value> = (0..MAX_PARSED)
+        .map(|_| json!({ "exe": "c:\\same.exe", "uid": 1 }))
+        .collect();
+    let book = OrderBook::from_json(&json!({ "icons": icons }).to_string()).unwrap();
+    assert_eq!(book.len(), 1);
+}
+
+#[test]
 fn a_broken_file_is_an_error_and_a_bad_entry_is_skipped() {
     for text in ["", "{", "[]", "{}", "{\"icons\": 3}", "not json"] {
         assert!(OrderBook::from_json(text).is_err(), "{text:?}");

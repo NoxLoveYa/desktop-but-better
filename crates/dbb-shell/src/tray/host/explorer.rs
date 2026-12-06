@@ -377,8 +377,10 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
     }
     bump(|c| &c.restarts);
     let allowed = with_state(|s| {
-        // Every app adds its icon to the new explorer by itself: the saved ones are not put back.
+        // Every app adds its icon to the new explorer by itself: the saved ones are not put back (a pass that runs stops; what it did not
+        // decide stays in the file for the next start).
         s.restore = None;
+        s.restore_pass = None;
         s.explorer = found.map_or(0, |(hwnd, _)| hwnd);
         s.seen_explorer = found.unwrap_or((0, 0));
         s.limiter.allow(s.start.elapsed().as_millis() as u64)

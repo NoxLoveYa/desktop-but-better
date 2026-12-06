@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dbb_win::tray::order::OrderBook;
+use dbb_win::tray::order::{OrderBook, MAX_FILE_BYTES};
 
 const FILE_NAME: &str = "tray-order.json";
 
@@ -23,6 +23,17 @@ pub fn load() -> OrderBook {
 }
 
 fn load_from(path: &Path) -> OrderBook {
+    // The size is asked before the text is read: a huge file is never loaded.
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_FILE_BYTES {
+            log::warn!(
+                "{}: {} bytes, too large; the tray order starts empty",
+                path.display(),
+                meta.len()
+            );
+            return OrderBook::default();
+        }
+    }
     match std::fs::read_to_string(path) {
         Ok(text) => OrderBook::from_json(&text).unwrap_or_else(|e| {
             log::warn!("{}: {e}; the tray order starts empty", path.display());

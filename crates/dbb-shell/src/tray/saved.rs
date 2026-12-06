@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dbb_win::tray::saved::{SavedIcon, SavedSet};
+use dbb_win::tray::saved::{SavedIcon, SavedSet, MAX_FILE_BYTES};
 
 use super::model::{Applied, Image};
 use super::{arm_order_save, lock, model, MODEL};
@@ -36,6 +36,12 @@ fn load_from(path: &Path) -> SavedSet {
 
 /// The file's icons. A missing file is an empty list; any other failure is an `Err` with the reason.
 fn read(path: &Path) -> Result<SavedSet, String> {
+    // The size is asked before the text is read: a huge file is never loaded.
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(format!("{} bytes: too large", meta.len()));
+        }
+    }
     match std::fs::read_to_string(path) {
         Ok(text) => SavedSet::from_json(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SavedSet::default()),
@@ -58,12 +64,29 @@ fn save_to(path: &Path, text: &str) -> bool {
     }
 }
 
-/// Writes the saved set when it changed (the host's timer, and the end of the host). The write is made outside the model's lock.
-pub(crate) fn save_snapshot() {
-    let text = lock(&MODEL).take_saved_text();
-    if let Some(text) = text {
-        save(&text);
+/// Writes the saved set when it changed (the host's timer, and the end of the host: `last`, which also writes a picture that
+/// changed since the last write). Only plain data is copied under the model's lock; the executable lookups, the pictures, base64
+/// and JSON, and the write are made outside it.
+pub(crate) fn save_snapshot(last: bool) {
+    let draft = lock(&MODEL).take_saved(last);
+    if let Some(draft) = draft {
+        save(&draft.into_text());
     }
+}
+
+/// The icons of the file the host read at its start: they stay in what is written until the restore pass decides each one.
+pub(crate) fn carry_pending(icons: &[SavedIcon]) {
+    lock(&MODEL).carry(icons);
+}
+
+/// The restore pass decided the entry `s` (put back, or never to be): it leaves what is written, which is written again.
+pub(crate) fn forget_pending(s: &SavedIcon) {
+    let dirty = {
+        let mut m = lock(&MODEL);
+        m.forget_carried(s);
+        m.saved_dirty()
+    };
+    super::arm_snapshot_save(dirty);
 }
 
 /// Whether the icon `s` may be put back: not held now, not deleted by its app lately.
@@ -80,12 +103,6 @@ pub(crate) fn restore_icon(s: &SavedIcon, image: Option<Arc<Image>>) -> Applied 
     arm_order_save(order_dirty);
     super::arm_snapshot_save(true);
     applied
-}
-
-/// The restore pass is over: the file is written again from what is held, so the entries that did not come back leave it.
-pub(crate) fn after_restore() {
-    lock(&MODEL).mark_saved_dirty();
-    super::arm_snapshot_save(true);
 }
 
 #[cfg(test)]
