@@ -2,6 +2,7 @@ use super::*;
 
 mod gpu;
 mod recheck;
+mod wait;
 
 fn region() -> Region {
     Region {

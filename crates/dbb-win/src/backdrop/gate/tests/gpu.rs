@@ -250,9 +250,10 @@ fn a_region_past_the_old_cap_is_gated_at_a_coarser_level() {
     assert_eq!(mip_size(822, 111, level_for(822, 111)), (103, 14));
 }
 
-/// A gate that is dropped while the GPU still owes its last fence value waits for it before its event closes.
+/// A gate that is dropped while the GPU still owes its last fence value does not wait for it (the UI thread drops
+/// gates): the closer on the pool holds its event until the fence gets there.
 #[test]
-fn dropping_a_gate_waits_for_the_fence_it_signalled() {
+fn dropping_a_gate_does_not_wait_for_the_fence_it_signalled() {
     let (w, h) = (1920u32, 600u32);
     let Some((d3d, gate, _)) = gate_for(w, h) else {
         return;
@@ -262,7 +263,28 @@ fn dropping_a_gate_waits_for_the_fence_it_signalled() {
         .submit(&d3d, &t, (0, 0, w, h))
         .expect("the reduction is queued");
     let fence = gate.fence.clone();
+    let context = gate.context.clone();
+    // A value the GPU never reaches by itself: the old drop waited `GPU_WAIT_MS` for it.
+    let never = value + (1 << 40);
+    gate.signalled.set(never);
+    let started = Instant::now();
     drop(gate);
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "the drop waited {:?}",
+        started.elapsed()
+    );
+    // The reduction runs on, then the value the closer waits for is signalled: it closes the event (no crash, no leak
+    // that a later signal would hit).
+    // SAFETY: plain calls on a live fence and context.
+    unsafe {
+        context.Signal(&fence, never).expect("signal");
+        d3d.context.Flush();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
     // SAFETY: a plain call on a live fence.
-    assert!(unsafe { fence.GetCompletedValue() } >= value);
+    while unsafe { fence.GetCompletedValue() } < never {
+        assert!(Instant::now() < deadline, "the fence never got there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
