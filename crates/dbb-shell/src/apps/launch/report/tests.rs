@@ -22,6 +22,17 @@ fn an_activation_that_called_nothing_says_so() {
 }
 
 #[test]
+fn a_z_order_fallback_is_named_in_the_activation_line() {
+    let a = Activated {
+        way: Way::Raised,
+        detail: "plain refused (error 0); retry in 25 ms; z-order raise without activation (Top): queued".into(),
+    };
+    let line = activated(0x2a, &a, Some(7), 3);
+    assert!(line.starts_with("dock click: activate 0x2a: Raised; 7 ms after the click"));
+    assert!(line.contains("z-order raise without activation (Top): queued"));
+}
+
+#[test]
 fn the_minimise_line_counts_the_queued_and_the_refused_windows() {
     let line = minimized(&[0x10, 0x20, 0x30], &[true, false, true], Some(2), 1);
     assert_eq!(

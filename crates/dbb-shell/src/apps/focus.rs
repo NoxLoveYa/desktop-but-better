@@ -5,7 +5,8 @@
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
 //! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`. The switcher's and the
-//! dock click's activation may be tried once more after it was refused (`retry`).
+//! dock click's activation may be tried once more after it was refused (`retry`); a raise refused to the end brings the
+//! window to the top of the z-order without activating it (`zorder`, `Way::Raised`).
 
 use windows::{
     core::w,
@@ -283,7 +284,7 @@ fn grant(h: Hwnd) {
 
 /// Brings `h`, a window of another app, to the front on the monitor it is on (it is never moved): restores it when it is
 /// minimised, shows its modal dialog when it has one. Call it on the UI thread while handling the user's input.
-/// The way it went is logged at debug level (`Plain`, `Attached` or `Failed`): a dead, hidden or cloaked window is
+/// The way it went is logged at debug level (`Plain`, `Attached`, `Raised` or `Failed`): a dead, hidden or cloaked window is
 /// `Failed`; a window already in front and not minimised is `Plain` and nothing is called.
 pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
     bring_to_front_with(h, e, false).way
@@ -329,13 +330,21 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
         }
     }
     let raise = crate::glass_window::raise_foreground(hwnd(plan.foreground_to), plan.attach);
-    if plan.restore {
+    let mut way = raise.way;
+    let mut detail = raise.describe();
+    let next = zorder::after_first_raise(way, retry, plan.grant);
+    if next == zorder::Next::ZOrder {
+        // No retry for this caller: the raise without activation is all that is left. It restores a minimised window
+        // itself, without activating it, so the `SW_RESTORE` below (which would activate) is not sent.
+        let done = zorder::raise(h, plan.foreground_to, facts.live.minimized);
+        detail.push_str(&format!("; {}", zorder::describe(&done)));
+        way = Way::Raised;
+    } else if plan.restore {
         // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window. After the
         // raise on purpose: the window's own activation then runs in a process that owns the foreground.
         let _ = unsafe { ShowWindowAsync(hwnd(h), SW_RESTORE) };
     }
-    let mut detail = raise.describe();
-    if retry::schedules(raise.way == Way::Failed, retry, false) {
+    if next == zorder::Next::Retry {
         retry::schedule(retry::Pending {
             target: h,
             foreground_to: plan.foreground_to,
@@ -344,11 +353,8 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
         });
         detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
     }
-    log::debug!("activate {h:#x}: {:?} ({plan:?}, {e:?})", raise.way);
-    Activated {
-        way: raise.way,
-        detail,
-    }
+    log::debug!("activate {h:#x}: {way:?} ({plan:?}, {e:?})");
+    Activated { way, detail }
 }
 
 pub use retry::on_timer as on_retry_timer;
@@ -377,6 +383,7 @@ pub fn close(h: Hwnd) {
 }
 
 mod retry;
+mod zorder;
 
 #[cfg(test)]
 mod tests;

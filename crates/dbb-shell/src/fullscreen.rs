@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use dbb_win::backdrop::{fullscreen, windows_set, FullscreenWatcher};
 use windows::Win32::{
     Foundation::HWND,
-    Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     System::Threading::GetCurrentProcessId,
     UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, GWL_EXSTYLE,
@@ -224,6 +224,36 @@ fn candidate_of(h: isize) -> Option<Candidate> {
         style,
         ex_style,
     })
+}
+
+/// Is `h` a fullscreen app on the monitor the system puts it on (the rule of [`judge`], for one window)? The raise
+/// asks it of the foreground window: a fullscreen app's thread is never joined (docs/window-switching.md 3.3).
+pub fn is_fullscreen_app(h: isize) -> bool {
+    let Some(c) = candidate_of(h) else {
+        return false;
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain calls; `info` is a live local with its size set.
+    let known = unsafe {
+        let monitor = MonitorFromWindow(HWND(h as *mut _), MONITOR_DEFAULTTONEAREST);
+        !monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()
+    };
+    let r = info.rcMonitor;
+    known
+        && fullscreen::is_fullscreen_window(
+            c.frame,
+            Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            c.style,
+            c.ex_style,
+        )
 }
 
 /// The foreground window now (one handful of calls for all monitors).

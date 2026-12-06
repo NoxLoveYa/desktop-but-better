@@ -10,7 +10,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
 };
 
-use super::{front_root, hwnd, probe, Entitlement};
+use super::{front_root, hwnd, probe, zorder, Entitlement, Way};
 use crate::apps::Hwnd;
 
 /// How long after the refusal the retry runs. A system timer fires on the 15.6 ms tick: this is at most about 40 ms.
@@ -106,7 +106,16 @@ fn retry(p: Pending) -> String {
     }
     // The retry is the last attempt: it never schedules another.
     let raise = crate::glass_window::raise_foreground(hwnd(p.foreground_to), true);
-    format!("{:?}: {}", raise.way, raise.describe())
+    let mut way = raise.way;
+    let mut detail = raise.describe();
+    if way == Way::Failed {
+        // Refused to the end (the plain raise, the attach to the target's thread, the retry): the window still comes to
+        // the top of its monitor, without the foreground.
+        let done = zorder::raise(p.target, p.foreground_to, live.minimized);
+        detail.push_str(&format!("; {}", zorder::describe(&done)));
+        way = Way::Raised;
+    }
+    format!("{way:?}: {detail}")
 }
 
 #[cfg(test)]
