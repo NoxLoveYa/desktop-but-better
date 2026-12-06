@@ -1,6 +1,7 @@
 //! The ring against a real DX12 device: frames written on the capture device arrive whole in a wgpu texture through
-//! `copy_to`, and a slot owes the writer a wait on fence B only when the glass queue read it. Skipped when there is
-//! no DX12 adapter. No window and no desktop capture.
+//! `copy_to`, and a slot owes the writer fence B's value only when the glass queue read it (the writer never waits on
+//! the GPU: a slot whose read has not run is skipped). Skipped when there is no DX12 adapter. No window and no desktop
+//! capture.
 
 use super::*;
 use crate::backdrop::share::slots::Phase;
@@ -39,6 +40,11 @@ fn pattern(seed: u8) -> Vec<u8> {
 impl Rig {
     /// A captured frame on the capture device, with `pixels`, written into the ring.
     fn write(&self, pixels: &[u8]) -> (u64, usize) {
+        self.try_write(&self.ring, pixels).expect("a free slot")
+    }
+
+    /// The same into `ring`; `None` when the frame was dropped.
+    fn try_write(&self, ring: &SharedRing, pixels: &[u8]) -> Option<(u64, usize)> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: W,
             Height: H,
@@ -82,9 +88,7 @@ impl Rig {
             w: W,
             h: H,
         };
-        self.ring
-            .write(&src, &[all], 0, region, self.ring.epoch())
-            .expect("a free slot")
+        ring.write(&src, &[all], 0, region, ring.epoch())
     }
 
     /// What the glass does for a frame: the copy in its own command buffer, a draw in another, one submit.
@@ -184,12 +188,66 @@ fn a_frame_read_in_the_draw_submit_arrives_whole_even_when_the_slot_is_rewritten
         owed > 0,
         "the slot was read: the writer owes a wait on fence B"
     );
-    // The next frame lands in the slot the glass just released, with the GPU possibly still running the copy: the
-    // writer's wait on fence B is what keeps the first frame whole.
+    // Once fence B has reached the read, the slot the glass released is the first free one again (the writer never
+    // waits on the GPU: before that it would take another slot).
+    rig.gpu.wait();
     let (_, second) = rig.write(&pattern(2));
     assert_eq!(second, slot, "the first free slot is reused");
     assert_eq!(rig.slot_state(slot).1, 0, "the writer took the debt");
     assert_eq!(rig.read_back(&backdrop), pattern(1));
+    assert_eq!(rig.gpu.error_count(), 0);
+}
+
+#[test]
+fn a_slot_whose_read_has_not_run_is_not_rewritten_and_with_none_left_the_frame_is_dropped() {
+    let Some(rig) = rig() else { return };
+    // A read that was never submitted: its fence B value is not reached. (The old writer queued a GPU wait for it and
+    // could freeze both queues.)
+    let never = 1 << 40;
+    for _ in 0..SLOTS {
+        let (_, slot) = rig.write(&pattern(1));
+        drop(rig.ring.take().expect("the frame"));
+        lock(&rig.ring.state).slots[slot].read_done = never;
+    }
+    assert!(rig.try_write(&rig.ring, &pattern(2)).is_none());
+    assert_eq!(rig.ring.stats().dropped, 1);
+    assert!(!rig.ring.has_pending());
+    // A later read completes (fence values only grow): the slots are free again.
+    // SAFETY: a plain call on a live fence.
+    unsafe { rig.ring.fence_b.Signal(never) }.expect("signal fence B from the CPU");
+    assert!(rig.try_write(&rig.ring, &pattern(3)).is_some());
+}
+
+#[test]
+fn two_rings_on_one_device_do_not_wait_for_each_other_while_the_reader_holds_a_slot() {
+    let Some(rig) = rig() else { return };
+    let handles = GpuHandles {
+        device: rig.gpu.device.clone(),
+    };
+    let other = SharedRing::new(&handles, &rig.d3d, (W, H)).expect("a second ring on the device");
+    let (back_a, back_b) = (
+        rig.gpu.backdrop_texture("test backdrop a", W, H, FORMAT),
+        rig.gpu.backdrop_texture("test backdrop b", W, H, FORMAT),
+    );
+    // The reader holds the first frame of ring A, unread.
+    let (_, held_slot) = rig.write(&pattern(1));
+    let mut held = rig.ring.take().expect("the frame");
+    for seed in 2..40 {
+        let (_, a) = rig.write(&pattern(seed));
+        assert_ne!(a, held_slot, "the held slot is never written");
+        assert!(rig.try_write(&other, &pattern(seed)).is_some());
+    }
+    rig.read_into(&mut held, &back_a);
+    assert_eq!(
+        rig.read_back(&back_a),
+        pattern(1),
+        "the held frame is whole"
+    );
+    drop(held);
+    let mut newest = other.take().expect("the newest frame of ring B");
+    rig.read_into(&mut newest, &back_b);
+    assert_eq!(rig.read_back(&back_b), pattern(39));
+    assert_eq!(other.stats().dropped, 0);
     assert_eq!(rig.gpu.error_count(), 0);
 }
 

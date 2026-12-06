@@ -7,7 +7,7 @@ pub const SLOTS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// Nobody uses it; the writer may take it after waiting for `read_done` on fence B.
+    /// Nobody uses it; the writer may take it once fence B has reached `read_done`.
     Free,
     /// Holds the newest frame, not yet taken by the glass.
     Pending,
@@ -18,7 +18,7 @@ pub(super) enum Phase {
 #[derive(Clone, Copy)]
 pub(super) struct SlotState {
     pub phase: Phase,
-    /// Fence B value the writer must wait for before it writes again (0: nothing to wait for).
+    /// Fence B value that must be reached before the writer writes here again (0: the slot was never read).
     pub read_done: u64,
 }
 
@@ -42,8 +42,6 @@ pub(super) struct SlotTable {
 /// What the writer gets for its next frame.
 pub(super) struct Grant {
     pub slot: usize,
-    /// Fence B value to wait for before writing (0: none).
-    pub wait: u64,
     /// An unread frame was given up to make room.
     pub replaced: bool,
 }
@@ -79,21 +77,23 @@ impl SlotTable {
         self.epoch == epoch
     }
 
-    /// The slot the writer may fill: a free one, else the one holding an unread frame (the newer
-    /// frame replaces it). `None` only when the glass holds every slot.
-    pub fn acquire(&mut self) -> Option<Grant> {
-        let (slot, replaced) = match self.slots.iter().position(|s| s.phase == Phase::Free) {
+    /// The slot the writer may fill, given the value fence B has reached (`completed`): a free slot whose last read is
+    /// done, else the one holding an unread frame (the newer frame replaces it; it was never read, so it owes
+    /// nothing). `None` when the glass holds the other slots or its reads of them have not run yet: the frame is
+    /// dropped, the writer never waits for the GPU. Fence values only grow, so a slot whose read was never submitted
+    /// (a frame dropped between `done_reading` and the submit) is free again as soon as a later read completes.
+    pub fn acquire(&mut self, completed: u64) -> Option<Grant> {
+        let free = self
+            .slots
+            .iter()
+            .position(|s| s.phase == Phase::Free && s.read_done <= completed);
+        let (slot, replaced) = match free {
             Some(free) => (free, false),
             None => (self.pending.take()?.slot, true),
         };
-        // The writer waits for that value itself, so it is not owed any more. The slot stays
-        // `Free` while the (only) writer fills it: nothing else looks at a `Free` slot.
-        let wait = std::mem::take(&mut self.slots[slot].read_done);
-        Some(Grant {
-            slot,
-            wait,
-            replaced,
-        })
+        // The slot stays `Free` while the (only) writer fills it: nothing else looks at a `Free` slot.
+        self.slots[slot].read_done = 0;
+        Some(Grant { slot, replaced })
     }
 
     /// The writer finished `slot`: it is the newest frame now. True when it replaced an unread
@@ -135,8 +135,8 @@ impl SlotTable {
         Some(p)
     }
 
-    /// The reader is done with `slot`; the writer must wait for `read_done` on fence B before it
-    /// writes there (0: the slot was never read).
+    /// The reader is done with `slot`; the writer writes there again only once fence B has reached `read_done`
+    /// (0: the slot was never read).
     pub fn release(&mut self, slot: usize, read_done: u64) {
         self.slots[slot] = SlotState {
             phase: Phase::Free,

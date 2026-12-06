@@ -142,9 +142,14 @@ fn open_device(
                 None => {
                     // A ring belongs to its device; a device of another adapter is parked.
                     keep.release_device();
+                    // The device of the adapter is shared with every other mirror ([`device_pool`]).
                     let d3d = match device_pool::take(key) {
                         Some(d3d) => d3d,
-                        None => steps.time("capture device", || D3d::on_adapter(luid))?,
+                        None => {
+                            let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
+                            device_pool::adopt(key, &d3d);
+                            d3d
+                        }
                     };
                     keep.d3d = Some((key, d3d.clone()));
                     d3d
