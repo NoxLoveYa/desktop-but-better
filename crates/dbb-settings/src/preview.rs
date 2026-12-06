@@ -5,6 +5,8 @@
 //! idle window costs nothing. The glass is our shader (refraction, rim light, dark edge), not DWM's host backdrop, so the
 //! strip shows the look the bars have, whatever the window's own glass does.
 
+mod pattern;
+
 use dbb_glass::look::{base_params, fit_params, without_lens, SettingsLook};
 use dbb_glass::{
     wgpu, GlassItem, GlassParams, Gpu, ItemId, ItemKind, LayerPipelines, Scene, SceneOutput,
@@ -150,9 +152,54 @@ pub fn resample(src: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
     out
 }
 
+/// The pill's size in px in a strip of `size` px at `ppp` pixels per point.
+fn pill_px(size: [u32; 2], ppp: f32) -> [f32; 2] {
+    [
+        (PILL_W * ppp).round().min(size[0] as f32 - 8.0).max(8.0),
+        (PILL_H * ppp).round(),
+    ]
+}
+
+/// The backdrop's pixels with the pattern under the pill, for the resolved scheme (`light`).
+fn patterned(base: &[u8], size: [u32; 2], ppp: f32, light: bool) -> Vec<u8> {
+    let pill = pill_px(size, ppp);
+    let (w, h) = (pill[0] as u32, pill[1] as u32);
+    let rect = [
+        (size[0] / 2).saturating_sub(w / 2),
+        (size[1] / 2).saturating_sub(h / 2),
+        w,
+        h,
+    ];
+    let mut rgba = base.to_vec();
+    pattern::apply(&mut rgba, size, rect, (pill[1] / 2.0).round(), ppp, light);
+    rgba
+}
+
+/// Replaces the pixels of `tex` (straight RGBA8, tightly packed rows, the texture's own size).
+fn write_rgba8(gpu: &Gpu, tex: &wgpu::Texture, rgba: &[u8]) {
+    gpu.queue.write_texture(
+        tex.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(tex.width() * 4),
+            rows_per_image: Some(tex.height()),
+        },
+        wgpu::Extent3d {
+            width: tex.width(),
+            height: tex.height(),
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 /// What is built for one size of the strip.
 struct Built {
     size: [u32; 2],
+    /// The wallpaper crop (or the sample) at the strip's size, without the pattern.
+    base: Vec<u8>,
+    /// The scheme the pattern in `backdrop` was drawn for.
+    pattern_light: bool,
     backdrop: wgpu::Texture,
     target: wgpu::Texture,
     display: wgpu::Texture,
@@ -220,12 +267,15 @@ impl Preview {
             self.built = Some(self.build(gpu, renderer, size, ppp, look));
         }
         let b = self.built.as_mut()?;
+        if b.pattern_light != look.light {
+            // The scheme changed: the pattern's ink changes with it (once, not per frame).
+            let rgba = patterned(&b.base, size, ppp, look.light);
+            write_rgba8(gpu, &b.backdrop, &rgba);
+            b.pattern_light = look.light;
+        }
         if b.drawn != Some(look) {
             let dpi = 96.0 * ppp;
-            let pill = [
-                (PILL_W * ppp).round().min(size[0] as f32 - 8.0).max(8.0),
-                (PILL_H * ppp).round(),
-            ];
+            let pill = pill_px(size, ppp);
             let centre = [(size[0] / 2) as i32, (size[1] / 2) as i32];
             let room = ((size[1] as f32 - pill[1]) / 2.0)
                 .floor()
@@ -266,10 +316,11 @@ impl Preview {
         ppp: f32,
         look: Look,
     ) -> Built {
-        let rgba = match &self.picture {
+        let base = match &self.picture {
             Some(p) => resample(&p.rgba, p.size, size),
             None => sample_backdrop(size[0], size[1]),
         };
+        let rgba = patterned(&base, size, ppp, look.light);
         let backdrop = gpu.upload_rgba8("preview-backdrop", &rgba, size[0], size[1]);
         let target = gpu.target("preview-target", size[0], size[1]);
         // egui reads its textures as sRGB; the copy of `target` into this one keeps the bytes and changes the reading.
@@ -313,6 +364,8 @@ impl Preview {
         );
         Built {
             size,
+            base,
+            pattern_light: look.light,
             backdrop,
             target,
             display,
