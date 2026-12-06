@@ -6,6 +6,7 @@
 //! model.rs      List, Card, Pick      the cards, the selection, what a pick does, the follow of the app's windows (pure)
 //! snapshot.rs   Snapshot, submit      what the dock hands over, and the updates while the list is open
 //! events.rs     impl WindowList       mouse, keys, picks and closing a window
+//! preview.rs    Signal, ID            the hover mode: what the content tells the dock (docs/window-switching.md 2.4b)
 //! ```
 //!
 //! **Pick**: the card of the window that was in front and is not minimised minimises it; any other card brings its window
@@ -19,6 +20,7 @@
 
 mod events;
 mod model;
+pub mod preview;
 mod snapshot;
 
 use std::sync::Arc;
@@ -27,7 +29,7 @@ use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
 
 pub use model::{List, Pick};
-pub use snapshot::{submit, update, Snapshot};
+pub use snapshot::{submit, submit_preview, update, Snapshot};
 
 use super::{plan as plan_of, Anchor};
 use crate::apps::{
@@ -74,6 +76,17 @@ impl Hooks {
             shift: popup::shift_down,
         }
     }
+
+    /// The hover preview's: our process got the user's click on a window that never took the foreground, so a pick
+    /// activates with the click's entitlement (`Entitlement::Click`) instead of a held foreground.
+    fn preview() -> Self {
+        Self {
+            activate: |h| {
+                focus::bring_to_front(h, Entitlement::click_now());
+            },
+            ..Self::system()
+        }
+    }
 }
 
 pub struct WindowList {
@@ -99,6 +112,10 @@ pub struct WindowList {
     hooks: Hooks,
     /// The number `snapshot::set_open` gave this list (0: none).
     open: u64,
+    /// The hover preview (docs/window-switching.md 2.4b): pinned, never activating; a pick only activates.
+    preview: bool,
+    /// Whether the pointer is on the glass (the preview tells the dock when that changes).
+    inside: preview::Inside,
 }
 
 impl WindowList {
@@ -108,6 +125,18 @@ impl WindowList {
         let open = snapshot::set_open(snapshot.app.clone());
         let mut this = Self::with(anchor, work, dpi, snapshot, Hooks::system());
         this.open = open;
+        this
+    }
+
+    /// The hover preview asked for by `window_list::submit_preview`: the same cards, as a pinned popup that never takes
+    /// the foreground.
+    pub fn new_preview(anchor: Anchor, work: Rect, dpi: u32) -> Self {
+        let snapshot = snapshot::current();
+        let open = snapshot::set_open(snapshot.app.clone());
+        preview::set_current(open);
+        let mut this = Self::with(anchor, work, dpi, snapshot, Hooks::preview());
+        this.open = open;
+        this.preview = true;
         this
     }
 
@@ -137,6 +166,8 @@ impl WindowList {
             thumbs: Thumbs::new(),
             hooks,
             open: 0,
+            preview: false,
+            inside: preview::Inside::default(),
         };
         this.layout.show(this.list.selected());
         this
@@ -275,6 +306,19 @@ impl Content for WindowList {
     fn closed(&mut self, _: CloseReason) {
         self.thumbs.release();
         snapshot::set_closed(self.open);
+        // The dock hears of every close but a replacement (the preview that took its place is the current one).
+        if self.preview && preview::take_current(self.open) {
+            preview::post(preview::Signal::Closed);
+        }
+    }
+
+    fn pin_id(&self) -> Option<&'static str> {
+        self.preview.then_some(preview::ID)
+    }
+
+    /// A press on the preview never makes it take the foreground: the user's window keeps it.
+    fn engages(&self) -> bool {
+        !self.preview
     }
 }
 

@@ -274,6 +274,10 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
         WM_TIMER if wp.0 == dock_wm::TIMER_AUTOHIDE => with_app(tag, move |a| {
             a.dock_message(dock_wm::AUTOHIDE, wp, lp);
         }),
+        // The delay or the grace of the dock's hover preview ran out.
+        WM_TIMER if wp.0 == dock_wm::TIMER_PREVIEW => with_app(tag, move |a| {
+            a.dock_message(dock_wm::PREVIEW_TIMER, wp, lp);
+        }),
         // The shared icon cache has results: the dock, the popovers, the Alt+Tab cards and the top bars draw them.
         crate::apps::icons::WM_APP_ICONS => with_app(tag, |a| a.on_icons()),
         m if dock_wm::owns(m) => with_app(tag, move |a| {
@@ -283,6 +287,10 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
         WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(tag, |a| {
             a.dock_ui.cancel_drag(&mut a.docks);
             a.sync_follow_after_slide();
+        }),
+        // Esc while the pointer is on the dock's hover preview (the hot key exists only then).
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC_PREVIEW => with_app(tag, |a| {
+            a.dock_ui.hover_close(&mut a.docks);
         }),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),

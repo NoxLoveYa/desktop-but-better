@@ -43,6 +43,8 @@ pub struct Hooks {
     pub motion: bool,
     /// `dock.bounce`: the docks take it for the next app that starts.
     pub bounce: bool,
+    /// `dock.hover_previews`: the docks take it; off, an open hover preview closes.
+    pub hover_previews: bool,
     /// `switcher.*`: the Alt+Tab hook is wanted or not, and stays over fullscreen apps or not.
     pub switcher: bool,
 }
@@ -53,6 +55,7 @@ pub fn hooks(keys: &[String]) -> Hooks {
         accent: keys.iter().any(|k| k.starts_with("accent.")),
         motion: keys.iter().any(|k| k.starts_with("motion.")),
         bounce: keys.iter().any(|k| k == "dock.bounce"),
+        hover_previews: keys.iter().any(|k| k == "dock.hover_previews"),
         switcher: keys.iter().any(|k| k.starts_with("switcher.")),
     }
 }

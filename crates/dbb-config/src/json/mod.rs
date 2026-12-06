@@ -146,6 +146,7 @@ fn read_dock(root: &Obj, w: &mut Vec<String>) -> Dock {
         indicator_style: r.choice("indicator_style"),
         indicator_color: r.choice("indicator_color"),
         multi_window_click: r.choice("multi_window_click"),
+        hover_previews: r.flag("hover_previews", d.hover_previews),
         label: r.flag("label", d.label),
         label_weight: r.choice("label_weight"),
         label_px: r.px("label_px", &range::DOCK_LABEL_PX),

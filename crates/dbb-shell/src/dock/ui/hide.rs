@@ -24,7 +24,7 @@ impl View {
             Machine::with(
                 false,
                 self.state.inside,
-                self.drag.is_some() || self.menu_held,
+                self.drag.is_some() || self.menu_held || self.preview_hash.is_some(),
                 cover,
             )
         };
@@ -191,9 +191,9 @@ impl View {
         }
     }
 
-    /// A drag of a pinned icon or one of the dock's menus holds the dock open.
+    /// A drag of a pinned icon, one of the dock's menus or an open hover preview holds the dock open.
     pub(super) fn sync_hold(&mut self, bar: &mut BarWindow) {
-        let held = self.drag.is_some() || self.menu_held;
+        let held = self.drag.is_some() || self.menu_held || self.preview_hash.is_some();
         let out = self.ah.as_mut().map(|m| m.hold(held));
         if let Some(out) = out {
             self.apply_out(bar, out);

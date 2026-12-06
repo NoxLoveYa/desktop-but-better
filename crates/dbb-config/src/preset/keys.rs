@@ -55,6 +55,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "dock.indicator_style",
     "dock.indicator_color",
     "dock.multi_window_click",
+    "dock.hover_previews",
     "clock.format",
     "clock.date_format",
     "clock.seconds",

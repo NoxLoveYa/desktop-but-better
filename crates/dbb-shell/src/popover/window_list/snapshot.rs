@@ -92,6 +92,13 @@ pub fn submit(snapshot: Snapshot, anchor: Anchor) {
     crate::popover::submit(Request::Windows { anchor });
 }
 
+/// Asks for the hover preview of `snapshot` above `anchor` (UI thread): the same cards as the list, in a pinned popup that
+/// never takes the foreground. It replaces the preview that is open.
+pub fn submit_preview(snapshot: Snapshot, anchor: Anchor) {
+    SNAPSHOT.with(|s| *s.borrow_mut() = Some(snapshot));
+    crate::popover::submit(Request::Preview { anchor });
+}
+
 /// The snapshot to build the content from.
 pub(super) fn current() -> Snapshot {
     SNAPSHOT.with(|s| s.borrow().clone()).unwrap_or_default()

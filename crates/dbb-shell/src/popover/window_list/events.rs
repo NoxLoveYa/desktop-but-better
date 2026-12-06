@@ -52,6 +52,15 @@ impl WindowList {
     /// The pointer moved: the card under it is hovered and selected.
     fn moved(&mut self, x: i32, y: i32) -> Reply {
         self.pointer = Some((x, y));
+        if self.preview {
+            let on_glass = x >= self.glass.left
+                && x < self.glass.right
+                && y >= self.glass.top
+                && y < self.glass.bottom;
+            if let Some(signal) = self.inside.moved(on_glass) {
+                super::preview::post(signal);
+            }
+        }
         let before = (self.hover, self.hover_close, self.list.selected());
         self.rehover();
         if let Some(i) = self.hover {
@@ -139,7 +148,13 @@ impl WindowList {
             minimized,
             ..
         } = self.hooks;
-        let Some(pick) = self.list.pick(index, minimized) else {
+        // The hover preview only brings windows forward: a click on the card of the window in front keeps it there.
+        let pick = if self.preview {
+            self.list.hwnd(index).map(Pick::Activate)
+        } else {
+            self.list.pick(index, minimized)
+        };
+        let Some(pick) = pick else {
             return Reply::IDLE;
         };
         match pick {

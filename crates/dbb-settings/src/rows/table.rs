@@ -283,6 +283,7 @@ pub const ROWS: &[Row] = &[
             Control::Slider { num: range::DOCK_MAGNIFY_SPREAD, integer: false, unit: " icons", decimals: 1, ends: Some(("Narrow", "Wide")) },
         ),
     ),
+    row(Page::Dock, "Icons", "dock.hover_previews", "Window previews on hover", "Rest the pointer on a running app to see its windows as live thumbnails above the icon.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.show_running", "Unpinned running apps", "Show running apps that are not pinned.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.start_button", "Start button", "Show a Start button first in the dock, like the Windows taskbar's.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.bounce", "Bounce on launch", "Starting apps bounce until their window appears.", Control::Toggle),

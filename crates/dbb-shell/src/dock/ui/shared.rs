@@ -196,6 +196,8 @@ pub(super) struct Shared {
     /// The rectangles of the monitors as the last layout got them: what the reveal trigger of an auto-hiding dock
     /// looks at for a monitor below it (`autohide::monitor_below`). The app owns the list; no enumeration here.
     pub(super) monitors: Vec<Rect>,
+    /// The hover preview's rules and the open it has not done yet (`preview`).
+    pub(super) preview: super::preview::Preview,
 }
 
 impl Shared {

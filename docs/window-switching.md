@@ -167,6 +167,43 @@ none left: the popover closes. Titles are those of the open time (titles do not 
 Thumbnails: `window_cards::thumbs` (§4.2) registers one per visible card when the popover opens, and drops all of them
 when it closes. List mode has none. Cost: DWM composes each live source while the popover is open; nothing after.
 
+### 2.4b The hover preview (`dock.hover_previews`)
+
+The pointer resting on the icon of a running app shows its windows as the same cards as §2.4, above the icon, like the
+Windows taskbar's hover previews. It is the window list's content (`WindowList::new_preview`, request
+`Request::Preview`) in a **pinned popup that never activates**: it never takes the foreground or the keyboard, the user's
+window keeps both.
+
+Rules (`dock::hover_preview::Machine`, pure; `now` is passed in, one timer at `deadline()`, none at rest):
+
+| Event | Effect |
+|---|---|
+| Pointer on an icon whose app has ≥ 1 live window (the click path's probe: alive, visible, not cloaked), setting on | Wait `OPEN_MS` = 400 ms, then open. Another such icon in the meantime restarts the wait; leaving the dock or going to an icon without a preview cancels it |
+| An icon with a preview while one is open, or one closed < `SWITCH_MS` = 300 ms ago | Open that icon's preview **at once** (the old one is closed after the new content exists) |
+| Pointer off both the icon and the preview | Close after `GRACE_MS` = 300 ms. Moving from the icon up into the preview, across the gap, cancels the grace (the preview posts `Entered` / `Left` to the dock, `dock::wm::PREVIEW`); back on the icon cancels it too |
+| Click on an icon (the normal click action runs, `multi_window_click` included), right click (menu), a drag starts, another menu or popover opens, the dock hides or slides to another monitor, a display change, the setting turned off, Esc with the pointer on the preview | Close at once |
+| The preview closes by itself (a pick, its last window gone) | The machine goes to rest (`Closed`) |
+
+An auto-hiding dock stays up while a preview is open (it is held like a menu). While a preview is open for an icon, that
+icon's name label is not shown (the preview has the titles; `hover_preview::label_shown`). Non-running pinned apps show
+only the label.
+
+Content: the cards, layout, thumbnails and hover plate of §2.4, with these differences. The window in front is marked as in
+the list (`front` is the selection at open). A click on a card activates its window and closes the preview; it never
+minimises (the list's pick of the front window does). The close glyph, or a middle click on a card, posts `WM_CLOSE`; the
+card goes when the tracker reports the window gone, and the preview closes when none is left. Thumbnails are registered
+when the preview is shown and all released when it closes.
+
+No activation: the popup is pinned (`Mode::Pinned`: its input window is `WS_EX_NOACTIVATE`, clicks reach it through
+`MA_NOACTIVATE`) and `Content::engages()` is false, so a press does not make it take the foreground as it does for a
+pinned popover. The pick calls `apps::focus::bring_to_front` with `Entitlement::Click` (§2.5): our process got the user's
+click, and the grant and `SetForegroundWindow` run in that turn of input. Esc cannot reach a window without the keyboard:
+the dock registers Esc as a hot key (`dock::wm::HOTKEY_ESC_PREVIEW`) **only while the pointer is on the open preview**, as it
+does for a drag (the key is swallowed from other programs for that time).
+
+Cost: nothing runs at rest. The timer is armed only while a delay or a grace waits; thumbnails exist only while the
+preview is on screen.
+
 ### 2.5 Activation: `apps::focus`
 
 One routine for every "bring this window forward" of the shell: dock click, dock list pick, dock and top-bar menu
@@ -460,6 +497,7 @@ to the window that had it.
 | `switcher.enabled` | false | Our switcher on Alt+Tab (installs the keyboard hook) | General > Alt+Tab: "Use the dbb window switcher for Alt+Tab". Description: "Shows your open windows on glass while you hold Alt and press Tab. Windows' own switcher still opens over admin windows, the sign-in and lock screens, and full-screen games." |
 | `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is recommended: during a full-screen game dbb then has no keyboard hook at all, which is safest with anti-cheat software." Usable only while the first is on |
 | `dock.multi_window_click` | `"list"` | `list` \| `recent` (§2.3) | Dock > Clicks: "Clicking an app with several windows": "Shows its windows" / "Brings the last one forward" |
+| `dock.hover_previews` | `true` (code and release defaults; in presets) | bool (§2.4b) | Dock > Icons: "Window previews on hover" |
 
 Presets (`settings-presets.md` 2.2): `dock.multi_window_click` goes to `PRESET_KEYS`; `switcher.enabled` and
 `switcher.in_fullscreen` go to `LOCAL_KEYS` (a pasted preset must never install a keyboard hook).
@@ -498,6 +536,8 @@ composition tree whose stacking with thumbnails is not documented [U]; the mirro
   `MouseDown` / `MouseUp`); every existing content treats them as it treated the non-primary button (the builder checks
   each `match`).
 - `popup::send_key(vk)`: delivers `Event::Key(vk)` to the active popup (the switcher's hook path).
+- `Content::engages() -> bool` (default true): a press on a pinned popup makes it take the foreground. False for the hover
+  preview (§2.4b), which never activates.
 
 ## 5. Code map (new and changed modules)
 

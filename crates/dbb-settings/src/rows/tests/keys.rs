@@ -5,7 +5,7 @@ use dbb_config::{changed_keys, AccentColor};
 use super::*;
 
 /// Every new row: key, page, card, label.
-const NEW_ROWS: [(&str, Page, &str, &str); 22] = [
+const NEW_ROWS: [(&str, Page, &str, &str); 23] = [
     (
         "switcher.enabled",
         Page::General,
@@ -73,6 +73,12 @@ const NEW_ROWS: [(&str, Page, &str, &str); 22] = [
         "Clicks",
         "Clicking an app with several windows",
     ),
+    (
+        "dock.hover_previews",
+        Page::Dock,
+        "Icons",
+        "Window previews on hover",
+    ),
 ];
 
 #[test]
@@ -99,6 +105,7 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("dock.magnify_spread", Value::Num(3.5)),
         ("dock.bounce", Value::Bool(false)),
         ("dock.multi_window_click", name("recent")),
+        ("dock.hover_previews", Value::Bool(false)),
         ("dock.gap_px", Value::Num(12.0)),
         ("dock.padding_px", Value::Num(20.0)),
         ("dock.bottom_gap_px", Value::Num(10.0)),
@@ -140,6 +147,7 @@ fn the_defaults_of_the_new_keys_are_todays_behaviour() {
         ("dock.magnify_spread", Some(Value::Num(2.5))),
         ("dock.bounce", Some(Value::Bool(true))),
         ("dock.multi_window_click", name("list")),
+        ("dock.hover_previews", Some(Value::Bool(true))),
         ("dock.gap_px", Some(Value::Num(8.0))),
         ("dock.padding_px", Some(Value::Num(18.0))),
         ("dock.bottom_gap_px", Some(Value::Num(6.0))),

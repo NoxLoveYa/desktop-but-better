@@ -17,6 +17,7 @@
 pub mod autohide;
 pub mod dodge;
 pub mod follow;
+pub mod hover_preview;
 pub mod input;
 pub mod items;
 pub mod layout;
@@ -66,18 +67,28 @@ pub mod wm {
     pub const AUTOHIDE: u32 = WM_APP + 0x48;
     /// A popup (a menu or a popover) closed: a dock that was held open by its menu lets go (`popup::Host::close`).
     pub const POPUP_CLOSED: u32 = WM_APP + 0x49;
+    /// The hover preview tells the dock (`popover::window_list::preview::Signal` in `wParam`): the pointer entered or
+    /// left it, or it closed (docs/window-switching.md 2.4b).
+    pub const PREVIEW: u32 = WM_APP + 0x4A;
+    /// Not a posted message: `WM_TIMER` of [`TIMER_PREVIEW`], routed with this number.
+    pub const PREVIEW_TIMER: u32 = WM_APP + 0x4B;
     /// The one-shot timer for the end of an app's `starting` state.
     pub const TIMER_STARTING: usize = 0x40;
     /// The one-shot leave timer of the auto-hiding docks (`autohide::LEAVE_MS`): one for all docks, set for the earliest.
     pub const TIMER_AUTOHIDE: usize = 0x41;
+    /// The one-shot timer of the hover preview (`hover_preview::Machine::deadline`): the delay before it opens, or the
+    /// grace before it closes. Set only while one of them waits.
+    pub const TIMER_PREVIEW: usize = 0x42;
     /// Id of the Esc hot key that exists only while a pinned icon is being dragged (`WM_HOTKEY`, routed by `app.rs`).
     pub const HOTKEY_ESC: i32 = 0x40;
+    /// Id of the Esc hot key that exists only while the pointer is on an open hover preview (it never has the keyboard).
+    pub const HOTKEY_ESC_PREVIEW: i32 = 0x41;
 
     /// A message the dock handles through `DockUi::on_message`. [`INPUT`] is not one of them: `app.rs` resolves it
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`. Nor is the icon
     /// worker's `apps::icons::WM_APP_ICONS`: the app pumps the shared cache and tells every user (`App::on_icons`).
     pub fn owns(msg: u32) -> bool {
-        (FRAME..=POPUP_CLOSED).contains(&msg)
+        (FRAME..=PREVIEW_TIMER).contains(&msg)
             && msg != INPUT
             && msg != crate::apps::icons::WM_APP_ICONS
     }

@@ -22,6 +22,8 @@ impl App {
         let Some(pending) = crate::menus::take_pending() else {
             return;
         };
+        // A menu opens: a hover preview does not stay under it.
+        self.dock_ui.hover_close(&mut self.docks);
         // Titles of windows that are not in front are not followed event by event: read them now, for the window list.
         if let Some(delta) = self.apps.as_mut().map(Tracker::refresh_titles) {
             if delta.front {
@@ -63,7 +65,27 @@ impl App {
         let Some(request) = crate::popover::take_pending() else {
             return;
         };
+        if let crate::popover::Request::Preview { .. } = request {
+            self.open_preview(request);
+            return;
+        }
+        // Any other popover is a window the user asked for: a hover preview under it goes.
+        self.dock_ui.hover_close(&mut self.docks);
         self.open_popover(request);
+    }
+
+    /// The dock's hover preview (`Request::Preview`): pinned, never activating. It replaces the preview that is open.
+    fn open_preview(&mut self, request: crate::popover::Request) {
+        let look = self.popup_look(request.anchor());
+        let ctx = crate::popover::Context {
+            host: &self.host,
+            look,
+        };
+        if let Err(e) = crate::popover::open(&ctx, request, env!("CARGO_PKG_VERSION")) {
+            log::warn!("window preview: {e}");
+            // Nothing is on screen: the dock goes back to rest.
+            self.dock_ui.hover_close(&mut self.docks);
+        }
     }
 
     pub(super) fn open_popover(&mut self, request: crate::popover::Request) {

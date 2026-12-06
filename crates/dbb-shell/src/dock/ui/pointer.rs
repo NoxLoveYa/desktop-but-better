@@ -24,9 +24,7 @@ use crate::dock::start_gate::{self};
 use crate::dock::{input, wm};
 use crate::glass_window::GlassWindow;
 use crate::popover::window_list::{self, Snapshot};
-use crate::popup;
 use dbb_config::MultiWindowClick;
-use dbb_win::backdrop::Rect;
 
 impl View {
     // --- mouse ---------------------------------------------------------------------------------------------------
@@ -71,8 +69,13 @@ impl View {
         use input::Effect;
         match e {
             Effect::Enter => {}
-            Effect::Leave => {}
-            Effect::Hover(i) => self.set_hover(bar.glass(), i),
+            // The pointer left the dock: the preview, if any, waits the grace for it to reach the preview.
+            Effect::Leave => self.preview_hover(sh, None),
+            // The preview first: its label rule is in force when the label is drawn.
+            Effect::Hover(i) => {
+                self.preview_hover(sh, i);
+                self.set_hover(bar.glass(), i);
+            }
             Effect::Press { item, down } => {
                 if let Some(it) = self.slots.get(item).and_then(Slot::item) {
                     self.animator
@@ -84,9 +87,19 @@ impl View {
                 button,
                 shift,
                 ctrl,
-            } => self.click(bar, item, button, shift, ctrl),
-            Effect::Context(i) => self.context(bar, i, m),
-            Effect::DragStart(i) => self.drag_start(i),
+            } => {
+                // The click runs as it always did; the preview goes first (a click list must not meet its snapshot).
+                sh.preview.close();
+                self.click(bar, item, button, shift, ctrl)
+            }
+            Effect::Context(i) => {
+                sh.preview.close();
+                self.context(bar, i, m)
+            }
+            Effect::DragStart(i) => {
+                sh.preview.close();
+                self.drag_start(i)
+            }
             Effect::DragMove => self.drag_move(m.x),
             Effect::DragEnd { drop, .. } => {
                 // A new order is saved: the items change for every dock (the others follow in `DockUi`).
@@ -312,6 +325,10 @@ impl View {
         let Some(Slot::Item(item)) = self.slots.get(i) else {
             return;
         };
+        // No label under an open preview: the preview has the titles.
+        if !self.label_allowed_for(item.hash()) {
+            return;
+        }
         let look = render::label_look(&self.settings, self.dpi);
         let Some(size) = render::label_size(&item.name, look.style) else {
             return;
@@ -367,23 +384,12 @@ impl View {
         windows: &[LiveWindow],
         front: Option<Hwnd>,
     ) {
-        let (Some(item), Some(r)) = (
+        let (Some(item), Some(anchor)) = (
             self.slots.get(i).and_then(Slot::item),
-            self.frame.rects.get(i),
+            self.icon_anchor(bar, i),
         ) else {
             return;
         };
-        let origin = bar.glass().rect();
-        let (x, y) = (
-            origin.left + (r.x + r.w / 2.0).round() as i32,
-            origin.top + r.y.round() as i32,
-        );
-        let anchor = popup::Anchor::Above(Rect {
-            left: x,
-            top: y,
-            right: x + 1,
-            bottom: y + 1,
-        });
         let Some(app) = item.app.as_ref() else {
             return;
         };

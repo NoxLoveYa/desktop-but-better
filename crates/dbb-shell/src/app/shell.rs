@@ -31,6 +31,8 @@ impl App {
         // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
         if display_changed || !changes.is_empty() {
             self.reinstall_switcher();
+            // A hover preview is placed for the old screens and is short-lived: it closes (it is not made again).
+            self.dock_ui.hover_close(&mut self.docks);
         }
         if changes.is_empty() {
             return;
@@ -361,6 +363,10 @@ impl App {
         let hooks = settings_watch::hooks(keys);
         if hooks.bounce {
             self.dock_ui.set_bounce(self.settings.dock.bounce);
+        }
+        if hooks.hover_previews {
+            self.dock_ui
+                .set_hover_previews(&mut self.docks, self.settings.dock.hover_previews);
         }
         if hooks.motion {
             self.sync_animations();
