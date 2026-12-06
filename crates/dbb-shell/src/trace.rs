@@ -42,7 +42,6 @@ pub fn media_post() {
 
 /// One tick of the open media popover's timeline (`docs/media-player.md` 4.3): `media-ticks`.
 #[inline]
-#[allow(dead_code)] // first caller: the media popover's tick (P6)
 pub fn media_tick() {
     count("media-ticks", 0);
 }

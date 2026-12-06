@@ -77,10 +77,6 @@ impl IconKey {
             px,
         })
     }
-
-    pub fn px(&self) -> u32 {
-        self.px
-    }
 }
 
 /// A rendered icon: `w * h * 4` bytes of RGBA, **premultiplied** (what `Alpha::Premultiplied` uploads as it is).
@@ -167,6 +163,7 @@ impl Cache {
         }
     }
 
+    #[cfg(test)]
     fn ready(&self, key: &IconKey) -> Option<Arc<IconImage>> {
         match self.map.get(key) {
             Some(State::Ready(i)) => Some(i.clone()),
@@ -179,12 +176,6 @@ impl Cache {
         self.map.retain(|k, _| !gone.contains(&k.px));
     }
 
-    /// Drops the failed entries so that the next `lookup` asks again; returns how many.
-    fn retry_failed(&mut self) -> usize {
-        let before = self.map.len();
-        self.map.retain(|_, s| !matches!(s, State::Failed));
-        before - self.map.len()
-    }
 }
 
 struct Job {
@@ -461,7 +452,7 @@ impl IconCache {
     }
 
     /// The icon of `target` at `px`, or `None` while it is not ready (the first call starts the request; failed
-    /// keys stay `None` until [`Self::retry_failed`]).
+    /// keys stay `None`).
     pub fn get(&mut self, target: &Target, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::new(target, px)?;
         match self.cache.lookup(&key) {
@@ -477,11 +468,6 @@ impl IconCache {
                 None
             }
         }
-    }
-
-    /// A ready icon by key (after [`Self::pump`]).
-    pub fn image(&self, key: &IconKey) -> Option<Arc<IconImage>> {
-        self.cache.ready(key)
     }
 
     /// Moves the worker's results into the cache; call on the notify message. Returns the keys that became ready.
@@ -504,10 +490,6 @@ impl IconCache {
         self.cache.forget_px(gone);
     }
 
-    /// Forgets failures so that the next `get` asks again (apps were installed, a share came back).
-    pub fn retry_failed(&mut self) -> usize {
-        self.cache.retry_failed()
-    }
 }
 
 thread_local! {

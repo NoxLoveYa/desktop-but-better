@@ -268,7 +268,7 @@ impl App {
     /// Reads the media state and applies the rule (`media::update`), arms the one-shot for the end of a grace, and tells the
     /// bars and an open popover when something they show changed.
     fn media_update(&mut self) {
-        let update = crate::media::update(self.running_apps());
+        let update = crate::media::update();
         // SAFETY: our own window and timer id; setting it again restarts it, killing one that is not set fails, which is fine.
         unsafe {
             match update.wake_in {
@@ -286,32 +286,25 @@ impl App {
         }
     }
 
-    /// The running apps of the window model, for matching a media session to its app (`media::source`).
-    fn running_apps(&self) -> Vec<crate::media::RunningApp> {
-        self.apps.as_ref().map_or_else(Vec::new, |t| {
-            t.model()
-                .apps()
-                .into_iter()
-                .filter(crate::apps::AppInfo::is_running)
-                .map(|a| crate::media::RunningApp { id: a.id })
-                .collect()
-        })
-    }
-
-    /// The window model's dock view or front changed: the media popover's "Open <app>" reads the front window of each running
-    /// app from this copy (`media::open_way`), as the popover cannot reach the tracker. Nothing while media is off.
+    /// The window model's apps changed: media keeps its own copy of what it reads of them, as the popover cannot reach the
+    /// tracker: the running apps, for matching a media session to its app (`media::source`), and the front window of each,
+    /// for "Open <app>" (`media::open_way`). Nothing while media is off.
     pub(super) fn sync_media_fronts(&self) {
         if !crate::media::media_enabled(&self.settings) {
             return;
         }
-        let fronts = self.apps.as_ref().map_or_else(Vec::new, |t| {
-            t.model()
-                .apps()
-                .into_iter()
-                .filter_map(|a| a.windows.first().map(|w| (a.id, w.hwnd)))
-                .collect()
-        });
-        crate::media::set_fronts(fronts);
+        let (mut running, mut fronts) = (Vec::new(), Vec::new());
+        if let Some(t) = self.apps.as_ref() {
+            for a in t.model().apps() {
+                if a.is_running() {
+                    running.push(crate::media::RunningApp { id: a.id.clone() });
+                }
+                if let Some(w) = a.windows.first() {
+                    fronts.push((a.id, w.hwnd));
+                }
+            }
+        }
+        crate::media::set_apps(running, fronts);
     }
 
     /// The tray host's thread reported a change (an icon came, went, changed, or its app died): the chevron on the bars and an

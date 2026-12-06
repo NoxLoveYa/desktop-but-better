@@ -1,3 +1,5 @@
+use dbb_win::media::Timeline;
+
 use super::*;
 use crate::media::timeline::{
     clock_text, fraction, has_length, remaining_text, shown_position, tick_delay_ms, TICKS_PER_SEC,
