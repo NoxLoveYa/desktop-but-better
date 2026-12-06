@@ -1,0 +1,233 @@
+//! The shared device: its lost flag, the display-change check, and the release at shutdown.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+use dbb_glass::{wgpu, LayerPipelines};
+use dbb_win::{
+    backdrop::OneShot,
+    comp::OverlayTarget,
+    surface::{LayerDevice, PresentRequest, WindowSurface},
+};
+
+use super::warm::{Warm, WARM};
+
+/// The device and what is built on it once.
+pub struct Shared {
+    pub(super) device: LayerDevice,
+    pub(super) pipelines: LayerPipelines,
+    lost: Arc<AtomicBool>,
+    /// The LUID of the device's adapter (`None` when it cannot be read).
+    luid: Option<i64>,
+}
+
+/// What the display-change check needs to know about the device the windows draw on.
+pub(super) struct Active {
+    pub(super) luid: Option<i64>,
+    pub(super) lost: Arc<AtomicBool>,
+    /// The adapter the check last switched to: when the device is still not on it after the rebuild (wgpu cannot use that
+    /// adapter) the same pick is not tried again.
+    pub(super) tried: Option<i64>,
+}
+
+impl Active {
+    /// The display now picks `picked`: flags the device lost so that the windows build a new one, when that is another
+    /// adapter than the device's and one not tried yet. `true` when it did.
+    pub(super) fn on_pick(&mut self, picked: Option<i64>) -> bool {
+        if !dbb_win::gpu_pick::should_switch(self.luid, picked) || self.tried == picked {
+            return false;
+        }
+        self.tried = picked;
+        self.lost.store(true, Ordering::Release);
+        true
+    }
+}
+
+/// The device of the windows, for the check that runs on a pool thread (`CURRENT` is the UI thread's).
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+/// The one-shot timer that debounces `WM_DISPLAYCHANGE` bursts; made at the first display change.
+static DISPLAY_CHECK: Mutex<Option<OneShot>> = Mutex::new(None);
+/// The quiet time after the last display change before the adapter is picked again.
+const DISPLAY_CHECK_DELAY_100NS: i64 = 10_000_000;
+
+/// Tells the check which device the windows now use (keeping what it already tried).
+pub(super) fn track(shared: &Shared) {
+    if let Ok(mut a) = ACTIVE.lock() {
+        let tried = a.take().and_then(|a| a.tried);
+        *a = Some(Active {
+            luid: shared.luid,
+            lost: shared.lost.clone(),
+            tried,
+        });
+    }
+}
+
+/// `WM_DISPLAYCHANGE` (the UI thread): monitors came or went, so another adapter may drive them now. After a quiet second
+/// a pool thread picks the adapter again ([`dbb_win::gpu_pick::display_adapter_luid`]; DXGI enumeration may wake a
+/// discrete card, so never here), and a pick that is not the device's adapter makes the device be built again like after
+/// a lost device. Nothing runs while the display stays as it is; a change before the first device exists changes nothing.
+pub fn display_changed() {
+    if !ACTIVE.lock().is_ok_and(|a| a.is_some()) {
+        return;
+    }
+    let Ok(mut check) = DISPLAY_CHECK.lock() else {
+        return;
+    };
+    if check.is_none() {
+        match OneShot::new(recheck_adapter) {
+            Ok(timer) => *check = Some(timer),
+            Err(e) => {
+                log::warn!("display change: no timer for the adapter check: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(timer) = check.as_ref() {
+        timer.handle().arm(DISPLAY_CHECK_DELAY_100NS);
+    }
+}
+
+/// The timer's callback (a pool thread).
+fn recheck_adapter() {
+    let picked = dbb_win::gpu_pick::display_adapter_luid();
+    let switch = ACTIVE
+        .lock()
+        .ok()
+        .and_then(|mut a| a.as_mut().map(|a| (a.luid, a.on_pick(picked))));
+    if let Some((current, true)) = switch {
+        log::warn!("display change: the monitors are now on adapter {picked:?}, the device is on {current:?}: building the device again");
+        crate::memtrace::clear_device();
+        crate::msgs::post_system();
+    }
+}
+
+impl Shared {
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Flags the device as lost (a surface that stays `Lost` after a reconfigure) and asks the app to redraw.
+    pub(super) fn mark_lost(&self, why: &str) {
+        if !self.lost.swap(true, Ordering::AcqRel) {
+            log::error!("GPU device treated as lost: {why}");
+        }
+        crate::memtrace::clear_device();
+        crate::msgs::post_system();
+    }
+}
+
+thread_local! {
+    /// The device of this (the UI) thread's windows.
+    pub(super) static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+}
+
+/// Drops the shared device (at shutdown, after the windows are gone).
+pub fn release() {
+    CURRENT.with(|c| c.borrow_mut().take());
+    // A pick still to come finds no device and does nothing (the timer stays: waiting for a callback here could take as
+    // long as a DXGI enumeration).
+    if let Ok(mut a) = ACTIVE.lock() {
+        *a = None;
+    }
+    if let Some(timer) = DISPLAY_CHECK
+        .lock()
+        .ok()
+        .as_ref()
+        .and_then(|c| c.as_ref().map(OneShot::handle))
+    {
+        timer.disarm();
+    }
+    // A worker still running (or a result nobody took) must not outlive the shutdown holding a device.
+    if let Ok(mut w) = WARM.lock() {
+        *w = Warm::Abandoned;
+    }
+    crate::memtrace::clear_device();
+}
+
+/// True when the shared device exists and was flagged lost: the app asks every window to redraw.
+pub fn device_lost() -> bool {
+    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()))
+}
+
+/// The device with its lost flag and its pipelines.
+pub(super) fn build_shared(device: LayerDevice) -> Shared {
+    let gpu = &device.gpu;
+    // The device is told to the memory trace when a window takes it (`acquire`, `new_shared`), not here: this runs on
+    // the worker too, whose device may be dropped unused.
+    crate::memtrace::snap("after the device");
+    let lost = Arc::new(AtomicBool::new(false));
+    let flag = lost.clone();
+    gpu.device.set_device_lost_callback(move |reason, message| {
+        // Dropping the device on purpose reports `Destroyed`; only real losses matter.
+        if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+            return;
+        }
+        log::error!("GPU device lost ({reason:?}): {message}");
+        flag.store(true, Ordering::Release);
+        crate::memtrace::clear_device();
+        crate::msgs::post_system();
+    });
+    // dbb-glass prints uncaptured errors to stderr (the tools want that); the shell has no console: the log gets each
+    // distinct message once.
+    let seen = ErrorsOnce::default();
+    gpu.device
+        .on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let message = error.to_string();
+            if seen.first_time(&message) {
+                log::error!("wgpu validation/device error: {message}");
+            }
+        }));
+    log::info!("glass GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
+    let pipelines = crate::trace::timed("LayerPipelines::new", || {
+        LayerPipelines::new(&gpu.device, &gpu.queue)
+    });
+    crate::memtrace::snap("after the pipelines");
+    let luid = dbb_win::gpu_pick::wgpu_luid(&device.adapter);
+    Shared {
+        device,
+        pipelines,
+        lost,
+        luid,
+    }
+}
+
+/// The device made from the first window's visual, on the calling thread: the way after a lost device, and when the
+/// warm-up failed.
+pub(super) fn new_shared(
+    overlay: &OverlayTarget,
+    size: [u32; 2],
+) -> Result<(Rc<Shared>, WindowSurface), String> {
+    let (device, surface, choice) =
+        crate::trace::timed("GPU instance + adapter + device + first surface", || {
+            LayerDevice::from_visual(overlay, size, "dbb-shell", PresentRequest::AutoVsync)
+        })?;
+    log::info!("glass GPU: present mode {:?}", choice.used);
+    crate::memtrace::note_device(&device.gpu.device);
+    Ok((Rc::new(build_shared(device)), surface))
+}
+
+/// Remembers the messages already logged: a driver that fails every frame says it once.
+#[derive(Default)]
+pub(super) struct ErrorsOnce(Mutex<std::collections::HashSet<String>>);
+
+impl ErrorsOnce {
+    /// More distinct messages than this are not remembered (and so all logged): they are not one repeated error.
+    const LIMIT: usize = 64;
+
+    pub(super) fn first_time(&self, message: &str) -> bool {
+        let Ok(mut seen) = self.0.lock() else {
+            return true;
+        };
+        if seen.contains(message) {
+            return false;
+        }
+        if seen.len() < Self::LIMIT {
+            seen.insert(message.to_owned());
+        }
+        true
+    }
+}
