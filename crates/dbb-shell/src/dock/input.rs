@@ -2,13 +2,20 @@
 //! the hover / press / click rules as a small state machine. Pure; the window procedure only posts (`msgs`).
 
 use super::layout::Frame;
+use crate::apps::click::Button;
 
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_MBUTTONDOWN: u32 = 0x0207;
+pub const WM_MBUTTONUP: u32 = 0x0208;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// `MK_SHIFT` and `MK_CONTROL`: the key flags of a mouse message's `wParam`.
+pub const MK_SHIFT: u32 = 0x4;
+pub const MK_CONTROL: u32 = 0x8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -17,6 +24,8 @@ pub enum Kind {
     LeftUp,
     RightDown,
     RightUp,
+    MiddleDown,
+    MiddleUp,
     Leave,
 }
 
@@ -26,10 +35,27 @@ pub struct Mouse {
     pub kind: Kind,
     pub x: f32,
     pub y: f32,
+    /// `MK_SHIFT` of the message.
+    pub shift: bool,
+    /// `MK_CONTROL` of the message.
+    pub ctrl: bool,
+}
+
+impl Mouse {
+    /// A message with no modifier keys.
+    pub fn new(kind: Kind, x: f32, y: f32) -> Self {
+        Self {
+            kind,
+            x,
+            y,
+            shift: false,
+            ctrl: false,
+        }
+    }
 }
 
 /// The mouse message `msg` with the client position packed in `lparam` (as Windows sends it: two signed 16-bit
-/// values). `None` for a message the dock does not use.
+/// values; bits 32 and up carry the message's key flags, `glass_window::with_keys`). `None` for a message the dock does not use.
 pub fn decode(msg: u32, lparam: isize) -> Option<Mouse> {
     let kind = match msg {
         WM_MOUSEMOVE => Kind::Move,
@@ -37,15 +63,24 @@ pub fn decode(msg: u32, lparam: isize) -> Option<Mouse> {
         WM_LBUTTONUP => Kind::LeftUp,
         WM_RBUTTONDOWN => Kind::RightDown,
         WM_RBUTTONUP => Kind::RightUp,
+        WM_MBUTTONDOWN => Kind::MiddleDown,
+        WM_MBUTTONUP => Kind::MiddleUp,
         WM_MOUSELEAVE => Kind::Leave,
         _ => return None,
     };
     let x = (lparam & 0xFFFF) as u16 as i16;
     let y = ((lparam >> 16) & 0xFFFF) as u16 as i16;
+    // A move's `lParam` is sign-extended by the coalescing: only the button messages carry key flags.
+    let keys = match kind {
+        Kind::Move | Kind::Leave => 0,
+        _ => ((lparam as u64) >> 32) as u32,
+    };
     Some(Mouse {
         kind,
         x: f32::from(x),
         y: f32::from(y),
+        shift: keys & MK_SHIFT != 0,
+        ctrl: keys & MK_CONTROL != 0,
     })
 }
 
@@ -94,8 +129,13 @@ pub enum Effect {
     Hover(Option<usize>),
     /// The left button went down on the icon (`true`) or the press ended without a click (`false`).
     Press { item: usize, down: bool },
-    /// Left button down and up on the same icon.
-    Click(usize),
+    /// A button went down and up on the same icon; `shift` and `ctrl` are the modifier keys of the release.
+    Click {
+        item: usize,
+        button: Button,
+        shift: bool,
+        ctrl: bool,
+    },
     /// Right button released: on an icon, or on the empty dock (`None`).
     Context(Option<usize>),
     /// The press on this icon moved past the threshold: a drag begins (and the press is over; no click follows).
@@ -112,6 +152,8 @@ pub struct State {
     pub inside: bool,
     pub hover: Option<usize>,
     pressed: Option<usize>,
+    /// The icon the middle button went down on (it never drags).
+    middle: Option<usize>,
     /// Window x where the left button went down.
     press_x: i32,
     dragging: Option<usize>,
@@ -175,8 +217,17 @@ impl State {
                         down: false,
                     });
                     if under == Some(p) {
-                        out.push(Effect::Click(p));
+                        out.push(click(p, Button::Left, mouse));
                     }
+                }
+            }
+            Kind::MiddleDown => {
+                self.enter(under, out);
+                self.middle = under;
+            }
+            Kind::MiddleUp => {
+                if let Some(p) = self.middle.take().filter(|p| under == Some(*p)) {
+                    out.push(click(p, Button::Middle, mouse));
                 }
             }
             Kind::RightDown => self.enter(under, out),
@@ -185,6 +236,7 @@ impl State {
                 out.push(Effect::Context(under));
             }
             Kind::Leave => {
+                self.middle = None;
                 if let Some(p) = self.pressed.take() {
                     out.push(Effect::Press {
                         item: p,
@@ -222,7 +274,11 @@ impl State {
                 out.push(Effect::DragEnd { item, drop: false });
                 false
             }
-            Kind::LeftDown | Kind::RightDown | Kind::RightUp => true,
+            Kind::LeftDown
+            | Kind::RightDown
+            | Kind::RightUp
+            | Kind::MiddleDown
+            | Kind::MiddleUp => true,
         }
     }
 
@@ -253,6 +309,10 @@ impl State {
             self.hover = under;
             out.push(Effect::Hover(under));
         }
+        // Moving off the icon the middle button went down on cancels that click too.
+        if self.middle.is_some_and(|m| under != Some(m)) {
+            self.middle = None;
+        }
         // Dragging off the pressed icon cancels the click.
         if let Some(p) = self.pressed {
             if under != Some(p) {
@@ -281,6 +341,17 @@ impl State {
     pub fn items_changed(&mut self) {
         self.hover = None;
         self.pressed = None;
+        self.middle = None;
+    }
+}
+
+/// The click of `button` on icon `item`, released with the modifier keys of `mouse`.
+fn click(item: usize, button: Button, mouse: Mouse) -> Effect {
+    Effect::Click {
+        item,
+        button,
+        shift: mouse.shift,
+        ctrl: mouse.ctrl,
     }
 }
 

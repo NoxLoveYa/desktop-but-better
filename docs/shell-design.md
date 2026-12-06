@@ -552,8 +552,11 @@ comes before all of them (`dock::items::with_start`: first slot, no separator af
 | Hover (`WM_MOUSEMOVE` on the input window, `TrackMouseEvent(TME_LEAVE)` [U]) | `dock.hover_effect`: magnification (default), lift, grow, none (`visual-design.md` §1); name as plain text with a shadow above the icon |
 | Button down / up | Press: the icon shrinks to about 92 % while the button is down |
 | Left click, not running | Launch: `ShellExecuteExW` on the pinned target (a `.lnk`, an exe, or `shell:AppsFolder\<AUMID>` [U]); the icon bounces (2 × about 0.8 s, repeating) until the app's first window appears, at most 10 s [U: tune] |
-| Left click, running, not foreground | Restore if minimised (`ShowWindowAsync(SW_RESTORE)`), then `SetForegroundWindow` on its most recent window |
-| Left click, running, foreground | Minimise all its windows (`ShowWindowAsync(SW_MINIMIZE)` each) |
+| Left click, running, one window | Not in front: bring it forward (`apps::focus`), restoring it if minimised. In front: minimise it |
+| Left click, running, several windows | `dock.multi_window_click`: `list` (default) opens the glass window list above the icon (`popover::window_list`: pick a card to bring its window forward, the front window's card minimises it, middle click, the close glyph or Delete closes a window); `recent` activates the most recent window, or minimises them all when the app is in front. The press on the icon of an open list closes it and the click is dropped (`window-switching.md` §2.3, §2.4) |
+| Middle click, or Shift + left click | A new instance (`Launch`), also while the app starts |
+| Ctrl + left click, several windows | Cycle: the window after the one in front in the order they opened (else the most recent) |
+| Ctrl + Shift + left click | Start as administrator (`runas`); only for a target with a file path, else ignored |
 | Right click on an icon | Glass menu: window list (check on the active one), New window, Pin/Unpin, Show in Explorer, Close all windows, Quit (`visual-design.md` §3) |
 | Left click on the Start item | Open Start by the code of the top bar's Windows glyph (6.4: `SC_TASKLIST` post, then the Win key check) |
 | Right click on the Start item | Win+X as input (6.4); no menu of ours |

@@ -39,8 +39,8 @@ mod top_bar;
 mod trace;
 mod tray;
 mod volume;
-// Nothing calls the window cards until the dock list and the switcher use them (WS-G, WS-H, docs/window-switching.md 6):
-// remove this attribute there.
+// The dock's window list uses the row mode; the grid mode, the slot counts and the rest of the API are the switcher's
+// (WS-H, docs/window-switching.md 6): remove this attribute there.
 #[allow(dead_code, unused_imports)]
 mod window_cards;
 

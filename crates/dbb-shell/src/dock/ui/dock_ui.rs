@@ -215,15 +215,7 @@ impl DockUi {
         each(&mut self.views, bars, |v, b| {
             v.menu_held = false;
             if v.state.inside && !v.cursor_on_glass(b, cursor) {
-                v.on_mouse(
-                    sh,
-                    b,
-                    input::Mouse {
-                        kind: input::Kind::Leave,
-                        x: 0.0,
-                        y: 0.0,
-                    },
-                );
+                v.on_mouse(sh, b, input::Mouse::new(input::Kind::Leave, 0.0, 0.0));
             }
             v.sync_hold(b);
         });

@@ -11,11 +11,11 @@ use super::{anim_id, run_start, View, PRESS, SHIFT};
 use crate::actions::reorder_app;
 use crate::anim::{Anim, Curve, PRESS_DURATION, REORDER_DURATION};
 use crate::apps::{
-    click::{self, Button, ClickInput},
-    launch,
+    click::{self, Button, ClickAction, ClickInput, LiveWindow},
+    launch, Hwnd,
 };
 use crate::bar::window::BarWindow;
-use crate::dock::items::{self, Slot};
+use crate::dock::items::{self, Item, Slot};
 use crate::dock::layout::{self};
 use crate::dock::menus::{self, Anchor, Request};
 use crate::dock::render::{self, LABEL_SLOT};
@@ -23,7 +23,10 @@ use crate::dock::reorder::{self, Strip};
 use crate::dock::start_gate::{self};
 use crate::dock::{input, wm};
 use crate::glass_window::GlassWindow;
+use crate::popover::window_list::{self, Snapshot};
+use crate::popup;
 use dbb_config::MultiWindowClick;
+use dbb_win::backdrop::Rect;
 
 impl View {
     // --- mouse ---------------------------------------------------------------------------------------------------
@@ -76,7 +79,12 @@ impl View {
                         .start(anim_id(it.hash(), PRESS), Anim::press(down));
                 }
             }
-            Effect::Click(i) => self.click(i),
+            Effect::Click {
+                item,
+                button,
+                shift,
+                ctrl,
+            } => self.click(bar, item, button, shift, ctrl),
             Effect::Context(i) => self.context(bar, i, m),
             Effect::DragStart(i) => self.drag_start(i),
             Effect::DragMove => self.drag_move(m.x),
@@ -323,34 +331,71 @@ impl View {
         debug_assert_eq!(LABEL_SLOT, 0);
     }
 
-    /// Left click: the rules of `apps::launch` (launch, activate, minimise all).
-    fn click(&mut self, i: usize) {
+    /// A click on icon `i` with `button` and the modifier keys of its release: the table of `apps::click` (launch,
+    /// activate, minimise, a new instance, as administrator, cycle, the window list; docs/window-switching.md 2.3).
+    fn click(&mut self, bar: &mut BarWindow, i: usize, button: Button, shift: bool, ctrl: bool) {
         let Some(item) = self.slots.get(i).and_then(Slot::item) else {
             return;
         };
-        if let Some(action) = item.start_action(false) {
-            run_start(action, self.monitor);
+        // Start has its own rules: the left button opens it, the others do nothing.
+        if item.start {
+            if let (Button::Left, Some(action)) = (button, item.start_action(false)) {
+                run_start(action, self.monitor);
+            }
+            return;
+        }
+        let action = action_of(item, button, shift, ctrl, self.settings.multi_window_click);
+        log::debug!("dock click on {}: {action:?}", item.name);
+        if let ClickAction::OpenList { windows, front } = action {
+            self.open_list(bar, i, &windows, front);
             return;
         }
         let target = item.target.clone().unwrap_or_default();
-        // Middle, Shift, Ctrl and the window list are wired by WS-G; until then a plain left click with the `recent`
-        // rules (docs/window-switching.md 2.3).
-        let input = ClickInput::read(
-            item.app.as_ref(),
-            Button::Left,
-            false,
-            false,
-            target.has_path(),
-            MultiWindowClick::Recent,
-        );
-        let action = click::decide(&input);
         let id = target.app_id();
-        log::debug!("dock click on {}: {action:?}", item.name);
         launch::run(
             &action,
             &target,
             launch_done(id, self.app_hwnd, target.app_ids()),
         );
+    }
+
+    /// Asks for the window list of icon `i`, above it. The dock stays up (an auto-hiding one) until the popup closes.
+    fn open_list(
+        &mut self,
+        bar: &mut BarWindow,
+        i: usize,
+        windows: &[LiveWindow],
+        front: Option<Hwnd>,
+    ) {
+        let (Some(item), Some(r)) = (
+            self.slots.get(i).and_then(Slot::item),
+            self.frame.rects.get(i),
+        ) else {
+            return;
+        };
+        let origin = bar.glass().rect();
+        let (x, y) = (
+            origin.left + (r.x + r.w / 2.0).round() as i32,
+            origin.top + r.y.round() as i32,
+        );
+        let anchor = popup::Anchor::Above(Rect {
+            left: x,
+            top: y,
+            right: x + 1,
+            bottom: y + 1,
+        });
+        let Some(app) = item.app.as_ref() else {
+            return;
+        };
+        let snapshot = Snapshot::new(
+            &item.name,
+            app.id.clone(),
+            item.target.clone(),
+            windows,
+            front,
+        );
+        self.menu_held = true;
+        window_list::submit(snapshot, anchor);
     }
 
     /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
@@ -391,3 +436,26 @@ impl View {
         menus::request(request, self.monitor);
     }
 }
+
+/// What a click on `item` does: the table of `apps::click` over the state read now (the windows probed, the one in
+/// front). `mode` is `dock.multi_window_click`.
+pub(super) fn action_of(
+    item: &Item,
+    button: Button,
+    shift: bool,
+    ctrl: bool,
+    mode: MultiWindowClick,
+) -> ClickAction {
+    let has_path = item.target.as_ref().is_some_and(|t| t.has_path());
+    click::decide(&ClickInput::read(
+        item.app.as_ref(),
+        button,
+        shift,
+        ctrl,
+        has_path,
+        mode,
+    ))
+}
+
+#[cfg(test)]
+mod tests;

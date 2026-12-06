@@ -3,11 +3,7 @@ use crate::dock::layout::{frame_into, Kind as Slot, Params, Pose};
 use dbb_config::Dock;
 
 fn mouse(kind: Kind) -> Mouse {
-    Mouse {
-        kind,
-        x: 0.0,
-        y: 0.0,
-    }
+    Mouse::new(kind, 0.0, 0.0)
 }
 
 fn run(s: &mut State, kind: Kind, under: Option<usize>) -> Vec<Effect> {
@@ -21,11 +17,7 @@ fn mouse_messages_are_decoded_with_signed_positions() {
     let lp = ((5i32 << 16) | 0xFFF6) as isize; // x = -10, y = 5
     assert_eq!(
         decode(WM_MOUSEMOVE, lp),
-        Some(Mouse {
-            kind: Kind::Move,
-            x: -10.0,
-            y: 5.0
-        })
+        Some(Mouse::new(Kind::Move, -10.0, 5.0))
     );
     assert_eq!(
         decode(WM_LBUTTONUP, (7 << 16) | 300).map(|m| (m.kind, m.x, m.y)),
@@ -99,7 +91,7 @@ fn a_click_is_down_and_up_on_the_same_icon() {
                 item: 3,
                 down: false
             },
-            Effect::Click(3)
+            left_click(3)
         ]
     );
     // The release alone, without a press of ours, is nothing.
@@ -186,7 +178,7 @@ const RULE: DragRule = DragRule {
 
 fn at(s: &mut State, kind: Kind, x: f32, under: Option<usize>) -> Vec<Effect> {
     let mut out = Vec::new();
-    s.apply_with(Mouse { kind, x, y: 0.0 }, under, RULE, &mut out);
+    s.apply_with(Mouse::new(kind, x, 0.0), under, RULE, &mut out);
     out
 }
 
@@ -232,16 +224,7 @@ fn a_press_that_moves_past_the_threshold_on_a_pinned_icon_starts_a_drag() {
 fn a_drag_goes_either_way_and_ignores_vertical_travel() {
     let mut s = pressed_on(2);
     let mut out = Vec::new();
-    s.apply_with(
-        Mouse {
-            kind: Kind::Move,
-            x: 100.0,
-            y: 40.0,
-        },
-        Some(2),
-        RULE,
-        &mut out,
-    );
+    s.apply_with(Mouse::new(Kind::Move, 100.0, 40.0), Some(2), RULE, &mut out);
     assert!(out.is_empty(), "only horizontal travel counts");
     assert!(
         at(&mut s, Kind::Move, 95.0, Some(2)).contains(&Effect::DragStart(2)),
@@ -329,36 +312,19 @@ fn the_start_button_in_front_of_the_pinned_icons_cannot_be_dragged() {
     let drag = |i: usize| {
         let mut s = State::default();
         s.apply_with(
-            Mouse {
-                kind: Kind::Move,
-                x: 100.0,
-                y: 0.0,
-            },
+            Mouse::new(Kind::Move, 100.0, 0.0),
             Some(i),
             rule,
             &mut Vec::new(),
         );
         s.apply_with(
-            Mouse {
-                kind: Kind::LeftDown,
-                x: 100.0,
-                y: 0.0,
-            },
+            Mouse::new(Kind::LeftDown, 100.0, 0.0),
             Some(i),
             rule,
             &mut Vec::new(),
         );
         let mut out = Vec::new();
-        s.apply_with(
-            Mouse {
-                kind: Kind::Move,
-                x: 120.0,
-                y: 0.0,
-            },
-            Some(i),
-            rule,
-            &mut out,
-        );
+        s.apply_with(Mouse::new(Kind::Move, 120.0, 0.0), Some(i), rule, &mut out);
         out
     };
     assert_eq!(
@@ -372,18 +338,9 @@ fn the_start_button_in_front_of_the_pinned_icons_cannot_be_dragged() {
     let mut s = State::default();
     let mut out = Vec::new();
     for kind in [Kind::Move, Kind::LeftDown, Kind::LeftUp] {
-        s.apply_with(
-            Mouse {
-                kind,
-                x: 100.0,
-                y: 0.0,
-            },
-            Some(0),
-            rule,
-            &mut out,
-        );
+        s.apply_with(Mouse::new(kind, 100.0, 0.0), Some(0), rule, &mut out);
     }
-    assert!(out.contains(&Effect::Click(0)));
+    assert!(out.contains(&left_click(0)));
 }
 
 #[test]
@@ -407,7 +364,7 @@ fn buttons_are_ignored_during_a_drag_and_a_small_movement_still_clicks() {
                 item: 1,
                 down: false
             },
-            Effect::Click(1)
+            left_click(1)
         ]
     );
 }
@@ -417,24 +374,12 @@ fn without_a_rule_nothing_drags() {
     let mut s = State::default();
     run(&mut s, Kind::Move, Some(0));
     s.apply(
-        Mouse {
-            kind: Kind::LeftDown,
-            x: 0.0,
-            y: 0.0,
-        },
+        Mouse::new(Kind::LeftDown, 0.0, 0.0),
         Some(0),
         &mut Vec::new(),
     );
     let mut out = Vec::new();
-    s.apply(
-        Mouse {
-            kind: Kind::Move,
-            x: 500.0,
-            y: 0.0,
-        },
-        Some(0),
-        &mut out,
-    );
+    s.apply(Mouse::new(Kind::Move, 500.0, 0.0), Some(0), &mut out);
     assert!(out.is_empty() && s.dragging().is_none());
 }
 
@@ -453,4 +398,138 @@ fn changed_items_drop_the_stale_indices() {
         run(&mut s, Kind::Move, Some(1)),
         vec![Effect::Hover(Some(1))]
     );
+}
+
+fn left_click(item: usize) -> Effect {
+    Effect::Click {
+        item,
+        button: Button::Left,
+        shift: false,
+        ctrl: false,
+    }
+}
+
+fn middle_click(item: usize, shift: bool, ctrl: bool) -> Effect {
+    Effect::Click {
+        item,
+        button: Button::Middle,
+        shift,
+        ctrl,
+    }
+}
+
+fn keyed(kind: Kind, shift: bool, ctrl: bool) -> Mouse {
+    Mouse {
+        shift,
+        ctrl,
+        ..Mouse::new(kind, 0.0, 0.0)
+    }
+}
+
+#[test]
+fn the_middle_button_and_the_modifier_keys_are_decoded() {
+    // The input window's procedure puts the message's `wParam` above the position (`glass_window::with_keys`).
+    let lp = |wparam: usize| (((wparam as u64) << 32) | (7 << 16) | 300) as isize;
+    let m = decode(WM_MBUTTONUP, lp(0)).unwrap();
+    assert_eq!(
+        (m.kind, m.x, m.y, m.shift, m.ctrl),
+        (Kind::MiddleUp, 300.0, 7.0, false, false)
+    );
+    let m = decode(WM_MBUTTONDOWN, lp(MK_SHIFT as usize)).unwrap();
+    assert_eq!((m.kind, m.shift, m.ctrl), (Kind::MiddleDown, true, false));
+    let m = decode(WM_LBUTTONUP, lp((MK_CONTROL | MK_SHIFT) as usize)).unwrap();
+    assert_eq!((m.kind, m.shift, m.ctrl), (Kind::LeftUp, true, true));
+    // The other `MK_*` bits (the buttons) are not modifiers.
+    let m = decode(WM_LBUTTONUP, lp(0x1 | 0x10)).unwrap();
+    assert_eq!((m.shift, m.ctrl), (false, false));
+    // A message with no key flags (an old reader, a test) has none.
+    let m = decode(WM_RBUTTONUP, (7 << 16) | 300).unwrap();
+    assert_eq!((m.shift, m.ctrl), (false, false));
+}
+
+#[test]
+fn a_move_never_reads_key_flags_out_of_a_sign_extended_position() {
+    // The coalesced move's position comes back sign-extended: its high bits are not flags.
+    let m = decode(WM_MOUSEMOVE, -5isize).unwrap();
+    assert_eq!((m.shift, m.ctrl), (false, false));
+}
+
+#[test]
+fn the_keys_of_the_release_are_the_keys_of_the_click() {
+    let mut s = State::default();
+    run(&mut s, Kind::Move, Some(2));
+    run(&mut s, Kind::LeftDown, Some(2));
+    let mut out = Vec::new();
+    s.apply(keyed(Kind::LeftUp, true, true), Some(2), &mut out);
+    assert_eq!(
+        out.last(),
+        Some(&Effect::Click {
+            item: 2,
+            button: Button::Left,
+            shift: true,
+            ctrl: true
+        })
+    );
+}
+
+#[test]
+fn a_middle_press_and_release_on_one_icon_is_one_middle_click() {
+    let mut s = State::default();
+    run(&mut s, Kind::Move, Some(1));
+    assert_eq!(run(&mut s, Kind::MiddleDown, Some(1)), vec![]);
+    assert_eq!(
+        run(&mut s, Kind::MiddleUp, Some(1)),
+        vec![middle_click(1, false, false)]
+    );
+    assert_eq!(run(&mut s, Kind::MiddleUp, Some(1)), vec![], "once");
+    // Shift held at the release.
+    run(&mut s, Kind::MiddleDown, Some(1));
+    let mut out = Vec::new();
+    s.apply(keyed(Kind::MiddleUp, true, false), Some(1), &mut out);
+    assert_eq!(out, vec![middle_click(1, true, false)]);
+}
+
+#[test]
+fn a_middle_click_is_cancelled_by_leaving_the_icon_and_never_drags() {
+    // Past the drag threshold on a pinned icon: no drag, still the same click.
+    let mut s = State::default();
+    at(&mut s, Kind::Move, 100.0, Some(1));
+    at(&mut s, Kind::MiddleDown, 100.0, Some(1));
+    assert_eq!(at(&mut s, Kind::Move, 130.0, Some(1)), vec![]);
+    assert_eq!(s.dragging(), None);
+    assert_eq!(
+        at(&mut s, Kind::MiddleUp, 130.0, Some(1)),
+        vec![middle_click(1, false, false)]
+    );
+    // Released over another icon.
+    at(&mut s, Kind::MiddleDown, 130.0, Some(1));
+    at(&mut s, Kind::Move, 170.0, Some(2));
+    assert_eq!(at(&mut s, Kind::MiddleUp, 170.0, Some(2)), vec![]);
+    // The pointer left the dock with the button down.
+    at(&mut s, Kind::MiddleDown, 170.0, Some(2));
+    at(&mut s, Kind::Leave, 0.0, None);
+    assert_eq!(at(&mut s, Kind::MiddleUp, 170.0, Some(2)), vec![]);
+}
+
+#[test]
+fn the_middle_button_does_nothing_during_a_drag_or_after_the_items_changed() {
+    let mut s = pressed_on(1);
+    at(&mut s, Kind::Move, 120.0, Some(1));
+    assert_eq!(at(&mut s, Kind::MiddleDown, 120.0, Some(1)), vec![]);
+    assert_eq!(at(&mut s, Kind::MiddleUp, 120.0, Some(1)), vec![]);
+    assert_eq!(s.dragging(), Some(1));
+
+    let mut s = State::default();
+    run(&mut s, Kind::MiddleDown, Some(1));
+    s.items_changed();
+    assert_eq!(run(&mut s, Kind::MiddleUp, Some(1)), vec![]);
+}
+
+#[test]
+fn a_release_without_our_press_is_no_click_so_the_press_that_closed_a_list_is_swallowed() {
+    // The press on the icon of an open list went to the popup (it closed the list); the release reaches the dock alone.
+    let mut s = State::default();
+    run(&mut s, Kind::Move, Some(3));
+    assert_eq!(run(&mut s, Kind::LeftUp, Some(3)), vec![]);
+    assert_eq!(run(&mut s, Kind::MiddleUp, Some(3)), vec![]);
 }

@@ -1,0 +1,294 @@
+//! The dock's window list (docs/window-switching.md 2.4): a click on the icon of an app with several windows opens the
+//! cards of its windows above the icon, each with a live thumbnail (`window_cards`), on the same glass as the other
+//! popovers.
+//!
+//! ```text
+//! model.rs      List, Card, Pick      the cards, the selection, what a pick does, the follow of the app's windows (pure)
+//! snapshot.rs   Snapshot, submit      what the dock hands over, and the updates while the list is open
+//! events.rs     impl WindowList       mouse, keys, picks and closing a window
+//! ```
+//!
+//! **Pick**: the card of the window that was in front and is not minimised minimises it; any other card brings its window
+//! to the front (`apps::focus`, `Entitlement::Foreground`: our popup holds the foreground). It runs inside the event
+//! handler, before the popup closes, and an activation tells the host not to give the foreground back
+//! ([`Content::gives_foreground`]). **Close**: the middle button, the close glyph or Delete post `WM_CLOSE` to the window;
+//! the card goes when the tracker reports the window gone (`window_list::update`) and the list stays. Hover selects.
+//!
+//! The thumbnails are DWM's, in a layer window of `window_cards::Thumbs` that is raised again when the popup is opened
+//! and activated and released when it closes. Nothing runs while the list is closed.
+
+mod events;
+mod model;
+mod snapshot;
+
+use std::sync::Arc;
+
+use dbb_glass::RectF;
+use dbb_win::backdrop::Rect;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+
+pub use model::{List, Pick};
+pub use snapshot::{submit, update, Snapshot};
+
+use super::{plan as plan_of, Anchor};
+use crate::apps::{
+    focus::{self, Entitlement},
+    icons::{IconCache, IconImage, Notify},
+    identity,
+    launch::Target,
+    Hwnd,
+};
+use crate::glass_window::{GlassWindow, Look};
+use crate::menu::style::{self, px, Hc};
+use crate::popup::{place, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::window_cards::{
+    layout, CardPainter, CardView, CardsLayout, Limits, Marks, Mode, Slots, ThumbSource, Thumbs,
+    View,
+};
+
+/// What the list does to the windows and reads from the system (injected in the tests).
+#[derive(Clone, Copy)]
+pub(super) struct Hooks {
+    /// Brings a window to the front, restoring it when minimised.
+    pub activate: fn(Hwnd),
+    pub minimize: fn(Hwnd),
+    /// Posts `WM_CLOSE` to the window.
+    pub close: fn(Hwnd),
+    /// The window is minimised now.
+    pub minimized: fn(Hwnd) -> bool,
+    /// The title of a window that came while the list is open.
+    pub title: fn(Hwnd) -> String,
+    /// Shift is down (Shift+Tab walks back).
+    pub shift: fn() -> bool,
+}
+
+impl Hooks {
+    fn system() -> Self {
+        Self {
+            activate: |h| {
+                focus::bring_to_front(h, Entitlement::Foreground);
+            },
+            minimize: focus::minimize,
+            close: focus::close,
+            minimized: |h| focus::probe(h).minimized,
+            title: identity::title,
+            // SAFETY: a plain call.
+            shift: || unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0,
+        }
+    }
+}
+
+/// A button went down on a card and waits for its release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Press {
+    pub index: usize,
+    /// On the close glyph.
+    pub close: bool,
+}
+
+pub struct WindowList {
+    target: Option<Target>,
+    list: List,
+    layout: CardsLayout,
+    anchor: Anchor,
+    work: Rect,
+    dpi: u32,
+    /// The panel on the screen.
+    glass: Rect,
+    hc: Hc,
+    hover: Option<usize>,
+    hover_close: bool,
+    /// The last pointer position (screen pixels), to find the hover again when the cards move.
+    pointer: Option<(i32, i32)>,
+    pressed: Option<Press>,
+    pressed_middle: Option<usize>,
+    /// What the pick that closes the popup did.
+    picked: Option<Pick>,
+    painter: CardPainter,
+    thumbs: Thumbs,
+    icons: Option<IconCache>,
+    hooks: Hooks,
+}
+
+impl WindowList {
+    /// The list asked for by `window_list::submit`, under `anchor` on the monitor with work area `work`.
+    pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
+        let snapshot = snapshot::current();
+        snapshot::set_open(snapshot.app.clone());
+        Self::with(anchor, work, dpi, snapshot, Hooks::system())
+    }
+
+    fn with(anchor: Anchor, work: Rect, dpi: u32, snapshot: Snapshot, hooks: Hooks) -> Self {
+        let list = List::new(snapshot.windows, snapshot.front);
+        let layout = layout_of(list.len(), work, dpi);
+        let glass = glass_of(anchor, &layout, work, dpi);
+        let mut this = Self {
+            target: snapshot.target,
+            list,
+            layout,
+            anchor,
+            work,
+            dpi,
+            glass,
+            hc: style::system_hc(),
+            hover: None,
+            hover_close: false,
+            pointer: None,
+            pressed: None,
+            pressed_middle: None,
+            picked: None,
+            painter: CardPainter::new(Slots {
+                quad: 0,
+                image: 0,
+                text: 0,
+            }),
+            thumbs: Thumbs::new(),
+            icons: None,
+            hooks,
+        };
+        this.layout.show(this.list.selected());
+        this
+    }
+
+    /// Lays the cards out again after the list changed: same scroll, the selection in view, the panel placed again.
+    fn relayout(&mut self) {
+        let first = self.layout.first_row;
+        self.layout = layout_of(self.list.len(), self.work, self.dpi);
+        self.layout.set_first_row(first);
+        self.layout.show(self.list.selected());
+        self.glass = glass_of(self.anchor, &self.layout, self.work, self.dpi);
+    }
+
+    /// The marks of the plates and close glyphs.
+    fn marks(&self) -> Marks {
+        Marks {
+            selected: (!self.list.is_empty()).then(|| self.list.selected()),
+            hover: self.hover,
+            hover_close: self.hover_close,
+        }
+    }
+
+    /// The windows of the cards, for the thumbnails.
+    fn sources(&self) -> Vec<ThumbSource> {
+        self.list
+            .cards()
+            .iter()
+            .map(|c| ThumbSource {
+                hwnd: c.hwnd,
+                minimized: c.minimized,
+            })
+            .collect()
+    }
+}
+
+/// The cards of `count` windows in a row (or a list when the row does not fit), within the work area.
+fn layout_of(count: usize, work: Rect, dpi: u32) -> CardsLayout {
+    layout(count, Mode::Row, Limits::row(work, dpi), dpi)
+}
+
+/// The panel on the screen: above the anchor, inside the work area.
+fn glass_of(anchor: Anchor, layout: &CardsLayout, work: Rect, dpi: u32) -> Rect {
+    place::place(
+        anchor,
+        (layout.panel.w, layout.panel.h),
+        work,
+        px(style::ANCHOR_GAP, dpi),
+    )
+}
+
+impl Content for WindowList {
+    fn max_levels(&self) -> usize {
+        1
+    }
+
+    fn plan(&mut self) -> Vec<Plan> {
+        vec![plan_of(self.glass, self.dpi)]
+    }
+
+    fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
+        if level != 0 {
+            return;
+        }
+        win.set_glass(0, glass, px(style::RADIUS, self.dpi) as f32);
+        // The thumbnails first: a card whose window has none (minimised, no preview) shows its icon big.
+        let sources = self.sources();
+        self.thumbs
+            .sync(&self.layout, &sources, (self.glass.left, self.glass.top));
+        let views: Vec<CardView<'_>> = self
+            .list
+            .cards()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CardView {
+                title: &c.title,
+                placeholder: self.thumbs.placeholder(i),
+            })
+            .collect();
+        let pal = style::palette(look, &self.hc);
+        let view = View {
+            origin: [glass.x, glass.y],
+            cards: &views,
+            marks: self.marks(),
+            pal: &pal,
+        };
+        let cache = self.icons.get_or_insert_with(|| {
+            IconCache::new(Notify {
+                hwnd: crate::msgs::app_hwnd(),
+                msg: super::WM_APP_POPOVER_TIME,
+            })
+        });
+        let target = &self.target;
+        let mut icons =
+            |_: usize, side: u32| -> Option<Arc<IconImage>> { cache.get(target.as_ref()?, side) };
+        self.painter.paint(win, &self.layout, &view, &mut icons);
+    }
+
+    fn event(&mut self, event: Event) -> Reply {
+        self.on_event(event)
+    }
+
+    /// The app's windows changed (`window_list::update`): cards of closed windows go, new windows come, none left closes.
+    fn external_changed(&mut self) -> Reply {
+        match snapshot::take_update() {
+            Some(app) => self.follow(app),
+            None => Reply::IDLE,
+        }
+    }
+
+    /// The icon worker has an icon (`apps::icons` posts `WM_APP_POPOVER_TIME`, which the app turns into this).
+    fn time_changed(&mut self) -> Reply {
+        let ready = self.icons.as_mut().is_some_and(|c| !c.pump().is_empty());
+        Reply {
+            redraw: ready,
+            ..Reply::IDLE
+        }
+    }
+
+    fn wants_middle(&self) -> bool {
+        true
+    }
+
+    /// The pick that activates a window leaves the foreground to it; a pick that minimises one, or no pick, lets the
+    /// host give it back to the window the user had.
+    fn gives_foreground(&self) -> bool {
+        matches!(self.picked, Some(Pick::Activate(_)))
+    }
+
+    fn opened(&mut self) -> TimerRequest {
+        // The layer window was made by the first paint; the popup's windows are over it now.
+        self.thumbs.raise();
+        TimerRequest::Keep
+    }
+
+    fn raised(&mut self) {
+        self.thumbs.raise();
+    }
+
+    fn closed(&mut self, _: CloseReason) {
+        self.thumbs.release();
+        snapshot::set_open(None);
+    }
+}
+
+#[cfg(test)]
+mod tests;
