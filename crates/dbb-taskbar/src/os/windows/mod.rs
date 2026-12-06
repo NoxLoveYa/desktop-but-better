@@ -8,6 +8,7 @@
 //!
 //! The module name shadows the crate, so the crate is written `::windows` here.
 
+pub mod appbar_wire;
 pub mod autostart;
 pub mod proc;
 pub mod run;
@@ -128,8 +129,7 @@ impl Shell for WinShell {
             lParam: LPARAM(flags as isize),
             ..Default::default()
         };
-        // SAFETY: `data` outlives the call; `cbSize` and `hWnd` are set as ABM_SETSTATE requires.
-        unsafe { SHAppBarMessage(ABM_SETSTATE, &mut data) };
+        app_bar_call(ABM_SETSTATE, &mut data);
         Ok(())
     }
 
@@ -258,8 +258,19 @@ pub fn process_created(pid: u32) -> Option<u64> {
 /// Raw `ABM_GETSTATE` value. Needs only `cbSize` (3.2); since Windows 7 it never reports always-on-top.
 fn abm_state() -> usize {
     let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
-    // SAFETY: `data` outlives the call and `cbSize` is set.
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) }
+    app_bar_call(ABM_GETSTATE, &mut data)
+}
+
+/// An app bar message without shared data, sent straight to explorer's own taskbar window with a timeout
+/// (`appbar_wire`): `SHAppBarMessage` would send to whatever `FindWindow("Shell_TrayWnd")` finds first, which is our shell's
+/// tray host while it runs, and wait for it without limit. `SHAppBarMessage` stays the fallback when explorer has no
+/// such window. `0` when explorer did not answer in time.
+fn app_bar_call(message: u32, data: &mut APPBARDATA) -> usize {
+    if let Some(answer) = appbar_wire::call_without_data(message, data) {
+        return answer;
+    }
+    // SAFETY: `data` outlives the call and `cbSize` is set (and `hWnd` where the message needs it).
+    unsafe { SHAppBarMessage(message, data) }
 }
 
 /// Windows version from `RtlGetVersion` (14): independent of the application manifest.

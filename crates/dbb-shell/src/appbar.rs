@@ -1,4 +1,4 @@
-﻿//! App-bar reservation (docs/shell-design.md 4.2, with the S1b findings of `spikes/appbar-probe/README.md`).
+//! App-bar reservation (docs/shell-design.md 4.2, with the S1b findings of `spikes/appbar-probe/README.md`).
 //!
 //! Pure part: [`cut`] (the strip from explorer's `ABM_QUERYPOS` answer) and [`needs_setpos`]. OS part: [`AppBar`], one
 //! registered bar window.
@@ -8,8 +8,10 @@
 //!   another monitor is that, 3 times faster than remove + add). No `ABM_REMOVE` before the window dies.
 //! - `ABM_SETPOS` is sent only when the cut `QUERYPOS` answer differs from what was committed, so the
 //!   notification burst after our own `SETPOS` does not start a loop.
-//! - After `TaskbarCreated` explorer has forgotten every bar: [`AppBar::forget`] then place again (`ABM_NEW` first;
-//!   `SETPOS` alone reserves nothing).
+//! - After a `TaskbarCreated` that is an explorer restart explorer has forgotten every bar: [`AppBar::forget`] then place
+//!   again (`ABM_NEW` first; `SETPOS` alone reserves nothing). Another sender of the message (a rebroadcast, a DPI change)
+//!   leaves the registrations alone: [`AppBar::taskbar_created`] keeps them when explorer's window and process are the
+//!   ones the bar registered with, and only the committed strip is dropped so `SETPOS` is sent again.
 //! - Never `ABM_SETAUTOHIDEBAREX` here (S1b hazard).
 //! - All calls are synchronous calls into explorer: skipped while its `Shell_TrayWnd` is hung.
 //! - While the tray host runs in this process, the calls do not go through `SHAppBarMessage` ([`call`]): it looks the taskbar
@@ -17,19 +19,21 @@
 //!   for *that* window's process. Explorer cannot open that memory (for a call from this very process it is not even a
 //!   handle), answers TRUE and does nothing: no strip is reserved. The call is made to explorer's own window instead.
 
-use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
+use dbb_taskbar::os::windows::appbar_wire::{has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM},
-        System::DataExchange::COPYDATASTRUCT,
+        Foundation::{HANDLE, HWND, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL},
         UI::{
             Shell::{
                 SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE,
-                ABM_GETTASKBARPOS, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
+                ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
             },
-            WindowsAndMessaging::{IsHungAppWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA},
+            WindowsAndMessaging::IsHungAppWindow,
         },
     },
 };
@@ -68,44 +72,90 @@ pub fn committed_after(before: Option<Rect>, strip: Rect, answer: usize) -> Opti
     }
 }
 
-/// The app bar message as `shell32` sends it in `WM_COPYDATA` (`dwData` 0, 64 bytes, read off live calls on Windows 11
-/// 26100/26300): the 40 bytes of the caller's `APPBARDATA` (32-bit `HWND`, 64-bit `lParam`), `dwMessage`, the handle of the
-/// shared copy of the data (0 when the message has none) and the process that handle is valid in.
-pub fn wire_message(message: u32, d: &APPBARDATA, shared: u64, process: u32) -> [u32; 16] {
-    let lp = d.lParam.0 as i64 as u64;
-    [
-        WIRE_ABD_SIZE as u32,
-        d.hWnd.0 as usize as u32,
-        d.uCallbackMessage,
-        d.uEdge,
-        d.rc.left as u32,
-        d.rc.top as u32,
-        d.rc.right as u32,
-        d.rc.bottom as u32,
-        lp as u32,
-        (lp >> 32) as u32,
-        message,
-        0,
-        shared as u32,
-        (shared >> 32) as u32,
-        process,
-        0,
-    ]
+/// Explorer's primary taskbar window and process: what an app bar registered with. A new window or a new process means
+/// explorer restarted and forgot the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExplorerId {
+    pub hwnd: isize,
+    pub pid: u32,
 }
 
-/// Bytes of the `APPBARDATA` as it travels (and of the shared copy).
-const WIRE_ABD_SIZE: usize = 40;
-
-/// The messages whose data goes through shared memory (explorer answers in `rc`).
-pub fn has_shared_data(message: u32) -> bool {
-    matches!(message, ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS)
+/// Explorer's identity now; `None` while it has no taskbar window.
+pub fn explorer_id() -> Option<ExplorerId> {
+    crate::tray::host::find_explorer_tray(0).map(|(hwnd, pid)| ExplorerId { hwnd, pid })
 }
 
-/// How long a call waits for explorer (`SHAppBarMessage` waits without limit; `IsHungAppWindow` is checked before).
-const CALL_TIMEOUT_MS: u32 = 3000;
+/// What a bar does on `TaskbarCreated`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnTaskbarCreated {
+    /// Same explorer window and process as at `ABM_NEW`: not a restart. The registration stands; `SETPOS` goes out again.
+    KeepRegistration,
+    /// Explorer is new (or unknown): it forgot the bar, register again.
+    Forget,
+}
+
+/// The decision of [`AppBar::taskbar_created`]: the registration is kept only when the bar is registered, remembers the
+/// explorer it registered with, and that explorer (window and pid) is still the one there.
+pub fn on_taskbar_created(registered: bool, registered_with: Option<ExplorerId>, now: Option<ExplorerId>) -> OnTaskbarCreated {
+    match (registered, registered_with, now) {
+        (true, Some(with), Some(now)) if with == now => OnTaskbarCreated::KeepRegistration,
+        _ => OnTaskbarCreated::Forget,
+    }
+}
+
+/// What to do with an `ABM_NEW` answer (`0` is a refusal, but also a timeout or a missing explorer: never "registered").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewStep {
+    Registered,
+    /// Explorer still holds a registration of this window (it answers FALSE to a second `ABM_NEW`): `ABM_REMOVE`, then
+    /// `ABM_NEW` once more.
+    RemoveAndRetry,
+    Refused,
+}
+
+/// `answer` of `ABM_NEW`, how long it took, whether explorer's window exists. A call that used up the timeout did not reach
+/// explorer's handler: a second round of two more calls would only hold the UI longer.
+pub fn after_new(answer: usize, elapsed_ms: u128, explorer_present: bool) -> NewStep {
+    if answer != 0 {
+        NewStep::Registered
+    } else if explorer_present && elapsed_ms < u128::from(CALL_TIMEOUT_MS) {
+        NewStep::RemoveAndRetry
+    } else {
+        NewStep::Refused
+    }
+}
+
+/// The rectangle `ABM_QUERYPOS` proposed, or `None` when the call did not get through (answer 0, or the answer could not be
+/// read back): the strip would be cut from the unchanged monitor rectangle, and a `SETPOS` of it is wrong.
+pub fn queried(answer: usize, rc: RECT) -> Option<Rect> {
+    (answer != 0).then_some(Rect { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom })
+}
+
+/// Whether the monitor's work area `work` was cut by `strip` of a bar on `edge`.
+pub fn strip_reserved(edge: Edge, strip: Rect, work: Rect) -> bool {
+    match edge {
+        Edge::Top => work.top >= strip.bottom,
+        Edge::Bottom => work.bottom <= strip.top,
+    }
+}
+
+/// How long a call waits for explorer (`SHAppBarMessage` waits without limit; `IsHungAppWindow` is checked before): the
+/// one budget the tray host and the guard use too.
+const CALL_TIMEOUT_MS: u32 = SEND_TIMEOUT_MS;
+
+/// Calls that timed out while explorer might still hold their shared block (left alone on purpose).
+static LEAKED_BLOCKS: AtomicU32 = AtomicU32::new(0);
+
+/// The answer `ABM_QUERYPOS`/`SETPOS` wrote back into the first 40 bytes of the shared block, or `None` when the block could
+/// not be locked (`words` null).
+fn rc_from_words(words: Option<&[u32]>) -> Option<RECT> {
+    let w = words?;
+    Some(RECT { left: w[4] as i32, top: w[5] as i32, right: w[6] as i32, bottom: w[7] as i32 })
+}
 
 /// `SHAppBarMessage`, or, while the tray host runs in this process, the same message sent to explorer's own window (see the
-/// module docs). `0` when explorer has no window or did not answer.
+/// module docs). `0` when explorer has no window, did not answer, or (messages with shared data) the answer could not be
+/// read back.
 pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
     if !crate::tray::direct_app_bars() {
         // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
@@ -122,37 +172,40 @@ pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
         }
     }
     let msg = wire_message(message, d, shared.0 as usize as u64, pid);
-    let cds = COPYDATASTRUCT { dwData: 0, cbData: size_of::<[u32; 16]>() as u32, lpData: msg.as_ptr() as *mut c_void };
-    let mut result = 0usize;
-    // SAFETY: `cds` and `msg` outlive the synchronous call; the system copies them for explorer.
-    let sent = unsafe {
-        SendMessageTimeoutW(
-            HWND(explorer as *mut c_void),
-            WM_COPYDATA,
-            WPARAM(d.hWnd.0 as usize),
-            LPARAM(&cds as *const COPYDATASTRUCT as isize),
-            SMTO_ABORTIFHUNG,
-            CALL_TIMEOUT_MS,
-            Some(&mut result),
-        )
-    };
-    if sent.0 == 0 {
-        // Explorer may still use the block: it is left alone (a leaked page in explorer beats a write into freed memory).
+    let Some(result) = send(explorer, d.hWnd.0 as usize, &msg, CALL_TIMEOUT_MS) else {
+        if !shared.is_invalid() {
+            // Explorer may still use the block: it is left alone (a leaked page in explorer beats a write into freed memory).
+            let n = LEAKED_BLOCKS.fetch_add(1, Ordering::Relaxed) + 1;
+            log::debug!("app bar call {message} timed out: its shared block is left to explorer ({n} so far)");
+        }
         return 0;
+    };
+    if shared.is_invalid() {
+        return result;
     }
-    if !shared.is_invalid() {
-        // SAFETY: the block is the one made above; explorer has finished with it (the call returned).
-        unsafe {
-            let p = SHLockShared(shared, pid);
-            if !p.is_null() {
-                let w = std::slice::from_raw_parts(p as *const u32, WIRE_ABD_SIZE / 4);
-                d.rc = RECT { left: w[4] as i32, top: w[5] as i32, right: w[6] as i32, bottom: w[7] as i32 };
-                let _ = SHUnlockShared(p);
-            }
-            let _ = SHFreeShared(shared, pid);
+    // SAFETY: the block is the one made above; explorer has finished with it (the call returned).
+    let rc = unsafe {
+        let p = SHLockShared(shared, pid);
+        let rc = if p.is_null() {
+            rc_from_words(None)
+        } else {
+            let rc = rc_from_words(Some(std::slice::from_raw_parts(p as *const u32, WIRE_ABD_SIZE / 4)));
+            let _ = SHUnlockShared(p);
+            rc
+        };
+        let _ = SHFreeShared(shared, pid);
+        rc
+    };
+    match rc {
+        Some(rc) => {
+            d.rc = rc;
+            result
+        }
+        None => {
+            log::warn!("app bar call {message}: the shared answer could not be read back");
+            0
         }
     }
-    result
 }
 
 /// Result of [`AppBar::place`].
@@ -164,15 +217,29 @@ pub enum Placed {
     /// Explorer's tray window is hung; nothing was called. Try again on the next `ABN_POSCHANGED` or
     /// `TaskbarCreated`.
     ExplorerHung,
+    /// `ABM_QUERYPOS` got no answer (timeout, or the answer could not be read back): nothing was committed. Try again soon.
+    Retry,
     /// Explorer refused `ABM_NEW`.
     NotRegistered,
 }
+
+impl Placed {
+    /// The caller lays the bars out again after a short wait (`App::finish_layout`).
+    pub fn wants_retry(&self) -> bool {
+        matches!(self, Placed::ExplorerHung | Placed::Retry)
+    }
+}
+
+/// Whether the direct call has been checked for an effect on the work area yet (once per process).
+static WORK_AREA_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// One bar window registered with explorer as an app bar.
 pub struct AppBar {
     hwnd: HWND,
     edge: Edge,
     registered: bool,
+    /// The explorer this bar's `ABM_NEW` was accepted by.
+    registered_with: Option<ExplorerId>,
     committed: Option<Rect>,
 }
 
@@ -201,7 +268,7 @@ pub fn explorer_hung() -> bool {
 
 impl AppBar {
     pub fn new(hwnd: HWND, edge: Edge) -> Self {
-        Self { hwnd, edge, registered: false, committed: None }
+        Self { hwnd, edge, registered: false, registered_with: None, committed: None }
     }
 
     pub fn is_registered(&self) -> bool {
@@ -211,7 +278,61 @@ impl AppBar {
     /// Explorer restarted and forgot the bar: the next [`place`](Self::place) registers again.
     pub fn forget(&mut self) {
         self.registered = false;
+        self.registered_with = None;
         self.committed = None;
+    }
+
+    /// `TaskbarCreated`. `now` is explorer's identity ([`explorer_id`]). Explorer restarted: [`forget`](Self::forget).
+    /// Same explorer (a rebroadcast, a DPI change, another program): the registration stands (`ABM_NEW` would answer FALSE for
+    /// it) and only the committed strip is dropped, so the next layout sends `SETPOS` again.
+    pub fn taskbar_created(&mut self, now: Option<ExplorerId>) {
+        match on_taskbar_created(self.registered, self.registered_with, now) {
+            OnTaskbarCreated::KeepRegistration => self.committed = None,
+            OnTaskbarCreated::Forget => self.forget(),
+        }
+    }
+
+    /// `ABM_NEW`. When explorer answers FALSE although its window is there, it may still hold an older registration of this
+    /// window: `ABM_REMOVE`, then `ABM_NEW` once more. A refusal is never taken for "registered".
+    fn register(&mut self, monitor: Rect) -> bool {
+        let explorer = explorer_id();
+        let mut d = data(self.hwnd, self.edge, monitor);
+        let started = Instant::now();
+        let mut answer = call(ABM_NEW, &mut d);
+        if after_new(answer, started.elapsed().as_millis(), explorer.is_some()) == NewStep::RemoveAndRetry {
+            log::info!("app bar {:#x}: explorer refused ABM_NEW; ABM_REMOVE and ABM_NEW once more", self.hwnd.0 as isize);
+            let mut gone = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
+            call(ABM_REMOVE, &mut gone);
+            answer = call(ABM_NEW, &mut d);
+        }
+        if answer == 0 {
+            return false;
+        }
+        self.registered = true;
+        self.registered_with = explorer;
+        self.committed = None;
+        true
+    }
+
+    /// Once per process, after the first `SETPOS` that went through the direct call: the monitor's work area must have lost
+    /// the strip. If not, Windows' app bar layout changed under us.
+    fn check_direct_reserved(&self, strip: Rect) {
+        if !crate::tray::direct_app_bars() || strip.height() <= 0 || WORK_AREA_CHECKED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let probe = RECT { left: strip.left, top: strip.top, right: strip.right, bottom: strip.bottom };
+        // SAFETY: plain calls; `info` has `cbSize` set and outlives the call.
+        let work = unsafe {
+            let monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()).then_some(info.rcWork)
+        };
+        if let Some(w) = work {
+            let work = Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom };
+            if !strip_reserved(self.edge, strip, work) {
+                log::warn!("direct app bar call did not reserve; Windows layout changed?");
+            }
+        }
     }
 
     /// Reserves a strip of `thickness` on the `monitor` rectangle's edge: registers if needed, asks `QUERYPOS`,
@@ -223,18 +344,18 @@ impl AppBar {
         }
         if !self.registered {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
-            let mut d = data(self.hwnd, self.edge, monitor);
-            if call(ABM_NEW, &mut d) == 0 {
+            if !self.register(monitor) {
                 return Placed::NotRegistered;
             }
-            self.registered = true;
-            self.committed = None;
         }
         let mut d = data(self.hwnd, self.edge, monitor);
         // The call writes the proposed rectangle back into `d.rc`.
-        call(ABM_QUERYPOS, &mut d);
-        let queried = Rect { left: d.rc.left, top: d.rc.top, right: d.rc.right, bottom: d.rc.bottom };
-        let strip = cut(self.edge, queried, thickness);
+        let answer = call(ABM_QUERYPOS, &mut d);
+        let Some(proposed) = queried(answer, d.rc) else {
+            log::warn!("app bar {:#x}: ABM_QUERYPOS got no answer; nothing committed, retrying", self.hwnd.0 as isize);
+            return Placed::Retry;
+        };
+        let strip = cut(self.edge, proposed, thickness);
         let mut committed_now = false;
         if needs_setpos(self.committed, strip) {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
@@ -242,7 +363,9 @@ impl AppBar {
             let answer = call(ABM_SETPOS, &mut d);
             self.committed = committed_after(self.committed, strip, answer);
             committed_now = self.committed == Some(strip);
-            if !committed_now {
+            if committed_now {
+                self.check_direct_reserved(strip);
+            } else {
                 log::warn!("app bar {:#x}: ABM_SETPOS was not delivered (explorer or the tray host did not answer); retried at the next layout", self.hwnd.0 as isize);
             }
         }
@@ -301,48 +424,79 @@ mod tests {
         Rect { left: l, top: t, right: rr, bottom: b }
     }
 
-    fn bar(hwnd: usize, edge: u32, rc: (i32, i32, i32, i32)) -> APPBARDATA {
-        APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: HWND(hwnd as *mut c_void),
-            uCallbackMessage: 0x8001,
-            uEdge: edge,
-            rc: RECT { left: rc.0, top: rc.1, right: rc.2, bottom: rc.3 },
-            ..Default::default()
-        }
+    // The wire layout tests live with the encoder (`dbb_taskbar::os::windows::appbar_wire`).
+
+    fn id(hwnd: isize, pid: u32) -> Option<ExplorerId> {
+        Some(ExplorerId { hwnd, pid })
     }
 
     #[test]
-    fn the_wire_message_has_the_words_shell32_sent_for_the_top_bar_of_the_second_monitor() {
-        // The layout of a live capture (2026-12-06, Windows 11 26300): `ABM_NEW` (no shared data) and `ABM_SETPOS` (a handle,
-        // here 0xc18a) of the top bar at (-2560, 0, 0, 28), the handle valid in process 0x8ef8.
-        let d = bar(0x1f50360, ABE_TOP, (-2560, 0, 0, 28));
-        assert_eq!(
-            wire_message(ABM_NEW, &d, 0, 0x8ef8),
-            [0x28, 0x1f50360, 0x8001, 1, 0xfffff600, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0x8ef8, 0]
-        );
-        assert_eq!(
-            wire_message(ABM_SETPOS, &d, 0xc18a, 0x8ef8),
-            [0x28, 0x1f50360, 0x8001, 1, 0xfffff600, 0, 0, 28, 0, 0, 3, 0, 0xc18a, 0, 0x8ef8, 0]
-        );
+    fn a_taskbar_created_from_the_same_explorer_keeps_the_registration() {
+        let at_new = id(0x30a2c, 0x8ef8);
+        assert_eq!(on_taskbar_created(true, at_new, id(0x30a2c, 0x8ef8)), OnTaskbarCreated::KeepRegistration);
     }
 
     #[test]
-    fn a_wide_handle_and_a_negative_lparam_keep_both_halves() {
-        let mut d = bar(0x10, ABE_BOTTOM, (0, 0, 0, 0));
-        d.lParam = LPARAM(-1);
-        let w = wire_message(ABM_QUERYPOS, &d, 0x25c_e939_ab50, 1);
-        assert_eq!((w[8], w[9]), (u32::MAX, u32::MAX));
-        assert_eq!((w[12], w[13]), (0xe939_ab50, 0x25c));
-        assert_eq!(w[10], ABM_QUERYPOS);
+    fn a_new_explorer_window_or_process_or_none_forgets_the_bar() {
+        let at_new = id(0x30a2c, 0x8ef8);
+        assert_eq!(on_taskbar_created(true, at_new, id(0x30a2c, 0x1234)), OnTaskbarCreated::Forget, "new process");
+        assert_eq!(on_taskbar_created(true, at_new, id(0x77, 0x8ef8)), OnTaskbarCreated::Forget, "new window");
+        assert_eq!(on_taskbar_created(true, at_new, None), OnTaskbarCreated::Forget, "explorer has no taskbar window yet");
+        // Never registered, or registered without a known explorer: nothing to keep.
+        assert_eq!(on_taskbar_created(false, at_new, at_new), OnTaskbarCreated::Forget);
+        assert_eq!(on_taskbar_created(true, None, at_new), OnTaskbarCreated::Forget);
     }
 
     #[test]
-    fn only_the_messages_that_answer_in_rc_carry_shared_data() {
-        assert!(has_shared_data(ABM_QUERYPOS) && has_shared_data(ABM_SETPOS) && has_shared_data(ABM_GETTASKBARPOS));
-        for m in [ABM_NEW, ABM_REMOVE, ABM_ACTIVATE, ABM_WINDOWPOSCHANGED] {
-            assert!(!has_shared_data(m), "{m}");
-        }
+    fn a_kept_registration_drops_only_the_committed_strip() {
+        let mut b = AppBar::new(HWND(std::ptr::null_mut()), Edge::Top);
+        let strip = r(0, 0, 2560, 37);
+        b.registered = true;
+        b.registered_with = id(1, 2);
+        b.committed = Some(strip);
+        b.taskbar_created(id(1, 2));
+        assert!(b.is_registered() && b.committed.is_none());
+        assert!(needs_setpos(b.committed, strip), "SETPOS goes out again, without ABM_NEW");
+        b.committed = Some(strip);
+        b.taskbar_created(id(1, 3));
+        assert!(!b.is_registered() && b.registered_with.is_none() && b.committed.is_none());
+    }
+
+    #[test]
+    fn a_refused_new_is_retried_once_only_when_explorer_is_there_and_answered_in_time() {
+        assert_eq!(after_new(1, 10, true), NewStep::Registered);
+        assert_eq!(after_new(0, 10, true), NewStep::RemoveAndRetry);
+        assert_eq!(after_new(0, 10, false), NewStep::Refused, "explorer has no window");
+        assert_eq!(after_new(0, u128::from(CALL_TIMEOUT_MS), true), NewStep::Refused, "a timeout is not a refusal");
+        assert_eq!(after_new(1, u128::from(CALL_TIMEOUT_MS) + 5, true), NewStep::Registered);
+    }
+
+    #[test]
+    fn a_failed_querypos_gives_no_rectangle() {
+        let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        assert_eq!(queried(0, rc), None);
+        assert_eq!(queried(1, rc), Some(r(0, 0, 2560, 1440)));
+        assert!(Placed::Retry.wants_retry() && Placed::ExplorerHung.wants_retry());
+        assert!(!Placed::NotRegistered.wants_retry());
+        assert!(!Placed::Strip { rect: r(0, 0, 1, 1), committed_now: true }.wants_retry());
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_back_is_none() {
+        assert_eq!(rc_from_words(None), None);
+        let words = [0x28, 1, 2, 1, 0xffff_f600, 0, 0, 28, 0, 0];
+        assert_eq!(rc_from_words(Some(&words)), Some(RECT { left: -2560, top: 0, right: 0, bottom: 28 }));
+    }
+
+    #[test]
+    fn the_work_area_loses_the_strip_when_the_call_reserved() {
+        let top = r(0, 0, 2560, 37);
+        assert!(strip_reserved(Edge::Top, top, r(0, 37, 2560, 1392)));
+        assert!(strip_reserved(Edge::Top, top, r(0, 85, 2560, 1392)), "another bar below it");
+        assert!(!strip_reserved(Edge::Top, top, r(0, 0, 2560, 1392)), "the work area starts at the monitor's top");
+        let dock = r(0, 1355, 2560, 1440);
+        assert!(strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1355)));
+        assert!(!strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1440)));
     }
 
     #[test]

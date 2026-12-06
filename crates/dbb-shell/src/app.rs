@@ -35,7 +35,7 @@ use windows::{
     },
 };
 
-use crate::appbar::{self, Placed, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::appbar::{self, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::backdrop_timer::OneShot;
 use crate::bar::render;
@@ -743,7 +743,7 @@ impl App {
         let Some(bar) = self.top_bars.get_mut(i) else { return false };
         let Some(m) = self.monitors.iter().find(|m| m.device == bar.device) else { return false };
         let what = crate::trace::label(|| format!("top bar layout + draw on {}", bar.device));
-        crate::trace::timed(&what, || self.top.layout(bar, m, &self.settings)) == Placed::ExplorerHung
+        crate::trace::timed(&what, || self.top.layout(bar, m, &self.settings)).wants_retry()
     }
 
     /// The items and settings are made once; every dock lays itself out from them.
@@ -756,13 +756,13 @@ impl App {
         let Some(dock) = self.docks.get_mut(i) else { return false };
         let Some(m) = self.monitors.iter().find(|m| m.device == dock.device) else { return false };
         let what = crate::trace::label(|| format!("dock layout + draw on {}", dock.device));
-        crate::trace::timed(&what, || self.dock_ui.layout(dock, m)) == Placed::ExplorerHung
+        crate::trace::timed(&what, || self.dock_ui.layout(dock, m)).wants_retry()
     }
 
     /// What follows the layout of the bars: the retry when explorer hung, the guard's list, the z-order.
     fn finish_layout(&mut self, hung: bool) {
         if hung {
-            log::warn!("explorer's tray window is hung: reservations wait, retrying in {HUNG_RETRY_MS} ms");
+            log::warn!("explorer's tray window is hung or did not answer: reservations wait, retrying in {HUNG_RETRY_MS} ms");
             arm_relayout(self.hwnd, HUNG_RETRY_MS);
         }
         self.sync_guard();
@@ -1003,11 +1003,14 @@ impl App {
         self.layout_all();
     }
 
-    /// Explorer restarted: it forgot every app bar. `ABM_NEW` again for all of them, then the same strips.
+    /// `TaskbarCreated`. Explorer restarted: it forgot every app bar, so `ABM_NEW` again for all of them, then the same
+    /// strips. Any other sender (a rebroadcast, a DPI change): explorer is the same window and process, the registrations
+    /// stand and only `SETPOS` is sent again.
     fn on_taskbar_created(&mut self) {
-        log::info!("TaskbarCreated: registering the bars again");
+        let explorer = appbar::explorer_id();
+        log::info!("TaskbarCreated: explorer is {explorer:?}; the bars register again unless it is the one they registered with");
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
-            bar.appbar.forget();
+            bar.appbar.taskbar_created(explorer);
         }
         self.dock_message(dock_wm::TASKBAR, WPARAM(0), LPARAM(0));
         self.layout_all();
