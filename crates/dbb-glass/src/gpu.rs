@@ -12,8 +12,11 @@
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex, PoisonError,
 };
+
+/// Distinct uncaptured-error messages the handler logs; more are only counted.
+const MAX_DISTINCT_ERRORS: usize = 32;
 
 /// Format of every texture the library creates and expects as a render target: `Rgba8Unorm`.
 /// Colour values are gamma-space, and alpha is premultiplied wherever a layer is written.
@@ -91,27 +94,61 @@ impl Gpu {
         }))
         .map_err(|e| GpuError::NoDevice(e.to_string()))?;
 
-        Ok(Self::from_parts(
+        // A headless tool has a console: its errors also go to stderr.
+        Ok(Self::wrap(
             device,
             queue,
             adapter.get_info(),
             timestamps,
+            true,
         ))
     }
 
     /// Wraps a device made elsewhere (a windowed tool needs an adapter that can present to
-    /// its surfaces) and counts its uncaptured errors like `new` does.
+    /// its surfaces) and counts its uncaptured errors like `new` does. Each distinct error
+    /// message is logged once through [`log`] (`error` level); a GUI process has no console,
+    /// so nothing goes to stderr.
+    ///
+    /// This installs the device's uncaptured-error handler, replacing one set earlier (wgpu
+    /// cannot chain handlers). A program with its own handler sets it after this call; the
+    /// count of [`error_count`](Self::error_count) then stops.
     pub fn from_parts(
         device: wgpu::Device,
         queue: wgpu::Queue,
         info: wgpu::AdapterInfo,
         timestamps: bool,
     ) -> Self {
+        Self::wrap(device, queue, info, timestamps, false)
+    }
+
+    fn wrap(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        info: wgpu::AdapterInfo,
+        timestamps: bool,
+        to_stderr: bool,
+    ) -> Self {
         let errors = Arc::new(AtomicUsize::new(0));
         let counter = errors.clone();
+        let seen = Mutex::new(Vec::<String>::new());
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
             counter.fetch_add(1, Ordering::SeqCst);
-            eprintln!("wgpu validation/device error: {error}");
+            let message = error.to_string();
+            // Each distinct message once; a flood of different ones is bounded.
+            let first = {
+                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                let first = seen.len() < MAX_DISTINCT_ERRORS && !seen.contains(&message);
+                if first {
+                    seen.push(message.clone());
+                }
+                first
+            };
+            if first {
+                log::error!("wgpu validation/device error: {message}");
+                if to_stderr {
+                    eprintln!("wgpu validation/device error: {message}");
+                }
+            }
         }));
         Self {
             device,
@@ -123,7 +160,8 @@ impl Gpu {
     }
 
     /// Number of uncaptured wgpu errors (validation or device) since the device was created.
-    /// Each one was also printed to stderr. A run that must be clean checks this is 0.
+    /// Each distinct message was also logged once (and printed to stderr by [`new`](Self::new)).
+    /// A run that must be clean checks this is 0.
     pub fn error_count(&self) -> usize {
         self.errors.load(Ordering::SeqCst)
     }

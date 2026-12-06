@@ -221,6 +221,45 @@ pub(super) fn quad_draws(quad: &Quad) -> bool {
 
 // ---- the draw order ----
 
+/// The draw order of an item: `(z, seq)`, ascending.
+pub(super) type OrderKey = (i32, u64);
+
+/// Where an item in `items` (ascending by id: ids are handed out in insertion order, and
+/// removal keeps the order) is stored.
+pub(super) fn find_item(items: &[Item], id: ItemId) -> Option<usize> {
+    items.binary_search_by_key(&id.0, |item| item.id.0).ok()
+}
+
+/// The order key of the last glass item among `planned` (in draw order), `None` without glass.
+pub(super) fn last_glass_key(planned: &[PlanItem]) -> Option<OrderKey> {
+    planned
+        .iter()
+        .rev()
+        .find(|item| item.glass.is_some())
+        .map(|item| (item.z, item.seq))
+}
+
+/// Does replacing quad `old` by `new` need a re-plan? `key` is the quad's order key and
+/// `glass_top` the key of the last glass of the plan (`last_glass_key`).
+///
+/// The plan reads a content item through its place in the draw order and its bounds, and the
+/// bounds only matter to glass drawn after it (dependency, work region, work pass, no-blend
+/// write): the planner looks at the items before a glass. A quad that is drawn after every
+/// glass is never before one, so moving or resizing it, over a glass or away from it, gives
+/// the plan a re-plan would give. That is the only case without a re-plan; a quad that is not
+/// after every glass (or the same key as the last one) re-plans whenever its bounds change, and
+/// every quad does when it starts or stops drawing.
+pub(super) fn quad_change_replans(
+    old: &Quad,
+    new: &Quad,
+    key: OrderKey,
+    glass_top: Option<OrderKey>,
+) -> bool {
+    quad_draws(old) != quad_draws(new)
+        || (quad_pixel_bounds(old) != quad_pixel_bounds(new)
+            && glass_top.is_some_and(|top| key <= top))
+}
+
 /// The item is in the `(z, seq)` order: visible, and for content it can touch a pixel (a
 /// quad needs opacity above 0 and an area, a custom item non-empty bounds). Items outside
 /// it draw nothing and cause no dependency. A glass item with an empty draw rect stays in,
@@ -262,3 +301,6 @@ pub(super) fn plan_item(item: &Item, canvas: [u32; 2]) -> Option<PlanItem> {
         glass,
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -315,7 +315,8 @@ fn quad_changes_cost_what_the_dirty_table_says() {
 
     assert_hidden_quad_costs_nothing(&ctx, &mut scene, id, &base, &g);
 
-    // A move re-plans and reuses the blur chain.
+    // A move of a quad drawn after every glass (z 1 over the glass at z 0) is one uniform
+    // write: the plan cannot read its bounds (below a glass it re-plans: `moving.rs`).
     let moved = Quad {
         rect: RectF {
             x: 236.0,
@@ -326,7 +327,7 @@ fn quad_changes_cost_what_the_dirty_table_says() {
     scene.set_quad(id, &moved);
     assert!(scene.prepare(&ctx.gpu).unwrap());
     let stats = scene.stats();
-    assert!(stats.replanned);
+    assert!(!stats.replanned);
     assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
 
     assert_work_texture_is_kept(&ctx, &mut scene, id, &base);

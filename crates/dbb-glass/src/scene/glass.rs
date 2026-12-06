@@ -26,9 +26,9 @@ impl Scene {
         glass: &GlassItem,
         glass_plan: GlassPlan,
         reserve: [u32; 2],
-        old: Option<GlassGpu>,
+        old: Option<Box<GlassGpu>>,
         stats: &mut PrepareStats,
-    ) -> (GlassGpu, bool) {
+    ) -> (Box<GlassGpu>, bool) {
         let setup = GlassSetup::new(glass, self.canvas);
         let key = GlassKey {
             epoch: self.epoch,
@@ -71,7 +71,7 @@ impl Scene {
                 state.key = key;
                 (state, true)
             }
-            _ => (self.create_glass(gpu, key, rebuilt, stats), true),
+            _ => (Box::new(self.create_glass(gpu, key, rebuilt, stats)), true),
         };
         if glass_plan.to_work && self.separate_work() && state.work.is_none() {
             state.work = Some(self.dest_binding(&gpu.device, &state.source));
