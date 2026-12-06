@@ -11,6 +11,7 @@ dbb-glass = { workspace = true }
 log = { workspace = true }
 pollster = { workspace = true }
 raw-window-handle = { workspace = true }
+serde_json = { workspace = true }
 wgpu = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

@@ -26,7 +26,7 @@ use super::settle;
 use super::steps::{OncePerPid, RaiseLimiter, RebroadcastGate, Steps};
 use super::{
     raw, wide, with_state, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
-    RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG,
+    ORDER_ARMED, RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG,
 };
 use crate::tray::icons::Cache;
 pub(super) struct Win32Steps {
@@ -276,6 +276,9 @@ impl Steps for Win32Steps {
                 let _ = UnregisterClassW(PCWSTR(self.class.as_ptr()), Some(inst.into()));
             }
         }
+        // A new icon identity whose write is still waiting for its timer goes to the file now (the window and its timer are gone).
+        ORDER_ARMED.store(false, Ordering::Release);
+        crate::tray::save_order();
         // The icons are gone with the window: apps put them back in explorer's tray.
         crate::tray::clear_model();
         SHARED.with(|s| *s.borrow_mut() = None);

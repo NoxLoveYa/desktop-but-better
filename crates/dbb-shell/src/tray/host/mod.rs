@@ -82,7 +82,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, PostThreadMessageW, WM_APP, WM_QUIT,
+    GetWindowThreadProcessId, PostThreadMessageW, SetTimer, WM_APP, WM_QUIT,
 };
 
 /// The class every app looks the taskbar up by.
@@ -117,6 +117,11 @@ const TIMER_RAISE: usize = 1;
 /// The checks of the re-add window after a broadcast (`settle`, `steps::SETTLE_CHECKS_MS`).
 const TIMER_SETTLE: usize = 2;
 const TIMER_RESTART: usize = 4;
+/// The write of the remembered icon order (`tray::save_order`), one shot.
+const TIMER_ORDER: usize = 8;
+/// A new icon identity is written this long after the first of a burst: the apps that add together (after a restart of the
+/// host, all of them) go in one write.
+const ORDER_SAVE_DELAY_MS: u32 = 2000;
 /// Posted to our window by the wait of a process that ended: `wParam` = its pid. (Any process can post it too: it is only
 /// believed when the process handle is signalled.)
 const WM_APP_PROCESS_EXIT: u32 = WM_APP + 1;
@@ -131,10 +136,22 @@ pub const EV_ENDED: u32 = 2;
 static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 /// The debounce timer of the z-order check is armed.
 static RAISE_ARMED: AtomicBool = AtomicBool::new(false);
+/// The one-shot timer of the order file's write is armed.
+static ORDER_ARMED: AtomicBool = AtomicBool::new(false);
 /// The id of the registered message `TaskbarCreated` (0 until the first host is made).
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 /// The host's thread (0 when none), for a panic caught on another thread (the process wait's callback): it ends the loop.
 static HOST_TID: AtomicU32 = AtomicU32::new(0);
+
+/// Arms the one-shot timer that writes the icon order file ([`ORDER_SAVE_DELAY_MS`] later), unless it is armed already. Called
+/// on the host's thread, which owns the window (a timer can only be set from it).
+pub(crate) fn arm_order_save() {
+    let ours = HOST_HWND.load(Ordering::Acquire);
+    if ours != 0 && !ORDER_ARMED.swap(true, Ordering::AcqRel) {
+        // SAFETY: a timer of our own window, set on the thread that owns it.
+        unsafe { SetTimer(Some(hwnd_of(ours)), TIMER_ORDER, ORDER_SAVE_DELAY_MS, None) };
+    }
+}
 
 /// Runs `f`, a body of a callback the system calls (a panic must not unwind into it: that aborts the process). A panic is
 /// logged and ends the host's loop (`WM_QUIT` to its thread: the window is destroyed and the apps told, as for any end); the

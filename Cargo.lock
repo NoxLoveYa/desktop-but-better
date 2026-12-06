@@ -411,6 +411,7 @@ dependencies = [
  "log",
  "pollster",
  "raw-window-handle",
+ "serde_json",
  "wgpu",
  "windows",
  "windows-core",
