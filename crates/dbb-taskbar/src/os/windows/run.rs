@@ -103,6 +103,58 @@ fn retries_start(ev: Event, unanswered: bool) -> bool {
         || (unanswered && matches!(ev, Event::SettingChange | Event::Resume))
 }
 
+/// While the guard is retired (the taskbar restore ran, or tried): does `ev` retry a restore that was incomplete? The same
+/// natural events that bring explorer back; never a timer.
+fn retries_restore(ev: Event) -> bool {
+    matches!(ev, Event::TaskbarCreated | Event::SettingChange | Event::Resume)
+}
+
+/// The `start_unanswered` flag after a start attempt: set by a start that got no answer, cleared by every other answer, and
+/// kept by an error (the attempt said nothing about explorer, so the settings/resume retry must not be lost).
+fn unanswered_after(was: bool, outcome: &Result<StartResult>) -> bool {
+    match outcome {
+        Ok(StartResult::NoAnswer) => true,
+        Ok(_) => false,
+        Err(_) => was,
+    }
+}
+
+/// The waits before a retry of a start that got no answer, in ms: 1, 2, 4, 8, 16, 30 s, then no more timed retries.
+const START_RETRY_STEPS_MS: [u64; 6] = [1000, 2000, 4000, 8000, 16_000, 30_000];
+
+/// The one-shot timer behind the start retry (`Ctx::apply` arms the OS timer for [`StartBackoff::due`]): a taskbar that
+/// answers `ABM_GETSTATE` later, without any event, still gets the guard started.
+#[derive(Debug, Default)]
+struct StartBackoff {
+    used: usize,
+    due: Option<u64>,
+}
+
+impl StartBackoff {
+    /// A start got no answer at `now`: the next retry is due after the next wait; none once the steps are used up.
+    fn arm(&mut self, now: u64) {
+        let wait = START_RETRY_STEPS_MS.get(self.used).copied();
+        if wait.is_some() {
+            self.used += 1;
+        }
+        self.due = wait.map(|ms| now + ms);
+    }
+
+    /// `true` once when the retry is due at `now`.
+    fn take_due(&mut self, now: u64) -> bool {
+        let due = self.due.is_some_and(|t| t <= now);
+        if due {
+            self.due = None;
+        }
+        due
+    }
+
+    /// The start went through, or explorer has no taskbar: nothing is pending and the steps start over.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 struct Ctx {
     hwnd: isize,
     cfg: Config,
@@ -142,6 +194,8 @@ struct Ctx {
     taskbar_restored: bool,
     /// The last start found a taskbar that did not answer `ABM_GETSTATE`.
     start_unanswered: bool,
+    /// The timed retry of an unanswered start.
+    start_backoff: StartBackoff,
     /// How long `shutdown` lets the UI leave on its own before it is terminated (`DBB_QUIT_ALL`: it is leaving).
     ui_grace_ms: u32,
     closed: bool,
@@ -175,6 +229,7 @@ impl Ctx {
             retired: false,
             taskbar_restored: false,
             start_unanswered: false,
+            start_backoff: StartBackoff::default(),
             ui_grace_ms: 0,
             closed: false,
         }
@@ -503,9 +558,12 @@ impl Ctx {
             Ok(report) => {
                 log::info!("restored ({report:?})");
                 self.taskbar_restored = true;
+                EXIT_ERROR.with(|x| *x.borrow_mut() = None); // an earlier incomplete attempt is made good
             }
             Err(e) => {
                 log::error!("restore: {e}");
+                // Incomplete (the state file stays): give the claim back, so a retry or `dbb --quit` runs it again.
+                SHARED.release_restore();
                 set_exit_error(e);
             }
         }
@@ -573,7 +631,10 @@ impl Ctx {
             }
             StartResult::NoAnswer => {
                 self.start_unanswered = true;
-                log::warn!("explorer did not answer ABM_GETSTATE; retrying on the next TaskbarCreated, show, display, settings or resume event");
+                log::warn!("explorer did not answer ABM_GETSTATE; retrying on the next TaskbarCreated, show, display, settings or resume event, or after 1 s and then with growing waits");
+                let now = now_ms();
+                self.start_backoff.arm(now);
+                self.apply(Effects::default(), now);
                 self.resync();
             }
             StartResult::AnotherInstance => return Err(Error::AlreadyRunning),
@@ -629,7 +690,12 @@ impl Ctx {
             _ => {}
         }
         if self.retired {
-            return Flow::Continue; // 3.4 step 3: the taskbar is restored; nothing hides it again
+            // 3.4 step 3: nothing hides the taskbar again. A restore that was incomplete is tried again on the events that
+            // bring explorer back (the claim was given back, so `--quit` retries too).
+            if !self.taskbar_restored && retries_restore(ev) {
+                self.restore_taskbar();
+            }
+            return Flow::Continue;
         }
         if ev == Event::Timer {
             self.respawn_if_due(now);
@@ -645,14 +711,19 @@ impl Ctx {
             }
             None => {
                 // Waiting for explorer (start-up found no taskbar): any sign of a taskbar retries the start.
-                if retries_start(ev, self.start_unanswered) {
-                    self.start_unanswered = false;
-                    match self.try_start() {
-                        Ok(StartResult::Started(fx)) => self.apply(fx, now),
-                        Ok(StartResult::NoTaskbar) => {}
+                let timed_retry = ev == Event::Timer && self.start_backoff.take_due(now);
+                let mut fx = Effects::default();
+                if timed_retry || retries_start(ev, self.start_unanswered) {
+                    let outcome = self.try_start();
+                    self.start_unanswered = unanswered_after(self.start_unanswered, &outcome);
+                    match outcome {
+                        Ok(StartResult::Started(started)) => {
+                            self.start_backoff.clear();
+                            fx = started;
+                        }
+                        Ok(StartResult::NoTaskbar) => self.start_backoff.clear(),
                         Ok(StartResult::NoAnswer) => {
-                            log::warn!("start: ABM_GETSTATE still unanswered; waiting for the next event");
-                            self.start_unanswered = true;
+                            log::warn!("start: ABM_GETSTATE still unanswered; waiting for the next event or timed retry");
                         }
                         Ok(StartResult::AnotherInstance) => {
                             log::error!("another instance is running; exiting");
@@ -662,7 +733,12 @@ impl Ctx {
                         }
                         Err(e) => log::error!("start failed, still waiting for explorer: {e}"),
                     }
+                    if self.start_unanswered {
+                        self.start_backoff.arm(now_ms());
+                    }
                 }
+                // Also re-arms the OS timer for a pending start retry (the one-shot timer that just fired is spent).
+                self.apply(fx, now);
                 self.resync();
             }
         }
@@ -692,7 +768,10 @@ impl Ctx {
             log::error!("PostMessageW(check) failed; checking inline");
             defer(Event::Check);
         }
-        let want = [self.reactor.as_ref().and_then(Reactor::next_deadline), self.respawn_at].into_iter().flatten().min();
+        let want = [self.reactor.as_ref().and_then(Reactor::next_deadline), self.respawn_at, self.start_backoff.due]
+            .into_iter()
+            .flatten()
+            .min();
         match self.timer.sync(want, now) {
             TimerCmd::Keep => {}
             TimerCmd::Set(ms) => {
@@ -1255,6 +1334,47 @@ mod tests {
         assert!(retries_start(Event::SettingChange, true) && retries_start(Event::Resume, true));
         // Never the timer.
         assert!(!retries_start(Event::Timer, true));
+    }
+
+    #[test]
+    fn a_retired_guard_retries_an_incomplete_restore_on_explorer_events_only() {
+        for ev in [Event::TaskbarCreated, Event::SettingChange, Event::Resume] {
+            assert!(retries_restore(ev), "{ev:?}");
+        }
+        assert!(!retries_restore(Event::Timer) && !retries_restore(Event::Show) && !retries_restore(Event::Sweep));
+    }
+
+    #[test]
+    fn an_error_from_the_start_keeps_the_unanswered_flag() {
+        let err = || -> Result<StartResult> { Err(Error::StateFile("x".into())) };
+        assert!(unanswered_after(true, &err()), "the settings/resume retry is not lost");
+        assert!(!unanswered_after(false, &err()));
+        assert!(unanswered_after(false, &Ok(StartResult::NoAnswer)));
+        for was in [false, true] {
+            assert!(!unanswered_after(was, &Ok(StartResult::NoTaskbar)));
+            assert!(!unanswered_after(was, &Ok(StartResult::Started(Effects::default()))));
+            assert!(!unanswered_after(was, &Ok(StartResult::AnotherInstance)));
+        }
+    }
+
+    #[test]
+    fn the_start_retry_backs_off_once_per_step_then_stops() {
+        let mut b = StartBackoff::default();
+        let mut now = 10_000u64;
+        for ms in [1000u64, 2000, 4000, 8000, 16_000, 30_000] {
+            b.arm(now);
+            assert_eq!(b.due, Some(now + ms));
+            assert!(!b.take_due(now + ms - 1), "not before it is due");
+            assert!(b.take_due(now + ms), "due once");
+            assert!(!b.take_due(now + ms + 1), "and not again: a one-shot");
+            now += ms;
+        }
+        b.arm(now);
+        assert_eq!(b.due, None, "the steps are used up: no more timed retries");
+        // A start that went through (or no taskbar) starts the steps over.
+        b.clear();
+        b.arm(now);
+        assert_eq!(b.due, Some(now + 1000));
     }
 
     #[test]

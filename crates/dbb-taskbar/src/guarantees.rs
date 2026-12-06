@@ -67,6 +67,12 @@ impl Shared {
         self.restored.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
+    /// Gives the claim back: the path that claimed it did not complete the restore (the state file stays), so a later path
+    /// (a retry, `dbb --quit`) may run it. Only the caller of a successful [`claim_restore`](Self::claim_restore) may call it.
+    pub fn release_restore(&self) {
+        self.restored.store(false, Ordering::Release);
+    }
+
     pub fn set_hwnd(&self, hwnd: isize) {
         self.hwnd.store(hwnd, Ordering::Release);
     }
@@ -188,6 +194,15 @@ mod tests {
         let s = Shared::new();
         assert!(s.claim_restore());
         assert!(!s.claim_restore());
+        assert!(!s.claim_restore());
+    }
+
+    #[test]
+    fn an_incomplete_restore_gives_the_claim_back_for_a_retry() {
+        let s = Shared::new();
+        assert!(s.claim_restore());
+        s.release_restore();
+        assert!(s.claim_restore(), "a retry or --quit may run the restore again");
         assert!(!s.claim_restore());
     }
 

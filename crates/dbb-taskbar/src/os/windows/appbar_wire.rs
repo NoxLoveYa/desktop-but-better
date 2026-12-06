@@ -70,7 +70,7 @@ pub fn send(explorer: isize, wparam: usize, msg: &[u32; 16], timeout_ms: u32) ->
 }
 
 /// A message without shared data (`ABM_SETSTATE`, `ABM_GETSTATE`, ...) straight to `explorer`'s own taskbar window (the
-/// caller looked it up with [`wnd::explorer_primary_taskbar`] and falls back to `SHAppBarMessage` when there is none),
+/// caller looked it up with [`wnd::explorer_primary_taskbar`]; with none there is no answer, never `SHAppBarMessage`),
 /// bounded by [`SEND_TIMEOUT_MS`]. `None` when the send failed (timeout, hung or gone window): that is "no answer", never
 /// a `0` that a caller could read as a state.
 pub fn call_without_data(explorer: isize, message: u32, d: &APPBARDATA) -> Option<usize> {

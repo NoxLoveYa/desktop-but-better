@@ -126,6 +126,17 @@ pub fn after_new(answer: usize, elapsed_ms: u128, explorer_present: bool) -> New
     }
 }
 
+/// The result of an `ABM_NEW` that answered 0 (`elapsed_ms` of that call): a call that used up the timeout while explorer is
+/// there did not reach its handler (hung or slow), which is no refusal: [`Placed::Retry`] puts the bar on the stall and the
+/// relayout ladder. A fast FALSE is a refusal: [`Placed::NotRegistered`].
+pub fn new_failure(elapsed_ms: u128, explorer_present: bool) -> Placed {
+    if explorer_present && elapsed_ms >= u128::from(CALL_TIMEOUT_MS) {
+        Placed::Retry
+    } else {
+        Placed::NotRegistered
+    }
+}
+
 /// The rectangle `ABM_QUERYPOS` proposed, or `None` when the call did not get through (answer 0, or the answer could not be
 /// read back): the strip would be cut from the unchanged monitor rectangle, and a `SETPOS` of it is wrong.
 pub fn queried(answer: usize, rc: RECT) -> Option<Rect> {
@@ -273,6 +284,9 @@ pub struct RelayoutBackoff {
     used: usize,
     /// A probe is out and has not been answered.
     probing: bool,
+    /// A probe was sent since the last `restart` or successful layout: explorer answered the probe but the app bar calls
+    /// kept failing, so no second round (the ladder and probe would loop forever). Only an event ends the wait.
+    probed: bool,
     /// Changes with every `restart`: an answer of an older probe is ignored.
     generation: u64,
 }
@@ -284,12 +298,13 @@ impl RelayoutBackoff {
             self.used += 1;
             return RelayoutStep::Retry(ms);
         }
-        if self.probing {
+        if self.probing || self.probed {
             return RelayoutStep::Wait;
         }
         match explorer() {
             Some(explorer) => {
                 self.probing = true;
+                self.probed = true;
                 RelayoutStep::Probe { explorer, generation: self.generation }
             }
             None => RelayoutStep::Wait,
@@ -299,6 +314,7 @@ impl RelayoutBackoff {
     /// The probe could not be sent: no callback will come.
     pub fn probe_failed(&mut self) {
         self.probing = false;
+        self.probed = false;
     }
 
     /// The probe of `generation` was answered (explorer handled the message). `true` when it is the one that is out: the
@@ -312,15 +328,18 @@ impl RelayoutBackoff {
         true
     }
 
-    /// A layout went through.
+    /// A layout went through: the ladder and the probe round start over, and a probe still out is forgotten.
     pub fn reset(&mut self) {
         self.used = 0;
+        self.probing = false;
+        self.probed = false;
     }
 
     /// A new explorer (`TaskbarCreated`): the ladder starts over and the probe of the old one is forgotten.
     pub fn restart(&mut self) {
         self.used = 0;
         self.probing = false;
+        self.probed = false;
         self.generation = self.generation.wrapping_add(1);
     }
 }
@@ -487,24 +506,27 @@ impl AppBar {
 
     /// `ABM_NEW`. When explorer answers FALSE although its window is there, it may still hold an older registration of this
     /// window: `ABM_REMOVE`, then `ABM_NEW` once more. A refusal is never taken for "registered".
-    fn register(&mut self, monitor: Rect) -> bool {
+    fn register(&mut self, monitor: Rect) -> Result<(), Placed> {
         let explorer = explorer_id();
         let mut d = data(self.hwnd, self.edge, monitor);
         let started = Instant::now();
         let mut answer = call(ABM_NEW, &mut d);
-        if after_new(answer, started.elapsed().as_millis(), explorer.is_some()) == NewStep::RemoveAndRetry {
+        let mut elapsed = started.elapsed().as_millis();
+        if after_new(answer, elapsed, explorer.is_some()) == NewStep::RemoveAndRetry {
             log::info!("app bar {:#x}: explorer refused ABM_NEW; ABM_REMOVE and ABM_NEW once more", self.hwnd.0 as isize);
             let mut gone = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
             call(ABM_REMOVE, &mut gone);
+            let started = Instant::now();
             answer = call(ABM_NEW, &mut d);
+            elapsed = started.elapsed().as_millis();
         }
         if answer == 0 {
-            return false;
+            return Err(new_failure(elapsed, explorer.is_some()));
         }
         self.registered = true;
         self.registered_with = explorer;
         self.committed = None;
-        true
+        Ok(())
     }
 
     /// Once per process, after the first `SETPOS` that went through the direct call: arms the one-shot timer that reads the
@@ -532,8 +554,8 @@ impl AppBar {
         }
         if !self.registered {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
-            if !self.register(monitor) {
-                return Placed::NotRegistered;
+            if let Err(failed) = self.register(monitor) {
+                return failed;
             }
         }
         let mut d = data(self.hwnd, self.edge, monitor);
@@ -660,6 +682,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_that_timed_out_with_explorer_there_is_a_retry_and_a_fast_false_is_a_refusal() {
+        let limit = u128::from(CALL_TIMEOUT_MS);
+        assert_eq!(new_failure(limit, true), Placed::Retry);
+        assert_eq!(new_failure(limit + 50, true), Placed::Retry);
+        assert!(new_failure(limit, true).wants_retry());
+        assert_eq!(new_failure(10, true), Placed::NotRegistered, "a fast FALSE: the REMOVE+NEW round already ran");
+        assert_eq!(new_failure(limit, false), Placed::NotRegistered, "explorer has no window: TaskbarCreated comes");
+        // A timeout skips the REMOVE+NEW round (`after_new`), so the failure is returned after one call.
+        assert_eq!(after_new(0, limit, true), NewStep::Refused);
+    }
+
+    #[test]
     fn a_failed_querypos_gives_no_rectangle() {
         let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
         assert_eq!(queried(0, rc), None);
@@ -711,11 +745,31 @@ mod tests {
         assert!(b.answered(0));
         assert!(!b.answered(0), "an answer counts once");
         assert_eq!(b.next_step(|| None), Retry(1000));
-        // A later pass that stalls runs the ladder down and probes again.
+        // The probe was answered but the calls still fail: the ladder runs once more, then no second probe round.
         for _ in 1..RELAYOUT_STEPS_MS.len() {
             b.next_step(|| None);
         }
+        assert_eq!(b.next_step(|| panic!("no second probe round")), Wait);
+        assert_eq!(b.next_step(|| Some(7)), Wait);
+        // A layout that went through (or a new explorer) allows one probe round again.
+        b.reset();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
         assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+    }
+
+    #[test]
+    fn a_layout_that_went_through_forgets_a_probe_that_is_still_out() {
+        use RelayoutStep::{Probe, Retry};
+        let mut b = RelayoutBackoff::default();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+        b.reset();
+        assert!(!b.answered(0), "its answer is ignored");
+        assert_eq!(b.next_step(|| None), Retry(1000));
     }
 
     #[test]
