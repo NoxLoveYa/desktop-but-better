@@ -294,10 +294,18 @@ pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(s) = &seen {
         calls::log_call(sender, s, None, forwarded.map(|r| r.0));
     }
-    match forwarded {
+    app_answer(handled, forwarded)
+}
+
+/// What the app is told. A call on an icon we hold is answered `TRUE` by us: explorer, hidden and not the tray, says `FALSE`
+/// to what it does not hold (an add of an icon it never took, a repeated add), and an app that is told so thinks its icon
+/// is not there, retries and keeps its menu shut. Any other call gets explorer's answer; with no explorer to ask (it is
+/// starting, or gone) the answer is ours too.
+pub(super) fn app_answer(held: bool, explorer: Option<LRESULT>) -> LRESULT {
+    match explorer {
+        Some(_) if held => LRESULT(1),
         Some(r) => r,
-        // No explorer to ask (it is starting, or gone): the answer is ours.
-        None => LRESULT(isize::from(handled)),
+        None => LRESULT(isize::from(held)),
     }
 }
 
@@ -340,6 +348,14 @@ fn handle_packet(p: &Packet) -> (bool, Outcome) {
     if pid != 0 && matches!(applied.outcome, Outcome::Added | Outcome::Modified) {
         watch_process(pid);
     }
+    if let Outcome::VersionSet(v) = applied.outcome {
+        log::info!(
+            "tray host: icon (hwnd {:#x}, uid {}, pid {pid}) is now version {v}",
+            n.hwnd,
+            n.uid
+        );
+    }
+    // The icons of a repeated add are `Modified`; `DuplicateAdd` is another process's add of an icon it does not own.
     let held = matches!(
         applied.outcome,
         Outcome::Added

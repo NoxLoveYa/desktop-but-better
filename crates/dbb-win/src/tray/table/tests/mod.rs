@@ -17,7 +17,7 @@ fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {
 fn add_modify_delete() {
     let mut t = IconTable::default();
     assert_eq!(t.apply(&packet(NIM_ADD, |_| {})), Outcome::Added);
-    assert_eq!(t.apply(&packet(NIM_ADD, |_| {})), Outcome::DuplicateAdd);
+    assert_eq!(t.apply(&packet(NIM_ADD, |_| {})), Outcome::Modified);
     assert_eq!(t.len(), 1);
     // Modify with only NIF_TIP changes only the tip.
     let m = packet(NIM_MODIFY, |s| {
@@ -106,7 +106,42 @@ fn guid_key_wins_only_with_the_flag_and_a_non_zero_guid() {
         s.guid = [3; 16];
         s.hwnd = 1234;
     });
-    assert_eq!(t.apply(&g2), Outcome::DuplicateAdd);
+    assert_eq!(t.apply(&g2), Outcome::Modified);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t.get(&key_of(&g.nid)).unwrap().hwnd, 1234);
+}
+
+#[test]
+fn a_repeated_add_by_the_owner_updates_the_icon_and_keeps_its_place_and_version() {
+    let mut t = IconTable::default();
+    let first = packet(NIM_ADD, |s| {
+        s.flags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        s.tip = "old".into();
+        s.hicon = 5;
+    });
+    assert_eq!(t.apply(&first), Outcome::Added);
+    t.apply(&packet(NIM_SETVERSION, |s| s.version_or_timeout = 4));
+    let key = key_of(&first.nid);
+    let seq = t.get(&key).unwrap().seq;
+    let again = packet(NIM_ADD, |s| {
+        s.flags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        s.tip = "new".into();
+        s.hicon = 9;
+        s.callback_msg = 0x8054;
+    });
+    assert_eq!(t.apply(&again), Outcome::Modified);
+    let icon = t.get(&key).unwrap();
+    assert_eq!(
+        (
+            icon.tip.as_str(),
+            icon.hicon,
+            icon.callback_msg,
+            icon.version,
+            icon.seq
+        ),
+        ("new", 9, 0x8054, 4, seq)
+    );
+    assert_eq!(t.len(), 1);
 }
 
 #[test]

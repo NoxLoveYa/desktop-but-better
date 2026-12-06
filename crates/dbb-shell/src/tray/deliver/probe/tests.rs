@@ -38,5 +38,5 @@ fn visible_windows_come_first_and_the_list_is_capped() {
 #[test]
 fn a_process_that_does_not_exist_has_no_windows() {
     assert!(windows_of(u32::MAX - 1).is_empty());
-    assert!(!foreground().is_empty());
+    assert!(!foreground(std::process::id()).is_empty());
 }
