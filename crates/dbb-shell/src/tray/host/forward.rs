@@ -348,6 +348,13 @@ fn handle_packet(p: &Packet) -> (bool, Outcome) {
     if pid != 0 && matches!(applied.outcome, Outcome::Added | Outcome::Modified) {
         watch_process(pid);
     }
+    if p.message == NIM_MODIFY && applied.outcome == Outcome::Added {
+        log::info!(
+            "tray host: icon (hwnd {:#x}, uid {}, pid {pid}) was not ours: its NIM_MODIFY is taken as an add",
+            n.hwnd,
+            n.uid
+        );
+    }
     if let Outcome::VersionSet(v) = applied.outcome {
         log::info!(
             "tray host: icon (hwnd {:#x}, uid {}, pid {pid}) is now version {v}",

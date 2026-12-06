@@ -51,11 +51,14 @@ pub(super) fn broadcast(why: &str) {
         return;
     };
     let first_before = ensure_first(ours);
-    let posted = broadcast_taskbar_created(&skip);
+    let posted = broadcast_taskbar_created(&skip, ours);
     let first_after = !needs_raise(first_tray(), ours);
     log::info!(
         "tray host: TaskbarCreated broadcast ({why}) {}; our window is the one FindWindow finds: before {first_before}, right after {first_after}; {} icons held so far",
-        if posted { "posted" } else { "failed" },
+        match posted {
+            Some(p) => format!("posted to {} windows (explorer's left out, {} raises between posts)", p.windows, p.raises),
+            None => "failed".to_owned(),
+        },
         held()
     );
     // One-shot timer on our own window; a broadcast that comes while a chain runs starts it again (same timer id).

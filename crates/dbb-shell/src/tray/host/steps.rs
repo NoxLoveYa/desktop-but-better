@@ -52,6 +52,24 @@ pub fn needs_raise(first: isize, ours: isize) -> bool {
     first != 0 && first != ours
 }
 
+/// When a z-order event is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckWhen {
+    /// In the event's own call: the re-add window of a broadcast is open and an app may add its icon this very moment.
+    Now,
+    /// After the debounce (25 ms): a burst of events costs one check.
+    Debounced,
+}
+
+/// `in_settle`: the re-add window of a broadcast is open ([`RebroadcastGate::in_settle`]).
+pub fn check_when(in_settle: bool) -> CheckWhen {
+    if in_settle {
+        CheckWhen::Now
+    } else {
+        CheckWhen::Debounced
+    }
+}
+
 /// The checks of the z-order after a broadcast, in milliseconds after it: apps re-add their icons in the first fraction of a
 /// second, slow ones within about two. The last check ends the window and the host logs how many icons it holds.
 pub const SETTLE_CHECKS_MS: [u32; 4] = [60, 400, 1000, 2000];
@@ -176,4 +194,13 @@ impl RebroadcastGate {
 /// A window of process `pid` is told `TaskbarCreated` unless it is one of `skip`'s.
 pub fn broadcast_target(pid: u32, skip: &[u32]) -> bool {
     !skip.contains(&pid)
+}
+
+/// The processes a broadcast leaves out: `base` (ours, the guard's) and explorer's (`explorer_pid`, 0: none found).
+pub fn broadcast_skip(base: &[u32], explorer_pid: u32) -> Vec<u32> {
+    let mut skip = base.to_vec();
+    if explorer_pid != 0 && !skip.contains(&explorer_pid) {
+        skip.push(explorer_pid);
+    }
+    skip
 }
