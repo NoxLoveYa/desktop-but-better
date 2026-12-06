@@ -96,6 +96,7 @@
 //! | module | what it is for |
 //! |---|---|
 //! | [`params`] | [`GlassParams`] (every look setting), [`Resolved`], the uniform packing |
+//! | [`look`] | the one mapping from the `glass.*` settings to [`GlassParams`] (bars, menus, settings preview) |
 //! | [`scene`] | [`Scene`] and its items; [`scene::plan`] is the pure planner |
 //! | [`renderer`] | [`GlassRenderer`]: one glass without a scene |
 //! | [`blur`] | the Gaussian pre-blur chain |
@@ -123,6 +124,7 @@ pub mod blur;
 pub mod content;
 pub mod geom;
 pub mod gpu;
+pub mod look;
 pub mod params;
 #[cfg(feature = "reference")]
 pub mod reference;
