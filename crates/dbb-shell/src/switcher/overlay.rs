@@ -26,7 +26,13 @@ use dbb_win::backdrop::Rect;
 
 use super::keys::Cmd;
 use super::session::{Input, Outcome, Session};
-use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, SwitchEntry};
+use super::trace::{End, Trace};
+use crate::apps::{
+    focus::{Entitlement, Way},
+    icons::IconCache,
+    launch::Target,
+    Hwnd, SwitchEntry,
+};
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
 use crate::popup::{self, CloseReason, Content, Event, Plan, Reply, TimerRequest};
@@ -57,6 +63,13 @@ thread_local! {
     static ACTIVE: Cell<Option<u32>> = const { Cell::new(None) };
     /// The list the app pushed and the overlay has not taken yet.
     static LIST: RefCell<Option<Vec<SwitchEntry>>> = const { RefCell::new(None) };
+    /// The tick of the hook's `Commit` the app is handing to the open overlay (for the session's log line).
+    static COMMIT_TICK: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The app is about to hand the open overlay the hook's `Commit` made at `tick`.
+pub fn note_commit(tick: u32) {
+    COMMIT_TICK.with(|c| c.set(Some(tick)));
 }
 
 /// How many times the popup could not take the foreground (spec risk 1), since the process started.
@@ -79,8 +92,8 @@ fn take_list() -> Option<Vec<SwitchEntry>> {
 /// What the overlay does outside itself; the tests put their own.
 #[derive(Clone, Copy)]
 pub struct Hooks {
-    /// Brings a window to the front.
-    pub activate: fn(Hwnd, Entitlement),
+    /// Brings a window to the front; how it went.
+    pub activate: fn(Hwnd, Entitlement) -> Way,
     /// Asks a window to close.
     pub close: fn(Hwnd),
     /// The session is over (the hook's `ended`).
@@ -94,9 +107,7 @@ pub struct Hooks {
 impl Hooks {
     pub fn real() -> Self {
         Self {
-            activate: |h, e| {
-                crate::apps::focus::bring_to_front(h, e);
-            },
+            activate: crate::apps::focus::bring_to_front,
             close: crate::apps::focus::close,
             end: super::end,
             shift_down: popup::shift_down,
@@ -142,10 +153,14 @@ pub struct Params {
     /// Where the cursor was at open (screen pixels). Windows sends a `WM_MOUSEMOVE` when a window appears under a still
     /// cursor: moves are ignored until the cursor leaves this point.
     pub cursor: (i32, i32),
+    /// The tick of the first Tab and how old it was when the app took it (the session's log line).
+    pub open_tick: u32,
+    pub age_ms: u32,
 }
 
 pub struct Overlay {
     id: u32,
+    trace: Trace,
     entries: Vec<SwitchEntry>,
     session: Session,
     layout: CardsLayout,
@@ -186,8 +201,17 @@ impl Overlay {
             params.dpi,
         );
         session.set_cols(layout.cols);
+        let trace = Trace {
+            id: params.id,
+            open_tick: params.open_tick,
+            age_ms: params.age_ms,
+            windows: params.entries.len(),
+            front: params.front,
+            ..Trace::default()
+        };
         let mut overlay = Self {
             id: params.id,
+            trace,
             entries: params.entries,
             session,
             glass: centred(layout.panel.w, layout.panel.h, params.work),
@@ -233,29 +257,29 @@ impl Overlay {
                 (self.hooks.close)(hwnd);
                 Reply::IDLE
             }
-            Outcome::Cancel => done(),
+            Outcome::Cancel => {
+                self.trace.end = Some(End::Cancelled);
+                done()
+            }
         }
     }
 
     fn switch_to(&mut self, hwnd: Hwnd) {
-        let minimized = self
-            .entries
-            .iter()
-            .find(|e| e.hwnd == hwnd)
-            .is_some_and(|e| e.minimized);
+        let found = self.entries.iter().position(|e| e.hwnd == hwnd);
+        let minimized = found.is_some_and(|i| self.entries[i].minimized);
         let how = activation(hwnd, self.session.origin_front(), minimized, self.fg_taken);
-        log::debug!("switcher: {hwnd:#x} {how:?}");
-        match how {
-            Activation::Nothing => {}
-            Activation::Held => {
-                (self.hooks.activate)(hwnd, Entitlement::Foreground);
-                self.gives_foreground = true;
-            }
-            Activation::Click => {
-                (self.hooks.activate)(hwnd, Entitlement::click_now());
-                self.gives_foreground = true;
-            }
-        }
+        let way = match how {
+            Activation::Nothing => None,
+            Activation::Held => Some((self.hooks.activate)(hwnd, Entitlement::Foreground)),
+            Activation::Click => Some((self.hooks.activate)(hwnd, Entitlement::click_now())),
+        };
+        self.gives_foreground = way.is_some();
+        self.trace.end = Some(End::Switched {
+            hwnd,
+            index: found.unwrap_or(0),
+            how,
+            way,
+        });
     }
 
     /// The app pushed a new list: the cards, the layout and the selection follow it.
@@ -368,7 +392,9 @@ impl Content for Overlay {
         self.thumbs.release();
         // Whatever ended it (a switch, Esc, a click outside, focus lost): the hook's machine goes back to idle.
         (self.hooks.end)(self.id);
-        log::debug!("switcher: session {} closed ({reason:?})", self.id);
+        self.trace.shown = self.session.shown();
+        self.trace.commit_tick = COMMIT_TICK.with(Cell::take);
+        log::info!("{}", self.trace.line(reason));
     }
 
     fn refracts(&self) -> bool {

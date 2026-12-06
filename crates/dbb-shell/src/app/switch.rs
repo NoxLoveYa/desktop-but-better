@@ -5,18 +5,23 @@
 //! go to the open popup as keys (`overlay::key_of`). The overlay ends the session itself when it closes. Nothing polls:
 //! every input is a message or a setting that changed.
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetForegroundWindow, GetWindowPlacement, IsIconic, WINDOWPLACEMENT,
+};
 
 use super::App;
 use crate::apps::icons;
 use crate::apps::{focus, Delta, SwitchEntry};
+use crate::bar::Rect;
 use crate::monitors::MonitorDesc;
 use crate::popup;
+use crate::switcher::monitor;
 use crate::switcher::overlay::{self, Hooks, Overlay, Params};
 use crate::switcher::session::{self, Opening};
 use crate::switcher::{Cmd, Post, Switcher};
@@ -74,6 +79,8 @@ pub(super) struct SwitchState {
     enabled: bool,
     /// The session is locked (the hook thread is not wanted then).
     locked: bool,
+    /// The `HMONITOR` the open overlay is on: its list holds only that monitor's windows.
+    monitor: Option<isize>,
 }
 
 impl SwitchState {
@@ -86,6 +93,7 @@ impl SwitchState {
             hook,
             enabled: false,
             locked: false,
+            monitor: None,
         }
     }
 
@@ -149,28 +157,78 @@ fn foreground_monitor() -> Option<isize> {
     }
 }
 
-/// A point on the monitor the switcher opens on: the middle of the foreground window's monitor, else the cursor.
-fn open_point() -> (i32, i32) {
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live local with its size set.
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info)
+}
+
+/// The monitor the switcher opens on, the one under the cursor (`GetCursorPos`, the nearest monitor when it is on none;
+/// the primary one when it cannot be read), and a point in the middle of it.
+fn open_monitor() -> (isize, (i32, i32)) {
+    let mut p = POINT::default();
     // SAFETY: plain calls with live locals.
+    let monitor = unsafe {
+        // Unread: the point stays (0, 0), the primary monitor's corner.
+        let _ = GetCursorPos(&mut p);
+        MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+    };
+    let at = monitor_info(monitor).map_or((p.x, p.y), |info| {
+        let r = info.rcMonitor;
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    });
+    (monitor.0 as isize, at)
+}
+
+/// The work area's corner minus the monitor's corner on the primary monitor: workspace coordinates (those of
+/// `GetWindowPlacement`) start at the corner of the work area [U: the primary monitor's, as for a single monitor].
+fn workspace_offset() -> (i32, i32) {
+    // SAFETY: a plain call.
+    let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    monitor_info(primary).map_or((0, 0), |i| {
+        (
+            i.rcWork.left - i.rcMonitor.left,
+            i.rcWork.top - i.rcMonitor.top,
+        )
+    })
+}
+
+/// The monitor a window of the list is on: for a minimised one, where its restore rectangle is (where it comes back).
+fn home_of(e: &SwitchEntry, offset: (i32, i32)) -> Option<isize> {
+    let h = HWND(e.hwnd as *mut _);
+    // SAFETY: plain calls with a handle by value and live locals; a stale handle fails or answers the nearest monitor.
     unsafe {
-        let fg = GetForegroundWindow();
-        if !fg.0.is_null() {
-            let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
+        if e.minimized || IsIconic(h).as_bool() {
+            let mut wp = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
-            if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                let r = info.rcMonitor;
-                return ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            if GetWindowPlacement(h, &mut wp).is_ok() {
+                let r = wp.rcNormalPosition;
+                let rect = Rect {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                };
+                let (x, y) = monitor::restore_point(rect, offset);
+                return Some(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize);
             }
         }
-        let mut p = POINT::default();
-        if GetCursorPos(&mut p).is_ok() {
-            return (p.x, p.y);
-        }
+        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        (!m.0.is_null()).then_some(m.0 as isize)
     }
-    (0, 0)
+}
+
+/// The windows of `list` that are on `monitor`.
+fn on_monitor(list: Vec<SwitchEntry>, monitor: isize) -> Vec<SwitchEntry> {
+    let offset = workspace_offset();
+    monitor::keep_on(list, monitor, |e| home_of(e, offset))
 }
 
 /// The cursor position, `(i32::MIN, i32::MIN)` when it cannot be read (no move then equals it).
@@ -228,9 +286,17 @@ impl App {
                 // A command of a session that is not the open one (it ended, a newer one began) is dropped, so a menu that
                 // opened since never hears a stale key.
                 if overlay::active_session() == Some(post.session) {
+                    if post.cmd == Cmd::Commit {
+                        overlay::note_commit(post.tick);
+                    }
                     if let Some(vk) = overlay::key_of(post.cmd) {
                         popup::send_key(vk);
                     }
+                } else if post.cmd == Cmd::Commit {
+                    log::info!(
+                        "switcher: Alt released for session {}, which has no overlay (the host closed it first, or it never opened)",
+                        post.session
+                    );
                 }
             }
         }
@@ -242,8 +308,10 @@ impl App {
         crate::switcher::ack(post.session);
         let age = now_tick().wrapping_sub(post.tick);
         let wanted = wanted(self.settings.switcher.enabled, self.switch.locked);
+        // The monitor under the cursor now; only its windows are listed.
+        let (monitor, point) = open_monitor();
         let entries = if wanted && !session::is_stale(age) {
-            self.switch_entries()
+            self.switch_entries(monitor)
         } else {
             Vec::new()
         };
@@ -253,41 +321,47 @@ impl App {
             Opening::Empty
         };
         if opening != Opening::Go {
-            log::debug!(
-                "switcher: session {} not shown ({opening:?}, {age} ms old)",
-                post.session
+            log::info!(
+                "switcher: session {} not shown ({opening:?}, Open taken after {age} ms, monitor {monitor:#x}, {} windows there)",
+                post.session,
+                entries.len()
             );
             crate::switcher::end(post.session);
             return;
         }
-        if let Err(e) = self.open_overlay(post.session, reverse, entries) {
-            log::warn!("switcher: {e}");
+        self.switch.monitor = Some(monitor);
+        if let Err(e) = self.open_overlay(post, age, reverse, entries, point) {
+            log::warn!("switcher: session {}: {e}", post.session);
             crate::switcher::end(post.session);
         }
     }
 
-    /// The windows to switch between, most recent first, with their titles read now.
-    fn switch_entries(&mut self) -> Vec<SwitchEntry> {
+    /// The windows of `monitor` to switch between, most recent first, with their titles read now. The order is the
+    /// model's, caught up with the window in front first: the activation event of the last switch may not be taken yet.
+    fn switch_entries(&mut self, monitor: isize) -> Vec<SwitchEntry> {
         let Some(tracker) = self.apps.as_mut() else {
             return Vec::new();
         };
-        if tracker.refresh_titles().front {
+        let mut delta = tracker.sync_foreground();
+        delta.merge(tracker.refresh_titles());
+        if delta.front {
             self.sync_fronts();
         }
         self.apps
             .as_ref()
-            .map_or_else(Vec::new, |t| t.switch_list())
+            .map_or_else(Vec::new, |t| on_monitor(t.switch_list(), monitor))
     }
 
     fn open_overlay(
         &mut self,
-        id: u32,
+        post: Post,
+        age: u32,
         reverse: bool,
         entries: Vec<SwitchEntry>,
+        (x, y): (i32, i32),
     ) -> Result<(), String> {
         // Before the popup takes the foreground: the window the user was typing in.
         let front = focus::front_root();
-        let (x, y) = open_point();
         let (work, dpi) =
             popup::screen::work_area_at(x, y).ok_or("no monitor to open the switcher on")?;
         let look = self.popup_look(popup::Anchor::Point { x, y });
@@ -296,10 +370,12 @@ impl App {
                 entries,
                 front,
                 reverse,
-                id,
+                id: post.session,
                 work,
                 dpi,
                 cursor: cursor_pos(),
+                open_tick: post.tick,
+                age_ms: age,
             },
             icons::shared(),
             Hooks::real(),
@@ -314,11 +390,14 @@ impl App {
 
     /// The window model changed: an open overlay takes the new list (a window came, went, changed its title).
     pub(super) fn on_switch_apps(&mut self, delta: Delta) {
+        let Some(monitor) = self.switch.monitor else {
+            return;
+        };
         if !(delta.dock || delta.front) || overlay::active_session().is_none() {
             return;
         }
         if let Some(tracker) = &self.apps {
-            overlay::push_list(tracker.switch_list());
+            overlay::push_list(on_monitor(tracker.switch_list(), monitor));
             popup::content_changed();
         }
     }

@@ -22,8 +22,8 @@ Background: `shell-design.md` §6.1 (dock), §6.2 (window tracking), §4.4 (full
 3. **Alt+Tab switcher**, off by default (`switcher.enabled`): a `WH_KEYBOARD_LL` hook on a thread of its own that only
    swallows Tab while Alt is held, and every key of an open session. The overlay is a popup that takes the foreground
    at the first Tab (so Alt's release never reaches the app behind it), shows its glass after 120 ms (a quick tap
-   switches without showing anything), lists every window like Windows (per window, most recent first, all monitors,
-   this virtual desktop) with live thumbnails, and switches on Alt's release. Windows' own switcher takes over
+   switches without showing anything), lists the windows of the monitor under the cursor (per window, most recent
+   first, this virtual desktop) with live thumbnails, and switches on Alt's release. Windows' own switcher takes over
    whenever ours cannot run: hook not installed, an elevated window in front, the secure desktop, a fullscreen app in
    front (unless `switcher.in_fullscreen`), a UI that does not answer within 300 ms.
    `RegisterHotKey(MOD_ALT, VK_TAB)` is refused by Windows (§3.2, [M]).
@@ -272,8 +272,10 @@ with its `AppId`, title, monitor, minimised flag) and `Tracker::switch_list()`. 
   that: switch to the selected window without ever showing the glass or registering a thumbnail.
 - **Per window, not per app**, as Windows: two windows of one app are two cards. Recommended because Alt+Tab is used to
   reach a particular window; per-app grouping is the dock's job.
-- **Monitor**: the one of the foreground window (`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)`), else the one under
-  the cursor (one `GetCursorPos` at open). Alt+Tab is a keyboard action; the eyes are on the window being typed into.
+- **Monitor**: the one under the mouse cursor (`GetCursorPos` + `MonitorFromPoint(.., MONITOR_DEFAULTTONEAREST)`, once
+  at `Open`), and the list holds only the windows on it (§3.6). Not the foreground window's monitor (owner,
+  2026-12-06): the cursor says where the user is looking when several monitors hold windows. If the front window is on
+  another monitor, the first selection is the first entry of this monitor's list.
 
 ### 3.2 Input capture: options
 
@@ -422,10 +424,26 @@ The app writes `acked` (and `ended` when the session finishes for any reason) to
 ### 3.6 The window list
 
 `Tracker::switch_list()` (§2.7): the tracked windows (the taskbar rule of §6.2: visible, unowned or
-`WS_EX_APPWINDOW`, not a tool window, not cloaked so this virtual desktop only, not ours, not a shell window), every
-monitor, most recently activated first (the model's MRU; at start-up the scan's z-order). Minimised windows are listed
-at their MRU place. Windows 11's options "all desktops" and browser tabs are not offered. An empty list: no overlay,
-the session ends at once (`ended`), Alt's release does nothing.
+`WS_EX_APPWINDOW`, not a tool window, not cloaked so this virtual desktop only, not ours, not a shell window), most
+recently activated first (the model's MRU; at start-up the scan's z-order), **kept only when they are on the monitor
+the switcher opens on** (§3.1; `switcher::monitor::keep_on`, pure). A window's monitor is
+`MonitorFromWindow(.., MONITOR_DEFAULTTONEAREST)`; a minimised window's is the one its restore rectangle is on
+(`GetWindowPlacement` `rcNormalPosition`, workspace coordinates: the middle of the rectangle plus the primary monitor's
+work-area offset [U], then `MonitorFromPoint`), so it is listed where it comes back. A window whose monitor cannot be
+read stays. The list keeps MRU order; the first selection (§3.1) applies to the filtered list. A list pushed during the
+session (a window came or went) is filtered the same way. Minimised windows are listed at their MRU place. Windows 11's
+options "all desktops" and browser tabs are not offered. An empty list (no window on that monitor): no overlay, the
+session ends at once (`ended`), Alt's release does nothing.
+
+**MRU catch-up.** The model's MRU changes when the foreground event is taken, which can come after the next Alt+Tab. At
+`Open` the app first takes the window in front as the most recent one when the model lacks it
+(`Tracker::sync_foreground`, `Model::lags_behind`); the event, when it comes, changes nothing.
+
+**Session log line.** One `info` line per session in `dbb-shell.log`, when the overlay closes (`switcher::trace`): the
+session number, how it ended (switched to which window and entry, `Activation`, the `Way` of the activation, cancelled,
+or closed by the host), the window in front, the list size, whether the glass showed, the ms from the first Tab to Alt's
+release (the hook's tick) and how long the app took to take `Open`. A session that never opened (too old, empty, error)
+and an Alt release for a session with no overlay are `info` lines too.
 
 ### 3.7 Switching on release
 
@@ -569,7 +587,8 @@ possible; not by agents):
 6. No custom minimise target (`HSHELL_GETMINRECT`): DWM animates as it does today.
 7. Alt+Tab capture by `WH_KEYBOARD_LL` on a dedicated high-priority thread; `RegisterHotKey` is refused ([M]).
 8. The overlay takes the foreground at the first Tab (glass hidden for 120 ms); a quick tap switches without showing.
-9. Per-window list, MRU order, all monitors, this virtual desktop; monitor of the foreground window.
+9. Per-window list, MRU order, this virtual desktop; the monitor under the cursor, only its windows (owner, 2026-12-06;
+   a minimised window counts on the monitor its restore rectangle is on).
 10. Close keys: Delete and W; Q unused. Hover moves the selection.
 11. Option B glass for the switcher even in refraction mode; the dock list follows `glass.mode` like other popovers.
 12. Hook uninstalled while a fullscreen app is in front (default), on lock, and when the setting is off; re-installed

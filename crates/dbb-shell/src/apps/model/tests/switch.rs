@@ -101,6 +101,70 @@ fn the_switch_list_is_every_window_most_recent_first_with_minimised_ones_in_plac
     assert!(Model::new().switch_list().is_empty());
 }
 
+/// The window an Alt+Tab opened with `front` in front selects first (before any further Tab).
+fn first_pick(m: &Model, front: Hwnd) -> Hwnd {
+    let list: Vec<Hwnd> = m.switch_list().iter().map(|e| e.hwnd).collect();
+    list[crate::switcher::session::initial_selection(&list, front, false)]
+}
+
+/// Three windows, A (1) in front, then B (2), then C (3).
+fn three_windows() -> Model {
+    let mut m = Model::new();
+    for (h, title) in [(1, "a"), (2, "b"), (3, "c")] {
+        seen(&mut m, h, "c:\\a.exe", title, D1);
+    }
+    for h in [3, 2, 1] {
+        m.apply(Event::Activated(h), 0);
+    }
+    m
+}
+
+#[test]
+fn a_front_window_the_model_has_not_heard_of_yet_lags_behind() {
+    let m = three_windows();
+    assert!(!m.lags_behind(1), "already the foreground");
+    assert!(m.lags_behind(3), "tracked, event not taken");
+    assert!(!m.lags_behind(0), "no foreground");
+    assert!(!m.lags_behind(99), "not a window we track (ours, say)");
+}
+
+#[test]
+fn quick_taps_whose_events_are_late_pick_the_wrong_window_unless_the_model_catches_up() {
+    // Tap 1: A to C (two Tabs). Tap 2: back to A. Tap 3 must go to C again (Windows: the most recent other window).
+    // The foreground events of taps 1 and 2 have not been taken when the next Alt+Tab comes.
+    let late = three_windows();
+    assert_eq!(first_pick(&late, 1), 2, "tap 1 opens on B, Tab moves to C");
+    assert_eq!(first_pick(&late, 3), 1, "tap 2 (C in front): back to A");
+    assert_eq!(
+        first_pick(&late, 1),
+        2,
+        "tap 3 (A in front) with the old order: B, not C"
+    );
+
+    let mut synced = three_windows();
+    for (front, expect) in [(3, 1), (1, 3)] {
+        if synced.lags_behind(front) {
+            synced.apply(Event::Activated(front), 0);
+        }
+        assert_eq!(first_pick(&synced, front), expect, "front {front}");
+    }
+    // The late events change nothing when they arrive.
+    let order = synced.switch_list();
+    synced.apply(Event::Activated(3), 0);
+    synced.apply(Event::Activated(1), 0);
+    assert_eq!(synced.switch_list(), order);
+}
+
+#[test]
+fn a_foreground_that_is_not_a_tracked_window_leaves_the_order_alone() {
+    // The overlay's own window takes the foreground during a session.
+    let mut m = three_windows();
+    let before = m.switch_list();
+    m.apply(Event::Activated(777), 0);
+    assert_eq!(m.switch_list(), before);
+    assert_eq!(m.foreground(), None);
+}
+
 #[test]
 fn the_switch_list_drops_destroyed_windows() {
     let mut m = Model::new();
