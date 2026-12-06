@@ -921,8 +921,10 @@ Two sets of defaults exist, on purpose:
 - **Release defaults** (`crates/dbb-config/defaults/settings.json`, bundled with `include_str!`; `dbb_config::release_defaults()`
   is that file read over the code defaults): the look a fresh install starts with, taken from the owner's own settings.
   The file holds preferences only: no `dock.pinned`, `dock.windows_pins`, `dock.pins_imported`, `dock.unpinned`,
-  `top_bar.tray_expanded`, `version`, legacy `ui.*` or `start_at_signin`, and no user name or path. First-run autostart stays
-  the user's choice.
+  `version`, legacy `ui.*` or `start_at_signin`, and no user name or path; `top_bar.tray_expanded` only as the all-monitors
+  default `{"*": true}`, never a monitor's device name. First-run autostart stays the user's choice. Owner decision,
+  2026-12-06: the Alt+Tab switcher and `switcher.in_fullscreen` are **on** in the release defaults, so a fresh install
+  sends the unassigned key 0xE8 on Alt+Tab and dock clicks over a fullscreen game (`window-switching.md` §3.3).
 
 The release defaults are used in three places:
 

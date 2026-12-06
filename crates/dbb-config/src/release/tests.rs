@@ -51,6 +51,7 @@ fn owner() -> Settings {
     s.top_bar.background = true;
     s.top_bar.tray = true;
     s.top_bar.background_opacity = 100;
+    s.top_bar.tray_expanded.default = true;
     s.top_bar.item_background = ItemBackground {
         clock: false,
         ..ItemBackground::default()
@@ -76,8 +77,13 @@ fn owner() -> Settings {
     s.dock.hover_previews = true;
     s.dock.indicator_style = IndicatorStyle::Bar;
     s.dock.start_button = true;
+    s.dock.corner_radius = 0.375;
     s.clock.format = "system".into();
     s.clock.seconds = false;
+    s.clock.date_format = "ddd d MMM".into();
+    // Owner decision, 2026-12-06: the switcher and its fullscreen keys are on for new users too.
+    s.switcher.enabled = true;
+    s.switcher.in_fullscreen = true;
     s.monitors = Monitors::All;
     s.accent.color = AccentColor::System;
     s.accent.highlights = false;
@@ -97,17 +103,16 @@ fn the_bundled_file_has_nothing_personal_or_machine_specific() {
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(RELEASE_DEFAULTS_JSON) else {
         panic!("the bundled file is not a JSON object");
     };
-    for key in ["version", "ui", "start_at_signin", "switcher"] {
+    for key in ["version", "ui", "start_at_signin"] {
         assert!(!root.contains_key(key), "{key}");
     }
     let dock = root["dock"].as_object().unwrap();
     for key in ["pinned", "windows_pins", "pins_imported", "unpinned"] {
         assert!(!dock.contains_key(key), "dock.{key}");
     }
-    assert!(!root["top_bar"]
-        .as_object()
-        .unwrap()
-        .contains_key("tray_expanded"));
+    // The tray row's state is the default for every monitor, never one monitor's device name.
+    let tray = root["top_bar"]["tray_expanded"].as_object().unwrap();
+    assert_eq!(tray.keys().collect::<Vec<_>>(), ["*"]);
     let text = RELEASE_DEFAULTS_JSON.to_ascii_lowercase();
     for needle in [
         "users",

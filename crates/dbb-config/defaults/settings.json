@@ -16,6 +16,7 @@
     "scale": 0.78,
     "background": true,
     "tray": true,
+    "tray_expanded": { "*": true },
     "background_opacity": 100,
     "item_background": {
       "windows": false,
@@ -48,15 +49,21 @@
     "multi_window_click": "recent",
     "hover_previews": true,
     "indicator_style": "bar",
-    "start_button": true
+    "start_button": true,
+    "corner_radius": 0.375
   },
   "clock": {
     "format": "system",
-    "seconds": false
+    "seconds": false,
+    "date_format": "ddd d MMM"
   },
   "monitors": "all",
   "accent": {
     "color": "system",
     "highlights": false
+  },
+  "switcher": {
+    "enabled": true,
+    "in_fullscreen": true
   }
 }
