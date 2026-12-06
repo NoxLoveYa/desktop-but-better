@@ -6,7 +6,7 @@ use dbb_win::backdrop::{
     BackdropSource, HideMode, MirrorOptions, SourceContext, ThumbnailMirror, Wake,
 };
 
-use super::{geometry::region_of, throttle::Go, SLACK};
+use super::{geometry::region_of, hold::bucket_grow, throttle::Go, SLACK};
 use crate::glass_window::{
     mode::{Failure, Phase},
     GlassWindow,
@@ -94,6 +94,14 @@ impl GlassWindow {
         if !self.poll_source_start(now) {
             return;
         }
+        self.expire_parked(now);
+        if self
+            .refraction
+            .shrink_deadline()
+            .is_some_and(|d| now + SLACK >= d)
+        {
+            self.follow_region(now);
+        }
         let actions = self.refraction.machine.tick(now);
         if !actions.is_empty() {
             log::warn!(
@@ -129,13 +137,18 @@ impl GlassWindow {
 
     /// Makes the mirror under this window and starts it; the window keeps showing option B.
     pub(super) fn start_source(&mut self, now: Instant) {
+        // A bar's source parked when `glass.mode` left refraction is resumed, not made again.
+        if self.adopt_parked(now) {
+            return;
+        }
         let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref())
         else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;
         };
-        let grow = self.grow_now();
+        // In buckets, so a later change of the blur or appearance mostly fits the session it has.
+        let grow = bucket_grow(self.grow_now());
         let region = region_of(self.rect, grow);
         let ctx = SourceContext {
             monitor,
@@ -175,7 +188,9 @@ impl GlassWindow {
                 self.refraction.source_monitor = Some(monitor);
                 self.refraction.region = Some(region);
                 self.refraction.grow = grow;
+                self.refraction.smaller = None;
                 self.refraction.stats.started += 1;
+                self.note_session(0);
                 self.refraction.scheme = SchemeState::new(self.app_look.scheme);
                 self.note_worker(now);
             }
@@ -190,7 +205,8 @@ impl GlassWindow {
     pub(super) fn resume_source(&mut self, now: Instant) {
         // The window may have moved or changed size while the source was suspended (a fullscreen app, a dock slide): the
         // session starts for the region it has now, not for the old one and then again.
-        let wanted = self.wanted_region();
+        let wanted = self.wanted_region(now);
+        let old = self.refraction.region;
         let Some(source) = self.refraction.source.as_mut() else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
@@ -205,6 +221,9 @@ impl GlassWindow {
             }
             self.refraction.region = Some(region);
             self.refraction.grow = grow;
+            if old.is_some_and(|o| (o.w, o.h) != (region.w, region.h)) {
+                self.note_session(1);
+            }
         }
         let Some(source) = self.refraction.source.as_mut() else {
             return;

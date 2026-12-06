@@ -46,11 +46,13 @@ use super::{
 mod control;
 mod frames;
 mod geometry;
+mod hold;
 mod scheme;
 mod source;
 mod throttle;
 
 use geometry::{frame_delay_for, has_glass, paused, pin_size, pinned_blur};
+use hold::{Parked, Smaller};
 use throttle::{Animating, Throttle};
 
 /// The glass redraws at most this often over busy content (owner decision, `docs/live-backdrop.md`).
@@ -78,8 +80,14 @@ const SLACK: Duration = Duration::from_micros(500);
 pub struct Stats {
     /// Sources made (`StartSource`).
     pub started: u64,
-    /// Sources destroyed (`StopSource`).
+    /// Sources destroyed (`StopSource`, or a parked one whose minute ended).
     pub stopped: u64,
+    /// Capture sessions made: a new source, or a new size of the region.
+    pub sessions: u64,
+    /// Sources parked when `glass.mode` left refraction.
+    pub parked: u64,
+    /// Parked sources that resumed instead of a new one.
+    pub reused: u64,
     /// Hand-overs from option B to refraction.
     pub hand_overs: u64,
     /// Source frames drawn.
@@ -109,8 +117,13 @@ pub struct Refraction {
     popup: bool,
     /// What the source delivers now (and the glass's texture must be as big as).
     region: Option<Region>,
-    /// The region's growth beyond the window.
+    /// The region's growth beyond the window: the running session's, which is never less than the glass needs
+    /// ([`hold::choose_grow`]).
     grow: u32,
+    /// The need is far below `grow` and has been for a while: the session shrinks at its deadline.
+    smaller: Option<Smaller>,
+    /// A bar's suspended source, kept for a minute after `glass.mode` left refraction ([`hold`]).
+    parked: Option<Parked>,
     pace: Throttle,
     luma_gate: Throttle,
     scheme: SchemeState,
@@ -156,6 +169,8 @@ impl Default for Refraction {
             popup: false,
             region: None,
             grow: 0,
+            smaller: None,
+            parked: None,
             pace: Throttle::new(FPS_CAP),
             luma_gate: Throttle::new(LUMA_FPS),
             scheme: SchemeState::new(1.0),
@@ -257,6 +272,15 @@ impl Refraction {
         self.machine.retry(now)
     }
 
+    /// When the session may shrink; `None` unless a running source is waiting for it (a paused one is not looked at, so
+    /// its deadline would be past for ever).
+    fn shrink_deadline(&self) -> Option<Instant> {
+        let looked_at = self.source.is_some()
+            && self.region.is_some()
+            && !matches!(self.machine.phase(), super::mode::Phase::Paused);
+        self.smaller.filter(|_| looked_at).map(|s| s.due_at())
+    }
+
     /// The earliest instant something here needs the thread: the next capped frame, the first-frame deadline, the next
     /// fade step or luma measurement. `None` when nothing waits: the window sleeps.
     pub fn deadline(&self) -> Option<Instant> {
@@ -269,6 +293,8 @@ impl Refraction {
             self.leave_due,
             self.read_due,
             self.animating.deadline(),
+            self.shrink_deadline(),
+            self.parked.as_ref().map(Parked::deadline),
         ]
         .into_iter()
         .flatten()
@@ -356,6 +382,8 @@ impl GlassWindow {
         if actions.contains(&Action::StopSource) {
             self.stop_source();
         }
+        // A parked source lives on the lost device too.
+        self.release_parked();
         self.refraction.shown = false;
         self.refraction.hide_due = None;
         self.refraction.leave_due = None;
@@ -381,7 +409,7 @@ impl GlassWindow {
                     self.refraction.first = None;
                     self.abandon_luma();
                 }
-                Action::StopSource => self.stop_source(),
+                Action::StopSource => self.stop_or_park(now),
             }
         }
         // A start (or a resume, or a new hand-over) owes a first frame within two seconds: the app arms its one deadline
@@ -393,6 +421,7 @@ impl GlassWindow {
 
     /// Destroys the source: its windows, its threads, its sessions. The window is already option B (or never left it).
     pub(super) fn stop_source(&mut self) {
+        self.release_parked();
         if self.refraction.source.is_some() {
             log::info!(
                 "refraction {:#x}: source stops: {}",
@@ -414,8 +443,14 @@ impl GlassWindow {
             super::stop_threads::track(source.stop_in_background());
             self.refraction.stats.stopped += 1;
         }
+        self.forget_source_state();
+    }
+
+    /// What the window held for a source that is gone (ended or parked).
+    pub(super) fn forget_source_state(&mut self) {
         self.refraction.source_monitor = None;
         self.refraction.region = None;
+        self.refraction.smaller = None;
         self.refraction.first = None;
         self.refraction.pace.cancel();
         self.refraction.luma_gate.cancel();

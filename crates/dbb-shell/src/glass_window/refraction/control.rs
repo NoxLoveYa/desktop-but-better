@@ -124,12 +124,14 @@ impl GlassWindow {
         )
     }
 
-    /// The region the source should deliver now, from the window and the pieces; `None` without a source.
-    pub(super) fn wanted_region(&self) -> Option<(Region, u32)> {
+    /// The region the source should deliver now, from the window and the pieces; `None` without a source. Its growth is
+    /// the running session's unless the glass needs more or far less ([`session_grow`](Self::session_grow)): a margin
+    /// change from the blur or the appearance is not a new session.
+    pub(super) fn wanted_region(&mut self, now: Instant) -> Option<(Region, u32)> {
         if !self.refraction.machine.has_source() {
             return None;
         }
-        let grow = self.grow_now();
+        let grow = self.session_grow(now);
         Some((region_of(self.rect, grow), grow))
     }
 
@@ -141,7 +143,7 @@ impl GlassWindow {
         }
         // A top bar that changed height: the strip the source treats as the backdrop changed with it.
         self.restart_for_monitor();
-        let Some((region, grow)) = self.wanted_region() else {
+        let Some((region, grow)) = self.wanted_region(now) else {
             return;
         };
         let Some(old) = self.refraction.region else {
@@ -166,6 +168,7 @@ impl GlassWindow {
             return;
         }
         if resized {
+            self.note_session(1);
             let actions = self.refraction.machine.region_resized(now);
             self.run(actions, now);
             self.note_worker(now);
