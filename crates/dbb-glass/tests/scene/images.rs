@@ -1,5 +1,6 @@
 use dbb_glass::{
-    content::quad_bounds, Alpha, Fill, ImageError, ItemKind, Quad, Rect, RectF, SceneError,
+    content::quad_bounds, Alpha, Fill, GlassItem, ImageError, ImageId, ItemId, ItemKind, Quad,
+    Rect, RectF, Scene, SceneError,
 };
 
 use super::support::*;
@@ -301,7 +302,49 @@ fn quad_changes_cost_what_the_dirty_table_says() {
     scene.set_quad(id, &base);
     assert!(!scene.prepare(&ctx.gpu).unwrap());
 
-    // Look-only changes: one uniform write, no re-plan, no texture.
+    assert_look_only_changes(&ctx, &mut scene, id, &base, other);
+
+    // New pixels in the same image: a uniform write and a bind group, no re-plan.
+    scene
+        .replace_image(&ctx.gpu, image, &checker(), 40, 40, Alpha::Premultiplied)
+        .unwrap();
+    assert!(scene.prepare(&ctx.gpu).unwrap());
+    let stats = scene.stats();
+    assert!(!stats.replanned);
+    assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
+
+    assert_hidden_quad_costs_nothing(&ctx, &mut scene, id, &base, &g);
+
+    // A move re-plans and reuses the blur chain.
+    let moved = Quad {
+        rect: RectF {
+            x: 236.0,
+            ..base.rect
+        },
+        ..base.clone()
+    };
+    scene.set_quad(id, &moved);
+    assert!(scene.prepare(&ctx.gpu).unwrap());
+    let stats = scene.stats();
+    assert!(stats.replanned);
+    assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
+
+    assert_work_texture_is_kept(&ctx, &mut scene, id, &base);
+
+    // The picture after all that is the one a fresh scene draws.
+    let out = ctx.draw_layer(&mut scene, [W, H]);
+    let fresh = ctx.layer_layout(
+        &Layout::default()
+            .with_image(checker(), 40, 40)
+            .with_glass(0, g)
+            .with_quad(-1, textured(BAND_QUAD, 0.0, 0)),
+    );
+    assert_eq!(differing(&out, &fresh), 0);
+    ctx.no_errors();
+}
+
+/// Look-only changes: one uniform write, no re-plan, no texture.
+fn assert_look_only_changes(ctx: &Ctx, scene: &mut Scene, id: ItemId, base: &Quad, other: ImageId) {
     let looks: Vec<(&str, Quad)> = vec![
         (
             "tint",
@@ -352,17 +395,16 @@ fn quad_changes_cost_what_the_dirty_table_says() {
         );
         assert!(!scene.prepare(&ctx.gpu).unwrap(), "{name}: idle");
     }
+}
 
-    // New pixels in the same image: a uniform write and a bind group, no re-plan.
-    scene
-        .replace_image(&ctx.gpu, image, &checker(), 40, 40, Alpha::Premultiplied)
-        .unwrap();
-    assert!(scene.prepare(&ctx.gpu).unwrap());
-    let stats = scene.stats();
-    assert!(!stats.replanned);
-    assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
-
-    // Opacity to 0 re-plans; staying at 0 writes nothing; back above 0 re-plans.
+/// Opacity to 0 re-plans; staying at 0 writes nothing; back above 0 re-plans.
+fn assert_hidden_quad_costs_nothing(
+    ctx: &Ctx,
+    scene: &mut Scene,
+    id: ItemId,
+    base: &Quad,
+    g: &GlassItem,
+) {
     let hidden = Quad {
         opacity: 0.0,
         ..base.clone()
@@ -371,7 +413,7 @@ fn quad_changes_cost_what_the_dirty_table_says() {
     assert!(scene.prepare(&ctx.gpu).unwrap());
     assert!(scene.stats().replanned);
     assert_eq!(scene.stats().dependent_glass, 0);
-    let out = ctx.draw_layer(&mut scene, [W, H]);
+    let out = ctx.draw_layer(scene, [W, H]);
     assert_eq!(differing(&out, &ctx.layer_of(&[(0, g.clone())])), 0);
     // A quad that is not drawn (opacity 0) is not in the draw order: changing its look asks
     // for no frame and writes nothing, like `replace_image` on it.
@@ -389,22 +431,10 @@ fn quad_changes_cost_what_the_dirty_table_says() {
     scene.set_quad(id, &base);
     assert!(scene.prepare(&ctx.gpu).unwrap());
     assert!(scene.stats().replanned);
+}
 
-    // A move re-plans and reuses the blur chain.
-    let moved = Quad {
-        rect: RectF {
-            x: 236.0,
-            ..base.rect
-        },
-        ..base.clone()
-    };
-    scene.set_quad(id, &moved);
-    assert!(scene.prepare(&ctx.gpu).unwrap());
-    let stats = scene.stats();
-    assert!(stats.replanned);
-    assert_eq!((stats.buffers_written, stats.textures_created), (1, 0));
-
-    // A set_z below the glass makes it dependent: W is allocated once, then reused.
+/// A set_z below the glass makes it dependent: W is allocated once, then reused.
+fn assert_work_texture_is_kept(ctx: &Ctx, scene: &mut Scene, id: ItemId, base: &Quad) {
     scene.set_quad(id, &base);
     scene.set_z(id, -1);
     assert!(scene.prepare(&ctx.gpu).unwrap());
@@ -417,17 +447,6 @@ fn quad_changes_cost_what_the_dirty_table_says() {
     assert!(scene.prepare(&ctx.gpu).unwrap());
     assert!(!scene.stats().work_allocated, "W is kept");
     assert_eq!(scene.stats().dependent_glass, 1);
-
-    // The picture after all that is the one a fresh scene draws.
-    let out = ctx.draw_layer(&mut scene, [W, H]);
-    let fresh = ctx.layer_layout(
-        &Layout::default()
-            .with_image(checker(), 40, 40)
-            .with_glass(0, g)
-            .with_quad(-1, textured(BAND_QUAD, 0.0, 0)),
-    );
-    assert_eq!(differing(&out, &fresh), 0);
-    ctx.no_errors();
 }
 
 // ---------------------------------------------------------------------------------------
