@@ -454,6 +454,8 @@ pub struct TopBars {
     /// `top_bar.enabled` toggled) shows its monitor's front app at once.
     fronts: HashMap<String, FrontView>,
     names: crate::apps::names::Names,
+    /// The active tab's title of a front Arc or Dia window, read by a worker through UI Automation.
+    tabs: crate::apps::tab_title::TabTitles,
     clock_text: String,
     /// What the volume, network, battery and tray items show.
     status: Status,

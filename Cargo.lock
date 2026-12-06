@@ -392,6 +392,7 @@ dependencies = [
  "dbb-win",
  "log",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

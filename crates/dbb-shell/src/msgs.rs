@@ -93,7 +93,7 @@ pub const TIMER_ACTIVATE_RETRY: usize = 11;
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
 /// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x16` (room up to `0x27`),
-/// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x49`, `apps::icons` `0x42`, the top bars and `apps::names` `0x60..=0x64`,
+/// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x49`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
 /// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`. A new id is added here and to the test that
 /// compares them (it fails when two are equal).
 #[cfg(test)]
@@ -139,6 +139,10 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     (
         "apps::names::WM_APP_NAMES",
         crate::apps::names::WM_APP_NAMES,
+    ),
+    (
+        "apps::tab_title::WM_APP_TAB_TITLE",
+        crate::apps::tab_title::WM_APP_TAB_TITLE,
     ),
     ("bars::WM_APP_CLOCK", crate::top_bar::WM_APP_CLOCK),
     ("bars::WM_APP_WALLPAPER", crate::top_bar::WM_APP_WALLPAPER),

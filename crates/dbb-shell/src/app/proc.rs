@@ -252,6 +252,12 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                 a.sync_fronts();
             }
         }),
+        // The tab title worker read the active tab of a front Arc or Dia window: the bars draw it.
+        crate::apps::tab_title::WM_APP_TAB_TITLE => with_app(tag, |a| {
+            if a.top.take_tab_titles() {
+                a.sync_fronts();
+            }
+        }),
         _ => return None,
     };
     Some(result)

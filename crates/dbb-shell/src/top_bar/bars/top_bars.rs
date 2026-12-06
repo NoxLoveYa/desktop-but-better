@@ -15,7 +15,7 @@ use super::{
     WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME, WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
-use crate::apps::Model;
+use crate::apps::{Front, Model};
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
 use crate::clock::{self, Locale};
@@ -166,6 +166,16 @@ impl TopBars {
         model: &Model,
         monitors: &[MonitorDesc],
     ) {
+        // The tab title watcher follows the front windows (and `top_bar.window_title`).
+        let fronts: Vec<Front> = monitors
+            .iter()
+            .filter_map(|m| model.front_on(&m.device))
+            .collect();
+        self.tabs.sync(
+            settings.top_bar.window_title,
+            &fronts,
+            crate::apps::focus::front_root(),
+        );
         for m in monitors {
             match self.front_of(model, &m.device) {
                 Some(front) => {
@@ -188,14 +198,22 @@ impl TopBars {
         self.names.take_ready()
     }
 
+    /// The tab title worker read a title ([`crate::apps::tab_title::WM_APP_TAB_TITLE`]): `true` when the fronts are to be
+    /// synced again so the bars show it.
+    pub fn take_tab_titles(&mut self) -> bool {
+        self.tabs.take_ready()
+    }
+
     fn front_of(&mut self, model: &Model, device: &str) -> Option<FrontView> {
         let f = model.front_on(device)?;
         let name = self.names.name(&f.app, f.hwnd);
+        let title =
+            crate::apps::tab_title::title_for_bar(&f.title, self.tabs.title_of(f.hwnd)).to_string();
         Some(FrontView {
             app: f.app,
             window: f.hwnd,
             name,
-            title: f.title,
+            title,
         })
     }
 

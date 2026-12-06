@@ -24,6 +24,7 @@ pub mod launch;
 pub mod model;
 pub mod names;
 pub mod pending;
+pub mod tab_title;
 pub mod targets;
 
 pub use hook::Tracker;

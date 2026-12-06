@@ -371,6 +371,8 @@ impl App {
                 || k == "top_bar.notification_icon"
         }) {
             self.top.on_settings(&mut self.top_bars, &self.settings);
+            // The tab title watcher runs only while the title is shown: it starts or stops with the setting.
+            self.sync_fronts();
         }
         // The keys that only a live state reads (`plan` has nothing for them).
         let hooks = settings_watch::hooks(keys);
