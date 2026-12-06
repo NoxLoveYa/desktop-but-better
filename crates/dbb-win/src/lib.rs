@@ -6,6 +6,7 @@
 //! it that does:
 //!
 //! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
+//! * [`media`]: the top bar's media item (the system's media sessions: what plays, cover, controls; event driven).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
 //! * [`power`]: the top bar's battery item (battery level, charging, time left, energy saver, effective power mode).
 //! * [`tray`]: the notification area as a host sees it, pure: the `Shell_NotifyIcon` payload parser, the icon table, the
@@ -43,6 +44,7 @@
 #![cfg(windows)]
 
 pub mod audio;
+pub mod media;
 pub mod network;
 pub mod power;
 pub mod backdrop;
