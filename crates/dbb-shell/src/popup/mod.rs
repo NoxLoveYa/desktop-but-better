@@ -48,13 +48,15 @@
 //! session fits the next popup; the pool is released a minute after its last use, when refraction ends or when the
 //! monitors change.
 
-#![allow(dead_code)] // first callers: the menu wiring (W14) and the popovers (M3)
+#![allow(dead_code, unused_imports)] // first callers: the menu wiring (W14), the popovers (M3), the switcher (`send_key`)
 
 pub mod backdrop;
 mod control;
 mod dispatch;
 mod handle;
 mod host;
+mod input;
+mod options;
 pub mod pin;
 pub mod place;
 pub mod pool;
@@ -77,8 +79,8 @@ use windows::{
 
 pub use control::{
     backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, on_backdrop_deadline,
-    on_backdrop_wake, open, open_pinned, pinned_ids, redraw, retry_refraction, set_backdrop_facts,
-    set_look, sync_pinned, time_changed,
+    on_backdrop_wake, open, open_pinned, pinned_ids, redraw, retry_refraction, send_key,
+    set_backdrop_facts, set_look, sync_pinned, time_changed,
 };
 pub use dispatch::{any_open, is_open, return_handover};
 use pin::{Hosts, Mode, Windowed};
@@ -110,7 +112,8 @@ pub enum Event {
         y: i32,
     },
     /// A button went down on the glass (a press outside the glass dismisses the popup before the content sees it).
-    /// `primary`: the left button.
+    /// `primary`: the left button; the right button is not. The middle button arrives here as a non-primary press too,
+    /// unless the content asks for [`Event::MiddleDown`] ([`Content::wants_middle`]).
     MouseDown {
         x: i32,
         y: i32,
@@ -121,6 +124,16 @@ pub enum Event {
         y: i32,
         primary: bool,
     },
+    /// The middle button went down / up on the glass. Only for a content with [`Content::wants_middle`]; the others hear
+    /// a non-primary `MouseDown` / `MouseUp`, as before.
+    MiddleDown {
+        x: i32,
+        y: i32,
+    },
+    MiddleUp {
+        x: i32,
+        y: i32,
+    },
     /// The wheel turned with the pointer at (`x`, `y`): `delta` in wheel units (120 per notch, positive away from the
     /// user).
     Wheel {
@@ -128,6 +141,8 @@ pub enum Event {
         y: i32,
         delta: i32,
     },
+    /// Alt went up. Only for a content with [`Content::wants_alt_keys`].
+    AltUp,
     /// A key went down: the virtual-key code (`VK_*`).
     Key(u32),
     /// A character was typed (not control characters).
@@ -244,6 +259,37 @@ pub trait Content {
     }
     /// The popup is gone (windows destroyed, foreground returned). A pick is posted to the app from here.
     fn closed(&mut self, reason: CloseReason);
+    /// Keep option B (plain glass) for this popup whatever `glass.mode` says: no refraction source is made for it.
+    /// `true` by default.
+    fn refracts(&self) -> bool {
+        true
+    }
+    /// Show only the input window for now (it takes the foreground as usual; the glass window stays empty and
+    /// off the screen). Asked at open and after every redraw: the content shows the glass by answering `false` with
+    /// `redraw` (a timer is the usual trigger). `false` by default.
+    fn glass_hidden(&self) -> bool {
+        false
+    }
+    /// The popup takes the Alt keys: `WM_SYSKEYDOWN` becomes `Event::Key`, Alt going up `Event::AltUp`, and neither
+    /// reaches `DefWindowProc`, so Alt alone never opens a system menu. Alt+F4 still closes the popup. Asked once, at open.
+    /// `false` by default: the system keeps them.
+    fn wants_alt_keys(&self) -> bool {
+        false
+    }
+    /// The middle button arrives as `Event::MiddleDown` / `MiddleUp` instead of a non-primary `MouseDown` / `MouseUp`.
+    /// `false` by default. A press of any button outside the glass dismisses the popup either way.
+    fn wants_middle(&self) -> bool {
+        false
+    }
+    /// The first window asked for the foreground and `taken` says whether it got it (`false`: the keyboard does not reach
+    /// the popup; the host logged it). Called when the first window is shown. Nothing by default.
+    fn foreground_result(&mut self, taken: bool) {
+        let _ = taken;
+    }
+    /// A window of the popup was activated, which raises it within the topmost band: a content that has topmost windows
+    /// of its own over the popup (a thumbnail layer) raises them again. Also worth doing in [`Content::opened`].
+    /// Nothing by default.
+    fn raised(&mut self) {}
     /// The widget this popup shows when it can be pinned: the pinned list holds one popup per widget, and asking for the
     /// widget again while it is pinned closes it. `None` (a menu) cannot be pinned.
     fn pin_id(&self) -> Option<&'static str> {
@@ -261,8 +307,12 @@ pub trait Content {
 #[derive(Clone, Copy, Debug)]
 enum Raw {
     Event(Event),
+    /// An event for the active popup only, from the app (`send_key`): pinned popups never hear it.
+    ToActive(Event),
     /// Activation, focus or capture was lost.
     Lost,
+    /// A window of the popup was activated.
+    Activated,
     /// A close request of a window (Alt+F4) or the end of the app: the popup is over, pinned or not.
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
@@ -314,6 +364,8 @@ struct Host {
     hidden: bool,
     /// `TrackMouseEvent` is armed on the first window (a pinned popup learns that the pointer left).
     tracking: bool,
+    /// The content hid the glass at the last layout (`Content::glass_hidden`): only the input window shows.
+    veiled: bool,
 }
 
 impl pin::Tagged for Host {

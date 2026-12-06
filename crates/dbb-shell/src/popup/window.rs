@@ -11,16 +11,21 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::ClientToScreen,
     UI::WindowsAndMessaging::{
-        DefWindowProcW, GetWindowLongPtrW, GWL_EXSTYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR,
-        WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE,
+        DefWindowProcW, GetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOWNOACTIVATE,
+        WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_ERASEBKGND, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE,
     },
 };
 
 use super::{
-    control::release, dispatch::dispatch_from, handle::forget_messages_of, pool, screen,
-    CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
+    control::release,
+    dispatch::{dispatch_from, hwnd},
+    handle::forget_messages_of,
+    input::{button_event, key_event, Keyed},
+    options::{refraction_setting, takes_alt_keys},
+    pool, screen, CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
     SPI_SETWORKAREA, TIMER_ID, WM_MOUSELEAVE,
 };
 use crate::glass_window::{GlassWindow, Look};
@@ -130,10 +135,22 @@ impl Content for Gone {
     fn closed(&mut self, _: CloseReason) {}
 }
 
+/// Shows (`true`) or takes off the screen the visible window of a popup level, the input window untouched (it keeps the
+/// foreground): the glass is hidden while `Content::glass_hidden` says so.
+pub(super) fn set_glass_visible(window: &GlassWindow, on: bool) {
+    // SAFETY: our window; neither call activates anything.
+    let _ = unsafe {
+        ShowWindow(
+            hwnd(window.hwnd()),
+            if on { SW_SHOWNOACTIVATE } else { SW_HIDE },
+        )
+    };
+}
+
 /// Gives `window` the facts of the monitor `glass` (screen pixels) is on: the setting and the environment, the fullscreen
 /// state and the monitor for the source. Option B stays until all of it is known. The facts are copied out first: no
-/// borrow of them is held while the window starts, restarts or stops a source.
-pub(super) fn feed(window: &mut GlassWindow, glass: Rect) {
+/// borrow of them is held while the window starts, restarts or stops a source. `refracts`: `Content::refracts`.
+pub(super) fn feed(window: &mut GlassWindow, glass: Rect, refracts: bool) {
     let device = screen::device_at(
         (glass.left + glass.right) / 2,
         (glass.top + glass.bottom) / 2,
@@ -147,7 +164,7 @@ pub(super) fn feed(window: &mut GlassWindow, glass: Rect) {
     };
     window.set_monitor(place.monitor);
     window.set_fullscreen(place.fullscreen);
-    window.set_refraction(setting, env_ok);
+    window.set_refraction(refraction_setting(setting, refracts), env_ok);
 }
 
 // --- shape of the input region ----------------------------------------------------------------------------------
@@ -215,22 +232,23 @@ pub(super) unsafe extern "system" fn input_proc(
     }
 }
 
-/// A button of the mouse went down or up at the pointer.
-fn button(window: HWND, from: isize, lp: LPARAM, down: bool, primary: bool) -> LRESULT {
-    let (x, y) = point(window, lp);
-    dispatch_from(
-        from,
-        Raw::Event(if down {
-            Event::MouseDown { x, y, primary }
-        } else {
-            Event::MouseUp { x, y, primary }
-        }),
-    );
-    LRESULT(0)
-}
-
 /// The pointer messages: move, leave, wheel and the buttons. `None`: not one of them.
 fn pointer_message(window: HWND, from: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONUP
+    ) {
+        let (x, y) = point(window, lp);
+        if let Some(event) = button_event(msg, x, y) {
+            dispatch_from(from, Raw::Event(event));
+        }
+        return Some(LRESULT(0));
+    }
     Some(match msg {
         WM_MOUSEMOVE => {
             let (x, y) = point(window, lp);
@@ -249,21 +267,19 @@ fn pointer_message(window: HWND, from: isize, msg: u32, wp: WPARAM, lp: LPARAM) 
             dispatch_from(from, Raw::Event(Event::Wheel { x, y, delta }));
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => button(window, from, lp, true, true),
-        WM_LBUTTONUP => button(window, from, lp, false, true),
-        WM_RBUTTONDOWN | WM_MBUTTONDOWN => button(window, from, lp, true, false),
-        WM_RBUTTONUP | WM_MBUTTONUP => button(window, from, lp, false, false),
         _ => return None,
     })
 }
 
 /// The keyboard and the timer. `None`: not one of them.
 fn key_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
-    Some(match msg {
-        WM_KEYDOWN => {
-            dispatch_from(from, Raw::Event(Event::Key(wp.0 as u32)));
-            LRESULT(0)
+    if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from)) {
+        if let Keyed::Event(event) = keyed {
+            dispatch_from(from, Raw::Event(event));
         }
+        return Some(LRESULT(0));
+    }
+    Some(match msg {
         WM_CHAR => {
             if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
                 dispatch_from(from, Raw::Event(Event::Char(c)));
@@ -284,6 +300,10 @@ fn focus_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
         // WA_INACTIVE is 0 in the low word.
         WM_ACTIVATE if wp.0 & 0xFFFF == 0 => {
             dispatch_from(from, Raw::Lost);
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            dispatch_from(from, Raw::Activated);
             LRESULT(0)
         }
         WM_KILLFOCUS | WM_CAPTURECHANGED => {

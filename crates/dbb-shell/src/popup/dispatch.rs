@@ -13,8 +13,7 @@ use windows::Win32::{
 };
 
 use super::{
-    pin::Hosts, CloseReason, Event, Host, Msg, Outcome, Raw, HANDOVER, HANDOVER_MS, HOSTS, PUMPING,
-    QUEUE,
+    pin::Hosts, CloseReason, Host, Msg, Outcome, Raw, HANDOVER, HANDOVER_MS, HOSTS, PUMPING, QUEUE,
 };
 
 pub(super) fn hwnd(h: isize) -> HWND {
@@ -184,7 +183,7 @@ fn step(
     let for_it = |host: &Host| msg.win == 0 || host.owns(msg.win);
     // A press that makes a pinned popup take the foreground: the window to go back to is the user's, resolved through the
     // list before anything is activated (the foreground may be another pinned popup that is about to let it go).
-    let user_window = if matches!(msg.raw, Raw::Event(Event::MouseDown { .. }))
+    let user_window = if matches!(msg.raw, Raw::Event(event) if event.is_press())
         && hosts.pinned.iter().any(&for_it)
     {
         hosts.user_window(foreground()).unwrap_or(0)

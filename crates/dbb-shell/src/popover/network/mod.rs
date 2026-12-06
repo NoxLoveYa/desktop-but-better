@@ -428,7 +428,13 @@ impl Content for Network {
                 }
                 _ => {}
             },
-            Event::Char(_) | Event::Timer | Event::Wheel { .. } => {}
+            // The middle button arrives as a non-primary press and Alt is not asked for: nothing else comes.
+            Event::Char(_)
+            | Event::Timer
+            | Event::Wheel { .. }
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => {}
         }
         Reply {
             redraw: changed,

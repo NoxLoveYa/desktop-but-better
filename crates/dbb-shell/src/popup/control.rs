@@ -10,7 +10,7 @@ use super::{
     },
     pin::Mode,
     window::wake_parked,
-    CloseReason, Content, Context, Host, Raw, FACTS, HOSTS, POOL,
+    CloseReason, Content, Context, Event, Host, Raw, FACTS, HOSTS, POOL,
 };
 use crate::glass_window::{GlassWindow, Look};
 
@@ -66,6 +66,15 @@ pub fn open_pinned(
         }
         Ok(())
     })
+}
+
+/// Delivers `Event::Key(vk)` to the active popup, if any (pinned popups never hear it): the keys of a keyboard hook, which
+/// the popup's window never receives. Not from inside a message of a popup window: post it to the app and call this from
+/// there.
+pub fn send_key(vk: u32) {
+    if is_open() {
+        dispatch(Raw::ToActive(Event::Key(vk)));
+    }
 }
 
 /// Closes the active popup, if any, without a pick (a bar was clicked, another popup is asked for). Pinned popups stay.
