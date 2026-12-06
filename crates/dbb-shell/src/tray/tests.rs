@@ -1,7 +1,9 @@
+use super::deliver::{describe, Act};
 use super::*;
 use dbb_win::tray::table::{
-    click_events, key_events, Button, NIN_KEYSELECT, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    callback_params, click_events, key_events, Button, NIN_KEYSELECT, NIN_POPUPCLOSE,
+    NIN_POPUPOPEN, NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 fn start(gen: u64, skip: &[u32]) -> Cmd {
