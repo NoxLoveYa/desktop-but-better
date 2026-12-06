@@ -1,6 +1,6 @@
 //! A small file logger for the UI: `%LOCALAPPDATA%\desktop-but-better\logs\dbb-shell.log`, next to the guard's
 //! `dbb.log`. A log over 1 MB is renamed to `dbb-shell.log.old` when the UI starts. Debug builds also write to stderr.
-//! The level comes from `DBB_LOG` (default `info`). Lines are flushed on `warn` and above and at exit.
+//! The level comes from `DBB_LOG` (default `info`). Lines are flushed on `info` and above and at exit.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -31,6 +31,13 @@ fn open() -> Option<File> {
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
+/// Lines at `info` and above reach the file at once: the guard stops a UI by killing it and a crash (0xc0000005) never
+/// reaches the exit flush, and a buffered `info` tail is the part of the log that says what happened (the fullscreen and
+/// tray lines of a two-minute game session were lost that way). `debug` and `trace` stay buffered: they come in bursts.
+fn flushes(level: log::Level) -> bool {
+    level <= log::Level::Info
+}
+
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
         // wgpu and naga log tens of thousands of debug lines per shader; only their warnings and errors matter.
@@ -49,7 +56,7 @@ impl Log for Logger {
         if let Ok(mut guard) = self.out.lock() {
             if let Some(out) = guard.as_mut() {
                 let _ = out.write_all(line.as_bytes());
-                if record.level() <= log::Level::Warn {
+                if flushes(record.level()) {
                     let _ = out.flush();
                 }
             }
@@ -79,4 +86,15 @@ pub fn init() {
 /// Flush buffered lines; call before exit.
 pub fn flush() {
     log::logger().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_and_above_are_flushed_debug_and_trace_are_not() {
+        assert!(flushes(log::Level::Error) && flushes(log::Level::Warn) && flushes(log::Level::Info));
+        assert!(!flushes(log::Level::Debug) && !flushes(log::Level::Trace));
+    }
 }
