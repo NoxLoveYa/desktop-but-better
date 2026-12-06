@@ -72,10 +72,14 @@ fn minimise_and_close_window_act_on_the_front_window_only() {
     assert_eq!(pick("Hide others"), Outcome::Steps(vec![Step::Minimise(9)]));
     assert_eq!(
         pick("New window"),
-        Outcome::Steps(vec![Step::Launch(actions::Launch::Path {
-            path: r"C:\n\notes.exe".into(),
-            args: None
-        })])
+        Outcome::Steps(vec![Step::NewWindow {
+            aumid: app.aumid.clone(),
+            image_path: app.image_path.clone(),
+            fallback: actions::Launch::Path {
+                path: r"C:\n\notes.exe".into(),
+                args: None
+            }
+        }])
     );
 }
 

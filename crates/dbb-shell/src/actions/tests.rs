@@ -100,12 +100,21 @@ fn new_window_prefers_the_pin_then_the_aumid_then_the_image() {
         args: Some("--new".into()),
         ..Pin::default()
     };
+    // The step carries the app's identity for the jump list lookup; `fallback` is the launch of before.
+    let new_window = |app: &AppRef, fallback: Launch| Step::NewWindow {
+        aumid: app.aumid.clone(),
+        image_path: app.image_path.clone(),
+        fallback,
+    };
     assert_eq!(
         plan(&Action::NewWindow, &notes(), &[], &[pinned]),
-        [Step::Launch(Launch::Path {
-            path: r"C:\n\notes.exe".into(),
-            args: Some("--new".into())
-        })]
+        [new_window(
+            &notes(),
+            Launch::Path {
+                path: r"C:\n\notes.exe".into(),
+                args: Some("--new".into())
+            }
+        )]
     );
     let uwp = app(
         Some("Pkg!App"),
@@ -114,14 +123,17 @@ fn new_window_prefers_the_pin_then_the_aumid_then_the_image() {
     );
     assert_eq!(
         plan(&Action::NewWindow, &uwp, &[], &[]),
-        [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]
+        [new_window(&uwp, Launch::AppsFolder("Pkg!App".into()))]
     );
     assert_eq!(
         plan(&Action::NewWindow, &notes(), &[], &[]),
-        [Step::Launch(Launch::Path {
-            path: r"C:\n\notes.exe".into(),
-            args: None
-        })]
+        [new_window(
+            &notes(),
+            Launch::Path {
+                path: r"C:\n\notes.exe".into(),
+                args: None
+            }
+        )]
     );
     // A pin by AUMID only starts through the apps folder, whatever the window's image says.
     let aumid_pin = Pin {
@@ -130,7 +142,7 @@ fn new_window_prefers_the_pin_then_the_aumid_then_the_image() {
     };
     assert_eq!(
         plan(&Action::NewWindow, &uwp, &[], &[aumid_pin]),
-        [Step::Launch(Launch::AppsFolder("Pkg!App".into()))]
+        [new_window(&uwp, Launch::AppsFolder("Pkg!App".into()))]
     );
     assert!(plan(&Action::NewWindow, &app(None, None, Vec::new()), &[], &[]).is_empty());
 }
