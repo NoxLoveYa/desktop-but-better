@@ -3,7 +3,13 @@
 use dbb_win::tray::table::{
     callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, ASFW_ANY};
 
 use super::{snapshot, window_alive};
@@ -124,10 +130,13 @@ pub fn deliver(d: &Delivery) -> usize {
         }
     }
     if d.wants_foreground() {
-        log::debug!(
-            "tray click: hwnd {:#x} pid {} v{} uid {} callback {:#x} anchor {:?} grant [{grant}] posted {posted}/{}: {}",
+        // `info`, not `debug`: a release build keeps no debug lines, and a click is rare. What an app that shows nothing, or
+        // shows its menu in the wrong place, was told is what the owner needs to read.
+        log::info!(
+            "tray click: hwnd {:#x} pid {} ({}) v{} uid {} callback {:#x} anchor {:?} grant [{grant}] posted {posted}/{}: {}",
             d.hwnd,
             d.pid,
+            elevation(d.pid),
             d.version,
             d.uid,
             d.callback_msg,
@@ -140,6 +149,42 @@ pub fn deliver(d: &Delivery) -> usize {
         let _ = snapshot();
     }
     posted
+}
+
+/// Whether process `pid` runs elevated, as a word for the log: an elevated app takes no posted message from us (UIPI), and
+/// one that cannot be opened is shown as such (that is the same story, an elevated or protected process).
+fn elevation(pid: u32) -> &'static str {
+    if pid == 0 {
+        return "pid unknown";
+    }
+    // SAFETY: plain calls; every handle opened here is closed here, and `elevation` outlives the query.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return "process not readable";
+        };
+        let mut token = HANDLE::default();
+        let word = if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok() {
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut got = 0u32;
+            let read = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut _ as *mut c_void),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut got,
+            );
+            let _ = CloseHandle(token);
+            match read {
+                Ok(()) if elevation.TokenIsElevated != 0 => "elevated",
+                Ok(()) => "not elevated",
+                Err(_) => "elevation unknown",
+            }
+        } else {
+            "token not readable"
+        };
+        let _ = CloseHandle(process);
+        word
+    }
 }
 
 /// `WM_RBUTTONUP(wp 0x…, lp 0x…)`: one posted message for the log (`version` tells where the event is: `lParam` before

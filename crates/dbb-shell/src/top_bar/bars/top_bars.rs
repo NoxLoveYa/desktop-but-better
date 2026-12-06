@@ -108,6 +108,7 @@ impl TopBars {
         // Its icons are not under the pointer any more: a pop-up that was open is closed and a tip that was up goes.
         self.tray_leave(device);
         self.states.remove(device);
+        crate::tray::rects::forget(device);
         if self.states.is_empty() {
             kill_timer(TIMER_CLOCK);
             kill_timer(TIMER_START);

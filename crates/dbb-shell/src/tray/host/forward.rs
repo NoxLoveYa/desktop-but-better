@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use dbb_win::tray::payload::{self, Packet, NIF_ICON, NIM_ADD, NIM_MODIFY};
 use dbb_win::tray::policy;
+use dbb_win::tray::rect;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -188,7 +189,7 @@ pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
         let (dw, bytes) = unsafe {
             let c = &*cds;
             let len = c.cbData as usize;
-            if c.dwData != DW_DATA_TRAY
+            if !matches!(c.dwData, DW_DATA_TRAY | rect::DW_DATA_GETRECT)
                 || c.lpData.is_null()
                 || len == 0
                 || len > payload::MAX_PAYLOAD
@@ -206,6 +207,12 @@ pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
             match payload::parse(&bytes) {
                 Ok(p) => handled = handle_packet(&p),
                 Err(e) => note_parse_error(&e.to_string(), bytes.len()),
+            }
+        } else if dw == rect::DW_DATA_GETRECT {
+            // `Shell_NotifyIconGetRect`: explorer knows nothing of the places our bars drew the icons at, so an icon of
+            // ours is answered here. Any other (explorer's own, an unknown layout) goes on to explorer.
+            if let Some(reply) = crate::tray::rects::answer(&bytes) {
+                return LRESULT(reply);
             }
         }
     }

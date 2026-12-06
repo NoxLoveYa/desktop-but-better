@@ -274,3 +274,54 @@ fn a_host_window_is_the_class_of_the_taskbar_and_the_forward_policy_is_the_spike
         "TaskbarCreated itself never loops back to explorer"
     );
 }
+
+/// `Shell_NotifyIconGetRect`: the host answers for an icon whose place the bars published, with the two replies shell32 reads
+/// (op 2 the position, op 1 the size), and leaves an unknown icon to explorer (an isolated host has none: 0).
+#[test]
+fn a_getrect_call_is_answered_from_the_published_places() {
+    use crate::bar::Rect;
+    use crate::tray::rects::{self, Slot};
+    use dbb_win::tray::rect::{build_request, DW_DATA_GETRECT};
+    use dbb_win::tray::table::IconKey;
+
+    let _one = one_host();
+    let mut host = spawn(1, isolated("getrect")).expect("a thread");
+    let ours = window_of(&host);
+    let slot = Slot {
+        key: IconKey::Id {
+            hwnd: 0x5000,
+            uid: 9,
+        },
+        hwnd: 0x5000,
+        uid: 9,
+        rect: Some(Rect {
+            left: -2460,
+            top: 0,
+            right: -2420,
+            bottom: 48,
+        }),
+    };
+    rects::publish("host-test", vec![slot], None);
+    let ask = |op: u32, hwnd: u32| {
+        send_copydata(ours, DW_DATA_GETRECT, &build_request(op, hwnd, 9, [0; 16]))
+    };
+    assert_eq!(
+        ask(2, 0x5000),
+        -2460i32 as u16 as isize,
+        "left -2460, top 0"
+    );
+    assert_eq!(ask(1, 0x5000), (48isize << 16) | 40, "width 40, height 48");
+    assert_eq!(
+        ask(2, 0x5001),
+        0,
+        "an unknown icon goes to explorer: none here"
+    );
+    assert_eq!(
+        send_copydata(ours, DW_DATA_GETRECT, &[1, 2, 3]),
+        0,
+        "not our layout"
+    );
+    rects::forget("host-test");
+    host.close();
+    assert!(host.wait(Duration::from_secs(5)), "the thread ended");
+}

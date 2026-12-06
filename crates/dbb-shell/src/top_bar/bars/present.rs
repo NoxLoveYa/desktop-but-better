@@ -7,6 +7,7 @@ use super::paint::paint;
 use super::paint_media::paint_media;
 use super::paint_tray::{MotionPaint, TrayPaint};
 use super::plates::{ink_of, place, strip_line};
+use super::tray_rects;
 use super::{BarState, FrontView, Gdi, Geometry, Status};
 use crate::bar::window::BarWindow;
 use crate::top_bar::compose::{self, Inputs, Item};
@@ -40,6 +41,7 @@ pub(super) fn present(
     let Some(frame) = st.frame.as_ref() else {
         return;
     };
+    tray_rects::publish(&bar.device, &g, frame, icons);
     let look = *bar.glass().look();
     let pct = settings.top_bar.background_opacity;
     let background = compose::background_shown(settings.top_bar.background, pct);

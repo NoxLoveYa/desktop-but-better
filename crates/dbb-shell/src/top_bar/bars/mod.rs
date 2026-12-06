@@ -29,6 +29,7 @@ mod pointer;
 mod present;
 mod top_bars;
 mod tray_anim;
+mod tray_rects;
 mod tray_state;
 
 pub use platform::{close_start, open_power_menu, open_start, start_is_front};
