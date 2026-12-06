@@ -28,7 +28,7 @@ impl View {
                 cover,
             )
         };
-        (m, fresh)
+        (m.with_start(self.start_here), fresh)
     }
 
     /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden (it comes up when nothing covers
@@ -197,6 +197,27 @@ impl View {
         let out = self.ah.as_mut().map(|m| m.hold(held));
         if let Some(out) = out {
             self.apply_out(bar, out);
+        }
+    }
+
+    /// Start (or search) opened (`on`) or closed on this dock's monitor: what the rule asks for; `None` when nothing changed
+    /// or the dock is not in the mode.
+    pub(super) fn start_out(&mut self, on: bool) -> Option<autohide::Out> {
+        if std::mem::replace(&mut self.start_here, on) == on {
+            return None;
+        }
+        self.ah.as_mut().map(|m| m.start_open(on))
+    }
+
+    /// [`View::start_out`] applied. A dock that comes up is put on top of the topmost windows once (never activated), so
+    /// it shows beside Start; Start's own band stays above it and is not fought over.
+    pub(super) fn sync_start(&mut self, bar: &mut BarWindow, on: bool) {
+        if let Some(out) = self.start_out(on) {
+            let reveal = out.slide == Some(autohide::SHOWN);
+            self.apply_out(bar, out);
+            if reveal {
+                bar.set_topmost(true);
+            }
         }
     }
 

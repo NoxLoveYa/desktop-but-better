@@ -5,7 +5,8 @@
 //! also the hysteresis around it ([`FullscreenState`], pure) and the watchers that wake the UI thread ([`Watchers`]).
 //!
 //! While a monitor runs a fullscreen app its bars drop out of topmost; leaving waits [`RESTORE_DELAY_MS`] before they
-//! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise).
+//! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise). Start opening on the
+//! monitor is the exception ([`FullscreenState::observe_start`]): its bars are topmost at once.
 
 use std::time::{Duration, Instant};
 
@@ -110,6 +111,19 @@ impl FullscreenState {
             }
             _ => Step::None,
         }
+    }
+
+    /// [`FullscreenState::observe`] with `start_here`: Start is open on this monitor. A fullscreen app that Start pushed
+    /// out of the way does not wait for the [`RESTORE_DELAY_MS`] delay: the bars are topmost at once ([`Step::Restore`]),
+    /// so they show with Start over the game. Going back into fullscreen when Start closes is `observe(true)`, at once.
+    pub fn observe_start(&mut self, fullscreen_now: bool, start_here: bool) -> Step {
+        if start_here && !fullscreen_now && self.on {
+            self.on = false;
+            self.restoring = false;
+            self.restore_at = None;
+            return Step::Restore;
+        }
+        self.observe(fullscreen_now)
     }
 
     /// The restore timer fired; `fullscreen_now` is the rule's answer again.
@@ -366,6 +380,8 @@ fn front_of(windows: &[isize]) -> Option<Candidate> {
 #[derive(Clone, Debug)]
 pub struct Reading {
     focus: Focus,
+    /// The monitor Start is on while it is the foreground window (`top_bar::start_monitor`).
+    start: Option<isize>,
     /// The front window of each monitor, in the order of the monitors read.
     fronts: Vec<Option<Candidate>>,
 }
@@ -380,8 +396,14 @@ impl Reading {
             .collect();
         Reading {
             focus: read_focus(),
+            start: crate::top_bar::start_monitor(),
             fronts,
         }
+    }
+
+    /// The monitor Start is on while it is the foreground window.
+    pub fn start(&self) -> Option<isize> {
+        self.start
     }
 
     /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.

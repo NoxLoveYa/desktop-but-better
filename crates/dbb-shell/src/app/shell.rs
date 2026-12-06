@@ -16,7 +16,6 @@ use crate::fullscreen::{self, Step};
 use crate::monitors;
 use crate::msgs::{self, *};
 use crate::settings_watch;
-use crate::top_bar;
 
 use super::{arm_relayout, App, Quit};
 
@@ -88,8 +87,9 @@ impl App {
         self.update_follow();
     }
 
-    /// Judges every monitor again by its front window (`fullscreen::evaluate`) and moves its state. `true`: a monitor got a
-    /// fullscreen app (its bars must drop out of topmost; a monitor that lost one waits for the restore timer).
+    /// Judges every monitor again by its front window (`fullscreen::evaluate`) and moves its state. `true`: the z-order of
+    /// the bars must be applied again: a monitor got a fullscreen app (its bars drop out of topmost), or Start opened on
+    /// one (its bars come back at once). A monitor that lost its app otherwise waits for the restore timer.
     fn judge_fullscreen(&mut self) -> bool {
         let reading = self.read_windows();
         self.judge_fullscreen_with(&reading)
@@ -109,9 +109,14 @@ impl App {
         let at = Instant::now();
         for (m, now) in self.monitors.iter().zip(now) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
-            match state.observe(now) {
+            // Start open on this monitor: its bars come back over the game at once, no restore delay.
+            match state.observe_start(now, reading.start() == Some(m.handle)) {
                 Step::Hide => {
                     log::info!("fullscreen app on {}: bars drop out of topmost", m.device);
+                    hide = true;
+                }
+                Step::Restore => {
+                    log::info!("Start opened on {}: bars topmost at once", m.device);
                     hide = true;
                 }
                 Step::StartRestore => {
@@ -153,7 +158,7 @@ impl App {
             self.apply_z_order();
             self.update_follow();
         }
-        self.sync_start_open();
+        self.sync_start_open(reading.start());
         self.read_foreground(&reading);
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
         // only by those messages.
@@ -171,13 +176,21 @@ impl App {
     }
 
     /// Start opened or closed (the foreground window is or was its host): the hover labels of the docks hide and come back,
-    /// and a dock menu that waited for Start to close opens (`dock::start_gate`). One read per foreground event.
-    fn sync_start_open(&mut self) {
-        let open = top_bar::start_is_front();
+    /// and a dock menu that waited for Start to close opens (`dock::start_gate`). The auto-hiding dock on Start's monitor
+    /// slides in while Start is open and goes back to its own rule when it closes (`dock::autohide`). `start`: the monitor
+    /// Start is on, from the reading of this foreground event.
+    fn sync_start_open(&mut self, start: Option<isize>) {
+        let open = start.is_some();
         crate::dock::menus::on_foreground(open);
         if crate::dock::start_gate::set_start_open(open) != open {
             self.dock_ui.start_changed(&mut self.docks, !open, open);
         }
+        let device = start
+            .and_then(|h| self.monitors.iter().find(|m| m.handle == h))
+            .map(|m| m.device.as_str());
+        self.dock_ui.start_on(&mut self.docks, device);
+        // The reveal began a slide: the refraction source of that dock pauses for it.
+        self.sync_follow_after_slide();
     }
 
     /// The second read of [`App::on_foreground`].

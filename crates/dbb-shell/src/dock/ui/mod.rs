@@ -200,6 +200,8 @@ struct View {
     leave_at: Option<Instant>,
     /// A fullscreen app runs on the dock's monitor: no trigger there.
     fullscreen: bool,
+    /// Start (or search) is open on the dock's monitor: an auto-hiding dock is up (`autohide::Machine::start_open`).
+    start_here: bool,
 }
 
 #[cfg(test)]

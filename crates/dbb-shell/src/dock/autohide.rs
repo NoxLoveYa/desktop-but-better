@@ -12,6 +12,8 @@
 //!   is the only window of ours there;
 //! - the cursor entering the trigger (`WM_MOUSEMOVE`, once per entry) reveals it even under a cover; the trigger and
 //!   the dock both count as "over";
+//! - Start (or search) open on its monitor reveals it, and it stays up while Start is open; when Start closes the rule
+//!   below decides again (`Machine::start_open`);
 //! - when the foreground covers it, the cursor is neither over the trigger nor the dock, and nothing holds the dock (a
 //!   drag of a pinned icon, one of its menus), it hides [`LEAVE_MS`] later (one one-shot timer for all docks). A dock
 //!   that nothing covers does not hide.
@@ -98,6 +100,8 @@ pub struct Machine {
     /// The cover ended while the dock was hidden (or on its way there): `cover` still says covered, and the reveal timer
     /// ([`REVEAL_MS`]) runs. Its end makes the cover end for good; a cover that comes back before cancels it.
     uncovering: bool,
+    /// Start (or search) is open on this dock's monitor: the dock is up whatever covers it.
+    start: bool,
 }
 
 impl Machine {
@@ -111,7 +115,13 @@ impl Machine {
             armed: false,
             cover: true,
             uncovering: false,
+            start: false,
         }
+    }
+
+    /// The same rule with Start open on the dock's monitor (`start`), for a dock switched into the mode while Start is up.
+    pub fn with_start(self, start: bool) -> Self {
+        Self { start, ..self }
     }
 
     /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.
@@ -139,13 +149,13 @@ impl Machine {
     }
 
     fn wants_shown(&self) -> bool {
-        self.over || self.held || !self.cover
+        self.over || self.held || self.start || !self.cover
     }
 
     /// The rule after any input has changed.
     fn step(&mut self) -> Out {
-        // The cursor or a hold brings the dock up now: the cover that was ending has ended.
-        if self.uncovering && (self.over || self.held) {
+        // The cursor, a hold or Start brings the dock up now: the cover that was ending has ended.
+        if self.uncovering && (self.over || self.held || self.start) {
             self.uncovering = false;
             self.cover = false;
         }
@@ -195,6 +205,14 @@ impl Machine {
         self.step()
     }
 
+    /// Start opened (`true`) or closed on this dock's monitor. Open: the dock comes up like for a pointer at the edge and
+    /// stays while Start is open. Closed: the rule decides again (the leave time starts when the dock is covered and
+    /// nothing else holds it).
+    pub fn start_open(&mut self, open: bool) -> Out {
+        self.start = open;
+        self.step()
+    }
+
     /// The foreground window covers the dock (`true`) or no longer does. A cover that begins away from the dock starts the
     /// leave time (the dock hides after it). A cover that ends while the dock is shown cancels the leave time at once; one
     /// that ends while it is hidden (or hiding) brings it back after [`REVEAL_MS`], and a cover that returns before
@@ -217,6 +235,7 @@ impl Machine {
             && matches!(self.phase, Phase::Hidden | Phase::Hiding)
             && !self.over
             && !self.held
+            && !self.start
         {
             // Already waiting: the timer runs, nothing restarts.
             return if std::mem::replace(&mut self.uncovering, true) {
@@ -259,6 +278,12 @@ impl Machine {
         };
         self.step()
     }
+}
+
+/// Is the dock on `dock_device` the one Start is open on (`start_device`: the monitor Start is on, `None` when it is
+/// closed)? Only that monitor's dock reveals; a dock moved by `follow` is judged where it stands.
+pub fn start_on_monitor(start_device: Option<&str>, dock_device: &str) -> bool {
+    start_device == Some(dock_device)
 }
 
 /// The trigger: 1 px high along the bottom edge of `monitor`, as wide as the glass at rest (`glass_w`) and centred on

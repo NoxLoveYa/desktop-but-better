@@ -14,7 +14,9 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, POINT, WPARAM},
-        Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL},
+        Graphics::Gdi::{
+            MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+        },
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::{
             Input::KeyboardAndMouse::{
@@ -72,26 +74,40 @@ pub fn launch_ok(result: isize) -> bool {
     result > SHELL_EXECUTE_OK
 }
 
-/// Whether the foreground window is Start.
-pub fn start_is_front() -> bool {
+/// The foreground window when it is Start (or search, which Start hosts).
+fn start_window() -> Option<HWND> {
     // SAFETY: plain calls; `buf` is a live local slice the class call writes into.
-    let (class, image) = unsafe {
+    let (fg, class, image) = unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return false;
+            return None;
         }
         let mut buf = [0u16; 128];
         let n = GetClassNameW(fg, &mut buf);
         let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         // Read at every foreground event by the dock: the image is looked up only for the one class Start has.
         if class != START_CLASS {
-            return false;
+            return None;
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
-        (class, identity::image_path(pid).unwrap_or_default())
+        (fg, class, identity::image_path(pid).unwrap_or_default())
     };
-    is_start_host(&class, &image)
+    is_start_host(&class, &image).then_some(fg)
+}
+
+/// Whether the foreground window is Start.
+pub fn start_is_front() -> bool {
+    start_window().is_some()
+}
+
+/// The `HMONITOR` (as an integer, like `MonitorDesc::handle`) Start is on while it is the foreground window: the monitor
+/// the system puts its window on.
+pub fn start_monitor() -> Option<isize> {
+    let fg = start_window()?;
+    // SAFETY: a plain call on a handle that may have gone away (the nearest monitor then).
+    let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    Some(monitor.0 as isize)
 }
 
 /// The foreground window the click found, while a check after [`START_CHECK_MS`] is pending; `None` when no check is

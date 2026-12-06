@@ -90,6 +90,7 @@ impl View {
             preview_hash: None,
             leave_at: None,
             fullscreen: false,
+            start_here: false,
         }
     }
 

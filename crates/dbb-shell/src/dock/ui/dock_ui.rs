@@ -17,6 +17,7 @@ use crate::appbar::Placed;
 use crate::apps::icons;
 use crate::apps::{Delta, Model, Tracker};
 use crate::bar::window::BarWindow;
+use crate::dock::autohide;
 use crate::dock::dodge;
 use crate::dock::start_gate::{self, LabelStep};
 use crate::dock::{input, wm};
@@ -248,6 +249,16 @@ impl DockUi {
                 v.render(b.glass());
             }
         });
+    }
+
+    /// Start (or search) is open on the monitor `device` (`None`: it is not open). The auto-hiding dock on that monitor
+    /// slides in and stays while Start is open; the other docks do not hear of it. When Start closes, the dock's own rule
+    /// decides again (the leave time, unless the cursor or a menu holds it). Docks not in autohide mode ignore it.
+    pub fn start_on(&mut self, bars: &mut [BarWindow], device: Option<&str>) {
+        each(&mut self.views, bars, |v, b| {
+            v.sync_start(b, autohide::start_on_monitor(device, &b.device))
+        });
+        self.sync_timer();
     }
 
     /// The shared icon cache drops the pixel sizes the docks no longer draw (monitors with another scale ask for another
