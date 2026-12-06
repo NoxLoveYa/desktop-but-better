@@ -264,13 +264,29 @@ fn abm_state() -> usize {
 /// An app bar message without shared data, sent straight to explorer's own taskbar window with a timeout
 /// (`appbar_wire`): `SHAppBarMessage` would send to whatever `FindWindow("Shell_TrayWnd")` finds first, which is our shell's
 /// tray host while it runs, and wait for it without limit. `SHAppBarMessage` stays the fallback when explorer has no
-/// such window. `0` when explorer did not answer in time.
+/// such window, and is used as is whenever `FindWindow` finds explorer's own window (nobody hosts the tray): the restore
+/// path keeps the documented call unless it would reach a host. `0` when explorer did not answer in time.
 fn app_bar_call(message: u32, data: &mut APPBARDATA) -> usize {
-    if let Some(answer) = appbar_wire::call_without_data(message, data) {
-        return answer;
+    if someone_else_hosts_the_tray() {
+        if let Some(answer) = appbar_wire::call_without_data(message, data) {
+            return answer;
+        }
     }
     // SAFETY: `data` outlives the call and `cbSize` is set (and `hWnd` where the message needs it).
     unsafe { SHAppBarMessage(message, data) }
+}
+
+/// Whether `FindWindow("Shell_TrayWnd")`, which `SHAppBarMessage` uses, finds a window other than explorer's own taskbar:
+/// a tray host (our shell's) registered first.
+fn someone_else_hosts_the_tray() -> bool {
+    use ::windows::core::w;
+    use ::windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: plain lookup with static strings.
+    let found = unsafe { FindWindowW(w!("Shell_TrayWnd"), ::windows::core::PCWSTR::null()) }.ok().map(|h| h.0 as isize);
+    match (found, wnd::explorer_primary_taskbar()) {
+        (Some(found), Some(explorer)) => found != explorer,
+        _ => false,
+    }
 }
 
 /// Windows version from `RtlGetVersion` (14): independent of the application manifest.
