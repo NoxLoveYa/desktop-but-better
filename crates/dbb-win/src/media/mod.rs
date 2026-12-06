@@ -5,11 +5,15 @@
 //! # No polling
 //!
 //! One worker thread (`dbb-media`, MTA) owns the manager, the sessions and every event token, and blocks on a channel.
-//! The WinRT event handlers only send a job. Every call into another process is async and comes back as a job, so a
-//! player that hangs holds up its own session only. The worker merges a burst of jobs (the latest per kind and
-//! session), reads what changed, and calls the `notify` function given to [`start`] **only when the published [`State`]
-//! differs** from the last one (a repeated event changes nothing the UI shows). Nothing runs while nothing changes;
-//! the one timer is armed only after the media service went away, to ask for it again every 5 s.
+//! The WinRT event handlers only send a job. Every call that can take time (the manager request, properties,
+//! thumbnails, decoding, commands) is async and comes back as a job, so a player that hangs holds up its own session
+//! only. `GetSessions`, `GetPlaybackInfo` and `GetTimelineProperties` are synchronous calls to the media broker: they
+//! are expected to answer at once, and a broker that hangs would hold the worker [U]. The worker merges a burst of
+//! jobs (the latest per kind and session), reads what changed, and calls the `notify` function given to [`start`]
+//! **only when the published [`State`] differs** from the last one (a repeated event changes nothing the UI shows).
+//! One properties request and one cover chain run per session at a time; events that come meanwhile ask for one more
+//! run when it ends. Nothing runs while nothing changes; the one timer is armed only after the media service went
+//! away, to ask for it again every 5 s.
 //!
 //! The UI calls [`state`], [`command`], [`set_shown`], [`set_timeline_wanted`], [`set_cover_px`] and [`refresh`]; all
 //! return at once. Which session is the *shown* one is the UI's rule (`docs/media-player.md` 3); the worker only needs
@@ -20,6 +24,7 @@
 mod command;
 mod cover;
 mod cover_load;
+mod flight;
 mod jobs;
 mod manager;
 mod session;

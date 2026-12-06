@@ -1,6 +1,8 @@
 //! The media worker: one MTA thread that owns the manager and every session, blocks on its job channel, and publishes a
-//! [`State`] after each batch of jobs. Nothing here waits on another process: every call that can take time is async and
-//! comes back as a job.
+//! [`State`] after each batch of jobs. Every call that can take time (the manager request, properties, thumbnails,
+//! decoding, commands) is async and comes back as a job. `GetSessions`, `GetPlaybackInfo` and `GetTimelineProperties`
+//! are synchronous calls to the media broker: they are expected to answer at once, and a broker that hangs would hold
+//! the worker [U].
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -10,8 +12,11 @@ use windows::{
     Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
 };
+use windows_future::IAsyncInfo;
 
-use super::cover::{needs_read, Want};
+use super::cover::{keep_covers, needs_read, Want, MAX_COVERS};
+use super::cover_load::Step;
+use super::flight::{Finish, Flight};
 use super::jobs::{coalesce, Job};
 use super::session::{filetime_now, Tracked};
 use super::state::{Session, State, Status};
@@ -24,8 +29,10 @@ pub(super) struct Worker {
     pub(super) manager: Option<Manager>,
     /// `SessionsChanged` and `CurrentSessionChanged`.
     pub(super) manager_tokens: Option<(i64, i64)>,
-    /// A `RequestAsync` is in flight.
-    pub(super) asking: bool,
+    /// The `RequestAsync` in flight (one at a time; one that stalls is cancelled and made again).
+    pub(super) ask: Flight,
+    /// The cancel handle of that request.
+    pub(super) ask_ops: Vec<IAsyncInfo>,
     /// The failure of the manager request was logged already (until one succeeds).
     pub(super) warned: bool,
     /// The service went away: ask again at `retry_at`, and again at each failure, until it answers.
@@ -38,6 +45,31 @@ pub(super) struct Worker {
     timeline_wanted: bool,
     shown: Option<u64>,
     want: Want,
+    /// The sessions that may hold a cover: at most [`MAX_COVERS`] (see `rank_covers`).
+    cover_ids: Vec<u64>,
+}
+
+/// What a failed call on a session means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    /// An ordinary failure: logged, nothing else.
+    Ignore,
+    /// The session is gone but the service answers: read the list of sessions again.
+    Resync,
+    /// The service is gone: drop everything and ask again later.
+    Lost,
+}
+
+/// Judges a failed call on one session. `listed` says whether the manager still lists the sessions; it is asked only
+/// for an error of the "gone" kind, so that one dead session does not take the others down with it.
+pub(super) fn judge(hresult: i32, listed: impl FnOnce() -> bool) -> Failure {
+    if !service_gone(hresult) {
+        Failure::Ignore
+    } else if listed() {
+        Failure::Resync
+    } else {
+        Failure::Lost
+    }
 }
 
 /// `true` for the errors that mean the media service (or the object's server) is gone.
@@ -60,7 +92,8 @@ impl Worker {
             jobs,
             manager: None,
             manager_tokens: None,
-            asking: false,
+            ask: Flight::default(),
+            ask_ops: Vec::new(),
             warned: false,
             auto_retry: false,
             last_ask: None,
@@ -71,6 +104,7 @@ impl Worker {
             timeline_wanted: false,
             shown: None,
             want: Want::default(),
+            cover_ids: Vec::new(),
         }
     }
 
@@ -92,21 +126,71 @@ impl Worker {
         }
     }
 
-    /// The sizes this session's cover is wanted in: the large one only for the shown session.
+    /// The sizes this session's cover is wanted in: the large one only for the shown session, none for a session
+    /// beyond the cover cap.
     fn want_for(&self, id: u64) -> Want {
+        if !self.cover_ids.contains(&id) {
+            return Want::default();
+        }
         Want {
             small: self.want.small,
             big: self.want.big.filter(|_| self.shown == Some(id)),
         }
     }
 
-    /// A call failed: when it means the service is gone, drop everything and ask again later.
+    /// Decides which sessions may hold a cover (at most [`MAX_COVERS`]: the shown one, then the ones that played last)
+    /// and drops the cover of the others.
+    pub(super) fn rank_covers(&mut self) {
+        let ranks: Vec<(u64, u64)> = self
+            .sessions
+            .iter()
+            .map(|t| {
+                let played = t.data.playing_since.max(t.data.last_played).unwrap_or(0);
+                (
+                    t.id,
+                    if self.shown == Some(t.id) {
+                        u64::MAX
+                    } else {
+                        played
+                    },
+                )
+            })
+            .collect();
+        self.cover_ids = keep_covers(&ranks, MAX_COVERS);
+        for t in &mut self.sessions {
+            if !self.cover_ids.contains(&t.id) {
+                t.cancel_cover();
+                t.set_cover(None);
+            }
+        }
+    }
+
+    /// A call of the manager failed: when it means the service is gone, drop everything and ask again later.
     pub(super) fn failed(&mut self, what: &str, e: &Error) {
         if service_gone(e.code().0) {
             log::info!("media: the media service went away ({what}): {e}; asking again");
             self.lost();
         } else {
             log::debug!("media: {what}: {e}");
+        }
+    }
+
+    /// A call on one session failed. The service is gone only when the manager cannot list the sessions either; else
+    /// the list is read again, which drops the dead session and keeps the ids of the others.
+    pub(super) fn session_failed(&mut self, what: &str, e: &Error) {
+        let Some(manager) = self.manager.clone() else {
+            return;
+        };
+        match judge(e.code().0, || manager.GetSessions().is_ok()) {
+            Failure::Ignore => log::debug!("media: {what}: {e}"),
+            Failure::Resync => {
+                log::info!("media: a session failed ({what}): {e}; reading the sessions again");
+                self.sync_sessions();
+            }
+            Failure::Lost => {
+                log::info!("media: the media service went away ({what}): {e}; asking again");
+                self.lost();
+            }
         }
     }
 
@@ -131,6 +215,7 @@ impl Worker {
     /// The wanted cover sizes or the shown session changed: the large images of the others go, and a cover that lacks a
     /// wanted size is read again.
     fn reconsider_covers(&mut self) {
+        self.rank_covers();
         for i in 0..self.sessions.len() {
             let id = self.sessions[i].id;
             let want = self.want_for(id);
@@ -155,12 +240,7 @@ impl Worker {
             Job::Stop => return false,
             Job::Sessions => self.sync_sessions(),
             Job::Current => self.read_current(),
-            Job::Props(id) => {
-                let jobs = self.jobs.clone();
-                if let Some(Err(e)) = self.session_mut(id).map(|t| t.request_props(&jobs)) {
-                    self.failed("properties", &e);
-                }
-            }
+            Job::Props(id) => self.request_props(id),
             Job::Playback(id) => self.read_playback(id),
             Job::Timeline { id, arrived } => {
                 if let Some(t) = self.session_mut(id).filter(|t| t.timeline_events()) {
@@ -170,7 +250,7 @@ impl Worker {
             Job::Command { id, command } => {
                 let jobs = self.jobs.clone();
                 if let Some(Err(e)) = self.session_mut(id).map(|t| t.run(command, &jobs)) {
-                    self.failed("command", &e);
+                    self.session_failed("command", &e);
                     self.resync(id);
                 }
             }
@@ -188,7 +268,7 @@ impl Worker {
                 self.reconsider_covers();
             }
             Job::Refresh => self.refresh(),
-            Job::Manager(manager) => self.on_manager(manager),
+            Job::Manager { seq, manager } => self.on_manager(seq, manager),
             Job::PropsReady { read, props } => self.on_props(read.id, read.seq, props),
             Job::CommandDone { id, what, ok } => {
                 if !ok {
@@ -203,7 +283,15 @@ impl Worker {
 
     fn read_playback(&mut self, id: u64) {
         if let Some(Err(e)) = self.session_mut(id).map(|t| t.read_playback()) {
-            self.failed("playback info", &e);
+            self.session_failed("playback info", &e);
+        }
+    }
+
+    /// Asks the session for its properties (one request at a time; see `Tracked::request_props`).
+    fn request_props(&mut self, id: u64) {
+        let jobs = self.jobs.clone();
+        if let Some(Err(e)) = self.session_mut(id).map(|t| t.request_props(&jobs)) {
+            self.session_failed("properties", &e);
         }
     }
 
@@ -231,38 +319,63 @@ impl Worker {
         >,
     ) {
         let (want, jobs) = (self.want_for(id), self.jobs.clone());
-        let Some(t) = self.session_mut(id).filter(|t| t.props_seq == seq) else {
+        let Some(t) = self.session_mut(id) else {
             return;
         };
+        let again = match t.props.finish(seq) {
+            Finish::Stale => return,
+            f => f == Finish::Again,
+        };
         t.ready = true;
-        match props {
+        let failed = match props {
             Ok(p) => {
                 t.apply_props(&p);
                 t.start_cover(want, &jobs);
+                None
             }
-            Err(e) => log::debug!("media: properties of {}: {e}", t.data.aumid),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failed {
+            self.session_failed("properties", &e);
+        }
+        // Asked for again while this one ran: the answer is applied, and the newest state is read once more.
+        if again {
+            self.request_props(id);
         }
     }
 
-    /// The steps of the cover chain.
+    /// The steps of the cover chain. A chain that ends is started again when something asked for it meanwhile.
     fn on_cover_job(&mut self, job: Job) {
         let jobs = self.jobs.clone();
-        match job {
+        let (read, step) = match job {
             Job::CoverStream { read, stream } => {
-                if let Some(t) = self.session_mut(read.id) {
-                    t.on_cover_stream(read, stream, &jobs);
-                }
+                let step = self
+                    .session_mut(read.id)
+                    .map(|t| t.on_cover_stream(read, stream, &jobs));
+                (read, step)
             }
             Job::CoverBytes {
                 read,
-                stream,
                 reader,
                 loaded,
             } => {
                 let want = self.want_for(read.id);
-                if let Some(t) = self.session_mut(read.id) {
-                    t.on_cover_bytes(read, stream, reader, loaded, want, &jobs);
-                }
+                let step = self
+                    .session_mut(read.id)
+                    .map(|t| t.on_cover_bytes(read, reader, loaded, want, &jobs));
+                (read, step)
+            }
+            Job::CoverCopied {
+                read,
+                hash,
+                mem,
+                writer,
+                stored,
+            } => {
+                let step = self
+                    .session_mut(read.id)
+                    .map(|t| t.on_cover_copied(read, hash, mem, writer, stored, &jobs));
+                (read, step)
             }
             Job::CoverDecoder {
                 read,
@@ -270,23 +383,31 @@ impl Worker {
                 decoder,
             } => {
                 let want = self.want_for(read.id);
-                if let Some(t) = self.session_mut(read.id) {
-                    t.on_cover_decoder(read, hash, decoder, want, &jobs);
-                }
+                let step = self
+                    .session_mut(read.id)
+                    .map(|t| t.on_cover_decoder(read, hash, decoder, want, &jobs));
+                (read, step)
             }
             Job::CoverPixels {
                 read,
                 hash,
                 size,
                 side,
-                fitted,
-                pixels,
+                bitmap,
             } => {
-                if let Some(t) = self.session_mut(read.id) {
-                    t.on_cover_pixels(read, hash, size, side, fitted, pixels);
-                }
+                let want = self.want_for(read.id);
+                let step = self
+                    .session_mut(read.id)
+                    .map(|t| t.on_cover_pixels(read, hash, size, side, bitmap, want));
+                (read, step)
             }
-            _ => {}
+            _ => return,
+        };
+        if step == Some(Step::End) {
+            let want = self.want_for(read.id);
+            if let Some(t) = self.session_mut(read.id) {
+                t.end_cover(read, want, &jobs);
+            }
         }
     }
 
@@ -296,6 +417,8 @@ impl Worker {
             t.detach();
         }
         self.sessions.clear();
+        self.cover_ids.clear();
+        self.ask_ops.clear();
         if let (Some(m), Some((sessions, current))) =
             (self.manager.take(), self.manager_tokens.take())
         {
@@ -349,8 +472,11 @@ pub(super) fn run(
         }
     }
     worker.shutdown();
+    drop(worker);
+    // Jobs still queued hold WinRT objects (a manager, a stream, a bitmap): they go before the apartment does.
+    drop(queue);
     if ro {
-        // SAFETY: balances the successful `RoInitialize`; every WinRT object of the worker is gone.
+        // SAFETY: balances the successful `RoInitialize`; every WinRT object of the worker and of its queue is gone.
         unsafe { RoUninitialize() };
     }
 }

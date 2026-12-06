@@ -31,6 +31,41 @@ fn the_stream_cap_is_8_mib() {
 }
 
 #[test]
+fn the_loader_tells_a_stream_of_the_cap_from_a_longer_one_by_asking_for_one_byte_more() {
+    // `LoadAsync(MAX_BYTES + 1)` answers with the cap itself for a stream of exactly the cap, and with one byte more for
+    // a longer one: the second is refused without a size query on the player's stream.
+    assert!(stream_size_ok(MAX_BYTES));
+    assert!(!stream_size_ok(MAX_BYTES + 1));
+}
+
+#[test]
+fn at_most_eight_sessions_keep_a_cover_the_shown_and_the_latest_played_first() {
+    // (id, rank): id 9 is the shown one (the highest rank).
+    let ranks: Vec<(u64, u64)> = (1..=9)
+        .map(|id| (id, if id == 9 { u64::MAX } else { id * 10 }))
+        .collect();
+    let kept = keep_covers(&ranks, MAX_COVERS);
+    assert_eq!(kept.len(), 8);
+    assert!(kept.contains(&9), "the shown session keeps its cover");
+    assert!(
+        !kept.contains(&1),
+        "the one that played longest ago loses it"
+    );
+    assert_eq!(
+        kept,
+        [2, 3, 4, 5, 6, 7, 8, 9],
+        "in the order of the sessions"
+    );
+}
+
+#[test]
+fn few_sessions_all_keep_a_cover_and_a_tie_goes_to_the_lower_id() {
+    assert_eq!(keep_covers(&[(5, 0), (6, 0)], 8), [5, 6]);
+    assert_eq!(keep_covers(&[(7, 3), (4, 3), (9, 3)], 2), [7, 4]);
+    assert!(keep_covers(&[], 8).is_empty());
+}
+
+#[test]
 fn the_picture_cap_is_8192_pixels_a_side() {
     assert!(pixels_ok(1, 1) && pixels_ok(8192, 8192) && pixels_ok(8192, 1));
     assert!(

@@ -3,6 +3,7 @@
 
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows::{
     core::{IUnknown, Interface},
@@ -18,7 +19,10 @@ use windows::{
     Storage::Streams::IRandomAccessStreamReference,
 };
 
+use windows_future::IAsyncInfo;
+
 use super::cover::Cover;
+use super::flight::Flight;
 use super::jobs::{on_complete, on_event, Job, Read};
 use super::state::{
     base_time, now_ms, tidy, track_status, Controls, Repeat, Session, Status, Timeline, TEXT_MAX,
@@ -40,10 +44,14 @@ pub(super) struct Tracked {
     /// What is published for this session.
     pub(super) data: Session,
     tokens: Tokens,
-    /// The last properties read asked for; a result with another number is stale.
-    pub(super) props_seq: u64,
-    /// The last cover read begun (see `cover_load`).
-    pub(super) cover_seq: u64,
+    /// The properties request in flight, and whether another was asked for meanwhile (see `flight`).
+    pub(super) props: Flight,
+    /// The cover chain in flight (see `cover_load`).
+    pub(super) cover: Flight,
+    /// The cancel handles of the cover chain's current calls.
+    pub(super) cover_ops: Vec<IAsyncInfo>,
+    /// Scalings of the cover chain that have not answered yet.
+    pub(super) pixels_left: u8,
     /// The thumbnail reference of the last properties, to read it again for another size.
     pub(super) thumb: Option<IRandomAccessStreamReference>,
     /// The hash of a picture that failed to decode: it is not tried again.
@@ -90,8 +98,10 @@ impl Tracked {
             gsmtc,
             data: Session::new(id, tidy(&aumid, TEXT_MAX)),
             tokens: Tokens::default(),
-            props_seq: 0,
-            cover_seq: 0,
+            props: Flight::default(),
+            cover: Flight::default(),
+            cover_ops: Vec::new(),
+            pixels_left: 0,
             thumb: None,
             bad_hash: None,
             ready: false,
@@ -120,6 +130,9 @@ impl Tracked {
     pub(super) fn rebind(&mut self, gsmtc: Gsmtc, jobs: &Sender<Job>) -> windows::core::Result<()> {
         let timeline = self.tokens.timeline.is_some();
         self.detach();
+        // What the old object was asked for may never answer: the next ask goes to the new one.
+        self.props.reset();
+        self.cancel_cover();
         self.ident = identity(&gsmtc);
         self.gsmtc = gsmtc;
         self.subscribe(jobs)?;
@@ -174,15 +187,21 @@ impl Tracked {
         }
     }
 
-    /// Asks for the properties; the answer comes back as `PropsReady` (an older answer is dropped by its number).
+    /// Asks for the properties; the answer comes back as `PropsReady`. One request runs at a time: an ask while one is
+    /// in flight only marks it, and the worker asks again when the answer has been applied.
     pub(super) fn request_props(&mut self, jobs: &Sender<Job>) -> windows::core::Result<()> {
-        self.props_seq += 1;
-        let read = Read {
-            id: self.id,
-            seq: self.props_seq,
+        let Some(seq) = self.props.begin(Instant::now()) else {
+            return Ok(());
         };
-        let op = self.gsmtc.TryGetMediaPropertiesAsync()?;
-        on_complete(&op, jobs, move |props| Job::PropsReady { read, props })
+        let read = Read { id: self.id, seq };
+        let started = self
+            .gsmtc
+            .TryGetMediaPropertiesAsync()
+            .and_then(|op| on_complete(&op, jobs, move |props| Job::PropsReady { read, props }));
+        if started.is_err() {
+            self.props.finish(seq);
+        }
+        started
     }
 
     /// Takes title, artist, album and the thumbnail reference from `props`.
