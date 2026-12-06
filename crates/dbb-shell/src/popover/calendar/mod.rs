@@ -466,7 +466,12 @@ impl Content for Calendar {
                 _ => {}
             },
             Event::Char('t' | 'T') => changed |= self.state.go_today(),
-            Event::Char(_) | Event::Wheel { .. } => {}
+            // The middle button arrives as a non-primary press and Alt is not asked for: nothing else comes.
+            Event::Char(_)
+            | Event::Wheel { .. }
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => {}
             // The timer is one-shot: it is armed again for the next midnight.
             Event::Timer => {}
         }

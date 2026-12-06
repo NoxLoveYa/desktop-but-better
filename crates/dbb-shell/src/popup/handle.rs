@@ -10,6 +10,11 @@ impl Host {
     /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
     /// `user_window`: for a press on a pinned popup, the window the user had (see `Hosts::user_window`), else 0.
     pub(super) fn handle(&mut self, raw: Raw, user_window: isize) -> Outcome {
+        // Everything below sees the middle button as the content asked for it (`Content::wants_middle`).
+        let raw = match raw {
+            Raw::Event(event) if !self.content.wants_middle() => Raw::Event(event.without_middle()),
+            raw => raw,
+        };
         if let Some(outcome) = self.closing(raw) {
             return outcome;
         }
@@ -40,6 +45,8 @@ impl Host {
     fn closing(&self, raw: Raw) -> Option<Outcome> {
         match raw {
             Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
+            // The app's key goes to the active popup only.
+            Raw::ToActive(_) if self.mode.is_pinned() => Some(Outcome::Stay),
             Raw::DismissActive => Some(if self.mode.is_pinned() {
                 Outcome::Stay
             } else {
@@ -63,10 +70,19 @@ impl Host {
                 self.tracking = false;
                 Ok(self.content.event(Event::MouseMove { x: FAR, y: FAR }))
             }
-            Raw::Event(Event::MouseDown { x, y, .. })
-                if self.mode.outside_press_closes() && !self.over_glass(x, y) =>
+            Raw::Event(event)
+                if event.is_press()
+                    && self.mode.outside_press_closes()
+                    && event
+                        .button_position()
+                        .is_some_and(|(x, y)| !self.over_glass(x, y)) =>
             {
                 Err(Outcome::Close(CloseReason::Dismissed))
+            }
+            Raw::ToActive(event) => Ok(self.content.event(event)),
+            Raw::Activated => {
+                self.content.raised();
+                Err(Outcome::Stay)
             }
             Raw::Event(event) => {
                 if event == Event::Timer {

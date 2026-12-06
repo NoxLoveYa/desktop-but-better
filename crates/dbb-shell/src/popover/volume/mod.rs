@@ -374,7 +374,12 @@ impl Content for Volume {
                 }
             }
             Event::Char('m' | 'M') => changed |= self.toggle_mute(),
-            Event::Char(_) | Event::Timer => {}
+            // The middle button arrives as a non-primary press and Alt is not asked for: nothing else comes.
+            Event::Char(_)
+            | Event::Timer
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => {}
         }
         Reply {
             redraw: changed,

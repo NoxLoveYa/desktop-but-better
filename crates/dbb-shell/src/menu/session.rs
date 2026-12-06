@@ -295,7 +295,12 @@ impl Content for Menu {
             }
             Event::Key(vk) => key_of(vk).map_or(Out::Idle, |k| self.nav.key(k)),
             Event::Char(c) if c.is_alphanumeric() => self.nav.char(c),
-            Event::Char(_) | Event::Wheel { .. } => Out::Idle,
+            // The middle button reaches a menu as a non-primary press (`Content::wants_middle` is off); Alt is not asked for.
+            Event::Char(_)
+            | Event::Wheel { .. }
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => Out::Idle,
             Event::Timer => self.nav.fire_pending(),
             // The button-up of a press in progress will not come: the plate goes back to the hover one.
             Event::CaptureLost => self.pressed.take().map_or(Out::Idle, |_| Out::Changed),

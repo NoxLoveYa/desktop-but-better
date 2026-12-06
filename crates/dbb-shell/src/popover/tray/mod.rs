@@ -436,7 +436,12 @@ impl Content for Tray {
                 }
             }
             Event::Key(vk) => self.key(vk),
-            Event::Char(_) | Event::Wheel { .. } => Reply::IDLE,
+            // The middle button arrives as a non-primary press and Alt is not asked for: nothing else comes.
+            Event::Char(_)
+            | Event::Wheel { .. }
+            | Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp => Reply::IDLE,
         }
     }
 

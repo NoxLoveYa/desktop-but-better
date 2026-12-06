@@ -1,7 +1,7 @@
 use super::dispatch::{
     dispatch, holds_capture, pump, release_capture_of, restore_foreground, take_handover,
 };
-use super::window::rounded_spans;
+use super::window::{rounded_spans, Gone};
 use super::*;
 use windows::Win32::UI::{Input::KeyboardAndMouse::SetCapture, WindowsAndMessaging::WM_TIMER};
 
@@ -189,6 +189,25 @@ fn a_new_look_without_an_open_popup_is_dropped_and_not_queued() {
         QUEUE.with(|q| q.borrow().is_empty()),
         "nobody would ever take it off the queue"
     );
+}
+
+#[test]
+fn a_key_sent_without_an_open_popup_is_dropped_and_not_queued() {
+    assert!(!is_open());
+    send_key(0x09);
+    assert!(
+        QUEUE.with(|q| q.borrow().is_empty()),
+        "nobody would ever take it off the queue"
+    );
+}
+
+#[test]
+fn the_defaults_of_the_new_options_are_todays_behaviour() {
+    let content = Gone;
+    assert!(content.refracts());
+    assert!(!content.glass_hidden());
+    assert!(!content.wants_alt_keys());
+    assert!(!content.wants_middle());
 }
 
 #[test]

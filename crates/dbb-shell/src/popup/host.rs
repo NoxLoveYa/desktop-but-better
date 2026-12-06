@@ -14,9 +14,13 @@ use windows::Win32::{
 use super::{
     dispatch::{foreground_now, holds_capture, hwnd, release_capture_of, restore_foreground},
     handle::{cancel_tracking, forget_messages_of},
+    options::{glass_step, start_alt_keys, stop_alt_keys, GlassStep},
     pin::{self, Mode},
     pool, screen,
-    window::{feed, input_proc, park_windows, rounded_spans, store_closed, take_parked, Gone},
+    window::{
+        feed, input_proc, park_windows, rounded_spans, set_glass_visible, store_closed,
+        take_parked, Gone,
+    },
     CloseReason, Content, Context, Event, Host, Plan, Timer, TimerRequest, CLASS_INPUT, HANDOVER,
 };
 use crate::glass_window::{GlassWindow, PopupSpec};
@@ -69,9 +73,14 @@ impl Host {
             mode,
             hidden: false,
             tracking: false,
+            veiled: false,
         };
         host.hidden =
             mode.is_pinned() && Host::device_of(&plans).is_some_and(|d| fullscreen.contains(&d));
+        // Before the first message of the windows can come: the first window's key messages already follow the option.
+        if active && host.content.wants_alt_keys() {
+            start_alt_keys(host.windows[0].input_hwnd());
+        }
         host.sync(plans);
         let timer = host.content.opened();
         host.apply_timer(timer);
@@ -207,6 +216,7 @@ impl Host {
 
     /// The active popup becomes pinned: the mouse and the foreground go back, nothing is held.
     pub(super) fn pin(&mut self) {
+        stop_alt_keys(self.windows[0].input_hwnd());
         self.release();
         self.windows[0].set_activatable(false);
         // SAFETY: a plain call.
@@ -277,7 +287,7 @@ impl Host {
                 // SAFETY: a live local and our window; the message `WM_MOUSELEAVE` comes once.
                 self.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok();
             }
-            Event::MouseDown { .. } => {
+            event if event.is_press() => {
                 if self.mode.press_engages() {
                     self.engage(user_window);
                 }
@@ -285,7 +295,7 @@ impl Host {
                     self.capture();
                 }
             }
-            Event::MouseUp { .. } => self.release(),
+            event if event.is_release() => self.release(),
             _ => {}
         }
     }
@@ -298,6 +308,9 @@ impl Host {
             return;
         }
         let n = plans.len().min(self.windows.len());
+        let refracts = self.content.refracts();
+        let was_veiled = self.veiled;
+        self.veiled = self.content.glass_hidden();
         for (i, plan) in plans.iter().take(n).enumerate() {
             // The window is the glass and its film grown to whole buckets: a new size of the glass inside the bucket
             // changes nothing under the source (no new session, no new swap chain).
@@ -318,7 +331,7 @@ impl Host {
             // The monitor (and the fullscreen app on it) of a window that is new or moved; before the draw, so a source
             // for the right monitor starts when the window shows.
             if moved {
-                feed(window, plan.glass);
+                feed(window, plan.glass, refracts);
             }
             let spans = rounded_spans(
                 plan.glass.width(),
@@ -329,15 +342,28 @@ impl Host {
             if let Err(e) = window.set_input(&spans) {
                 log::warn!("popup: set_input: {e}");
             }
-            // The look in use: with the scheme of the backdrop while refraction follows it.
-            let look = *window.look();
-            self.content.paint(i, window, plan.glass_in_window(), &look);
-            window.draw();
+            let step = glass_step(was_veiled, self.veiled, self.visible[i]);
+            if matches!(step, GlassStep::Draw | GlassStep::Reveal) {
+                // The look in use: with the scheme of the backdrop while refraction follows it.
+                let look = *window.look();
+                self.content.paint(i, window, plan.glass_in_window(), &look);
+                window.draw();
+            }
+            match step {
+                GlassStep::Reveal => set_glass_visible(window, true),
+                GlassStep::Hide => set_glass_visible(window, false),
+                GlassStep::Draw | GlassStep::Skip => {}
+            }
             if !self.visible[i] && !self.hidden {
-                if !window.show_popup(i == 0 && !self.mode.is_pinned()) {
+                let activate = i == 0 && !self.mode.is_pinned();
+                let taken = window.show_popup(activate);
+                if !taken {
                     log::warn!("popup: the foreground was not given to the popup, not even by joining the foreground thread; keyboard input will not reach it");
                 }
                 self.visible[i] = true;
+                if activate {
+                    self.content.foreground_result(taken);
+                }
             }
         }
         for i in n..self.windows.len() {
@@ -351,9 +377,10 @@ impl Host {
 
     /// The facts changed: every window takes the monitor it is on, the fullscreen state and the setting again.
     pub(super) fn feed_all(&mut self) {
+        let refracts = self.content.refracts();
         for (i, window) in self.windows.iter_mut().enumerate() {
             if let Some(plan) = self.plans.get(i).or(self.plans.first()) {
-                feed(window, plan.glass);
+                feed(window, plan.glass, refracts);
             }
         }
         self.after_backdrop();
@@ -374,7 +401,8 @@ impl Host {
 
     /// The content again for the plans it has, with the look each window is drawn with now. Nothing moves.
     fn repaint(&mut self) {
-        if self.hidden {
+        // A popup that is off the screen or whose glass is hidden draws when it shows.
+        if self.hidden || self.veiled {
             return;
         }
         for (i, plan) in self.plans.iter().enumerate().take(self.windows.len()) {
@@ -432,6 +460,7 @@ impl Host {
         let window = self.timer_window();
         self.timer.kill(window);
         self.release();
+        stop_alt_keys(self.windows[0].input_hwnd());
         // A pick that opens another popup at once keeps the foreground away from the user's window (it would flip
         // there and straight back): the next popup takes over the window to return to.
         let handed_over = reason == CloseReason::Content && self.content.hands_over();
