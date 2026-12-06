@@ -198,3 +198,22 @@ fn a_tag_prints_the_message_and_the_timer_id() {
     assert_eq!(Tag(0x113, 0).to_string(), "0x113");
     assert_eq!(Tag(0x113, 2).to_string(), "0x113/0x2");
 }
+
+#[test]
+fn the_replay_warning_is_logged_once_a_minute_with_the_messages_held_back() {
+    let t0 = Instant::now();
+    let mut t = Throttle::default();
+    assert_eq!(t.admit(t0, 3), Some(3), "the first one is logged");
+    assert_eq!(t.admit(t0 + Duration::from_secs(1), 2), None);
+    assert_eq!(t.admit(t0 + Duration::from_secs(59), 4), None);
+    assert_eq!(
+        t.admit(t0 + Duration::from_secs(60), 1),
+        Some(1 + 2 + 4),
+        "after a minute: this one and the ones held back"
+    );
+    assert_eq!(
+        t.admit(t0 + Duration::from_secs(61), 1),
+        None,
+        "the minute starts again at the last logged line"
+    );
+}

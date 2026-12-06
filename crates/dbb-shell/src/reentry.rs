@@ -52,6 +52,34 @@ struct Held {
     by: Tag,
 }
 
+/// The replay summary is logged at most this often; what it did not say is counted into the next line.
+const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// Rate limit of the "arrived inside a handler" warning: a handler that pumps messages in a loop would log a line per
+/// replay.
+#[derive(Clone, Copy, Debug, Default)]
+struct Throttle {
+    last: Option<Instant>,
+    /// Messages of the summaries that were not logged since `last`.
+    skipped: usize,
+}
+
+impl Throttle {
+    /// A summary of `count` messages at `now`: `Some(total)` when it is logged (`total` counts the messages of the
+    /// summaries held back before it too), `None` when it is held back (a line was logged less than [`WARN_EVERY`] ago).
+    fn admit(&mut self, now: Instant, count: usize) -> Option<usize> {
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < WARN_EVERY)
+        {
+            self.skipped += count;
+            return None;
+        }
+        self.last = Some(now);
+        Some(count + std::mem::take(&mut self.skipped))
+    }
+}
+
 /// The state of one thread and the handlers waiting for it.
 pub struct Serial<S> {
     state: RefCell<Option<S>>,
@@ -60,6 +88,8 @@ pub struct Serial<S> {
     running: Cell<Option<Tag>>,
     /// Queued while a handler held the state, since the last summary.
     held: Cell<Option<Held>>,
+    /// When the summary of `held` was last logged.
+    warn: Cell<Throttle>,
     /// Jobs and time of one replay.
     max_jobs: usize,
     max_time: Duration,
@@ -77,6 +107,10 @@ impl<S> Serial<S> {
             queue: RefCell::new(VecDeque::new()),
             running: Cell::new(None),
             held: Cell::new(None),
+            warn: Cell::new(Throttle {
+                last: None,
+                skipped: 0,
+            }),
             max_jobs,
             max_time,
         }
@@ -174,13 +208,23 @@ impl<S> Serial<S> {
         self.running.set(None);
         drop(slot);
         if let Some(h) = self.held.take() {
-            log::warn!(
-                "{} message(s) arrived inside the handler of {} and were queued behind it (first {}, last {})",
-                h.count,
-                h.by,
-                h.first,
-                h.last
-            );
+            let mut warn = self.warn.get();
+            let total = warn.admit(Instant::now(), h.count);
+            self.warn.set(warn);
+            if let Some(total) = total {
+                log::warn!(
+                    "{} message(s) arrived inside the handler of {} and were queued behind it (first {}, last {}){}",
+                    h.count,
+                    h.by,
+                    h.first,
+                    h.last,
+                    if total > h.count {
+                        format!("; {} more since the last warning", total - h.count)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
         }
         if more {
             log::debug!(
