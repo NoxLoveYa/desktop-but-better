@@ -27,9 +27,9 @@ use windows::{
                 RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
                 HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -67,6 +67,12 @@ pub fn set_input_message(msg: u32) {
 /// The packed `wParam` of a forwarded message: (input window, mouse message).
 pub fn unpack_input(wparam: usize) -> (u32, u32) {
     ((wparam >> 32) as u32, wparam as u32)
+}
+
+/// The `lParam` of a forwarded button message: the position in the low 32 bits as Windows sent it, the message's key flags
+/// (`wParam`: `MK_SHIFT`, `MK_CONTROL`, the buttons) from bit 32. A reader that takes the two position words ignores them.
+pub fn with_keys(lparam: isize, wparam: usize) -> isize {
+    (u64::from(lparam as u32) | ((wparam as u64 & 0xFFFF) << 32)) as isize
 }
 
 /// The latest coalesced move: (input window, `lParam`). Clears the pending flag first, so a move that arrives while
@@ -129,8 +135,12 @@ pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
-            post_input(((window << 32) | u64::from(msg)) as usize, lp.0);
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
+        | WM_MBUTTONUP => {
+            post_input(
+                ((window << 32) | u64::from(msg)) as usize,
+                with_keys(lp.0, wp.0),
+            );
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -355,3 +365,6 @@ impl Pair {
         raw_window_rect(self.visible)
     }
 }
+
+#[cfg(test)]
+mod tests;

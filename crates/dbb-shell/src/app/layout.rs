@@ -33,6 +33,10 @@ impl App {
             lp.0,
         );
         crate::trace::step("dock rest");
+        // An open window list follows its app's windows (a closed one's card goes).
+        if let (true, Some(tracker)) = (delta.dock, self.apps.as_ref()) {
+            crate::popover::window_list::update(tracker.model());
+        }
         self.sync_follow_after_slide();
         crate::trace::step("follow");
         if delta.front {
