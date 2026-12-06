@@ -90,6 +90,9 @@ pub enum Started<S: Shell, T: StateStore> {
     AnotherInstance,
     /// No taskbar yet (explorer starting or gone): nothing read, nothing written. Retry when one appears.
     NoTaskbar,
+    /// A taskbar exists but explorer did not answer `ABM_GETSTATE` (busy, or hung): nothing read, nothing written. Retry
+    /// on the next natural event.
+    NoAnswer,
 }
 
 /// How a call to [`Guard::hide_sweep`] ended.
@@ -141,12 +144,14 @@ pub struct RestoreReport {
     pub skipped_hung: bool,
     /// The app-bar write failed.
     pub autohide_failed: bool,
+    /// `ABM_GETSTATE` got no answer, so the restore value could not be worked out and no `ABM_SETSTATE` was sent.
+    pub autohide_unread: bool,
 }
 
 impl RestoreReport {
     /// Everything that had to happen did: safe to delete the state file.
     pub fn complete(&self) -> bool {
-        self.taskbars > 0 && !self.skipped_hung && !self.autohide_failed
+        self.taskbars > 0 && !self.skipped_hung && !self.autohide_failed && !self.autohide_unread
     }
 }
 
@@ -165,6 +170,7 @@ pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Opti
         shown: 0,
         skipped_hung: false,
         autohide_failed: false,
+        autohide_unread: false,
     };
     if taskbars.is_empty() {
         return report;
@@ -190,6 +196,9 @@ pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Opti
                     }
                 }
             }
+        } else {
+            report.autohide_unread = true;
+            log::error!("restore: ABM_GETSTATE got no answer, auto-hide not restored; state file must be kept");
         }
     }
 
@@ -231,6 +240,9 @@ pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(shell: &mut
     }
     if report.autohide_failed {
         return Err(Error::Incomplete("ABM_SETSTATE failed. State file kept"));
+    }
+    if report.autohide_unread {
+        return Err(Error::Incomplete("ABM_GETSTATE got no answer; auto-hide not restored. State file kept"));
     }
     if had_file {
         store.delete()?;
@@ -382,8 +394,13 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         me: Identity,
         process_created: impl FnOnce(u32) -> Option<u64>,
     ) -> Result<Started<S, T>> {
-        shell.taskbars();
-        let Some(current) = shell.autohide() else { return Ok(Started::NoTaskbar) };
+        if shell.taskbars().is_empty() {
+            return Ok(Started::NoTaskbar);
+        }
+        let Some(current) = shell.autohide() else {
+            log::warn!("start: a taskbar exists but ABM_GETSTATE got no answer; nothing changed, retrying on the next event");
+            return Ok(Started::NoAnswer);
+        };
         let text = store.read()?;
         let startup = state::select_startup(text.as_deref(), current, process_created);
         match startup {
@@ -1601,8 +1618,48 @@ mod tests {
         let w = world(false, 1);
         w.borrow_mut().fail_get = true;
         let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
-        assert!(matches!(r, Ok(Started::NoTaskbar)));
+        assert!(matches!(r, Ok(Started::NoAnswer)), "a taskbar with no answer is not 'no taskbar'");
         assert!(w.borrow().file.is_none());
+    }
+
+    #[test]
+    fn restore_with_an_unanswered_get_state_keeps_the_file_and_shows_the_windows() {
+        // Guard::restore
+        let w = world(false, 2);
+        let mut g = start(&w); // restore value: off
+        w.borrow_mut().fail_get = true;
+        for win in &mut w.borrow_mut().windows {
+            win.visible = false;
+        }
+        assert!(matches!(g.restore(), Err(Error::Incomplete(_))));
+        assert!(w.borrow().file.is_some(), "no ABM_GETSTATE answer: the file stays");
+        assert!(w.borrow().windows.iter().all(|x| x.visible), "the windows are shown either way");
+
+        // restore_taskbars: the report says why
+        let w = world(true, 1);
+        w.borrow_mut().fail_get = true;
+        w.borrow_mut().windows[0].visible = false;
+        let report = restore_taskbars(&mut FakeShell::new(&w), Some(false));
+        assert!(report.autohide_unread && !report.autohide_failed && !report.complete());
+        assert_eq!(report.autohide_set, None);
+        assert!(w.borrow().windows[0].visible);
+
+        // restore_from_store
+        put_file(&w, false);
+        let r = restore_from_store(&mut FakeShell::new(&w), &FakeStore(w.clone()));
+        assert!(matches!(r, Err(Error::Incomplete(m)) if m.contains("ABM_GETSTATE")));
+        assert!(w.borrow().file.is_some());
+
+        // With the answer back, the same restore completes and deletes the file.
+        w.borrow_mut().fail_get = false;
+        assert!(restore_from_store(&mut FakeShell::new(&w), &FakeStore(w.clone())).is_ok());
+        assert!(w.borrow().file.is_none());
+        assert!(!w.borrow().autohide);
+
+        // No state file: the auto-hide part is not asked for, so an unanswered read is no failure.
+        let w = world(true, 1);
+        w.borrow_mut().fail_get = true;
+        assert!(restore_taskbars(&mut FakeShell::new(&w), None).complete());
     }
 
     #[test]

@@ -35,7 +35,7 @@ use windows::{
     },
 };
 
-use crate::appbar::{self, RelayoutBackoff, Stall, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::appbar::{self, RelayoutBackoff, RelayoutStep, Stall, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::apps::{Delta as AppsDelta, Tracker};
 use crate::backdrop_timer::OneShot;
 use crate::bar::render;
@@ -270,6 +270,10 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
         msgs::WM_APP_FOREGROUND => with_app(tag, |a| a.on_foreground()),
         WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
+        msgs::WM_APP_EXPLORER_ANSWERED => {
+            let generation = wp.0 as u64;
+            with_app(tag, move |a| a.on_explorer_answered(generation))
+        }
         WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
         // A refraction source has a frame, or its capture closed.
         WM_APP_BACKDROP => with_app(tag, |a| a.on_backdrop()),
@@ -745,16 +749,18 @@ impl App {
 
     /// Reserves and places every bar. Cheap when nothing changed: one `QUERYPOS` per bar, no `SETPOS`.
     ///
-    /// Once explorer did not answer one bar (hung, or no answer in time), the other bars of the pass do not call it: they
-    /// keep their windows as placed and wait for the retry ([`Stall`]).
+    /// Once explorer did not answer one bar (hung, or no answer in time), the other bars that reserve do not call it: they
+    /// keep their windows as placed and wait for the retry ([`Stall`]). A dock that does not reserve (`overlay`, `autohide`)
+    /// never needs explorer's answer and is laid out and drawn anyway.
     fn layout_all(&mut self) {
         let mut stall = Stall::default();
         for i in 0..self.top_bars.len() {
-            stall.run(|| self.layout_top(i));
+            stall.run_for(true, || self.layout_top(i));
         }
         self.prepare_docks();
+        let dock_reserves = placement::reserves(self.settings.dock.space);
         for i in 0..self.docks.len() {
-            stall.run(|| self.layout_dock(i));
+            stall.run_for(dock_reserves, || self.layout_dock(i));
         }
         self.finish_layout(stall.stalled());
     }
@@ -781,16 +787,25 @@ impl App {
     }
 
     /// What follows the layout of the bars: the retry when explorer hung or did not answer (backing off: 1, 2, 4, 8, 16, 30 s,
-    /// then it waits for `ABN_POSCHANGED`, `TaskbarCreated` or a work-area change), the guard's list, the z-order.
+    /// then one probe message to explorer's tray window, whose callback brings the layout back when explorer answers
+    /// again), the guard's list, the z-order.
     fn finish_layout(&mut self, hung: bool) {
         if hung {
-            match self.relayout.next_delay() {
-                Some(ms) => {
+            match self.relayout.next_step(|| appbar::explorer_id().map(|e| e.hwnd)) {
+                RelayoutStep::Retry(ms) => {
                     log::warn!("explorer's tray window is hung or did not answer: reservations wait, retrying in {ms} ms");
                     arm_relayout(self.hwnd, ms);
                 }
-                None => log::warn!(
-                    "explorer still does not answer: no more retries; waiting for ABN_POSCHANGED, TaskbarCreated or a work-area change"
+                RelayoutStep::Probe { explorer, generation } => {
+                    if appbar::probe_explorer(explorer, generation) {
+                        log::warn!("explorer still does not answer: no more timed retries; the layout runs when it answers a probe");
+                    } else {
+                        self.relayout.probe_failed();
+                        log::warn!("explorer still does not answer and the probe could not be sent; waiting for ABN_POSCHANGED, TaskbarCreated or a work-area change");
+                    }
+                }
+                RelayoutStep::Wait => log::debug!(
+                    "explorer still does not answer: waiting for the probe, ABN_POSCHANGED, TaskbarCreated or a work-area change"
                 ),
             }
         } else {
@@ -811,12 +826,13 @@ impl App {
         let (tops, bars) = (self.top_bars.len(), self.top_bars.len() + self.docks.len());
         let mut stall = Stall::new(boot.hung);
         if boot.next < tops {
-            stall.run(|| self.layout_top(boot.next));
+            stall.run_for(true, || self.layout_top(boot.next));
         } else if boot.next < bars {
             if boot.next == tops {
                 self.prepare_docks();
             }
-            stall.run(|| self.layout_dock(boot.next - tops));
+            let dock_reserves = placement::reserves(self.settings.dock.space);
+            stall.run_for(dock_reserves, || self.layout_dock(boot.next - tops));
         }
         boot.hung = stall.stalled();
         // This bar is registered with explorer now (`ABM_NEW`): the guard and `WM_ENDSESSION` must know it before the
@@ -1036,13 +1052,22 @@ impl App {
         self.layout_all();
     }
 
+    /// Explorer handled the probe sent after the retries ran out: it answers again, so the bars are laid out. Posted by the
+    /// probe's callback, so this runs on a turn of the loop, never inside that callback.
+    fn on_explorer_answered(&mut self, generation: u64) {
+        if self.relayout.answered(generation) {
+            log::info!("explorer answers again: laying the bars out");
+            arm_relayout(self.hwnd, RELAYOUT_QUIET_MS);
+        }
+    }
+
     /// `TaskbarCreated`. Explorer restarted: it forgot every app bar, so `ABM_NEW` again for all of them, then the same
     /// strips. Any other sender (a rebroadcast, a DPI change): explorer is the same window and process, the registrations
     /// stand and only `SETPOS` is sent again.
     fn on_taskbar_created(&mut self) {
         let explorer = appbar::explorer_id();
         log::info!("TaskbarCreated: explorer is {explorer:?}; the bars register again unless it is the one they registered with");
-        self.relayout.reset(); // a new explorer: the retries start from the short wait again
+        self.relayout.restart(); // a new explorer: the retries start from the short wait again, an old probe is forgotten
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.appbar.taskbar_created(explorer);
         }

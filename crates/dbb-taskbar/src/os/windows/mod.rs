@@ -277,27 +277,46 @@ fn sent_ok(answer: Option<usize>) -> Result<()> {
 /// tray host while it runs, and wait for it without limit. `SHAppBarMessage` stays the fallback when explorer has no
 /// such window, and is used as is whenever `FindWindow` finds explorer's own window (nobody hosts the tray): the restore
 /// path keeps the documented call unless it would reach a host. `None` when the direct send failed (explorer did not
-/// answer in time): that is an error, never an answer.
+/// answer in time), or when explorer has no taskbar window but another window of that class exists (our host:
+/// `SHAppBarMessage` would wait for it without limit): that is an error, never an answer.
 fn app_bar_call(message: u32, data: &mut APPBARDATA) -> Option<usize> {
     // One lookup per call: the same window decides and receives.
     let explorer = wnd::explorer_primary_taskbar();
-    if let Some(explorer) = explorer {
-        if someone_else_hosts_the_tray(explorer) {
-            return appbar_wire::call_without_data(explorer, message, data);
-        }
+    match app_bar_route(explorer, find_tray_window()) {
+        AppBarRoute::Direct(explorer) => appbar_wire::call_without_data(explorer, message, data),
+        AppBarRoute::NoAnswer => None,
+        // SAFETY: `data` outlives the call and `cbSize` is set (and `hWnd` where the message needs it).
+        AppBarRoute::Shell => Some(unsafe { SHAppBarMessage(message, data) }),
     }
-    // SAFETY: `data` outlives the call and `cbSize` is set (and `hWnd` where the message needs it).
-    Some(unsafe { SHAppBarMessage(message, data) })
 }
 
-/// Whether `FindWindow("Shell_TrayWnd")`, which `SHAppBarMessage` uses, finds a window other than `explorer`'s own
-/// taskbar: a tray host (our shell's) registered first.
-fn someone_else_hosts_the_tray(explorer: isize) -> bool {
+/// Where an app bar message goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppBarRoute {
+    /// Straight to explorer's own taskbar window, with a timeout.
+    Direct(isize),
+    /// `SHAppBarMessage`: it reaches explorer's window, or finds none and returns at once.
+    Shell,
+    /// Nobody to ask that would answer: explorer has no taskbar window, and `SHAppBarMessage` would wait on a host.
+    NoAnswer,
+}
+
+/// `explorer`: explorer's own primary taskbar, if it has one. `found`: what `FindWindow("Shell_TrayWnd")`, which
+/// `SHAppBarMessage` uses, finds first.
+fn app_bar_route(explorer: Option<isize>, found: Option<isize>) -> AppBarRoute {
+    match (explorer, found) {
+        (Some(explorer), Some(found)) if found != explorer => AppBarRoute::Direct(explorer), // a tray host in front
+        (Some(_), _) | (None, None) => AppBarRoute::Shell,
+        (None, Some(_)) => AppBarRoute::NoAnswer, // not explorer's (it has none): our host
+    }
+}
+
+/// The window `FindWindow("Shell_TrayWnd")` finds, which `SHAppBarMessage` sends to.
+fn find_tray_window() -> Option<isize> {
     use ::windows::core::w;
     use ::windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     // SAFETY: plain lookup with static strings.
-    let found = unsafe { FindWindowW(w!("Shell_TrayWnd"), ::windows::core::PCWSTR::null()) }.ok().map(|h| h.0 as isize);
-    found.is_some_and(|found| found != explorer)
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), ::windows::core::PCWSTR::null()) }.ok().map(|h| h.0 as isize)
 }
 
 /// Windows version from `RtlGetVersion` (14): independent of the application manifest.
@@ -427,6 +446,19 @@ mod tests {
         // The timeout of `SendMessageTimeoutW` reaches here as `None`; it must not read as "auto-hide off".
         assert_eq!(autohide_of(None), None);
         assert!(sent_ok(None).is_err());
+    }
+
+    #[test]
+    fn app_bar_messages_never_wait_on_a_host_without_a_limit() {
+        // A tray host in front of explorer's own taskbar: direct send with a timeout.
+        assert_eq!(app_bar_route(Some(1), Some(2)), AppBarRoute::Direct(1));
+        // Nobody hosts: the documented call.
+        assert_eq!(app_bar_route(Some(1), Some(1)), AppBarRoute::Shell);
+        assert_eq!(app_bar_route(Some(1), None), AppBarRoute::Shell);
+        // Explorer has no taskbar window and nobody else has one: `SHAppBarMessage` returns at once.
+        assert_eq!(app_bar_route(None, None), AppBarRoute::Shell);
+        // Explorer has none, our host has one: no answer, never a call that waits on the host.
+        assert_eq!(app_bar_route(None, Some(2)), AppBarRoute::NoAnswer);
     }
 
     #[test]

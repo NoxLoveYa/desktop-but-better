@@ -27,14 +27,14 @@ use std::time::Instant;
 use dbb_taskbar::os::windows::appbar_wire::{has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL},
         UI::{
             Shell::{
                 SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE,
                 ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
             },
-            WindowsAndMessaging::{IsHungAppWindow, SetTimer},
+            WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, SetTimer, WM_NULL},
         },
     },
 };
@@ -252,24 +252,92 @@ pub fn gate(explorer_present: bool, hung: bool) -> Option<Placed> {
 /// The waits between the retries of a layout that explorer did not answer, in ms.
 const RELAYOUT_STEPS_MS: [u32; 6] = [1000, 2000, 4000, 8000, 16_000, 30_000];
 
-/// The retry ladder of `App::finish_layout`: 1, 2, 4, 8, 16, 30 s, then none (the next `ABN_POSCHANGED`, `TaskbarCreated` or
-/// work-area change lays out again). Reset by a layout that went through, and by `TaskbarCreated`.
+/// What `App::finish_layout` does after a layout that explorer did not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayoutStep {
+    /// Lay out again after this many ms.
+    Retry(u32),
+    /// The ladder is used up: send [`probe_explorer`] to this window of explorer's, once.
+    Probe { explorer: isize, generation: u64 },
+    /// Nothing more to do now: a probe is out, or explorer has no taskbar window (`TaskbarCreated` comes).
+    Wait,
+}
+
+/// The retry ladder of `App::finish_layout`: 1, 2, 4, 8, 16, 30 s, then one probe: a message sent to explorer's tray window
+/// whose callback ([`probe_explorer`]) runs when explorer handles it, that is, when it answers again. Only one probe is out
+/// at a time. The probe's answer ([`RelayoutBackoff::answered`]) starts the ladder over and asks for a layout. A layout that
+/// went through resets the ladder ([`RelayoutBackoff::reset`]); `TaskbarCreated` also forgets the probe
+/// ([`RelayoutBackoff::restart`]): its window may be gone with the old explorer, and its callback may never run.
 #[derive(Debug, Default)]
 pub struct RelayoutBackoff {
     used: usize,
+    /// A probe is out and has not been answered.
+    probing: bool,
+    /// Changes with every `restart`: an answer of an older probe is ignored.
+    generation: u64,
 }
 
 impl RelayoutBackoff {
-    /// The wait before the next retry, or `None` once the ladder is used up.
-    pub fn next_delay(&mut self) -> Option<u32> {
-        let ms = RELAYOUT_STEPS_MS.get(self.used).copied()?;
-        self.used += 1;
-        Some(ms)
+    /// The next step. `explorer`: explorer's tray window, asked only once the ladder is used up.
+    pub fn next_step(&mut self, explorer: impl FnOnce() -> Option<isize>) -> RelayoutStep {
+        if let Some(ms) = RELAYOUT_STEPS_MS.get(self.used).copied() {
+            self.used += 1;
+            return RelayoutStep::Retry(ms);
+        }
+        if self.probing {
+            return RelayoutStep::Wait;
+        }
+        match explorer() {
+            Some(explorer) => {
+                self.probing = true;
+                RelayoutStep::Probe { explorer, generation: self.generation }
+            }
+            None => RelayoutStep::Wait,
+        }
     }
 
+    /// The probe could not be sent: no callback will come.
+    pub fn probe_failed(&mut self) {
+        self.probing = false;
+    }
+
+    /// The probe of `generation` was answered (explorer handled the message). `true` when it is the one that is out: the
+    /// ladder starts over and the caller lays out again.
+    pub fn answered(&mut self, generation: u64) -> bool {
+        if !self.probing || generation != self.generation {
+            return false;
+        }
+        self.probing = false;
+        self.used = 0;
+        true
+    }
+
+    /// A layout went through.
     pub fn reset(&mut self) {
         self.used = 0;
     }
+
+    /// A new explorer (`TaskbarCreated`): the ladder starts over and the probe of the old one is forgotten.
+    pub fn restart(&mut self) {
+        self.used = 0;
+        self.probing = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+/// Sends `WM_NULL` to `explorer`'s tray window, asynchronously: the call returns at once, and `generation` comes back as
+/// [`crate::msgs::post_explorer_answered`] when explorer handles the message (the callback runs on this thread, from the
+/// message loop's own calls; it only posts). `false` when the send failed.
+pub fn probe_explorer(explorer: isize, generation: u64) -> bool {
+    // SAFETY: a plain call on a window handle; `probe_answered` is an `extern "system"` function that never unwinds.
+    unsafe {
+        SendMessageCallbackW(HWND(explorer as *mut _), WM_NULL, WPARAM(0), LPARAM(0), Some(probe_answered), generation as usize)
+    }
+    .is_ok()
+}
+
+unsafe extern "system" fn probe_answered(_hwnd: HWND, _msg: u32, generation: usize, _result: LRESULT) {
+    crate::msgs::post_explorer_answered(generation as u64);
 }
 
 /// One layout pass over the bars: after a bar that explorer did not answer, the others skip their explorer calls.
@@ -285,6 +353,16 @@ impl Stall {
     pub fn run(&mut self, layout: impl FnOnce() -> bool) {
         if !self.0 {
             self.0 = layout();
+        }
+    }
+
+    /// [`Stall::run`] for a bar that `reserves`. A bar that does not (an overlay or auto-hide dock) never needs explorer's
+    /// answer: it is always laid out and drawn, stalled or not, and only adds to the stall when it asks for a retry.
+    pub fn run_for(&mut self, reserves: bool, layout: impl FnOnce() -> bool) {
+        if reserves {
+            self.run(layout);
+        } else if layout() {
+            self.0 = true;
         }
     }
 
@@ -601,14 +679,63 @@ mod tests {
 
     #[test]
     fn the_relayout_retry_backs_off_then_stops_and_a_success_starts_it_over() {
+        use RelayoutStep::{Probe, Retry, Wait};
         let mut b = RelayoutBackoff::default();
-        let waits: Vec<_> = std::iter::from_fn(|| b.next_delay()).collect();
-        assert_eq!(waits, [1000, 2000, 4000, 8000, 16_000, 30_000]);
-        assert_eq!(b.next_delay(), None, "stopped: the next trigger lays out again");
-        assert_eq!(b.next_delay(), None);
+        let hwnd = || Some(0x40);
+        for ms in [1000, 2000, 4000, 8000, 16_000, 30_000] {
+            assert_eq!(b.next_step(|| panic!("explorer is not looked up while the ladder runs")), Retry(ms));
+        }
+        assert_eq!(b.next_step(hwnd), Probe { explorer: 0x40, generation: 0 }, "used up: one probe");
+        assert_eq!(b.next_step(|| panic!("one probe at a time")), Wait);
+        assert_eq!(b.next_step(hwnd), Wait);
         b.reset();
-        assert_eq!(b.next_delay(), Some(1000));
-        assert_eq!(b.next_delay(), Some(2000));
+        assert_eq!(b.next_step(hwnd), Retry(1000));
+        assert_eq!(b.next_step(hwnd), Retry(2000));
+    }
+
+    #[test]
+    fn the_probe_is_armed_once_and_its_answer_starts_the_ladder_over() {
+        use RelayoutStep::{Probe, Retry, Wait};
+        let mut b = RelayoutBackoff::default();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        // Explorer has no taskbar window: `TaskbarCreated` covers it, nothing is sent or remembered.
+        assert_eq!(b.next_step(|| None), Wait);
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+        assert_eq!(b.next_step(|| Some(7)), Wait);
+        // An answer that is not for the probe that is out changes nothing.
+        assert!(!b.answered(5));
+        assert_eq!(b.next_step(|| Some(7)), Wait);
+        // Explorer recovered: relayout, ladder reset.
+        assert!(b.answered(0));
+        assert!(!b.answered(0), "an answer counts once");
+        assert_eq!(b.next_step(|| None), Retry(1000));
+        // A later pass that stalls runs the ladder down and probes again.
+        for _ in 1..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+    }
+
+    #[test]
+    fn a_new_explorer_forgets_the_probe_and_ignores_its_late_answer() {
+        use RelayoutStep::{Probe, Retry};
+        let mut b = RelayoutBackoff::default();
+        for _ in 0..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
+        b.restart();
+        assert!(!b.answered(0), "the old explorer's probe");
+        assert_eq!(b.next_step(|| None), Retry(1000));
+        for _ in 1..RELAYOUT_STEPS_MS.len() {
+            b.next_step(|| None);
+        }
+        assert_eq!(b.next_step(|| Some(9)), Probe { explorer: 9, generation: 1 });
+        // A failed send leaves no probe out: the next stall sends again.
+        b.probe_failed();
+        assert_eq!(b.next_step(|| Some(9)), Probe { explorer: 9, generation: 1 });
     }
 
     #[test]
@@ -642,6 +769,37 @@ mod tests {
             false
         });
         assert_eq!((calls, resumed.stalled()), (0, true));
+    }
+
+    #[test]
+    fn a_bar_that_does_not_reserve_is_laid_out_even_when_the_pass_stalled() {
+        let mut calls = Vec::new();
+        let mut stall = Stall::default();
+        // (reserves, explorer answered)
+        for (i, (reserves, answers)) in [(true, false), (false, true), (true, true), (false, true)].into_iter().enumerate() {
+            stall.run_for(reserves, || {
+                calls.push(i);
+                !answers
+            });
+        }
+        assert_eq!(calls, [0, 1, 3], "the reserving bar after the stall waits; the overlay docks are drawn");
+        assert!(stall.stalled());
+
+        // A bar that does not reserve does not stall the others, and a resumed stall still lets it through.
+        let mut calls = 0;
+        let mut stall = Stall::new(true);
+        stall.run_for(false, || {
+            calls += 1;
+            false
+        });
+        assert_eq!((calls, stall.stalled()), (1, true));
+        let mut free = Stall::default();
+        free.run_for(false, || false);
+        free.run_for(true, || {
+            calls += 1;
+            false
+        });
+        assert_eq!((calls, free.stalled()), (2, false));
     }
 
     #[test]

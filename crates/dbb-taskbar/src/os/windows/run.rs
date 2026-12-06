@@ -90,7 +90,17 @@ enum StartResult {
     Started(Effects),
     /// Explorer has no taskbar yet: wait for `TaskbarCreated` or a shown taskbar window.
     NoTaskbar,
+    /// A taskbar exists but explorer did not answer `ABM_GETSTATE`: retry on the next natural event.
+    NoAnswer,
     AnotherInstance,
+}
+
+/// While the guard has not started: does `ev` retry the start? `TaskbarCreated`, a shown taskbar window and a display
+/// change always do (explorer came up); after a start that got no answer (`unanswered`), a settings change or a resume
+/// does too. Never a timer.
+fn retries_start(ev: Event, unanswered: bool) -> bool {
+    matches!(ev, Event::TaskbarCreated | Event::Show | Event::Rediscover | Event::DisplayChange)
+        || (unanswered && matches!(ev, Event::SettingChange | Event::Resume))
 }
 
 struct Ctx {
@@ -130,6 +140,8 @@ struct Ctx {
     retired: bool,
     /// The restore ran (or another path did it): never twice.
     taskbar_restored: bool,
+    /// The last start found a taskbar that did not answer `ABM_GETSTATE`.
+    start_unanswered: bool,
     /// How long `shutdown` lets the UI leave on its own before it is terminated (`DBB_QUIT_ALL`: it is leaving).
     ui_grace_ms: u32,
     closed: bool,
@@ -162,6 +174,7 @@ impl Ctx {
             hotkey: false,
             retired: false,
             taskbar_restored: false,
+            start_unanswered: false,
             ui_grace_ms: 0,
             closed: false,
         }
@@ -558,6 +571,11 @@ impl Ctx {
                 log::info!("explorer has no taskbar yet; waiting for TaskbarCreated");
                 self.resync();
             }
+            StartResult::NoAnswer => {
+                self.start_unanswered = true;
+                log::warn!("explorer did not answer ABM_GETSTATE; retrying on the next TaskbarCreated, show, display, settings or resume event");
+                self.resync();
+            }
             StartResult::AnotherInstance => return Err(Error::AlreadyRunning),
         }
         Ok(())
@@ -582,6 +600,7 @@ impl Ctx {
                 StartResult::Started(fx)
             }
             Started::NoTaskbar => StartResult::NoTaskbar,
+            Started::NoAnswer => StartResult::NoAnswer,
             Started::AnotherInstance => StartResult::AnotherInstance,
         })
     }
@@ -626,10 +645,15 @@ impl Ctx {
             }
             None => {
                 // Waiting for explorer (start-up found no taskbar): any sign of a taskbar retries the start.
-                if matches!(ev, Event::TaskbarCreated | Event::Show | Event::Rediscover | Event::DisplayChange) {
+                if retries_start(ev, self.start_unanswered) {
+                    self.start_unanswered = false;
                     match self.try_start() {
                         Ok(StartResult::Started(fx)) => self.apply(fx, now),
                         Ok(StartResult::NoTaskbar) => {}
+                        Ok(StartResult::NoAnswer) => {
+                            log::warn!("start: ABM_GETSTATE still unanswered; waiting for the next event");
+                            self.start_unanswered = true;
+                        }
                         Ok(StartResult::AnotherInstance) => {
                             log::error!("another instance is running; exiting");
                             set_exit_error(Error::AlreadyRunning);
@@ -1220,6 +1244,17 @@ mod tests {
         assert_eq!(events::WM_HOTKEY, w32::WM_HOTKEY);
         assert_eq!(events::WM_APP, w32::WM_APP);
         assert_eq!(events::PBT_APMRESUMEAUTOMATIC, w32::PBT_APMRESUMEAUTOMATIC as usize);
+    }
+
+    #[test]
+    fn an_unanswered_start_retries_on_settings_and_resume_but_a_plain_wait_does_not() {
+        for ev in [Event::TaskbarCreated, Event::Show, Event::Rediscover, Event::DisplayChange] {
+            assert!(retries_start(ev, false) && retries_start(ev, true), "{ev:?}");
+        }
+        assert!(!retries_start(Event::SettingChange, false) && !retries_start(Event::Resume, false));
+        assert!(retries_start(Event::SettingChange, true) && retries_start(Event::Resume, true));
+        // Never the timer.
+        assert!(!retries_start(Event::Timer, true));
     }
 
     #[test]

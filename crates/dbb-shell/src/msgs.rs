@@ -58,6 +58,9 @@ pub const WM_APP_TRAY: u32 = WM_APP + 19;
 /// The tray host's thread made its window or ended (`tray::host::EV_READY`, `EV_ENDED`): `wParam` = the host's generation,
 /// `lParam` = the event. Never coalesced: each one moves the lifecycle on.
 pub const WM_APP_TRAY_HOST: u32 = WM_APP + 20;
+/// Explorer handled the probe sent after the layout retries ran out (`appbar::probe_explorer`): it answers again. `wParam` =
+/// the probe's generation. Never coalesced.
+pub const WM_APP_EXPLORER_ANSWERED: u32 = WM_APP + 21;
 
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
@@ -243,6 +246,12 @@ pub fn post_boot() {
     post(WM_APP_BOOT, 0, 0);
 }
 
+/// The probe's callback runs inside the message loop's own calls on this thread: it only posts, the layout runs on a later
+/// turn ([`WM_APP_EXPLORER_ANSWERED`]).
+pub fn post_explorer_answered(generation: u64) {
+    post(WM_APP_EXPLORER_ANSWERED, generation as usize, 0);
+}
+
 pub fn post_taskbar_created() {
     post(WM_APP_TASKBAR, 0, 0);
 }
@@ -382,6 +391,7 @@ mod tests {
             WM_APP_FOREGROUND,
             WM_APP_TRAY,
             WM_APP_TRAY_HOST,
+            WM_APP_EXPLORER_ANSWERED,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));
