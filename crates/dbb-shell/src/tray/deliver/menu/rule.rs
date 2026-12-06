@@ -1,6 +1,8 @@
 //! The decisions of the menu watch, pure: is this window an app's tray menu on the wrong monitor, and where does it go.
 
-use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
 
 /// `(left, top, right, bottom)` in physical screen pixels.
 pub(super) type Rect = (i32, i32, i32, i32);
@@ -20,12 +22,16 @@ pub(super) struct Screen {
 /// The window class of a Win32 menu.
 const MENU_CLASS: &str = "#32768";
 
-/// Does a window look like a menu: the class `#32768` (a classic menu), or a popup without a caption (the custom menus of
-/// apps: Logitech G HUB's `WinUIDesktopWin32WindowClass` window is one of those, by its style, not by its class). A
-/// window with a caption is the app's own window and never moves, whatever its size. `style`: `GWL_STYLE`.
-pub(super) fn looks_like_menu(class: &str, style: u32) -> bool {
+/// Does a window look like a menu: the class `#32768` (a classic menu), or a window without a caption that is a popup or
+/// a topmost tool window (the custom menus of apps). Logitech G HUB's menu is the second kind: a
+/// `WinUIDesktopWin32WindowClass` window with style 0x04030000 (no `WS_POPUP`, no caption) and ex style 0x88
+/// (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW`), read live on 2026-12-06. A window with a caption is the app's own window and never
+/// moves, whatever its size. `style`: `GWL_STYLE`; `ex_style`: `GWL_EXSTYLE`.
+pub(super) fn looks_like_menu(class: &str, style: u32, ex_style: u32) -> bool {
     let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
-    class == MENU_CLASS || (style & WS_POPUP.0 != 0 && !captioned)
+    let topmost_tool =
+        ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) == WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0;
+    class == MENU_CLASS || (!captioned && (style & WS_POPUP.0 != 0 || topmost_tool))
 }
 
 /// One window that was shown or moved, as the watch reads it.

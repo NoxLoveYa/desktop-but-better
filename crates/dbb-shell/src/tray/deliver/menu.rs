@@ -34,8 +34,8 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsWindowVisible, KillTimer, SetTimer, SetWindowPos, CHILDID_SELF,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GA_PARENT, GWL_STYLE, OBJID_WINDOW,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GA_PARENT, GWL_EXSTYLE, GWL_STYLE,
+    OBJID_WINDOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
     WINEVENT_OUTOFCONTEXT,
 };
 
@@ -258,8 +258,10 @@ fn window_event(watch: &mut Watch, h: HWND) -> bool {
     let rect = rect_of(r);
     // SAFETY: a plain read on a handle that may be stale (it then answers 0).
     let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
+    // SAFETY: as above.
+    let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
     let seen = Seen {
-        menu_like: looks_like_menu(&class_name(key), style),
+        menu_like: looks_like_menu(&class_name(key), style, ex_style),
         rect,
         // SAFETY: a plain call with a handle by value.
         monitor: unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize,

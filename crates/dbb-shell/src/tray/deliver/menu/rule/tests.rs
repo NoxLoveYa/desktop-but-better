@@ -31,19 +31,33 @@ const OVERLAPPED: u32 = 0x00CF_0000;
 #[test]
 fn a_window_looks_like_a_menu_by_its_class_or_by_being_a_popup_without_a_caption() {
     // The classic menu window.
-    assert!(looks_like_menu("#32768", 0));
-    // G HUB's menu: a WinUI desktop window that is a popup with no caption.
-    assert!(looks_like_menu("WinUIDesktopWin32WindowClass", POPUP));
+    assert!(looks_like_menu("#32768", 0, 0));
+    // A popup with no caption.
+    assert!(looks_like_menu("WinUIDesktopWin32WindowClass", POPUP, 0));
     assert!(
-        looks_like_menu("Anything", POPUP | 0x0080_0000),
+        looks_like_menu("Anything", POPUP | 0x0080_0000, 0),
         "a thin border only"
     );
-    // The app's own window: a caption, or not a popup.
-    assert!(!looks_like_menu("WinUIDesktopWin32WindowClass", OVERLAPPED));
-    assert!(!looks_like_menu("Anything", POPUP | CAPTION));
+    // G HUB's menu as read live: no popup, no caption, a topmost tool window.
+    assert!(looks_like_menu(
+        "WinUIDesktopWin32WindowClass",
+        0x0403_0000,
+        0x88
+    ));
+    // The app's own window: a caption, or neither a popup nor a topmost tool window.
+    assert!(!looks_like_menu(
+        "WinUIDesktopWin32WindowClass",
+        OVERLAPPED,
+        0x88
+    ));
+    assert!(!looks_like_menu("Anything", POPUP | CAPTION, 0));
     assert!(
-        !looks_like_menu("Anything", 0x1000_0000),
+        !looks_like_menu("Anything", 0x1000_0000, 0),
         "a child-less, non-popup style"
+    );
+    assert!(
+        !looks_like_menu("Anything", 0x0403_0000, 0x80),
+        "a tool window that is not topmost"
     );
 }
 
