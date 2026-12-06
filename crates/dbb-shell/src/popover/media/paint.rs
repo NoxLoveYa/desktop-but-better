@@ -84,7 +84,11 @@ pub(super) fn centred(origin: [f32; 2], c: [f32; 2], w: f32, h: f32) -> RectF {
 impl Media {
     pub(super) fn paint_all(&mut self, win: &mut GlassWindow, glass: RectF, look: &Look) {
         win.set_glass(0, glass, px(style::RADIUS, self.dpi) as f32);
-        let Some(snap) = self.snap.take() else { return };
+        // The snapshot stays in `self`: `enabled`, `present`, `plated` and `shown_ticks` read it while the parts are
+        // drawn (without it the plates, the seek band and the glyph colours see an empty popover).
+        let Some(snap) = self.snap.clone() else {
+            return;
+        };
         // `accent.highlights`: the plate under the lit control is the accent, as in the menus.
         let pal = style::menu_palette(look, &self.hc, crate::accent::highlight());
         let ink = Ink {
@@ -103,47 +107,48 @@ impl Media {
         self.paint_separators(win, ink);
         self.paint_others(win, ink, &snap);
         self.paint_open(win, ink, &snap);
-        self.snap = Some(snap);
     }
 
     /// The plate under the hovered (or focused) control, stronger while the button is down on it, easing in when it
     /// arrives (`ease`); and the play button's resting plate while nothing lights it.
     fn paint_plate(&self, win: &mut GlassWindow, ink: Ink) {
-        let rect = ink.plated.and_then(|t| Some((t, self.layout.rect(t)?)));
-        match rect {
-            Some((t, r)) => {
-                let colour = ink.pal.plate_of(self.pressed == Some(t));
+        let (lit, rest) = self.plate_quads(ink);
+        match lit {
+            Some(quad) => win.set_quad(Q_PLATE, quad),
+            None => win.clear_quad(Q_PLATE),
+        }
+        match rest {
+            Some(quad) => win.set_quad(Q_REST, quad),
+            None => win.clear_quad(Q_REST),
+        }
+    }
+
+    /// The two plates (window pixels): the one under the lit control, and the play button's resting plate.
+    pub(super) fn plate_quads(&self, ink: Ink) -> (Option<QuadSpec>, Option<QuadSpec>) {
+        let lit = ink
+            .plated
+            .and_then(|t| Some((t, self.layout.rect(t)?)))
+            .map(|(t, r)| {
                 let now = (self.hooks.now)().ms;
                 let opacity = match self.fade {
                     Some(f) if f.target == t && self.pressed != Some(t) => f.opacity(now),
                     _ => 1.0,
                 };
-                let mut quad = solid(
-                    Z_PLATE,
-                    ink.at(r),
-                    self.layout.plate_radius(t, self.dpi),
-                    colour,
-                    None,
-                );
+                let radius = self.layout.plate_radius(t, self.dpi);
+                let colour = ink.pal.plate_of(self.pressed == Some(t));
+                let mut quad = solid(Z_PLATE, ink.at(r), radius, colour, None);
                 quad.opacity = opacity;
-                win.set_quad(Q_PLATE, quad);
-            }
-            None => win.clear_quad(Q_PLATE),
-        }
-        let rest = self.enabled(Target::Play) && ink.plated != Some(Target::Play);
-        match self.layout.rect(Target::Play).filter(|_| rest) {
-            Some(r) => win.set_quad(
-                Q_REST,
-                solid(
-                    Z_PLATE,
-                    ink.at(r),
-                    self.layout.plate_radius(Target::Play, self.dpi),
-                    faded(ink.pal.text, REST_PLATE),
-                    None,
-                ),
-            ),
-            None => win.clear_quad(Q_REST),
-        }
+                quad
+            });
+        let rest = (self.enabled(Target::Play) && ink.plated != Some(Target::Play))
+            .then(|| self.layout.rect(Target::Play))
+            .flatten()
+            .map(|r| {
+                let radius = self.layout.plate_radius(Target::Play, self.dpi);
+                let colour = faded(ink.pal.text, REST_PLATE);
+                solid(Z_PLATE, ink.at(r), radius, colour, None)
+            });
+        (lit, rest)
     }
 
     fn paint_header(&mut self, win: &mut GlassWindow, ink: Ink, snap: &Snap) {
@@ -226,7 +231,7 @@ impl Media {
         );
     }
 
-    /// The seek bar and the times; blank without a timeline that has a length (the row keeps its height).
+    /// The seek bar and the times; blank without a timeline that has a length (the layout leaves no row then).
     fn paint_seek(&mut self, win: &mut GlassWindow, ink: Ink) {
         let Some((t, ticks)) = self.shown_ticks() else {
             for q in [Q_TRACK, Q_FILL, Q_KNOB] {
