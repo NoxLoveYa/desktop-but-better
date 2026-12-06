@@ -148,11 +148,17 @@ pub fn is_opaque(h: isize) -> bool {
 /// is a visible error.
 pub const PLACEHOLDER_SIZE: (i32, i32) = (200, 109);
 
+/// How far the placeholder's size may be from [`PLACEHOLDER_SIZE`]: the same build 26300 reports 200x110 on another
+/// run (seen 2026-12-06, when the white square showed at the top-left corner of the bar), so the size is not exact.
+const PLACEHOLDER_SLACK: i32 = 2;
+
 /// True when `source` (what `DwmQueryThumbnailSourceSize` says) is the placeholder and the window
 /// is not itself about that size (a real 200x109 window reports its own size; a window reports at
 /// most its frame less the invisible resize border, 16 px).
 pub fn is_placeholder(source: (i32, i32), window: Rect) -> bool {
-    source == PLACEHOLDER_SIZE
+    let near = |v: i32, to: i32| (v - to).abs() <= PLACEHOLDER_SLACK;
+    near(source.0, PLACEHOLDER_SIZE.0)
+        && near(source.1, PLACEHOLDER_SIZE.1)
         && ((window.width() - PLACEHOLDER_SIZE.0).abs() > 16
             || (window.height() - PLACEHOLDER_SIZE.1).abs() > 16)
 }
@@ -259,6 +265,9 @@ mod tests {
     fn the_no_preview_placeholder_is_told_from_a_real_window() {
         let tiny = r(0, 0, 16, 16);
         assert!(is_placeholder((200, 109), tiny));
+        // Seen on build 26300 on 2026-12-06: the Tao windows of BetterMic and BetterCam report 200x110.
+        assert!(is_placeholder((200, 110), tiny));
+        assert!(!is_placeholder((200, 113), tiny) && !is_placeholder((197, 109), tiny));
         // Real windows report their own size (less the invisible border).
         assert!(!is_placeholder((2560, 1392), r(-8, -8, 2568, 1400)));
         assert!(!is_placeholder((16, 16), tiny));
