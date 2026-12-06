@@ -22,8 +22,8 @@ use super::forward::{calls, forward, on_copydata, Payload};
 use super::settle;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
-    MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER, TIMER_RAISE,
-    TIMER_RESTART, TIMER_SETTLE, WM_APP_PROCESS_EXIT,
+    MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, SNAPSHOT_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER,
+    TIMER_RAISE, TIMER_RESTART, TIMER_SETTLE, TIMER_SNAPSHOT, WM_APP_PROCESS_EXIT,
 };
 // --- apps that end -------------------------------------------------------------------------------------------------------
 
@@ -195,6 +195,10 @@ pub fn set_window_rect(r: WindowRect) -> bool {
 #[cfg(test)]
 pub(super) const WM_APP_TEST_PANIC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 99;
 
+/// Tests: the end of the start's re-add window, which an isolated host has no broadcast to reach (`restore::run_pending`).
+#[cfg(test)]
+pub(super) const WM_APP_TEST_RESTORE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 98;
+
 pub(super) unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // A panic must not unwind out of a window procedure. The message gets 0 and the host ends (`guarded`).
     guarded("the window procedure", LRESULT(0), || {
@@ -206,6 +210,11 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         #[cfg(test)]
         WM_APP_TEST_PANIC => panic!("a test panic in the window procedure"),
+        #[cfg(test)]
+        WM_APP_TEST_RESTORE => {
+            super::restore::run_pending();
+            LRESULT(0)
+        }
         policy::WM_COPYDATA => on_copydata(wp, lp),
         WM_APP_PROCESS_EXIT => {
             on_process_ended(wp.0 as u32);
@@ -224,6 +233,10 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 TIMER_ORDER => {
                     ORDER_ARMED.store(false, Ordering::Release);
                     crate::tray::save_order();
+                }
+                TIMER_SNAPSHOT => {
+                    SNAPSHOT_ARMED.store(false, Ordering::Release);
+                    crate::tray::saved::save_snapshot();
                 }
                 _ => {}
             }

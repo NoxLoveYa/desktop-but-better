@@ -332,16 +332,17 @@ fn adopt_after_forward(seen: &mut Option<Seen>, forwarded: Option<LRESULT>) -> b
 
 /// The icon came to us at version 0 (explorer got its `NIM_SETVERSION`): `TaskbarCreated` to its own window, once per
 /// process and start, makes the app add the icon again and set its version, with us now that our window is first. Only the
-/// real host (an isolated one never tells anyone).
-fn tell_once(pid: u32, hwnd: isize) {
+/// real host and a test host that restores icons (an isolated one tells no one else). Also used for an icon put back from
+/// the saved list (`restore`).
+pub(super) fn tell_once(pid: u32, hwnd: isize) {
     let msg = super::explorer::taskbar_created();
-    let go = with_state(|s| s.real && msg != 0 && s.reannounced.first(pid)).unwrap_or(false);
+    let go = with_state(|s| s.announce && msg != 0 && s.reannounced.first(pid)).unwrap_or(false);
     if !go {
         return;
     }
     // SAFETY: a post of a registered message to a window of the app; a window that went away fails harmlessly.
     let posted = unsafe { PostMessageW(Some(hwnd_of(hwnd)), msg, WPARAM(0), LPARAM(0)) }.is_ok();
-    log::info!("tray host: TaskbarCreated posted to {hwnd:#x} of pid {pid} (adopted icon, once per process): {posted}");
+    log::info!("tray host: TaskbarCreated posted to {hwnd:#x} of pid {pid} (icon taken without its add, once per process): {posted}");
 }
 
 /// What the app is told. A call on an icon we hold is answered `TRUE` by us: explorer, hidden and not the tray, says `FALSE`

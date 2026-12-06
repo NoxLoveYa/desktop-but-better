@@ -5,6 +5,7 @@
 //! icons.rs   HICON to RGBA, and the picture cache
 //! model.rs   the icons as pure data (table of dbb_win::tray, pictures, processes, the remembered order)
 //! order_file.rs  the file of that order (`tray-order.json`): read once, written when a new icon identity came
+//! saved.rs   the file of the held icons (`tray-icons.json`): what the host puts back at its start (`host::restore`)
 //! deliver.rs what an app is told: the callback messages of a click, hover or key, and their delivery
 //! rects.rs   where the bars draw the icons, for `Shell_NotifyIconGetRect` (answered by the host)
 //! mod.rs     the API of the UI (sync, snapshot), the lifecycle of the host
@@ -27,6 +28,7 @@ mod icons;
 pub mod model;
 mod order_file;
 pub mod rects;
+mod saved;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -120,24 +122,27 @@ fn is_shell_icon_window(h: isize) -> bool {
 /// One parsed call, from a window of process `pid`. Another process than an icon's owner is asked about only when it calls
 /// (the owner may be gone: then it gives the icon up).
 pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    let (applied, dirty) = {
+    let (applied, dirty, saved) = {
         let mut m = model();
         (
             m.apply(p, image, pid, &host::process_alive),
             m.order_dirty(),
+            m.saved_dirty(),
         )
     };
     arm_order_save(dirty);
+    arm_snapshot_save(saved);
     applied
 }
 
 /// The icon of an adoptable `NIM_MODIFY` that explorer holds, taken as an add (from a window of process `pid`).
 pub(crate) fn adopt(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    let (applied, dirty) = {
+    let (applied, dirty, saved) = {
         let mut m = model();
-        (m.adopt(p, image, pid), m.order_dirty())
+        (m.adopt(p, image, pid), m.order_dirty(), m.saved_dirty())
     };
     arm_order_save(dirty);
+    arm_snapshot_save(saved);
     applied
 }
 
@@ -146,6 +151,13 @@ pub(crate) fn adopt(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied 
 fn arm_order_save(dirty: bool) {
     if dirty {
         host::arm_order_save();
+    }
+}
+
+/// What the restore needs of the held icons changed: the icons file is written a moment later (the same kind of timer).
+fn arm_snapshot_save(dirty: bool) {
+    if dirty {
+        host::arm_snapshot_save();
     }
 }
 
@@ -165,7 +177,12 @@ pub(crate) fn holds_pid(pid: u32) -> bool {
 
 /// The process `pid` ended. `true` when the visible list changed.
 pub(crate) fn remove_pid(pid: u32) -> bool {
-    model().remove_pid(pid)
+    let (changed, saved) = {
+        let mut m = model();
+        (m.remove_pid(pid), m.saved_dirty())
+    };
+    arm_snapshot_save(saved);
+    changed
 }
 
 /// The host ended: no icon is held any more. The UI is told (the chevron goes).

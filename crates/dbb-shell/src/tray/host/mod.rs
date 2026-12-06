@@ -51,12 +51,14 @@
 //! * `steps`: the sequence of a host's life (pure, tested with a fake), the raise limiter and the broadcast gate.
 //! * `win32`: the steps with Win32 calls (class, window, hook, destroy). `explorer`: explorer's window, the z-order and the
 //!   `TaskbarCreated` broadcast. `settle`: the broadcast with our window first and the watch of the re-add window after it.
+//! * `restore`: the saved icons put back once per start, when the re-add window is over (apps that ignore `TaskbarCreated`).
 //! * `forward`: the calls handed on to explorer and the `WM_COPYDATA` of the apps. `messages`: the process waits and the
 //!   window procedure.
 
 mod explorer;
 mod forward;
 mod messages;
+mod restore;
 mod settle;
 mod steps;
 mod taskbar_pos;
@@ -119,9 +121,13 @@ const TIMER_SETTLE: usize = 2;
 const TIMER_RESTART: usize = 4;
 /// The write of the remembered icon order (`tray::save_order`), one shot.
 const TIMER_ORDER: usize = 8;
+/// The write of the held icons (`tray::saved::save_snapshot`), one shot.
+const TIMER_SNAPSHOT: usize = 16;
 /// A new icon identity is written this long after the first of a burst: the apps that add together (after a restart of the
 /// host, all of them) go in one write.
 const ORDER_SAVE_DELAY_MS: u32 = 2000;
+/// The same for the icons file: a change the restore needs is written this long after the first of a burst.
+const SNAPSHOT_SAVE_DELAY_MS: u32 = 3000;
 /// Posted to our window by the wait of a process that ended: `wParam` = its pid. (Any process can post it too: it is only
 /// believed when the process handle is signalled.)
 const WM_APP_PROCESS_EXIT: u32 = WM_APP + 1;
@@ -138,6 +144,8 @@ static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 static RAISE_ARMED: AtomicBool = AtomicBool::new(false);
 /// The one-shot timer of the order file's write is armed.
 static ORDER_ARMED: AtomicBool = AtomicBool::new(false);
+/// The one-shot timer of the icons file's write is armed.
+static SNAPSHOT_ARMED: AtomicBool = AtomicBool::new(false);
 /// The id of the registered message `TaskbarCreated` (0 until the first host is made).
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 /// The host's thread (0 when none), for a panic caught on another thread (the process wait's callback): it ends the loop.
@@ -146,10 +154,20 @@ static HOST_TID: AtomicU32 = AtomicU32::new(0);
 /// Arms the one-shot timer that writes the icon order file ([`ORDER_SAVE_DELAY_MS`] later), unless it is armed already. Called
 /// on the host's thread, which owns the window (a timer can only be set from it).
 pub(crate) fn arm_order_save() {
+    arm_once(&ORDER_ARMED, TIMER_ORDER, ORDER_SAVE_DELAY_MS);
+}
+
+/// Arms the one-shot timer that writes the icons file ([`SNAPSHOT_SAVE_DELAY_MS`] later), unless it is armed already. Called on
+/// the host's thread, like [`arm_order_save`].
+pub(crate) fn arm_snapshot_save() {
+    arm_once(&SNAPSHOT_ARMED, TIMER_SNAPSHOT, SNAPSHOT_SAVE_DELAY_MS);
+}
+
+fn arm_once(armed: &AtomicBool, timer: usize, delay_ms: u32) {
     let ours = HOST_HWND.load(Ordering::Acquire);
-    if ours != 0 && !ORDER_ARMED.swap(true, Ordering::AcqRel) {
+    if ours != 0 && !armed.swap(true, Ordering::AcqRel) {
         // SAFETY: a timer of our own window, set on the thread that owns it.
-        unsafe { SetTimer(Some(hwnd_of(ours)), TIMER_ORDER, ORDER_SAVE_DELAY_MS, None) };
+        unsafe { SetTimer(Some(hwnd_of(ours)), timer, delay_ms, None) };
     }
 }
 
@@ -233,6 +251,9 @@ pub struct Options {
     pub isolated_class: Option<String>,
     /// Tests: an isolated host forwards to this window instead of explorer's.
     pub forward_to: Option<isize>,
+    /// Tests: an isolated host with `forward_to` puts these icons back when `restore::run_pending` runs (a real host reads
+    /// the icons file; an isolated one never does).
+    pub restore: Option<dbb_win::tray::saved::SavedSet>,
 }
 
 /// What the host's thread counts, for the log when it stops and for the owner's measurements (`DBB_TRACE` shows the hook's
@@ -397,6 +418,13 @@ struct State {
     fixed_target: Option<isize>,
     /// The real host (not isolated): it raises its window and broadcasts.
     real: bool,
+    /// The icons of the last run still to be put back, once, when the start's re-add window is over (`restore::run_pending`);
+    /// `None` once done, after an explorer restart (every app adds its icon again by itself then), and in a host that has
+    /// nothing to ask.
+    restore: Option<dbb_win::tray::saved::SavedSet>,
+    /// The host tells apps `TaskbarCreated` for an icon it took without their add (`forward::tell_once`): the real host, and
+    /// a test host that restores.
+    announce: bool,
     /// The processes the broadcast leaves out.
     skip: Vec<u32>,
     /// The system asked whether the session may end (`WM_QUERYENDSESSION`): a `WM_ENDSESSION` after it is the system's.

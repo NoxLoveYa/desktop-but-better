@@ -92,10 +92,14 @@ pub(super) fn on_timer() {
             // SAFETY: as in `broadcast`.
             unsafe { SetTimer(Some(hwnd_of(ours)), TIMER_SETTLE, gap, None) };
         }
-        None => log::info!(
-            "tray host: broadcast settled after {} ms: {} icons held, {retries} rebroadcast(s) in this start",
-            SETTLE_CHECKS_MS[step],
-            held()
-        ),
+        None => {
+            log::info!(
+                "tray host: broadcast settled after {} ms: {} icons held, {retries} rebroadcast(s) in this start",
+                SETTLE_CHECKS_MS[step],
+                held()
+            );
+            // Apps that did not answer `TaskbarCreated` are still in explorer's tray only: the saved icons are put back, once.
+            super::restore::run_pending();
+        }
     }
 }
