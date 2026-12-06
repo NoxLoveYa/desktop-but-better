@@ -6,6 +6,7 @@
 //! [`left_of`] (where the label goes) is pure; the rest is the control's messages.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use windows::{
     core::PWSTR,
@@ -242,17 +243,70 @@ pub fn show(owner: HWND, text: &str, cx: i32, y: i32, min_x: i32, max_x: i32, dp
     let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let info = tool(owner, Some(&mut wide));
     let at = &info as *const _ as isize;
+    let mut marks = Marks::new();
     // SAFETY: plain messages to our own control; `info` and `wide` outlive the calls, and the control copies the text.
     unsafe {
         SendMessageW(hwnd, TTM_SETTOOLINFOW, None, Some(LPARAM(at)));
+        marks.mark("set text");
         let w = bubble_width(hwnd, &wide, dpi);
+        marks.mark("measure");
         let x = left_of(cx, w, min_x, max_x);
         // `MAKELONG(x, y)`: two signed 16-bit words, negative on a monitor left of or above the primary.
         let pos = (i32::from(y as i16) << 16 | (x as i16 as u16 as i32)) as isize;
         SendMessageW(hwnd, TTM_TRACKPOSITION, None, Some(LPARAM(pos)));
+        marks.mark("track position");
         SendMessageW(hwnd, TTM_TRACKACTIVATE, Some(WPARAM(1)), Some(LPARAM(at)));
+        marks.mark("track activate");
     }
+    marks.end("show");
     SHOWN.with(|s| s.set(true));
+}
+
+/// A tip that took this long to show or hide gets its steps in the log ([`Marks::end`]).
+const SLOW_TIP: Duration = Duration::from_millis(20);
+
+/// The time of one `show` or `hide` split by the control's messages: the version 5 control fades a tip in with a blocking
+/// animation (suspected, not confirmed: the marks of the next live run name the step that holds the UI thread).
+struct Marks {
+    started: Instant,
+    last: Instant,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl Marks {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            last: now,
+            steps: Vec::with_capacity(4),
+        }
+    }
+
+    /// The time since the previous mark belongs to `name`.
+    fn mark(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.steps
+            .push((name, now.saturating_duration_since(self.last)));
+        self.last = now;
+    }
+
+    /// One warning with the steps when the whole took [`SLOW_TIP`] or more.
+    fn end(&self, what: &str) {
+        let total = self.started.elapsed();
+        if total >= SLOW_TIP {
+            let steps: Vec<String> = self
+                .steps
+                .iter()
+                .map(|(n, d)| format!("{n} {:.1} ms", d.as_secs_f64() * 1000.0))
+                .collect();
+            log::warn!(
+                "top bar tip: {what} took {} ms: {}",
+                total.as_millis(),
+                steps.join(", ")
+            );
+        }
+    }
 }
 
 /// Takes the tip down, if one is shown. `owner`: the app window.
@@ -265,6 +319,7 @@ pub fn hide(owner: HWND) {
         return;
     }
     let info = tool(owner, None);
+    let mut marks = Marks::new();
     // SAFETY: a plain message to our own control; `info` outlives the call.
     unsafe {
         SendMessageW(
@@ -274,6 +329,8 @@ pub fn hide(owner: HWND) {
             Some(LPARAM(&info as *const _ as isize)),
         );
     }
+    marks.mark("track deactivate");
+    marks.end("hide");
 }
 
 #[cfg(test)]

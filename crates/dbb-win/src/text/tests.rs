@@ -35,6 +35,93 @@ fn text_becomes_white_with_coverage_alpha() {
     assert!(!img.truncated && img.shadow.is_none());
 }
 
+/// Every line the next test draws: three weights, a limit, a shadow.
+fn kept_font_cases() -> Vec<(&'static str, TextStyle)> {
+    vec![
+        ("dbb", TextStyle::new(12, Weight::Bold)),
+        ("Discord", TextStyle::semibold(13)),
+        ("IamSwan - Discord", TextStyle::regular(11)),
+        (SAMPLE, TextStyle::regular(13).with_max_width(120)),
+        (
+            "Terminal",
+            TextStyle::semibold(14).with_shadow(Shadow {
+                offset: [0, 1],
+                blur: 3,
+            }),
+        ),
+    ]
+}
+
+/// The pixels, size and shadow pixels of one line.
+type Drawn = (Vec<u8>, [u32; 2], Option<Vec<u8>>);
+
+fn draw_all() -> Vec<Drawn> {
+    kept_font_cases()
+        .into_iter()
+        .map(|(text, style)| {
+            let img = rasterize(text, style).unwrap();
+            (img.rgba, img.size, img.shadow.map(|s| s.rgba))
+        })
+        .collect()
+}
+
+/// A font and its DC are kept between calls: a line drawn from the kept ones, after other sizes made the cache evict
+/// and make them again, is the same pixel for pixel.
+#[test]
+fn a_kept_font_draws_what_a_new_one_draws() {
+    let first = draw_all();
+    assert_eq!(draw_all(), first, "the same fonts again, kept");
+    // More sizes than the cache keeps: every font above is deleted and made again.
+    for px in 20..40 {
+        measure("0123456789", TextStyle::regular(px)).unwrap();
+        rasterize("0123456789", TextStyle::semibold(px)).unwrap();
+    }
+    assert_eq!(draw_all(), first, "the fonts made again");
+    let (fonts, _) = gdi::lock().sizes();
+    assert!(fonts <= 8, "{fonts} fonts kept");
+}
+
+/// What `measure` remembers is what it finds, per font and per limit, and the memo does not grow without bound.
+#[test]
+fn a_remembered_measure_is_the_measure() {
+    let style = TextStyle::regular(13);
+    let natural = measure(SAMPLE, style).unwrap();
+    assert_eq!(measure(SAMPLE, style).unwrap(), natural);
+    let cut = measure(SAMPLE, style.with_max_width(90)).unwrap();
+    assert!(cut.truncated && cut.size[0] < natural.size[0]);
+    assert_eq!(measure(SAMPLE, style.with_max_width(90)).unwrap(), cut);
+    assert_ne!(measure(SAMPLE, TextStyle::regular(16)).unwrap(), natural);
+    assert_ne!(
+        measure("short", style).unwrap(),
+        natural,
+        "another line, another size"
+    );
+    // A shadow does not change the size of the text image.
+    let shadowed = style.with_shadow(Shadow {
+        offset: [1, 1],
+        blur: 2,
+    });
+    assert_eq!(measure(SAMPLE, shadowed).unwrap(), natural);
+    // Errors are not remembered as sizes.
+    assert_eq!(measure("", style).err(), Some(TextError::Empty));
+    assert_eq!(measure("", style).err(), Some(TextError::Empty));
+
+    for i in 0..700 {
+        let line = format!("line {i}");
+        assert_eq!(
+            measure(&line, style).unwrap(),
+            measure(&line, style).unwrap()
+        );
+    }
+    let (_, measures) = gdi::lock().sizes();
+    assert!(measures <= 512, "{measures} measures kept");
+    assert_eq!(
+        measure(SAMPLE, style).unwrap(),
+        natural,
+        "after the memo was emptied"
+    );
+}
+
 #[test]
 fn bigger_text_is_bigger_and_nothing_gives_nothing() {
     let small = rasterize("Layers demo", 12).unwrap();

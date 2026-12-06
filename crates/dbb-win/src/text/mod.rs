@@ -75,7 +75,7 @@ pub enum Face {
 }
 
 /// The weight of a label's font.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
     /// Regular (400): window titles, the clock, dock labels, secondary text.
     Regular,
@@ -300,13 +300,19 @@ impl std::error::Error for TextError {}
 /// shadow is not part of it.
 pub fn measure(text: &str, style: impl Into<TextStyle>) -> Result<TextMetrics, TextError> {
     let style = style.into();
-    let ctx = Context::new(&style)?;
+    let state = gdi::lock();
+    if let Some(known) = state.measure_of(text, &style) {
+        return Ok(known);
+    }
+    let mut ctx = Context::open(state, &style)?;
     let layout = layout(&ctx, text, style.max_width)?;
     let [w, h] = layout.image_size();
-    Ok(TextMetrics {
+    let metrics = TextMetrics {
         size: [w as u32, h as u32],
         truncated: layout.truncated,
-    })
+    };
+    ctx.remember(text, &style, metrics);
+    Ok(metrics)
 }
 
 /// Rasterises one line of `text` in Segoe UI. A bare `u32` is a semibold line of that em
@@ -318,7 +324,7 @@ pub fn rasterize(text: &str, style: impl Into<TextStyle>) -> Result<TextImage, T
     let ctx = Context::new(&style)?;
     let layout = layout(&ctx, text, style.max_width)?;
     let [w, h] = layout.image_size();
-    let dc = ctx.dc.0;
+    let dc = ctx.dc;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,

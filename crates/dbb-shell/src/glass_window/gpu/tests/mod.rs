@@ -173,6 +173,7 @@ fn one_read_copies_every_rectangle_and_is_collected_without_waiting() {
         &[[2, 3, 5, 4], [10, 20, 40, 2]],
         &mut spare,
         7,
+        None,
     )
     .expect("inside the texture");
     assert_eq!(rb.epoch, 7);
@@ -204,14 +205,15 @@ fn one_read_copies_every_rectangle_and_is_collected_without_waiting() {
     // The buffer is used again by the next read of the same size or smaller, and not by a bigger one.
     let size = buffer.size();
     spare = Some(buffer);
-    let again = begin_read(&gpu, &texture, &[[0, 0, 3, 3]], &mut spare, 8).expect("inside");
+    let again = begin_read(&gpu, &texture, &[[0, 0, 3, 3]], &mut spare, 8, None).expect("inside");
     assert!(
         spare.is_none() && again.buffer.size() == size,
         "the spare buffer was reused"
     );
     let (_, buffer) = collect(&gpu, again).expect("mapped");
     spare = Some(buffer);
-    let bigger = begin_read(&gpu, &texture, &[[0, 0, 80, 60]], &mut spare, 9).expect("inside");
+    let bigger =
+        begin_read(&gpu, &texture, &[[0, 0, 80, 60]], &mut spare, 9, None).expect("inside");
     assert!(
         bigger.buffer.size() > size,
         "a bigger read makes a bigger buffer"
@@ -226,11 +228,76 @@ fn a_read_outside_the_texture_or_without_rectangles_starts_nothing() {
     };
     let texture = gradient(&gpu, 80, 60);
     let mut spare = None;
-    assert!(begin_read(&gpu, &texture, &[], &mut spare, 0).is_none());
+    assert!(begin_read(&gpu, &texture, &[], &mut spare, 0, None).is_none());
     for bad in [[-1, 0, 5, 5], [0, 0, 0, 5], [76, 0, 5, 5], [0, 58, 5, 5]] {
         assert!(
-            begin_read(&gpu, &texture, &[[0, 0, 5, 5], bad], &mut spare, 0).is_none(),
+            begin_read(&gpu, &texture, &[[0, 0, 5, 5], bad], &mut spare, 0, None).is_none(),
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn a_read_sees_the_copy_that_rides_in_its_submit() {
+    let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else {
+        eprintln!("no DX12 adapter: skipped");
+        return;
+    };
+    let (w, h) = (16u32, 8u32);
+    let texture = gradient(&gpu, w, h);
+    // What the pending ring frame would hold: a flat colour the gradient does not have at (0, 0).
+    let frame = gpu.backdrop_texture("test frame", w, h, BACKDROP_FORMAT);
+    gpu.queue.write_texture(
+        frame.as_image_copy(),
+        &[200u8, 100, 50, 255].repeat((w * h) as usize),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_texture(
+        frame.as_image_copy(),
+        texture.as_image_copy(),
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let mut spare = None;
+    let rb = begin_read(
+        &gpu,
+        &texture,
+        &[[0, 0, 2, 2]],
+        &mut spare,
+        1,
+        Some(encoder.finish()),
+    )
+    .expect("inside the texture");
+    let (pixels, _) = collect(&gpu, rb).expect("mapped");
+    assert_eq!(&pixels[0][..4], &[200, 100, 50, 255], "the copy ran first");
+
+    // A read that cannot start still submits the copy it was given: the frame is not lost.
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_texture(
+        frame.as_image_copy(),
+        texture.as_image_copy(),
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    assert!(begin_read(&gpu, &texture, &[], &mut spare, 2, Some(encoder.finish())).is_none());
 }

@@ -47,6 +47,8 @@ pub struct GlassSprite {
     /// The brush for `look` over `backdrop`; built lazily, dropped on `set_look`.
     glass_brush: Option<CompositionBrush>,
     fallback: bool,
+    /// What the visual's `IsVisible` is now (a new visual is visible): the property is not set again for the same value.
+    visible: bool,
     mode: RectMode,
     bounds: RectF,
     rect: RectF,
@@ -96,6 +98,7 @@ impl GlassSprite {
             look: *look,
             glass_brush: None,
             fallback: false,
+            visible: true,
             mode: RectMode::Resize,
             bounds: EMPTY,
             rect: EMPTY,
@@ -153,10 +156,15 @@ impl GlassSprite {
 
     /// Shows or hides the sprite: refraction mode hides it and draws the glass itself. Content from
     /// the DirectComposition tree is unaffected.
-    pub fn set_visible(&self, visible: bool) -> Result<(), CompError> {
+    pub fn set_visible(&mut self, visible: bool) -> Result<(), CompError> {
+        if visible == self.visible {
+            return Ok(());
+        }
         self.visual
             .SetIsVisible(visible)
-            .map_err(CompError::at("sprite.SetIsVisible"))
+            .map_err(CompError::at("sprite.SetIsVisible"))?;
+        self.visible = visible;
+        Ok(())
     }
 
     /// How [`set_rect`](Self::set_rect) moves the sprite; the rectangle is applied again.

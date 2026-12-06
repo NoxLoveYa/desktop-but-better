@@ -1,6 +1,9 @@
 //! The GDI side of a label: owned handles, the font, and the memory DC that measures and draws (one at a time).
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+};
 
 use windows::{
     core::{w, PCWSTR},
@@ -15,7 +18,8 @@ use windows::{
 };
 
 use super::{
-    mono_available, mono_family, Face, TextError, TextStyle, Weight, FONT_QUALITY_NATURAL, MAX_PX,
+    mono_available, mono_family, Face, TextError, TextMetrics, TextStyle, Weight,
+    FONT_QUALITY_NATURAL, MAX_PX,
 };
 
 /// A device context, deleted on drop.
@@ -102,32 +106,66 @@ pub(super) fn create_font(px: u32, weight: Weight) -> Option<(Owned, Face)> {
     None
 }
 
-/// A memory DC with the label font selected: measures text and draws it.
-pub(super) struct Context {
+/// A memory DC with the label font selected, made once per font and kept (see [`State`]).
+struct Cached {
+    px: u32,
+    weight: Weight,
+    face: Face,
     // Field order is drop order: the selection first, then the font, then the DC.
     _font_selected: Selection,
     _font: Owned,
-    pub(super) dc: Dc,
-    pub(super) face: Face,
-    /// Held from before the DC and the font are made until after they are deleted (last field, dropped last): see
-    /// [`GDI_TEXT`].
-    _serialized: MutexGuard<'static, ()>,
+    dc: Dc,
 }
 
-/// One text context at a time in the whole process. GDI measures wrongly when two threads realise and delete fonts of
-/// the same size at once: measured on this crate's own tests (16 threads, `GetTextExtentPoint32W` on a fresh DC),
-/// about 1 process in 3 gave a 10-digit line at 13 px a width of 4168 px (8 px per digit when asked again) while a
-/// lock around only the creation of the font and DC did not help, and a lock around the whole life of the context
-/// gave none in 40 processes. A measure takes tens of microseconds, so the lock costs nothing that shows.
-static GDI_TEXT: Mutex<()> = Mutex::new(());
+/// Most fonts (each with its DC) kept: the shell draws a handful of sizes and weights.
+const MAX_FONTS: usize = 8;
+/// Most measures kept; the memo is emptied when it is full.
+const MAX_MEASURES: usize = 512;
+/// A line longer than this (UTF-8 bytes) is measured every time, not remembered.
+const MAX_MEMO_TEXT: usize = 256;
 
-impl Context {
-    pub(super) fn new(style: &TextStyle) -> Result<Self, TextError> {
-        if style.px == 0 {
-            return Err(TextError::Empty);
+/// What a measure depends on: the width limit and the font, not the shadow.
+type MeasureKey = (u32, Weight, Option<u32>);
+
+/// What the process keeps between two text calls, under [`GDI_TEXT`]: the fonts with their DCs (the least recently used
+/// leaves when a ninth is needed) and the sizes that [`measure`](super::measure) found.
+pub(super) struct State {
+    /// Least recently used first.
+    fonts: Vec<Cached>,
+    measures: HashMap<MeasureKey, HashMap<String, TextMetrics>>,
+    measured: usize,
+}
+
+// SAFETY: the handles in `fonts` are plain GDI handles of memory DCs and fonts: not tied to the thread that made them, and
+// every use of them is under the mutex that holds this state.
+unsafe impl Send for State {}
+
+impl State {
+    /// How many fonts and measures are kept.
+    #[cfg(test)]
+    pub(super) fn sizes(&self) -> (usize, usize) {
+        (self.fonts.len(), self.measured)
+    }
+
+    /// The size [`super::measure`] found for `text` in `style` before.
+    pub(super) fn measure_of(&self, text: &str, style: &TextStyle) -> Option<TextMetrics> {
+        self.measures
+            .get(&(style.px, style.weight, style.max_width))?
+            .get(text)
+            .copied()
+    }
+
+    /// The index of the font for `style`, made when there is none (and the oldest one is deleted when the cache is full).
+    fn font_for(&mut self, style: &TextStyle) -> Result<usize, TextError> {
+        if let Some(at) = self
+            .fonts
+            .iter()
+            .position(|c| c.px == style.px && c.weight == style.weight)
+        {
+            let used = self.fonts.remove(at);
+            self.fonts.push(used);
+            return Ok(self.fonts.len() - 1);
         }
-        // A panic while holding the lock leaves nothing half-done in the lock itself: take it back.
-        let serialized = GDI_TEXT.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a plain GDI call; a null handle is checked just below.
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() {
@@ -135,21 +173,89 @@ impl Context {
         }
         let dc = Dc(dc);
         let (font, face) = create_font(style.px, style.weight).ok_or(TextError::NoFont)?;
-        Ok(Self {
+        if self.fonts.len() >= MAX_FONTS {
+            self.fonts.remove(0);
+        }
+        self.fonts.push(Cached {
+            px: style.px,
+            weight: style.weight,
+            face,
             _font_selected: Selection::select(dc.0, font.0),
             _font: font,
             dc,
-            face,
-            _serialized: serialized,
-        })
+        });
+        Ok(self.fonts.len() - 1)
+    }
+}
+
+/// One text context at a time in the whole process. GDI measures wrongly when two threads realise and delete fonts of
+/// the same size at once: measured on this crate's own tests (16 threads, `GetTextExtentPoint32W` on a fresh DC),
+/// about 1 process in 3 gave a 10-digit line at 13 px a width of 4168 px (8 px per digit when asked again) while a
+/// lock around only the creation of the font and DC did not help, and a lock around the whole life of the context
+/// gave none in 40 processes. The lock now also guards the kept fonts and DCs (a font is made and deleted once, not
+/// once per call), so a context holds it for as long as it lives.
+static GDI_TEXT: LazyLock<Mutex<State>> = LazyLock::new(|| {
+    Mutex::new(State {
+        fonts: Vec::new(),
+        measures: HashMap::new(),
+        measured: 0,
+    })
+});
+
+/// Takes [`GDI_TEXT`]. A panic while holding the lock leaves nothing half-done in the state: take it back.
+pub(super) fn lock() -> MutexGuard<'static, State> {
+    GDI_TEXT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The kept DC of a font, selected for one call: measures text and draws it. Holds the lock of [`GDI_TEXT`].
+pub(super) struct Context {
+    pub(super) dc: HDC,
+    pub(super) face: Face,
+    state: MutexGuard<'static, State>,
+}
+
+impl Context {
+    pub(super) fn new(style: &TextStyle) -> Result<Self, TextError> {
+        Self::open(lock(), style)
+    }
+
+    /// Like [`new`](Self::new), with the lock already taken (to look in the memo first).
+    pub(super) fn open(
+        mut state: MutexGuard<'static, State>,
+        style: &TextStyle,
+    ) -> Result<Self, TextError> {
+        if style.px == 0 {
+            return Err(TextError::Empty);
+        }
+        let at = state.font_for(style)?;
+        let (dc, face) = (state.fonts[at].dc.0, state.fonts[at].face);
+        Ok(Self { dc, face, state })
+    }
+
+    /// Remembers the size `text` has in `style`, for [`State::measure_of`].
+    pub(super) fn remember(&mut self, text: &str, style: &TextStyle, metrics: TextMetrics) {
+        if text.len() > MAX_MEMO_TEXT {
+            return;
+        }
+        let state = &mut *self.state;
+        if state.measured >= MAX_MEASURES {
+            state.measures.clear();
+            state.measured = 0;
+        }
+        let by_text = state
+            .measures
+            .entry((style.px, style.weight, style.max_width))
+            .or_default();
+        if by_text.insert(text.to_owned(), metrics).is_none() {
+            state.measured += 1;
+        }
     }
 
     /// The advance width and the height of `wide` in the selected font.
     pub(super) fn extent(&self, wide: &[u16]) -> Result<SIZE, TextError> {
         let mut extent = SIZE::default();
         // SAFETY: `wide` and `extent` are live; the call reads the string and writes the extent.
-        if unsafe { GetTextExtentPoint32W(self.dc.0, wide, &mut extent) }.as_bool() && extent.cx > 0
-        {
+        if unsafe { GetTextExtentPoint32W(self.dc, wide, &mut extent) }.as_bool() && extent.cx > 0 {
             Ok(extent)
         } else {
             Err(TextError::Gdi)
@@ -166,7 +272,7 @@ impl Context {
         // the extent of those units.
         let ok = unsafe {
             GetTextExtentExPointW(
-                self.dc.0,
+                self.dc,
                 PCWSTR(wide.as_ptr()),
                 len,
                 room,

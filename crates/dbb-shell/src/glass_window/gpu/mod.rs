@@ -289,16 +289,6 @@ impl Render {
         }
     }
 
-    /// Copies the pending ring frame into the backdrop texture now, in a submit of its own: for what reads the texture
-    /// before the next frame is drawn.
-    fn flush_pending(&mut self) {
-        let Some((copy, held)) = self.record_pending() else {
-            return;
-        };
-        self.shared.device.gpu.queue.submit([copy]);
-        drop(held);
-    }
-
     /// Starts reading canvas rectangles `[x, y, w, h]` back to the CPU (for the scheme's luma): one encoder copies
     /// every rectangle into one buffer (kept for the next read), the submit is followed by `map_async`, and nothing
     /// waits. [`poll_readback`](Self::poll_readback) collects the pixels later. `false` when a read is in flight,
@@ -312,7 +302,12 @@ impl Render {
         if !rects_fit(rects, [self.backdrop.width(), self.backdrop.height()]) {
             return false;
         }
-        self.flush_pending();
+        // The pending ring frame is copied in the read's own submit, ahead of the read: one submit, not two. (The read
+        // is not left for the next draw's submit: a hand-over waits for its first luma before it presents.)
+        let (before, held) = match self.record_pending() {
+            Some((copy, held)) => (Some(copy), Some(held)),
+            None => (None, None),
+        };
         let gpu = &self.shared.device.gpu;
         self.readback = begin_read(
             gpu,
@@ -320,7 +315,9 @@ impl Render {
             rects,
             &mut self.read_buffer,
             self.epoch,
+            before,
         );
+        drop(held);
         self.readback.is_some()
     }
 
@@ -481,12 +478,11 @@ impl Render {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.scene.encode_layer(&mut encoder, &view, None);
         // The backdrop copy first, in the same submit as the draw that reads it, but in its own command buffer.
-        let (mut buffers, held) = match self.record_pending() {
-            Some((copy, held)) => (vec![copy], Some(held)),
-            None => (Vec::new(), None),
+        let (copy, held) = match self.record_pending() {
+            Some((copy, held)) => (Some(copy), Some(held)),
+            None => (None, None),
         };
-        buffers.push(encoder.finish());
-        gpu.queue.submit(buffers);
+        gpu.queue.submit(copy.into_iter().chain([encoder.finish()]));
         drop(held);
         gpu.queue.present(frame);
         Ok(Outcome::Drawn)
