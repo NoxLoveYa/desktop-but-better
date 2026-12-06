@@ -54,16 +54,22 @@ pub(super) fn rects_fit(rects: &[[i32; 4]], size: [u32; 2]) -> bool {
 }
 
 /// Copies `rects` (`[x, y, w, h]`, all inside `texture`) into one buffer in one submit and asks for it to be mapped,
-/// without waiting. `spare` is a buffer of an earlier read to use again when it is big enough (taken only then).
-/// `None` for no rectangle or one outside the texture.
+/// without waiting. `spare` is a buffer of an earlier read to use again when it is big enough (taken only then). `before`
+/// is a command buffer that writes `texture` (the pending backdrop copy): it goes into the same submit, ahead of the
+/// read, so the read sees what it wrote and costs no submit of its own. `None` for no rectangle or one outside the
+/// texture (`before` is submitted alone then).
 pub(super) fn begin_read(
     gpu: &Gpu,
     texture: &wgpu::Texture,
     rects: &[[i32; 4]],
     spare: &mut Option<wgpu::Buffer>,
     epoch: u64,
+    before: Option<wgpu::CommandBuffer>,
 ) -> Option<Readback> {
     if !rects_fit(rects, [texture.width(), texture.height()]) {
+        if let Some(before) = before {
+            gpu.queue.submit([before]);
+        }
         return None;
     }
     let mut parts = Vec::with_capacity(rects.len());
@@ -119,7 +125,8 @@ pub(super) fn begin_read(
             },
         );
     }
-    gpu.queue.submit([encoder.finish()]);
+    gpu.queue
+        .submit(before.into_iter().chain([encoder.finish()]));
     let state = Arc::new(AtomicU8::new(READ_WAITING));
     let done = state.clone();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
