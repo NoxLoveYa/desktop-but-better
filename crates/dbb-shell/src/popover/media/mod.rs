@@ -15,7 +15,8 @@
 //! Nothing runs while the popover is closed. Open, it follows `WM_APP_MEDIA` through `external_changed` (the app calls
 //! `popup::content_changed` when something shown changed) and has one timer: a one-shot re-armed with the model's
 //! `tick_delay_ms`, only while the shown session plays, has a timeline and no seek drag is in progress (docs 4.3). The
-//! popover asks the worker for the timeline and the large cover while it is open and for nothing when it closes.
+//! popover asks the worker for the timeline and the large cover while it is open and for nothing when it closes, or while
+//! a pinned one is off the screen under a fullscreen app (`Content::visibility`, which also stops the tick).
 
 use dbb_glass::RectF;
 use dbb_win::backdrop::Rect;
@@ -59,6 +60,8 @@ pub struct Media {
     pending: Option<Pending>,
     /// Between `opened` and `closed`.
     open: bool,
+    /// Pinned and off the screen (a fullscreen app on its monitor, `Content::visibility`): no timeline, no cover, no tick.
+    hidden: bool,
     /// The one-shot timer is armed.
     armed: bool,
     /// What each image slot holds.
@@ -114,6 +117,7 @@ impl Media {
             drag: None,
             pending: None,
             open: false,
+            hidden: false,
             armed: false,
             pics: Vec::new(),
             icons: None,
@@ -169,7 +173,7 @@ impl Media {
             (self.dpi, self.layout, self.glass) = (dpi, layout, glass);
             self.hover = None;
             self.pressed = None;
-            if scaled && self.open {
+            if scaled && self.open && !self.hidden {
                 (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
             }
         }
@@ -219,6 +223,18 @@ impl Content for Media {
         self.open = true;
         (self.hooks.act)(Act::Timeline(true));
         (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
+        self.timer(true)
+    }
+
+    /// Off the screen under a fullscreen app: the worker stops reading the timeline and the large cover and the tick
+    /// stops; back on screen, both start again (the position is extrapolated from the timeline, so it is right at once).
+    fn visibility(&mut self, shown: bool) -> TimerRequest {
+        if !self.open || self.hidden == !shown {
+            return TimerRequest::Keep;
+        }
+        self.hidden = !shown;
+        (self.hooks.act)(Act::Timeline(shown));
+        (self.hooks.act)(Act::CoverPx(shown.then(|| self.cover_px())));
         self.timer(true)
     }
 

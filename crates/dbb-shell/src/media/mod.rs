@@ -39,8 +39,9 @@ pub use dbb_win::media::{
     Command, Controls, Cover, Image, Repeat, Session, State, Status, Timeline,
 };
 pub use select::View;
-pub use source::{RunningApp, Source};
+pub use source::{Open, RunningApp, Source};
 
+use crate::apps::{AppId, Hwnd};
 use select::Chooser;
 use source::Sources;
 
@@ -157,6 +158,22 @@ pub fn others() -> Vec<Session> {
 /// The name and icon of the app behind `aumid`.
 pub fn source_of(aumid: &str) -> Source {
     MEDIA.with(|m| m.borrow_mut().sources.source(aumid))
+}
+
+thread_local! {
+    /// The front window of each running app, for "Open <app>" (`source::open_way`). The window model lives in the app
+    /// (`apps::Tracker`), out of the popover's reach: the app copies it here whenever the model's dock view changes.
+    static FRONTS: RefCell<Vec<(AppId, Hwnd)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The app's copy of the front window of each running app (the window model changed).
+pub fn set_fronts(fronts: Vec<(AppId, Hwnd)>) {
+    FRONTS.with(|f| *f.borrow_mut() = fronts);
+}
+
+/// What "Open <app>" does for the source app `running` (`Source::running`).
+pub fn open_way(running: Option<&AppId>) -> Open {
+    FRONTS.with(|f| source::open_way(running, &f.borrow()))
 }
 
 /// The user picked player `id` in the popover: it is shown while the pick holds (`docs/media-player.md` 3). Posts the

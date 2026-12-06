@@ -70,7 +70,10 @@ impl Media {
             Target::Play => Act::Command(Command::PlayPause),
             Target::Row(i) => Act::Pick(snap.others[i].session.id),
             Target::RowPlay(i) => Act::CommandFor(snap.others[i].session.id, Command::PlayPause),
-            Target::Open => Act::Open(snap.open_target()),
+            Target::Open => Act::Open {
+                target: snap.open_target(),
+                running: snap.source.running.clone(),
+            },
         };
         let closes = target == Target::Open;
         (self.hooks.act)(act);
@@ -316,7 +319,7 @@ impl Media {
     /// Milliseconds until the picture changes (the next second of the elapsed time, 2 px of the fill, or the end of a
     /// pending seek); `None`: nothing moves (closed, paused, no length, a drag in progress).
     pub(super) fn tick_delay(&self) -> Option<u32> {
-        if !self.open {
+        if !self.open || self.hidden {
             return None;
         }
         let s = self.snap.as_ref()?.session();

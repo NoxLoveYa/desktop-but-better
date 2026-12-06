@@ -5,8 +5,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 
 use super::rules::Clock;
 use crate::apps::click::ClickAction;
+use crate::apps::focus::{self, Entitlement, Way};
 use crate::apps::launch::{self, Target as AppTarget};
-use crate::media::{self, Command, Session, Source, View};
+use crate::apps::AppId;
+use crate::media::{self, Command, Open, Session, Source, View};
 
 /// What the popover shows: the shown session, the app behind it, and the other players.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,8 +52,11 @@ pub enum Act {
     /// On another session (a row's play/pause), without picking it.
     CommandFor(u64, Command),
     Pick(u64),
-    /// "Open <app>": activate it when it runs, else launch it.
-    Open(AppTarget),
+    /// "Open <app>": bring its window to the front when it runs (`running`: `Source::running`), else launch it.
+    Open {
+        target: AppTarget,
+        running: Option<AppId>,
+    },
     /// The timeline is wanted (the popover is open) or not.
     Timeline(bool),
     /// The large cover's box in physical pixels (`None`: closed).
@@ -103,16 +108,23 @@ fn act_live(act: Act) {
         Act::Command(c) => media::command(c),
         Act::CommandFor(id, c) => media::command_for(id, c),
         Act::Pick(id) => media::pick(id),
-        Act::Open(target) => open_app(target),
+        Act::Open { target, running } => open_app(target, running.as_ref()),
         Act::Timeline(wanted) => media::set_timeline_wanted(wanted),
         Act::CoverPx(px) => media::set_big_cover_px(px),
         Act::Tick => crate::trace::media_tick(),
     }
 }
 
-/// The dock's click on an app without windows: the shell starts the app, or hands the start to the instance that runs
-/// (packaged apps and single-instance apps raise their window), and its first new window comes to the front.
-fn open_app(target: AppTarget) {
+/// An app that runs comes to the front (the popup holds the foreground at the click, so the shell may give it away);
+/// otherwise (or when its window is gone) the dock's click on an app without windows: the shell starts the app, or hands
+/// the start to the instance that runs (packaged apps and single-instance apps raise their window), and its first new
+/// window comes to the front.
+fn open_app(target: AppTarget, running: Option<&AppId>) {
+    if let Open::Focus(window) = media::open_way(running) {
+        if focus::bring_to_front(window, Entitlement::Foreground) != Way::Failed {
+            return;
+        }
+    }
     launch::run(&ClickAction::Launch, &target, |done| {
         if let Err(e) = done {
             log::debug!("media popover: open the player: {e}");

@@ -179,7 +179,7 @@ fn enter_and_space_press_the_focused_control() {
     assert_eq!(acts(), [command(Command::PlayPause)]);
     m.focus = Some(Target::Open);
     assert!(key(&mut m, VK_RETURN).close);
-    assert!(matches!(acts().as_slice(), [Act::Open(_)]));
+    assert!(matches!(acts().as_slice(), [Act::Open { .. }]));
 }
 
 #[test]

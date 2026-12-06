@@ -84,6 +84,11 @@ impl Host {
         host.sync(plans);
         let timer = host.content.opened();
         host.apply_timer(timer);
+        if host.hidden {
+            // Opened under a fullscreen app: nothing is on screen, so nothing runs for it.
+            let timer = host.content.visibility(false);
+            host.apply_timer(timer);
+        }
         if active {
             host.capture();
         }
@@ -198,6 +203,9 @@ impl Host {
             return;
         }
         self.hidden = hidden;
+        // Before the windows come back, so a content that was told to stop is asked for its data again first.
+        let timer = self.content.visibility(!hidden);
+        self.apply_timer(timer);
         if hidden {
             for (window, visible) in self.windows.iter_mut().zip(&mut self.visible) {
                 if *visible {

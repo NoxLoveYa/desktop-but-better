@@ -477,6 +477,8 @@ pub struct TopBars {
     icons: Option<IconCache>,
     /// The cover box last given to the media model, in physical pixels (`None`: no cover wanted).
     cover_px: Option<u32>,
+    /// Where the hover tip of the media item stands.
+    media_tip: media_state::TipPhase,
 }
 
 #[cfg(test)]

@@ -258,6 +258,7 @@ impl App {
     pub(super) fn sync_media(&mut self) {
         if crate::media::media_enabled(&self.settings) {
             crate::media::start();
+            self.sync_media_fronts();
         } else {
             crate::media::stop();
         }
@@ -295,6 +296,22 @@ impl App {
                 .map(|a| crate::media::RunningApp { id: a.id })
                 .collect()
         })
+    }
+
+    /// The window model's dock view or front changed: the media popover's "Open <app>" reads the front window of each running
+    /// app from this copy (`media::open_way`), as the popover cannot reach the tracker. Nothing while media is off.
+    pub(super) fn sync_media_fronts(&self) {
+        if !crate::media::media_enabled(&self.settings) {
+            return;
+        }
+        let fronts = self.apps.as_ref().map_or_else(Vec::new, |t| {
+            t.model()
+                .apps()
+                .into_iter()
+                .filter_map(|a| a.windows.first().map(|w| (a.id, w.hwnd)))
+                .collect()
+        });
+        crate::media::set_fronts(fronts);
     }
 
     /// The tray host's thread reported a change (an icon came, went, changed, or its app died): the chevron on the bars and an
