@@ -10,7 +10,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
 };
 
-use super::{front_root, hwnd, probe};
+use super::{front_root, hwnd, probe, Entitlement};
 use crate::apps::Hwnd;
 
 /// How long after the refusal the retry runs. A system timer fires on the 15.6 ms tick: this is at most about 40 ms.
@@ -25,6 +25,8 @@ pub struct Pending {
     pub foreground_to: Hwnd,
     /// `GetLastInputInfo` at the refusal.
     pub input: Option<u32>,
+    /// The tick of the click that entitled the activation (`None`: a held foreground, the Alt+Tab switcher).
+    pub click: Option<u32>,
 }
 
 thread_local! {
@@ -41,6 +43,16 @@ pub fn schedules(failed: bool, wanted: bool, is_retry: bool) -> bool {
 /// mouse move since means the user is doing something else, and pulling a window in front of it would steal the focus.
 pub fn input_unchanged(at_refusal: Option<u32>, now: Option<u32>) -> bool {
     matches!((at_refusal, now), (Some(a), Some(b)) if a == b)
+}
+
+/// Whether the user's input lets the retry run. After a click (the dock): the click is still the last input, within the
+/// grace the mouse needs to settle after the release (the same rule as the first raise). Otherwise (the switcher) the
+/// last input is exactly what it was at the refusal.
+pub fn input_allows(p: &Pending, now: Option<u32>) -> bool {
+    match p.click {
+        Some(at) => Entitlement::Click { at }.is_last_input(now),
+        None => input_unchanged(p.input, now),
+    }
 }
 
 /// Arms the one-shot timer for `pending`.
@@ -89,7 +101,7 @@ fn retry(p: Pending) -> String {
     if front_root() == p.target && !live.minimized {
         return "already in front (the first call landed late)".into();
     }
-    if !input_unchanged(p.input, crate::apps::hook::last_input_tick()) {
+    if !input_allows(&p, crate::apps::hook::last_input_tick()) {
         return "skipped: the user gave input since".into();
     }
     // The retry is the last attempt: it never schedules another.

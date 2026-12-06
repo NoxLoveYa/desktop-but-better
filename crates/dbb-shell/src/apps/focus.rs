@@ -4,14 +4,15 @@
 //!
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
-//! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`. The switcher's activation
-//! may be tried once more after it was refused (`retry`).
+//! the raise never attaches to a hung thread. Never synthetic input, never `SwitchToThisWindow`. The switcher's and the
+//! dock click's activation may be tried once more after it was refused (`retry`).
 
 use windows::{
     core::w,
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
         Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        System::SystemInformation::GetTickCount,
         UI::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
@@ -46,6 +47,22 @@ impl Entitlement {
         }
     }
 
+    /// Milliseconds from the click to `now` (`GetTickCount`), for the log; `None` for a held foreground (no click).
+    pub fn age_ms(self, now: u32) -> Option<u32> {
+        match self {
+            Entitlement::Foreground => None,
+            Entitlement::Click { at } => Some(now.wrapping_sub(at)),
+        }
+    }
+
+    /// The tick of the click, when the entitlement is one.
+    pub fn click_at(self) -> Option<u32> {
+        match self {
+            Entitlement::Foreground => None,
+            Entitlement::Click { at } => Some(at),
+        }
+    }
+
     /// The input is still the one that entitles us: always for a held foreground; for a click, when the user gave no
     /// input since (`last_input`: `GetTickCount` of the last input of the session, `None` when unknown). With other
     /// input since, Windows is left to flash the taskbar button instead of pulling the app in front of what the user
@@ -58,6 +75,12 @@ impl Entitlement {
             }
         }
     }
+}
+
+/// `GetTickCount`: the clock of `GetMessageTime` and `GetLastInputInfo`.
+pub fn tick_now() -> u32 {
+    // SAFETY: no preconditions.
+    unsafe { GetTickCount() }
 }
 
 /// What a probe of a window says right now.
@@ -287,7 +310,7 @@ impl Activated {
 
 /// [`bring_to_front`] with the steps reported. `retry`: a refused raise is tried once more, a few ms later, from a
 /// one-shot timer ([`on_retry_timer`]): the Alt+Tab switcher asks for it, because the overlay that held the foreground is
-/// gone by then, and only while the user gives no input meanwhile.
+/// gone by then, and the dock click does (`launch::activate`); only while the user gives no other input meanwhile.
 pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
     let facts = read_facts(h, e);
     let Some(plan) = plan(&facts) else {
@@ -317,6 +340,7 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
             target: h,
             foreground_to: plan.foreground_to,
             input: super::hook::last_input_tick(),
+            click: e.click_at(),
         });
         detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
     }
@@ -331,10 +355,17 @@ pub use retry::on_timer as on_retry_timer;
 
 /// Minimises a window, asynchronously (DWM animates it when the user's setting says so).
 pub fn minimize(h: Hwnd) {
+    try_minimize(h);
+}
+
+/// [`minimize`], saying whether the request was queued (`false`: the window is gone).
+pub fn try_minimize(h: Hwnd) -> bool {
     // SAFETY: an asynchronous call on a handle that may be stale.
-    if !unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) }.as_bool() {
+    let queued = unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) }.as_bool();
+    if !queued {
         log::debug!("minimise {h:#x}: refused");
     }
+    queued
 }
 
 /// Asks a window to close (`WM_CLOSE`), asynchronously.

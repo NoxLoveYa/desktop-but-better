@@ -3,6 +3,8 @@
 //! of its own (a slow shortcut or a network share never stalls the UI), windows are restored and minimised with
 //! `ShowWindowAsync`, and `SetForegroundWindow` does not wait for the target ([`super::focus`]).
 
+use std::time::Instant;
+
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -117,19 +119,50 @@ impl Target {
 }
 
 /// Brings a window of another app to the front (restoring it when minimised) as the answer to the user's input being
-/// handled now: the shared activation of [`focus::bring_to_front`] with the click as the entitlement. Call it on the UI
-/// thread inside the input's handler (our input windows are `WS_EX_NOACTIVATE`, so the process is never the foreground
-/// one; the click is the last input, which is what Windows asks for). `restore` is the caller's view of the window and
-/// is not trusted: the window is probed now.
+/// handled now: the shared activation of [`focus::bring_to_front_with`] with the click as the entitlement and the one
+/// retry of a refused raise ([`focus::retry`]), so Windows is not left to flash the app's taskbar button when a second
+/// try can land. Call it on the UI thread inside the input's handler (our input windows are `WS_EX_NOACTIVATE`, so the
+/// process is never the foreground one; the click is the last input, which is what Windows asks for). `restore` is the
+/// caller's view of the window and is not trusted: the window is probed now. One `info` line says how it went.
 pub fn activate(hwnd: super::Hwnd, _restore: bool) {
-    focus::bring_to_front(hwnd, focus::Entitlement::click_now());
+    activate_with(
+        hwnd,
+        focus::Entitlement::click_now(),
+        focus::bring_to_front_with,
+    );
 }
 
-/// Minimises windows, each asynchronously.
+/// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry)`), for the tests.
+fn activate_with(
+    hwnd: super::Hwnd,
+    e: focus::Entitlement,
+    raise: impl FnOnce(super::Hwnd, focus::Entitlement, bool) -> focus::Activated,
+) -> focus::Activated {
+    let after = e.age_ms(focus::tick_now());
+    let started = Instant::now();
+    let done = raise(hwnd, e, true);
+    let took = started.elapsed().as_millis() as u32;
+    log::info!("{}", report::activated(hwnd, &done, after, took));
+    done
+}
+
+/// Minimises windows, each asynchronously. One `info` line says what was queued.
 pub fn minimize_all(hwnds: &[super::Hwnd]) {
-    for &hwnd in hwnds {
-        focus::minimize(hwnd);
-    }
+    minimize_with(hwnds, focus::Entitlement::click_now(), focus::try_minimize);
+}
+
+/// [`minimize_all`] with the call injected, for the tests. Nothing in between: no probe, no wait, one request per window.
+fn minimize_with(
+    hwnds: &[super::Hwnd],
+    e: focus::Entitlement,
+    mut minimize: impl FnMut(super::Hwnd) -> bool,
+) -> Vec<bool> {
+    let after = e.age_ms(focus::tick_now());
+    let started = Instant::now();
+    let queued: Vec<bool> = hwnds.iter().map(|&h| minimize(h)).collect();
+    let took = started.elapsed().as_millis() as u32;
+    log::info!("{}", report::minimized(hwnds, &queued, after, took));
+    queued
 }
 
 /// Starts the target on a thread of its own. `done` runs on that thread with the outcome (post a message from it;
@@ -184,7 +217,7 @@ pub fn run(
         }
         ClickAction::Ignore | ClickAction::OpenList { .. } => {}
         ClickAction::Activate { hwnd, restore } => activate(*hwnd, *restore),
-        ClickAction::Minimize(hwnd) => focus::minimize(*hwnd),
+        ClickAction::Minimize(hwnd) => minimize_all(&[*hwnd]),
         ClickAction::MinimizeAll(hwnds) => minimize_all(hwnds),
     }
 }
@@ -246,6 +279,8 @@ fn shell_execute(a: &Attempt, elevated: bool) -> windows::core::Result<()> {
     // SAFETY: `info` and the strings it points at live across the call; the shell does not keep them.
     unsafe { ShellExecuteExW(&mut info) }
 }
+
+mod report;
 
 #[cfg(test)]
 mod tests;

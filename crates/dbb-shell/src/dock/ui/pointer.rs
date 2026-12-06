@@ -87,11 +87,7 @@ impl View {
                 button,
                 shift,
                 ctrl,
-            } => {
-                // The click runs as it always did; the preview goes first (a click list must not meet its snapshot).
-                sh.preview.close();
-                self.click(bar, item, button, shift, ctrl)
-            }
+            } => self.click(sh, bar, item, button, shift, ctrl),
             Effect::Context(i) => {
                 sh.preview.close();
                 self.context(bar, i, m)
@@ -350,12 +346,25 @@ impl View {
 
     /// A click on icon `i` with `button` and the modifier keys of its release: the table of `apps::click` (launch,
     /// activate, minimise, a new instance, as administrator, cycle, the window list; docs/window-switching.md 2.3).
-    fn click(&mut self, bar: &mut BarWindow, i: usize, button: Button, shift: bool, ctrl: bool) {
+    /// It acts on the button-up: nothing waits for a second click, and the hover preview is closed **after** the app was
+    /// told (its teardown is no delay for the raise or the minimise); only a window list closes it first (a click list
+    /// must not meet its snapshot).
+    fn click(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        i: usize,
+        button: Button,
+        shift: bool,
+        ctrl: bool,
+    ) {
         let Some(item) = self.slots.get(i).and_then(Slot::item) else {
+            sh.preview.close();
             return;
         };
         // Start has its own rules: the left button opens it, the others do nothing.
         if item.start {
+            sh.preview.close();
             if let (Button::Left, Some(action)) = (button, item.start_action(false)) {
                 run_start(action, self.monitor);
             }
@@ -364,6 +373,7 @@ impl View {
         let action = action_of(item, button, shift, ctrl, self.settings.multi_window_click);
         log::debug!("dock click on {}: {action:?}", item.name);
         if let ClickAction::OpenList { windows, front } = action {
+            sh.preview.close();
             self.open_list(bar, i, &windows, front);
             return;
         }
@@ -374,6 +384,7 @@ impl View {
             &target,
             launch_done(id, self.app_hwnd, target.app_ids()),
         );
+        sh.preview.close();
     }
 
     /// Asks for the window list of icon `i`, above it. The dock stays up (an auto-hiding one) until the popup closes.

@@ -251,7 +251,13 @@ The order, and why:
    was maximised before it was minimised back to maximised. Never `SW_RESTORE` on a window that is not minimised (it
    would un-maximise it), never `SW_SHOW` (it does not un-minimise). The window was refused the foreground in step 4:
    the restore still runs (the user sees the window; Windows flashes its button), as Windows does.
-6. Log the `Way` and the steps at debug.
+6. Log the `Way` and the steps at debug. A dock click (`launch::activate`, `launch::minimize_all`) logs one **info**
+   line per action: `dock click: activate 0x..: <Way>; <n> ms after the click; call took <m> ms; <raise steps>` and
+   `dock click: minimize 0x..: <n> queued, <m> refused; <n> ms after the click; call took <m> ms`. The first number
+   is `GetTickCount` minus the click's `GetMessageTime` at the call (the dock acts on the button-up, there is no
+   double-click wait, and the hover preview is closed after the app was told, not before; a window list closes it
+   first). A dock activation asks for the one retry (§3.7), which for a click runs while the click is still the last
+   input within `INPUT_GRACE_MS` (the mouse settling after the release is not other input).
 
 Rejected:
 
