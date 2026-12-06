@@ -96,6 +96,16 @@ impl SlotTable {
         Some(Grant { slot, replaced })
     }
 
+    /// After [`acquire`](Self::acquire) found nothing: the value fence B must reach before a free slot can be written, the
+    /// lowest `read_done` of the free slots. `None` when no slot is free (the glass holds them: only its release frees one).
+    pub fn next_free_at(&self) -> Option<u64> {
+        self.slots
+            .iter()
+            .filter(|s| s.phase == Phase::Free)
+            .map(|s| s.read_done)
+            .min()
+    }
+
     /// The writer finished `slot`: it is the newest frame now. True when it replaced an unread
     /// one (whose slot is free again; nothing owes it a wait, the glass queue never read it).
     pub fn publish(&mut self, slot: usize, ready: u64, time: i64, seq: u64) -> bool {

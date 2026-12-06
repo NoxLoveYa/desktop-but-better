@@ -24,11 +24,20 @@
 //! finishes (a device loss and rebuild of the glass) would freeze every bar that uses it. [`park`] ends an event query
 //! after the flush; [`take`] asks it without waiting and releases a device whose query is not done, as it does a
 //! removed one. A live device that the driver removed is not lent again; its holders let it go as they stop.
+//!
+//! A device the driver removes while mirrors hold it freezes every one of them with no sign (no frame, no error). Each
+//! lent device has a watch (`ID3D11Device4::RegisterDeviceRemovedEvent`, an event waited for on the thread pool: nothing
+//! runs while the device lives); when it fires, every holder's `SourceCounters::device_removed` is set and its owner is
+//! woken, which treats it like a closed capture: option B, then a new start, which finds the removed device refused
+//! and makes another.
+//!
+//! Mirrors that start together find nobody holding a device and each would make one (+2 leaked handles each): the
+//! first one claims the make ([`Taken::Make`]), the others wait for its device and borrow it.
 
 use std::{
     ffi::c_void,
     ptr,
-    sync::{Condvar, Mutex},
+    sync::{atomic::Ordering, Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -38,12 +47,17 @@ use windows::{
     Win32::{
         Foundation::S_OK,
         Graphics::Direct3D11::{
-            ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+            ID3D11Device4, ID3D11Query, D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC,
+            D3D11_QUERY_EVENT,
         },
     },
 };
 
-use super::capture::{lock, D3d};
+use super::{
+    capture::{lock, D3d},
+    gate::PoolWait,
+    source::{SourceCounters, Wake},
+};
 
 /// How long a parked device waits for the next mirror.
 pub const KEEP: Duration = Duration::from_secs(60);
@@ -177,11 +191,20 @@ impl<T> Shared<T> {
 
 static SHARED: Shared<Parked> = Shared::new();
 
-/// A device that mirrors hold at the same time, and how many of them do.
-struct Lent<H> {
+/// Which of the holders of a device a mirror is.
+type HolderId = u64;
+
+/// Who is told when a device is removed.
+trait Notify: Clone {
+    /// The driver removed or reset the device this holder runs on.
+    fn device_removed(&self);
+}
+
+/// A device that mirrors hold at the same time, and the holders: each is told when the device is removed.
+struct Lent<H, S> {
     key: AdapterKey,
     device: H,
-    holders: usize,
+    holders: Vec<(HolderId, S)>,
 }
 
 /// What the registry needs of a handle to a device.
@@ -192,64 +215,271 @@ trait Handle: Clone {
     fn removed(&self) -> bool;
 }
 
-/// The devices that mirrors hold now, by adapter.
-struct Registry<H> {
-    lent: Vec<Lent<H>>,
+/// The devices that mirrors hold now, by adapter, and the adapters a device is being made for.
+struct Registry<H, S> {
+    lent: Vec<Lent<H, S>>,
+    /// A mirror is making the device of this adapter ([`Registry::claim`]): the ones that start with it wait for it.
+    making: Vec<AdapterKey>,
+    next_holder: HolderId,
 }
 
-impl<H: Handle> Registry<H> {
+impl<H: Handle, S: Notify> Registry<H, S> {
     const fn new() -> Self {
-        Self { lent: Vec::new() }
+        Self {
+            lent: Vec::new(),
+            making: Vec::new(),
+            next_holder: 1,
+        }
     }
 
-    /// The live device of `key`, with one more holder; `None` when there is none, or only a removed one.
-    fn lend(&mut self, key: AdapterKey) -> Option<H> {
-        let lent = self
+    fn new_holder(&mut self) -> HolderId {
+        let id = self.next_holder;
+        self.next_holder += 1;
+        id
+    }
+
+    /// The live device of `key`, with one more holder (told by `sink` when the device is removed); `None` when there is
+    /// none, or only a removed one.
+    fn lend(&mut self, key: AdapterKey, sink: &S) -> Option<(H, HolderId)> {
+        let at = self
             .lent
-            .iter_mut()
-            .find(|l| l.key == key && !l.device.removed())?;
-        lent.holders += 1;
-        Some(lent.device.clone())
+            .iter()
+            .position(|l| l.key == key && !l.device.removed())?;
+        let id = self.new_holder();
+        let lent = &mut self.lent[at];
+        lent.holders.push((id, sink.clone()));
+        Some((lent.device.clone(), id))
     }
 
     /// `device`, just made or taken from the pool, has its first holder.
-    fn adopt(&mut self, key: AdapterKey, device: &H) {
+    fn adopt(&mut self, key: AdapterKey, device: &H, sink: S) -> HolderId {
+        let id = self.new_holder();
         self.lent.push(Lent {
             key,
             device: device.clone(),
-            holders: 1,
+            holders: vec![(id, sink)],
         });
+        id
     }
 
-    /// A holder lets go of `device`. True when it was the last one (or the device is not registered): the caller parks
-    /// or releases it.
-    fn give_back(&mut self, device: &H) -> bool {
+    /// The holder `holder` lets go of `device`. The registry's handle to it when it was the last one (the caller parks
+    /// or releases it, outside the lock: dropping the handle ends the watch of the device), a handle of the caller's when
+    /// the device is not registered. `None` while other holders remain.
+    fn give_back(&mut self, device: &H, holder: HolderId) -> Option<H> {
         let Some(at) = self.lent.iter().position(|l| l.device.same(device)) else {
-            return true;
+            return Some(device.clone());
         };
-        self.lent[at].holders -= 1;
-        if self.lent[at].holders > 0 {
+        let holders = &mut self.lent[at].holders;
+        holders.retain(|(id, _)| *id != holder);
+        if !holders.is_empty() {
+            return None;
+        }
+        Some(self.lent.swap_remove(at).device)
+    }
+
+    /// The holders of the device `is` picks: the ones to tell that it was removed (outside the lock).
+    fn holders_of(&self, is: impl Fn(&H) -> bool) -> Vec<S> {
+        self.lent
+            .iter()
+            .filter(|l| is(&l.device))
+            .flat_map(|l| l.holders.iter().map(|(_, sink)| sink.clone()))
+            .collect()
+    }
+
+    /// The caller is to make the device of `key`: true unless another is making it already.
+    fn claim(&mut self, key: AdapterKey) -> bool {
+        if self.making.contains(&key) {
             return false;
         }
-        self.lent.swap_remove(at);
+        self.making.push(key);
         true
+    }
+
+    /// The device of `key` is made (or the attempt failed): the claim ends.
+    fn end_claim(&mut self, key: AdapterKey) {
+        self.making.retain(|k| *k != key);
     }
 }
 
-/// A shared handle to a capture device. SAFETY of `Send`: the device is created multithread protected.
+/// What a start gets of the registry.
+enum Claimed<H> {
+    /// A device that is held already or came from the pool, with the new holder.
+    Lent(H, HolderId),
+    /// None: the caller makes it, and [`finish_making`]s.
+    Make,
+}
+
+/// How long a start waits for another start that is making the same device before it makes its own.
+const MAKE_WAIT: Duration = Duration::from_secs(10);
+
+/// The device of `key` for a new holder: one that is held (every mirror of an adapter shares one), else one `pooled`
+/// takes from the pool, else the caller is to make it. Starts that run together find the first one making it and wait
+/// for it (`made` is notified when it is done), so they borrow its device instead of each making one: the driver leaks
+/// handles for every device that makes a shared texture.
+fn lend_or_claim<H: Handle, S: Notify>(
+    reg: &Mutex<Registry<H, S>>,
+    made: &Condvar,
+    key: AdapterKey,
+    sink: &S,
+    mut pooled: impl FnMut() -> Option<H>,
+) -> Claimed<H> {
+    let give_up = Instant::now() + MAKE_WAIT;
+    let mut reg_guard = lock(reg);
+    loop {
+        if let Some((device, id)) = reg_guard.lend(key, sink) {
+            return Claimed::Lent(device, id);
+        }
+        if let Some(device) = pooled() {
+            let id = reg_guard.adopt(key, &device, sink.clone());
+            return Claimed::Lent(device, id);
+        }
+        let left = give_up.saturating_duration_since(Instant::now());
+        if reg_guard.claim(key) || left.is_zero() {
+            return Claimed::Make;
+        }
+        reg_guard = made
+            .wait_timeout(reg_guard, left)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+}
+
+/// The device the caller made for `key` ([`Claimed::Make`]) is shared from now on, and the caller is its first holder;
+/// the starts waiting for it go on.
+fn finish_making<H: Handle, S: Notify>(
+    reg: &Mutex<Registry<H, S>>,
+    made: &Condvar,
+    key: AdapterKey,
+    device: &H,
+    sink: S,
+) -> HolderId {
+    let mut reg = lock(reg);
+    let id = reg.adopt(key, device, sink);
+    reg.end_claim(key);
+    drop(reg);
+    made.notify_all();
+    id
+}
+
+/// The attempt to make the device of `key` failed: the next start makes it.
+fn abandon_making<H: Handle, S: Notify>(
+    reg: &Mutex<Registry<H, S>>,
+    made: &Condvar,
+    key: AdapterKey,
+) {
+    lock(reg).end_claim(key);
+    made.notify_all();
+}
+
+/// The mirror that holds a device: told when the driver removes it. Its `SourceCounters` get the flag and its owner a
+/// wake-up, which shows option B and restarts the mirror on a new device.
 #[derive(Clone)]
-struct Handle3d(D3d);
+pub struct Removal {
+    counters: Arc<SourceCounters>,
+    wake: Wake,
+}
+
+impl Removal {
+    /// The holder with these counters and this wake-up.
+    pub fn new(counters: Arc<SourceCounters>, wake: Wake) -> Self {
+        Self { counters, wake }
+    }
+}
+
+impl Notify for Removal {
+    fn device_removed(&self) {
+        self.counters.device_removed.store(true, Ordering::Release);
+        self.wake.call();
+    }
+}
+
+/// A shared handle to a capture device and, once it is registered, the watch that hears of its removal. SAFETY of
+/// `Send`: the device is created multithread protected.
+#[derive(Clone)]
+struct Handle3d {
+    d3d: D3d,
+    /// Ends with the last handle to the device (the registry's, once the last holder let go).
+    _watch: Option<Arc<RemovedWatch>>,
+}
 
 // SAFETY: see above.
 unsafe impl Send for Handle3d {}
 
+impl Handle3d {
+    /// A handle that only identifies the device (no watch).
+    fn plain(d3d: D3d) -> Self {
+        Self { d3d, _watch: None }
+    }
+
+    /// A handle with a watch on the device's removal.
+    fn watched(d3d: D3d) -> Self {
+        let watch = RemovedWatch::new(&d3d).map(Arc::new);
+        Self { d3d, _watch: watch }
+    }
+
+    fn raw(&self) -> isize {
+        self.d3d.device.as_raw() as isize
+    }
+}
+
 impl Handle for Handle3d {
     fn same(&self, other: &Self) -> bool {
-        self.0.device.as_raw() == other.0.device.as_raw()
+        self.raw() == other.raw()
     }
 
     fn removed(&self) -> bool {
-        device_removed(&self.0)
+        device_removed(&self.d3d)
+    }
+}
+
+/// `RegisterDeviceRemovedEvent` on a device: the event is waited for on the thread pool, which tells the holders of the
+/// device. Nothing runs and nothing waits while the device lives.
+struct RemovedWatch {
+    device: ID3D11Device4,
+    cookie: u32,
+    /// Dropped after `drop` unregistered the event.
+    _wait: PoolWait,
+}
+
+impl RemovedWatch {
+    /// `None` when the device cannot report its removal (an old Windows) or the wait cannot be made: the device is then
+    /// found removed only when it is lent or parked again.
+    fn new(d3d: &D3d) -> Option<Self> {
+        let device: ID3D11Device4 = d3d.device.cast().ok()?;
+        let raw = d3d.device.as_raw() as isize;
+        let wait = PoolWait::new(move || tell_holders(raw))
+            .map_err(|e| log::debug!("device pool: no wait for a device removal: {e}"))
+            .ok()?;
+        let event = wait.handle().arm()?;
+        // SAFETY: a plain call on a live device; the event lives with `wait`, which is dropped after the unregister.
+        let cookie = unsafe { device.RegisterDeviceRemovedEvent(event) }
+            .map_err(|e| log::debug!("device pool: RegisterDeviceRemovedEvent: {e}"))
+            .ok()?;
+        Some(Self {
+            device,
+            cookie,
+            _wait: wait,
+        })
+    }
+}
+
+impl Drop for RemovedWatch {
+    fn drop(&mut self) {
+        // SAFETY: the cookie was returned by this device's `RegisterDeviceRemovedEvent` and is unregistered once.
+        unsafe { self.device.UnregisterDeviceRemoved(self.cookie) };
+    }
+}
+
+// SAFETY: the device is created multithread protected; the wait is `Send + Sync`.
+unsafe impl Send for RemovedWatch {}
+// SAFETY: as above.
+unsafe impl Sync for RemovedWatch {}
+
+/// The device `raw` was removed (a pool thread): its holders are flagged and woken.
+fn tell_holders(raw: isize) {
+    let holders = lock(&LENT).holders_of(|h| h.raw() == raw);
+    for holder in holders {
+        holder.device_removed();
     }
 }
 
@@ -258,41 +488,113 @@ fn device_removed(d3d: &D3d) -> bool {
     unsafe { d3d.device.GetDeviceRemovedReason() }.is_err()
 }
 
-static LENT: Mutex<Registry<Handle3d>> = Mutex::new(Registry::new());
+static LENT: Mutex<Registry<Handle3d, Removal>> = Mutex::new(Registry::new());
 
-/// The capture device of the adapter `key`, with a new holder: the live one that other mirrors hold, else a parked one
-/// that is alive with an idle queue (a removed one, or one whose queue is stuck, is released). `None` when the caller
-/// must make a device and [`adopt`] it. Every `take` or `adopt` is matched by one [`park`].
-pub fn take(key: AdapterKey) -> Option<D3d> {
-    let mut lent = lock(&LENT);
-    if let Some(live) = lent.lend(key) {
-        return Some(live.0);
+/// Notified when a device was made or its attempt failed ([`lend_or_claim`]).
+static MADE: Condvar = Condvar::new();
+
+/// A mirror's hold on the capture device of an adapter: its holder number in the registry. Give it back with [`park`].
+pub struct Lease {
+    key: AdapterKey,
+    d3d: D3d,
+    holder: HolderId,
+}
+
+impl Lease {
+    /// The adapter the device is on.
+    pub fn key(&self) -> AdapterKey {
+        self.key
     }
-    let d3d = take_from(&SHARED, key)?.d3d;
-    lent.adopt(key, &Handle3d(d3d.clone()));
-    Some(d3d)
+
+    /// The device.
+    pub fn d3d(&self) -> &D3d {
+        &self.d3d
+    }
+
+    /// The driver removed or reset the device.
+    pub fn is_removed(&self) -> bool {
+        device_removed(&self.d3d)
+    }
 }
 
-/// A device the caller just made for the adapter `key` is shared from now on, and the caller is its first holder.
-pub fn adopt(key: AdapterKey, d3d: &D3d) {
-    lock(&LENT).adopt(key, &Handle3d(d3d.clone()));
+/// What [`take`] found for a start.
+pub enum Taken {
+    /// The device, held now: another mirror's, or a parked one that is alive with an idle queue.
+    Lease(Lease),
+    /// There is none: the caller makes it and hands it to [`Making::adopt`] (starts that run together wait for it).
+    Make(Making),
 }
 
-fn take_from<T: Device>(shared: &Shared<T>, key: AdapterKey) -> Option<T> {
-    let (found, rejected) = lock(&shared.state).pool.take(key, usable);
+/// The duty to make the capture device of an adapter; ends with [`adopt`](Self::adopt) or when it is dropped (a failed
+/// attempt: the next start makes it).
+pub struct Making {
+    key: AdapterKey,
+    done: bool,
+}
+
+impl Making {
+    /// `d3d`, the device the caller just made, is shared from now on, and the caller is its first holder.
+    pub fn adopt(mut self, d3d: D3d, removal: &Removal) -> Lease {
+        let handle = Handle3d::watched(d3d.clone());
+        let holder = finish_making(&LENT, &MADE, self.key, &handle, removal.clone());
+        self.done = true;
+        Lease {
+            key: self.key,
+            d3d,
+            holder,
+        }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        if !self.done {
+            abandon_making::<Handle3d, Removal>(&LENT, &MADE, self.key);
+        }
+    }
+}
+
+/// The capture device of the adapter `key`, with a new holder that `removal` tells when the driver removes the device:
+/// the live one that other mirrors hold, else a parked one that is alive with an idle queue (a removed one, or one whose
+/// queue is stuck, is released), else the caller makes it ([`Taken::Make`]; a start that finds another making it waits
+/// for that one's device). Every lease is matched by one [`park`].
+pub fn take(key: AdapterKey, removal: &Removal) -> Taken {
+    // Devices the pool refused: released after the lock is gone.
+    let mut rejected = Vec::new();
+    let claimed = lend_or_claim(&LENT, &MADE, key, removal, || {
+        let (found, mut refused) = take_from(&SHARED, key);
+        rejected.append(&mut refused);
+        found.map(|parked| Handle3d::watched(parked.d3d))
+    });
     // Releasing a device takes the driver a moment: not under the lock.
     drop(rejected);
-    found
+    match claimed {
+        Claimed::Lent(handle, holder) => Taken::Lease(Lease {
+            key,
+            d3d: handle.d3d,
+            holder,
+        }),
+        Claimed::Make => Taken::Make(Making { key, done: false }),
+    }
 }
 
-/// A holder lets go of `d3d` (one [`take`] or [`adopt`]). While other mirrors hold it, nothing else happens. The last
-/// one parks it for the next mirror, which releases it after [`KEEP`] if none took it. The caller dropped the ring made
-/// on it first; a frame that the glass still holds may keep that ring alive after the park, which is harmless (nothing
-/// writes it again).
-pub fn park(key: AdapterKey, d3d: D3d) {
-    if !lock(&LENT).give_back(&Handle3d(d3d.clone())) {
+/// The parked device of `key` that `usable` accepts, and the ones that were refused, to be released by the caller after
+/// it let go of its locks.
+fn take_from<T: Device>(shared: &Shared<T>, key: AdapterKey) -> (Option<T>, Vec<T>) {
+    lock(&shared.state).pool.take(key, usable)
+}
+
+/// A holder lets go of its device (one [`take`] or [`Making::adopt`]). While other mirrors hold it, nothing else
+/// happens. The last one parks it for the next mirror, which releases it after [`KEEP`] if none took it. The caller
+/// dropped the ring made on it first; a frame that the glass still holds may keep that ring alive after the park, which
+/// is harmless (nothing writes it again).
+pub fn park(lease: Lease) {
+    let Lease { key, d3d, holder } = lease;
+    let registered = lock(&LENT).give_back(&Handle3d::plain(d3d.clone()), holder);
+    // Kept to the end: the watch of the device ends after the park, outside the lock.
+    let Some(_registered) = registered else {
         return;
-    }
+    };
     let Some(done) = end_queue(&d3d) else {
         // Without the query the queue cannot be checked: release the device.
         log::warn!("device pool: cannot make an event query; the capture device is released");

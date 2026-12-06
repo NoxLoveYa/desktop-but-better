@@ -100,6 +100,24 @@ fn a_frame_finds_no_slot_while_every_free_slot_is_still_being_read_by_the_gpu() 
 }
 
 #[test]
+fn a_dropped_frame_waits_for_the_lowest_fence_value_of_the_free_slots() {
+    let mut t = SlotTable::new();
+    for slot in 0..SLOTS {
+        t.release(slot, 20 - slot as u64);
+    }
+    assert!(t.acquire(10).is_none());
+    assert_eq!(t.next_free_at(), Some(17), "slot 3 is read first");
+    // The glass holds the slot that frees first: the next one counts.
+    t.slots[3].phase = Phase::Held;
+    assert_eq!(t.next_free_at(), Some(18));
+    // Nothing is free: only the glass's release helps, no fence value does.
+    for held in &mut t.slots {
+        held.phase = Phase::Held;
+    }
+    assert_eq!(t.next_free_at(), None);
+}
+
+#[test]
 fn a_read_that_was_never_submitted_frees_its_slot_when_a_later_read_completes() {
     let mut t = SlotTable::new();
     // Frame A got fence value 1 but its submit never ran; frame B got value 2 and ran.

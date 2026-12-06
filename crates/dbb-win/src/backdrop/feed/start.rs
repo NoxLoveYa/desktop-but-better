@@ -15,9 +15,9 @@ use super::{
 };
 use crate::backdrop::{
     capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
-    device_pool,
+    device_pool::{self, Removal, Taken},
     error::{win32, Result},
-    gate::{Event, Recheck},
+    gate::{Event, PoolWait, Recheck},
     geometry::Region,
     share::{GpuHandles, SharedRing},
     source::{SourceCounters, Wake},
@@ -53,8 +53,10 @@ impl WindowFeed {
         // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
         // made on it before the session starts.
         let size = (region.w, region.h);
-        let (d3d, ring, epoch) = open_device(gpu.as_ref(), size, keep, steps)?;
+        // Before the device is taken: a removal of it that is heard from then on must not be wiped.
         counters.reset_closed();
+        let removal = Removal::new(counters.clone(), wake.clone());
+        let (d3d, ring, epoch) = open_device(gpu.as_ref(), size, keep, &removal, steps)?;
         *lock(&shared.target) = Target {
             ring: ring.clone(),
             epoch,
@@ -65,6 +67,9 @@ impl WindowFeed {
         // dropped frame waits. Without a timer no frame is ever dropped unchecked.
         let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
         let timer = recheck_timer(&slot, gpu.is_some() && pixel_gate && recheck_100ns > 0);
+        // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
+        // GPU path feed. Without it such a frame is dropped.
+        let slot_wait = slot_wait(&slot, gpu.is_some());
         let handler = Handler {
             shared: shared.clone(),
             counters,
@@ -86,6 +91,8 @@ impl WindowFeed {
             held: Recheck::default(),
             kept: Default::default(),
             timer: timer.as_ref().map(OneShot::handle),
+            blocked: Default::default(),
+            slot_wait: slot_wait.as_ref().map(PoolWait::handle),
         };
         let handler = Arc::new(HandlerCell(Mutex::new(handler)));
         let _ = slot.set(Arc::downgrade(&handler));
@@ -97,6 +104,7 @@ impl WindowFeed {
         Ok(Self {
             shared,
             timer,
+            slot_wait,
             session: Some(session),
             ring,
             // The device and the ring belong to the feed from here on: they are parked with it.
@@ -126,10 +134,12 @@ fn new_shared(tag: Arc<Mutex<Region>>) -> Arc<Shared> {
 }
 
 /// The capture device and, on the GPU path, the ring and its epoch: those of `keep` when they fit, made otherwise.
+/// `removal` is told when the driver removes the device.
 fn open_device(
     gpu: Option<&GpuHandles>,
     size: (u32, u32),
     keep: &mut FeedKeep,
+    removal: &Removal,
     steps: &mut Steps,
 ) -> Result<(D3d, Option<Arc<SharedRing>>, u64)> {
     let mut epoch = 0;
@@ -137,21 +147,28 @@ fn open_device(
         Some(handles) => {
             let luid = handles.adapter_luid()?;
             let key = (luid.LowPart, luid.HighPart);
-            let d3d = match keep.d3d.as_ref().filter(|(k, _)| *k == key) {
-                Some((_, d3d)) => d3d.clone(),
+            // A ring belongs to its device: a device of another adapter, or one the driver removed (every ring on it is
+            // dead), goes back to the pool (a removed one is released there) and takes its ring with it.
+            if keep
+                .d3d
+                .as_ref()
+                .is_some_and(|lease| lease.key() != key || lease.is_removed())
+            {
+                keep.release_device();
+            }
+            let d3d = match keep.d3d.as_ref() {
+                Some(lease) => lease.d3d().clone(),
                 None => {
-                    // A ring belongs to its device; a device of another adapter is parked.
-                    keep.release_device();
                     // The device of the adapter is shared with every other mirror ([`device_pool`]).
-                    let d3d = match device_pool::take(key) {
-                        Some(d3d) => d3d,
-                        None => {
+                    let lease = match device_pool::take(key, removal) {
+                        Taken::Lease(lease) => lease,
+                        Taken::Make(making) => {
                             let d3d = steps.time("capture device", || D3d::on_adapter(luid))?;
-                            device_pool::adopt(key, &d3d);
-                            d3d
+                            making.adopt(d3d, removal)
                         }
                     };
-                    keep.d3d = Some((key, d3d.clone()));
+                    let d3d = lease.d3d().clone();
+                    keep.d3d = Some(lease);
                     d3d
                 }
             };
@@ -189,6 +206,22 @@ fn recheck_timer(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Optio
         }
     })
     .map_err(|e| log::warn!("feed: no recheck timer, every frame is checked: {e}"))
+    .ok()
+}
+
+/// The wait on fence B for the frame that found no slot: it reaches the handler through `slot`. `None` when `wanted` is
+/// false or no wait could be made.
+fn slot_wait(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Option<PoolWait> {
+    if !wanted {
+        return None;
+    }
+    let slot = slot.clone();
+    PoolWait::new(move || {
+        if let Some(cell) = slot.get().and_then(Weak::upgrade) {
+            lock(&cell.0).on_slot_free();
+        }
+    })
+    .map_err(|e| log::warn!("feed: no slot wait, a frame that finds no slot is dropped: {e}"))
     .ok()
 }
 

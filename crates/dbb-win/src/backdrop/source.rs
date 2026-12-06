@@ -100,6 +100,10 @@ pub struct SourceCounters {
     /// The capture item closed (the secure desktop, a UAC prompt, the mirror window gone): the session delivers
     /// nothing more. The glass owner shows option B and tries again on its next trigger.
     pub closed: AtomicBool,
+    /// The driver removed the capture device the source runs on (a TDR, a driver update): the session delivers nothing
+    /// more and every ring on that device is dead. Set by the device pool, which wakes the owner; the owner treats it as
+    /// a closed capture ([`is_closed`](SourceCounters::is_closed)).
+    pub device_removed: AtomicBool,
 }
 
 impl SourceCounters {
@@ -128,14 +132,16 @@ impl SourceCounters {
         self.recheck_skipped.load(Ordering::Relaxed)
     }
 
-    /// True once the capture item closed; cleared by [`reset_closed`](Self::reset_closed) when a new session starts.
+    /// True once the capture item closed or its capture device was removed (either way the session delivers nothing
+    /// more); cleared by [`reset_closed`](Self::reset_closed) when a new session starts.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.closed.load(Ordering::Acquire) || self.device_removed.load(Ordering::Acquire)
     }
 
     /// A new session starts: forget the closure of the one before.
     pub fn reset_closed(&self) {
         self.closed.store(false, Ordering::Release);
+        self.device_removed.store(false, Ordering::Release);
     }
 }
 

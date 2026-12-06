@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
-use super::handler::{held_is_current, Held, Kept};
+use super::handler::{held_is_current, Blocked, Held, Kept};
 use super::*;
-use crate::clock::dwm_flush;
+use crate::{backdrop::capture::D3d, clock::dwm_flush};
 
 /// Counts how many of its kind are alive: a stand-in for a pinned capture frame.
 struct Pin(Rc<Cell<usize>>);
@@ -45,6 +45,55 @@ fn a_quiet_spell_pins_one_frame_at_most_and_keeps_the_newest() {
         0,
         "a frame checked on its own releases the kept one"
     );
+}
+
+/// A frame that found no slot is kept (one wait is armed), the newest replaces it, and the wake of fence B hands back the
+/// newest, once.
+#[test]
+fn a_frame_without_a_slot_is_kept_replaced_by_a_newer_one_and_handed_back_at_the_wake() {
+    let alive = Rc::new(Cell::new(0));
+    let mut blocked = Blocked::default();
+    assert!(blocked.on_ready().is_none(), "nothing kept");
+    assert!(blocked.hold((Pin::new(&alive), 1)), "the first frame arms");
+    assert!(blocked.is_held());
+    // A newer frame also finds no slot: it replaces the first, the armed wait serves it.
+    assert!(!blocked.hold((Pin::new(&alive), 2)));
+    assert_eq!(alive.get(), 1, "the older frame was released");
+    assert_eq!(blocked.on_ready().map(|(_, n)| n), Some(2), "the newest");
+    assert_eq!(alive.get(), 0);
+    assert!(blocked.on_ready().is_none(), "handed back once");
+    // The wake found it: the next frame that finds no slot arms again.
+    assert!(blocked.hold((Pin::new(&alive), 3)));
+}
+
+/// A frame that goes through on its own makes the kept one stale; the wake that follows finds nothing and the next kept
+/// frame arms the wait again.
+#[test]
+fn a_newer_frame_that_went_through_makes_the_kept_one_stale() {
+    let alive = Rc::new(Cell::new(0));
+    let mut blocked = Blocked::default();
+    assert!(blocked.hold((Pin::new(&alive), 1)));
+    blocked.clear();
+    assert_eq!(alive.get(), 0, "the buffer is back in the pool");
+    assert!(!blocked.is_held());
+    // The wait is still armed: a frame kept now is found by its wake, no second arm.
+    assert!(!blocked.hold((Pin::new(&alive), 2)));
+    assert_eq!(blocked.on_ready().map(|(_, n)| n), Some(2));
+    // A stale wake with nothing kept disarms.
+    blocked.clear();
+    assert!(blocked.on_ready().is_none());
+    assert!(blocked.hold((Pin::new(&alive), 3)), "armed again");
+}
+
+/// A wait that could not be armed loses the frame and does not leave the next one waiting for a wake that never comes.
+#[test]
+fn a_wait_that_could_not_be_armed_is_not_waited_for() {
+    let alive = Rc::new(Cell::new(0));
+    let mut blocked = Blocked::default();
+    assert!(blocked.hold((Pin::new(&alive), 1)));
+    blocked.unarmed();
+    assert_eq!(alive.get(), 0);
+    assert!(blocked.hold((Pin::new(&alive), 2)), "the next frame arms");
 }
 
 #[test]

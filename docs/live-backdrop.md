@@ -269,7 +269,11 @@ captured alone with `CreateForWindow`. The glass is above the mirror in z-order,
   a still desktop (was 583), 23 with the mouse moving elsewhere (was 590); a redraw under the glass still draws every
   frame (582) and the drag gate keeps lag p50/p95/max 0 frames (360/360 steps). `--pixel-gate off` in the spike is the
   before. Blind spot: a change that moves a texel of mip 3 by 3 levels or less (one lone pixel of low contrast) is not
-  shown until it grows; the glass blurs it away.
+  shown until it grows; the glass blurs it away. Memory: the scratch texture has the frame's size (padded) plus a mip
+  chain, a third more, per feed: about 44 MB at 4K (3840 x 2160) and about 178 MB at 8K (`MAX_PIXELS`, a little over
+  8K UHD, is the cap past which a region is not gated). It cannot be made smaller by copying a reduced mip of the source:
+  the capture texture has one mip, and `GenerateMips` needs the full-size base level to average from. A bar is far
+  below that (822 x 111: about 0.5 MB); only a full-monitor popup pays it.
 - **Latency** [U]: DWM frame N composes the moved window, renders the mirror from the same frame, and hands the
   capture to us; we render and present for frame N+1 (N+2 if we miss the deadline). Same as the old live mode.
 
