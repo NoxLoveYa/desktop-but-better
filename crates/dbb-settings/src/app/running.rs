@@ -1,6 +1,6 @@
 //! The running settings window: start-up, the window and user events, the deadlines and one frame.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dbb_config::Settings;
@@ -393,7 +393,7 @@ fn start_position(secondary: bool) -> Option<PhysicalPosition<i32>> {
 
 /// The egui context, its winit state and its wgpu renderer.
 fn create_egui(
-    window: &Arc<Window>,
+    window: &Window,
     gfx: &Gfx,
     dark: bool,
 ) -> (egui::Context, egui_winit::State, egui_wgpu::Renderer) {
@@ -407,7 +407,7 @@ fn create_egui(
     let state = egui_winit::State::new(
         ctx.clone(),
         egui::ViewportId::ROOT,
-        &*window,
+        window,
         Some(window.scale_factor() as f32),
         window.theme(),
         Some(gfx.dev.gpu.device.limits().max_texture_dimension_2d as usize),
