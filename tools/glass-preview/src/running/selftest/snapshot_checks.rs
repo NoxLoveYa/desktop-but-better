@@ -157,14 +157,7 @@ impl Running {
             self.gfx.gpu.wait();
             rendered &= self.render_bubble();
             self.gfx.gpu.wait();
-            let times = self.gfx.timer.latest();
-            let gpu_us: f64 = times.iter().map(|(_, t)| t).sum();
-            let parts: Vec<String> = times.iter().map(|(n, t)| format!("{n} {t:.1}")).collect();
-            outln!(
-                "demo timing: {} = {gpu_us:.1} us GPU, CPU {:.2} ms per frame",
-                parts.join(" + "),
-                self.timing.cpu_ms
-            );
+            self.print_demo_timing();
             let facts = self.bubble.scene.demo_facts(&self.settings);
             // A second prepare right after the frame: nothing changed, so nothing to draw.
             let idle = matches!(
@@ -203,5 +196,17 @@ impl Running {
         }
         self.render_bubble();
         ok
+    }
+
+    /// The GPU pass times and the CPU time of the demo frame just drawn.
+    fn print_demo_timing(&self) {
+        let times = self.gfx.timer.latest();
+        let gpu_us: f64 = times.iter().map(|(_, t)| t).sum();
+        let parts: Vec<String> = times.iter().map(|(n, t)| format!("{n} {t:.1}")).collect();
+        outln!(
+            "demo timing: {} = {gpu_us:.1} us GPU, CPU {:.2} ms per frame",
+            parts.join(" + "),
+            self.timing.cpu_ms
+        );
     }
 }

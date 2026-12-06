@@ -1,0 +1,159 @@
+﻿//! Hand-mapped JSON (the `serde_json::Value` pattern of glass-preview's `settings/json.rs`): nothing here can fail
+//! on a bad value, only on text that is not a JSON object.
+
+mod diff;
+mod reader;
+mod write;
+
+use serde_json::{Map, Value};
+
+use crate::store::Error;
+use crate::{range, Clock, Dock, Glass, ItemBackground, Num, Settings, TopBar};
+use reader::{item_background, Reader};
+
+pub(crate) use diff::apply_changes;
+pub use diff::changed_keys;
+pub use write::{to_json, to_value};
+
+type Obj = Map<String, Value>;
+
+/// The key of a per-monitor object that holds the value of the monitors without an entry.
+const ALL_MONITORS: &str = "*";
+
+/// The result of reading a file: the settings, plus one line per value that was replaced or clamped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed {
+    pub settings: Settings,
+    pub warnings: Vec<String>,
+}
+
+/// Parses the text of `settings.json`. Unknown keys are ignored, missing keys take their default, a bad value takes
+/// its default (a number outside its range is clamped); each of those adds a line to `warnings`. Only text that is
+/// not a JSON object is an error.
+pub fn parse(text: &str) -> Result<Parsed, Error> {
+    let value: Value = serde_json::from_str(text).map_err(|e| Error::Json(e.to_string()))?;
+    let Value::Object(root) = &value else {
+        return Err(Error::NotObject);
+    };
+    let mut w = Vec::new();
+
+    let glass = read_glass(root, &mut w);
+    let top_bar = read_top_bar(root, &mut w);
+    let dock = read_dock(root, &mut w);
+    let clock = read_clock(root, &mut w);
+
+    let mut r = Reader::root(root, &mut w);
+    let monitors = r.choice("monitors");
+    let start_at_signin = r.flag("start_at_signin", false);
+
+    let settings = Settings {
+        glass,
+        top_bar,
+        dock,
+        clock,
+        monitors,
+        start_at_signin,
+    };
+    for line in &w {
+        log::warn!("settings.json: {line}");
+    }
+    Ok(Parsed {
+        settings,
+        warnings: w,
+    })
+}
+
+/// The `glass` section.
+fn read_glass(root: &Obj, w: &mut Vec<String>) -> Glass {
+    let mut r = Reader::section(root, "glass", w);
+    Glass {
+        mode: r.choice("mode"),
+        appearance: r.float("appearance", &range::GLASS_APPEARANCE),
+        scheme: r.choice("scheme"),
+        opacity: r.float("opacity", &range::GLASS_OPACITY),
+        edge_dark: r.float("edge_dark", &range::GLASS_EDGE_DARK),
+    }
+}
+
+/// The `top_bar` section, with the legacy `ui.scale` and the `item_background` object.
+fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
+    // Before `top_bar.scale` and `dock.scale` there was one `ui.scale`: a file that has it and no `top_bar.scale`
+    // keeps that size for the top bar (the dock takes its own default).
+    let mut r = Reader::section(root, "ui", w);
+    let legacy = r
+        .get("scale")
+        .is_some()
+        .then(|| r.float("scale", &range::TOP_BAR_SCALE));
+
+    let d = TopBar::default();
+    let mut r = Reader::section(root, "top_bar", w);
+    let top_bar = TopBar {
+        enabled: r.flag("enabled", d.enabled),
+        scale: r.float(
+            "scale",
+            &Num {
+                default: legacy.map_or(f64::from(d.scale), f64::from),
+                ..range::TOP_BAR_SCALE
+            },
+        ),
+        height_px: r.px("height_px", &range::TOP_BAR_HEIGHT_PX),
+        window_title: r.flag("window_title", d.window_title),
+        notification_icon: r.flag("notification_icon", d.notification_icon),
+        volume: r.flag("volume", d.volume),
+        network: r.flag("network", d.network),
+        battery: r.flag("battery", d.battery),
+        tray: r.flag("tray", d.tray),
+        tray_expanded: r.per_monitor("tray_expanded"),
+        background: r.flag("background", d.background),
+        background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
+        item_background: ItemBackground::default(),
+    };
+    TopBar {
+        item_background: item_background(root, w),
+        ..top_bar
+    }
+}
+
+/// The `dock` section.
+fn read_dock(root: &Obj, w: &mut Vec<String>) -> Dock {
+    let d = Dock::default();
+    let mut r = Reader::section(root, "dock", w);
+    Dock {
+        enabled: r.flag("enabled", d.enabled),
+        scale: r.float("scale", &range::DOCK_SCALE),
+        height_px: r.px("height_px", &range::DOCK_HEIGHT_PX),
+        icon_px: r.px("icon_px", &range::DOCK_ICON_PX),
+        gap_px: r.px("gap_px", &range::DOCK_GAP_PX),
+        padding_px: r.px("padding_px", &range::DOCK_PADDING_PX),
+        bottom_gap_px: r.px("bottom_gap_px", &range::DOCK_BOTTOM_GAP_PX),
+        space: r.choice("space"),
+        monitor: r.choice("monitor"),
+        hover_effect: r.choice("hover_effect"),
+        magnification: r.float("magnification", &range::DOCK_MAGNIFICATION),
+        label: r.flag("label", d.label),
+        label_weight: r.choice("label_weight"),
+        label_px: r.px("label_px", &range::DOCK_LABEL_PX),
+        label_shadow: r.flag("label_shadow", d.label_shadow),
+        label_style: r.choice("label_style"),
+        label_offset_px: r.px("label_offset_px", &range::DOCK_LABEL_OFFSET_PX),
+        show_running: r.flag("show_running", d.show_running),
+        start_button: r.flag("start_button", d.start_button),
+        pinned: r.pins("pinned"),
+        pins_imported: r.flag("pins_imported", d.pins_imported),
+        windows_pins: r.strings("windows_pins"),
+        unpinned: r.strings("unpinned"),
+    }
+}
+
+/// The `clock` section.
+fn read_clock(root: &Obj, w: &mut Vec<String>) -> Clock {
+    let d = Clock::default();
+    let mut r = Reader::section(root, "clock", w);
+    Clock {
+        format: r.text("format", &d.format),
+        seconds: r.flag("seconds", d.seconds),
+    }
+}
+
+#[cfg(test)]
+mod tests;

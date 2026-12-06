@@ -18,6 +18,13 @@ use crate::{
     win,
 };
 
+/// What the egui frame leaves for painting.
+struct PanelFrame {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    pixels_per_point: f32,
+    textures_delta: egui::TexturesDelta,
+}
+
 impl Running {
     /// A number in the panel changed: redraw it, at most every `STATS_INTERVAL`, and once
     /// more shortly after the activity stops so it shows "idle".
@@ -107,6 +114,13 @@ impl Running {
         }
         self.refresh_stats();
 
+        let (out, live, full) = self.run_panel_ui();
+        self.paint_panel(full);
+        self.apply_panel_out(out, live, proxy)
+    }
+
+    /// Runs the egui frame: the panel's controls, the platform output and the next repaint time.
+    fn run_panel_ui(&mut self) -> (Option<panel::PanelOut>, bool, PanelFrame) {
         let raw = self.panel.state.take_egui_input(&self.panel.window);
         let mut out = None;
         let mut live = self.live.is_some();
@@ -132,14 +146,25 @@ impl Running {
             .map(|v| v.repaint_delay)
             .filter(|d| *d < Duration::from_secs(3600))
             .map(|d| Instant::now() + d);
+        let frame = PanelFrame {
+            shapes: full.shapes,
+            pixels_per_point: full.pixels_per_point,
+            textures_delta: full.textures_delta,
+        };
+        (out, live, frame)
+    }
 
-        let jobs = self
-            .panel
-            .ctx
-            .tessellate(full.shapes, full.pixels_per_point);
+    /// Tessellates the frame and draws it to the panel's surface.
+    fn paint_panel(&mut self, frame: PanelFrame) {
+        let PanelFrame {
+            shapes,
+            pixels_per_point,
+            textures_delta,
+        } = frame;
+        let jobs = self.panel.ctx.tessellate(shapes, pixels_per_point);
         let device = &self.gfx.gpu.device;
         let queue = &self.gfx.gpu.queue;
-        let mut textures = full.textures_delta;
+        let mut textures = textures_delta;
         for (id, deltas) in textures.set.drain() {
             for delta in &deltas {
                 self.panel.renderer.update_texture(device, queue, id, delta);
@@ -148,7 +173,7 @@ impl Running {
         let surf = &self.panel.surf;
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [surf.config.width, surf.config.height],
-            pixels_per_point: full.pixels_per_point,
+            pixels_per_point,
         };
         match surf.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -200,7 +225,15 @@ impl Running {
         for id in textures.free.drain() {
             self.panel.renderer.free_texture(&id);
         }
+    }
 
+    /// Applies what the controls changed: the settings, live mode and the buttons' actions.
+    fn apply_panel_out(
+        &mut self,
+        out: Option<panel::PanelOut>,
+        live: bool,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Result<(), String> {
         if let Some(out) = out {
             if out.changed {
                 self.apply_settings(proxy)?;

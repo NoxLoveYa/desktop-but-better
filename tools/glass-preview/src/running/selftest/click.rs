@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use dbb_glass::Shape;
 use dbb_win::clock::dwm_flush;
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 use crate::{
     app::{quit, UserEvent},
@@ -97,58 +97,10 @@ impl Running {
         ) else {
             return Ok(());
         };
-        for p in &report.probes {
-            outln!("  {} -> {}", p.what, if p.ok { "PASS" } else { "FAIL" });
-        }
-        let want = (
-            audit.centre_before.0 + audit.drag_delta.0,
-            audit.centre_before.1 + audit.drag_delta.1,
-        );
-        let drag_ok = audit.centre_at_release == Some(want);
-        outln!(
-            "  the drag moved the glass: centre {:?} -> {:?}, wanted {:?} -> {}",
-            audit.centre_before,
-            audit.centre_at_release,
-            want,
-            if drag_ok { "PASS" } else { "FAIL" }
-        );
-        let wheel_ok = audit
-            .glass_after_wheel
-            .is_some_and(|s| s[0] > audit.glass_before[0] && s[1] > audit.glass_before[1]);
-        outln!(
-            "  the wheel notch grew the glass: {:?} -> {:?} -> {}",
-            audit.glass_before,
-            audit.glass_after_wheel,
-            if wheel_ok { "PASS" } else { "FAIL" }
-        );
-        let ok = report.ok() && drag_ok && wheel_ok;
-        outln!(
-            "click check ({}): {}",
-            audit.label,
-            if ok {
-                "PASS (the frame lets clicks through to another program's window; the glass takes the click, the wheel and the drag)"
-            } else {
-                "FAIL"
-            }
-        );
-        if !ok {
-            fail_snapshot();
-        }
+        judge_click_check(&audit, &report);
 
-        // Put the glass back: size and radius first (the window resizes around its centre),
-        // then the centre.
         let proxy = self.proxy.clone();
-        self.settings.glass.size_px = audit.glass_before;
-        self.settings.glass.corner_radius_px = audit.radius_before;
-        self.apply_settings(&proxy)?;
-        let [w, h] = self.window_size();
-        self.place_bubble(
-            (
-                audit.centre_before.0 - (w / 2) as i32,
-                audit.centre_before.1 - (h / 2) as i32,
-            ),
-            None,
-        );
+        self.restore_glass(&audit, &proxy)?;
 
         match stage {
             ClickStage::Default => {
@@ -185,6 +137,28 @@ impl Running {
         Ok(())
     }
 
+    /// Puts the glass back after a click check.
+    fn restore_glass(
+        &mut self,
+        audit: &ClickAudit,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> Result<(), String> {
+        // Put the glass back: size and radius first (the window resizes around its centre),
+        // then the centre.
+        self.settings.glass.size_px = audit.glass_before;
+        self.settings.glass.corner_radius_px = audit.radius_before;
+        self.apply_settings(proxy)?;
+        let [w, h] = self.window_size();
+        self.place_bubble(
+            (
+                audit.centre_before.0 - (w / 2) as i32,
+                audit.centre_before.1 - (h / 2) as i32,
+            ),
+            None,
+        );
+        Ok(())
+    }
+
     /// Self-test, last step: click the glass for the focus and press Escape; the app must end by
     /// it (`input_event` reports and quits), or `snapshot_wake` fails the test at the deadline.
     fn begin_escape_probe(&mut self) {
@@ -198,5 +172,46 @@ impl Running {
             };
         }
         click_check::spawn_escape(((rect.0 + rect.2) / 2, (rect.1 + rect.3) / 2));
+    }
+}
+
+/// Judges what the app did with the clicks, the drag and the wheel; a failure fails the test.
+fn judge_click_check(audit: &ClickAudit, report: &click_check::Report) {
+    for p in &report.probes {
+        outln!("  {} -> {}", p.what, if p.ok { "PASS" } else { "FAIL" });
+    }
+    let want = (
+        audit.centre_before.0 + audit.drag_delta.0,
+        audit.centre_before.1 + audit.drag_delta.1,
+    );
+    let drag_ok = audit.centre_at_release == Some(want);
+    outln!(
+        "  the drag moved the glass: centre {:?} -> {:?}, wanted {:?} -> {}",
+        audit.centre_before,
+        audit.centre_at_release,
+        want,
+        if drag_ok { "PASS" } else { "FAIL" }
+    );
+    let wheel_ok = audit
+        .glass_after_wheel
+        .is_some_and(|s| s[0] > audit.glass_before[0] && s[1] > audit.glass_before[1]);
+    outln!(
+        "  the wheel notch grew the glass: {:?} -> {:?} -> {}",
+        audit.glass_before,
+        audit.glass_after_wheel,
+        if wheel_ok { "PASS" } else { "FAIL" }
+    );
+    let ok = report.ok() && drag_ok && wheel_ok;
+    outln!(
+        "click check ({}): {}",
+        audit.label,
+        if ok {
+            "PASS (the frame lets clicks through to another program's window; the glass takes the click, the wheel and the drag)"
+        } else {
+            "FAIL"
+        }
+    );
+    if !ok {
+        fail_snapshot();
     }
 }

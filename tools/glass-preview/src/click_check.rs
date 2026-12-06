@@ -157,13 +157,20 @@ pub fn spawn_escape(glass_point: (i32, i32)) {
         });
 }
 
+fn add(probes: &mut Vec<Probe>, what: String, ok: bool) {
+    probes.push(Probe { what, ok });
+}
+
 fn run(plan: &Plan) -> Report {
     let mut probes = Vec::new();
-    let mut add = |what: String, ok: bool| probes.push(Probe { what, ok });
     let target = match Target::create(plan.window) {
         Ok(t) => t,
         Err(e) => {
-            add(format!("window of the other thread: {e}"), false);
+            add(
+                &mut probes,
+                format!("window of the other thread: {e}"),
+                false,
+            );
             return Report { probes };
         }
     };
@@ -171,6 +178,19 @@ fn run(plan: &Plan) -> Report {
     // Let the new window settle in the system's window list.
     wait_until(Duration::from_millis(150), || false);
 
+    stage_clicks(plan, &mut probes);
+    glass_click(plan, &mut probes);
+    glass_wheel(plan, &mut probes);
+    glass_drag(plan, &mut probes);
+
+    if let Some(p) = saved {
+        set_cursor(p);
+    }
+    drop(target);
+    Report { probes }
+}
+
+fn stage_clicks(plan: &Plan, probes: &mut Vec<Probe>) {
     // 1. The transparent frame: the click goes through, to a window of another thread.
     for &(x, y) in &plan.stage_points {
         let (clicks, presses) = (
@@ -183,6 +203,7 @@ fn run(plan: &Plan) -> Report {
         wait_until(QUIET, || false);
         let grabbed = GLASS_PRESSES.load(Ordering::SeqCst) != presses;
         add(
+            probes,
             format!(
                 "stage ({x}, {y}): click {} the window of the other thread, bubble {}",
                 if reached { "reaches" } else { "does NOT reach" },
@@ -191,7 +212,9 @@ fn run(plan: &Plan) -> Report {
             reached && !grabbed,
         );
     }
+}
 
+fn glass_click(plan: &Plan, probes: &mut Vec<Probe>) {
     // 2. The glass: the input window takes the click; the window below must not.
     {
         let (clicks, presses, releases) = (
@@ -208,6 +231,7 @@ fn run(plan: &Plan) -> Report {
         wait_until(QUIET, || false);
         let leaked = TARGET_CLICKS.load(Ordering::SeqCst) != clicks;
         add(
+            probes,
             format!(
                 "glass {:?}: press and release {} the input window, window below {}",
                 plan.glass_point,
@@ -221,7 +245,9 @@ fn run(plan: &Plan) -> Report {
             taken && !leaked,
         );
     }
+}
 
+fn glass_wheel(plan: &Plan, probes: &mut Vec<Probe>) {
     // 3. The wheel over the glass arrives as a wheel event.
     {
         let wheels = GLASS_WHEELS.load(Ordering::SeqCst);
@@ -229,6 +255,7 @@ fn run(plan: &Plan) -> Report {
         mouse(MOUSEEVENTF_WHEEL, 120);
         let got = wait_until(ARRIVE, || GLASS_WHEELS.load(Ordering::SeqCst) > wheels);
         add(
+            probes,
             format!(
                 "glass wheel notch {} the input window",
                 if got { "reaches" } else { "does NOT reach" }
@@ -236,7 +263,9 @@ fn run(plan: &Plan) -> Report {
             got,
         );
     }
+}
 
+fn glass_drag(plan: &Plan, probes: &mut Vec<Probe>) {
     // 4. A drag: press on the glass, move in steps, release.
     {
         let (presses, releases) = (
@@ -256,6 +285,7 @@ fn run(plan: &Plan) -> Report {
         mouse(MOUSEEVENTF_LEFTUP, 0);
         let released = wait_until(ARRIVE, || GLASS_RELEASES.load(Ordering::SeqCst) > releases);
         add(
+            probes,
             format!(
                 "drag by {:?}: press {}, release {}",
                 plan.drag_delta,
@@ -269,12 +299,6 @@ fn run(plan: &Plan) -> Report {
             pressed && released,
         );
     }
-
-    if let Some(p) = saved {
-        set_cursor(p);
-    }
-    drop(target);
-    Report { probes }
 }
 
 // ---------------------------------------------------------------------------------------

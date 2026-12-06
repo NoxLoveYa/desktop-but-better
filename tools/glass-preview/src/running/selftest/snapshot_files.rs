@@ -24,8 +24,16 @@ impl Running {
         let first = self.snapshot_baseline()?; // the startup grab, taken before the bubble was ever shown
         let [w, h] = first.size;
         let whole = (0, 0, w, h);
-        let pct = |f: f64| f * 100.0;
 
+        self.frozen_hit_checks();
+        self.frozen_control_grab(&first, whole)?;
+        self.frozen_refresh_methods(whole)?;
+        self.frozen_drag_cost()?;
+        self.frozen_final(&path, &first)
+    }
+
+    /// Steps 1 to 1c of the default-mode proof: affinity, hit points, scheme.
+    fn frozen_hit_checks(&mut self) {
         // 1. No display affinity anywhere.
         outln!("{}", self.affinity_line("snapshot test, bubble visible"));
         let none = |w: &Window| win::display_affinity(w).starts_with("WDA_NONE");
@@ -51,7 +59,16 @@ impl Running {
         if !self.check_scheme() {
             fail_snapshot();
         }
+    }
 
+    /// Steps 2 and 3 of the default-mode proof: the startup grab and the control grab.
+    fn frozen_control_grab(
+        &mut self,
+        first: &Backdrop,
+        whole: (u32, u32, u32, u32),
+    ) -> Result<(), String> {
+        let [w, _] = first.size;
+        let pct = |f: f64| f * 100.0;
         // 2. The startup grab was taken before the bubble was ever shown.
         outln!(
             "startup grab (bubble never shown): {:.4} % magenta (expected 0)",
@@ -85,7 +102,12 @@ impl Running {
         if !control_ok {
             fail_snapshot();
         }
+        Ok(())
+    }
 
+    /// Step 4 of the default-mode proof: the refresh path with each hide method.
+    fn frozen_refresh_methods(&mut self, whole: (u32, u32, u32, u32)) -> Result<(), String> {
+        let pct = |f: f64| f * 100.0;
         // 4. The refresh path with each hide method: the grabbed backdrop must hold no magenta.
         let default_method = self.hide_method;
         let mut default_clean = true;
@@ -134,7 +156,11 @@ impl Running {
             );
             fail_snapshot();
         }
+        Ok(())
+    }
 
+    /// Steps 5 and 5b of the default-mode proof: the cost of a drag move, the stage.
+    fn frozen_drag_cost(&mut self) -> Result<(), String> {
         // 5. What a drag costs per move: the rect read out of the snapshot.
         let monitor = self.monitor_now().ok_or("no monitor")?;
         let region = self.region_on(&monitor);
@@ -159,7 +185,12 @@ impl Running {
         if !self.check_stage_follows_appearance() {
             fail_snapshot();
         }
+        Ok(())
+    }
 
+    /// Step 6 of the default-mode proof: back to the real look, the last checks and the files.
+    fn frozen_final(&mut self, path: &Path, first: &Backdrop) -> Result<(), String> {
+        let [w, _] = first.size;
         // 6. Back to the real look: probe off, one more refresh, render the bubble over it.
         self.show_probe(false);
         self.refresh_backdrop("self-test, final");
@@ -191,7 +222,7 @@ impl Running {
             bgra: fin.bgra.clone(),
             size: fin.size,
         };
-        self.write_snapshot_files(&path, &first, &fin)
+        self.write_snapshot_files(path, first, &fin)
     }
 
     /// `--live` proof: the live mirror frame, taken with the bubble on screen, equals the

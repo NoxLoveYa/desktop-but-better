@@ -298,17 +298,7 @@ impl Running {
         let (all, (cache_w, _)) = self.snap.read_all().ok_or("no snapshot to read")?;
         let magenta = count_magenta(&all);
         if magenta > t.baseline_magenta {
-            // Where is it? Inside the bubble's rect it would be bubble pixels.
-            let m = self.monitor_now().ok_or("no monitor")?;
-            let rect = win::window_rect(&self.bubble.window)
-                .map(|r| (r.0 - m.x, r.1 - m.y, r.2 - m.x, r.3 - m.y));
-            outln!(
-                "    magenta in the cache: {} px (desktop's own before: {}), bounding box {:?}, bubble window rect {:?}",
-                magenta,
-                t.baseline_magenta,
-                magenta_bbox(&all, cache_w),
-                rect
-            );
+            self.report_cache_magenta(t, &all, cache_w, magenta)?;
         }
         let gap = t
             .watcher
@@ -329,57 +319,30 @@ impl Running {
             gap,
         };
         let pct = 100.0 * magenta as f64 / (all.len() / 4).max(1) as f64;
-        outln!(
-            "run {:02} {}: hide/cloak calls {}, frames {} gens {:?} (installed {}), blur in all {}, never cloaked/hidden {}, stale after install {}, install->frame {}, cache magenta {:.4} %{}",
-            t.run + 1,
-            if run.held { "hold   " } else { "release" },
-            run.hides,
-            run.frames,
-            run.gens,
-            run.new_gen,
-            yes_no(run.blur_all),
-            yes_no(run.shown_always),
-            run.stale,
-            run.first_frame_ms
-                .map_or("none".to_string(), |v| format!("{v:.1} ms")),
-            pct,
-            match run.gap {
-                Some(g) => format!(
-                    ", watcher: {} frame(s) without the bubble, gap {:.1} ms{}",
-                    g.missing,
-                    g.ms,
-                    if g.returned { "" } else { " (never came back!)" }
-                ),
-                None => String::new(),
-            }
-        );
-        // The full per-frame table for the first two runs, and for any run that looks wrong.
-        let suspicious = !run.blur_all
-            || !run.shown_always
-            || run.stale > 0
-            || magenta > t.baseline_magenta
-            || (t.style == DropStyle::Around
-                && (run.hides > 0 || run.gap.is_some_and(|g| g.missing > 0)));
-        if t.run < 2 || suspicious {
-            for f in frames {
-                let rel = if f.at >= t0 {
-                    ms(f.at.duration_since(t0))
-                } else {
-                    -ms(t0.duration_since(f.at))
-                };
-                outln!(
-                    "    {:+7.1} ms after the drop: frame #{} backdrop_gen={} blur={} cloaked={} visible={} hide_calls_so_far={}",
-                    rel,
-                    f.n,
-                    f.gen,
-                    yes_no(f.blur),
-                    yes_no(f.cloaked),
-                    yes_no(f.visible),
-                    f.hides
-                );
-            }
-        }
+        print_run(t, &run, pct);
+        print_run_frames(t, &run, t0, frames);
         t.results.push(run);
+        Ok(())
+    }
+
+    /// Where the magenta in the cache is: inside the bubble's rect it would be bubble pixels.
+    fn report_cache_magenta(
+        &self,
+        t: &DropTest,
+        all: &[u8],
+        cache_w: u32,
+        magenta: usize,
+    ) -> Result<(), String> {
+        let m = self.monitor_now().ok_or("no monitor")?;
+        let rect = win::window_rect(&self.bubble.window)
+            .map(|r| (r.0 - m.x, r.1 - m.y, r.2 - m.x, r.3 - m.y));
+        outln!(
+            "    magenta in the cache: {} px (desktop's own before: {}), bounding box {:?}, bubble window rect {:?}",
+            magenta,
+            t.baseline_magenta,
+            magenta_bbox(all, cache_w),
+            rect
+        );
         Ok(())
     }
 
@@ -427,37 +390,17 @@ impl Running {
             pct(t.baseline_magenta),
             if cache_ok { "PASS (no bubble pixel in the cache)" } else { "FAIL (bubble pixels in the cache)" }
         );
-        let mut gap_ok = true;
-        if gaps.is_empty() {
-            outln!("visible gap: no frame watcher data");
-        } else {
-            let with_gap: Vec<&Gap> = gaps.iter().filter(|g| g.missing > 0).collect();
-            let worst = gaps.iter().map(|g| g.ms).fold(0.0, f64::max);
-            let missing: usize = gaps.iter().map(|g| g.missing).sum();
-            let avg = if with_gap.is_empty() {
-                0.0
-            } else {
-                with_gap.iter().map(|g| g.ms).sum::<f64>() / with_gap.len() as f64
-            };
-            outln!(
-                "visible gap (frame watcher, {} hold runs): {} run(s) with the bubble missing from the screen, {missing} frame(s) in total; gap avg {:.1} / max {:.1} ms",
-                gaps.len(),
-                with_gap.len(),
-                avg,
-                worst
-            );
-            if gaps.iter().any(|g| !g.returned) {
-                gap_ok = false;
-            }
-            if t.style == DropStyle::Around && !with_gap.is_empty() {
-                gap_ok = false;
-            }
-        }
+        let gap_ok = print_gaps(t, &gaps);
         let mut ok = affinity_ok && blur_ok && cache_ok && stale == 0 && no_frame == 0 && gap_ok;
         if t.style == DropStyle::Around {
             // The other styles cloak on purpose (that is what is being measured).
             ok &= hides == 0 && shown_ok;
         }
+        self.report_verdict(ok, affinity_ok);
+    }
+
+    /// The last lines of the drop test: affinity, the verdict and the wgpu error count.
+    fn report_verdict(&mut self, ok: bool, affinity_ok: bool) {
         outln!(
             "affinity: {}",
             if affinity_ok {
@@ -476,4 +419,92 @@ impl Running {
             fail_snapshot();
         }
     }
+}
+
+/// The one-line result of a drop run.
+fn print_run(t: &DropTest, run: &DropRun, pct: f64) {
+    outln!(
+        "run {:02} {}: hide/cloak calls {}, frames {} gens {:?} (installed {}), blur in all {}, never cloaked/hidden {}, stale after install {}, install->frame {}, cache magenta {:.4} %{}",
+        t.run + 1,
+        if run.held { "hold   " } else { "release" },
+        run.hides,
+        run.frames,
+        run.gens,
+        run.new_gen,
+        yes_no(run.blur_all),
+        yes_no(run.shown_always),
+        run.stale,
+        run.first_frame_ms
+            .map_or("none".to_string(), |v| format!("{v:.1} ms")),
+        pct,
+        match run.gap {
+            Some(g) => format!(
+                ", watcher: {} frame(s) without the bubble, gap {:.1} ms{}",
+                g.missing,
+                g.ms,
+                if g.returned { "" } else { " (never came back!)" }
+            ),
+            None => String::new(),
+        }
+    );
+}
+
+fn print_run_frames(t: &DropTest, run: &DropRun, t0: Instant, frames: &[FrameRec]) {
+    // The full per-frame table for the first two runs, and for any run that looks wrong.
+    let suspicious = !run.blur_all
+        || !run.shown_always
+        || run.stale > 0
+        || run.magenta > t.baseline_magenta
+        || (t.style == DropStyle::Around
+            && (run.hides > 0 || run.gap.is_some_and(|g| g.missing > 0)));
+    if t.run < 2 || suspicious {
+        for f in frames {
+            let rel = if f.at >= t0 {
+                ms(f.at.duration_since(t0))
+            } else {
+                -ms(t0.duration_since(f.at))
+            };
+            outln!(
+                "    {:+7.1} ms after the drop: frame #{} backdrop_gen={} blur={} cloaked={} visible={} hide_calls_so_far={}",
+                rel,
+                f.n,
+                f.gen,
+                yes_no(f.blur),
+                yes_no(f.cloaked),
+                yes_no(f.visible),
+                f.hides
+            );
+        }
+    }
+}
+
+/// The visible-gap line of the summary; `false` when the gaps fail the test.
+fn print_gaps(t: &DropTest, gaps: &[Gap]) -> bool {
+    let mut gap_ok = true;
+    if gaps.is_empty() {
+        outln!("visible gap: no frame watcher data");
+    } else {
+        let with_gap: Vec<&Gap> = gaps.iter().filter(|g| g.missing > 0).collect();
+        let worst = gaps.iter().map(|g| g.ms).fold(0.0, f64::max);
+        let missing: usize = gaps.iter().map(|g| g.missing).sum();
+        let avg = if with_gap.is_empty() {
+            0.0
+        } else {
+            with_gap.iter().map(|g| g.ms).sum::<f64>() / with_gap.len() as f64
+        };
+        outln!(
+            "visible gap (frame watcher, {} hold runs): {} run(s) with the bubble missing from the screen, {missing} frame(s) in total; gap avg {:.1} / max {:.1} ms",
+            gaps.len(),
+            with_gap.len(),
+            avg,
+            worst
+        );
+        if gaps.iter().any(|g| !g.returned) {
+            gap_ok = false;
+        }
+        if t.style == DropStyle::Around && !with_gap.is_empty() {
+            gap_ok = false;
+        }
+    }
+    gap_ok
 }
