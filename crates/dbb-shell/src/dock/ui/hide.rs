@@ -6,7 +6,7 @@ use super::{View, HIDE};
 use crate::anim::Anim;
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
-use crate::dock::autohide::{self, Machine};
+use crate::dock::autohide::{self, notes, Machine};
 use crate::dock::dodge;
 use crate::dock::trigger::Trigger;
 use crate::dock::window_rect;
@@ -123,14 +123,9 @@ impl View {
         self.leave_at = self.leave_after(out.timer);
         if let Some(to) = out.slide {
             self.slide_changed = true;
-            log::debug!(
-                "dock autohide: {}",
-                if to == autohide::SHOWN {
-                    "reveals"
-                } else {
-                    "hides"
-                }
-            );
+            if let Some(m) = &self.ah {
+                notes::moving(&bar.device, to == autohide::SHOWN, m);
+            }
             if to == autohide::SHOWN {
                 // What changed while it was hidden (items, look, size) is drawn once, before it comes up.
                 self.render(bar.glass());
@@ -149,6 +144,9 @@ impl View {
     fn finish_hide(&mut self, bar: &mut BarWindow) {
         self.apply_slide(bar);
         self.slide_changed = true;
+        if let Some(m) = &self.ah {
+            notes::arrived(&bar.device, m.phase());
+        }
         let out = self.ah.as_mut().map(Machine::done);
         if let Some(out) = out {
             self.apply_out(bar, out);
@@ -218,6 +216,32 @@ impl View {
             if reveal {
                 bar.set_topmost(true);
             }
+        }
+        // Start is open here and the dock is still down: the request was refused (the log has what the rule believed).
+        if on {
+            if let Some(m) = self.ah.filter(Machine::is_hidden) {
+                notes::refused(
+                    &bar.device,
+                    "Start is open on its monitor",
+                    &m,
+                    self.fullscreen,
+                );
+            }
+        }
+    }
+
+    /// The trigger of a hidden dock is what the cursor finds at its place, or something topmost lies over it (the sliver of
+    /// explorer's auto-hide taskbar, a picture in picture window raised after it): then the cursor never reaches it and
+    /// neither dock nor Start-less reveal works. Said in the log, and the trigger is put on top again. Called with every
+    /// reading of the front windows.
+    pub(super) fn check_trigger(&self, bar: &BarWindow) {
+        let (true, Some(t)) = (self.is_hidden(), &self.trigger) else {
+            return;
+        };
+        if let Some(under) = t.covered_by() {
+            let class = dbb_win::backdrop::windows_set::class_name(under);
+            notes::covered_trigger(&bar.device, under, &class);
+            t.raise();
         }
     }
 

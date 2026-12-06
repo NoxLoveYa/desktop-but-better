@@ -29,6 +29,8 @@ use dbb_config::DockSpace;
 
 use crate::bar::Rect;
 
+pub mod notes;
+
 /// The cursor left the trigger and the dock: the dock hides this long after (docs/shell-design.md 4).
 pub const LEAVE_MS: u32 = 400;
 

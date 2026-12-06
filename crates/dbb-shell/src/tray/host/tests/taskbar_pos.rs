@@ -12,6 +12,8 @@ use windows::Win32::UI::Shell::{
 };
 
 const OWN: u32 = 4242;
+/// The process of an app that asks (not ours).
+const APP: u32 = 7777;
 
 fn r(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
     Rect {
@@ -58,6 +60,7 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
         plan(
             &call(ABM_GETTASKBARPOS, 0xc18a, OWN),
             OWN,
+            APP,
             false,
             Some(top_bar())
         ),
@@ -75,8 +78,13 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
         strip: r(-2560, 0, 0, 37),
         monitor: r(-2560, 0, 0, 1440),
     };
-    let Plan::Answer { rc, .. } = plan(&call(ABM_GETTASKBARPOS, 1, OWN), OWN, false, Some(left))
-    else {
+    let Plan::Answer { rc, .. } = plan(
+        &call(ABM_GETTASKBARPOS, 1, OWN),
+        OWN,
+        APP,
+        false,
+        Some(left),
+    ) else {
         panic!("answered");
     };
     assert_eq!(rc, (-2560, 0, 0, 37));
@@ -85,7 +93,7 @@ fn the_top_bar_is_reported_at_the_top_edge_with_the_strip_of_the_bar() {
 #[test]
 fn a_call_we_cannot_answer_safely_is_left_to_explorer() {
     let good = call(ABM_GETTASKBARPOS, 0xc18a, OWN);
-    let leave = |bytes: &[u8], elevated, place| match plan(bytes, OWN, elevated, place) {
+    let leave = |bytes: &[u8], elevated, place| match plan(bytes, OWN, APP, elevated, place) {
         Plan::Leave(why) => why,
         a => panic!("answered: {a:?}"),
     };
@@ -133,6 +141,55 @@ fn a_call_we_cannot_answer_safely_is_left_to_explorer() {
         Leave::NoBar,
         "no bar laid out: nothing to report"
     );
+}
+
+#[test]
+fn a_call_from_our_own_process_is_never_answered_with_the_top_bar() {
+    // Seen on the owner's PC: after a dock click dbb-shell made 6 calls itself and the host told it "the taskbar is the top
+    // bar, 29 px". Whatever the block, the bar, the elevation: our own process gets explorer's answer.
+    for (elevated, place) in [
+        (false, Some(top_bar())),
+        (false, None),
+        (true, Some(top_bar())),
+    ] {
+        for shared in [0u64, 0xc18a] {
+            assert_eq!(
+                plan(
+                    &call(ABM_GETTASKBARPOS, shared, OWN),
+                    OWN,
+                    OWN,
+                    elevated,
+                    place
+                ),
+                Plan::Leave(Leave::OwnProcess),
+                "shared {shared:#x}, elevated {elevated}, place {place:?}"
+            );
+        }
+    }
+    // Another layout is still "not ours" first: nothing is said about it at all.
+    assert_eq!(
+        plan(
+            &call(ABM_GETSTATE, 0, OWN),
+            OWN,
+            OWN,
+            false,
+            Some(top_bar())
+        ),
+        Plan::Leave(Leave::NotOurs)
+    );
+    // An app's call (any other sender, 0 included: no window to tell) is answered as before.
+    for sender in [APP, 0] {
+        assert!(matches!(
+            plan(
+                &call(ABM_GETTASKBARPOS, 0xc18a, OWN),
+                OWN,
+                sender,
+                false,
+                Some(top_bar())
+            ),
+            Plan::Answer { .. }
+        ));
+    }
 }
 
 #[test]

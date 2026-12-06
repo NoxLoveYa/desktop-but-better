@@ -22,6 +22,7 @@
 //! `AnimationsEnabled` off, or no clock, the animator jumps to the end values and the handlers draw at once. One frame
 //! message advances every dock's animator that runs and draws only those docks.
 
+mod dock_hide;
 mod dock_ui;
 mod hide;
 mod icons;
