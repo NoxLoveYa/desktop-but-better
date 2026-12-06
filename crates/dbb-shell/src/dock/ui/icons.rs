@@ -137,6 +137,7 @@ impl View {
             }
             self.has_image.clear();
             self.images_stale = false;
+            crate::trace::step("dock icons clear");
         }
         self.has_image.resize(self.slots.len(), false);
         for (i, slot) in self.slots.iter().enumerate() {
@@ -146,21 +147,26 @@ impl View {
             if item.start {
                 // Our own glyph, not an icon of the cache; it is rasterised at the size that fills its tile.
                 let side = render::start_glyph_px(px);
-                if let Some(img) = glyph::rasterize(Glyph::Windows, side) {
+                let raster = glyph::rasterize(Glyph::Windows, side);
+                crate::trace::step("dock icons glyph raster");
+                if let Some(img) = raster {
                     match glass.set_image(i, &img.rgba, img.size[0], img.size[1], Alpha::Straight) {
                         Ok(()) => self.has_image[i] = true,
                         Err(e) => log::warn!("dock start glyph: {e}"),
                     }
+                    crate::trace::step("dock icons glyph upload");
                 }
                 continue;
             }
             let Some(target) = &item.target else { continue };
             let img = sh.icons.borrow_mut().get(target, px);
+            crate::trace::step("dock icons cache get");
             if let Some(img) = img {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {
                     Ok(()) => self.has_image[i] = true,
                     Err(e) => log::warn!("dock icon {}: {e}", item.name),
                 }
+                crate::trace::step("dock icons upload");
             }
         }
     }
