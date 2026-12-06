@@ -79,7 +79,10 @@ pub mod plan;
 mod prepare;
 mod types;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    cell::OnceCell,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use crate::{
     content::{Alpha, ContentImage, ViewBinding},
@@ -87,10 +90,10 @@ use crate::{
 };
 
 use self::{
-    encode::{composite_view_of, output_view},
+    encode::{composite_view_of, output_view, pass_labels},
     item::{
-        in_order, quad_draws, quad_pixel_bounds, same_glass, same_quad, Dirty, GlassSetup,
-        ImageEntry, Item, ItemGpu, Work,
+        find_item, in_order, quad_change_replans, quad_draws, same_glass, same_quad, Dirty,
+        GlassSetup, ImageEntry, Item, ItemGpu, OrderKey, Work,
     },
     plan::Plan,
 };
@@ -134,7 +137,11 @@ pub struct Scene {
     /// Bumped when the uniforms of every item change (canvas size, destination origins).
     uniform_gen: u64,
     plan: Plan,
-    passes: Vec<PassLabel>,
+    /// Order key of the last glass item of `plan` (`last_glass_key`); valid while no re-plan
+    /// is pending.
+    glass_top: Option<OrderKey>,
+    /// The labels of `plan`, built when asked for (`Scene::passes`); reset by a re-plan.
+    passes: OnceCell<Vec<PassLabel>>,
     stats: PrepareStats,
     /// Group-0 view of the output (`T` or `L`).
     target: ViewBinding,
@@ -175,7 +182,8 @@ impl Scene {
                 work_region: None,
                 steps: Vec::new(),
             },
-            passes: Vec::new(),
+            glass_top: None,
+            passes: OnceCell::new(),
             stats: PrepareStats::default(),
             target,
             work: None,
@@ -253,7 +261,7 @@ impl Scene {
 
     /// Removes an item and frees its GPU state. An unknown id does nothing.
     pub fn remove(&mut self, id: ItemId) {
-        if let Some(index) = self.items.iter().position(|item| item.id == id) {
+        if let Some(index) = find_item(&self.items, id) {
             self.items.remove(index);
             self.dirty.plan = true;
             self.dirty.frame = true;
@@ -367,10 +375,15 @@ impl Scene {
 
     /// Replaces a quad. Equal values do nothing; a look change (fill, radius, image,
     /// opacity above 0 to opacity above 0) costs one uniform write, and a new bind group when
-    /// the image changed; a move, a resize, or opacity to or from 0 re-plans. A quad that is
-    /// not in the draw order before or after (hidden, opacity 0, no area) asks for no frame.
-    /// An unknown id or a non-quad item does nothing.
+    /// the image changed; opacity to or from 0 re-plans, and so does a move or a resize,
+    /// except of a quad drawn after every glass item (higher `z`, or equal `z` and inserted
+    /// later): nothing below a glass changes, so it costs the one uniform write too, wherever
+    /// it goes, over a glass or away from it. A quad that is not in the draw order before or
+    /// after (hidden, opacity 0, no area) asks for no frame. An unknown id or a non-quad item
+    /// does nothing.
     pub fn set_quad(&mut self, id: ItemId, quad: &Quad) {
+        // Valid whenever no re-plan is pending; with one pending the flag is set already.
+        let glass_top = self.glass_top;
         let Some(item) = self.item_mut(id) else {
             return;
         };
@@ -380,8 +393,7 @@ impl Scene {
         if same_quad(old, quad) {
             return;
         }
-        let replan = quad_draws(old) != quad_draws(quad)
-            || quad_pixel_bounds(old) != quad_pixel_bounds(quad);
+        let replan = quad_change_replans(old, quad, (item.z, item.seq), glass_top);
         let drawn_before = item.visible && quad_draws(old);
         old.clone_from(quad);
         item.uniforms_dirty = true;
@@ -503,19 +515,20 @@ impl Scene {
     }
 
     fn item(&self, id: ItemId) -> Option<&Item> {
-        self.items.iter().find(|item| item.id == id)
+        find_item(&self.items, id).map(|index| &self.items[index])
     }
 
     fn item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
-        self.items.iter_mut().find(|item| item.id == id)
+        find_item(&self.items, id).map(|index| &mut self.items[index])
     }
 
     // ---- read-outs ----
 
     /// One label per timed render pass, in encode order (`"blur H #0"`, `"blur V #0"`,
-    /// `"work"`, `"target"`). Copies are not timed. Valid after `prepare`.
+    /// `"work"`, `"target"`). Copies are not timed. Valid after `prepare`. The labels are
+    /// built on the first call after a re-plan, never by `prepare`.
     pub fn passes(&self) -> &[PassLabel] {
-        &self.passes
+        self.passes.get_or_init(|| pass_labels(&self.plan))
     }
 
     /// What the last [`prepare`](Self::prepare) did and facts about the current plan.

@@ -2,6 +2,7 @@
 //! per frame, everything resolved and read back once at the end (so the GPU never idles
 //! waiting for a readback between frames).
 
+mod cpu;
 mod layers;
 mod single;
 

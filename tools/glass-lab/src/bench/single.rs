@@ -115,6 +115,7 @@ fn cell(s: &Option<Stats>) -> String {
 
 /// Timing table plus half-resolution quality numbers.
 pub fn run(gpu: &Gpu, backdrop: &wgpu::Texture, centre: [i32; 2], base: &GlassParams) {
+    super::cpu::run(gpu, backdrop, base);
     if !gpu.timestamps {
         println!("TIMESTAMP_QUERY not supported by this adapter: no GPU timings.");
         return;

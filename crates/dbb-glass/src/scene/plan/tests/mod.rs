@@ -366,3 +366,61 @@ fn independent_blurs_go_first() {
 }
 
 // 10
+
+// The scene skips a re-plan when a quad drawn after every glass moves (`quad_change_replans`):
+// that is only right if nothing in the plan reads such an item's bounds.
+#[test]
+fn bounds_of_an_item_after_every_glass_never_reach_the_plan() {
+    let far = rect(500, 300, 20, 20);
+    let bounds = [
+        far,
+        rect(0, 0, 640, 360),
+        rect(146, 76, 108, 48),
+        rect(130, 60, 140, 80),
+        rect(137, 67, 1, 1),
+        rect(262, 100, 30, 30),
+        rect(150, 90, 0, 0),
+    ];
+    // Glass in every shape: independent, dependent with and without blur, side by side.
+    let glass_sets: [Vec<PlanItem>; 4] = [
+        vec![g(1, 0)],
+        vec![g(1, 0), glass(2, 1, [230, 110], 2.0)],
+        vec![
+            quad(1, -1, rect(140, 70, 20, 20)),
+            g(2, 0),
+            glass(3, 1, [220, 100], 0.0),
+        ],
+        vec![g(1, 0), glass(2, 0, [420, 265], 2.0), g(3, 4)],
+    ];
+    for glass_set in &glass_sets {
+        let last_z = glass_set.iter().map(|item| item.z).max().unwrap();
+        let last_seq = glass_set.iter().map(|item| item.seq).max().unwrap();
+        for mode in [PlanMode::Composite, layer(true), layer(false)] {
+            let plan_of = |bounds: Rect| {
+                let mut items = glass_set.clone();
+                // After every glass: a higher z, or the same z inserted later.
+                for (z, seq) in [(last_z + 1, 100), (last_z, last_seq + 1)] {
+                    items.push(PlanItem {
+                        id: id(99),
+                        z,
+                        seq,
+                        bounds,
+                        glass: None,
+                    });
+                    sort_items(&mut items);
+                }
+                plan(CANVAS, mode, &items)
+            };
+            let reference = plan_of(far);
+            for b in bounds {
+                assert_eq!(plan_of(b), reference, "{mode:?} {b:?}");
+            }
+        }
+    }
+
+    // The same item drawn before a glass does reach it.
+    let mut under = vec![quad(9, -1, far), g(1, 0)];
+    let away = plan(CANVAS, PlanMode::Composite, &under);
+    under[0].bounds = rect(150, 90, 20, 20);
+    assert_ne!(plan(CANVAS, PlanMode::Composite, &under), away);
+}

@@ -1,5 +1,7 @@
 //! `Scene::prepare`: re-planning and everything it allocates or writes.
 
+use std::cell::OnceCell;
+
 use crate::{
     content::{View, ViewBinding},
     geom::is_empty,
@@ -7,10 +9,12 @@ use crate::{
 };
 
 use super::{
-    encode::{output_view, paint_view, pass_labels, texture_view},
-    item::{in_order, plan_item, quad_params, CustomGpu, Item, ItemGpu, QuadGpu, Work},
+    encode::{output_view, paint_view, texture_view},
+    item::{
+        in_order, last_glass_key, plan_item, quad_params, CustomGpu, Item, ItemGpu, QuadGpu, Work,
+    },
     plan::{self, PlanItem, PlanMode, Source, Step},
-    ItemKind, PrepareStats, Quad, Scene, SceneError, SceneOutput,
+    ItemKind, PaintView, PrepareStats, Quad, Scene, SceneError, SceneOutput,
 };
 
 impl Scene {
@@ -51,7 +55,7 @@ impl Scene {
         let mut stats = self.stats;
         for item in items
             .iter_mut()
-            .filter(|item| in_order(item) && item.uniforms_dirty)
+            .filter(|item| item.uniforms_dirty && in_order(item))
         {
             match (&item.kind, &mut item.gpu) {
                 (ItemKind::Glass(glass), ItemGpu::Glass(state)) => {
@@ -116,7 +120,7 @@ impl Scene {
         for item in self
             .items
             .iter()
-            .filter(|item| in_order(item) && wanted(item))
+            .filter(|item| wanted(item) && in_order(item))
         {
             if let ItemKind::Quad(quad) = &item.kind {
                 if let Some(id) = quad.image.filter(|&id| self.image(id).is_none()) {
@@ -152,6 +156,8 @@ impl Scene {
             .collect();
         plan::sort_items(&mut planned);
         self.plan = plan::plan(canvas, self.plan_mode(), &planned);
+        self.glass_top = last_glass_key(&planned);
+        self.passes = OnceCell::new();
         self.stats.replanned = true;
 
         let view = output_view(&self.output);
@@ -177,7 +183,6 @@ impl Scene {
             .count() as u32;
         stats.work_region = self.plan.work_region;
         self.stats = stats;
-        self.passes = pass_labels(&self.plan);
         Ok(())
     }
 
@@ -248,7 +253,7 @@ impl Scene {
                     return;
                 };
                 let old = match std::mem::replace(slot, ItemGpu::None) {
-                    ItemGpu::Glass(state) => Some(*state),
+                    ItemGpu::Glass(state) => Some(state),
                     _ => None,
                 };
                 let (mut state, fresh) =
@@ -258,16 +263,17 @@ impl Scene {
                     state.written_gen = self.uniform_gen;
                 }
                 *uniforms_dirty = false;
-                *slot = ItemGpu::Glass(Box::new(state));
+                *slot = ItemGpu::Glass(state);
             }
             ItemKind::Quad(quad) => {
-                let (mut state, fresh) = match std::mem::replace(slot, ItemGpu::None) {
-                    ItemGpu::Quad(state) => (*state, false),
-                    _ => (self.create_quad(gpu, quad), true),
-                };
-                self.sync_quad(gpu, quad, &mut state, fresh || *uniforms_dirty, stats);
+                if let ItemGpu::Quad(state) = slot {
+                    self.sync_quad(gpu, quad, state, *uniforms_dirty, stats);
+                } else {
+                    let mut state = Box::new(self.create_quad(gpu, quad));
+                    self.sync_quad(gpu, quad, &mut state, true, stats);
+                    *slot = ItemGpu::Quad(state);
+                }
                 *uniforms_dirty = false;
-                *slot = ItemGpu::Quad(Box::new(state));
             }
             ItemKind::Custom(custom) => {
                 *slot = ItemGpu::Custom(CustomGpu {
@@ -335,11 +341,13 @@ impl Scene {
             let in_work = self.plan.steps.iter().any(
                 |step| matches!(step, Step::WorkPass { draws, .. } if draws.contains(&item.id)),
             );
-            let mut views = vec![paint_view(target, planned.bounds, None)];
-            if in_work {
-                views.push(paint_view(work_view, planned.bounds, self.plan.work_region));
-            }
-            if custom.prepare(gpu, &views) {
+            let target_view = paint_view(target, planned.bounds, None);
+            let views: [PaintView; 2] = [
+                target_view,
+                paint_view(work_view, planned.bounds, self.plan.work_region),
+            ];
+            let used = if in_work { 2 } else { 1 };
+            if custom.prepare(gpu, &views[..used]) {
                 self.stats.custom_updated += 1;
             }
         }
