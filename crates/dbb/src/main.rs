@@ -65,6 +65,10 @@ fn parse(args: &[String]) -> Command {
 /// "dbb is running; quit it first" for it; the number is repeated in `dbb-settings/src/os.rs`).
 const EXIT_INSTANCE_RUNNING: u8 = 3;
 
+/// Exit code of `dbb --restore` when another restore holds the instance: try again in a moment (the settings window
+/// shows "a restore is in progress"; the number is repeated in `dbb-settings/src/os.rs`).
+const EXIT_RESTORE_IN_PROGRESS: u8 = 4;
+
 /// Runs the command and returns its exit code (0 unless the command says more than "worked").
 fn dispatch(cmd: Command) -> Result<u8, Error> {
     match cmd {
@@ -114,6 +118,7 @@ fn dispatch(cmd: Command) -> Result<u8, Error> {
 fn restore_exit_code(outcome: RestoreOutcome) -> u8 {
     match outcome {
         RestoreOutcome::InstanceRunning => EXIT_INSTANCE_RUNNING,
+        RestoreOutcome::RestoreInProgress => EXIT_RESTORE_IN_PROGRESS,
         _ => 0,
     }
 }

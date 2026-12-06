@@ -38,6 +38,7 @@ fn every_command_of_section_10() {
 #[test]
 fn restore_with_a_running_guard_has_its_own_exit_code() {
     assert_eq!(restore_exit_code(RestoreOutcome::InstanceRunning), 3);
+    assert_eq!(restore_exit_code(RestoreOutcome::RestoreInProgress), 4);
     for done in [
         RestoreOutcome::NothingToRestore,
         RestoreOutcome::ShownOnly { shown: 1 },

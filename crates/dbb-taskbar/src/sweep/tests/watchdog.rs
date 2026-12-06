@@ -178,6 +178,181 @@ fn watchdog_does_not_delete_a_file_that_changed_owner_during_the_restore() {
     assert_eq!(w.borrow().file, Some(file_of(9, true)));
 }
 
+// --- the instance mutex around the watchdog's restore (6.4) ---
+
+type Flag = Rc<std::cell::Cell<bool>>;
+
+/// Stands for the instance mutex: the flag is true from `acquire` to the drop.
+struct Held(Flag);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+fn acquire(flag: &Flag) -> impl FnOnce() -> Result<Option<Held>> {
+    let flag = flag.clone();
+    move || {
+        flag.set(true);
+        Ok(Some(Held(flag)))
+    }
+}
+
+/// A store that records whether the instance was held at the delete.
+struct HeldStore {
+    inner: FakeStore,
+    held: Flag,
+    deleted_while_held: std::cell::Cell<Option<bool>>,
+}
+
+impl HeldStore {
+    fn new(w: &W, held: &Flag) -> Self {
+        Self {
+            inner: FakeStore(w.clone()),
+            held: held.clone(),
+            deleted_while_held: std::cell::Cell::new(None),
+        }
+    }
+}
+
+impl StateStore for HeldStore {
+    fn read(&self) -> Result<Option<String>> {
+        self.inner.read()
+    }
+    fn write(&self, s: &StateFile) -> Result<()> {
+        self.inner.write(s)
+    }
+    fn delete(&self) -> Result<()> {
+        self.deleted_while_held.set(Some(self.held.get()));
+        self.inner.delete()
+    }
+}
+
+#[test]
+fn watchdog_refuses_to_restore_when_the_instance_is_taken() {
+    // A guard (or `--restore`) started after the parent died: it owns the file, hidden taskbars and all.
+    for text in [file_of(5, false), "garbage".to_owned()] {
+        let w = world(true, 1);
+        w.borrow_mut().windows[0].visible = false;
+        w.borrow_mut().file = Some(text.clone());
+        let r = watchdog_run(
+            || Ok(None::<Held>),
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some((5, 7)),
+            30_000,
+            || 0,
+            |_| panic!("no wait: nothing is touched"),
+        );
+        assert_eq!(r.unwrap(), WatchdogOutcome::InstanceRunning);
+        assert_eq!(w.borrow().file, Some(text), "the file stays");
+        assert!(!w.borrow().windows[0].visible);
+        assert!(
+            w.borrow().events.is_empty(),
+            "nothing sent, nothing deleted"
+        );
+    }
+}
+
+#[test]
+fn watchdog_holds_the_instance_for_the_whole_restore() {
+    // Explorer is down: the wait for it is the long part of the restore. The instance must be held there and at the
+    // delete, and let go only after the restore.
+    let w = world(true, 0);
+    w.borrow_mut().file = Some(file_of(5, false));
+    let held = Flag::default();
+    let store = HeldStore::new(&w, &held);
+    let mut held_in_wait = None;
+    let r = watchdog_run(
+        acquire(&held),
+        &mut FakeShell::new(&w),
+        &store,
+        Some((5, 7)),
+        30_000,
+        || 0,
+        |_| {
+            held_in_wait = Some(held.get());
+            add_taskbar(&w);
+            true
+        },
+    );
+    assert!(matches!(r.unwrap(), WatchdogOutcome::Restored(_)));
+    assert_eq!(held_in_wait, Some(true), "held while it waits for explorer");
+    assert_eq!(
+        store.deleted_while_held.get(),
+        Some(true),
+        "held at the delete"
+    );
+    assert!(!held.get(), "released once the restore ended");
+}
+
+#[test]
+fn watchdog_releases_the_instance_when_there_is_nothing_to_restore() {
+    let w = world(true, 1);
+    let held = Flag::default();
+    let r = watchdog_run(
+        acquire(&held),
+        &mut FakeShell::new(&w),
+        &FakeStore(w.clone()),
+        Some((5, 7)),
+        30_000,
+        || 0,
+        |_| false,
+    );
+    assert_eq!(r.unwrap(), WatchdogOutcome::NoStateFile);
+    assert!(!held.get());
+}
+
+#[test]
+fn watchdog_deletes_a_corrupt_file_only_with_the_instance_held() {
+    // The junk file has no owner to check at the delete; the held instance is what keeps a new guard's file safe.
+    let w = world(true, 1);
+    w.borrow_mut().windows[0].visible = false;
+    w.borrow_mut().file = Some("garbage".to_owned());
+    let held = Flag::default();
+    let store = HeldStore::new(&w, &held);
+    let r = watchdog_run(
+        acquire(&held),
+        &mut FakeShell::new(&w),
+        &store,
+        Some((5, 7)),
+        30_000,
+        || 0,
+        |_| panic!("a taskbar exists: no wait"),
+    );
+    assert_eq!(
+        r.unwrap(),
+        WatchdogOutcome::Restored(RestoreOutcome::ShownOnly { shown: 1 })
+    );
+    assert_eq!(store.deleted_while_held.get(), Some(true));
+    assert!(w.borrow().file.is_none());
+}
+
+#[test]
+fn watchdog_restores_anyway_when_the_instance_mutex_call_fails() {
+    // A taskbar that stays hidden is worse than the small race the mutex closes.
+    let w = world(true, 1);
+    w.borrow_mut().windows[0].visible = false;
+    w.borrow_mut().file = Some(file_of(5, false));
+    let r = watchdog_run(
+        || {
+            Err::<Option<Held>, _>(Error::Os {
+                code: 5,
+                op: "CreateMutexW",
+            })
+        },
+        &mut FakeShell::new(&w),
+        &FakeStore(w.clone()),
+        Some((5, 7)),
+        30_000,
+        || 0,
+        |_| panic!("a taskbar exists: no wait"),
+    );
+    assert!(matches!(r.unwrap(), WatchdogOutcome::Restored(_)));
+    assert!(w.borrow().windows[0].visible);
+}
+
 #[test]
 fn watchdog_waits_for_explorer_when_it_died_with_the_main_process() {
     let w = world(true, 0);

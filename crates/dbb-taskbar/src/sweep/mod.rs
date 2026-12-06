@@ -194,8 +194,8 @@ pub struct Guard<S: Shell, T: StateStore> {
 
 pub use restore::{
     end_session_job, end_session_restore, restore_from_store, restore_taskbars, restore_with_wait,
-    state_claim, watchdog_restore, AppBarRestore, EndSession, RetryOutcome, StateClaim,
-    WatchdogOutcome,
+    state_claim, watchdog_restore, watchdog_run, AppBarRestore, EndSession, RetryOutcome,
+    StateClaim, WatchdogOutcome,
 };
 
 #[cfg(test)]

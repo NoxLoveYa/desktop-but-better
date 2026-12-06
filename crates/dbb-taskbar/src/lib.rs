@@ -33,6 +33,9 @@ pub enum Error {
     NotRunning,
     /// A second plain `dbb` start: the single-instance mutex exists (7). Nothing was changed.
     AlreadyRunning,
+    /// A guard start found the instance mutex held by a running `dbb --restore`: try again in a moment. Nothing was
+    /// changed.
+    RestoreInProgress,
     /// Start-up refusal below the build floor (10, 14). Nothing was changed.
     BelowFloor {
         build: u32,
@@ -54,6 +57,9 @@ impl fmt::Display for Error {
             Error::Incomplete(s) => write!(f, "restore incomplete: {s}"),
             Error::NotRunning => write!(f, "no running dbb instance"),
             Error::AlreadyRunning => write!(f, "dbb is already running (dbb --quit stops it)"),
+            Error::RestoreInProgress => {
+                write!(f, "a restore is in progress; try again in a moment")
+            }
             Error::BelowFloor { build } => write!(
                 f,
                 "Windows build {build} is below the supported floor {}; nothing was changed (dbb --restore still works)",
@@ -116,6 +122,9 @@ pub enum DebugFault {
 pub enum RestoreOutcome {
     /// A single-instance mutex exists: that instance owns the state; nothing was touched (6.6 step 1).
     InstanceRunning,
+    /// Another `dbb --restore` holds the single-instance mutex: it is doing the job, try again in a moment. Nothing was
+    /// touched.
+    RestoreInProgress,
     /// No state file and no hidden taskbar: nothing to do.
     NothingToRestore,
     /// No (usable) state file: `shown` hidden taskbars were shown; the auto-hide setting was left alone (6.6 step 3).
@@ -182,9 +191,15 @@ pub fn restore_from_state_file() -> Result<RestoreOutcome> {
         let _instance = match os::windows::proc::acquire_instance()? {
             os::windows::proc::Acquire::Acquired(m) => m,
             os::windows::proc::Acquire::AlreadyRunning => {
-                return Ok(RestoreOutcome::InstanceRunning)
+                return Ok(if os::windows::restore_running() {
+                    RestoreOutcome::RestoreInProgress
+                } else {
+                    RestoreOutcome::InstanceRunning
+                })
             }
         };
+        // Tells a refused second `--restore` or guard start that a restore, not a guard, holds the instance.
+        let _restoring = os::windows::proc::mark_restoring();
         let store = sweep::FileStore::default_location()
             .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
         let mut waiter = os::windows::wait::Waiter::default();
@@ -211,7 +226,19 @@ pub fn run_watchdog(handle: &str) -> Result<sweep::WatchdogOutcome> {
         let store = sweep::FileStore::default_location()
             .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
         let mut waiter = os::windows::wait::Waiter::default();
-        sweep::watchdog_restore(
+        // The parent's mutex is gone with the parent (not inheritable: `CreateMutexW` without attributes, and the
+        // watchdog inherits only the parent's process handle). A refusal now means a guard or `--restore` started after
+        // the parent died and owns the file.
+        sweep::watchdog_run(
+            || {
+                Ok(match os::windows::proc::acquire_instance()? {
+                    // Marker after the mutex: a guard started meanwhile hears "a restore is in progress".
+                    os::windows::proc::Acquire::Acquired(m) => {
+                        Some((m, os::windows::proc::mark_restoring()))
+                    }
+                    os::windows::proc::Acquire::AlreadyRunning => None,
+                })
+            },
             &mut os::windows::WinShell::new(),
             &store,
             parent,

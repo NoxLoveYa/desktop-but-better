@@ -161,12 +161,16 @@ pub fn atomic_write(path: &Path, text: &str) -> Result<(), Error> {
 /// This is "each re-reads before it writes one key" of 7.1. Threads of one process are serialised (the whole read,
 /// change and write holds one lock). Two processes can still race between the read and the rename; the loser's key is
 /// lost, which is acceptable for a UI setting.
+///
+/// `f` runs with that lock held: it must not call into this store (`update`, `update_keys`), or it deadlocks.
 pub fn update(path: &Path, f: impl FnOnce(&mut Settings)) -> Result<Settings, Error> {
     update_keys(path, &[], f)
 }
 
 /// [`update`] that also writes the dotted keys in `forced` when `f` leaves them at the value the file reads as. That is
 /// how a bad or clamped value in the file (`blur: 99` reads as 40) is rewritten when the user picks 40.
+///
+/// `f` runs with the store's lock held: it must not call into this store (`update`, `update_keys`), or it deadlocks.
 pub fn update_keys(
     path: &Path,
     forced: &[&str],

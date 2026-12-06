@@ -62,8 +62,16 @@ fn stop_asks_a_ui_that_is_not_leaving_and_waits_only_when_it_could_ask() {
     assert_eq!(stop_grace_ms(0, || true), QUIT_GRACE_MS);
     // No window to ask (still starting): terminated at once.
     assert_eq!(stop_grace_ms(0, || false), 0);
-    // The grace, the 1 s kill wait and the 0.5 s bar removal stay inside the console handler's wait.
-    const { assert!(QUIT_GRACE_MS + 1000 + 500 < crate::guarantees::CONSOLE_RESTORE_WAIT_MS) };
+    // The grace, the 1 s kill wait and the 0.5 s bar removal, plus ONE bounded app-bar send of the restore, fit the
+    // console handler's wait. The restore sends two (`ABM_GETSTATE`, `ABM_SETSTATE`): with both slow the total is
+    // 2 s + 2 x SEND_TIMEOUT_MS, over the wait. No deadline can fix that (the two sends alone are the whole wait), so
+    // the handler returns at its limit, the main thread's restore goes on and the watchdog is the net.
+    const {
+        assert!(
+            QUIT_GRACE_MS + 1000 + 500 + super::super::appbar_wire::SEND_TIMEOUT_MS
+                <= crate::guarantees::CONSOLE_RESTORE_WAIT_MS
+        )
+    };
 }
 
 #[test]

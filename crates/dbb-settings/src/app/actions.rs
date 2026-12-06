@@ -126,6 +126,9 @@ impl Running {
                 "dbb is running and owns the taskbar. Quit it first (dbb --quit), then restore.",
                 true,
             ),
+            (DbbJob::Restore, DbbOutcome::RestoreInProgress) => {
+                self.set_status("A restore is in progress; try again in a moment.", true)
+            }
             (DbbJob::Restore, DbbOutcome::Failed(e)) => {
                 self.set_status(format!("Could not restore the taskbar: {e}"), true);
             }
@@ -133,7 +136,8 @@ impl Running {
                 // The file only mirrors the Run entry, so it changes only now that the entry changed.
                 self.apply_change("start_at_signin", Value::Bool(on), true);
             }
-            (DbbJob::Autostart(_), DbbOutcome::InstanceRunning) => {}
+            (DbbJob::Autostart(_), DbbOutcome::InstanceRunning | DbbOutcome::RestoreInProgress) => {
+            }
             (DbbJob::Autostart(_), DbbOutcome::Failed(e)) => {
                 self.set_status(format!("Could not change start at sign-in: {e}"), true);
             }

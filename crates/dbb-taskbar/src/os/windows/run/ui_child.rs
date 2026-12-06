@@ -153,8 +153,11 @@ impl Ctx {
 
     /// 3.4: stop the UI (shutdown): let it leave on its own, then terminate it, then clear its bars. A UI that is already
     /// leaving (`DBB_QUIT_ALL`) gets `ui_grace_ms`; otherwise (`dbb --quit`, Ctrl+C, logoff) it is asked with `WM_CLOSE`
-    /// and gets [`QUIT_GRACE_MS`]. The longest this takes is the grace, 1 s for the kill and 0.5 s for the bars: well inside
-    /// the console handler's `CONSOLE_RESTORE_WAIT_MS`, and the restore runs after it whether or not the UI left.
+    /// and gets [`QUIT_GRACE_MS`]. The longest this takes is the grace, 1 s for the kill and 0.5 s for the bars: 2 s of the
+    /// console handler's `CONSOLE_RESTORE_WAIT_MS` (4 s). The restore runs after it whether or not the UI left, and its
+    /// `ABM_GETSTATE` and `ABM_SETSTATE` sends each wait up to `SEND_TIMEOUT_MS` (2 s). One slow send fits; two do not
+    /// (2 s + 4 s), and no cap on the grace could change that. The handler then returns at its limit, the restore goes
+    /// on in the main thread and the watchdog is the net.
     pub(super) fn stop_ui(&mut self) {
         if let Some(mut child) = self.ui.take() {
             let grace = stop_grace_ms(self.ui_grace_ms, || child.request_close());

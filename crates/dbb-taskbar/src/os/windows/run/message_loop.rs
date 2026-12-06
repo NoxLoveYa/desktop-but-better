@@ -1,7 +1,7 @@
 //! The wait set, the `MsgWaitForMultipleObjectsEx` loop, `run`, `teardown` and `request_quit`.
 
 use super::super::proc::{self, Acquire};
-use super::super::{session, ui, version, wnd};
+use super::super::{restore_running, session, ui, version, wnd};
 use super::dispatch::{dispatch, run_deferred};
 use super::window::{allow_messages, create_window, register_message};
 use super::{Ctx, CLASS_NAME, CTX, EXIT_ERROR, HIDDEN_HWND, TASKBAR_CREATED, UI_IDS};
@@ -114,7 +114,13 @@ pub fn run(cfg: Config) -> Result<()> {
     }
     let _instance = match proc::acquire_instance()? {
         Acquire::Acquired(m) => m,
-        Acquire::AlreadyRunning => return Err(Error::AlreadyRunning),
+        Acquire::AlreadyRunning => {
+            return Err(if restore_running() {
+                Error::RestoreInProgress
+            } else {
+                Error::AlreadyRunning
+            })
+        }
     };
     session::install();
 

@@ -502,7 +502,10 @@ Watchdog behaviour:
 
 1. [`WaitForSingleObject`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)`(parent,
    INFINITE)`.
-2. Read the state file. If it is absent, exit 0 (clean exit). If its `pid` and `pid_created` match the parent, run the
+2. Take the single-instance mutex and hold it until the restore ends (as `--restore` does, 6.6 step 1). If another
+   process holds it, a guard or `--restore` started after the parent died and owns the state file: exit without
+   touching anything. If the mutex call itself fails, go on without it (a hidden taskbar is worse than the race).
+   Read the state file. If it is absent, exit 0 (clean exit). If its `pid` and `pid_created` match the parent, run the
    restore procedure (5.8) with the file's `restore_autohide`, then exit. Read the file only now, after the wait,
    so a value adopted while the main process ran (6.7) is used.
 3. It has no window, no hook and no timer. Optional: lower its priority (`IDLE_PRIORITY_CLASS`); it only waits.
@@ -561,7 +564,10 @@ remains. What the user experiences:
 `dbb --restore`:
 
 1. If the single-instance mutex exists (check with `OpenMutexW`; do not create it), an instance runs: exit 0. That
-   instance owns the state.
+   instance owns the state. (Implementation: `--restore` holds the mutex for the whole run, so no guard starts
+   meanwhile. It also holds a second mutex, `Local\desktop-but-better.dbb.restore`, so a refused second `--restore` or
+   guard start says "a restore is in progress; try again in a moment". Exit codes of `--restore`: 3 a guard runs, 4
+   another restore runs.)
 2. Else, if the state file exists: if a valid `Shell_TrayWnd` exists, restore at once. Otherwise (explorer still
    starting or restarting) wait for one with the global show hook plus `TaskbarCreated`, with a 30 s timeout; this
    is a bounded event wait, not a poll. Run the restore procedure (5.8) with the file's value and the restore rule,

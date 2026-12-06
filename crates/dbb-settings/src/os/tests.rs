@@ -25,6 +25,18 @@ fn restore_with_a_running_guard_has_its_own_outcome() {
 }
 
 #[test]
+fn restore_while_another_restore_runs_has_its_own_outcome() {
+    assert_eq!(
+        outcome_of(DbbJob::Restore, Some(4)),
+        DbbOutcome::RestoreInProgress
+    );
+    assert!(matches!(
+        outcome_of(DbbJob::Autostart(true), Some(4)),
+        DbbOutcome::Failed(_)
+    ));
+}
+
+#[test]
 fn other_exit_codes_fail_with_a_sentence_that_names_the_command() {
     let DbbOutcome::Failed(text) = outcome_of(DbbJob::Autostart(true), Some(1)) else {
         panic!("expected a failure");

@@ -36,6 +36,9 @@ pub fn dbb_exe() -> Option<PathBuf> {
 /// Exit code of `dbb --restore` when a guard runs and owns the state (`EXIT_INSTANCE_RUNNING` in `crates/dbb`).
 const EXIT_INSTANCE_RUNNING: i32 = 3;
 
+/// Exit code of `dbb --restore` when another restore holds the instance (`EXIT_RESTORE_IN_PROGRESS` in `crates/dbb`).
+const EXIT_RESTORE_IN_PROGRESS: i32 = 4;
+
 /// A job for `dbb.exe`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DbbJob {
@@ -61,6 +64,8 @@ pub enum DbbOutcome {
     Done,
     /// `--restore` found a running guard: it owns the taskbar, nothing was touched.
     InstanceRunning,
+    /// `--restore` found another restore running: nothing was touched, try again in a moment.
+    RestoreInProgress,
     /// A sentence for the status line.
     Failed(String),
 }
@@ -70,6 +75,7 @@ fn outcome_of(job: DbbJob, code: Option<i32>) -> DbbOutcome {
     match (job, code) {
         (_, Some(0)) => DbbOutcome::Done,
         (DbbJob::Restore, Some(EXIT_INSTANCE_RUNNING)) => DbbOutcome::InstanceRunning,
+        (DbbJob::Restore, Some(EXIT_RESTORE_IN_PROGRESS)) => DbbOutcome::RestoreInProgress,
         (job, code) => {
             let code = code.map_or("no exit code".to_owned(), |c| format!("exit code {c}"));
             DbbOutcome::Failed(format!("dbb {} failed ({code})", job.args().join(" ")))

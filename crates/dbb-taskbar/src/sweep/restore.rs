@@ -200,12 +200,45 @@ pub enum WatchdogOutcome {
     NoStateFile,
     /// The state file names another process: left alone.
     NotOurs,
+    /// A guard or `--restore` holds the single-instance mutex. It started after the parent died and owns the state file
+    /// (a guard takes the old one over through `select_startup`): nothing was touched.
+    InstanceRunning,
     Restored(RestoreOutcome),
+}
+
+/// The watchdog's whole job after its parent died (6.4 step 2): take the single-instance mutex through `acquire`, then
+/// [`watchdog_restore`] with the mutex held until the restore ends, as `--restore` does. No guard can then start, read
+/// the junk or old file and write its own between the watchdog's last read and its delete.
+///
+/// `acquire`: `Ok(Some(held))` when the instance is ours (`held` stays alive to the end), `Ok(None)` when another
+/// process holds it: nothing is touched. An `Err` (the mutex call itself failed) is logged and the restore goes on
+/// without the mutex: a taskbar that stays hidden is worse than the small race the mutex closes.
+pub fn watchdog_run<I, S: Shell + ?Sized, T: StateStore + ?Sized>(
+    acquire: impl FnOnce() -> Result<Option<I>>,
+    shell: &mut S,
+    store: &T,
+    parent: Option<(u32, u64)>,
+    timeout_ms: u64,
+    now: impl FnMut() -> u64,
+    wait_for_taskbar: impl FnMut(u64) -> bool,
+) -> Result<WatchdogOutcome> {
+    let _held = match acquire() {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => {
+            log::info!("watchdog: another dbb holds the instance; it owns the state file, leaving it alone");
+            return Ok(WatchdogOutcome::InstanceRunning);
+        }
+        Err(e) => {
+            log::error!("watchdog: the instance mutex failed ({e}); restoring without it");
+            None
+        }
+    };
+    watchdog_restore(shell, store, parent, timeout_ms, now, wait_for_taskbar)
 }
 
 /// The watchdog's work after the wait (6.4 step 2). `parent`: pid and creation time of the process that ended. The file
 /// is read only now, so a value adopted while the parent ran (6.7) is the one restored. Same restore and same 30 s wait
-/// for a taskbar as `--restore`.
+/// for a taskbar as `--restore`. The caller holds the instance mutex ([`watchdog_run`]).
 pub fn watchdog_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     shell: &mut S,
     store: &T,
@@ -218,8 +251,9 @@ pub fn watchdog_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     if let Some(done) = watchdog_verdict(&text, parent) {
         return Ok(done);
     }
-    // A new guard may start while this one waits for explorer: the file is read and judged again after the wait, and
-    // deleted only if it still names the dead process.
+    // The file is read and judged again after the wait, and deleted only if it still names the dead process: a second
+    // line of defence for a caller without the instance mutex (`watchdog_run` falls back to that when the mutex call
+    // fails).
     wait_for_taskbars(shell, timeout_ms, now, wait_for_taskbar);
     let text = store.read()?;
     if let Some(done) = watchdog_verdict(&text, parent) {

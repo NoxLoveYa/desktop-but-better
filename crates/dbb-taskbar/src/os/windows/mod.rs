@@ -58,6 +58,8 @@ use std::mem::size_of;
 
 /// Name of the single-instance mutex (decision D7). `instance_running` only probes it; `proc::acquire_instance` creates it.
 const MUTEX_NAME: PCWSTR = w!("Local\\desktop-but-better.dbb");
+/// Held by `dbb --restore` (and only by it) while it holds the instance mutex: tells "a restore runs" from "a guard runs".
+const RESTORE_MUTEX_NAME: PCWSTR = w!("Local\\desktop-but-better.dbb.restore");
 
 /// The real [`Shell`]. Holds the taskbar cache of 5.1.
 #[derive(Debug, Default)]
@@ -422,8 +424,17 @@ fn monitors() -> Vec<MonitorInfo> {
 
 /// The mutex exists (probe only: `OpenMutexW`, never create). Access denied also means it exists.
 pub fn instance_running() -> bool {
+    mutex_exists(MUTEX_NAME)
+}
+
+/// A `dbb --restore` holds the instance mutex right now (probe only).
+pub fn restore_running() -> bool {
+    mutex_exists(RESTORE_MUTEX_NAME)
+}
+
+fn mutex_exists(name: PCWSTR) -> bool {
     // SAFETY: the name is a NUL-terminated literal; the handle is closed at once.
-    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, MUTEX_NAME) } {
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) } {
         Ok(h) => {
             // SAFETY: `h` was just opened and is not used again.
             let _ = unsafe { CloseHandle(h) };

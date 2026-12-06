@@ -1,7 +1,7 @@
 //! Processes: the single-instance mutex (7), spawning the watchdog (6.4) and the watchdog's wait on its parent.
 //! Build step 7.
 
-use super::MUTEX_NAME;
+use super::{MUTEX_NAME, RESTORE_MUTEX_NAME};
 use crate::{Error, Result};
 use ::windows::core::{PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{
@@ -38,9 +38,29 @@ pub enum Acquire {
 /// `CreateMutexW(Local\desktop-but-better.dbb)`. `ERROR_ALREADY_EXISTS`, or an access-denied (the owner is another
 /// integrity level), means another instance runs.
 pub fn acquire_instance() -> Result<Acquire> {
+    acquire_named(MUTEX_NAME)
+}
+
+/// `--restore` holds this next to the instance mutex, so a refused second `--restore` or guard start can say a restore
+/// is in progress instead of "already running". Taken after the instance mutex and dropped before it, so it never
+/// exists without the instance being held by a restore. Best effort: a failure only costs the better message.
+pub fn mark_restoring() -> Option<InstanceMutex> {
+    // SAFETY: the name is a NUL-terminated literal; the handle goes straight into the owning wrapper.
+    match unsafe { CreateMutexW(None, false, RESTORE_MUTEX_NAME) } {
+        Ok(h) => Some(InstanceMutex(h)),
+        Err(e) => {
+            log::warn!(
+                "restore: marker mutex failed ({e}); a refused start will say \"already running\""
+            );
+            None
+        }
+    }
+}
+
+fn acquire_named(name: PCWSTR) -> Result<Acquire> {
     // SAFETY: the name is a NUL-terminated literal; `GetLastError` is read right after the call that sets it.
     unsafe {
-        match CreateMutexW(None, false, MUTEX_NAME) {
+        match CreateMutexW(None, false, name) {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
                     let _ = CloseHandle(h);
