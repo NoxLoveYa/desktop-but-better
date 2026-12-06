@@ -1,0 +1,145 @@
+use super::*;
+
+fn gate(wanted: bool, fullscreen: bool, in_fullscreen: bool) -> Gate {
+    Gate {
+        wanted,
+        fullscreen,
+        in_fullscreen,
+    }
+}
+
+// --- the gate --------------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_hook_is_never_installed_while_the_switcher_is_not_wanted() {
+    for fullscreen in [false, true] {
+        for in_fullscreen in [false, true] {
+            assert!(!gate(false, fullscreen, in_fullscreen).hook());
+        }
+    }
+}
+
+#[test]
+fn the_hook_is_installed_when_wanted_and_nothing_is_fullscreen() {
+    assert!(gate(true, false, false).hook());
+    assert!(gate(true, false, true).hook());
+}
+
+#[test]
+fn a_fullscreen_app_in_front_removes_the_hook_unless_asked_otherwise() {
+    assert!(!gate(true, true, false).hook());
+    assert!(gate(true, true, true).hook());
+}
+
+// --- the thread's life -----------------------------------------------------------------------------------------------
+
+#[test]
+fn nothing_runs_until_the_switcher_is_wanted() {
+    let mut l = Life::new();
+    assert_eq!(l.sync(false), None);
+    assert!(!l.alive());
+}
+
+#[test]
+fn wanting_it_starts_generation_one_once() {
+    let mut l = Life::new();
+    assert_eq!(l.sync(true), Some(Act::Spawn { gen: 1 }));
+    assert_eq!(l.sync(true), None);
+    assert!(l.alive());
+    assert!(!l.ready());
+    assert!(l.on_ready(1));
+    assert!(l.ready());
+}
+
+#[test]
+fn not_wanting_it_asks_the_thread_to_quit_once() {
+    let mut l = Life::new();
+    l.sync(true);
+    l.on_ready(1);
+    assert_eq!(l.sync(false), Some(Act::Quit));
+    assert_eq!(l.sync(false), None);
+    // Still alive until its EV_ENDED.
+    assert!(l.alive());
+    let e = l.on_ended(1, false);
+    assert_eq!(
+        e,
+        Ended {
+            act: None,
+            unexpected: false,
+            old: false
+        }
+    );
+    assert!(!l.alive());
+}
+
+#[test]
+fn a_stop_before_the_thread_is_ready_ends_with_one_ended() {
+    let mut l = Life::new();
+    l.sync(true);
+    assert_eq!(l.sync(false), Some(Act::Quit));
+    assert!(!l.ready());
+    let first = l.on_ended(1, false);
+    assert!(!first.old && !first.unexpected);
+    // A second EV_ENDED of the same thread changes nothing.
+    assert!(l.on_ended(1, false).old);
+    assert!(!l.alive());
+}
+
+#[test]
+fn wanted_again_while_ending_starts_the_next_thread_only_after_the_old_one_ended() {
+    let mut l = Life::new();
+    l.sync(true);
+    l.on_ready(1);
+    l.sync(false);
+    // The wish returns before EV_ENDED: no second thread yet.
+    assert_eq!(l.sync(true), None);
+    let e = l.on_ended(1, true);
+    assert_eq!(e.act, Some(Act::Spawn { gen: 2 }));
+    assert!(l.alive());
+    assert_eq!(l.gen(), 2);
+}
+
+#[test]
+fn a_stop_after_the_respawn_asks_the_new_thread_to_quit() {
+    let mut l = Life::new();
+    l.sync(true);
+    l.sync(false);
+    assert_eq!(l.on_ended(1, true).act, Some(Act::Spawn { gen: 2 }));
+    assert_eq!(l.sync(false), Some(Act::Quit));
+}
+
+#[test]
+fn an_old_generation_is_ignored() {
+    let mut l = Life::new();
+    l.sync(true);
+    l.sync(false);
+    let e = l.on_ended(1, true);
+    assert_eq!(e.act, Some(Act::Spawn { gen: 2 }));
+    // Generation 1's ready and ended posts arrive late, after generation 2 started.
+    assert!(!l.on_ready(1));
+    assert!(l.on_ended(1, true).old);
+    assert!(l.alive());
+    assert_eq!(l.gen(), 2);
+}
+
+#[test]
+fn a_thread_that_ends_by_itself_is_reported_and_not_started_again() {
+    let mut l = Life::new();
+    l.sync(true);
+    l.on_ready(1);
+    let e = l.on_ended(1, true);
+    assert!(e.unexpected);
+    assert_eq!(e.act, None);
+    assert!(!l.alive());
+    // The next change of the wish starts a new one.
+    assert_eq!(l.sync(true), Some(Act::Spawn { gen: 2 }));
+}
+
+#[test]
+fn a_thread_that_could_not_be_started_leaves_the_state_stopped() {
+    let mut l = Life::new();
+    assert_eq!(l.sync(true), Some(Act::Spawn { gen: 1 }));
+    l.spawn_failed();
+    assert!(!l.alive());
+    assert_eq!(l.sync(true), Some(Act::Spawn { gen: 2 }));
+}

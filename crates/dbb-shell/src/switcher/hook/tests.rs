@@ -1,0 +1,127 @@
+use super::*;
+use crate::switcher::keys::UiState;
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
+
+type Events = mpsc::Receiver<(u64, u32)>;
+
+/// Lifecycle events into a channel instead of the app window; no hook is installed.
+fn hookless() -> (Options, Events) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let notify: Notify = Arc::new(move |gen, ev| {
+        let _ = tx.lock().expect("sender").send((gen, ev));
+    });
+    (
+        Options {
+            hook: false,
+            notify: Some(notify),
+        },
+        rx,
+    )
+}
+
+/// Everything the thread posts until (and including) its `EV_ENDED`.
+fn until_ended(rx: &Events) -> Vec<(u64, u32)> {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut got = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let ev = rx.recv_timeout(left).expect("the thread ended");
+        got.push(ev);
+        if ev.1 == EV_ENDED {
+            return got;
+        }
+    }
+}
+
+fn quiet(rx: &Events) {
+    assert!(
+        rx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "an event came after EV_ENDED"
+    );
+}
+
+fn count(events: &[(u64, u32)], ev: u32) -> usize {
+    events.iter().filter(|e| e.1 == ev).count()
+}
+
+#[test]
+fn start_ready_quit_gives_ready_then_one_ended() {
+    let (opts, rx) = hookless();
+    let h = spawn(3, opts, false).expect("a thread");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok((3, EV_READY)));
+    h.quit();
+    assert_eq!(until_ended(&rx), vec![(3, EV_ENDED)]);
+    quiet(&rx);
+}
+
+#[test]
+fn a_stop_before_ready_is_carried_out_with_one_ended() {
+    // The stop may come before the thread has its queue, between the queue and its first look, or after: always one end.
+    for _ in 0..20 {
+        let (opts, rx) = hookless();
+        let h = spawn(1, opts, false).expect("a thread");
+        h.quit();
+        let got = until_ended(&rx);
+        assert_eq!(count(&got, EV_ENDED), 1, "{got:?}");
+        assert!(count(&got, EV_READY) <= 1, "{got:?}");
+        quiet(&rx);
+    }
+}
+
+#[test]
+fn a_stop_after_ready_is_one_ended_however_many_times_it_is_asked() {
+    let (opts, rx) = hookless();
+    let h = spawn(1, opts, true).expect("a thread");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok((1, EV_READY)));
+    // The wish and the nudges of a thread without a hook are harmless.
+    h.set_hook(false);
+    h.set_hook(true);
+    h.reinstall();
+    h.quit();
+    h.quit();
+    assert_eq!(count(&until_ended(&rx), EV_ENDED), 1);
+    // Asking after the end does nothing.
+    h.quit();
+    h.reinstall();
+    quiet(&rx);
+}
+
+#[test]
+fn a_dropped_handle_ends_its_thread() {
+    let (opts, rx) = hookless();
+    let h = spawn(2, opts, false).expect("a thread");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok((2, EV_READY)));
+    drop(h);
+    assert_eq!(until_ended(&rx), vec![(2, EV_ENDED)]);
+}
+
+#[test]
+fn the_handle_sees_that_the_thread_is_finished() {
+    let (opts, rx) = hookless();
+    let h = spawn(1, opts, false).expect("a thread");
+    h.quit();
+    until_ended(&rx);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !h.finished() {
+        assert!(Instant::now() < until, "the thread never finished");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn the_ui_numbers_are_read_back_by_the_hook() {
+    ack(7);
+    end(6);
+    assert_eq!(ui_state(), UiState { acked: 7, ended: 6 });
+    ack(0);
+    end(0);
+}
+
+#[test]
+fn the_default_options_install_the_hook_and_post_to_the_app() {
+    let o = Options::default();
+    assert!(o.hook);
+    assert!(o.notify.is_none());
+}
