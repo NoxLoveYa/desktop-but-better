@@ -17,7 +17,6 @@ use crate::appbar::Placed;
 use crate::apps::icons;
 use crate::apps::{Delta, Model, Tracker};
 use crate::bar::window::BarWindow;
-use crate::dock::autohide;
 use crate::dock::dodge;
 use crate::dock::start_gate::{self, LabelStep};
 use crate::dock::{input, wm};
@@ -151,7 +150,7 @@ impl DockUi {
 
     /// The one leave timer of the auto-hiding docks is set for the earliest `leave_at` of any dock, or killed when none
     /// has one. Called after everything that can change a `leave_at`; cheap when nothing did.
-    fn sync_timer(&mut self) {
+    pub(super) fn sync_timer(&mut self) {
         let next = self.views.iter().filter_map(|v| v.leave_at).min();
         if next == self.timer_at {
             return;
@@ -183,38 +182,6 @@ impl DockUi {
                 .iter()
                 .find(|v| v.bar == bar.hwnd())
                 .is_some_and(|v| v.ah.is_some_and(|m| !m.is_settled_shown()))
-    }
-
-    /// A front window changed, moved, hid, showed or went away (`dodge::read`): every auto-hiding dock judges whether
-    /// the front window of its own monitor covers its glass and hides or comes back accordingly (after the leave time,
-    /// see `autohide`).
-    pub fn set_front(&mut self, bars: &mut [BarWindow], front: dodge::Fronts) {
-        if !self.shared.take_front(front) {
-            return;
-        }
-        let front = &self.shared.front;
-        each(&mut self.views, bars, |v, b| v.sync_cover(b, front));
-        self.sync_timer();
-    }
-
-    /// A fullscreen app runs (or stopped running) on the monitor of dock `bar`: its reveal trigger is not there.
-    pub fn set_fullscreen(&mut self, bar: &mut BarWindow, on: bool) {
-        if let Some(v) = self.views.iter_mut().find(|v| v.bar == bar.hwnd()) {
-            if v.fullscreen != on {
-                v.fullscreen = on;
-                v.sync_trigger(&self.shared.monitors);
-                // A trigger that is hidden is not under the cursor.
-                v.trigger_over &= !on;
-                v.sync_over(bar);
-            }
-            // Next to `bar.set_topmost`: the trigger goes back on top of the topmost windows too.
-            if !on {
-                if let Some(t) = &v.trigger {
-                    t.raise();
-                }
-            }
-        }
-        self.sync_timer();
     }
 
     /// The menu the dock asked for did not open: no popup will tell when it closes.
@@ -249,16 +216,6 @@ impl DockUi {
                 v.render(b.glass());
             }
         });
-    }
-
-    /// Start (or search) is open on the monitor `device` (`None`: it is not open). The auto-hiding dock on that monitor
-    /// slides in and stays while Start is open; the other docks do not hear of it. When Start closes, the dock's own rule
-    /// decides again (the leave time, unless the cursor or a menu holds it). Docks not in autohide mode ignore it.
-    pub fn start_on(&mut self, bars: &mut [BarWindow], device: Option<&str>) {
-        each(&mut self.views, bars, |v, b| {
-            v.sync_start(b, autohide::start_on_monitor(device, &b.device))
-        });
-        self.sync_timer();
     }
 
     /// The shared icon cache drops the pixel sizes the docks no longer draw (monitors with another scale ask for another
@@ -415,18 +372,7 @@ impl DockUi {
                 Delta::default()
             }
             wm::TRIGGER => {
-                // The cursor entered or left a reveal trigger.
-                let over = lparam == 1;
-                each(&mut self.views, bars, |v, b| {
-                    if v.trigger
-                        .as_ref()
-                        .is_some_and(|t| t.hwnd() == wparam as isize)
-                    {
-                        v.trigger_over = over;
-                        v.sync_over(b);
-                    }
-                });
-                self.sync_timer();
+                self.on_trigger(bars, wparam, lparam == 1);
                 Delta::default()
             }
             wm::AUTOHIDE => {

@@ -118,6 +118,40 @@ fn a_game_on_one_monitor_stays_fullscreen_while_the_focus_is_on_the_other() {
 }
 
 #[test]
+fn a_fullscreen_verdict_names_the_window_that_made_it() {
+    let by = |focus, front| judge_by(focus, || front, B, B_HANDLE);
+    // A frameless window that covers the monitor (a chat app in its own fullscreen mode) is the verdict; the focus decides.
+    let chat = game(B);
+    assert_eq!(by(Focus::App(chat), None), Some((chat, Source::Foreground)));
+    // The same app maximised with its caption (a frame that starts below the monitor's top) is not.
+    let maximised = Candidate {
+        frame: r(2560, 29, 5120, 1440),
+        style: WS_OVERLAPPEDWINDOW.0,
+        ex_style: 0,
+    };
+    assert_eq!(by(Focus::App(maximised), None), None);
+    assert_eq!(
+        by(Focus::App(maximised), Some(chat)),
+        None,
+        "it is on B and not fullscreen: the front is not read"
+    );
+    // The focus elsewhere: the front window of the monitor made it.
+    let elsewhere = Focus::App(browser(r(200, 100, 1800, 1000)));
+    assert_eq!(by(elsewhere, Some(chat)), Some((chat, Source::Front)));
+    assert_eq!(by(elsewhere, Some(maximised)), None);
+    // The log line carries what tells the window: its frame and styles.
+    let line = describe_verdict(by(Focus::App(chat), None));
+    assert!(
+        line.contains("foreground window: frame 2560,0,5120,1440"),
+        "{line}"
+    );
+    assert!(line.contains(&format!("style {:#x}", WS_POPUP.0)), "{line}");
+    assert!(describe_verdict(None).is_empty());
+    // `judge` is the same verdict as a bool.
+    assert!(says(Focus::App(chat), None, B));
+}
+
+#[test]
 fn a_menu_a_popover_the_desktop_or_the_start_menu_do_not_take_a_monitor_from_its_game() {
     for focus in [Focus::Keep, Focus::Clear] {
         assert!(says(focus, Some(game(B)), B), "{focus:?}");

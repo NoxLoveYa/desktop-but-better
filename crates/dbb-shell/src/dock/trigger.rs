@@ -14,7 +14,9 @@
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{
+            GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
@@ -23,8 +25,8 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
                 RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-                ShowWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
+                ShowWindow, WindowFromPoint, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
                 WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
@@ -188,6 +190,19 @@ impl Trigger {
                 )
             };
         }
+    }
+
+    /// The window the cursor would find at the middle of the trigger when it is not the trigger (something topmost lies over
+    /// it); `None` when the trigger is what is there, or it is hidden.
+    pub fn covered_by(&self) -> Option<isize> {
+        let at = self.at?;
+        let point = POINT {
+            x: (at.left + at.right) / 2,
+            y: at.top,
+        };
+        // SAFETY: a plain call; it does not send messages to other threads' windows.
+        let under = unsafe { WindowFromPoint(point) }.0 as isize;
+        super::autohide::notes::trigger_covered(under, self.hwnd.0 as isize).then_some(under)
     }
 
     /// The reveal waits for a dwell ([`DWELL_MS`](super::autohide::DWELL_MS)) instead of the first move: another monitor

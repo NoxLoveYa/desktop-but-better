@@ -52,6 +52,10 @@ pub(super) enum Leave {
     /// The handle is said to be valid in another process than ours: shell32 never writes that when the caller reached our
     /// window, so the call is not one we may lock the block of.
     OtherProcess,
+    /// The caller is dbb itself (a Windows component running in our process asked, for example after a dock click). The top
+    /// bar strip is for the apps whose menus hang from it; to our own process it would be a taskbar of 29 px at the top, so
+    /// explorer answers what it would have answered before the host existed.
+    OwnProcess,
     /// This process is elevated (or cannot tell): it locks no block of anyone.
     Elevated,
     /// No bar has been laid out: there is no top bar to report.
@@ -73,11 +77,21 @@ pub(super) enum Plan {
     Leave(Leave),
 }
 
-/// The decision, from the bytes of the call, this process's id (`own_pid`) and elevation and the bar to report (pure).
-pub(super) fn plan(bytes: &[u8], own_pid: u32, elevated: bool, place: Option<Place>) -> Plan {
+/// The decision, from the bytes of the call, this process's id (`own_pid`), the process that made the call (`sender`: the
+/// process of the window it came from, 0 when that is not known), the elevation and the bar to report (pure).
+pub(super) fn plan(
+    bytes: &[u8],
+    own_pid: u32,
+    sender: u32,
+    elevated: bool,
+    place: Option<Place>,
+) -> Plan {
     let Some(call) = parse_wire(bytes).filter(|c| c.message == ABM_GETTASKBARPOS) else {
         return Plan::Leave(Leave::NotOurs);
     };
+    if sender == own_pid {
+        return Plan::Leave(Leave::OwnProcess);
+    }
     if call.shared == 0 || call.process == 0 {
         return Plan::Leave(Leave::NoBlock);
     }
@@ -211,7 +225,17 @@ fn write_block(
 /// when the call is left to explorer.
 pub(super) fn answer(bytes: &[u8], sender: u32) -> Option<isize> {
     let own = std::process::id();
-    let decision = plan(bytes, own, own_elevated(), rects::taskbar_place());
+    // The sender window is the call's `hWnd` for most callers, but a caller may name any window (or none) there: the call
+    // is ours when either window belongs to this process.
+    let caller = parse_wire(bytes).map_or(0, |c| super::pid_of(c.hwnd as i32 as isize));
+    let sender_pid = if caller == own { own } else { sender };
+    let decision = plan(
+        bytes,
+        own,
+        sender_pid,
+        own_elevated(),
+        rects::taskbar_place(),
+    );
     if decision == Plan::Leave(Leave::NotOurs) {
         return None;
     }

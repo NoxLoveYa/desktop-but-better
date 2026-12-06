@@ -223,19 +223,59 @@ fn is_on(frame: Rect, monitor: Rect) -> bool {
 ///
 /// A focused window that covers this monitor decides first, so one that spans two monitors makes both fullscreen; one
 /// that does not cover it but is on it (by its centre) says it is not; a window of another monitor leaves it to `front`.
+#[cfg(test)]
 pub fn judge(
     focus: Focus,
     front: impl FnOnce() -> Option<Candidate>,
     monitor: Rect,
     handle: isize,
 ) -> bool {
+    judge_by(focus, front, monitor, handle).is_some()
+}
+
+/// The window of a fullscreen verdict for the log line (`" (by ...)"`; nothing when there is none).
+pub fn describe_verdict(by: Option<(Candidate, Source)>) -> String {
+    by.map_or_else(String::new, |(c, source)| {
+        format!(
+            " (by the {} window: frame {},{},{},{}, style {:#x}, ex style {:#x})",
+            match source {
+                Source::Foreground => "foreground",
+                Source::Front => "front",
+            },
+            c.frame.left,
+            c.frame.top,
+            c.frame.right,
+            c.frame.bottom,
+            c.style,
+            c.ex_style
+        )
+    })
+}
+
+/// Which window a fullscreen verdict was made on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The foreground window.
+    Foreground,
+    /// The front window of the monitor (the foreground is elsewhere).
+    Front,
+}
+
+/// [`judge`] that also says which window made the monitor fullscreen (`None`: none did): the log names it, so a verdict that
+/// surprises the owner can be traced to a window.
+pub fn judge_by(
+    focus: Focus,
+    front: impl FnOnce() -> Option<Candidate>,
+    monitor: Rect,
+    handle: isize,
+) -> Option<(Candidate, Source)> {
     let covers =
         |c: &Candidate| fullscreen::is_fullscreen_window(c.frame, monitor, c.style, c.ex_style);
     match focus {
-        Focus::App(c) if covers(&c) => true,
-        Focus::App(c) if is_on(c.frame, monitor) => false,
-        Focus::Shell(h) if h == handle => false,
-        _ => front().is_some_and(|c| covers(&c)),
+        Focus::App(c) if covers(&c) => Some((c, Source::Foreground)),
+        Focus::App(c) if is_on(c.frame, monitor) => None,
+        Focus::Shell(h) if h == handle => None,
+        _ => front().filter(covers).map(|c| (c, Source::Front)),
     }
 }
 
@@ -430,10 +470,18 @@ impl Reading {
 
     /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.
     pub fn judge(&self, monitors: &[MonitorDesc]) -> Vec<bool> {
+        self.judge_by(monitors)
+            .iter()
+            .map(Option::is_some)
+            .collect()
+    }
+
+    /// [`Reading::judge`] with the window that made each monitor fullscreen.
+    pub fn judge_by(&self, monitors: &[MonitorDesc]) -> Vec<Option<(Candidate, Source)>> {
         monitors
             .iter()
             .zip(&self.fronts)
-            .map(|(m, front)| judge(self.focus, || *front, m.rect, m.handle))
+            .map(|(m, front)| judge_by(self.focus, || *front, m.rect, m.handle))
             .collect()
     }
 

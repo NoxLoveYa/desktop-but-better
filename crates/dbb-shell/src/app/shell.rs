@@ -102,17 +102,22 @@ impl App {
 
     /// [`App::judge_fullscreen`] on a reading made by the caller.
     fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
-        let now = reading.judge(&self.monitors);
+        let by = reading.judge_by(&self.monitors);
+        let now: Vec<bool> = by.iter().map(Option::is_some).collect();
         // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
         self.feed_switcher(&now);
         let (mut start_timer, mut hide) = (false, false);
         let at = Instant::now();
-        for (m, now) in self.monitors.iter().zip(now) {
+        for ((m, now), by) in self.monitors.iter().zip(now).zip(by) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
             // Start open on this monitor: its bars come back over the game at once, no restore delay.
             match state.observe_start(now, reading.start() == Some(m.handle)) {
                 Step::Hide => {
-                    log::info!("fullscreen app on {}: bars drop out of topmost", m.device);
+                    log::info!(
+                        "fullscreen app on {}: bars drop out of topmost{}",
+                        m.device,
+                        fullscreen::describe_verdict(by)
+                    );
                     hide = true;
                 }
                 Step::Restore => {
