@@ -240,9 +240,9 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
     let result = match msg {
         // The top bar's clock timer, time and locale changes, Start check (W7b).
         m if top_bar::owns_message(m, wp.0) => {
-            let wp = wp.0;
+            let (wp, lp) = (wp.0, lp.0);
             with_app(tag, move |a| {
-                a.top.on_message(m, wp, &mut a.top_bars, &a.settings)
+                a.top.on_message(m, wp, lp, &mut a.top_bars, &a.settings)
             })
         }
         // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').

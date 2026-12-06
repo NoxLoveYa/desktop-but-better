@@ -12,7 +12,7 @@ use super::present::present;
 use super::{
     select, BarState, FrontView, Gdi, Geometry, GlyphPx, Reading, TopBars, WallpaperRead,
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WALLPAPER_CHANGED, WALLPAPER_READ,
-    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_WALLPAPER,
+    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME, WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
 use crate::apps::Model;
@@ -53,10 +53,13 @@ impl TopBars {
         {
             self.tray_leave(&bar.device);
         }
+        // The bar's tray row moves on the clock of the top bars (made with the first bar).
+        let (clock, motion_on) = (self.motion_clock(), self.motion_on());
         let st = self
             .states
             .entry(bar.device.clone())
             .or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
+        st.motion.attach(clock, motion_on);
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {
@@ -179,9 +182,17 @@ impl TopBars {
         })
     }
 
-    /// One of [`owns_message`]'s messages.
-    pub fn on_message(&mut self, msg: u32, wp: usize, bars: &mut [BarWindow], settings: &Settings) {
+    /// One of [`owns_message`]'s messages (`lp`: the `LPARAM` of the frame message).
+    pub fn on_message(
+        &mut self,
+        msg: u32,
+        wp: usize,
+        lp: isize,
+        bars: &mut [BarWindow],
+        settings: &Settings,
+    ) {
         match msg {
+            WM_APP_TRAY_FRAME => self.on_tray_frame(wp, lp, bars, settings),
             WM_APP_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_START => {

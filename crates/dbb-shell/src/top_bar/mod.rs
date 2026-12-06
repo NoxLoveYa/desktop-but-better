@@ -8,8 +8,9 @@
 //!   forwards its messages here.
 //! * `input`: the mouse (hover, press, click) of the input windows; `system`: Start and the notification centre;
 //!   `menus`: the menu requests (W14 fills them); `names`: app display names; `style`: colours.
-//! * `tray_row`: the tray icons in the bar (fit, pointer gestures); `tip`: the label under an icon; `tray_write`: the
-//!   chevron's settings write, off the UI thread.
+//! * `tray_row`: the tray icons in the bar (fit, pointer gestures); `tray_motion`: how the row moves when an icon comes
+//!   or goes and when it is shown or hidden; `tip`: the label under an icon; `tray_write`: the chevron's settings write,
+//!   off the UI thread.
 //!
 //! The window is exactly the reserved strip, `top_bar.height_px` (37) times `top_bar.scale` high. Only the plates of
 //! the items take the mouse; everywhere else it goes through to what is under the bar.
@@ -22,6 +23,7 @@ pub(crate) mod names;
 pub(crate) mod style;
 mod system;
 mod tip;
+mod tray_motion;
 pub(crate) mod tray_row;
 mod tray_write;
 

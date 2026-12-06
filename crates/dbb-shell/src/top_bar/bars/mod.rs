@@ -13,16 +13,19 @@
 //! animated or in-app slideshow wallpaper is that of those moments only.
 //!
 //! The code is in children: `top_bars` (the entry points of [`TopBars`]), `pointer` (the mouse, the tray icons' gestures, what a
-//! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `present` (laying a bar out and
-//! placing it), `paint` (the content of a bar's window), `plates` (plates, ink and the strip's line), `platform` (timers,
-//! Start). This file holds the types and the slot numbers they share.
+//! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
+//! animator and the frames of the top bars' clock), `present` (laying a bar out and placing it), `paint` (the content of
+//! a bar's window), `paint_tray` (the tray row's part of it), `plates` (plates, ink and the strip's line), `platform`
+//! (timers, Start). This file holds the types and the slot numbers they share.
 
 mod paint;
+mod paint_tray;
 mod plates;
 mod platform;
 mod pointer;
 mod present;
 mod top_bars;
+mod tray_anim;
 mod tray_state;
 
 pub use platform::{close_start, open_power_menu, open_start, start_is_front};
@@ -42,11 +45,13 @@ use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 use super::compose::{Frame, Inputs, Item, Measure};
 use super::input::{self, Button};
 use super::style::Ink;
+use super::tray_motion::live;
 use super::tray_row::{Gestures, MAX_INLINE};
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::tray::IconView;
 use crate::volume;
+use tray_anim::{BarMotion, TrayClock};
 
 /// The time or the locale changed (`WM_TIMECHANGE`, `WM_SETTINGCHANGE` "intl"): the app posts it. Well above the
 /// `msgs` block (1 to 8) and the dock's block (`dock::wm`, 0x40 to 0x46).
@@ -62,6 +67,9 @@ pub const TIMER_TRAY_DWELL: usize = 0x63;
 /// The wallpaper changed (`wParam` = [`WALLPAPER_CHANGED`], posted by the app on `SPI_SETDESKWALLPAPER`) or the worker
 /// is done (`wParam` = [`WALLPAPER_READ`]).
 pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x61;
+/// One frame of the top bars' clock (`WPARAM`/`LPARAM`: `dbb_win::frame_clock::Frame`), posted only while a tray row moves.
+/// (`WM_APP + 0x62` is `names::WM_APP_NAMES`.)
+pub const WM_APP_TRAY_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x64;
 pub const WALLPAPER_CHANGED: usize = 0;
 pub const WALLPAPER_READ: usize = 1;
 const WALLPAPER_RETRY_MS: u32 = 1500;
@@ -127,6 +135,7 @@ const ITEMS: [Item; 8] = [
 pub fn owns_message(msg: u32, wp: usize) -> bool {
     msg == WM_APP_CLOCK
         || msg == WM_APP_WALLPAPER
+        || msg == WM_APP_TRAY_FRAME
         || (msg == WM_TIMER
             && (wp == TIMER_CLOCK
                 || wp == TIMER_START
@@ -344,6 +353,9 @@ struct BarState {
     tray_shown: bool,
     /// This monitor's `top_bar.tray_expanded` as of the last [`TopBars::on_tray`].
     tray_seen: bool,
+    /// How this bar's tray row moves when an icon comes or goes or the row is shown or hidden (its own run: a change on
+    /// another monitor does not touch it).
+    motion: BarMotion,
 }
 
 impl BarState {
@@ -361,7 +373,18 @@ impl BarState {
             pos: None,
             tray_shown: tray_expanded,
             tray_seen: tray_expanded,
+            motion: BarMotion::default(),
         }
+    }
+
+    /// The item under a point of the window, if the pointer may act on it: while the row moves its icons and the "more"
+    /// item are out of reach ([`live`]).
+    fn item_at(&self, x: i32, y: i32) -> Option<Item> {
+        let moving = self.motion.running();
+        self.frame
+            .as_ref()?
+            .item_at(x, y)
+            .filter(|i| live(*i, moving))
     }
 }
 
@@ -393,6 +416,10 @@ pub struct TopBars {
     /// The number of the last click on a chevron ([`tray_write`]): a value of the file read while its write is not over
     /// that is not the one the click set is an older one.
     tray_seq: u64,
+    /// The frame clock of the tray rows' motion, made with the first bar.
+    motion_clock: Option<TrayClock>,
+    /// "Animation effects" is off in Windows: the rows change at once.
+    animations_off: bool,
 }
 
 #[cfg(test)]

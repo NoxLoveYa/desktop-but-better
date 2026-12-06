@@ -3,22 +3,21 @@
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::glyph::{self, Glyph};
 
+use super::paint_tray::{paint_tray_glyphs, tray_icon_quads, TrayPaint};
 use super::plates::plate_quad;
 use super::{
-    GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_LOGO, IMAGE_MORE, IMAGE_NETWORK, IMAGE_TRAY,
-    IMAGE_TRAY_ICON, IMAGE_VOLUME, ITEMS, QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL,
-    QUAD_BELL_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW, QUAD_MORE, QUAD_MORE_PLATE, QUAD_MORE_SHADOW,
-    QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY, QUAD_TRAY_ICON, QUAD_TRAY_PLATE,
-    QUAD_TRAY_SHADOW, QUAD_VOLUME, QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_NAME,
-    TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
+    GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME, ITEMS,
+    QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW,
+    QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY_PLATE, QUAD_VOLUME,
+    QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_NAME, TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
 };
 use crate::bar::Rect;
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
 use crate::top_bar::compose::{Area, Frame, Item};
 use crate::top_bar::input;
 use crate::top_bar::style::{self, Ink};
+use crate::top_bar::tray_motion::Drawn;
 use crate::top_bar::tray_row::MAX_INLINE;
-use crate::tray::IconView;
 
 pub(super) fn rect_f(r: Rect) -> RectF {
     RectF {
@@ -29,26 +28,67 @@ pub(super) fn rect_f(r: Rect) -> RectF {
     }
 }
 
-/// A glyph of the bar: its image in `image` (rasterised again only when `px` changed) and a quad that tints it, with
-/// the one-pixel shadow quad under it. `None` for `rect`: the glyph is gone.
+/// Where a glyph is drawn: its quad (it may be smaller than the drawing is rasterised at while the glyph moves), the size
+/// the drawing is rasterised at, and its opacity.
+#[derive(Clone, Copy)]
+pub(super) struct GlyphBox {
+    pub(super) rect: RectF,
+    pub(super) px: u32,
+    pub(super) opacity: f32,
+}
+
+impl GlyphBox {
+    /// A glyph at rest in its box.
+    pub(super) fn of(r: Rect) -> Self {
+        Self {
+            rect: rect_f(r),
+            px: r.width().max(1) as u32,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// A glyph of the bar at rest: [`glyph_quads_at`] in its box. `None` for `rect`: the glyph is gone.
 #[allow(clippy::too_many_arguments)]
 fn glyph_quads(
     glass: &mut GlassWindow,
     which: Glyph,
     rect: Option<Rect>,
+    ids: (usize, usize, usize),
+    px_in_use: &mut u32,
+    colour: [f32; 4],
+    shadow: [f32; 4],
+) {
+    glyph_quads_at(
+        glass,
+        which,
+        rect.map(GlyphBox::of),
+        ids,
+        px_in_use,
+        colour,
+        shadow,
+    );
+}
+
+/// A glyph of the bar: its image in `image` (rasterised again only when its `px` changed) and a quad that tints it, with
+/// the one-pixel shadow quad under it. `None` for `place`: the glyph is gone.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn glyph_quads_at(
+    glass: &mut GlassWindow,
+    which: Glyph,
+    place: Option<GlyphBox>,
     (image, quad, shadow_quad): (usize, usize, usize),
     px_in_use: &mut u32,
     colour: [f32; 4],
     shadow: [f32; 4],
 ) {
-    let Some(r) = rect else {
+    let Some(GlyphBox { rect, px, opacity }) = place else {
         glass.clear_quad(quad);
         glass.clear_quad(shadow_quad);
         glass.clear_image(image);
         *px_in_use = 0;
         return;
     };
-    let px = r.width().max(1) as u32;
     if *px_in_use != px {
         match glyph::rasterize(which, px) {
             Some(img) => {
@@ -66,82 +106,24 @@ fn glyph_quads(
         radius: 0.0,
         fill: Fill::Solid(fill),
         image: Some(image),
-        opacity: 1.0,
+        opacity,
     };
-    let at = rect_f(r);
     glass.set_quad(
         shadow_quad,
         quad_at(
             Z_CONTENT - 1,
             RectF {
-                y: at.y + 1.0,
-                ..at
+                y: rect.y + 1.0,
+                ..rect
             },
             shadow,
         ),
     );
-    glass.set_quad(quad, quad_at(Z_CONTENT, at, colour));
-}
-
-/// What `paint` needs of the tray icons: the list the frame's icon boxes are of, and the hash of the picture each of the
-/// window's image slots holds.
-pub(super) struct TrayPaint<'a> {
-    pub(super) icons: &'a [IconView],
-    pub(super) uploaded: &'a mut Vec<u64>,
-}
-
-/// Puts the tray icons' pictures in their quads (an icon without a picture is a dim disc) and takes the quads and images of
-/// the icons that are not drawn any more away. A picture is uploaded again only when its hash changed.
-fn tray_icon_quads(glass: &mut GlassWindow, frame: &Frame, tray: TrayPaint<'_>, colour: [f32; 4]) {
-    let TrayPaint { icons, uploaded } = tray;
-    uploaded.resize(MAX_INLINE, 0);
-    for (n, held) in uploaded.iter_mut().enumerate() {
-        let (image, quad) = (IMAGE_TRAY_ICON + n, QUAD_TRAY_ICON + n);
-        let Some(rect) = frame.tray_icons.get(n).copied() else {
-            glass.clear_quad(quad);
-            if *held != 0 {
-                glass.clear_image(image);
-                *held = 0;
-            }
-            continue;
-        };
-        match icons.get(n).and_then(|v| v.image.as_ref()) {
-            Some(img) => {
-                if *held != img.hash {
-                    match glass.set_image(image, &img.rgba, img.w, img.h, Alpha::Straight) {
-                        Ok(()) => *held = img.hash,
-                        Err(e) => log::warn!("top bar tray icon {n}: {e}"),
-                    }
-                }
-                // White fill: the picture's own colours (the quad's fill tints the texel).
-                let spec = QuadSpec {
-                    z: Z_CONTENT,
-                    rect: rect_f(rect),
-                    radius: 0.0,
-                    fill: Fill::Solid([1.0; 4]),
-                    image: Some(image),
-                    opacity: 1.0,
-                };
-                glass.set_quad(quad, spec);
-            }
-            None => {
-                let fill = [colour[0], colour[1], colour[2], 0.35];
-                let spec = QuadSpec {
-                    z: Z_CONTENT,
-                    rect: rect_f(rect),
-                    radius: rect.width() as f32 / 2.0,
-                    fill: Fill::Solid(fill),
-                    image: None,
-                    opacity: 1.0,
-                };
-                glass.set_quad(quad, spec);
-            }
-        }
-    }
+    glass.set_quad(quad, quad_at(Z_CONTENT, rect, colour));
 }
 
 /// The text colour and its soft shadow (straight RGBA) of one element.
-type Colours<'a> = dyn Fn(Item) -> ([f32; 4], [f32; 4]) + 'a;
+pub(super) type Colours<'a> = dyn Fn(Item) -> ([f32; 4], [f32; 4]) + 'a;
 
 /// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, each in the colours of its
 /// element's ink (`ink_of`: the glass behind an element can decide its colour while the wallpaper decides the others').
@@ -161,9 +143,10 @@ pub(super) fn paint(
         let rgb = style::text_rgb(ink);
         ([rgb[0], rgb[1], rgb[2], 1.0], style::shadow_rgba(look, ink))
     };
+    let moving = tray.motion.as_ref().map(|m| m.drawn);
     paint_labels(glass, frame, &colours);
     paint_plates(glass, frame, pointer, ink_of);
-    paint_glyphs(glass, frame, glyphs, &colours);
+    paint_glyphs(glass, frame, glyphs, &colours, moving);
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
 
@@ -244,17 +227,19 @@ fn paint_plates(
 }
 
 /// The glyph shadow is a copy one pixel down, at the strength of the text's.
-fn glyph_colours(colours: &Colours<'_>, item: Item) -> ([f32; 4], [f32; 4]) {
+pub(super) fn glyph_colours(colours: &Colours<'_>, item: Item) -> ([f32; 4], [f32; 4]) {
     let (colour, shadow) = colours(item);
     (colour, [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6])
 }
 
-/// The glyphs, in the order of their slots: Windows, bell, speaker, network, battery, the chevron and the "more" item.
+/// The glyphs, in the order of their slots: Windows, bell, speaker, network, battery, the chevron and the "more" item
+/// (`moving`: what the tray row draws while it moves).
 fn paint_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
     colours: &Colours<'_>,
+    moving: Option<&Drawn>,
 ) {
     let (colour, glyph_shadow) = glyph_colours(colours, Item::Logo);
     glyph_quads(
@@ -277,7 +262,7 @@ fn paint_glyphs(
         glyph_shadow,
     );
     paint_status_glyphs(glass, frame, glyphs, colours);
-    paint_tray_glyphs(glass, frame, glyphs, colours);
+    paint_tray_glyphs(glass, frame, glyphs, colours, moving);
 }
 
 /// The speaker, the network glyph and the battery: each has a drawing per state, so another one is rasterised again even
@@ -344,46 +329,5 @@ fn paint_status_glyphs(
         &mut glyphs.battery,
         colour,
         glyph_shadow,
-    );
-}
-
-/// The tray chevron and the "more" item.
-fn paint_tray_glyphs(
-    glass: &mut GlassWindow,
-    frame: &Frame,
-    glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
-) {
-    // The tray chevron points left while the icons are hidden ("show") and right while they are shown ("hide"): another
-    // direction is rasterised again at the same size. The "more" item is a chevron pointing down (the popover opens under it).
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Tray);
-    let chevron = if frame.tray_open {
-        Glyph::ChevronRight
-    } else {
-        Glyph::ChevronLeft
-    };
-    if glyphs.tray_glyph != Some(chevron) {
-        glyphs.tray = 0;
-        glyphs.tray_glyph = Some(chevron);
-    }
-    glyph_quads(
-        glass,
-        chevron,
-        frame.tray,
-        (IMAGE_TRAY, QUAD_TRAY, QUAD_TRAY_SHADOW),
-        &mut glyphs.tray,
-        colour,
-        glyph_shadow,
-    );
-    // The "more" item and the icons have no glass plate: they take the ink the bar's own backdrop asks for.
-    let (more_colour, more_shadow) = glyph_colours(colours, Item::TrayMore);
-    glyph_quads(
-        glass,
-        Glyph::ChevronDown,
-        frame.tray_more,
-        (IMAGE_MORE, QUAD_MORE, QUAD_MORE_SHADOW),
-        &mut glyphs.more,
-        more_colour,
-        more_shadow,
     );
 }

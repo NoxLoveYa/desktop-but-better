@@ -2,6 +2,7 @@ use super::*;
 
 use crate::msgs;
 
+mod motion;
 mod plates;
 mod tray;
 mod wallpaper;
@@ -49,6 +50,7 @@ fn the_messages_of_the_top_bar_are_recognised() {
             && owns_message(WM_TIMER, TIMER_WALLPAPER)
     );
     assert!(owns_message(WM_TIMER, TIMER_TRAY_DWELL));
+    assert!(owns_message(WM_APP_TRAY_FRAME, 0));
     assert!(!owns_message(WM_TIMER, 1) && !owns_message(WM_TIMER, 2));
     assert!(!owns_message(msgs::WM_APP_SYSTEM, TIMER_CLOCK));
 }
@@ -65,11 +67,18 @@ fn the_ids_do_not_clash_with_the_skeleton_or_the_dock() {
         msgs::WM_APP_TASKBAR,
         msgs::WM_APP_RESTART,
     ] {
-        assert!(taken != WM_APP_CLOCK && taken != WM_APP_WALLPAPER);
+        assert!(taken != WM_APP_CLOCK && taken != WM_APP_WALLPAPER && taken != WM_APP_TRAY_FRAME);
     }
-    let own = [WM_APP_CLOCK, WM_APP_WALLPAPER];
-    assert_ne!(own[0], own[1]);
-    assert!(!crate::dock::wm::owns(WM_APP_CLOCK) && !crate::dock::wm::owns(WM_APP_WALLPAPER));
+    let own = [
+        WM_APP_CLOCK,
+        WM_APP_WALLPAPER,
+        WM_APP_TRAY_FRAME,
+        crate::top_bar::names::WM_APP_NAMES,
+    ];
+    for (i, a) in own.iter().enumerate() {
+        assert!(own[i + 1..].iter().all(|b| a != b));
+        assert!(!crate::dock::wm::owns(*a));
+    }
     for taken in [
         msgs::TIMER_RELAYOUT,
         msgs::TIMER_FULLSCREEN_RESTORE,

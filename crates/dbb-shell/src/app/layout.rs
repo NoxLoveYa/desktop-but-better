@@ -61,6 +61,9 @@ impl App {
             .is_none_or(|s| s.snapshot().animations);
         self.dock_ui
             .set_animations(&mut self.docks, &self.monitors, on);
+        // The top bars' tray rows follow the same setting.
+        self.top
+            .set_animations(&mut self.top_bars, &self.settings, on);
         self.sync_follow_after_slide();
     }
 
