@@ -167,8 +167,7 @@ fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
         network: true,
         battery: true,
         bell: true,
-    };
-    let plates = compose::plates(&frame, &all, TOP_BAR[1] as i32, 96);
+        ..dbb_config::ItemBackground::default()    };    let plates = compose::plates(&frame, &all, TOP_BAR[1] as i32, 96);
     let rect = |p: &crate::bar::Piece| RectF {
         x: p.rect.left as f32,
         y: p.rect.top as f32,

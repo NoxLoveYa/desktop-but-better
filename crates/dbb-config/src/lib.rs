@@ -1,4 +1,4 @@
-//! Settings of the shell (`docs/shell-design.md` 7): the full key table, defaults, a tolerant parse and an atomic
+﻿//! Settings of the shell (`docs/shell-design.md` 7): the full key table, defaults, a tolerant parse and an atomic
 //! write. Shared by `dbb-shell` and `dbb-settings`. Pure: no `windows` crate (the folder comes from `LOCALAPPDATA`),
 //! so everything here is tested on any OS. The change-notification handle of 7.1 lives in `dbb-shell`
 //! (`settings_watch.rs`); this crate gives it `reload` and `changed_keys`.
@@ -8,10 +8,14 @@
 //! wrong type or an unknown name takes its default with a warning; a number outside its range is clamped with a
 //! warning.
 
+mod accent;
+mod choices;
 mod json;
 pub mod preset;
 mod store;
 
+pub use accent::AccentColor;
+pub use choices::*;
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
 pub use store::{atomic_write, load, reload, settings_dir, settings_path, update, Error};
 
@@ -65,119 +69,31 @@ pub mod range {
     pub const DOCK_LABEL_PX: Num = Num::new(9.0, 24.0, 13.0);
     /// Gap between the name label and the icon under it, before `dock.scale`.
     pub const DOCK_LABEL_OFFSET_PX: Num = Num::new(0.0, 32.0, 4.0);
+    /// Blur on top of `glass.appearance` (`GlassParams::blur_scale`).
+    pub const GLASS_BLUR: Num = Num::new(0.0, 2.0, 1.0);
+    /// Factor on the lens bending of the refraction glass.
+    pub const GLASS_REFRACTION: Num = Num::new(0.0, 2.0, 1.0);
+    /// Corner radius of the dock as a fraction of the glass height. 0.375 is `(glass_h * 3 + 4) / 8`.
+    pub const DOCK_CORNER_RADIUS: Num = Num::new(0.25, 0.5, 0.375);
+    /// How far the magnification reaches, in icon pitches.
+    pub const DOCK_MAGNIFY_SPREAD: Num = Num::new(1.5, 4.0, 2.5);
+    /// Speed of the dock and menu animations (`motion.speed`).
+    pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
 }
 
-/// A key whose value is one of a few names. `from_name` is exact (lower case).
-pub trait Choice: Copy + Default + 'static {
-    const NAMES: &'static [&'static str];
-    fn name(self) -> &'static str;
-    fn from_name(s: &str) -> Option<Self>;
-}
+/// The longest `clock.date_format`, in characters.
+pub const DATE_FORMAT_MAX_CHARS: usize = 32;
+/// `clock.date_format` when the file says nothing (a `GetDateFormatEx` picture).
+pub const DATE_FORMAT_DEFAULT: &str = "ddd d MMM";
 
-macro_rules! choice_enum {
-    ($(#[$meta:meta])* $name:ident { $($(#[$vm:meta])* $var:ident => $s:literal),+ $(,)? } default $def:ident) => {
-        $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($(#[$vm])* $var),+ }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::$def
-            }
-        }
-
-        impl Choice for $name {
-            const NAMES: &'static [&'static str] = &[$($s),+];
-
-            fn name(self) -> &'static str {
-                match self { $(Self::$var => $s),+ }
-            }
-
-            fn from_name(s: &str) -> Option<Self> {
-                match s { $($s => Some(Self::$var),)+ _ => None }
-            }
-        }
-    };
-}
-
-choice_enum! {
-    /// `glass.mode`.
-    GlassMode {
-        /// Option B: the host backdrop brush (default).
-        Dwm => "dwm",
-        /// Our own refraction (M2).
-        Refraction => "refraction",
-    } default Dwm
-}
-
-choice_enum! {
-    /// `glass.scheme`: light or dark text and veil.
-    Scheme {
-        Auto => "auto",
-        Light => "light",
-        Dark => "dark",
-    } default Auto
-}
-
-choice_enum! {
-    /// `dock.space`: what the dock does to the work area.
-    DockSpace {
-        /// Reserve the strip like the Windows taskbar (default).
-        Reserve => "reserve",
-        /// Float over windows (M3).
-        Overlay => "overlay",
-        /// Hide at the edge (M3).
-        Autohide => "autohide",
-    } default Reserve
-}
-
-choice_enum! {
-    /// `dock.monitor`. W13 changes the default to `Follow`.
-    DockMonitor {
-        Primary => "primary",
-        Follow => "follow",
-        /// One dock on every monitor.
-        All => "all",
-    } default Primary
-}
-
-choice_enum! {
-    /// `dock.hover_effect`.
-    HoverEffect {
-        Magnify => "magnify",
-        /// 3 px up.
-        Lift => "lift",
-        /// 8 % scale on the hovered icon only.
-        Grow => "grow",
-        None => "none",
-    } default Magnify
-}
-
-choice_enum! {
-    /// `dock.label_weight`.
-    LabelWeight {
-        Regular => "regular",
-        Semibold => "semibold",
-        Bold => "bold",
-    } default Regular
-}
-
-choice_enum! {
-    /// `dock.label_style`.
-    LabelStyle {
-        /// Text and shadow on the wallpaper.
-        Plain => "plain",
-        /// A small translucent pill behind the text.
-        Pill => "pill",
-    } default Plain
-}
-
-choice_enum! {
-    /// `monitors`: which monitors get a top bar.
-    Monitors {
-        All => "all",
-        Primary => "primary",
-    } default All
+/// A `clock.date_format` as the file and the settings window accept it: trimmed, 1 to 32 characters, no control
+/// characters. `"none"` is a valid value (no date). `None` for anything else.
+pub fn check_date_format(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let ok = !s.is_empty()
+        && s.chars().count() <= DATE_FORMAT_MAX_CHARS
+        && !s.chars().any(char::is_control);
+    ok.then_some(s)
 }
 
 /// `glass.*`
@@ -189,6 +105,10 @@ pub struct Glass {
     pub scheme: Scheme,
     pub opacity: f32,
     pub edge_dark: f32,
+    /// Blur on top of `appearance` (`range::GLASS_BLUR`, 1.0 is today's).
+    pub blur: f32,
+    /// Lens bending of the refraction glass, times today's (`range::GLASS_REFRACTION`).
+    pub refraction: f32,
 }
 
 /// `top_bar.*`
@@ -201,6 +121,12 @@ pub struct TopBar {
     /// Window title next to the app name in the left island.
     pub window_title: bool,
     pub notification_icon: bool,
+    /// The media item (title, transport buttons, popover; `docs/media-player.md`).
+    pub media: bool,
+    /// The artist after the title. Used only while `media` is on.
+    pub media_artist: bool,
+    /// The cover art left of the title. Used only while `media` is on.
+    pub media_cover: bool,
     /// The volume status item (speaker icon, wheel, popover) in the right group.
     pub volume: bool,
     /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
@@ -269,6 +195,8 @@ pub struct ItemBackground {
     /// The battery glyph and its percentage.
     pub battery: bool,
     pub bell: bool,
+    /// The media item.
+    pub media: bool,
 }
 
 impl ItemBackground {
@@ -282,6 +210,7 @@ impl ItemBackground {
             || self.network
             || self.battery
             || self.bell
+            || self.media
     }
 }
 
@@ -305,10 +234,21 @@ pub struct Dock {
     pub gap_px: u32,
     pub padding_px: u32,
     pub bottom_gap_px: u32,
+    /// Corner radius as a fraction of the glass height (`range::DOCK_CORNER_RADIUS`).
+    pub corner_radius: f32,
     pub space: DockSpace,
     pub monitor: DockMonitor,
     pub hover_effect: HoverEffect,
     pub magnification: f32,
+    /// How many icon pitches around the hovered icon grow with it (`range::DOCK_MAGNIFY_SPREAD`).
+    pub magnify_spread: f32,
+    /// A starting app bounces until its window appears.
+    pub bounce: bool,
+    /// The mark under a running app.
+    pub indicator_style: IndicatorStyle,
+    pub indicator_color: IndicatorColor,
+    /// A click on an app with two or more windows.
+    pub multi_window_click: MultiWindowClick,
     /// Name label above the hovered icon.
     pub label: bool,
     pub label_weight: LabelWeight,
@@ -340,6 +280,34 @@ pub struct Clock {
     /// `"system"` or a `GetTimeFormatEx` picture such as `"HH:mm"`.
     pub format: String,
     pub seconds: bool,
+    /// `"none"` (no date) or a `GetDateFormatEx` picture (`check_date_format`).
+    pub date_format: String,
+}
+
+/// `motion.*`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Motion {
+    /// Animations of the dock and the menus. Windows' "Animation effects" off wins over this.
+    pub animations: bool,
+    /// 0.5 slow .. 2 fast (`range::MOTION_SPEED`).
+    pub speed: f32,
+}
+
+/// `accent.*`
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Accent {
+    pub color: AccentColor,
+    /// Menus and the plates under hovered top bar items take the accent colour.
+    pub highlights: bool,
+}
+
+/// `switcher.*` (`docs/window-switching.md` 3): the Alt+Tab switcher. Both keys stay on this machine, never in presets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Switcher {
+    /// Installs the low-level keyboard hook and replaces Windows' Alt+Tab.
+    pub enabled: bool,
+    /// Keeps the hook while a fullscreen app is in front (off: no hook at all during a fullscreen game).
+    pub in_fullscreen: bool,
 }
 
 /// The whole file.
@@ -349,6 +317,9 @@ pub struct Settings {
     pub top_bar: TopBar,
     pub dock: Dock,
     pub clock: Clock,
+    pub motion: Motion,
+    pub accent: Accent,
+    pub switcher: Switcher,
     pub monitors: Monitors,
     /// Stored by the guard in `Run`, mirrored here.
     pub start_at_signin: bool,
@@ -362,6 +333,8 @@ impl Default for Glass {
             scheme: Scheme::default(),
             opacity: range::GLASS_OPACITY.default as f32,
             edge_dark: range::GLASS_EDGE_DARK.default as f32,
+            blur: range::GLASS_BLUR.default as f32,
+            refraction: range::GLASS_REFRACTION.default as f32,
         }
     }
 }
@@ -374,6 +347,9 @@ impl Default for TopBar {
             height_px: range::TOP_BAR_HEIGHT_PX.default as u32,
             window_title: true,
             notification_icon: true,
+            media: true,
+            media_artist: true,
+            media_cover: true,
             volume: true,
             network: true,
             battery: true,
@@ -396,10 +372,16 @@ impl Default for Dock {
             gap_px: range::DOCK_GAP_PX.default as u32,
             padding_px: range::DOCK_PADDING_PX.default as u32,
             bottom_gap_px: range::DOCK_BOTTOM_GAP_PX.default as u32,
+            corner_radius: range::DOCK_CORNER_RADIUS.default as f32,
             space: DockSpace::default(),
             monitor: DockMonitor::default(),
             hover_effect: HoverEffect::default(),
             magnification: range::DOCK_MAGNIFICATION.default as f32,
+            magnify_spread: range::DOCK_MAGNIFY_SPREAD.default as f32,
+            bounce: true,
+            indicator_style: IndicatorStyle::default(),
+            indicator_color: IndicatorColor::default(),
+            multi_window_click: MultiWindowClick::default(),
             label: true,
             label_weight: LabelWeight::default(),
             label_px: range::DOCK_LABEL_PX.default as u32,
@@ -421,6 +403,16 @@ impl Default for Clock {
         Self {
             format: "system".into(),
             seconds: false,
+            date_format: DATE_FORMAT_DEFAULT.into(),
+        }
+    }
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            animations: true,
+            speed: range::MOTION_SPEED.default as f32,
         }
     }
 }

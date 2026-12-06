@@ -1,4 +1,4 @@
-﻿//! Hand-mapped JSON (the `serde_json::Value` pattern of glass-preview's `settings/json.rs`): nothing here can fail
+//! Hand-mapped JSON (the `serde_json::Value` pattern of glass-preview's `settings/json.rs`): nothing here can fail
 //! on a bad value, only on text that is not a JSON object.
 
 mod diff;
@@ -8,7 +8,9 @@ mod write;
 use serde_json::{Map, Value};
 
 use crate::store::Error;
-use crate::{range, Clock, Dock, Glass, ItemBackground, Num, Settings, TopBar};
+use crate::{
+    range, Accent, Clock, Dock, Glass, ItemBackground, Motion, Num, Settings, Switcher, TopBar,
+};
 use reader::{item_background, Reader};
 
 pub(crate) use diff::apply_changes;
@@ -41,6 +43,9 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let top_bar = read_top_bar(root, &mut w);
     let dock = read_dock(root, &mut w);
     let clock = read_clock(root, &mut w);
+    let motion = read_motion(root, &mut w);
+    let accent = read_accent(root, &mut w);
+    let switcher = read_switcher(root, &mut w);
 
     let mut r = Reader::root(root, &mut w);
     let monitors = r.choice("monitors");
@@ -51,6 +56,9 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         top_bar,
         dock,
         clock,
+        motion,
+        accent,
+        switcher,
         monitors,
         start_at_signin,
     };
@@ -72,6 +80,8 @@ fn read_glass(root: &Obj, w: &mut Vec<String>) -> Glass {
         scheme: r.choice("scheme"),
         opacity: r.float("opacity", &range::GLASS_OPACITY),
         edge_dark: r.float("edge_dark", &range::GLASS_EDGE_DARK),
+        blur: r.float("blur", &range::GLASS_BLUR),
+        refraction: r.float("refraction", &range::GLASS_REFRACTION),
     }
 }
 
@@ -99,6 +109,9 @@ fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
         height_px: r.px("height_px", &range::TOP_BAR_HEIGHT_PX),
         window_title: r.flag("window_title", d.window_title),
         notification_icon: r.flag("notification_icon", d.notification_icon),
+        media: r.flag("media", d.media),
+        media_artist: r.flag("media_artist", d.media_artist),
+        media_cover: r.flag("media_cover", d.media_cover),
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
@@ -126,10 +139,16 @@ fn read_dock(root: &Obj, w: &mut Vec<String>) -> Dock {
         gap_px: r.px("gap_px", &range::DOCK_GAP_PX),
         padding_px: r.px("padding_px", &range::DOCK_PADDING_PX),
         bottom_gap_px: r.px("bottom_gap_px", &range::DOCK_BOTTOM_GAP_PX),
+        corner_radius: r.float("corner_radius", &range::DOCK_CORNER_RADIUS),
         space: r.choice("space"),
         monitor: r.choice("monitor"),
         hover_effect: r.choice("hover_effect"),
         magnification: r.float("magnification", &range::DOCK_MAGNIFICATION),
+        magnify_spread: r.float("magnify_spread", &range::DOCK_MAGNIFY_SPREAD),
+        bounce: r.flag("bounce", d.bounce),
+        indicator_style: r.choice("indicator_style"),
+        indicator_color: r.choice("indicator_color"),
+        multi_window_click: r.choice("multi_window_click"),
         label: r.flag("label", d.label),
         label_weight: r.choice("label_weight"),
         label_px: r.px("label_px", &range::DOCK_LABEL_PX),
@@ -152,6 +171,37 @@ fn read_clock(root: &Obj, w: &mut Vec<String>) -> Clock {
     Clock {
         format: r.text("format", &d.format),
         seconds: r.flag("seconds", d.seconds),
+        date_format: r.date_format("date_format", &d.date_format),
+    }
+}
+
+/// The `motion` section.
+fn read_motion(root: &Obj, w: &mut Vec<String>) -> Motion {
+    let d = Motion::default();
+    let mut r = Reader::section(root, "motion", w);
+    Motion {
+        animations: r.flag("animations", d.animations),
+        speed: r.float("speed", &range::MOTION_SPEED),
+    }
+}
+
+/// The `accent` section.
+fn read_accent(root: &Obj, w: &mut Vec<String>) -> Accent {
+    let d = Accent::default();
+    let mut r = Reader::section(root, "accent", w);
+    Accent {
+        color: r.accent("color"),
+        highlights: r.flag("highlights", d.highlights),
+    }
+}
+
+/// The `switcher` section.
+fn read_switcher(root: &Obj, w: &mut Vec<String>) -> Switcher {
+    let d = Switcher::default();
+    let mut r = Reader::section(root, "switcher", w);
+    Switcher {
+        enabled: r.flag("enabled", d.enabled),
+        in_fullscreen: r.flag("in_fullscreen", d.in_fullscreen),
     }
 }
 

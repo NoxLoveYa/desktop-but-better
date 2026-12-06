@@ -1,11 +1,13 @@
 use super::*;
 use crate::{
-    Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, LabelStyle, LabelWeight, Monitors, Pin,
-    Scheme, TrayExpanded,
+    Accent, AccentColor, Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin, Scheme, Switcher,
+    TrayExpanded,
 };
 
 mod diff;
 mod items;
+mod keys;
 mod values;
 
 fn pin(aumid: Option<&str>, path: Option<&str>) -> Pin {
@@ -44,6 +46,7 @@ fn defaults_match_the_table() {
     assert_eq!(s.dock.hover_effect, HoverEffect::Magnify);
     assert_eq!(s.dock.magnification, 1.6);
     assert!(s.dock.pinned.is_empty());
+    assert_eq!(s.clock.date_format, "ddd d MMM");
     assert_eq!(
         (s.clock.format.as_str(), s.clock.seconds),
         ("system", false)
@@ -75,12 +78,17 @@ fn every_key_survives_a_round_trip() {
     s.glass.scheme = Scheme::Dark;
     s.glass.opacity = 0.8;
     s.glass.edge_dark = 0.3;
+    s.glass.blur = 1.5;
+    s.glass.refraction = 0.25;
     s.top_bar = TopBar {
         enabled: false,
         scale: 1.25,
         height_px: 40,
         window_title: false,
         notification_icon: false,
+        media: false,
+        media_artist: false,
+        media_cover: false,
         volume: false,
         network: false,
         battery: false,
@@ -100,6 +108,7 @@ fn every_key_survives_a_round_trip() {
             network: false,
             battery: true,
             bell: true,
+            media: true,
         },
     };
     s.dock = Dock {
@@ -110,10 +119,16 @@ fn every_key_survives_a_round_trip() {
         gap_px: 10,
         padding_px: 14,
         bottom_gap_px: 8,
+        corner_radius: 0.5,
         space: DockSpace::Autohide,
         monitor: DockMonitor::Follow,
         hover_effect: HoverEffect::Lift,
         magnification: 1.8,
+        magnify_spread: 3.5,
+        bounce: false,
+        indicator_style: IndicatorStyle::Dot,
+        indicator_color: IndicatorColor::Accent,
+        multi_window_click: MultiWindowClick::Recent,
         label: false,
         label_weight: LabelWeight::Bold,
         label_px: 16,
@@ -141,6 +156,19 @@ fn every_key_survives_a_round_trip() {
     s.clock = Clock {
         format: "HH:mm".into(),
         seconds: true,
+        date_format: "none".into(),
+    };
+    s.motion = Motion {
+        animations: false,
+        speed: 1.75,
+    };
+    s.accent = Accent {
+        color: AccentColor::Rgb([0xff, 0x88, 0x00]),
+        highlights: true,
+    };
+    s.switcher = Switcher {
+        enabled: true,
+        in_fullscreen: true,
     };
     s.monitors = Monitors::Primary;
     s.start_at_signin = true;

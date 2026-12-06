@@ -1,5 +1,10 @@
 use super::*;
-use dbb_config::to_value;
+use dbb_config::{
+    range, to_value, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+};
+
+mod keys;
 
 /// True when the dotted key (`dock.icon_px`) is in the settings JSON.
 fn in_json(v: &serde_json::Value, key: &str) -> bool {
@@ -17,6 +22,9 @@ fn names_of(key: &str) -> &'static [&'static str] {
         "dock.hover_effect" => HoverEffect::NAMES,
         "dock.label_weight" => LabelWeight::NAMES,
         "dock.label_style" => LabelStyle::NAMES,
+        "dock.indicator_style" => IndicatorStyle::NAMES,
+        "dock.indicator_color" => IndicatorColor::NAMES,
+        "dock.multi_window_click" => MultiWindowClick::NAMES,
         other => panic!("no choice enum for {other}"),
     }
 }

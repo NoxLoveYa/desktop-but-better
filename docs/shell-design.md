@@ -811,7 +811,7 @@ applies the difference. No polling.
 | `clock.date_format` | `"ddd d MMM"` | none \| a `GetDateFormatEx` picture, 1..32 characters (planned, `settings-presets.md` 1.2) | Settings window, Top bar > Clock ("Date") |
 | `glass.blur`, `glass.refraction` | 1.0, 1.0 | 0..2 (`blur_scale`), 0..2 (times `lens_disp_rel`, refraction only) (planned) | Settings window, Appearance > Glass ("Blur", "Lens") |
 | `dock.corner_radius` | 0.375 | 0.25..0.5, fraction of the glass height (planned) | Settings window, Dock > Dock ("Corner roundness") |
-| `dock.gap_px`, `dock.padding_px`, `dock.bottom_gap_px` | 8, 18, 6 | 0..32, 0..48, 0..48 | Settings window, Dock > Dock (rows planned) |
+| `dock.gap_px`, `dock.padding_px`, `dock.bottom_gap_px` | 8, 18, 6 | 0..32, 0..48, 0..48 | Settings window, Dock > Dock |
 | `dock.indicator_style`, `dock.indicator_color` | `"bar"`, `"ink"` | bar \| dot \| none; ink \| accent (planned) | Settings window, Dock > Indicators |
 | `dock.magnify_spread` | 2.5 | 1.5..4.0 icon pitches (planned) | Settings window, Dock > Icons ("Magnification spread") |
 | `dock.bounce` | true | bool (planned) | Settings window, Dock > Icons ("Bounce on launch") |
@@ -821,6 +821,8 @@ applies the difference. No polling.
 | `accent.color`, `accent.highlights` | `"default"`, false | default (#3D7BFF) \| system \| `#rrggbb`; bool (planned) | Settings window, Appearance > Accent |
 | `monitors` | `"all"` | all \| primary | no |
 | `start_at_signin` | false (stored by the guard in `Run`, mirrored here) | bool | yes |
+
+Every key above marked "planned" is already in `dbb-config` (struct field, default, clamped or checked read, JSON write, `changed_keys`) and has its row in the settings window (`dbb-settings/src/rows/table.rs`). Only the apply sites in `dbb-shell` are planned. A number outside its range is clamped with a warning; an unknown choice name or a bad `accent.color` / `clock.date_format` takes the default with a warning. `clock.date_format` is trimmed, an empty text is the default.
 
 Setting presets (planned, `settings-presets.md`): a preset holds the look and behaviour keys only; which keys is
 decided there (2.2) by an explicit list in `dbb-config`, and every new key must be put in that list or in the excluded
