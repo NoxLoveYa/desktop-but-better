@@ -12,7 +12,10 @@ use crate::Settings;
 /// Why a read or a write failed. A bad value is never an error (it is a warning in `Parsed`).
 #[derive(Debug)]
 pub enum Error {
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The text is not JSON (a hand edit in progress, a truncated file).
     Json(String),
     /// The text is JSON but not an object.
@@ -43,7 +46,10 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 fn io_err(path: &Path, source: io::Error) -> Error {
-    Error::Io { path: path.to_path_buf(), source }
+    Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 /// Reads and parses the file. A missing file gives the defaults (no warnings). A file that is not a JSON object is
@@ -51,7 +57,10 @@ fn io_err(path: &Path, source: io::Error) -> Error {
 pub fn load(path: &Path) -> Result<Parsed, Error> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Parsed { settings: Settings::default(), warnings: Vec::new() }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Parsed {
+            settings: Settings::default(),
+            warnings: Vec::new(),
+        }),
         Err(e) => Err(io_err(path, e)),
     }
 }
@@ -60,9 +69,15 @@ pub fn load(path: &Path) -> Result<Parsed, Error> {
 /// to disk and renames it over `path`. A reader sees the old file or the new one, never half of it. Creates the
 /// folder.
 pub fn atomic_write(path: &Path, text: &str) -> Result<(), Error> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "settings.json".into());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "settings.json".into());
     let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
@@ -95,7 +110,9 @@ pub fn update(path: &Path, f: impl FnOnce(&mut Settings)) -> Result<Settings, Er
     let (before, mut root) = match &old_text {
         Some(t) => {
             let parsed = parse(t)?;
-            let Ok(Value::Object(root)) = serde_json::from_str::<Value>(t) else { return Err(Error::NotObject) };
+            let Ok(Value::Object(root)) = serde_json::from_str::<Value>(t) else {
+                return Err(Error::NotObject);
+            };
             (parsed.settings, root)
         }
         None => (Settings::default(), serde_json::Map::new()),
@@ -141,7 +158,11 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
-            let dir = std::env::temp_dir().join(format!("dbb-config-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            let dir = std::env::temp_dir().join(format!(
+                "dbb-config-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -158,7 +179,10 @@ mod tests {
     }
 
     fn names(dir: &Path) -> Vec<String> {
-        let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         v.sort();
         v
     }
@@ -200,7 +224,10 @@ mod tests {
         let path = s.file();
         let out = update(&path, |c| {
             c.dock.hover_effect = HoverEffect::None;
-            c.dock.pinned.push(Pin { path: Some("a.exe".into()), ..Pin::default() });
+            c.dock.pinned.push(Pin {
+                path: Some("a.exe".into()),
+                ..Pin::default()
+            });
         })
         .unwrap();
         assert_eq!(out.dock.hover_effect, HoverEffect::None);
@@ -254,23 +281,41 @@ mod tests {
     fn update_writes_only_the_changed_keys() {
         let s = Scratch::new();
         let path = s.file();
-        update(&path, |c| c.dock.pinned.push(Pin { path: Some("a.exe".into()), ..Pin::default() })).unwrap();
+        update(&path, |c| {
+            c.dock.pinned.push(Pin {
+                path: Some("a.exe".into()),
+                ..Pin::default()
+            })
+        })
+        .unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}})
+        );
 
         // A second key joins; the first stays; the sections the program never touched do not appear.
         update(&path, |c| c.top_bar.scale = 0.9).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}, "top_bar": {"scale": 0.9}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}, "top_bar": {"scale": 0.9}})
+        );
 
         // A key the file holds at its default stays; a key that goes back to its default is written, not removed.
         atomic_write(&path, r#"{"dock": {"icon_px": 56}}"#).unwrap();
         update(&path, |c| c.dock.label = false).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"dock": {"icon_px": 56, "label": false}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"dock": {"icon_px": 56, "label": false}})
+        );
         update(&path, |c| c.dock.label = true).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"dock": {"icon_px": 56, "label": true}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"dock": {"icon_px": 56, "label": true}})
+        );
     }
 
     #[test]
@@ -280,7 +325,10 @@ mod tests {
         atomic_write(&path, r#"{"dock": 5, "extra": true}"#).unwrap();
         update(&path, |c| c.dock.label = false).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"dock": {"label": false}, "extra": true}));
+        assert_eq!(
+            v,
+            serde_json::json!({"dock": {"label": false}, "extra": true})
+        );
     }
 
     /// A file with the old `ui.scale` keeps it (ignored for the dock); the migration reaches the top bar only.
@@ -292,7 +340,10 @@ mod tests {
         let out = update(&path, |c| c.dock.label = false).unwrap();
         assert_eq!((out.top_bar.scale, out.dock.scale), (1.0, 0.6));
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({"ui": {"scale": 1.0}, "dock": {"label": false}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"ui": {"scale": 1.0}, "dock": {"label": false}})
+        );
     }
 
     #[test]
@@ -300,7 +351,10 @@ mod tests {
         let s = Scratch::new();
         let path = s.file();
         atomic_write(&path, "{ \"dock\": ").unwrap();
-        assert!(matches!(update(&path, |c| c.dock.label = false), Err(Error::Json(_))));
+        assert!(matches!(
+            update(&path, |c| c.dock.label = false),
+            Err(Error::Json(_))
+        ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ \"dock\": ");
         atomic_write(&path, "[1]").unwrap();
         assert!(matches!(update(&path, |_| {}), Err(Error::NotObject)));
@@ -322,8 +376,15 @@ mod tests {
         // Missing file: defaults, nothing changed.
         assert!(reload(&path, &mut current).unwrap().is_empty());
 
-        atomic_write(&path, r#"{"dock": {"icon_px": 64}, "start_at_signin": true}"#).unwrap();
-        assert_eq!(reload(&path, &mut current).unwrap(), ["dock.icon_px", "start_at_signin"]);
+        atomic_write(
+            &path,
+            r#"{"dock": {"icon_px": 64}, "start_at_signin": true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reload(&path, &mut current).unwrap(),
+            ["dock.icon_px", "start_at_signin"]
+        );
         assert_eq!(current.dock.icon_px, 64);
         // Same content again (a notification for another file in the folder): nothing.
         assert!(reload(&path, &mut current).unwrap().is_empty());
