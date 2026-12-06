@@ -326,7 +326,7 @@ pub(super) fn worker(
 
 // --- helpers ------------------------------------------------------------------------------------------------------
 
-fn device_id(device: &IMMDevice) -> Option<String> {
+pub(super) fn device_id(device: &IMMDevice) -> Option<String> {
     // SAFETY: `GetId` hands out a string allocated by COM, freed here.
     unsafe {
         let id = device.GetId().ok()?;

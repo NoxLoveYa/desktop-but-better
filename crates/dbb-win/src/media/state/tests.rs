@@ -19,8 +19,11 @@ fn state_of(sessions: Vec<Session>) -> State {
 fn cover(hash: u64, small: u32) -> Arc<Cover> {
     Arc::new(Cover {
         hash,
+        source: (small, small),
         small: Some(Image {
             size: small,
+            width: small,
+            height: small,
             rgba: vec![0; 4].into(),
         }),
         big: None,

@@ -19,15 +19,29 @@ pub(super) struct Ink {
     pub(super) origin: [f32; 2],
     pub(super) pal: Palette,
     pub(super) plated: Option<Target>,
+    /// The accent colour: the volume slider's fill and its thumb while it is held.
+    pub(super) accent: [f32; 4],
 }
 
+/// The ink alpha of the play button's plate at rest (the hover plate is 0.17 or 0.11, a pressed one 1.6 times that).
+const REST_PLATE: f32 = 0.11;
+
+/// How much of the ink a disabled control keeps (about 30 %: `Palette::disabled` is 35 % and goes down by this).
+const DISABLED_FADE: f32 = 0.86;
+
 impl Ink {
-    /// The colour of a glyph: on a plate, plain, dim (off), or 35 % (disabled).
+    /// The colour of a glyph: on a plate, plain, dim (off), or about 30 % (disabled).
     pub(super) fn glyph(&self, t: Target, enabled: bool, lit: bool) -> [f32; 4] {
         if self.plated == Some(t) {
             self.pal.plate_text
         } else if !enabled {
-            self.pal.disabled
+            // High contrast keeps the system's gray text as it is.
+            let c = self.pal.disabled;
+            if c[3] < 1.0 {
+                faded(c, DISABLED_FADE)
+            } else {
+                c
+            }
         } else if lit {
             self.pal.text
         } else {
@@ -71,15 +85,13 @@ impl Media {
     pub(super) fn paint_all(&mut self, win: &mut GlassWindow, glass: RectF, look: &Look) {
         win.set_glass(0, glass, px(style::RADIUS, self.dpi) as f32);
         let Some(snap) = self.snap.take() else { return };
-        let pal = style::palette(look, &self.hc);
-        let plated = self
-            .hover
-            .or(self.focus)
-            .filter(|t| *t != Target::Seek && self.enabled(*t));
+        // `accent.highlights`: the plate under the lit control is the accent, as in the menus.
+        let pal = style::menu_palette(look, &self.hc, crate::accent::highlight());
         let ink = Ink {
             origin: [glass.x, glass.y],
             pal,
-            plated,
+            plated: self.plated(),
+            accent: crate::popover::accent(look, &self.hc).0,
         };
         self.paint_plate(win, ink);
         self.paint_header(win, ink, &snap);
@@ -87,30 +99,50 @@ impl Media {
         self.paint_texts(win, ink, &snap);
         self.paint_seek(win, ink);
         self.paint_transport(win, ink, &snap);
+        self.paint_volume(win, ink, &snap);
         self.paint_separators(win, ink);
         self.paint_others(win, ink, &snap);
         self.paint_open(win, ink, &snap);
         self.snap = Some(snap);
     }
 
-    /// The plate under the hovered (or focused) control, stronger while the button is down on it.
+    /// The plate under the hovered (or focused) control, stronger while the button is down on it, easing in when it
+    /// arrives (`ease`); and the play button's resting plate while nothing lights it.
     fn paint_plate(&self, win: &mut GlassWindow, ink: Ink) {
         let rect = ink.plated.and_then(|t| Some((t, self.layout.rect(t)?)));
         match rect {
             Some((t, r)) => {
                 let colour = ink.pal.plate_of(self.pressed == Some(t));
-                win.set_quad(
-                    Q_PLATE,
-                    solid(
-                        Z_PLATE,
-                        ink.at(r),
-                        self.layout.plate_radius(t, self.dpi),
-                        colour,
-                        None,
-                    ),
+                let now = (self.hooks.now)().ms;
+                let opacity = match self.fade {
+                    Some(f) if f.target == t && self.pressed != Some(t) => f.opacity(now),
+                    _ => 1.0,
+                };
+                let mut quad = solid(
+                    Z_PLATE,
+                    ink.at(r),
+                    self.layout.plate_radius(t, self.dpi),
+                    colour,
+                    None,
                 );
+                quad.opacity = opacity;
+                win.set_quad(Q_PLATE, quad);
             }
             None => win.clear_quad(Q_PLATE),
+        }
+        let rest = self.enabled(Target::Play) && ink.plated != Some(Target::Play);
+        match self.layout.rect(Target::Play).filter(|_| rest) {
+            Some(r) => win.set_quad(
+                Q_REST,
+                solid(
+                    Z_PLATE,
+                    ink.at(r),
+                    self.layout.plate_radius(Target::Play, self.dpi),
+                    faded(ink.pal.text, REST_PLATE),
+                    None,
+                ),
+            ),
+            None => win.clear_quad(Q_REST),
         }
     }
 

@@ -3,6 +3,8 @@ use super::*;
 fn image(size: u32) -> Image {
     Image {
         size,
+        width: size,
+        height: size,
         rgba: vec![0; (size * size * 4) as usize].into(),
     }
 }
@@ -10,6 +12,7 @@ fn image(size: u32) -> Image {
 fn cover(hash: u64, small: Option<u32>, big: Option<u32>) -> Cover {
     Cover {
         hash,
+        source: (1920, 1080),
         small: small.map(image),
         big: big.map(image),
     }
@@ -74,64 +77,98 @@ fn the_picture_cap_is_8192_pixels_a_side() {
 }
 
 #[test]
-fn a_picture_is_fitted_inside_the_box_keeping_its_shape() {
-    assert_eq!(fit(1000, 1000, 40), Some((40, 40)));
-    assert_eq!(fit(1000, 500, 100), Some((100, 50)));
-    assert_eq!(fit(500, 1000, 100), Some((50, 100)));
+fn the_large_cover_is_as_tall_as_the_picture_between_sixteen_by_nine_wide_and_tall() {
+    assert_eq!(cover_height(272, 1920, 1080), 153, "16:9");
+    assert_eq!(cover_height(272, 500, 500), 272, "1:1");
+    assert_eq!(cover_height(272, 1080, 1920), 484, "9:16");
+    assert_eq!(cover_height(272, 4000, 100), 153, "a banner is cut to 16:9");
     assert_eq!(
-        fit(100, 100, 272),
-        Some((272, 272)),
+        cover_height(272, 100, 4000),
+        484,
+        "a tall strip is cut to 9:16"
+    );
+    assert_eq!(cover_height(272, 4, 3), 204);
+    assert!(cover_height(0, 0, 0) >= 1, "never a side of 0");
+}
+
+#[test]
+fn the_plan_covers_the_target_keeping_the_shape() {
+    // The bar's cover: a square from the middle; the picture covers it.
+    let square = plan(1920, 1080, 40, true).unwrap();
+    assert_eq!(square.target, (40, 40));
+    assert_eq!(square.scaled, (71, 40));
+    // The large cover: the picture's shape at the full width.
+    let wide = plan(1280, 720, 272, false).unwrap();
+    assert_eq!((wide.target, wide.scaled), ((272, 153), (272, 153)));
+    let tall = plan(720, 1280, 272, false).unwrap();
+    assert_eq!((tall.target, tall.scaled), ((272, 484), (272, 484)));
+    assert_eq!(
+        plan(100, 100, 272, false).unwrap().scaled,
+        (272, 272),
         "a small picture is scaled up to the box as well"
     );
-    assert_eq!(fit(1, 1000, 40), Some((1, 40)), "never a side of 0");
-    assert_eq!(fit(1001, 1000, 544), Some((544, 543)));
-    assert_eq!(fit(0, 10, 40), None);
-    assert_eq!(fit(10, 10, 0), None);
-    // Never larger than the box, for any shape.
+    // A picture beyond 16:9 is scaled to cover the clamped box (and cut after).
+    let banner = plan(4000, 1000, 272, false).unwrap();
+    assert_eq!(banner.target, (272, 153));
+    assert!(banner.scaled.0 >= 272 && banner.scaled.1 >= 153);
+    assert_eq!(plan(0, 10, 40, true), None);
+    assert_eq!(plan(10, 10, 0, true), None);
+    // Never smaller than the target, never beyond 4 times the box, for any shape.
     for (w, h) in [(7, 3), (3, 7), (8192, 1), (1, 8192), (333, 334)] {
-        let (fw, fh) = fit(w, h, 56).unwrap();
-        assert!(
-            fw >= 1 && fh >= 1 && fw <= 56 && fh <= 56 && fw.max(fh) == 56,
-            "{w}x{h} -> {fw}x{fh}"
-        );
+        for square in [true, false] {
+            let p = plan(w, h, 56, square).unwrap();
+            assert!(
+                p.scaled.0 >= p.target.0 && p.scaled.1 >= p.target.1,
+                "{w}x{h}: {p:?}"
+            );
+            assert!(p.scaled.0 <= 224 && p.scaled.1 <= 224, "{w}x{h}: {p:?}");
+        }
     }
 }
 
 #[test]
-fn a_letterboxed_picture_is_centred_and_swapped_to_rgba() {
-    // 2 x 1 picture, BGRA: blue-ish and red-ish pixels.
-    let bgra = [10, 20, 30, 255, 40, 50, 60, 255];
-    let img = letterbox(&bgra, 2, 1, 4).unwrap();
-    assert_eq!(img.size, 4);
-    assert_eq!(img.rgba.len(), 4 * 4 * 4);
-    let px = |x: usize, y: usize| &img.rgba[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
-    // Offset (4 - 2) / 2 = 1 across, (4 - 1) / 2 = 1 down.
-    assert_eq!(px(1, 1), [30, 20, 10, 255]);
-    assert_eq!(px(2, 1), [60, 50, 40, 255]);
-    let ink: usize = img
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|p| p[3] != 0)
-        .count();
-    assert_eq!(ink, 2, "everything else is transparent");
+fn the_middle_is_cut_out_and_swapped_to_rgba() {
+    // 4 x 1 picture, BGRA: four pixels with distinct blue.
+    let bgra = [
+        1, 20, 30, 255, 2, 20, 30, 255, 3, 20, 30, 255, 4, 20, 30, 255,
+    ];
+    let to = |side, target| Plan {
+        side,
+        source: (4, 1),
+        scaled: (4, 1),
+        target,
+    };
+    let img = crop(&bgra, 4, 1, &to(40, (2, 1))).unwrap();
+    assert_eq!((img.size, img.width, img.height), (40, 2, 1));
+    assert_eq!(&img.rgba[..], [30, 20, 2, 255, 30, 20, 3, 255]);
+    let all = crop(&bgra, 4, 1, &to(40, (4, 1))).unwrap();
+    assert_eq!((all.width, all.height), (4, 1), "the whole picture");
+    let rows = [0_u8; 3 * 4 * 4];
+    let img = crop(&rows, 3, 4, &to(8, (3, 2))).unwrap();
+    assert_eq!((img.width, img.height), (3, 2), "cut at the top and bottom");
 }
 
 #[test]
-fn a_letterbox_refuses_data_that_does_not_match() {
+fn a_crop_refuses_data_that_does_not_match_and_cuts_a_target_down_to_the_picture() {
     let bgra = vec![0_u8; 2 * 2 * 4];
-    assert!(
-        letterbox(&bgra, 2, 2, 2).is_some(),
-        "a square that fills the box"
+    let to = |target| Plan {
+        side: 4,
+        source: (2, 2),
+        scaled: (2, 2),
+        target,
+    };
+    let img = crop(&bgra, 2, 2, &to((9, 9))).unwrap();
+    assert_eq!(
+        (img.width, img.height),
+        (2, 2),
+        "a target beyond the picture"
     );
-    assert!(letterbox(&bgra[..15], 2, 2, 4).is_none(), "too short");
+    assert!(crop(&bgra[..15], 2, 2, &to((2, 2))).is_none(), "too short");
     assert!(
-        letterbox(&bgra, 1, 1, 4).is_none(),
+        crop(&bgra, 1, 1, &to((1, 1))).is_none(),
         "too long for the size it says"
     );
-    assert!(letterbox(&bgra, 2, 2, 1).is_none(), "larger than the box");
-    assert!(letterbox(&[], 0, 0, 4).is_none());
+    assert!(crop(&[], 0, 0, &to((1, 1))).is_none());
 }
 
 #[test]
@@ -240,7 +277,7 @@ fn a_thumbnail_is_read_again_only_when_it_can_add_something() {
 #[test]
 fn a_decoded_size_joins_the_cover_of_its_picture_or_starts_a_new_one() {
     let held = cover(5, Some(40), None);
-    let joined = with_image(Some(&held), 5, false, image(272));
+    let joined = with_image(Some(&held), 5, false, (image(272), (1, 1)));
     assert_eq!(
         (
             joined.hash,
@@ -249,14 +286,15 @@ fn a_decoded_size_joins_the_cover_of_its_picture_or_starts_a_new_one() {
         ),
         (5, Some(40), Some(272))
     );
-    let fresh = with_image(Some(&held), 6, false, image(272));
+    let fresh = with_image(Some(&held), 6, false, (image(272), (1, 1)));
     assert_eq!(
         (fresh.hash, fresh.small.is_none(), fresh.big.is_some()),
         (6, true, true),
         "another picture drops the old sizes"
     );
-    let first = with_image(None, 7, true, image(40));
+    let first = with_image(None, 7, true, (image(40), (640, 360)));
     assert_eq!((first.small.is_some(), first.big.is_none()), (true, true));
+    assert_eq!(first.source, (640, 360), "the picture's own shape is kept");
 }
 
 #[test]

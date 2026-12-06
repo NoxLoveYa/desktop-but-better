@@ -88,7 +88,8 @@ fn the_state_changing_to_paused_cancels_the_timer_and_playing_arms_it() {
 fn events_that_change_nothing_do_not_restart_the_timer() {
     let mut m = opened(96);
     m.timer(true);
-    let (x, y) = centre(&m, m.layout.next);
+    // Over the cover nothing lights; over a button the plate fades in and asks for its frames (`tests::buttons`).
+    let (x, y) = centre(&m, m.layout.cover);
     assert_eq!(m.event(Event::MouseMove { x, y }).timer, TimerRequest::Keep);
 }
 
@@ -164,7 +165,10 @@ fn off_the_screen_the_timeline_the_cover_and_the_tick_stop_and_come_back_with_it
     let mut m = opened(96);
     assert_eq!(m.timer(true), TimerRequest::Arm(1015));
     assert_eq!(m.visibility(false), TimerRequest::Cancel, "the tick stops");
-    assert_eq!(acts(), [Act::Timeline(false), Act::CoverPx(None)]);
+    assert_eq!(
+        acts(),
+        [Act::Timeline(false), Act::CoverPx(None), Act::Volume(None)]
+    );
     assert_eq!(m.tick_delay(), None);
     assert_eq!(
         m.timer(true),
@@ -181,7 +185,11 @@ fn off_the_screen_the_timeline_the_cover_and_the_tick_stop_and_come_back_with_it
     assert_eq!(m.visibility(true), TimerRequest::Arm(1015));
     assert_eq!(
         acts(),
-        [Act::Timeline(true), Act::CoverPx(Some(m.cover_px()))]
+        [
+            Act::Timeline(true),
+            Act::CoverPx(Some(m.cover_px())),
+            Act::Volume(Some(snap_target(&m)))
+        ]
     );
     assert_eq!(m.visibility(true), TimerRequest::Keep, "once");
 }
@@ -200,8 +208,10 @@ fn a_popover_opened_hidden_is_told_so_and_a_closed_one_ignores_visibility() {
         [
             Act::Timeline(true),
             Act::CoverPx(Some(m.cover_px())),
+            Act::Volume(Some(snap_target(&m))),
             Act::Timeline(false),
-            Act::CoverPx(None)
+            Act::CoverPx(None),
+            Act::Volume(None)
         ]
     );
 }

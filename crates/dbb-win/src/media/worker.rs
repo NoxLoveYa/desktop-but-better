@@ -405,13 +405,13 @@ impl Worker {
                 read,
                 hash,
                 size,
-                side,
+                plan,
                 bitmap,
             } => {
                 let want = self.want_for(read.id);
                 let step = self
                     .session_mut(read.id)
-                    .map(|t| t.on_cover_pixels(read, hash, size, side, bitmap, want));
+                    .map(|t| t.on_cover_pixels(read, hash, size, plan, bitmap, want));
                 (read, step)
             }
             _ => return,

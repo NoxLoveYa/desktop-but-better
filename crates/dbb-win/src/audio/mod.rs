@@ -37,6 +37,7 @@ use windows::{
     },
 };
 
+pub mod app;
 mod worker;
 
 use worker::worker;

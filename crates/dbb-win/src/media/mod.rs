@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard};
 
-pub use cover::{Cover, Image, MAX_BYTES, MAX_PIXELS};
+pub use cover::{cover_height, Cover, Image, MAX_BYTES, MAX_PIXELS};
 pub use session::filetime_now;
 pub use state::{now_ms, Command, Controls, Repeat, Session, State, Status, Timeline};
 

@@ -19,6 +19,11 @@ pub(super) const Q_SEPARATOR: usize = 14; // and the next
 pub(super) const Q_ROW_BG: usize = 16; // MAX_ROWS slots each
 pub(super) const Q_ROW_ART: usize = Q_ROW_BG + MAX_ROWS;
 pub(super) const Q_ROW_PLAY: usize = Q_ROW_ART + MAX_ROWS;
+pub(super) const Q_REST: usize = Q_ROW_PLAY + MAX_ROWS; // the play button's plate at rest
+pub(super) const Q_MUTE: usize = Q_REST + 1;
+pub(super) const Q_VTRACK: usize = Q_MUTE + 1;
+pub(super) const Q_VFILL: usize = Q_VTRACK + 1;
+pub(super) const Q_VTHUMB: usize = Q_VFILL + 1;
 
 pub(super) const I_COVER: usize = 0;
 pub(super) const I_HEADER: usize = 1;
@@ -32,6 +37,7 @@ pub(super) const I_REPEAT_ONE: usize = 8;
 pub(super) const I_ROW_PLAY: usize = 9;
 pub(super) const I_ROW_PAUSE: usize = 10;
 pub(super) const I_ROW_ART: usize = 11; // MAX_ROWS slots
+pub(super) const I_MUTE: usize = I_ROW_ART + MAX_ROWS;
 
 pub(super) const T_NAME: usize = 0;
 pub(super) const T_TITLE: usize = 1;
@@ -43,9 +49,11 @@ pub(super) const T_OTHERS: usize = 6;
 pub(super) const T_OPEN: usize = 7;
 pub(super) const T_ROW_TITLE: usize = 8; // MAX_ROWS slots each
 pub(super) const T_ROW_SUB: usize = T_ROW_TITLE + MAX_ROWS;
+pub(super) const T_LEVEL: usize = T_ROW_SUB + MAX_ROWS;
 
 /// Sizes at 100 % scale: glyphs, text, and the app icon and the note that stand in for a cover.
 pub(super) const GLYPH_PLAY: i32 = 24;
+pub(super) const GLYPH_MUTE: i32 = 16;
 pub(super) const GLYPH_SKIP: i32 = 18;
 pub(super) const GLYPH_MODE: i32 = 16;
 pub(super) const GLYPH_ROW: i32 = 14;
@@ -58,4 +66,5 @@ pub(super) const TITLE_PX: u32 = 15;
 pub(super) const ARTIST_PX: u32 = 13;
 pub(super) const ALBUM_PX: u32 = 12;
 pub(super) const TIME_PX: u32 = 11;
+pub(super) const LEVEL_PX: u32 = 11;
 pub(super) const OTHERS_HEADER: &str = "Other players";
