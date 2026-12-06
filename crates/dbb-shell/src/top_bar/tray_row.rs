@@ -8,7 +8,7 @@
 //!
 //! The chevron next to the speaker toggles the row and never moves: collapsed it shows only the chevron, pointing left (the
 //! icons are to be shown); expanded the icons grow to its left and it points right (they are to be hidden), so the pointer
-//! stays on it. The state is `top_bar.tray_expanded`.
+//! stays on it. The state is `top_bar.tray_expanded`, per monitor.
 //! [`fit`] says how many icons the room holds; the compose module places them. [`Gestures`] is what a pointer on an icon
 //! means for the app (the events of `dbb_win::tray::table`, the same as in the popover), with the clock injected.
 

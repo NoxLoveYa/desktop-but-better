@@ -1,36 +1,42 @@
-//! The write of `top_bar.tray_expanded` after a click on the chevron, off the UI thread (the settings file is a disk write
-//! and a rename; the bar must not wait for it). One worker at a time; clicks that come while it writes are coalesced to the
-//! last value. Every click has a sequence number: [`done`] is the number of the last one the worker is through with, so the
-//! UI can tell an echo of the settings watcher that is older than its last click ([`super::bars`]).
+//! The write of `top_bar.tray_expanded` of one monitor after a click on its chevron, off the UI thread (the settings file is
+//! a disk write and a rename; the bar must not wait for it). One worker at a time; clicks that come while it writes are
+//! coalesced to the last value of each monitor and written together. Every click has a sequence number: [`done`] is the
+//! number of the last one the worker is through with, so the UI can tell an echo of the settings watcher that is older than
+//! its last click ([`super::bars`]).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-/// The last value waiting for the worker, and whether a worker runs.
+/// The last value of each monitor waiting for the worker (with the number of the click), and whether a worker runs.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Slot {
-    pending: Option<(bool, u64)>,
+    pending: BTreeMap<String, (bool, u64)>,
     running: bool,
 }
 
 impl Slot {
-    /// Stores `value` (click number `seq`) over the one waiting. `true`: no worker runs, one must be started.
-    fn put(&mut self, value: bool, seq: u64) -> bool {
-        self.pending = Some((value, seq));
+    /// Stores `value` of `device` (click number `seq`) over the one of that monitor that waits. `true`: no worker runs, one
+    /// must be started.
+    fn put(&mut self, device: &str, value: bool, seq: u64) -> bool {
+        self.pending.insert(device.to_string(), (value, seq));
         !std::mem::replace(&mut self.running, true)
     }
 
-    /// The next write for the worker. `None`: nothing waits, the worker is done (it is not running any more).
-    fn take(&mut self) -> Option<(bool, u64)> {
-        let next = self.pending.take();
-        if next.is_none() {
+    /// The next write for the worker: the values of every monitor that waits, and the number of the last click among them.
+    /// `None`: nothing waits, the worker is done (it is not running any more).
+    fn take(&mut self) -> Option<(Vec<(String, bool)>, u64)> {
+        if self.pending.is_empty() {
             self.running = false;
+            return None;
         }
-        next
+        let batch = std::mem::take(&mut self.pending);
+        let seq = batch.values().map(|(_, seq)| *seq).max().unwrap_or(0);
+        Some((batch.into_iter().map(|(device, (value, _))| (device, value)).collect(), seq))
     }
 }
 
-static SLOT: Mutex<Slot> = Mutex::new(Slot { pending: None, running: false });
+static SLOT: Mutex<Slot> = Mutex::new(Slot { pending: BTreeMap::new(), running: false });
 static DONE: AtomicU64 = AtomicU64::new(0);
 
 fn slot() -> MutexGuard<'static, Slot> {
@@ -47,9 +53,9 @@ pub fn pending(seq: u64) -> bool {
     done() < seq
 }
 
-/// Writes `top_bar.tray_expanded = value` on a worker (click number `seq`, increasing).
-pub fn queue(value: bool, seq: u64) {
-    if !slot().put(value, seq) {
+/// Writes `top_bar.tray_expanded` of monitor `device` = `value` on a worker (click number `seq`, increasing).
+pub fn queue(device: &str, value: bool, seq: u64) {
+    if !slot().put(device, value, seq) {
         return;
     }
     if let Err(e) = std::thread::Builder::new().name("tray-setting".into()).spawn(work) {
@@ -61,10 +67,11 @@ pub fn queue(value: bool, seq: u64) {
 
 fn work() {
     loop {
-        let Some((value, seq)) = slot().take() else { return };
+        let Some((batch, seq)) = slot().take() else { return };
         match dbb_config::settings_path() {
             Some(path) => {
-                if let Err(e) = dbb_config::update(&path, |s| s.top_bar.tray_expanded = value) {
+                let set = |s: &mut dbb_config::Settings| batch.iter().for_each(|(device, value)| s.top_bar.tray_expanded.set(device, *value));
+                if let Err(e) = dbb_config::update(&path, set) {
                     log::warn!("top bar: cannot write top_bar.tray_expanded: {e}");
                 }
             }
@@ -79,18 +86,26 @@ fn work() {
 mod tests {
     use super::*;
 
+    const D1: &str = r"\\.\DISPLAY1";
+    const D2: &str = r"\\.\DISPLAY2";
+
     #[test]
-    fn clicks_that_come_while_a_write_runs_are_coalesced_to_the_last_value() {
+    fn clicks_that_come_while_a_write_runs_are_coalesced_to_the_last_value_of_each_monitor() {
         let mut s = Slot::default();
-        assert!(s.put(true, 1), "the first click starts the worker");
-        assert_eq!(s.take(), Some((true, 1)), "the worker takes it and writes");
-        // Three clicks during the write: one worker already runs, nobody starts another.
-        assert!(!s.put(false, 2));
-        assert!(!s.put(true, 3));
-        assert!(!s.put(false, 4));
-        assert_eq!(s.take(), Some((false, 4)), "only the last value is written");
+        assert!(s.put(D1, true, 1), "the first click starts the worker");
+        assert_eq!(s.take(), Some((vec![(D1.to_string(), true)], 1)), "the worker takes it and writes");
+        // Clicks during the write: one worker already runs, nobody starts another.
+        assert!(!s.put(D1, false, 2));
+        assert!(!s.put(D1, true, 3));
+        assert!(!s.put(D2, true, 4));
+        assert!(!s.put(D1, false, 5));
+        assert_eq!(
+            s.take(),
+            Some((vec![(D1.to_string(), false), (D2.to_string(), true)], 5)),
+            "the last value of each monitor is written, in one go"
+        );
         assert_eq!(s.take(), None, "then the worker ends");
-        assert!(s.put(true, 5), "a click after that starts a new worker");
+        assert!(s.put(D1, true, 6), "a click after that starts a new worker");
     }
 
     #[test]

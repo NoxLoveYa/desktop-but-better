@@ -248,17 +248,16 @@ struct GlyphPx {
     more: u32,
 }
 
-/// The tray row as the bars show it: the icons (the model's visible ones, in the order apps added them) and whether they are
-/// shown in the bar or only the chevron.
+/// The tray row as the bars show it: the icons (the model's visible ones, in the order apps added them). Whether a bar shows
+/// them or only the chevron is that bar's own ([`BarState::tray_shown`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TrayView {
-    expanded: bool,
     icons: Vec<IconView>,
 }
 
-/// What of the tray row changes the picture of the bars: whether it is expanded, how many icons there are (the "more" item
-/// and the fit depend on it) and, of the icons that are drawn, which they are and which picture they have. The tip text, the
-/// callback and the other fields of an icon are not in it: an app that refreshes its tip every second redraws nothing.
+/// What of the tray row changes the picture of the bars: whether a bar shows the icons, how many icons there are (the "more"
+/// item and the fit depend on it) and, of the icons that are drawn, which they are and which picture they have. The tip text,
+/// the callback and the other fields of an icon are not in it: an app that refreshes its tip every second redraws nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TrayDraw {
     expanded: bool,
@@ -266,12 +265,13 @@ struct TrayDraw {
     shown: Vec<(IconKey, Option<u64>)>,
 }
 
-/// The draw key of a tray row of which `drawn` icons fit on the widest bar (`None`: no chevron).
-fn draw_key(view: Option<&TrayView>, drawn: usize) -> Option<TrayDraw> {
+/// The draw key of a tray row of which `drawn` icons fit on the widest bar (`None`: no chevron); `expanded`: some bar shows
+/// the icons.
+fn draw_key(view: Option<&TrayView>, drawn: usize, expanded: bool) -> Option<TrayDraw> {
     let v = view?;
-    let n = if v.expanded { drawn.min(MAX_INLINE) } else { 0 };
+    let n = if expanded { drawn.min(MAX_INLINE) } else { 0 };
     Some(TrayDraw {
-        expanded: v.expanded,
+        expanded,
         count: v.icons.len(),
         shown: v.icons.iter().take(n).map(|i| (i.key.clone(), i.image.as_ref().map(|p| p.hash))).collect(),
     })
@@ -306,6 +306,31 @@ struct BarState {
     tray_uploaded: Vec<u64>,
     /// Where the pointer was last seen in the window (`None`: outside it), to find what is under it after the layout changed.
     pos: Option<(i32, i32)>,
+    /// Whether this bar shows the tray icons (`top_bar.tray_expanded` of its monitor): the chevron flips it at once, the
+    /// settings file follows. A value of the file that is not the one last seen ([`BarState::tray_seen`]) replaces it, so an
+    /// edit of the file wins and a toggle that has not been read back yet is not undone by an icon that comes in between.
+    tray_shown: bool,
+    /// This monitor's `top_bar.tray_expanded` as of the last [`TopBars::on_tray`].
+    tray_seen: bool,
+}
+
+impl BarState {
+    /// A bar that shows the tray icons or not (the file's value for its monitor).
+    fn new(tray_expanded: bool) -> Self {
+        Self {
+            input: 0,
+            geometry: None,
+            pointer: input::State::default(),
+            key: None,
+            frame: None,
+            glyphs: GlyphPx::default(),
+            ink: None,
+            tray_uploaded: Vec::new(),
+            pos: None,
+            tray_shown: tray_expanded,
+            tray_seen: tray_expanded,
+        }
+    }
 }
 
 /// All top bars.
@@ -331,15 +356,9 @@ pub struct TopBars {
     gestures: Gestures,
     /// The bar whose tray icon the pointer is on (for the anchor and the tip).
     tray_device: Option<String>,
-    /// Whether the tray icons are shown in the bars: the chevron flips it at once, the settings file follows. A value of the
-    /// file that is not the one last seen ([`TopBars::tray_setting`]) replaces it, so an edit of the file wins and a toggle
-    /// that has not been read back yet is not undone by an icon that comes in between.
-    tray_expanded: bool,
-    /// `top_bar.tray_expanded` as of the last [`TopBars::on_tray`].
-    tray_setting: bool,
     /// What the bars were last drawn with of the tray row ([`draw_key`]): a change of the list that leaves it alone draws nothing.
     tray_draw: Option<TrayDraw>,
-    /// The number of the last click on the chevron ([`tray_write`]): a value of the file read while its write is not over
+    /// The number of the last click on a chevron ([`tray_write`]): a value of the file read while its write is not over
     /// that is not the one the click set is an older one.
     tray_seq: u64,
 }
@@ -362,17 +381,7 @@ impl TopBars {
         if self.states.get(&bar.device).is_some_and(|s| s.input != 0 && s.input != bar.hwnds()[1]) {
             self.tray_leave(&bar.device);
         }
-        let st = self.states.entry(bar.device.clone()).or_insert_with(|| BarState {
-            input: 0,
-            geometry: None,
-            pointer: input::State::default(),
-            key: None,
-            frame: None,
-            glyphs: GlyphPx::default(),
-            ink: None,
-            tray_uploaded: Vec::new(),
-            pos: None,
-        });
+        let st = self.states.entry(bar.device.clone()).or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {
@@ -610,7 +619,7 @@ impl TopBars {
         if let Some((button, item)) = outcome.click {
             match (item, action(button, item)) {
                 (Item::TrayIcon(n), _) => self.tray_click(&device, button, usize::from(n)),
-                (_, Some(Action::TrayToggle)) => self.toggle_tray(bars, settings),
+                (_, Some(Action::TrayToggle)) => self.toggle_tray(&device, bars, settings),
                 (_, Some(a)) => self.run(a, &device, item),
                 (_, None) => {}
             }
@@ -692,27 +701,35 @@ impl TopBars {
         self.tray_send(device, n, events);
     }
 
-    /// A click on the chevron: the icons are shown or hidden. The state is drawn at once and written to the settings file
-    /// (`top_bar.tray_expanded`; the settings watch applies it again, which changes nothing).
-    fn toggle_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        let Some(view) = self.status.tray.as_mut() else { return };
-        view.expanded = !view.expanded;
-        let expanded = view.expanded;
-        self.tray_expanded = expanded;
-        // The icons are going or coming: whatever the pointer was on is forgotten (an open pop-up is closed).
-        if let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
-            for (i, events) in self.gestures.leave(&view.icons).send {
-                self.tray_send(&device, i, events);
-            }
+    /// A click on the chevron of bar `device`: its icons are shown or hidden, on that monitor only. The state is drawn at
+    /// once (that bar alone) and written to the settings file (`top_bar.tray_expanded` of the monitor; the settings watch
+    /// applies it again, which changes nothing).
+    fn toggle_tray(&mut self, device: &str, bars: &mut [BarWindow], settings: &Settings) {
+        if self.status.tray.is_none() {
+            return;
         }
+        let Some(st) = self.states.get_mut(device) else { return };
+        st.tray_shown = !st.tray_shown;
+        let expanded = st.tray_shown;
+        // The icons of this bar are going or coming: whatever the pointer was on there is forgotten (an open pop-up is closed).
+        self.tray_leave(device);
         tip::hide(HWND(msgs::app_hwnd() as *mut _));
         kill_timer(TIMER_TRAY_DWELL);
         // The write is a worker's (the UI thread never waits for the disk); clicks that come while it writes are coalesced.
         self.tray_seq += 1;
-        tray_write::queue(expanded, self.tray_seq);
-        self.refresh(bars, settings);
+        tray_write::queue(device, expanded, self.tray_seq);
+        self.refresh_of_devices(bars, settings, &[device.to_string()]);
         self.tray_draw = self.current_draw_key();
         self.rehover(bars, settings);
+    }
+
+    /// Draws the bars of `devices` again from their state.
+    fn refresh_of_devices(&mut self, bars: &mut [BarWindow], settings: &Settings, devices: &[String]) {
+        for bar in bars.iter_mut().filter(|b| devices.contains(&b.device)) {
+            if let Some(st) = self.states.get_mut(&bar.device) {
+                present(st, bar, settings, &self.clock_text, self.fronts.get(&bar.device), &self.status);
+            }
+        }
     }
 
     /// The number of tray icons the widest bar draws now (the icons past it are in the popover): what [`draw_key`] counts as
@@ -722,7 +739,7 @@ impl TopBars {
     }
 
     fn current_draw_key(&self) -> Option<TrayDraw> {
-        draw_key(self.status.tray.as_ref(), self.drawn_icons())
+        draw_key(self.status.tray.as_ref(), self.drawn_icons(), self.states.values().any(|s| s.tray_shown))
     }
 
     /// Takes the latest tray row (the gestures and the tips read it) and says whether the bars must be drawn again: only a
@@ -817,22 +834,30 @@ impl TopBars {
     }
 
     /// A tray icon appeared, went away or changed, or `top_bar.tray` or `top_bar.tray_expanded` did: the chevron is shown
-    /// while the host is on and at least one icon is visible (with the icons after it when expanded), and the bars are drawn
-    /// again only when that differs from what they show.
+    /// while the host is on and at least one icon is visible (with the icons after it on the monitors whose bar shows them),
+    /// and the bars are drawn again only when that differs from what they show. A change of one monitor's state draws that
+    /// monitor's bar only.
     pub fn on_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
         let stale = tray_write::pending(self.tray_seq);
-        self.tray_expanded = follow_setting(settings.top_bar.tray_expanded, &mut self.tray_setting, self.tray_expanded, stale);
+        let mut flipped: Vec<String> = Vec::new();
+        for (device, st) in self.states.iter_mut() {
+            let shown = follow_setting(settings.top_bar.tray_expanded.get(device), &mut st.tray_seen, st.tray_shown, stale);
+            if shown != std::mem::replace(&mut st.tray_shown, shown) {
+                flipped.push(device.clone());
+            }
+        }
         let view = if settings.top_bar.tray {
             let icons = crate::tray::snapshot();
-            (!icons.is_empty()).then_some(TrayView { expanded: self.tray_expanded, icons })
+            (!icons.is_empty()).then_some(TrayView { icons })
         } else {
             None
         };
-        if view == self.status.tray {
+        let list_changed = view != self.status.tray;
+        if !list_changed && flipped.is_empty() {
             return;
         }
         // The icons the pointer was on may be gone: what it had open is closed first, against the old list.
-        if let (Some(old), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
+        if let (true, Some(old), Some(device)) = (list_changed, self.status.tray.as_ref(), self.tray_device.clone()) {
             let still = view.as_ref().map(|v| v.icons.as_slice());
             if still.is_none_or(|s| self.gestures.hovered(s).is_none()) {
                 let hover = self.gestures.leave(&old.icons);
@@ -843,8 +868,14 @@ impl TopBars {
             }
         }
         // The latest list is kept for the gestures and the tips; the bars are drawn again only when what they show changed.
-        if self.take_tray(view) {
+        let draw_all = list_changed && self.take_tray(view);
+        if draw_all {
             self.refresh(bars, settings);
+        } else if !flipped.is_empty() {
+            self.refresh_of_devices(bars, settings, &flipped);
+            self.tray_draw = self.current_draw_key();
+        }
+        if draw_all || !flipped.is_empty() {
             self.rehover(bars, settings);
         }
     }
@@ -886,10 +917,10 @@ impl TopBars {
     }
 }
 
-/// Whether the tray icons are shown: the settings file's value when it differs from the one seen last (`seen`: an edit of
-/// the file, or the chevron's own write read back), else `current`, which the chevron may have flipped before the file was
-/// read back. `stale`: the last click's write is not over, so a value that is not the one the click set is an echo of an
-/// older write (a double click: the first write read back after the second click) and is left alone.
+/// Whether the tray icons are shown on one monitor: the settings file's value for it when it differs from the one seen last
+/// (`seen`: an edit of the file, or the chevron's own write read back), else `current`, which the chevron may have flipped
+/// before the file was read back. `stale`: the last click's write is not over, so a value that is not the one the click set
+/// is an echo of an older write (a double click: the first write read back after the second click) and is left alone.
 fn follow_setting(setting: bool, seen: &mut bool, current: bool, stale: bool) -> bool {
     if setting == *seen || (stale && setting != current) {
         return current;
@@ -916,7 +947,7 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
         volume: status.volume,
         network: status.network,
         battery: status.battery.clone(),
-        tray: status.tray.as_ref().map(|t| TrayRow { expanded: t.expanded, icons: t.icons.len() }),
+        tray: status.tray.as_ref().map(|t| TrayRow { expanded: st.tray_shown, icons: t.icons.len() }),
     };
     if st.key.as_ref() != Some(&inputs) {
         st.frame = Some(compose::compose(&inputs, &Gdi));
@@ -1380,64 +1411,95 @@ mod tests {
         }
     }
 
-    fn row(expanded: bool, icons: Vec<IconView>) -> Option<TrayView> {
-        Some(TrayView { expanded, icons })
+    fn row(icons: Vec<IconView>) -> Option<TrayView> {
+        Some(TrayView { icons })
     }
 
     #[test]
     fn only_what_is_drawn_of_the_tray_row_is_in_the_draw_key() {
         let base = vec![icon(1, "one", Some(1)), icon(2, "two", Some(2)), icon(3, "three", Some(3))];
-        let key = |v: &Option<TrayView>, drawn| draw_key(v.as_ref(), drawn);
-        let a = row(true, base.clone());
+        // `open`: some bar shows the icons.
+        let key = |v: &Option<TrayView>, drawn, open| draw_key(v.as_ref(), drawn, open);
+        let a = row(base.clone());
         // Only the tip text changed (an app that updates it every second, a download's progress).
         let mut tips = base.clone();
         tips[0].tip = "one: 41%".into();
         tips[2].tip = "three: now".into();
-        assert_eq!(key(&a, 3), key(&row(true, tips), 3), "a tip-only change draws nothing");
+        assert_eq!(key(&a, 3, true), key(&row(tips), 3, true), "a tip-only change draws nothing");
         // A callback, a version, the tip flag are not drawn either.
         let mut other = base.clone();
         other[1].callback_msg += 1;
         other[1].version = 3;
         other[1].show_tip = true;
-        assert_eq!(key(&a, 3), key(&row(true, other), 3));
+        assert_eq!(key(&a, 3, true), key(&row(other), 3, true));
         // A picture of a drawn icon, the order, the count and the expanded state are.
         let mut pic = base.clone();
         pic[1].image = icon(2, "two", Some(9)).image;
-        assert_ne!(key(&a, 3), key(&row(true, pic.clone()), 3), "a picture of a drawn icon");
+        assert_ne!(key(&a, 3, true), key(&row(pic.clone()), 3, true), "a picture of a drawn icon");
         let mut order = base.clone();
         order.swap(0, 1);
-        assert_ne!(key(&a, 3), key(&row(true, order), 3), "the order");
-        assert_ne!(key(&a, 3), key(&row(true, base[..2].to_vec()), 3), "one icon fewer");
-        assert_ne!(key(&a, 3), key(&row(false, base.clone()), 3), "collapsed");
-        assert_ne!(key(&a, 3), key(&None, 3), "no row at all");
+        assert_ne!(key(&a, 3, true), key(&row(order), 3, true), "the order");
+        assert_ne!(key(&a, 3, true), key(&row(base[..2].to_vec()), 3, true), "one icon fewer");
+        assert_ne!(key(&a, 3, true), key(&row(base.clone()), 3, false), "collapsed");
+        assert_ne!(key(&a, 3, true), key(&None, 3, true), "no row at all");
         // An icon that is not drawn (the bar is too narrow: it is in the popover) changes nothing visible; collapsed, none is.
-        assert_eq!(key(&a, 2), key(&row(true, {
+        assert_eq!(key(&a, 2, true), key(&row({
             let mut hidden = pic.clone();
             hidden[1].image = base[1].image.clone();
             hidden[2].image = icon(3, "three", Some(7)).image;
             hidden
-        }), 2), "the third icon is not drawn");
+        }), 2, true), "the third icon is not drawn");
         let mut quiet = base.clone();
         quiet[0].image = icon(1, "one", Some(8)).image;
-        assert_eq!(key(&row(false, base), 3), key(&row(false, quiet), 3), "collapsed: no picture is drawn");
+        assert_eq!(key(&row(base), 3, false), key(&row(quiet), 3, false), "collapsed: no picture is drawn");
     }
 
     #[test]
     fn a_tip_only_change_takes_the_latest_list_and_draws_nothing_and_a_new_picture_draws() {
         let mut bars = TopBars::new();
+        // One bar shows its icons.
+        bars.states.insert("D1".into(), BarState::new(true));
         let base = vec![icon(1, "one", Some(1)), icon(2, "two", Some(2))];
-        assert!(bars.take_tray(row(true, base.clone())), "the row appeared");
-        assert!(!bars.take_tray(row(true, base.clone())), "the same list again");
+        assert!(bars.take_tray(row(base.clone())), "the row appeared");
+        assert!(!bars.take_tray(row(base.clone())), "the same list again");
         let mut tips = base.clone();
         tips[1].tip = "two: 90%".into();
-        assert!(!bars.take_tray(row(true, tips)), "a tip-only change: no redraw");
+        assert!(!bars.take_tray(row(tips)), "a tip-only change: no redraw");
         assert_eq!(bars.status.tray.as_ref().map(|t| t.icons[1].tip.as_str()), Some("two: 90%"), "but the gestures and tips see it");
         let mut pic = base.clone();
         pic[0].image = icon(1, "one", Some(5)).image;
-        assert!(bars.take_tray(row(true, pic)), "a new picture is drawn");
-        assert!(bars.take_tray(row(false, base)), "the row closed");
+        assert!(bars.take_tray(row(pic)), "a new picture is drawn");
+        // The only bar that showed the icons hides them: the key changed, and a list change after it draws no pictures.
+        bars.states.get_mut("D1").unwrap().tray_shown = false;
+        assert!(bars.take_tray(row(base.clone())), "the row closed");
         assert!(bars.take_tray(None), "the row is gone");
         assert!(!bars.take_tray(None));
+    }
+
+    #[test]
+    fn each_monitors_bar_has_its_own_tray_state_and_a_click_changes_only_that_one() {
+        use dbb_config::TrayExpanded;
+        const D1: &str = r"\\.\DISPLAY1";
+        const D2: &str = r"\\.\DISPLAY2";
+        // The file says: expanded on DISPLAY2 only. A bar made now starts with its monitor's value.
+        let mut file = TrayExpanded::default();
+        file.set(D2, true);
+        let (mut one, mut two) = (BarState::new(file.get(D1)), BarState::new(file.get(D2)));
+        assert!(!one.tray_shown && two.tray_shown);
+        // A click on DISPLAY1's chevron: its bar flips, the other one does not.
+        one.tray_shown = true;
+        assert!(one.tray_shown && two.tray_shown);
+        // The write lands (DISPLAY1 expanded as well); the file is read back: nothing differs from what the bars show.
+        file.set(D1, true);
+        assert!(follow_setting(file.get(D1), &mut one.tray_seen, one.tray_shown, false));
+        assert!(follow_setting(file.get(D2), &mut two.tray_seen, two.tray_shown, false));
+        assert!(one.tray_seen && two.tray_seen);
+        // The user collapses DISPLAY2 in the file: only that bar follows.
+        file.set(D2, false);
+        assert!(follow_setting(file.get(D1), &mut one.tray_seen, one.tray_shown, false));
+        assert!(!follow_setting(file.get(D2), &mut two.tray_seen, two.tray_shown, false));
+        // The state of a monitor that has no bar yet is read from the file when its bar is made.
+        assert!(BarState::new(file.get(D1)).tray_shown && !BarState::new(file.get("\\\\.\\DISPLAY3")).tray_shown);
     }
 
     #[test]

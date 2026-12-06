@@ -78,7 +78,7 @@ pub enum Item {
     Network,
     /// The battery and its percentage: a click opens the battery popover.
     Battery,
-    /// The chevron at the left end of the tray row: a click shows or hides the icons (`top_bar.tray_expanded`), a right click
+    /// The chevron at the left end of the tray row: a click shows or hides the icons (`top_bar.tray_expanded` of the bar's monitor), a right click
     /// opens the popover with all of them.
     Tray,
     /// Tray icon number `n` (in the order apps added them), drawn in the bar while the row is expanded.
