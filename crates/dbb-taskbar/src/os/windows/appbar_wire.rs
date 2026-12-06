@@ -51,6 +51,64 @@ pub fn has_shared_data(message: u32) -> bool {
     matches!(message, ABM_QUERYPOS | ABM_SETPOS | ABM_GETTASKBARPOS)
 }
 
+/// Bytes of the whole message ([`wire_message`]), and of its `WM_COPYDATA` with `dwData` 0.
+pub const WIRE_SIZE: usize = 64;
+
+/// The fields of a call that reached us as `WM_COPYDATA` (`dwData` 0): the layout of [`wire_message`] read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WireCall {
+    /// The `APPBARDATA.hWnd` of the caller (32 bits, as it travels).
+    pub hwnd: u32,
+    pub message: u32,
+    /// The handle of the shared copy of the data, valid in [`process`](Self::process); 0: none.
+    pub shared: u64,
+    /// The process the handle is valid in (what `SHLockShared` is given with it).
+    pub process: u32,
+}
+
+/// Reads `bytes` as an app bar call. `None` unless it has exactly the size and the `cbSize` of the layout we know: any other
+/// shape is left to explorer.
+pub fn parse_wire(bytes: &[u8]) -> Option<WireCall> {
+    if bytes.len() != WIRE_SIZE {
+        return None;
+    }
+    let word = |i: usize| {
+        u32::from_le_bytes([
+            bytes[4 * i],
+            bytes[4 * i + 1],
+            bytes[4 * i + 2],
+            bytes[4 * i + 3],
+        ])
+    };
+    if word(0) as usize != WIRE_ABD_SIZE {
+        return None;
+    }
+    Some(WireCall {
+        hwnd: word(1),
+        message: word(10),
+        shared: u64::from(word(12)) | u64::from(word(13)) << 32,
+        process: word(14),
+    })
+}
+
+/// Words of the shared copy of an `APPBARDATA` (40 bytes: [`WIRE_ABD_SIZE`]): the edge and the rectangle.
+const WORD_EDGE: usize = 3;
+const WORD_RC: usize = 4;
+
+/// What `ABM_GETTASKBARPOS` writes into the caller's shared copy: the edge (`uEdge`, word 3) and the rectangle (`rc`, words
+/// 4 to 7), every other word kept. `block` is the 40 bytes of the copy as words.
+pub fn answer_taskbar_pos(
+    block: &mut [u32; WIRE_ABD_SIZE / 4],
+    edge: u32,
+    rc: (i32, i32, i32, i32),
+) {
+    block[WORD_EDGE] = edge;
+    block[WORD_RC] = rc.0 as u32;
+    block[WORD_RC + 1] = rc.1 as u32;
+    block[WORD_RC + 2] = rc.2 as u32;
+    block[WORD_RC + 3] = rc.3 as u32;
+}
+
 /// `WM_COPYDATA` of `msg` to `explorer` with `SMTO_ABORTIFHUNG` and `timeout_ms`. `None` when the send failed (timeout,
 /// hung or gone window); otherwise explorer's answer.
 pub fn send(explorer: isize, wparam: usize, msg: &[u32; 16], timeout_ms: u32) -> Option<usize> {

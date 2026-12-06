@@ -3,7 +3,7 @@
 use super::Geometry;
 use crate::bar::Rect;
 use crate::top_bar::compose::{Frame, Item};
-use crate::tray::rects::{self, Slot};
+use crate::tray::rects::{self, Place, Slot};
 use crate::tray::IconView;
 
 /// The slots of bar `device`'s list on screen and its chevron: the plates of the click areas (as high as the bar, so a menu
@@ -11,6 +11,20 @@ use crate::tray::IconView;
 pub(super) fn publish(device: &str, g: &Geometry, frame: &Frame, icons: &[IconView]) {
     let (slots, chevron) = screen_slots((g.window.left, g.window.top), icons, |i| frame.area(i));
     rects::publish(device, slots, chevron);
+    rects::publish_place(device, place_of(g));
+}
+
+/// The bar's strip on screen (its window's width, `strip_h` high) and its monitor: what `ABM_GETTASKBARPOS` reports.
+fn place_of(g: &Geometry) -> Place {
+    Place {
+        strip: Rect {
+            left: g.window.left,
+            top: g.window.top,
+            right: g.window.right,
+            bottom: g.window.top + g.strip_h,
+        },
+        monitor: g.monitor,
+    }
 }
 
 /// Pure part of [`publish`]: `area` gives the plate of an item in window pixels, `origin` is the window's corner on screen.

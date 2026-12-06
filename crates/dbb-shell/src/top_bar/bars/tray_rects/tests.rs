@@ -59,3 +59,21 @@ fn a_bar_below_the_top_of_its_monitor_and_without_a_chevron_is_placed_too() {
     assert_eq!(slots[0].rect, Some(r(10, 30, 50, 70)));
     assert_eq!(chevron, None);
 }
+
+#[test]
+fn the_bars_place_is_its_strip_on_its_monitor_not_the_whole_window() {
+    // The window of the bar on the monitor above the primary; 37 px of strip, the rest of the window is glass film.
+    let g = Geometry {
+        window: r(0, -1440, 2560, -1360),
+        monitor: r(0, -1440, 2560, 0),
+        strip_h: 37,
+        dpi: 96,
+    };
+    assert_eq!(
+        place_of(&g),
+        Place {
+            strip: r(0, -1440, 2560, -1403),
+            monitor: r(0, -1440, 2560, 0),
+        }
+    );
+}

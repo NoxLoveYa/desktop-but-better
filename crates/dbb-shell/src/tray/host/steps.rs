@@ -52,6 +52,44 @@ pub fn needs_raise(first: isize, ours: isize) -> bool {
     first != 0 && first != ours
 }
 
+/// The checks of the z-order after a broadcast, in milliseconds after it: apps re-add their icons in the first fraction of a
+/// second, slow ones within about two. The last check ends the window and the host logs how many icons it holds.
+pub const SETTLE_CHECKS_MS: [u32; 4] = [60, 400, 1000, 2000];
+
+/// What one z-order check decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Ours is the first `Shell_TrayWnd` (or there is none): nothing to do.
+    Fine,
+    /// Another one is first: raise ours.
+    Raise,
+    /// Another one is first and the raises of the last moments were too many: leave it for now.
+    Throttled,
+}
+
+/// The decision of a z-order check. `first`: what `FindWindow` returns, `ours`: our window, `in_settle`: the re-add window of
+/// a broadcast is open ([`RebroadcastGate::in_settle`]).
+///
+/// Only a raise that is *needed* counts against the limiter: a check that finds our window first costs nothing (every
+/// foreground change makes one, and a burst of them used up the whole budget, so the raise that mattered was refused). In
+/// the re-add window nothing is limited: an app that adds its icon to explorer's window in that window is lost, so the host
+/// raises as often as the checks come (one per debounce, a few per second at most).
+pub fn raise_verdict(
+    first: isize,
+    ours: isize,
+    in_settle: bool,
+    limiter: &mut RaiseLimiter,
+    now: u64,
+) -> Verdict {
+    if !needs_raise(first, ours) {
+        Verdict::Fine
+    } else if in_settle || limiter.allow(now) {
+        Verdict::Raise
+    } else {
+        Verdict::Throttled
+    }
+}
+
 /// At most [`RaiseLimiter::MAX`] raises in [`RaiseLimiter::WINDOW_MS`]: if explorer raises its window back every time (a
 /// fight), the host stops raising for the rest of the window instead of spinning.
 #[derive(Default)]
@@ -80,17 +118,26 @@ impl RaiseLimiter {
     }
 }
 
-/// How often the host tells the other programs `TaskbarCreated` after an explorer restart: a program that answers every
-/// `TaskbarCreated` with one of its own cannot make the host answer in turn without end.
+/// How often the host tells the other programs `TaskbarCreated`: a program that answers every `TaskbarCreated` with one of its
+/// own cannot make the host answer in turn without end.
+///
+/// A **start** (the host's first broadcast, the one after an explorer restart) is [`allow`](Self::allow): at most one per
+/// [`MIN_GAP_MS`](Self::MIN_GAP_MS). It opens the re-add window ([`SETTLE_MS`](Self::SETTLE_MS)) in which a **retry**
+/// ([`retry`](Self::retry)) is allowed when explorer's taskbar got above ours (the apps that added their icons meanwhile went
+/// to explorer): at most [`MAX_RETRIES`](Self::MAX_RETRIES) per start, each one opening the window again.
 #[derive(Default)]
 pub struct RebroadcastGate {
     last: Option<u64>,
+    retries: u32,
 }
 
 impl RebroadcastGate {
     pub const MIN_GAP_MS: u64 = 5000;
+    /// The window after a broadcast in which apps re-add their icons (longer than the last of [`SETTLE_CHECKS_MS`]).
+    pub const SETTLE_MS: u64 = 2500;
+    pub const MAX_RETRIES: u32 = 3;
 
-    /// `now` in milliseconds. `true` (and remembered) when a broadcast may be made.
+    /// `now` in milliseconds. `true` (and remembered, retries counted from zero) when a broadcast may be made.
     pub fn allow(&mut self, now: u64) -> bool {
         if self
             .last
@@ -99,7 +146,30 @@ impl RebroadcastGate {
             return false;
         }
         self.last = Some(now);
+        self.retries = 0;
         true
+    }
+
+    /// The re-add window of the last broadcast is open at `now`.
+    pub fn in_settle(&self, now: u64) -> bool {
+        self.last
+            .is_some_and(|l| now.saturating_sub(l) < Self::SETTLE_MS)
+    }
+
+    /// `true` (and remembered) when a broadcast may be made again because explorer's window got above ours inside the re-add
+    /// window, and this start has not used its retries yet.
+    pub fn retry(&mut self, now: u64) -> bool {
+        if !self.in_settle(now) || self.retries >= Self::MAX_RETRIES {
+            return false;
+        }
+        self.retries += 1;
+        self.last = Some(now);
+        true
+    }
+
+    /// Retries made since the last start.
+    pub fn retries(&self) -> u32 {
+        self.retries
     }
 }
 

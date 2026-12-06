@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use dbb_taskbar::os::windows::appbar_wire::WIRE_SIZE;
 use dbb_win::tray::payload::{self, Packet, NIF_ICON, NIM_ADD, NIM_MODIFY};
 use dbb_win::tray::policy;
 use dbb_win::tray::rect;
@@ -14,9 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::explorer::find_explorer_tray;
 use super::messages::{unwatch_process, watch_process};
+use super::taskbar_pos;
 use super::{
-    bump, hwnd_of, pid_of, with_state, DW_DATA_TRAY, FORWARD_TIMEOUT_MS, MAX_PARSE_LOGS,
-    NESTED_TIMEOUT_MS,
+    bump, hwnd_of, pid_of, with_state, DW_DATA_APPBAR, DW_DATA_TRAY, FORWARD_TIMEOUT_MS,
+    MAX_PARSE_LOGS, NESTED_TIMEOUT_MS,
 };
 use crate::tray::icons;
 
@@ -203,10 +205,12 @@ fn read_call(lp: LPARAM) -> Option<Call> {
     unsafe {
         let c = &*cds;
         let size = c.cbData as usize;
-        let wanted = matches!(c.dwData, DW_DATA_TRAY | rect::DW_DATA_GETRECT)
-            && !c.lpData.is_null()
+        // An app bar call is copied only at the one size of the layout we know (`taskbar_pos`): any other is explorer's.
+        let tray_sized = matches!(c.dwData, DW_DATA_TRAY | rect::DW_DATA_GETRECT)
             && size != 0
             && size <= payload::MAX_PAYLOAD;
+        let bar_sized = c.dwData == DW_DATA_APPBAR && size == WIRE_SIZE;
+        let wanted = (tray_sized || bar_sized) && !c.lpData.is_null();
         let bytes = if wanted {
             std::slice::from_raw_parts(c.lpData as *const u8, size).to_vec()
         } else {
@@ -275,6 +279,15 @@ pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
             calls::log_call(sender, s, Some(reply), None);
             return LRESULT(reply);
         }
+    }
+    // `ABM_GETTASKBARPOS`: explorer's hidden taskbar is at the bottom, so apps would open their menus above the point, off
+    // screen. While we host, the taskbar is the top bar; any call we cannot answer goes on to explorer.
+    if let Some(reply) = call
+        .as_ref()
+        .filter(|c| c.dw == DW_DATA_APPBAR)
+        .and_then(|c| taskbar_pos::answer(&c.bytes, sender))
+    {
+        return LRESULT(reply);
     }
     // Explorer gets the original call whatever we made of it: an unknown layout never breaks an app's icon.
     let forwarded = forward(policy::WM_COPYDATA, wp, lp, kind);

@@ -151,5 +151,61 @@ fn the_reply_is_the_wire_encoding_of_the_slot() {
     forget("T");
 }
 
+fn place(monitor: Rect) -> Place {
+    Place {
+        strip: Rect {
+            bottom: monitor.top + 37,
+            ..monitor
+        },
+        monitor,
+    }
+}
+
+#[test]
+fn the_taskbar_is_the_bar_of_the_last_click_else_the_primary_monitors_else_any() {
+    let mut rects = Rects::default();
+    assert_eq!(rects.taskbar_place(), None, "no bar published a place");
+    // "A" is left of the primary monitor "B" (the primary's corner is the origin of the screen).
+    let (a, b) = (place(r(-2560, 0, 0, 1440)), place(r(0, 0, 2560, 1440)));
+    rects.publish_place("A", a);
+    assert_eq!(rects.taskbar_place(), Some(a), "the only bar");
+    rects.publish_place("B", b);
+    assert_eq!(
+        rects.taskbar_place(),
+        Some(b),
+        "no click yet: the primary monitor's"
+    );
+    rects.prefer("A");
+    assert_eq!(rects.taskbar_place(), Some(a), "the click was on A");
+    rects.prefer("B");
+    assert_eq!(rects.taskbar_place(), Some(b));
+    rects.forget("B");
+    assert_eq!(
+        rects.taskbar_place(),
+        Some(a),
+        "the bar of the click went away"
+    );
+}
+
+#[test]
+fn a_bar_that_is_not_laid_out_has_no_place_to_report_and_publishing_icons_keeps_it() {
+    let mut rects = Rects::default();
+    rects.publish("A", vec![id(0x10, 1, None)], None);
+    assert_eq!(
+        rects.taskbar_place(),
+        None,
+        "icons without a place of the bar"
+    );
+    let a = place(r(0, 0, 1920, 1080));
+    rects.publish_place("A", a);
+    rects.publish("A", vec![id(0x10, 1, Some(r(1, 2, 3, 4)))], None);
+    assert_eq!(
+        rects.taskbar_place(),
+        Some(a),
+        "the icons changed, the bar did not"
+    );
+    assert_eq!(rects.find(&who(0x10, 1)), Some(r(1, 2, 3, 4)));
+}
+
 /// The shared registry belongs to one test at a time.
 static TEST_LOCK: Mutex<()> = Mutex::new(());

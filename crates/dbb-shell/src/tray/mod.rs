@@ -111,8 +111,7 @@ fn window_alive(h: isize) -> bool {
     unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()
 }
 
-/// How many icons are visible now and have a window (the host's tests read it).
-#[cfg(test)]
+/// How many icons are visible now and have a window (the host logs it after a broadcast settles; its tests read it).
 pub fn visible_count() -> usize {
     model().visible_count(window_alive)
 }

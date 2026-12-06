@@ -116,15 +116,23 @@ impl TopBars {
         Some((rect, g.monitor))
     }
 
+    /// The screen `y` of the bottom edge of bar `device`'s strip.
+    fn bar_bottom(&self, device: &str) -> Option<i32> {
+        let g = self.states.get(device)?.geometry?;
+        Some(g.window.top + g.strip_h)
+    }
+
     /// Posts `events` to tray icon `i` of the list, with the icon's place in the bar as the anchor (`(0, 0)` when the icon is
     /// not drawn any more: only a `NIN_POPUPCLOSE` can come to one). Returns `true` when something was posted.
     pub(super) fn tray_send(&self, device: &str, i: usize, events: Vec<u32>) -> bool {
         let Some(v) = self.status.tray.as_ref().and_then(|t| t.icons.get(i)) else {
             return false;
         };
+        // The bar's bottom edge, not the plate's: the taskbar is reported at the top, so the menu goes below the point.
         let anchor = self
             .plate_on_screen(device, Item::TrayIcon(i as u16))
-            .map_or((0, 0), |(r, _)| tray_row::anchor_of(r));
+            .zip(self.bar_bottom(device))
+            .map_or((0, 0), |((r, _), bottom)| tray_row::app_anchor(r, bottom));
         let d = Delivery {
             hwnd: v.hwnd,
             pid: v.pid,

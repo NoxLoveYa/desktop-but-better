@@ -39,6 +39,15 @@ struct BarRects {
     icons: Vec<Slot>,
     /// The chevron's plate (the tray popover hangs from it).
     chevron: Option<Rect>,
+    /// The bar itself and its monitor, for `ABM_GETTASKBARPOS`.
+    place: Option<Place>,
+}
+
+/// Where a bar is on screen: its strip (the part a menu hangs below) and the monitor it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub strip: Rect,
+    pub monitor: Rect,
 }
 
 /// What every bar published, and the bar the last click was on.
@@ -51,8 +60,28 @@ pub struct Rects {
 impl Rects {
     /// Bar `device` draws `icons` (every icon of the list, with its slot or none) and the chevron `chevron`.
     pub fn publish(&mut self, device: &str, icons: Vec<Slot>, chevron: Option<Rect>) {
-        self.bars
-            .insert(device.to_string(), BarRects { icons, chevron });
+        let bar = self.bars.entry(device.to_string()).or_default();
+        bar.icons = icons;
+        bar.chevron = chevron;
+    }
+
+    /// Bar `device` is at `place` (its strip and its monitor).
+    pub fn publish_place(&mut self, device: &str, place: Place) {
+        self.bars.entry(device.to_string()).or_default().place = Some(place);
+    }
+
+    /// The bar `ABM_GETTASKBARPOS` describes: the one of the last click, else the one on the primary monitor (the monitor
+    /// whose corner is the origin of the screen), else any. `None`: no bar published a place.
+    pub fn taskbar_place(&self) -> Option<Place> {
+        let places = || self.ordered().filter_map(|b| b.place);
+        let preferred = self
+            .preferred
+            .as_ref()
+            .and_then(|d| self.bars.get(d))
+            .and_then(|b| b.place);
+        preferred
+            .or_else(|| places().find(|p| (p.monitor.left, p.monitor.top) == (0, 0)))
+            .or_else(|| places().next())
     }
 
     /// Bar `device` is gone.
@@ -108,6 +137,16 @@ fn lock() -> MutexGuard<'static, Rects> {
 /// [`Rects::publish`] on the shared registry (the UI thread, when it lays a bar out).
 pub fn publish(device: &str, icons: Vec<Slot>, chevron: Option<Rect>) {
     lock().publish(device, icons, chevron);
+}
+
+/// [`Rects::publish_place`] on the shared registry (the UI thread, when it lays a bar out).
+pub fn publish_place(device: &str, place: Place) {
+    lock().publish_place(device, place);
+}
+
+/// [`Rects::taskbar_place`] on the shared registry (the host's thread, for `ABM_GETTASKBARPOS`).
+pub fn taskbar_place() -> Option<Place> {
+    lock().taskbar_place()
 }
 
 /// [`Rects::forget`] on the shared registry.

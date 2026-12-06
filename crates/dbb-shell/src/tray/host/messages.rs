@@ -19,10 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::explorer::{on_restart_timer, on_taskbar_created, raise_if_needed};
 use super::forward::{calls, forward, on_copydata, Payload};
+use super::settle;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
-    MAX_WATCHES, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_RAISE, TIMER_RAISE_A, TIMER_RAISE_B,
-    TIMER_RESTART, WM_APP_PROCESS_EXIT,
+    MAX_WATCHES, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_RAISE, TIMER_RESTART, TIMER_SETTLE,
+    WM_APP_PROCESS_EXIT,
 };
 // --- apps that end -------------------------------------------------------------------------------------------------------
 
@@ -152,7 +153,6 @@ fn on_other(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     forward(msg, wp, lp, Payload::Other).unwrap_or(LRESULT(0))
 }
 
-/// Tests: a message that makes the procedure panic (the host must end cleanly, not abort the process).
 /// The rectangle our window last got, with the window it was for (a new host has a new window, which starts at 1 x 1).
 static LAST_RECT: std::sync::Mutex<Option<(isize, WindowRect)>> = std::sync::Mutex::new(None);
 
@@ -191,6 +191,7 @@ pub fn set_window_rect(r: WindowRect) -> bool {
     .is_ok()
 }
 
+/// Tests: a message that makes the procedure panic (the host must end cleanly, not abort the process).
 #[cfg(test)]
 pub(super) const WM_APP_TEST_PANIC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 99;
 
@@ -218,7 +219,7 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     RAISE_ARMED.store(false, Ordering::Release);
                     raise_if_needed();
                 }
-                TIMER_RAISE_A | TIMER_RAISE_B => raise_if_needed(),
+                TIMER_SETTLE => settle::on_timer(),
                 TIMER_RESTART => on_restart_timer(),
                 _ => {}
             }

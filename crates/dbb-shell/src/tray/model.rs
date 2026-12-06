@@ -230,7 +230,6 @@ impl Model {
     }
 
     /// How many icons are visible and have a window (`alive`), with nothing removed.
-    #[cfg(test)]
     pub fn visible_count(&self, alive: impl Fn(isize) -> bool) -> usize {
         self.table
             .visible()
