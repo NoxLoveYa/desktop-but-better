@@ -97,43 +97,8 @@ impl Running {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => match state {
-                ElementState::Pressed => {
-                    if let (Some((cx, cy)), Ok(origin)) =
-                        (cursor_pos(), self.bubble.window.outer_position())
-                    {
-                        self.bubble.drag = Some(Drag {
-                            grab: (cx - origin.x, cy - origin.y),
-                            moved: false,
-                        });
-                    }
-                    click_check::GLASS_PRESSES.fetch_add(1, Ordering::SeqCst);
-                }
-                ElementState::Released => {
-                    if let Some(drag) = self.bubble.drag.take() {
-                        let at = self.glass_centre();
-                        if let Some(audit) = self.click_audit.as_mut() {
-                            audit.centre_at_release = Some(at);
-                        }
-                        self.end_drag(drag.moved);
-                    }
-                    click_check::GLASS_RELEASES.fetch_add(1, Ordering::SeqCst);
-                }
-            },
-            WindowEvent::CursorMoved { .. } => {
-                let mut move_to = None;
-                if let (Some(drag), Some((cx, cy))) = (&mut self.bubble.drag, cursor_pos()) {
-                    let target = (cx - drag.grab.0, cy - drag.grab.1);
-                    let now = self.bubble.window.outer_position().ok().map(|p| (p.x, p.y));
-                    if now != Some(target) {
-                        drag.moved = true;
-                        move_to = Some(target);
-                    }
-                }
-                if let Some(target) = move_to {
-                    self.place_bubble(target, None);
-                }
-            }
+            } => self.glass_button(state),
+            WindowEvent::CursorMoved { .. } => self.glass_cursor_moved(),
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -149,6 +114,49 @@ impl Running {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The left button on the glass: a press starts a drag, a release ends it.
+    fn glass_button(&mut self, state: ElementState) {
+        match state {
+            ElementState::Pressed => {
+                if let (Some((cx, cy)), Ok(origin)) =
+                    (cursor_pos(), self.bubble.window.outer_position())
+                {
+                    self.bubble.drag = Some(Drag {
+                        grab: (cx - origin.x, cy - origin.y),
+                        moved: false,
+                    });
+                }
+                click_check::GLASS_PRESSES.fetch_add(1, Ordering::SeqCst);
+            }
+            ElementState::Released => {
+                if let Some(drag) = self.bubble.drag.take() {
+                    let at = self.glass_centre();
+                    if let Some(audit) = self.click_audit.as_mut() {
+                        audit.centre_at_release = Some(at);
+                    }
+                    self.end_drag(drag.moved);
+                }
+                click_check::GLASS_RELEASES.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The cursor moved over the glass: a drag in progress moves the bubble.
+    fn glass_cursor_moved(&mut self) {
+        let mut move_to = None;
+        if let (Some(drag), Some((cx, cy))) = (&mut self.bubble.drag, cursor_pos()) {
+            let target = (cx - drag.grab.0, cy - drag.grab.1);
+            let now = self.bubble.window.outer_position().ok().map(|p| (p.x, p.y));
+            if now != Some(target) {
+                drag.moved = true;
+                move_to = Some(target);
+            }
+        }
+        if let Some(target) = move_to {
+            self.place_bubble(target, None);
+        }
     }
 
     /// Mouse wheel: 5 % per notch, both sizes and the corner radius together.
@@ -198,7 +206,9 @@ impl Running {
         drawn
     }
 
-    fn draw_bubble(&mut self) -> bool {
+    /// `false` (with a trace line) while there is nothing to draw: not shown yet, resize in
+    /// flight, or nothing captured yet; the next event redraws.
+    fn bubble_drawable(&self) -> bool {
         let scene = &self.bubble.scene;
         if !self.shown
             || !scene.fits(&self.settings)
@@ -215,6 +225,13 @@ impl Running {
                     self.window_size()
                 );
             }
+            return false;
+        }
+        true
+    }
+
+    fn draw_bubble(&mut self) -> bool {
+        if !self.bubble_drawable() {
             return false;
         }
         // The layers demo brings its GPU state up to date here (a no-op for the plain look).
@@ -268,6 +285,14 @@ impl Running {
         }
         let _ = self.gfx.gpu.device.poll(wgpu::PollType::Poll);
 
+        self.note_frame(started, frame_gen, blur);
+        self.panel_stats_changed();
+        self.snapshot_on_render();
+        true
+    }
+
+    /// Books the frame just presented: the timing numbers and, when tracing, the frame log.
+    fn note_frame(&mut self, started: Instant, frame_gen: u64, blur: bool) {
         let now = Instant::now();
         let t = &mut self.timing;
         t.cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -306,9 +331,6 @@ impl Running {
                 log.push(rec);
             }
         }
-        self.panel_stats_changed();
-        self.snapshot_on_render();
-        true
     }
 }
 
