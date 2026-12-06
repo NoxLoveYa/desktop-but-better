@@ -32,8 +32,6 @@ mod popup;
 mod reentry;
 mod refraction_triggers;
 mod settings_watch;
-// Nothing calls the switcher until the app wiring (WS-H, docs/window-switching.md 6): remove this attribute there.
-#[allow(dead_code, unused_imports)]
 mod switcher;
 mod top_bar;
 mod trace;

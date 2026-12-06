@@ -126,6 +126,15 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
         }
         // What is playing changed (`dbb_win::media`'s worker, a resolved source name, or the user's pick of a player).
         msgs::WM_APP_MEDIA => with_app(tag, |a| a.on_media()),
+        // The Alt+Tab hook's commands, and its thread's life (`wParam` = generation, `lParam` = which).
+        crate::switcher::WM_APP_SWITCH => {
+            let (w, l) = (wp.0, lp.0);
+            with_app(tag, move |a| a.on_switch(w, l))
+        }
+        crate::switcher::WM_APP_SWITCH_HOOK => {
+            let (gen, event) = (wp.0 as u64, lp.0 as u32);
+            with_app(tag, move |a| a.on_switch_hook(gen, event))
+        }
         // The effective power mode changed (`dbb_win::power`'s callback).
         msgs::WM_APP_BATTERY => with_app(tag, |a| {
             msgs::take_battery();
@@ -161,6 +170,8 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                     a.on_power_change(resumed);
                     if resumed {
                         a.on_battery();
+                        // A long stall: Windows may have removed the Alt+Tab hook.
+                        a.reinstall_switcher();
                     }
                 });
             }
@@ -169,6 +180,9 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         }
         // Unlock, console or remote connect: a refraction source that failed tries again.
         refraction_triggers::WM_WTSSESSION_CHANGE => {
+            // Lock and unlock move the Alt+Tab hook's wish; unlock and reconnects install it again.
+            let change = wp.0;
+            with_app(tag, move |a| a.on_switch_session(change));
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();
                 // The media service asks for its manager again when it had none (a channel send, no wait).

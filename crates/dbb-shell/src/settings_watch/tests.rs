@@ -237,6 +237,16 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
             ..Hooks::default()
         }
     );
+    for k in ["switcher.enabled", "switcher.in_fullscreen"] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                switcher: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+    }
     // The keys of the other plans run no hook.
     assert_eq!(
         hooks(&keys(&[

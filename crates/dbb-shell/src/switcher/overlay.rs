@@ -1,0 +1,421 @@
+//! The Alt+Tab overlay (`docs/window-switching.md` 3.4, 3.7): a `popup::Content` on the popup host, opened by the app on
+//! the hook's `Open` post. It holds the session ([`super::session`]), the card layout and the thumbnails
+//! (`window_cards`), and carries out what the session decides.
+//!
+//! * **Foreground at once, glass later.** The popup takes the foreground when it opens ([`Content::glass_hidden`] is true
+//!   for the first [`SHOW_DELAY_MS`]), so Alt's release and every key reach us, not the app behind. The timer shows the
+//!   glass. A quick tap commits before that: the switch is made and nothing was ever drawn.
+//! * **Plain glass always** ([`Content::refracts`] false): a refraction source takes longer to start than most sessions.
+//! * **Keys.** The hook's posts reach the app, which hands them to the popup as `Event::Key` with the codes of
+//!   [`key_of`]; the window's own keys (the hook is gone) arrive as plain virtual keys and Alt's release as `AltUp`.
+//! * **Switching** is `focus::bring_to_front` inside the event handler, then the popup closes and keeps the foreground
+//!   it was given away ([`Content::gives_foreground`]). Cancelling is the host's normal close.
+//! * **The list.** The app pushes a new list ([`push_list`]) when the windows change and calls `popup::content_changed`;
+//!   the overlay takes it in `external_changed`.
+
+mod input;
+mod paint;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use dbb_glass::RectF;
+use dbb_win::backdrop::Rect;
+
+use super::keys::Cmd;
+use super::session::{Input, Outcome, Session};
+use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, SwitchEntry};
+use crate::glass_window::{GlassWindow, Look};
+use crate::menu::style::{self, px, Hc};
+use crate::popup::{CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Slots, Thumbs};
+
+/// How long the glass stays hidden after the first Tab [U: tune against Windows' feel].
+pub const SHOW_DELAY_MS: u32 = 120;
+
+/// The keys the app hands the popup for the hook's `Next`, `Prev` and `Commit`: past the 8 bits of a virtual-key code, so
+/// no key of the window can be mistaken for them.
+pub const KEY_NEXT: u32 = 0x1_0009;
+pub const KEY_PREV: u32 = 0x1_0109;
+pub const KEY_COMMIT: u32 = 0x1_0012;
+
+/// The key the app sends the popup for a command of the hook; `None` for `Open` (the app opens the overlay for it).
+pub fn key_of(cmd: Cmd) -> Option<u32> {
+    match cmd {
+        Cmd::Open { .. } => None,
+        Cmd::Next => Some(KEY_NEXT),
+        Cmd::Prev => Some(KEY_PREV),
+        Cmd::Commit => Some(KEY_COMMIT),
+        Cmd::Key(vk) => Some(vk),
+    }
+}
+
+thread_local! {
+    /// The session of the overlay that is open (UI thread).
+    static ACTIVE: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The list the app pushed and the overlay has not taken yet.
+    static LIST: RefCell<Option<Vec<SwitchEntry>>> = const { RefCell::new(None) };
+}
+
+/// How many times the popup could not take the foreground (spec risk 1), since the process started.
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+/// The session of the open overlay, `None` when there is none.
+pub fn active_session() -> Option<u32> {
+    ACTIVE.with(Cell::get)
+}
+
+/// Hands the overlay a new list of windows (most recent first); the app then calls `popup::content_changed`.
+pub fn push_list(list: Vec<SwitchEntry>) {
+    LIST.with(|l| *l.borrow_mut() = Some(list));
+}
+
+fn take_list() -> Option<Vec<SwitchEntry>> {
+    LIST.with(|l| l.borrow_mut().take())
+}
+
+/// What the overlay does outside itself; the tests put their own.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// Brings a window to the front.
+    pub activate: fn(Hwnd, Entitlement),
+    /// Asks a window to close.
+    pub close: fn(Hwnd),
+    /// The session is over (the hook's `ended`).
+    pub end: fn(u32),
+    /// Shift is down (a Tab from the window, not from the hook).
+    pub shift_down: fn() -> bool,
+    /// The list the app pushed.
+    pub take_list: fn() -> Option<Vec<SwitchEntry>>,
+}
+
+impl Hooks {
+    pub fn real() -> Self {
+        Self {
+            activate: |h, e| {
+                crate::apps::focus::bring_to_front(h, e);
+            },
+            close: crate::apps::focus::close,
+            end: super::end,
+            shift_down,
+            take_list,
+        }
+    }
+}
+
+fn shift_down() -> bool {
+    const VK_SHIFT: i32 = 0x10;
+    // SAFETY: a plain call.
+    (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_SHIFT) } as u16) & 0x8000
+        != 0
+}
+
+/// How a switch to a window is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activation {
+    /// The window is in front already and on screen: nothing to do, the popup closes and the foreground goes back to it.
+    Nothing,
+    /// The popup holds the foreground: Windows lets it hand it on.
+    Held,
+    /// The popup could not take the foreground: as a click, with the attach fallback.
+    Click,
+}
+
+pub fn activation(target: Hwnd, front: Hwnd, minimized: bool, foreground_held: bool) -> Activation {
+    if target == front && !minimized {
+        Activation::Nothing
+    } else if foreground_held {
+        Activation::Held
+    } else {
+        Activation::Click
+    }
+}
+
+/// What opens an overlay.
+pub struct Params {
+    /// The windows, most recent first.
+    pub entries: Vec<SwitchEntry>,
+    /// The root owner of the foreground window when the session opened, `0` for none.
+    pub front: Hwnd,
+    /// The first press was Shift+Tab.
+    pub reverse: bool,
+    /// The hook's session number.
+    pub id: u32,
+    /// The work area of the monitor, and its scale.
+    pub work: Rect,
+    pub dpi: u32,
+}
+
+/// A press that may become a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pressed {
+    index: usize,
+    close: bool,
+    primary: bool,
+}
+
+pub struct Overlay {
+    id: u32,
+    entries: Vec<SwitchEntry>,
+    session: Session,
+    layout: CardsLayout,
+    /// The glass on the screen.
+    glass: Rect,
+    work: Rect,
+    dpi: u32,
+    hc: Hc,
+    hover: Option<usize>,
+    hover_close: bool,
+    pressed: Option<Pressed>,
+    /// Wheel units not yet worth a row.
+    wheel: i32,
+    /// The popup got the foreground.
+    fg_taken: bool,
+    /// The switch was made: the host must not give the foreground back.
+    gives_foreground: bool,
+    thumbs: Thumbs,
+    /// Thumbnails registered at the last sync (the layer is raised when it changes).
+    live: usize,
+    painter: CardPainter,
+    icons: Rc<RefCell<IconCache>>,
+    /// The icon target of each window, made when first asked for.
+    targets: HashMap<Hwnd, Option<Target>>,
+    hooks: Hooks,
+}
+
+impl Overlay {
+    /// The overlay for `params`; `None` for an empty list. `icons` is kept by the app across sessions.
+    pub fn new(params: Params, icons: Rc<RefCell<IconCache>>, hooks: Hooks) -> Option<Self> {
+        let hwnds: Vec<Hwnd> = params.entries.iter().map(|e| e.hwnd).collect();
+        let mut session = Session::open(hwnds, params.front, params.reverse)?;
+        let layout = layout(
+            params.entries.len(),
+            Mode::Grid,
+            Limits::grid(params.work),
+            params.dpi,
+        );
+        session.set_cols(layout.cols);
+        // Icons that arrived while no overlay was open are ready for the first paint.
+        icons.borrow_mut().pump();
+        let mut overlay = Self {
+            id: params.id,
+            entries: params.entries,
+            session,
+            glass: centred(layout.panel.w, layout.panel.h, params.work),
+            layout,
+            work: params.work,
+            dpi: params.dpi,
+            hc: style::system_hc(),
+            hover: None,
+            hover_close: false,
+            pressed: None,
+            wheel: 0,
+            fg_taken: true,
+            gives_foreground: false,
+            thumbs: Thumbs::new(),
+            live: 0,
+            painter: CardPainter::new(Slots {
+                quad: 0,
+                image: 0,
+                text: 0,
+            }),
+            icons,
+            targets: HashMap::new(),
+            hooks,
+        };
+        overlay.layout.show(overlay.session.selected());
+        Some(overlay)
+    }
+
+    /// Carries out what the session decided.
+    fn reply(&mut self, outcome: Outcome) -> Reply {
+        match outcome {
+            Outcome::Nothing => Reply::IDLE,
+            Outcome::Redraw => {
+                self.layout.show(self.session.selected());
+                redraw()
+            }
+            Outcome::Show => redraw(),
+            Outcome::Activate(hwnd) => {
+                self.switch_to(hwnd);
+                done()
+            }
+            Outcome::Close(hwnd) => {
+                (self.hooks.close)(hwnd);
+                Reply::IDLE
+            }
+            Outcome::Cancel => done(),
+        }
+    }
+
+    fn switch_to(&mut self, hwnd: Hwnd) {
+        let minimized = self
+            .entries
+            .iter()
+            .find(|e| e.hwnd == hwnd)
+            .is_some_and(|e| e.minimized);
+        let how = activation(hwnd, self.session.origin_front(), minimized, self.fg_taken);
+        log::debug!("switcher: {hwnd:#x} {how:?}");
+        match how {
+            Activation::Nothing => {}
+            Activation::Held => {
+                (self.hooks.activate)(hwnd, Entitlement::Foreground);
+                self.gives_foreground = true;
+            }
+            Activation::Click => {
+                (self.hooks.activate)(hwnd, Entitlement::click_now());
+                self.gives_foreground = true;
+            }
+        }
+    }
+
+    /// The app pushed a new list: the cards, the layout and the selection follow it.
+    fn relist(&mut self, list: Vec<SwitchEntry>) -> Reply {
+        let hwnds: Vec<Hwnd> = list.iter().map(|e| e.hwnd).collect();
+        let outcome = self.session.apply(Input::ListChanged(hwnds));
+        if outcome == Outcome::Cancel {
+            return done();
+        }
+        if list == self.entries {
+            return Reply::IDLE;
+        }
+        let first_row = self.layout.first_row;
+        self.targets
+            .retain(|h, _| list.iter().any(|e| e.hwnd == *h));
+        self.entries = list;
+        self.layout = layout(
+            self.entries.len(),
+            Mode::Grid,
+            Limits::grid(self.work),
+            self.dpi,
+        );
+        self.layout.set_first_row(first_row);
+        self.layout.show(self.session.selected());
+        self.session.set_cols(self.layout.cols);
+        self.glass = centred(self.layout.panel.w, self.layout.panel.h, self.work);
+        self.hover = self.hover.filter(|i| *i < self.entries.len());
+        redraw()
+    }
+}
+
+/// A `w` x `h` rectangle in the middle of `work`.
+fn centred(w: i32, h: i32, work: Rect) -> Rect {
+    let left = work.left + (work.width() - w) / 2;
+    let top = work.top + (work.height() - h) / 2;
+    Rect {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+fn redraw() -> Reply {
+    Reply {
+        redraw: true,
+        close: false,
+        timer: TimerRequest::Keep,
+    }
+}
+
+fn done() -> Reply {
+    Reply {
+        redraw: false,
+        close: true,
+        timer: TimerRequest::Cancel,
+    }
+}
+
+impl Content for Overlay {
+    fn max_levels(&self) -> usize {
+        1
+    }
+
+    fn plan(&mut self) -> Vec<Plan> {
+        vec![Plan {
+            glass: self.glass,
+            radius: self.layout.sizes.panel_radius,
+            margin: px(style::MARGIN, self.dpi),
+        }]
+    }
+
+    fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
+        if level == 0 {
+            self.paint_cards(win, glass, look);
+        }
+    }
+
+    fn event(&mut self, event: Event) -> Reply {
+        self.on_event(event)
+    }
+
+    fn time_changed(&mut self) -> Reply {
+        // The icon worker's notification (it reuses this message): the icons that arrived are drawn.
+        let arrived = !self.icons.borrow_mut().pump().is_empty();
+        Reply {
+            redraw: arrived && self.session.shown(),
+            ..Reply::IDLE
+        }
+    }
+
+    fn external_changed(&mut self) -> Reply {
+        match (self.hooks.take_list)() {
+            Some(list) => self.relist(list),
+            None => Reply::IDLE,
+        }
+    }
+
+    fn gives_foreground(&self) -> bool {
+        self.gives_foreground
+    }
+
+    fn opened(&mut self) -> TimerRequest {
+        ACTIVE.with(|a| a.set(Some(self.id)));
+        self.thumbs.raise();
+        TimerRequest::Arm(SHOW_DELAY_MS)
+    }
+
+    fn closed(&mut self, reason: CloseReason) {
+        ACTIVE.with(|a| a.set(None));
+        self.thumbs.release();
+        // Whatever ended it (a switch, Esc, a click outside, focus lost): the hook's machine goes back to idle.
+        (self.hooks.end)(self.id);
+        log::debug!("switcher: session {} closed ({reason:?})", self.id);
+    }
+
+    fn refracts(&self) -> bool {
+        false
+    }
+
+    fn glass_hidden(&self) -> bool {
+        !self.session.shown()
+    }
+
+    fn wants_alt_keys(&self) -> bool {
+        true
+    }
+
+    fn wants_middle(&self) -> bool {
+        true
+    }
+
+    fn foreground_result(&mut self, taken: bool) {
+        self.fg_taken = taken;
+        if !taken {
+            let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            crate::trace::count("switch-fg-refused", n);
+            log::warn!(
+                "switcher: the foreground was refused ({n} so far); the switch goes on without it"
+            );
+        }
+    }
+
+    fn raised(&mut self) {
+        self.thumbs.raise();
+    }
+}
+
+#[cfg(test)]
+mod tests;

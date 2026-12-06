@@ -44,6 +44,8 @@ impl App {
             self.sync_fronts();
             crate::trace::step("top bars");
         }
+        // An open Alt+Tab overlay follows the windows.
+        self.on_switch_apps(delta);
         if timed {
             crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }

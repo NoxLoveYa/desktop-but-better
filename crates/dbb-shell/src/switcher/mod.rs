@@ -1,7 +1,9 @@
-//! The Alt+Tab switcher's input side (`docs/window-switching.md` 3.3): a low-level keyboard hook on a thread of its
-//! own, the pure machine that decides which keys are ours, and the rules for when the hook exists. There is no overlay
-//! here yet: the app wiring and the session are `WS-H`.
+//! The Alt+Tab switcher (`docs/window-switching.md` 3): a low-level keyboard hook on a thread of its own, the pure
+//! machine that decides which keys are ours, the rules for when the hook exists, and the overlay the app opens on the
+//! hook's posts (`app::switch` is the wiring).
 //!
+//! * [`session`]: the selection and what each input does to it. Pure.
+//! * [`overlay`]: the `popup::Content` that shows the cards and carries out the session's decisions.
 //! * [`keys`]: the machine (key events in, swallow and a post to the UI out), the post encoding. Pure.
 //! * [`rules`]: what to do to the hook to match the wish, when a WinEvent means Windows' switcher ran, raw event to
 //!   machine input. Pure.
@@ -16,12 +18,14 @@
 mod hook;
 mod keys;
 mod life;
+pub mod overlay;
 mod rules;
+pub mod session;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub use hook::{ack, end, Options, EV_ENDED, EV_READY};
-pub use keys::{is_session_key, Cmd, Post, STALE_MS};
+pub use keys::{Cmd, Post};
 pub use life::Gate;
 
 use life::{Act, Life};
@@ -110,11 +114,13 @@ impl Switcher {
     }
 
     /// The thread exists (running, or asked to end and not yet gone).
+    #[cfg(test)]
     pub fn running(&self) -> bool {
         self.life.alive()
     }
 
     /// The facts as they are now.
+    #[cfg(test)]
     pub fn gate(&self) -> Gate {
         self.gate
     }

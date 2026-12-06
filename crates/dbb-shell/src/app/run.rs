@@ -50,6 +50,7 @@ impl App {
     fn shutdown(&mut self) {
         // First: the popups' windows (pinned ones too) must go while the thread's state is alive, not in its destructor.
         crate::popup::dismiss_all();
+        self.switch.stop();
         self.watchers.stop();
         self.follow = Follow::default();
         self.apps = None;
@@ -216,6 +217,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_battery();
         a.sync_tray();
         a.sync_media();
+        a.sync_switcher();
     });
     if let Some(secs) = run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.
@@ -321,6 +323,7 @@ fn new_app(
         ready: ReadyGate::default(),
         popup_dock: None,
         relayout: RelayoutBackoff::default(),
+        switch: super::switch::SwitchState::new(),
     }
 }
 
