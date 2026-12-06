@@ -134,6 +134,10 @@ impl TopBars {
             events,
             anchor,
         };
+        // The app asks for its icon's rectangle (`Shell_NotifyIconGetRect`) after the click: it is the one on this bar.
+        if d.wants_foreground() {
+            crate::tray::rects::prefer(device);
+        }
         crate::tray::deliver(&d) > 0
     }
 

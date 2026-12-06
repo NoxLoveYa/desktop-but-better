@@ -5,6 +5,7 @@
 //! icons.rs   HICON to RGBA, and the picture cache
 //! model.rs   the icons as pure data (table of dbb_win::tray, pictures, processes)
 //! deliver.rs what an app is told: the callback messages of a click, hover or key, and their delivery
+//! rects.rs   where the bars draw the icons, for `Shell_NotifyIconGetRect` (answered by the host)
 //! mod.rs     the API of the UI (sync, snapshot), the lifecycle of the host
 //! ```
 //!
@@ -23,6 +24,7 @@ mod deliver;
 pub mod host;
 mod icons;
 pub mod model;
+pub mod rects;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};

@@ -4,6 +4,7 @@
 //! * [`payload`]: the `WM_COPYDATA` payload of `Shell_NotifyIcon`, parsed from bytes (untrusted, any process may send it).
 //! * [`table`]: the icons, keyed by `(hWnd, uID)` or GUID; the documented `uCallbackMessage` encoding; which events a
 //!   click sends.
+//! * [`rect`]: `Shell_NotifyIconGetRect` (`dwData` 3): its request and the reply shell32 expects.
 //! * [`policy`]: which messages sent to our `Shell_TrayWnd` are handed on to explorer's.
 //!
 //! Everything here is pure (no OS call); the window, the forwarding and the icon pictures are `dbb-shell`'s `tray`
@@ -11,4 +12,5 @@
 
 pub mod payload;
 pub mod policy;
+pub mod rect;
 pub mod table;
