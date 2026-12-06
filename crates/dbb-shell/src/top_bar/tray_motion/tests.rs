@@ -379,6 +379,7 @@ fn inputs(tray: Option<TrayRow>) -> Inputs {
         network: None,
         battery: None,
         tray,
+        media: None,
     }
 }
 

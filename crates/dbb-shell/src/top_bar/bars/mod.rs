@@ -14,11 +14,14 @@
 //!
 //! The code is in children: `top_bars` (the entry points of [`TopBars`]), `pointer` (the mouse, the tray icons' gestures, what a
 //! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
-//! animator and the frames of the top bars' clock), `present` (laying a bar out and placing it), `paint` (the content of
-//! a bar's window), `paint_tray` (the tray row's part of it), `plates` (plates, ink and the strip's line), `platform`
-//! (timers, Start). This file holds the types and the slot numbers they share.
+//! animator and the frames of the top bars' clock), `media_state` (the media item: what it draws, its cover and icon),
+//! `present` (laying a bar out and placing it), `paint` (the content of a bar's window), `paint_tray` (the tray row's part
+//! of it), `paint_media` (the media item's), `plates` (plates, ink and the strip's line), `platform` (timers, Start). This
+//! file holds the types and the slot numbers they share.
 
+mod media_state;
 mod paint;
+mod paint_media;
 mod paint_tray;
 mod plates;
 mod platform;
@@ -40,6 +43,7 @@ use dbb_win::{
     text::{self, Shadow},
     wallpaper::Sample,
 };
+use media_state::MediaDraw;
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 
 use super::compose::{Frame, Inputs, Item, Measure};
@@ -47,6 +51,7 @@ use super::input::{self, Button};
 use super::style::Ink;
 use super::tray_motion::live;
 use super::tray_row::{Gestures, MAX_INLINE};
+use crate::apps::icons::IconCache;
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::tray::IconView;
@@ -70,6 +75,8 @@ pub const WM_APP_WALLPAPER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_AP
 /// One frame of the top bars' clock (`WPARAM`/`LPARAM`: `dbb_win::frame_clock::Frame`), posted only while a tray row moves.
 /// (`WM_APP + 0x62` is `names::WM_APP_NAMES`.)
 pub const WM_APP_TRAY_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x64;
+/// The icon worker of the media item has results (the icon of the app behind a session that has no cover).
+pub const WM_APP_MEDIA_ICON: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x65;
 pub const WALLPAPER_CHANGED: usize = 0;
 pub const WALLPAPER_READ: usize = 1;
 const WALLPAPER_RETRY_MS: u32 = 1500;
@@ -79,6 +86,8 @@ const TEXT_NAME: usize = 0;
 const TEXT_TITLE: usize = 1;
 const TEXT_CLOCK: usize = 2;
 const TEXT_BATTERY: usize = 3;
+const TEXT_MEDIA_TITLE: usize = 4;
+const TEXT_MEDIA_ARTIST: usize = 5;
 /// Quad slots 0 to 7 are the plates, in [`ITEMS`] order.
 const QUAD_LOGO: usize = 8;
 const QUAD_BELL: usize = 9;
@@ -98,6 +107,19 @@ const QUAD_MORE: usize = 21;
 const QUAD_MORE_SHADOW: usize = 22;
 /// The hairline along the bottom of the full-width strip.
 const QUAD_STRIP_LINE: usize = 23;
+/// The media item: the hover plates of its four parts (info, previous, play/pause, next), the cover (the picture, or the plate
+/// of the app's icon or the note), the app's icon and the note, then the glyphs of the buttons, each with its shadow.
+const QUAD_MEDIA_PLATE: usize = 24;
+const QUAD_MEDIA_COVER: usize = 28;
+const QUAD_MEDIA_ICON: usize = 29;
+const QUAD_MEDIA_NOTE: usize = 30;
+const QUAD_MEDIA_NOTE_SHADOW: usize = 31;
+const QUAD_MEDIA_PREV: usize = 32;
+const QUAD_MEDIA_PREV_SHADOW: usize = 33;
+const QUAD_MEDIA_PLAY: usize = 34;
+const QUAD_MEDIA_PLAY_SHADOW: usize = 35;
+const QUAD_MEDIA_NEXT: usize = 36;
+const QUAD_MEDIA_NEXT_SHADOW: usize = 37;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 const QUAD_TRAY_PLATE: usize = 100;
@@ -109,6 +131,13 @@ const IMAGE_NETWORK: usize = 3;
 const IMAGE_BATTERY: usize = 4;
 const IMAGE_TRAY: usize = 5;
 const IMAGE_MORE: usize = 6;
+/// The media item's pictures: the cover, the app's icon and the note, then the three buttons' glyphs.
+const IMAGE_MEDIA_COVER: usize = 7;
+const IMAGE_MEDIA_ICON: usize = 8;
+const IMAGE_MEDIA_NOTE: usize = 9;
+const IMAGE_MEDIA_PREV: usize = 10;
+const IMAGE_MEDIA_PLAY: usize = 11;
+const IMAGE_MEDIA_NEXT: usize = 12;
 const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 const Z_PLATE: i32 = 100;
@@ -136,6 +165,7 @@ pub fn owns_message(msg: u32, wp: usize) -> bool {
     msg == WM_APP_CLOCK
         || msg == WM_APP_WALLPAPER
         || msg == WM_APP_TRAY_FRAME
+        || msg == WM_APP_MEDIA_ICON
         || (msg == WM_TIMER
             && (wp == TIMER_CLOCK
                 || wp == TIMER_START
@@ -230,14 +260,25 @@ enum Action {
     TrayPopover,
     /// The chevron: the tray icons are shown or hidden.
     TrayToggle,
+    /// The media item's cover or text: the media popover.
+    MediaPopover,
+    /// The media item's buttons: the command goes to the shown session.
+    MediaPrevious,
+    MediaPlayPause,
+    MediaNext,
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
 /// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the network glyph
 /// the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
-/// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table.
+/// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table. The
+/// media item's cover and text open its popover (either button); its three buttons send a command (left button only).
 fn action(button: Button, item: Item) -> Option<Action> {
     match (button, item) {
+        (_, Item::MediaInfo) => Some(Action::MediaPopover),
+        (Button::Left, Item::MediaPrev) => Some(Action::MediaPrevious),
+        (Button::Left, Item::MediaPlay) => Some(Action::MediaPlayPause),
+        (Button::Left, Item::MediaNext) => Some(Action::MediaNext),
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
@@ -282,6 +323,16 @@ struct GlyphPx {
     tray_glyph: Option<Glyph>,
     /// The "more" item's glyph.
     more: u32,
+    /// The media item's buttons and its note (0: none); the middle one has a drawing per state.
+    media_prev: u32,
+    media_play: u32,
+    media_play_glyph: Option<Glyph>,
+    media_next: u32,
+    media_note: u32,
+    /// What the media item's picture slots hold: the cover (hash and size, 0: none) and the app's icon (the address of its
+    /// image, 0: none).
+    media_cover: (u64, u32),
+    media_icon: usize,
 }
 
 /// The tray row as the bars show it: the icons (the model's visible ones, in the order apps added them). Whether a bar shows
@@ -329,6 +380,8 @@ struct Status {
     battery: Option<crate::battery::Item>,
     /// The tray row (`top_bar.tray` is on and a tray icon is visible); `None`: no chevron.
     tray: Option<TrayView>,
+    /// The shown media session as the item draws it; `None`: no item (the setting is off or nothing is shown).
+    media: Option<MediaDraw>,
 }
 
 struct BarState {
@@ -420,6 +473,10 @@ pub struct TopBars {
     motion_clock: Option<TrayClock>,
     /// "Animation effects" is off in Windows: the rows change at once.
     animations_off: bool,
+    /// The icon worker of the media item, made when a session without a cover needs its app's icon.
+    icons: Option<IconCache>,
+    /// The cover box last given to the media model, in physical pixels (`None`: no cover wanted).
+    cover_px: Option<u32>,
 }
 
 #[cfg(test)]

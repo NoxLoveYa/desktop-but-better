@@ -18,6 +18,8 @@ pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
         Item::Tray => b.tray,
         // The inline icons and the "more" item get the hover plate only, no glass plate.
         Item::TrayIcon(_) | Item::TrayMore => false,
+        // The media item is one plate under its four parts ([`plates`] makes the one piece); each part's ink follows it.
+        Item::MediaInfo | Item::MediaPrev | Item::MediaPlay | Item::MediaNext => b.media,
     }
 }
 
@@ -39,16 +41,27 @@ fn plate_gap_inset(dpi: u32) -> i32 {
 /// the top and bottom of the window so that their overlay fits. `strip_h`: the window's height.
 pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32, dpi: u32) -> Vec<(Item, Piece)> {
     let gap = plate_gap_inset(dpi);
-    frame
+    // The media item's plate is one island under cover, text and buttons: the pieces of its parts are not made.
+    let island = frame
+        .media
+        .filter(|_| b.media)
+        .map(|m| (Item::MediaInfo, m.island));
+    let mut pieces: Vec<(Item, Piece)> = frame
         .areas
         .iter()
-        .filter(|a| has_plate(b, a.item))
+        .filter(|a| has_plate(b, a.item) && !is_media(a.item))
         .map(|a| {
-            let r = if a.item == Item::AppName {
-                frame.app_island.unwrap_or(a.rect)
-            } else {
-                a.rect
-            };
+            (
+                a.item,
+                if a.item == Item::AppName {
+                    frame.app_island.unwrap_or(a.rect)
+                } else {
+                    a.rect
+                },
+            )
+        })
+        .chain(island)
+        .map(|(item, r)| {
             let (top, bottom) = (
                 r.top.max(PLATE_GLASS_ROOM),
                 r.bottom.min(strip_h - PLATE_GLASS_ROOM),
@@ -62,14 +75,24 @@ pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32, dpi: u32) -> Vec<
                 bottom: bottom.max(top),
             };
             (
-                a.item,
+                item,
                 Piece {
                     rect,
                     radius: rect.height() / 2,
                 },
             )
         })
-        .collect()
+        .collect();
+    pieces.sort_by_key(|(_, p)| p.rect.left);
+    pieces
+}
+
+/// One of the four parts of the media item.
+fn is_media(item: Item) -> bool {
+    matches!(
+        item,
+        Item::MediaInfo | Item::MediaPrev | Item::MediaPlay | Item::MediaNext
+    )
 }
 
 /// The glass the top bar keeps its refraction source for while none of its plates is on the bar (the app plate with no

@@ -3,13 +3,14 @@
 use dbb_config::Settings;
 use windows::Win32::Foundation::HWND;
 
+use super::media_state::button_command;
 use super::platform::{double_click_ms, kill_timer, open_start, set_timer, tick_ms};
 use super::present::present;
 use super::{action, Action, TopBars, TIMER_TRAY_DWELL};
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
 use crate::msgs;
-use crate::top_bar::compose::Item;
+use crate::top_bar::compose::{Frame, Item};
 use crate::top_bar::input::{self, Button};
 use crate::top_bar::menus::{self, Anchor, AppTarget};
 use crate::top_bar::tray_motion::live;
@@ -279,7 +280,15 @@ impl TopBars {
             }
             // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs.
             Action::TrayToggle => {}
-            Action::DbbMenu
+            // The command goes to the shown session; the bar takes no focus and draws nothing in advance (the session's next
+            // event does).
+            Action::MediaPrevious | Action::MediaPlayPause | Action::MediaNext => {
+                if let Some(c) = button_command(item) {
+                    crate::media::command(c);
+                }
+            }
+            Action::MediaPopover
+            | Action::DbbMenu
             | Action::AppMenu
             | Action::Calendar
             | Action::VolumePopover
@@ -289,9 +298,12 @@ impl TopBars {
                 let Some(st) = self.states.get(device) else {
                     return;
                 };
-                let (Some(g), Some(area)) =
-                    (st.geometry, st.frame.as_ref().and_then(|f| f.area(item)))
-                else {
+                // The media popover hangs under the whole item, not under its cover and text.
+                let plate = |f: &Frame| match item {
+                    Item::MediaInfo => f.media.map(|m| m.island),
+                    _ => f.area(item),
+                };
+                let (Some(g), Some(area)) = (st.geometry, st.frame.as_ref().and_then(plate)) else {
                     return;
                 };
                 let anchor = Anchor {
@@ -311,6 +323,7 @@ impl TopBars {
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),
+                    (Action::MediaPopover, _) => menus::open_media(anchor),
                     (_, Some(f)) => menus::open_app_menu(
                         anchor,
                         AppTarget {

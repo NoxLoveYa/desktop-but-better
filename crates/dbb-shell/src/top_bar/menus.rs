@@ -121,6 +121,19 @@ pub fn open_tray(anchor: Anchor) {
     });
 }
 
+/// Click on the media item's cover or text: the media popover, centred under the whole item (cover, text and buttons). Opens
+/// on the app's next turn of the loop.
+pub fn open_media(anchor: Anchor) {
+    log::debug!(
+        "media popover requested under {:?} on {}",
+        anchor.rect,
+        anchor.device
+    );
+    popover::submit(popover::Request::Media {
+        anchor: centred(&anchor),
+    });
+}
+
 /// The glass menu hangs below the item, its left edge on the item's (macOS menus).
 fn below(anchor: &Anchor) -> popup::Anchor {
     popup::Anchor::Below(anchor.rect)

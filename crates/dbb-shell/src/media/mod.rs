@@ -26,7 +26,7 @@
 // The bar item (P5) and the popover (P6) are the callers.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use dbb_config::Settings;
 
@@ -108,7 +108,11 @@ impl Media {
 pub fn start() {
     if let Err(e) = dbb_win::media::start(crate::msgs::post_media) {
         log::warn!("media: {e}");
+        return;
     }
+    // A worker that was stopped forgot the boxes: it is told again.
+    let ask = COVER_ASK.with(Cell::get);
+    dbb_win::media::set_cover_px(ask.small(), ask.big);
 }
 
 /// Stops the media service and forgets what it published (the setting went off, or the UI leaves).
@@ -179,10 +183,49 @@ pub fn set_timeline_wanted(wanted: bool) {
     dbb_win::media::set_timeline_wanted(wanted);
 }
 
-/// The cover boxes in physical pixels: `small` for the bar and the popover's rows, `big` for the popover's large cover
-/// (`None` while it is closed).
+/// Who asked for which cover box, in physical pixels. The worker takes one `small` for every session, so it is the larger
+/// of the bar's and the popover's; `big` is the popover's alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CoverAsk {
+    bar: Option<u32>,
+    popover: Option<u32>,
+    big: Option<u32>,
+}
+
+impl CoverAsk {
+    /// What the worker is given as `small`: `None` (no box) is smaller than any size.
+    fn small(self) -> Option<u32> {
+        self.bar.max(self.popover)
+    }
+}
+
+thread_local! {
+    static COVER_ASK: Cell<CoverAsk> = const { Cell::new(CoverAsk { bar: None, popover: None, big: None }) };
+}
+
+/// Changes the ask and tells the worker.
+fn ask_cover(change: impl FnOnce(&mut CoverAsk)) {
+    let ask = COVER_ASK.with(|c| {
+        let mut ask = c.get();
+        change(&mut ask);
+        c.set(ask);
+        ask
+    });
+    dbb_win::media::set_cover_px(ask.small(), ask.big);
+}
+
+/// The popover's cover boxes in physical pixels: `small` for its rows, `big` for its large cover (`None` while it is
+/// closed). The bar's own box ([`set_bar_cover_px`]) is kept: the worker reads the larger `small`.
 pub fn set_cover_px(small: Option<u32>, big: Option<u32>) {
-    dbb_win::media::set_cover_px(small, big);
+    ask_cover(|a| {
+        a.popover = small;
+        a.big = big;
+    });
+}
+
+/// The top bar's cover box in physical pixels (`None`: the item shows no cover). The popover's `big` is kept.
+pub fn set_bar_cover_px(px: Option<u32>) {
+    ask_cover(|a| a.bar = px);
 }
 
 #[cfg(test)]

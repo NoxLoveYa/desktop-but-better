@@ -117,6 +117,59 @@ fn a_resolved_name_replaces_the_plain_one() {
     assert_eq!(m.sources.source("App1.exe").name, "Spotify");
 }
 
+#[test]
+fn the_bar_and_the_popover_share_one_small_cover_and_neither_clobbers_the_others_part() {
+    let ask = CoverAsk {
+        bar: Some(20),
+        popover: Some(28),
+        big: Some(272),
+    };
+    assert_eq!(ask.small(), Some(28), "the larger of the two");
+    assert_eq!(
+        CoverAsk {
+            bar: Some(30),
+            ..ask
+        }
+        .small(),
+        Some(30)
+    );
+    assert_eq!(
+        CoverAsk {
+            popover: None,
+            ..ask
+        }
+        .small(),
+        Some(20)
+    );
+    assert_eq!(
+        CoverAsk::default().small(),
+        None,
+        "no box: no cover is read"
+    );
+    // The bar's call keeps what the popover asked for, and the popover's keeps the bar's box.
+    set_cover_px(Some(28), Some(272));
+    set_bar_cover_px(Some(40));
+    assert_eq!(
+        COVER_ASK.with(Cell::get),
+        CoverAsk {
+            bar: Some(40),
+            popover: Some(28),
+            big: Some(272)
+        }
+    );
+    set_cover_px(Some(28), None);
+    assert_eq!(
+        COVER_ASK.with(Cell::get),
+        CoverAsk {
+            bar: Some(40),
+            popover: Some(28),
+            big: None
+        }
+    );
+    set_bar_cover_px(None);
+    assert_eq!(COVER_ASK.with(Cell::get).small(), Some(28));
+}
+
 impl Media {
     fn others_of_state(&self) -> Vec<Session> {
         self.chooser.others(&self.state)

@@ -8,6 +8,7 @@
 //!   forwards its messages here.
 //! * `input`: the mouse (hover, press, click) of the input windows; `system`: Start and the notification centre;
 //!   `menus`: the menu requests (W14 fills them); `names`: app display names; `style`: colours.
+//! * `media_row`: what the media item holds and what of it fits on a narrow bar (`docs/media-player.md` 5).
 //! * `tray_row`: the tray icons in the bar (fit, pointer gestures); `tray_motion`: how the row moves when an icon comes
 //!   or goes and when it is shown or hidden; `tip`: the label under an icon; `tray_write`: the chevron's settings write,
 //!   off the UI thread.
@@ -18,6 +19,7 @@
 mod bars;
 pub mod compose;
 mod input;
+pub(crate) mod media_row;
 pub mod menus;
 pub(crate) mod names;
 pub(crate) mod style;
