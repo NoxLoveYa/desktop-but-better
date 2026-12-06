@@ -232,7 +232,7 @@ impl Content for Menu {
         let Some(layout) = self.layouts.get(level) else {
             return;
         };
-        let pal: Palette = style::palette(look, &self.hc);
+        let pal: Palette = style::menu_palette(look, &self.hc, crate::accent::highlight());
         let selected = self.nav.selected(level);
         let pressed = self
             .pressed

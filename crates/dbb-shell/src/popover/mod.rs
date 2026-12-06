@@ -83,10 +83,6 @@ pub(crate) const Z_MARK: i32 = 110;
 pub(crate) const Z_ICON: i32 = 120;
 pub(crate) const Z_TEXT: i32 = 130;
 
-/// The accent of the settings window (`dbb-settings` theme), straight RGBA, and the ink on it.
-const ACCENT: [f32; 4] = [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0, 1.0];
-const ON_ACCENT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-
 /// What a popover is asked to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -214,7 +210,7 @@ pub fn open_pinned(
     open_as(ctx, request, version, true, fullscreen)
 }
 
-/// The pinned popovers whose monitor changed scale or work area, or whose high-contrast colours changed, are made again
+/// The pinned popovers whose monitor changed scale or work area, or whose high-contrast or accent colours changed, are made again
 /// (every size, position and colour follows): each one from its latest request, pinned, hidden if a fullscreen app runs
 /// on its device (`fullscreen`). The others are left alone. Call after `popup::sync_pinned` has closed the ones whose
 /// monitor is gone.
@@ -225,7 +221,9 @@ pub fn relayout_pinned(ctx: &Context<'_>, version: &str, fullscreen: &[String]) 
             continue;
         };
         let (x, y) = screen::anchor_point(made.request.anchor());
-        if !made.stale(screen::work_area_at(x, y), style::system_hc()) {
+        if !made.stale(screen::work_area_at(x, y), style::system_hc())
+            && !made.accent_stale(crate::accent::rgb())
+        {
             continue;
         }
         popup::close_pinned(id);
@@ -244,9 +242,16 @@ struct Made {
     dpi: u32,
     /// The high-contrast colours the content read when it was built.
     hc: Hc,
+    /// The accent colour (`accent::rgb`) the content read when it was built.
+    accent: [f32; 3],
 }
 
 impl Made {
+    /// `accent.color` (or the Windows accent it follows) is not what the popover was made with.
+    fn accent_stale(&self, accent: [f32; 3]) -> bool {
+        self.accent != accent
+    }
+
     /// The monitor or the high-contrast theme is not what the popover was made for. `monitor`: the work area and dpi now
     /// (`None`: unknown, nothing to compare).
     fn stale(&self, monitor: Option<(Rect, u32)>, hc: Hc) -> bool {
@@ -275,6 +280,7 @@ fn open_as(
             work,
             dpi,
             hc,
+            accent: crate::accent::rgb(),
         });
     });
     let mut tries = 0;
@@ -442,12 +448,14 @@ pub fn put_text_centred(
     put_text(win, slot, s, style, origin, colour);
 }
 
-/// The fill of "today" and the ink on it: the accent, or the system's highlight colours in high contrast.
+/// The fill of "today" and the ink on it: `accent.color` (`crate::accent`) and the ink for its luma, or the system's
+/// highlight colours in high contrast.
 pub fn accent(look: &Look, hc: &Hc) -> ([f32; 4], [f32; 4]) {
     if let Paint::HighContrast(_) = look.paint {
         (hc.highlight, hc.highlight_text)
     } else {
-        (ACCENT, ON_ACCENT)
+        let [r, g, b] = crate::accent::rgb();
+        ([r, g, b, 1.0], crate::accent::on_accent([r, g, b]))
     }
 }
 

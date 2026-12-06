@@ -5,6 +5,7 @@
 // Release builds open no console window (the log goes to its file).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accent;
 mod actions;
 mod anim;
 mod app;

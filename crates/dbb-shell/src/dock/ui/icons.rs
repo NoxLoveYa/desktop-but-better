@@ -80,16 +80,17 @@ impl View {
             self.label = None;
             self.target_a.clear();
         }
-        self.sync_bounce();
+        self.sync_bounce(sh.settings.bounce);
         true
     }
 
-    /// Starts the bounce of icons that started launching and ends it for those that stopped.
-    fn sync_bounce(&mut self) {
+    /// Starts the bounce of icons that started launching and ends it for those that stopped. `bounce` is `dock.bounce`:
+    /// off, no new bounce starts (one that runs ends with the app's start, as before).
+    fn sync_bounce(&mut self, bounce: bool) {
         for it in self.slots.iter().filter_map(Slot::item) {
             let h = it.hash();
             if it.starting() {
-                if self.bouncing.insert(h) {
+                if bounce && self.bouncing.insert(h) {
                     self.animator.start(anim_id(h, BOUNCE), Anim::bounce());
                 }
             } else if self.bouncing.remove(&h) {

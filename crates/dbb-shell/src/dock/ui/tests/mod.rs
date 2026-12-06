@@ -505,3 +505,5 @@ fn launches_that_succeeded_are_handed_over_once() {
     );
     assert!(take_launched().is_empty());
 }
+
+mod bounce;

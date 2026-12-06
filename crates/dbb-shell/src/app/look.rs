@@ -1,5 +1,7 @@
 //! The glass look of bars and popups, and the refraction sources of the bars.
 
+use dbb_win::comp::SystemWatch;
+
 use crate::bar::render;
 use crate::bar::window::{BarWindow, Kind};
 use crate::fullscreen::FullscreenState;
@@ -125,6 +127,33 @@ impl App {
     /// The look of the bars now: `glass.*` from the settings, the theme, transparency and high contrast from Windows.
     pub(super) fn look(&self) -> crate::glass_window::Look {
         render::look(&self.settings.glass, &self.glass_env)
+    }
+
+    /// `accent.color` and `accent.highlights` as the painters take them now (`accent::set`, the docks): the file's value, the
+    /// Windows accent (read again; `ColorValues` brings us here through `on_system`) and high contrast. Nothing is drawn;
+    /// `true` when the accent differs from the one in use.
+    pub(super) fn take_accent(&mut self) -> bool {
+        let system = self._system.as_ref().and_then(SystemWatch::accent);
+        if self.settings.accent.color == dbb_config::AccentColor::System && system.is_none() {
+            crate::accent::warn_unreadable();
+        }
+        let (rgb, highlights) = crate::accent::state(
+            &self.settings.accent,
+            system,
+            self.glass_env.high_contrast.is_some(),
+        );
+        let changed = crate::accent::set(rgb, highlights);
+        self.dock_ui.set_accent(rgb) | changed
+    }
+
+    /// [`take_accent`](Self::take_accent), and when the accent changed the top bars and docks draw again and the pinned
+    /// popovers that were made with another one are made again (an open menu or popover reads it when it paints next).
+    pub(super) fn sync_accent(&mut self) {
+        if self.take_accent() {
+            self.top.refresh(&mut self.top_bars, &self.settings);
+            self.dock_ui.on_look(&mut self.docks);
+            self.refresh_pinned();
+        }
     }
 
     /// The look of a bar of `kind`: the same for all, except that a top bar's glass strip has its own opacity.

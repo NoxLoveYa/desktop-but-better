@@ -80,6 +80,22 @@ fn a_popup_takes_the_dock_of_the_monitor_its_anchor_is_on() {
 }
 
 #[test]
+fn animations_need_windows_and_the_key_and_windows_off_always_wins() {
+    use super::layout::motion_on;
+    let motion = |animations| dbb_config::Motion {
+        animations,
+        ..dbb_config::Settings::default().motion
+    };
+    assert!(
+        motion_on(true, &motion(true)),
+        "the defaults: animations on"
+    );
+    assert!(!motion_on(true, &motion(false)), "motion.animations off");
+    assert!(!motion_on(false, &motion(true)), "Animation effects off");
+    assert!(!motion_on(false, &motion(false)));
+}
+
+#[test]
 fn a_fatal_exit_is_an_abnormal_one_for_the_guard() {
     use dbb_taskbar::supervise::{Action, Supervisor};
     assert_ne!(EXIT_FATAL, 0);

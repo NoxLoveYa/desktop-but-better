@@ -236,6 +236,8 @@ impl App {
             // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
         }
+        // The Windows accent and high contrast (highlights are off in it) before the bars draw again below.
+        self.take_accent();
         let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
         // The environment first (transparency, high contrast, energy saver may end refraction), then each bar's refresh,
         // which also retries a source that failed.
@@ -332,6 +334,17 @@ impl App {
                 || k == "top_bar.notification_icon"
         }) {
             self.top.on_settings(&mut self.top_bars, &self.settings);
+        }
+        // The keys that only a live state reads (`plan` has nothing for them).
+        let hooks = settings_watch::hooks(keys);
+        if hooks.bounce {
+            self.dock_ui.set_bounce(self.settings.dock.bounce);
+        }
+        if hooks.motion {
+            self.sync_animations();
+        }
+        if hooks.accent {
+            self.sync_accent();
         }
     }
 

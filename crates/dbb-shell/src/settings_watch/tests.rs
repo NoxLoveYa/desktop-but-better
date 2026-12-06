@@ -206,6 +206,71 @@ fn the_keys_of_other_packages_do_not_touch_the_plan() {
     .any());
 }
 
+/// The keys of P3b are reached through the hooks, and the hooks answer to nothing else.
+#[test]
+fn motion_accent_and_bounce_keys_run_their_hooks() {
+    assert_eq!(hooks(&[]), Hooks::default());
+    for k in ["motion.animations", "motion.speed"] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                motion: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+    }
+    for k in ["accent.color", "accent.highlights"] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                accent: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+    }
+    assert_eq!(
+        hooks(&keys(&["dock.bounce"])),
+        Hooks {
+            bounce: true,
+            ..Hooks::default()
+        }
+    );
+    // The keys of the other plans run no hook.
+    assert_eq!(
+        hooks(&keys(&[
+            "dock.icon_px",
+            "glass.blur",
+            "clock.date_format",
+            "dock.indicator_color"
+        ])),
+        Hooks::default()
+    );
+}
+
+/// An edit of each P3b key becomes exactly that key, so the hooks are reached from a file. `clock.date_format` is a
+/// `clock.` key: `apply_settings` hands every one of them to the top bars' `on_settings`.
+#[test]
+fn each_p3b_key_is_a_key_of_the_file() {
+    use dbb_config::AccentColor;
+    let old = Settings::default();
+    type Edit = fn(&mut Settings);
+    let edits: [(&str, Edit); 6] = [
+        ("motion.animations", |s| s.motion.animations = false),
+        ("motion.speed", |s| s.motion.speed = 2.0),
+        ("accent.color", |s| s.accent.color = AccentColor::System),
+        ("accent.highlights", |s| s.accent.highlights = true),
+        ("clock.date_format", |s| s.clock.date_format = "none".into()),
+        ("dock.bounce", |s| s.dock.bounce = false),
+    ];
+    for (key, edit) in edits {
+        let mut new = old.clone();
+        edit(&mut new);
+        assert_eq!(changed_keys(&old, &new), keys(&[key]), "{key}");
+    }
+}
+
 /// An edit of each key becomes exactly that key, so the plan above is reached from a file.
 #[test]
 fn each_dock_look_key_is_a_key_of_the_file() {

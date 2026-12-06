@@ -80,6 +80,56 @@ fn quoted_text_in_a_picture_is_kept() {
     );
 }
 
+fn with_date(date_format: &str) -> Clock {
+    Clock {
+        date_format: date_format.into(),
+        ..cfg("system", false)
+    }
+}
+
+#[test]
+fn the_date_follows_its_picture() {
+    let gb = Locale::fixed("en-GB");
+    // The default picture is what the clock has always shown.
+    assert_eq!(Clock::default().date_format, "ddd d MMM");
+    assert_eq!(
+        format_at(&friday(), &with_date("ddd d MMM"), &gb),
+        format_at(&friday(), &cfg("system", false), &gb)
+    );
+    assert_eq!(
+        format_at(&friday(), &with_date("d MMM"), &gb),
+        "4 Dec 21:42"
+    );
+    assert_eq!(
+        format_at(&friday(), &with_date("dddd d MMMM"), &gb),
+        "Friday 4 December 21:42"
+    );
+}
+
+#[test]
+fn none_leaves_the_time_alone() {
+    let gb = Locale::fixed("en-GB");
+    assert_eq!(format_at(&friday(), &with_date("none"), &gb), "21:42");
+    assert_eq!(format_at(&friday(), &with_date("NONE"), &gb), "21:42");
+    assert_eq!(
+        format_at(&friday(), &with_date("none"), &Locale::fixed("en-US"))
+            .replace(['\u{202f}', '\u{a0}'], " "),
+        "9:42 PM"
+    );
+}
+
+#[test]
+fn a_picture_the_system_refuses_gives_the_default_date() {
+    let gb = Locale::fixed("en-GB");
+    // A picture with a NUL ends at it (empty here): nothing to format.
+    let refused = with_date("\0");
+    assert_eq!(
+        format_at(&friday(), &refused, &gb),
+        "Fri 4 Dec 21:42",
+        "the default date"
+    );
+}
+
 #[test]
 fn seconds_in_a_picture_are_found_outside_quotes_only() {
     assert!(picture_has_seconds("HH:mm:ss"));

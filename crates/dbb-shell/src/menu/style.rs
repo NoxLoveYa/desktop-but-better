@@ -154,6 +154,22 @@ pub fn palette(look: &Look, hc: &Hc) -> Palette {
     }
 }
 
+/// [`palette`] for a menu, with `accent.highlights`: `highlight` (`accent::highlight`) fills the plate of the lit row at
+/// alpha 1, hovered or pressed, and the text and glyphs on it take the ink for the accent's luma. High contrast keeps its
+/// system colours.
+pub fn menu_palette(look: &Look, hc: &Hc, highlight: Option<[f32; 3]>) -> Palette {
+    let pal = palette(look, hc);
+    match highlight {
+        Some([r, g, b]) if !matches!(look.paint, Paint::HighContrast(_)) => Palette {
+            plate: [r, g, b, 1.0],
+            plate_pressed: [r, g, b, 1.0],
+            plate_text: crate::accent::on_accent([r, g, b]),
+            ..pal
+        },
+        _ => pal,
+    }
+}
+
 /// A colour with its alpha scaled (a disabled row's glyph).
 pub fn faded(c: [f32; 4], a: f32) -> [f32; 4] {
     with_alpha(c, a)

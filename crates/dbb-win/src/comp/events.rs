@@ -1,6 +1,6 @@
 //! System settings the glass follows, through `UISettings`: "Transparency effects"
 //! (`AdvancedEffectsEnabled`), the app theme (`ColorValuesChanged`) and "Animation effects"
-//! (`AnimationsEnabled`).
+//! (`AnimationsEnabled`). The accent colour (`SystemWatch::accent`) changes with `ColorValuesChanged`.
 //!
 //! The handlers of `UISettings` run on a **thread-pool thread**, not on the UI thread. The callback
 //! given to [`SystemWatch::new`] must only forward the event (post a window message, set a flag);
@@ -49,6 +49,11 @@ pub fn is_dark_theme(foreground: Color) -> bool {
     let c = |v: u8| f32::from(v) / 255.0;
     let luma = 0.2126 * c(foreground.R) + 0.7152 * c(foreground.G) + 0.0722 * c(foreground.B);
     luma > 0.5
+}
+
+/// A `UIColorType::Accent` colour as straight RGB bytes (the alpha is dropped).
+pub fn accent_rgb(c: Color) -> [u8; 3] {
+    [c.R, c.G, c.B]
 }
 
 /// A `UISettings` with change handlers; they are removed on drop.
@@ -132,6 +137,15 @@ impl SystemWatch {
                 .map(is_dark_theme)
                 .unwrap_or(false),
         }
+    }
+
+    /// The Windows accent colour now (`UIColorType::Accent`); `None` when the system does not give it. It changes with
+    /// [`SystemEvent::ColorValues`].
+    pub fn accent(&self) -> Option<[u8; 3]> {
+        self.settings
+            .GetColorValue(UIColorType::Accent)
+            .ok()
+            .map(accent_rgb)
     }
 }
 
