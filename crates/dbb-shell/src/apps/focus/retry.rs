@@ -10,8 +10,11 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
 };
 
-use super::{front_root, hwnd, probe, zorder, Entitlement, Way};
+use super::{front_root, hwnd, probe, zorder, Entitlement, MaskKey, Way};
 use crate::apps::Hwnd;
+
+/// The key of the retry: none. One pair per click or switch, and the first raise has used its chance.
+pub const RETRY_KEY: Option<MaskKey> = None;
 
 /// How long after the refusal the retry runs. A system timer fires on the 15.6 ms tick: this is at most about 40 ms.
 pub const RETRY_MS: u32 = 25;
@@ -96,8 +99,8 @@ fn retry(p: Pending) -> String {
     if !input_allows(&p, crate::apps::hook::last_input_tick()) {
         return "skipped: the user gave input since".into();
     }
-    // The retry is the last attempt: it never schedules another.
-    let raise = crate::glass_window::raise_foreground(hwnd(p.foreground_to), true);
+    // The retry is the last attempt: it never schedules another, and it sends no key.
+    let raise = crate::glass_window::raise_foreground_keyed(hwnd(p.foreground_to), true, RETRY_KEY);
     let mut way = raise.way;
     let mut detail = raise.describe();
     if way == Way::Failed {

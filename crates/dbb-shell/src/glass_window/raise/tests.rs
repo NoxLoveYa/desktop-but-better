@@ -141,7 +141,6 @@ fn the_description_names_every_step() {
         way: Way::AttachedTarget,
         before: front,
         front_cloaked_shell: false,
-        unlock: None,
         plain_error: Some(5),
         menu: Some(MenuMode {
             menu: true,
@@ -156,7 +155,7 @@ fn the_description_names_every_step() {
         after: Front::default(),
     };
     let s = raise.describe();
-    assert!(s.contains("fg after mask: refused"), "{s}");
+    assert!(s.contains("mask key: sent, fg after mask: refused"), "{s}");
     assert!(
         !Raise {
             after_mask: None,
@@ -176,7 +175,7 @@ fn the_description_names_every_step() {
 }
 
 #[test]
-fn the_description_names_the_unlock_and_a_closed_shell_window_in_front() {
+fn the_description_names_a_closed_shell_window_in_front() {
     let raise = Raise {
         way: Way::Failed,
         before: Front {
@@ -186,7 +185,6 @@ fn the_description_names_the_unlock_and_a_closed_shell_window_in_front() {
             ours: false,
         },
         front_cloaked_shell: false,
-        unlock: None,
         plain_error: Some(0),
         menu: None,
         attempts: Vec::new(),
@@ -202,26 +200,16 @@ fn the_description_names_the_unlock_and_a_closed_shell_window_in_front() {
         !quiet.contains("unlock") && !quiet.contains("cloaked"),
         "{quiet}"
     );
-    let ok = Raise {
+    let closed = Raise {
         front_cloaked_shell: true,
-        unlock: Some(Ok(())),
-        ..raise.clone()
-    }
-    .describe();
-    assert!(
-        ok.contains("front is a closed shell window (cloaked)"),
-        "{ok}"
-    );
-    assert!(ok.contains("; unlock: ok; plain refused"), "{ok}");
-    let refused = Raise {
-        unlock: Some(Err(5)),
         ..raise
     }
     .describe();
     assert!(
-        refused.contains("; unlock: refused(5); plain refused"),
-        "{refused}"
+        closed.contains("front is a closed shell window (cloaked); plain refused"),
+        "{closed}"
     );
+    assert!(!closed.contains("unlock"), "{closed}");
 }
 
 #[test]
@@ -241,6 +229,26 @@ fn over_a_fullscreen_app_the_mask_key_comes_before_every_attach() {
 }
 
 #[test]
+fn the_dock_key_is_sent_only_over_a_fullscreen_app_of_another_process() {
+    use crate::apps::focus::dock_key;
+    let left = dock_key(true).map_or(0, |k| k.left);
+    assert_eq!(rungs(left, true, false, Vec::new()), [Rung::MaskKey]);
+    assert!(
+        rungs(left, false, false, Vec::new()).is_empty(),
+        "no fullscreen app in front"
+    );
+    assert!(
+        rungs(left, true, true, Vec::new()).is_empty(),
+        "our own window in front"
+    );
+    let off = dock_key(false).map_or(0, |k| k.left);
+    assert!(
+        rungs(off, true, false, Vec::new()).is_empty(),
+        "the setting is off"
+    );
+}
+
+#[test]
 fn no_key_without_a_pair_left_a_fullscreen_front_of_another_process_or_a_plain_front() {
     let attach = vec![Join::Front(7), Join::Target(9)];
     let joins = [Rung::Attach(Join::Front(7)), Rung::Attach(Join::Target(9))];
@@ -252,7 +260,7 @@ fn no_key_without_a_pair_left_a_fullscreen_front_of_another_process_or_a_plain_f
     assert_eq!(
         rungs(2, false, false, attach.clone()),
         joins,
-        "no fullscreen app in front: the dock click's case too"
+        "no fullscreen app in front: no key, whoever offers it"
     );
     assert_eq!(
         rungs(2, true, true, attach),
