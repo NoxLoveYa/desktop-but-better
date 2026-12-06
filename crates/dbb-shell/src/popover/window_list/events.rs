@@ -26,8 +26,12 @@ impl WindowList {
     pub(super) fn on_event(&mut self, event: Event) -> Reply {
         match event {
             Event::MouseMove { x, y } => self.moved(x, y),
-            Event::MouseDown { x, y, primary } => self.press(x, y, primary.then_some(Button::Primary)),
-            Event::MouseUp { x, y, primary } => self.released(x, y, primary.then_some(Button::Primary)),
+            Event::MouseDown { x, y, primary } => {
+                self.press(x, y, primary.then_some(Button::Primary))
+            }
+            Event::MouseUp { x, y, primary } => {
+                self.released(x, y, primary.then_some(Button::Primary))
+            }
             Event::MiddleDown { x, y } => self.press(x, y, Some(Button::Middle)),
             Event::MiddleUp { x, y } => self.released(x, y, Some(Button::Middle)),
             Event::Wheel { delta, .. } => self.wheel(delta),

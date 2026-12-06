@@ -239,7 +239,10 @@ impl Model {
         let mut groups: HashMap<&AppId, Vec<WindowInfo>> = HashMap::new();
         for h in &self.mru {
             if let Some(w) = self.wins.get(h) {
-                groups.entry(&w.id).or_default().push(self.window_info(*h, w));
+                groups
+                    .entry(&w.id)
+                    .or_default()
+                    .push(self.window_info(*h, w));
             }
         }
         let mut out: Vec<(u64, AppInfo)> = self

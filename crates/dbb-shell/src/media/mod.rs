@@ -31,9 +31,7 @@ pub mod select;
 pub mod source;
 pub mod timeline;
 
-pub use dbb_win::media::{
-    Command, Controls, Session, State, Status,
-};
+pub use dbb_win::media::{Command, Controls, Session, State, Status};
 pub use select::View;
 pub use source::{Open, RunningApp, Source};
 

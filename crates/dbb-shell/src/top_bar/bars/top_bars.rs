@@ -12,8 +12,7 @@ use super::present::present;
 use super::{
     select, BarState, FrontView, Gdi, Geometry, GlyphPx, Reading, TopBars, WallpaperRead,
     TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WALLPAPER_CHANGED, WALLPAPER_READ,
-    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME,
-    WM_APP_WALLPAPER,
+    WALLPAPER_RESULT, WALLPAPER_RETRY_MS, WM_APP_CLOCK, WM_APP_TRAY_FRAME, WM_APP_WALLPAPER,
 };
 use crate::appbar::Placed;
 use crate::apps::Model;

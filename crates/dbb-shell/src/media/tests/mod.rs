@@ -64,10 +64,7 @@ fn the_worker_is_told_the_shown_session_once_per_change() {
     let again = m.update(s, 200);
     assert!(!again.update.changed, "the same state changes nothing");
     assert_eq!(again.shown, None, "and the worker is not told again");
-    let other = m.update(
-        state(vec![playing(1, 10), playing(2, 50)], None),
-        300,
-    );
+    let other = m.update(state(vec![playing(1, 10), playing(2, 50)], None), 300);
     assert!(other.update.changed);
     assert_eq!(other.shown, Some(Some(2)));
 }

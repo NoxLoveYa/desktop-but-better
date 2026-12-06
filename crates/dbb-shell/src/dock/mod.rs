@@ -77,7 +77,9 @@ pub mod wm {
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`. Nor is the icon
     /// worker's `apps::icons::WM_APP_ICONS`: the app pumps the shared cache and tells every user (`App::on_icons`).
     pub fn owns(msg: u32) -> bool {
-        (FRAME..=POPUP_CLOSED).contains(&msg) && msg != INPUT && msg != crate::apps::icons::WM_APP_ICONS
+        (FRAME..=POPUP_CLOSED).contains(&msg)
+            && msg != INPUT
+            && msg != crate::apps::icons::WM_APP_ICONS
     }
 }
 

@@ -10,8 +10,6 @@ use windows::Win32::{
 
 use super::window_exists;
 use crate::apps::icons::IconCache;
-use std::cell::RefCell;
-use std::rc::Rc;
 use crate::apps::pending;
 use crate::apps::{AppId, AppInfo};
 use crate::dock::dodge;
@@ -19,6 +17,8 @@ use crate::dock::items::{self, Slot};
 use crate::dock::layout::{self};
 use crate::dock::{wm, Geometry};
 use crate::monitors::MonitorDesc;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The hovered icon's label.
 pub(super) struct Label {

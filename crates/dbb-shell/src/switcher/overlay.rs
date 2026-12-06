@@ -30,9 +30,7 @@ use crate::apps::{focus::Entitlement, icons::IconCache, launch::Target, Hwnd, Sw
 use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, px, Hc};
 use crate::popup::{self, CloseReason, Content, Event, Plan, Reply, TimerRequest};
-use crate::window_cards::{
-    layout, CardPainter, CardsLayout, Limits, Mode, Pointer, Slots, Thumbs,
-};
+use crate::window_cards::{layout, CardPainter, CardsLayout, Limits, Mode, Pointer, Slots, Thumbs};
 
 /// How long the glass stays hidden after the first Tab [U: tune against Windows' feel].
 pub const SHOW_DELAY_MS: u32 = 120;

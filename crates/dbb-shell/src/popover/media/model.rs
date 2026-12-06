@@ -1,7 +1,6 @@
 //! What the popover reads from the media model and what it does to it, behind one small interface so the tests can stand
 //! in for the system (`Hooks`).
 
-
 use super::rules::Clock;
 use crate::apps::click::ClickAction;
 use crate::apps::focus::{self, Entitlement, Way};
@@ -137,4 +136,3 @@ fn now_live() -> Clock {
         utc: dbb_win::media::filetime_now(),
     }
 }
-

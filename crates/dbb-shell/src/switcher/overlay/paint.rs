@@ -83,4 +83,3 @@ fn icon_for(
         .as_ref()?;
     icons.borrow_mut().get(target, px)
 }
-

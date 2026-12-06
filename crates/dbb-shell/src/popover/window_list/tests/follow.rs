@@ -128,7 +128,13 @@ fn a_list_that_another_list_replaced_leaves_the_new_one_open_when_it_closes() {
     new.open = snapshot::set_open(Some(AppId::Path("c:\\b.exe".into())));
     old.closed(CloseReason::Dismissed);
     assert!(
-        snapshot::update_with(|id| Some(AppInfo { id: id.clone(), ..app(&[1, 2]) }), || {}),
+        snapshot::update_with(
+            |id| Some(AppInfo {
+                id: id.clone(),
+                ..app(&[1, 2])
+            }),
+            || {}
+        ),
         "the new list still follows its app"
     );
     assert!(new.external_changed().redraw, "it takes the update");

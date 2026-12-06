@@ -148,7 +148,10 @@ fn placed(x: i32, minimized: bool) -> Placed {
 
 #[test]
 fn a_paint_that_changes_nothing_asks_dwm_nothing() {
-    assert_eq!(work(Some(placed(5, false)), placed(5, false)), Work::Nothing);
+    assert_eq!(
+        work(Some(placed(5, false)), placed(5, false)),
+        Work::Nothing
+    );
 }
 
 #[test]

@@ -175,7 +175,6 @@ impl Cache {
     fn forget_px(&mut self, gone: &[u32]) {
         self.map.retain(|k, _| !gone.contains(&k.px));
     }
-
 }
 
 struct Job {
@@ -489,7 +488,6 @@ impl IconCache {
     pub fn forget_px(&mut self, gone: &[u32]) {
         self.cache.forget_px(gone);
     }
-
 }
 
 thread_local! {

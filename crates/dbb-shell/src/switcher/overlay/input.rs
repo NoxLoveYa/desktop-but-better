@@ -13,8 +13,12 @@ impl Overlay {
             Event::AltUp => self.apply(Input::Commit),
             Event::Timer => self.apply(Input::Timer),
             Event::MouseMove { x, y } => self.point(x, y),
-            Event::MouseDown { x, y, primary } => self.press(x, y, primary.then_some(Button::Primary)),
-            Event::MouseUp { x, y, primary } => self.release(x, y, primary.then_some(Button::Primary)),
+            Event::MouseDown { x, y, primary } => {
+                self.press(x, y, primary.then_some(Button::Primary))
+            }
+            Event::MouseUp { x, y, primary } => {
+                self.release(x, y, primary.then_some(Button::Primary))
+            }
             Event::MiddleDown { x, y } => self.press(x, y, Some(Button::Middle)),
             Event::MiddleUp { x, y } => self.release(x, y, Some(Button::Middle)),
             Event::Wheel { delta, .. } => self.wheel(delta),

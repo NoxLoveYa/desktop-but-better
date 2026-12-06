@@ -232,8 +232,16 @@ fn the_move_a_window_causes_under_a_still_cursor_selects_nothing() {
     let (x, y) = centre_of(&o, 3);
     o.rest = Some((x, y));
     assert_eq!(o.event(Event::MouseMove { x, y }), Reply::IDLE);
-    assert_eq!(o.session.selected(), 1, "the selection stays on the first Tab's");
-    assert_eq!(o.event(Event::MouseMove { x, y }), Reply::IDLE, "still the same point");
+    assert_eq!(
+        o.session.selected(),
+        1,
+        "the selection stays on the first Tab's"
+    );
+    assert_eq!(
+        o.event(Event::MouseMove { x, y }),
+        Reply::IDLE,
+        "still the same point"
+    );
     // The first real move ends the rule, even a move to the same card.
     assert!(o.event(Event::MouseMove { x: x + 1, y }).redraw);
     assert_eq!(o.session.selected(), 3);

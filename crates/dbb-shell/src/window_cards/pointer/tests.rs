@@ -12,7 +12,11 @@ fn a_release_on_the_card_of_the_press_picks_it() {
         p.release(hit(2, false), Button::Primary),
         Some(Click::Pick(2))
     );
-    assert_eq!(p.release(hit(2, false), Button::Primary), None, "taken once");
+    assert_eq!(
+        p.release(hit(2, false), Button::Primary),
+        None,
+        "taken once"
+    );
 }
 
 #[test]
@@ -22,9 +26,17 @@ fn a_release_elsewhere_is_no_click() {
     assert_eq!(p.release(hit(3, false), Button::Primary), None);
     p.press(hit(2, false), Button::Primary);
     assert_eq!(p.release(None, Button::Primary), None);
-    assert_eq!(p.release(hit(2, false), Button::Primary), None, "the press was spent");
+    assert_eq!(
+        p.release(hit(2, false), Button::Primary),
+        None,
+        "the press was spent"
+    );
     p.press(None, Button::Primary);
-    assert_eq!(p.release(hit(2, false), Button::Primary), None, "a press outside the cards");
+    assert_eq!(
+        p.release(hit(2, false), Button::Primary),
+        None,
+        "a press outside the cards"
+    );
 }
 
 #[test]
@@ -50,7 +62,11 @@ fn the_middle_button_closes_the_card_it_went_down_on() {
         Some(Click::Close(4))
     );
     p.press(hit(4, false), Button::Middle);
-    assert_eq!(p.release(hit(4, false), Button::Primary), None, "another button");
+    assert_eq!(
+        p.release(hit(4, false), Button::Primary),
+        None,
+        "another button"
+    );
     p.press(hit(4, false), Button::Primary);
     assert_eq!(p.release(hit(4, false), Button::Middle), None);
 }
@@ -72,7 +88,11 @@ fn the_wheel_scrolls_a_row_a_notch_and_keeps_the_parts() {
     assert_eq!(p.scroll_rows(-40), 0);
     assert_eq!(p.scroll_rows(-40), 0);
     assert_eq!(p.scroll_rows(-40), 1);
-    assert_eq!(p.scroll_rows(30), 0, "the other way takes back what was left");
+    assert_eq!(
+        p.scroll_rows(30),
+        0,
+        "the other way takes back what was left"
+    );
     assert_eq!(p.scroll_rows(-NOTCH * 3), 2);
     assert_eq!(p.scroll_rows(-30), 1, "the 90 left and 30 more");
     assert_eq!(p.scroll_rows(0), 0);

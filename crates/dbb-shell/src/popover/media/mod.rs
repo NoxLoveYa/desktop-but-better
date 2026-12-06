@@ -117,7 +117,7 @@ impl Media {
             hidden: false,
             armed: false,
             pics: Vec::new(),
-                hooks,
+            hooks,
         }
     }
 

@@ -138,7 +138,6 @@ impl SwitchState {
     pub(super) fn stop(&mut self) {
         self.hook.stop();
     }
-
 }
 
 /// The `HMONITOR` of the foreground window, `None` when there is none.
