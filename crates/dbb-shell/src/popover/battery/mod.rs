@@ -12,7 +12,7 @@
 //! Enter or Space presses it, Escape closes. The boxes ([`Layout`]) and the answers to input are pure and unit-tested; the
 //! state and the opener of the settings page are injected.
 
-use dbb_glass::{Alpha, Fill, RectF};
+use dbb_glass::{Alpha, RectF};
 use dbb_win::{
     backdrop::Rect,
     glyph::{self, Glyph},
@@ -21,8 +21,8 @@ use dbb_win::{
 };
 
 use super::{
-    measure, pin::Pinnable, pin_box, pin_room, plan as plan_of, put_text, IRect, Measurer, VK_DOWN,
-    VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP, Z_ICON, Z_PLATE,
+    measure, pin::Pinnable, plan as plan_of, IRect, Measurer, VK_DOWN, VK_ESCAPE, VK_RETURN,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use crate::battery::{detail, glyph_for, mode_label, saver_label, title};
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
@@ -44,83 +44,10 @@ const CONN_H: i32 = 46;
 const CONN_ICON: i32 = 26;
 const CONN_GAP: i32 = 10;
 
-/// The widths (device pixels) the layout needs from the text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Widths {
-    /// The wider of the two lines of the level block.
-    pub connection: i32,
-    /// "Power mode" and "Energy saver".
-    pub label: i32,
-    /// The widest value: the mode's name, "On", "Off".
-    pub value: i32,
-    /// "Power settings…".
-    pub action: i32,
-}
+mod layout;
+mod paint;
 
-/// Where everything is, in glass pixels.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
-    pub w: i32,
-    pub h: i32,
-    pub connection: IRect,
-    pub separators: [IRect; 2],
-    /// `None` until the system told the power mode.
-    pub mode: Option<IRect>,
-    pub saver: IRect,
-    pub settings: IRect,
-    /// The pin button, at the right end of the level block.
-    pub pin: IRect,
-}
-
-impl Layout {
-    /// `mode`: the power mode is known, so its row is made.
-    pub fn new(dpi: u32, widths: Widths, mode: bool) -> Self {
-        let (pad, inset) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi));
-        let sides = 2 * (pad + inset);
-        let conn_min =
-            sides + px(CONN_ICON, dpi) + px(CONN_GAP, dpi) + widths.connection + pin_room(dpi);
-        let info_min = sides + widths.label + px(style::HINT_GAP, dpi) + widths.value;
-        let action_min = sides + widths.action;
-        let w = px(MIN_W, dpi)
-            .max(conn_min)
-            .max(info_min)
-            .max(action_min)
-            .min(px(MAX_W, dpi).max(px(MIN_W, dpi)));
-
-        let mut y = pad;
-        let mut next = |h: i32| {
-            let r = IRect {
-                x: pad,
-                y,
-                w: w - 2 * pad,
-                h,
-            };
-            y += h;
-            r
-        };
-        let connection = next(px(CONN_H, dpi));
-        let sep1 = next(px(style::SEPARATOR_H, dpi));
-        let mode = mode.then(|| next(px(style::ROW_H, dpi)));
-        let saver = next(px(style::ROW_H, dpi));
-        let sep2 = next(px(style::SEPARATOR_H, dpi));
-        let settings = next(px(style::ROW_H, dpi));
-        Self {
-            w,
-            h: y + pad,
-            connection,
-            separators: [sep1, sep2],
-            mode,
-            saver,
-            settings,
-            pin: pin_box(connection, dpi),
-        }
-    }
-
-    /// Whether a point of the glass is on the one control, the settings row.
-    pub fn on_settings(&self, x: i32, y: i32) -> bool {
-        self.settings.contains(x, y)
-    }
-}
+pub use layout::{Layout, Widths};
 
 // Slots of the window's content model.
 const QUAD_PLATE: usize = 0;
@@ -318,155 +245,11 @@ impl Content for Battery {
         let origin = [glass.x, glass.y];
         win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
         self.set_glyphs(win);
-        let l = &self.layout;
-        let measure = self.measure;
-        let (label, hint) = styles(dpi);
-        let inset = px(style::ROW_PAD_X, dpi) as f32;
-        let solid =
-            |z: i32, rect: RectF, radius: f32, fill: [f32; 4], image: Option<usize>| QuadSpec {
-                z,
-                rect,
-                radius,
-                fill: Fill::Solid(fill),
-                image,
-                opacity: 1.0,
-            };
-
-        // The plate under the settings row while it is hovered (or, without a hover, focused), stronger while the button
-        // is down on it.
-        let plated = self.hover || self.focus;
-        if plated {
-            win.set_quad(
-                QUAD_PLATE,
-                solid(
-                    Z_PLATE,
-                    l.settings.shifted(origin),
-                    px(style::ROW_RADIUS, dpi) as f32,
-                    pal.plate_of(self.pressed),
-                    None,
-                ),
-            );
-        } else {
-            win.clear_quad(QUAD_PLATE);
-        }
-
-        // The level: the battery, the percentage and the state.
-        let room = (l.w - 2 * (px(style::PAD, dpi) + px(style::ROW_PAD_X, dpi))).max(1) as u32;
-        let c = l.connection;
-        let icon = px(CONN_ICON, dpi) as f32;
-        if glyph_for(&self.state).is_some() {
-            let rect = RectF {
-                x: origin[0] + c.x as f32 + inset,
-                y: origin[1] + c.y as f32 + (c.h as f32 - icon) / 2.0,
-                w: icon,
-                h: icon,
-            };
-            win.set_quad(
-                QUAD_ICON,
-                solid(Z_ICON, rect, 0.0, pal.text, Some(IMAGE_ICON)),
-            );
-        } else {
-            win.clear_quad(QUAD_ICON);
-        }
-        let text_x = c.x as f32 + inset + icon + px(CONN_GAP, dpi) as f32;
-        let text_room =
-            (room as f32 - icon - px(CONN_GAP, dpi) as f32 - pin_room(dpi) as f32).max(1.0) as u32;
-        let (label_h, hint_h) = (measure("0", &label).1, measure("0", &hint).1);
-        let top = c.y as f32 + (c.h as f32 - (label_h + hint_h) as f32) / 2.0;
-        put_text(
-            win,
-            TEXT_TITLE,
-            &title(&self.state),
-            label.with_max_width(text_room),
-            [origin[0] + text_x, origin[1] + top],
-            pal.text,
-        );
-        put_text(
-            win,
-            TEXT_DETAIL,
-            &detail(&self.state),
-            hint.with_max_width(text_room),
-            [origin[0] + text_x, origin[1] + top + label_h as f32],
-            pal.dim,
-        );
-
-        // The separators.
-        for (i, sep) in l.separators.iter().enumerate() {
-            let line = IRect {
-                x: sep.x + inset as i32,
-                y: sep.y + sep.h / 2,
-                w: sep.w - 2 * inset as i32,
-                h: px(1, dpi).max(1),
-            };
-            win.set_quad(
-                QUAD_SEP + i,
-                solid(
-                    super::Z_MARK,
-                    line.shifted(origin),
-                    0.0,
-                    pal.separator,
-                    None,
-                ),
-            );
-        }
-
-        // The two read-only rows: the label on the left, the value dim on the right.
-        let row_h = measure("0", &label).1;
-        let at = |r: IRect| origin[1] + r.y as f32 + (r.h - row_h) as f32 / 2.0;
-        let info = |win: &mut GlassWindow,
-                    row: Option<IRect>,
-                    (label_slot, value_slot): (usize, usize),
-                    name: &str,
-                    value: &str| match row {
-            Some(r) => {
-                put_text(
-                    win,
-                    label_slot,
-                    name,
-                    label,
-                    [origin[0] + r.x as f32 + inset, at(r)],
-                    pal.text,
-                );
-                let value_w = measure(value, &label).0 as f32;
-                put_text(
-                    win,
-                    value_slot,
-                    value,
-                    label,
-                    [origin[0] + (r.x + r.w) as f32 - inset - value_w, at(r)],
-                    pal.dim,
-                );
-            }
-            None => {
-                put_text(win, label_slot, "", label, [0.0; 2], pal.dim);
-                put_text(win, value_slot, "", label, [0.0; 2], pal.dim);
-            }
-        };
-        info(
-            win,
-            l.mode,
-            (TEXT_MODE_LABEL, TEXT_MODE_VALUE),
-            MODE_LABEL,
-            mode_text(&self.state).unwrap_or(""),
-        );
-        info(
-            win,
-            Some(l.saver),
-            (TEXT_SAVER_LABEL, TEXT_SAVER_VALUE),
-            SAVER_LABEL,
-            saver_label(self.state.energy_saver),
-        );
-
-        // The settings row.
-        let ink = if plated { pal.plate_text } else { pal.text };
-        put_text(
-            win,
-            TEXT_SETTINGS,
-            SETTINGS_LABEL,
-            label.with_max_width(room),
-            [origin[0] + l.settings.x as f32 + inset, at(l.settings)],
-            ink,
-        );
+        let plated = self.paint_plate(win, origin, &pal);
+        self.paint_level(win, origin, &pal);
+        self.paint_separators(win, origin, &pal);
+        self.paint_info(win, origin, &pal);
+        self.paint_settings(win, origin, &pal, plated);
     }
 
     fn event(&mut self, event: Event) -> Reply {
