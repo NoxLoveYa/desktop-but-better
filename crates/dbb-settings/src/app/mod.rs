@@ -141,6 +141,8 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 struct Running {
+    /// Which app this is: it picks the palette (and so the skin of the plates).
+    flavor: Flavor,
     window: Arc<Window>,
     gfx: Gfx,
     ctx: egui::Context,

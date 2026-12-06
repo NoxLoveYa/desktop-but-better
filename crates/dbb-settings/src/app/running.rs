@@ -48,7 +48,7 @@ impl Running {
             gfx.set_tint(true);
         }
 
-        let (ctx, state, renderer) = create_egui(&window, &gfx, dark);
+        let (ctx, state, renderer) = create_egui(&window, &gfx, flavor, dark);
 
         let env = Env {
             logs_dir: dbb_config::settings_dir().map(|d| d.join("logs")),
@@ -61,6 +61,7 @@ impl Running {
         let desktop_watch = watch_desktop(proxy);
         window.request_redraw();
         let mut me = Self {
+            flavor,
             window,
             gfx,
             ctx,
@@ -280,7 +281,7 @@ impl Running {
             return;
         }
         self.repaint_at = None;
-        let pal = theme::palette(self.applied.0);
+        let pal = theme::palette_for(self.flavor, self.applied.0);
         let preview = self.update_preview([size.width, size.height]);
         let raw = self.state.take_egui_input(&self.window);
         let mut actions = Vec::new();
@@ -411,10 +412,11 @@ fn start_position(secondary: bool) -> Option<PhysicalPosition<i32>> {
 fn create_egui(
     window: &Window,
     gfx: &Gfx,
+    flavor: Flavor,
     dark: bool,
 ) -> (egui::Context, egui_winit::State, egui_wgpu::Renderer) {
     let ctx = egui::Context::default();
-    theme::install(&ctx);
+    theme::install(&ctx, flavor);
     ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {

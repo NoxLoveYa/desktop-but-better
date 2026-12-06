@@ -7,8 +7,9 @@ use crate::presets::{
 use dbb_config::preset::MAX_NAME_CHARS;
 use egui::{Align, Key, Layout, Margin, RichText, ScrollArea, Ui};
 
+use super::skin::Role;
 use super::theme::{self, Palette};
-use super::widgets::{action_button, card, pill_button, row_frame, RowSpec, HINT_SIZE};
+use super::widgets::{action_button, card, card_with, pill_button, row_frame, RowSpec, HINT_SIZE};
 use super::{Action, UiState, View};
 
 /// Height of one line of the change list.
@@ -291,7 +292,7 @@ fn delete_row(
 /// The card that replaces the top of the page after a paste. Returns false once it is closed.
 fn preview_card(ui: &mut Ui, pal: &Palette, prev: &Preview, out: &mut Vec<Action>) -> bool {
     let mut keep = true;
-    card(ui, pal, &prev.title(), |ui| {
+    card_with(ui, pal, &prev.title(), Role::Hero, |ui| {
         ui.add_space(8.0);
         ui.label(RichText::new(prev.summary()).font(theme::semibold(12.5)));
         ui.add_space(4.0);
