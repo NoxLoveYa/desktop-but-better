@@ -20,6 +20,7 @@ fn facts() -> Facts {
         front_is_target: false,
         popup: None,
         click_is_last_input: true,
+        click: true,
         target_hung: false,
     }
 }
@@ -41,8 +42,27 @@ fn a_background_window_is_granted_then_raised_without_a_restore() {
             restore: false,
             attach: true,
             grant: true,
+            unlock: true,
         })
     );
+}
+
+#[test]
+fn the_unlock_step_is_only_for_a_click_that_is_still_the_last_input() {
+    assert!(plan(&facts()).unwrap().unlock);
+    // A held foreground (window list, switcher) has no lock to undo.
+    let held = Facts {
+        click: false,
+        ..facts()
+    };
+    let p = plan(&held).unwrap();
+    assert!(!p.unlock && p.grant && p.attach);
+    // Other input since the click: not ours to unlock for.
+    let other_input = Facts {
+        click_is_last_input: false,
+        ..facts()
+    };
+    assert!(!plan(&other_input).unwrap().unlock);
 }
 
 #[test]

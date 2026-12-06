@@ -12,8 +12,9 @@ use windows::Win32::{
 };
 
 use super::start_gate::{self, Act, Gate};
-use crate::apps::launch::Target;
-use crate::apps::AppInfo;
+use crate::apps::focus::Entitlement;
+use crate::apps::launch::{self, Target};
+use crate::apps::{AppInfo, Hwnd};
 use crate::menus::{self, Pending};
 use crate::msgs;
 use crate::popup;
@@ -57,9 +58,31 @@ fn popup_anchor(request: &Request) -> popup::Anchor {
     }
 }
 
+/// What waits for the Start menu to leave the foreground: a dock menu, or the activation of a dock click (an open Start
+/// holds the foreground, and the raise it would make is refused while it does).
+#[derive(Clone, Debug)]
+enum Held {
+    Menu(Pending),
+    Activate {
+        hwnd: Hwnd,
+        /// The click that entitles the activation, kept from the click itself: the foreground event that releases it is not
+        /// the user's input.
+        click: Entitlement,
+    },
+}
+
 thread_local! {
     /// The request that waits for the Start menu to leave the foreground (`start_gate`). UI thread only.
-    static GATE: RefCell<Gate<Pending>> = RefCell::new(Gate::default());
+    static GATE: RefCell<Gate<Held>> = RefCell::new(Gate::default());
+}
+
+/// A left click on a dock icon activates `hwnd` (`apps::launch::activate_entitled`). With an **open** Start in front it
+/// would be refused, so Start is closed first and the activation runs when it has left the foreground, as for a menu
+/// ([`request`]: the same gate, the same 300 ms timer). A closed (cloaked) Start does not wait: the raise unlocks the
+/// foreground and goes on. Call it inside the click's handler.
+pub fn activate(hwnd: Hwnd, monitor: Rect) {
+    let click = Entitlement::click_now();
+    hold(Held::Activate { hwnd, click }, monitor);
 }
 
 /// Raises `request`: the menu opens on the app's next turn of the loop (`crate::menus`). When Start is the foreground
@@ -80,19 +103,24 @@ pub fn request(request: Request, monitor: Rect) {
         },
         Request::Empty { .. } => Pending::DockEmpty { anchor },
     };
+    hold(Held::Menu(pending), monitor);
+}
+
+/// The gate of `held`: it goes at once, or waits for an open Start to be closed.
+fn hold(held: Held, monitor: Rect) {
     let start_front = crate::top_bar::start_is_front();
-    match GATE.with(|g| g.borrow_mut().request(pending, start_front)) {
-        Act::Open(p) => {
+    match GATE.with(|g| g.borrow_mut().request(held, start_front)) {
+        Act::Open(h) => {
             kill_timer();
-            menus::submit(p);
+            release(h);
         }
         Act::CloseAndWait => {
-            log::debug!("dock menu: Start is open: closing it first");
+            log::debug!("dock request: Start is open: closing it first");
             if crate::top_bar::close_start(Some(monitor)) {
                 set_timer(start_gate::WAIT_MS);
             } else {
-                // No taskbar window to post to: the menu opens now, behind Start as it did before.
-                log::debug!("dock menu: Start could not be closed: opening the menu anyway");
+                // No taskbar window to post to: it goes now, behind Start as it did before.
+                log::debug!("dock request: Start could not be closed: going on anyway");
                 on_timer();
             }
         }
@@ -100,22 +128,30 @@ pub fn request(request: Request, monitor: Rect) {
     }
 }
 
-/// The foreground changed (`WM_APP_FOREGROUND`): a menu that waited for Start opens once Start left the foreground.
-pub fn on_foreground(start_front: bool) {
-    if let Some(p) = GATE.with(|g| g.borrow_mut().foreground(start_front)) {
-        kill_timer();
-        menus::submit(p);
+/// Does what was held: the menu opens, the window is activated.
+fn release(held: Held) {
+    match held {
+        Held::Menu(p) => menus::submit(p),
+        Held::Activate { hwnd, click } => {
+            launch::activate_entitled(launch::Source::DockClick, hwnd, click)
+        }
     }
 }
 
-/// The wait for Start ran out (`msgs::TIMER_MENU_START`): the waiting menu opens anyway.
+/// The foreground changed (`WM_APP_FOREGROUND`): a request that waited for Start goes once Start left the foreground.
+pub fn on_foreground(start_front: bool) {
+    if let Some(h) = GATE.with(|g| g.borrow_mut().foreground(start_front)) {
+        kill_timer();
+        release(h);
+    }
+}
+
+/// The wait for Start ran out (`msgs::TIMER_MENU_START`): the waiting request goes anyway.
 pub fn on_timer() {
     kill_timer();
-    if let Some(p) = GATE.with(|g| g.borrow_mut().timeout()) {
-        log::debug!(
-            "dock menu: Start did not leave the foreground in time: opening the menu anyway"
-        );
-        menus::submit(p);
+    if let Some(h) = GATE.with(|g| g.borrow_mut().timeout()) {
+        log::debug!("dock request: Start did not leave the foreground in time: going on anyway");
+        release(h);
     }
 }
 

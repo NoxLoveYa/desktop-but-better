@@ -7,6 +7,10 @@
 //!   `SC_TASKLIST` post, which toggles it), then opens the menu once Start has left the foreground. That is event driven:
 //!   the foreground hook's `WM_APP_FOREGROUND` releases the menu; a one-shot timer ([`WAIT_MS`]) opens it anyway when
 //!   the event does not come.
+//! * A left click on an icon that activates a window waits the same way (`dock::menus::activate`): an open Start holds
+//!   the foreground and would refuse the raise.
+//! * Only an **open** Start counts: a Start host that is closed and cloaked (Windows leaves it as the foreground window
+//!   when the game it came from does not take the focus back) neither waits a click nor hides a label.
 //! * The hover label is not shown while Start is open; a label that is shown goes when Start opens and comes back for
 //!   the icon under the cursor when Start closes.
 //!

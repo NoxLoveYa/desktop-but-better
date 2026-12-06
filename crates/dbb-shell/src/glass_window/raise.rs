@@ -4,6 +4,8 @@
 //! Windows only lets a process take the foreground when it received the last input event, or already is the foreground
 //! process, or the foreground process is not in menu mode and the lock is not held, among others. The order of the steps:
 //!
+//! 0. for a click only (we just received the input): `LockSetForegroundWindow(LSFW_UNLOCK)`, which enables calls to
+//!    `SetForegroundWindow` again when the foreground process left the lock set (a closed Start); the result is logged;
 //! 1. the plain `SetForegroundWindow`, made at once;
 //! 2. when it is refused over a fullscreen app of another process and the Alt+Tab switcher offers its [`MaskKey`] (opt-in,
 //!    `switcher.in_fullscreen`): one unassigned key (never Alt), then the plain call once more;
@@ -23,8 +25,8 @@ use windows::Win32::{
     System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
     UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-        IsHungAppWindow, SetForegroundWindow, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE,
-        GUI_SYSTEMMENUMODE,
+        IsHungAppWindow, LockSetForegroundWindow, SetForegroundWindow, GUITHREADINFO,
+        GUI_INMENUMODE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, LSFW_UNLOCK,
     },
 };
 
@@ -248,6 +250,12 @@ pub struct Raise {
     pub way: Way,
     /// The foreground before the first call.
     pub before: Front,
+    /// The foreground before the first call is a shell surface that is closed (cloaked): a Start that Windows left as the
+    /// foreground window.
+    pub front_cloaked_shell: bool,
+    /// The `LockSetForegroundWindow(LSFW_UNLOCK)` made before the plain call (a click only): `None` when it was not made,
+    /// else `Err` with the error code of a refusal.
+    pub unlock: Option<Result<(), u32>>,
     /// `GetLastError` after the plain call when it was refused, `None` when it worked.
     pub plain_error: Option<u32>,
     /// The menu state of the foreground thread when the plain call was refused (`None`: not read, or unreadable).
@@ -276,7 +284,16 @@ impl Raise {
                 MenuMode::describe(self.menu)
             ),
         };
-        let mut s = format!("front before {}; {plain}", self.before.describe());
+        let mut s = format!("front before {}", self.before.describe());
+        if self.front_cloaked_shell {
+            s.push_str("; front is a closed shell window (cloaked)");
+        }
+        match self.unlock {
+            None => {}
+            Some(Ok(())) => s.push_str("; unlock: ok"),
+            Some(Err(e)) => s.push_str(&format!("; unlock: refused({e})")),
+        }
+        s.push_str(&format!("; {plain}"));
         if self.attach_denied {
             s.push_str("; attach not allowed (other input since)");
         }
@@ -364,20 +381,31 @@ fn attached_set(h: HWND, other: u32, to_top: bool) -> Outcome {
     }
 }
 
+/// `LockSetForegroundWindow(LSFW_UNLOCK)`: enables calls to `SetForegroundWindow` again after a Start that closed left its
+/// lock in place. The error code of a refusal in `Err`. Only ever called while handling a click of the user's.
+fn unlock_foreground() -> Result<(), u32> {
+    // SAFETY: a plain call with a constant. The code of the Win32 error is the low word of the HRESULT.
+    unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }.map_err(|e| (e.code().0 & 0xFFFF) as u32)
+}
+
 /// Makes `h` the foreground window, and says how. `attach`: the fallback may join another thread's input state.
 pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
-    acquire_keyed(h, attach, None)
+    acquire_keyed(h, attach, None, false)
 }
 
 /// [`acquire`] with the switcher's one injected key (`key`): after a refused plain call, over a fullscreen app of another
 /// process, one mask key is sent and the plain call is made once more, before any attach. Needs `attach` (the input that
-/// entitles us is still the last one).
-pub(super) fn acquire_keyed(h: HWND, attach: bool, key: Option<MaskKey>) -> Raise {
+/// entitles us is still the last one). `unlock`: `LSFW_UNLOCK` first, before the plain call (a dock click: we just
+/// received the input; never the switcher's or the retry's).
+pub(super) fn acquire_keyed(h: HWND, attach: bool, key: Option<MaskKey>, unlock: bool) -> Raise {
     let before = Front::read();
+    let unlock = unlock.then(unlock_foreground);
     let (taken, error) = set_foreground(h);
     let mut raise = Raise {
         way: Way::Plain,
         before,
+        front_cloaked_shell: crate::fullscreen::is_cloaked_surface(before.hwnd),
+        unlock,
         plain_error: None,
         menu: None,
         attempts: Vec::new(),
@@ -465,13 +493,14 @@ fn run_rungs(h: HWND, key: Option<MaskKey>, raise: &mut Raise) {
 /// borrow another thread's input state; the caller passes `false` when the user has given input elsewhere since the click
 /// that entitles us (Windows then flashes the taskbar button instead of pulling the app in front of what they type in).
 pub fn raise_foreground(h: HWND, attach: bool) -> Raise {
-    raise_foreground_keyed(h, attach, None)
+    raise_foreground_keyed(h, attach, None, false)
 }
 
 /// [`raise_foreground`] for the Alt+Tab switcher's commit, which may send the one mask key over a fullscreen app
-/// ([`MaskKey`]; `None` for every other caller: the dock click and the window list never inject).
-pub fn raise_foreground_keyed(h: HWND, attach: bool, key: Option<MaskKey>) -> Raise {
-    let raise = acquire_keyed(h, attach, key);
+/// ([`MaskKey`]; `None` for every other caller: the dock click and the window list never inject), and for a click, which
+/// asks for the `LSFW_UNLOCK` first (`unlock`; `apps::focus::Plan::unlock`).
+pub fn raise_foreground_keyed(h: HWND, attach: bool, key: Option<MaskKey>, unlock: bool) -> Raise {
+    let raise = acquire_keyed(h, attach, key, unlock);
     log::debug!(
         "app window {:#x} to the front: {:?} (attach allowed: {attach}): {}",
         h.0 as isize,

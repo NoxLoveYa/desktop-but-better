@@ -74,8 +74,30 @@ pub fn launch_ok(result: isize) -> bool {
     result > SHELL_EXECUTE_OK
 }
 
-/// The foreground window when it is Start (or search, which Start hosts).
-fn start_window() -> Option<HWND> {
+/// What the foreground window is as far as Start goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartFront {
+    /// Not Start's host.
+    No,
+    /// Start's host, on the screen: Start or search is open.
+    Open,
+    /// Start's host, cloaked (`DWMWA_CLOAKED` is not 0): Start was closed, and Windows leaves its window as the foreground
+    /// window when it has nothing to hand the focus back to (a fullscreen game that does not take it). It says nothing: no
+    /// menu has to wait for it, no monitor is "Start's".
+    Closed,
+}
+
+/// Pure: [`StartFront`] from the class and image of the foreground window and its `DWMWA_CLOAKED` state.
+pub fn start_front_of(class: &str, image: &str, cloaked: bool) -> StartFront {
+    match (is_start_host(class, image), cloaked) {
+        (false, _) => StartFront::No,
+        (true, false) => StartFront::Open,
+        (true, true) => StartFront::Closed,
+    }
+}
+
+/// The foreground window when it is Start's host (or search, which Start hosts), and whether it is open or closed.
+fn start_front() -> Option<(HWND, StartFront)> {
     // SAFETY: plain calls; `buf` is a live local slice the class call writes into.
     let (fg, class, image) = unsafe {
         let fg = GetForegroundWindow();
@@ -93,7 +115,13 @@ fn start_window() -> Option<HWND> {
         GetWindowThreadProcessId(fg, Some(&mut pid));
         (fg, class, identity::image_path(pid).unwrap_or_default())
     };
-    is_start_host(&class, &image).then_some(fg)
+    let front = start_front_of(&class, &image, dbb_win::window::is_cloaked(fg));
+    (front != StartFront::No).then_some((fg, front))
+}
+
+/// The foreground window when it is Start or search **on the screen**: a closed (cloaked) Start host is not "Start open".
+fn start_window() -> Option<HWND> {
+    start_front().and_then(|(fg, front)| (front == StartFront::Open).then_some(fg))
 }
 
 /// Whether the foreground window is Start.

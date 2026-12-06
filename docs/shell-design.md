@@ -363,6 +363,16 @@ search (`top_bar::start_monitor`: the host window of `start_is_front`, its monit
 once (`observe(true)`, as always) and the bars drop below it. Other shell surfaces (quick settings, input switcher, tray
 overflow) keep the delay. An exclusive-fullscreen game may minimise on the Win key; that is Windows' behaviour.
 
+**A cloaked shell surface does not count (owner log, 2026-12-06, VALORANT on the primary monitor).** After Start closes
+over a game that does not take the focus back, Windows leaves Start's host window (`SearchHost.exe`, class
+`Windows.UI.Core.CoreWindow`) as the foreground window, closed and cloaked (`DWMWA_CLOAKED` = `DWM_CLOAKED_SHELL`). Such a
+window says nothing about any monitor, like the desktop and the taskbars: `fullscreen::read_focus` gives `Focus::Clear`
+for a shell surface that is cloaked, hidden or minimised (`surface_focus`), and `top_bar::start_window` (so
+`start_is_front`, `start_monitor`, `Reading::start`) is `None` for a cloaked host (`start_front_of`, `StartFront::Closed`).
+The monitor of the game stays fullscreen (no top bar over it), the auto-hiding dock is not held up as "Start open", the
+hover labels are not held back, and a click on the top bar's Windows glyph opens Start instead of reading it as a toggle.
+The cloak event is one of the foreground hooks' triggers, so the state is read again when Start closes.
+
 ---
 
 ## 5. Rendering
@@ -727,7 +737,12 @@ system anyway).
   one-shot timer (`msgs::TIMER_MENU_START`, `start_gate::WAIT_MS` = 300 ms [U: tune on a desktop run]) opens it anyway if
   the event does not come, and also when the post was refused. Then the menu takes the foreground as usual. A second
   right click while waiting replaces the request and posts no second close (the post toggles). Start not in front: the
-  menu opens at once, as before. The dock stays held open (`menu_held`) during the wait.
+  menu opens at once, as before. The dock stays held open (`menu_held`) during the wait. "Start in front" means an
+  **open** Start: a closed, cloaked Start host that is still the foreground window waits nothing.
+- *Left click that activates a window (owner, 2026-12-06).* The same gate holds the click (`dock::menus::activate`, the
+  `Held::Activate` request, the same 300 ms timer): an open Start is closed with the same post and the window is
+  activated, with the click kept as its entitlement, when `WM_APP_FOREGROUND` shows Start left. The unlock step is in
+  `window-switching.md` 2.5 (3b).
 - *Hover labels.* No label is made while Start is open (`start_gate::start_open`, set from the same foreground event, so
   no query per mouse move). A label that is shown goes when Start opens (`DockUi::start_changed`); when Start closes the
   label of the icon under the cursor comes back.
