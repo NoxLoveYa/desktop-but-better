@@ -58,6 +58,17 @@ where
         count,
     });
 
+    submit_frames(gpu, &query_set, stride, &mut encode);
+    let ticks = read_ticks(gpu, &query_set, count);
+    timings_of(gpu, &ticks, passes, stride)
+}
+
+/// What a bench passes to record one frame: the encoder and the timestamp query set with its first slot.
+type EncodeFn<'a> = dyn FnMut(&mut wgpu::CommandEncoder, Option<(&wgpu::QuerySet, u32)>) + 'a;
+
+/// Runs the warm-up frames untimed, then the measured frames writing timestamps at
+/// `frame * stride`.
+fn submit_frames(gpu: &Gpu, query_set: &wgpu::QuerySet, stride: u32, encode: &mut EncodeFn) {
     let mut submit = |ts: Option<(&wgpu::QuerySet, u32)>| {
         let mut enc = gpu
             .device
@@ -73,12 +84,15 @@ where
     }
     gpu.wait();
     for frame in 0..FRAMES {
-        submit(Some((&query_set, frame * stride)));
+        submit(Some((query_set, frame * stride)));
         if frame % 16 == 15 {
             let _ = gpu.device.poll(wgpu::PollType::Poll);
         }
     }
+}
 
+/// Resolves the `count` timestamps of `query_set` and reads them back.
+fn read_ticks(gpu: &Gpu, query_set: &wgpu::QuerySet, count: u32) -> Vec<u64> {
     let bytes = u64::from(count) * 8;
     let resolve = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("resolve"),
@@ -95,7 +109,7 @@ where
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    enc.resolve_query_set(&query_set, 0..count, &resolve, 0);
+    enc.resolve_query_set(query_set, 0..count, &resolve, 0);
     enc.copy_buffer_to_buffer(&resolve, 0, &readback, 0, bytes);
     gpu.queue.submit([enc.finish()]);
     readback.slice(..).map_async(wgpu::MapMode::Read, |r| {
@@ -115,7 +129,11 @@ where
         .collect();
     drop(mapped);
     readback.unmap();
+    ticks
+}
 
+/// Per-pass and per-frame times, in µs, from the raw ticks.
+fn timings_of(gpu: &Gpu, ticks: &[u64], passes: u32, stride: u32) -> Timings {
     let ns_per_tick = f64::from(gpu.queue.get_timestamp_period());
     let micros =
         |from: usize, to: usize| ticks[to].wrapping_sub(ticks[from]) as f64 * ns_per_tick / 1000.0;
