@@ -53,7 +53,14 @@ pub(super) fn watch_process(pid: u32) {
     };
     match registered {
         Ok(()) => {
-            with_state(|s| s.watches.insert(pid, Watch { process, wait }));
+            // `with_state` does nothing when the state is borrowed (a message sent to us) or gone: a watch that was
+            // not stored is ended here, or its wait and the process handle would stay open for good.
+            let mut watch = Some(Watch { process, wait });
+            let replaced =
+                with_state(|s| watch.take().and_then(|w| s.watches.insert(pid, w))).flatten();
+            for w in replaced.into_iter().chain(watch) {
+                end_watch(w, false);
+            }
         }
         Err(e) => {
             log::debug!("tray host: no wait on process {pid}: {e}");
