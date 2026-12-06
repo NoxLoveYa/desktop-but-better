@@ -35,6 +35,30 @@ desktop-but-better is a native Rust shell for Windows (top bar and dock) with a 
 - Use `cargo check` for quick checks.
 - Never use `--release` for iteration.
 
+### Code size (every change, owner 2026-12-06)
+
+Keep the code split as you write it; nobody runs a split pass after you. Every agent that writes or changes Rust code in
+`crates/` or `tools/` keeps these limits in the files it touches, in the same commit:
+
+- **Files: at most 500 non-blank lines**, tests included. Aim for about 400 so the next change fits. A file your change
+  pushes past 500 is split by you, before you commit: move a coherent part into a child module (`foo.rs` →
+  `foo/mod.rs` + `foo/<part>.rs`), never a grab bag.
+- **Functions: at most 80 lines** (test functions at most 120). A longer one is split into named steps called in the
+  same order; keep early returns, guard drops and message order exactly as they were.
+- **Unit tests live in a sibling file**: `foo.rs` has `#[cfg(test)] mod tests;` and the tests are in `foo/tests.rs`
+  (or `tests.rs` beside a `mod.rs`). A test file past 500 lines becomes `tests/` with one file per topic.
+- **Visibility**: an item a new sibling needs becomes `pub(super)` (or `pub(crate)` if a sibling outside the parent
+  needs it), never wider. Old paths other code imports keep working through a re-export.
+- **No dead code**: no `#[allow(dead_code)]` or `#[allow(unused_imports)]` on a module. Delete what is unused, or
+  mark it `#[cfg(test)]` when only tests use it.
+- `cargo fmt -p <crate>` on the crates you touched, before the commit.
+- **Check before you report**: run `powershell -File tools\style\check.ps1` from the repo root (files over 500
+  non-blank lines, then code functions over 80 and test functions over 120, via `tools\style\fnlen.py`). Pass the
+  files or folders you touched to check only those files. A report with a file over 500 or a function over the limit
+  in a file you touched is not done; put the script's result line in the report. The one known exception is the
+  settings key table `dbb-settings` `rows` `set`, which may stay as it is.
+- A split is a pure move: no behaviour change, the test list stays the same.
+
 ## Builds and tests
 
 Repo root: `E:\project\desktop-but-better`. One Cargo workspace (root `Cargo.toml`, one `Cargo.lock`): libraries in `crates/`,
