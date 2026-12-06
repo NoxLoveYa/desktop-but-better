@@ -41,7 +41,7 @@ use windows::Graphics::Capture::GraphicsCaptureItem;
 use super::{
     anim::probe::LandingProbe,
     capture::{lock, CaptureSession, D3d},
-    device_pool::{self, AdapterKey},
+    device_pool::{self, Lease},
     frame::BackdropFrame,
     gate::{Event, PoolWait},
     geometry::Region,
@@ -93,7 +93,7 @@ impl Steps {
 /// device per mirror leaked at every switch of the glass mode).
 #[derive(Default)]
 pub struct FeedKeep {
-    d3d: Option<(AdapterKey, D3d)>,
+    d3d: Option<Lease>,
     ring: Option<Arc<SharedRing>>,
 }
 
@@ -111,8 +111,8 @@ impl FeedKeep {
     /// Drops the ring, then parks the device for the next mirror instead of releasing it.
     fn release_device(&mut self) {
         self.ring = None;
-        if let Some((key, d3d)) = self.d3d.take() {
-            device_pool::park(key, d3d);
+        if let Some(lease) = self.d3d.take() {
+            device_pool::park(lease);
         }
     }
 }

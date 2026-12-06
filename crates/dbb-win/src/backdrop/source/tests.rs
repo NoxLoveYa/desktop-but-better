@@ -30,6 +30,13 @@ fn a_closed_capture_is_remembered_until_the_next_session() {
     assert!(c.is_closed());
     c.reset_closed();
     assert!(!c.is_closed());
+    c.device_removed.store(true, Ordering::Release);
+    assert!(
+        c.is_closed(),
+        "a removed capture device ends the session too"
+    );
+    c.reset_closed();
+    assert!(!c.is_closed());
 }
 
 #[test]
