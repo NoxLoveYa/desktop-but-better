@@ -284,3 +284,113 @@ fn every_glass_edit_redraws_the_strip_with_other_pixels() {
     }
     assert_eq!(gpu.error_count(), 0);
 }
+
+fn gpu_and_renderer() -> Option<(Gpu, egui_wgpu::Renderer)> {
+    let gpu = Gpu::new(wgpu::Backends::DX12).ok()?;
+    let renderer = egui_wgpu::Renderer::new(
+        &gpu.device,
+        dbb_glass::FORMAT,
+        egui_wgpu::RendererOptions::default(),
+    );
+    Some((gpu, renderer))
+}
+
+/// The largest change of any colour channel between two strips.
+fn max_change(a: &[u8], b: &[u8]) -> u32 {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .flat_map(|(p, q)| (0..3).map(|c| u32::from(p[c].abs_diff(q[c]))))
+        .max()
+        .unwrap()
+}
+
+/// The real thing on the GPU (skipped without one): the backdrop is the picture with the pattern inside the pill's
+/// rectangle only, and a scheme change rewrites the ink without building the strip again.
+#[test]
+fn the_backdrop_has_the_pattern_under_the_pill_only() {
+    let Some((gpu, mut renderer)) = gpu_and_renderer() else {
+        return;
+    };
+    let mut preview = Preview::new(&gpu);
+    let size = [606.0, 70.0];
+    preview
+        .update(&gpu, &mut renderer, size, 1.0, look())
+        .unwrap();
+    let b = preview.built.as_ref().unwrap();
+    let (base, backdrop) = (b.base.clone(), gpu.read_rgba8(&b.backdrop));
+    assert_eq!(base, sample_backdrop(606, 70));
+    // The pill is 180 by 30 px at the centre: x 213..393, y 20..50.
+    let mut inside = 0;
+    for y in 0..70 {
+        for x in 0..606 {
+            let i = (y * 606 + x) * 4;
+            if (213..393).contains(&x) && (20..50).contains(&y) {
+                inside += usize::from(backdrop[i..i + 4] != base[i..i + 4]);
+            } else {
+                assert_eq!(
+                    backdrop[i..i + 4],
+                    base[i..i + 4],
+                    "({x}, {y}) is outside the pill"
+                );
+            }
+        }
+    }
+    assert!(inside > 1000, "{inside} pixels carry the pattern");
+    // Light scheme: the ink turns dark on the same buffers (the strip is not rebuilt: same texture id).
+    let id = b.id;
+    let light = Look {
+        light: true,
+        ..look()
+    };
+    assert_eq!(
+        preview.update(&gpu, &mut renderer, size, 1.0, light),
+        Some(id)
+    );
+    let b = preview.built.as_ref().unwrap();
+    let relit = gpu.read_rgba8(&b.backdrop);
+    assert_ne!(relit, backdrop);
+    let i = (35 * 606 + 303 + 1) * 4; // one px right of the centre column, the middle row (35 % 3 = 2 from 20: a line row)
+    let line = |px: &[u8]| px[i..i + 3].iter().map(|&v| u32::from(v)).sum::<u32>();
+    assert!(line(&relit) < line(&base) && line(&base) < line(&backdrop));
+    assert!(b.pattern_light);
+    assert_eq!(gpu.error_count(), 0);
+}
+
+/// The real thing on the GPU (skipped without one): every step of blur and of refraction moves the strip's pixels by 40
+/// levels or more, in both schemes (before the pattern the sample backdrop moved by at most 7). Without the lens
+/// (option B) the refraction steps change nothing and the blur steps still show.
+#[test]
+fn each_blur_and_refraction_step_is_clearly_visible() {
+    let Some((gpu, mut renderer)) = gpu_and_renderer() else {
+        return;
+    };
+    let size = [606.0, 70.0];
+    for light in [false, true] {
+        for refracting in [true, false] {
+            let mut preview = Preview::new(&gpu);
+            let base = Look {
+                light,
+                refracting,
+                ..look()
+            };
+            let mut shot = |l: Look| {
+                preview.update(&gpu, &mut renderer, size, 1.0, l).unwrap();
+                gpu.read_rgba8(&preview.built.as_ref().unwrap().target)
+            };
+            let middle = shot(base);
+            for blur in [0.0, 2.0] {
+                let n = max_change(&middle, &shot(Look { blur, ..base }));
+                assert!(n >= 40, "light {light} lens {refracting}: blur {blur}: {n}");
+            }
+            for refraction in [0.0, 2.0] {
+                let n = max_change(&middle, &shot(Look { refraction, ..base }));
+                if refracting {
+                    assert!(n >= 40, "light {light}: refraction {refraction}: {n}");
+                } else {
+                    assert_eq!(n, 0, "option B has no lens: refraction {refraction}");
+                }
+            }
+        }
+    }
+    assert_eq!(gpu.error_count(), 0);
+}
