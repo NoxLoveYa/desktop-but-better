@@ -151,7 +151,7 @@ impl View {
         self.strip = strip;
         if strip.is_some() {
             self.after_place(sh, bar);
-            self.sync_trigger();
+            self.sync_trigger(&sh.monitors);
             // A drag the new items ended no longer holds the dock.
             self.sync_hold(bar);
             // The glass is somewhere else (another monitor, another size): what covers it may be another window.
@@ -249,7 +249,7 @@ impl View {
         }
         self.after_place(sh, bar);
         // The glass has another width: so has the trigger, and what covers it may be another window.
-        self.sync_trigger();
+        self.sync_trigger(&sh.monitors);
         self.sync_cover(bar, &sh.front);
     }
 

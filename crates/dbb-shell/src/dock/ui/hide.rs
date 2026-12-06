@@ -99,7 +99,7 @@ impl View {
     ///
     /// As wide as the glass at rest. With another monitor under that span the bottom row is a pass-through edge: the
     /// reveal waits for a dwell there (`autohide::monitor_below`).
-    pub(super) fn sync_trigger(&mut self) {
+    pub(super) fn sync_trigger(&mut self, monitors: &[Rect]) {
         let (Some(strip), Some(g)) = (self.strip, self.geom) else {
             return;
         };
@@ -113,11 +113,7 @@ impl View {
         } else {
             let rect =
                 autohide::trigger_rect(window_rect(strip, &g.metrics), g.metrics.glass_w, monitor);
-            let others: Vec<Rect> = crate::monitors::enumerate()
-                .into_iter()
-                .map(|m| m.rect)
-                .collect();
-            t.set_dwell(autohide::monitor_below(rect, &others));
+            t.set_dwell(autohide::monitor_below(rect, monitors));
             t.place(rect);
         }
     }
