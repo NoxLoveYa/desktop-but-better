@@ -466,7 +466,7 @@ impl SharedRing {
 
     /// The value the glass queue has signalled on fence B so far: every read submitted up to it has run. Read before
     /// the table's lock; the value only grows, so an older one only makes a slot look busy for longer.
-    fn completed_b(&self) -> u64 {
+    pub fn completed_b(&self) -> u64 {
         // SAFETY: a plain call on a live fence.
         unsafe { self.fence_b.GetCompletedValue() }
     }

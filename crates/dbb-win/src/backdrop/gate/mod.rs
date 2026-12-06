@@ -55,7 +55,7 @@ mod recheck;
 mod wait;
 
 pub use recheck::{skips_probe, Due, Recheck};
-pub use wait::{release_when_signalled, PoolWait, WaitHandle};
+pub use wait::{release_after, PoolWait, WaitHandle};
 
 /// The mip the frame is compared at: 1/8 of the region's size in each direction (an 822 x 111 region
 /// gives 103 x 14 texels).
@@ -240,6 +240,9 @@ pub struct ChangeGate {
     done: ManuallyDrop<Event>,
     /// The last value signalled on `fence`.
     signalled: Cell<u64>,
+    /// The highest value registered on `done` (`SetEventOnCompletion`): `fence` signals the event once for each, and the
+    /// event is not closed before the fence is past it ([`Drop`]).
+    registered: Cell<u64>,
     /// The texel buffer of a [`Seen`] that is not needed any more ([`recycle`](Self::recycle)): the next probe fills it
     /// instead of allocating one.
     spare: Cell<Vec<u8>>,
@@ -319,6 +322,7 @@ impl ChangeGate {
             fence: fence?,
             done: ManuallyDrop::new(done),
             signalled: Cell::new(0),
+            registered: Cell::new(0),
             spare: Cell::new(Vec::new()),
         })
     }
@@ -417,6 +421,7 @@ impl ChangeGate {
             // `GPU_WAIT_MS`) would still be set and make the wait below return at once.
             self.done.reset();
             self.fence.SetEventOnCompletion(value, self.done.0).ok()?;
+            self.registered.set(value);
         }
         Some(value)
     }
@@ -446,31 +451,27 @@ impl ChangeGate {
     }
 }
 
-/// A fence that a closer on the thread pool holds until the GPU has signalled its event.
-struct HeldFence(#[allow(dead_code)] ID3D11Fence);
+/// A fence that a closer on the thread pool reads (and holds) until the GPU has got past the values registered on its event.
+struct HeldFence(ID3D11Fence);
 
 // SAFETY: the fence belongs to a multithread protected device; it is only released on the thread that closes it.
 unsafe impl Send for HeldFence {}
 
 impl Drop for ChangeGate {
     fn drop(&mut self) {
-        // The fence signals the event registered by the last `submit` when the GPU gets there, and the event must not
-        // close before (a probe that gave up on a stall or a stop leaves one outstanding). The UI thread drops the gate
-        // (a resize, a stop): it never waits for the GPU. When the fence is behind, the event and the fence go to the
-        // thread pool, which closes them once the event is signalled.
-        let value = self.signalled.get();
-        // SAFETY: plain calls on a live fence; `done` is taken once, here, and not used again.
-        unsafe {
-            let done = ManuallyDrop::take(&mut self.done);
-            if self.fence.GetCompletedValue() >= value {
-                return;
-            }
-            done.reset();
-            let fence = self.fence.clone();
-            release_when_signalled(done, HeldFence(fence.clone()), |event| {
-                fence.SetEventOnCompletion(value, event).is_ok()
-            });
-        }
+        // The fence signals the event once for every value that `submit` registered on it, each when the GPU gets
+        // there, and the event must not close before the last of them (a probe that gave up on a stall or a stop leaves
+        // some outstanding, and the lower ones signal first). The UI thread drops the gate (a resize, a stop): it never
+        // waits for the GPU. When the fence is behind, the event and the fence go to the thread pool, which closes
+        // them once the fence is past the highest registered value. Nothing is registered again: the pending
+        // registrations signal the event that is handed over.
+        // SAFETY: `done` is taken once, here, and not used again.
+        let done = unsafe { ManuallyDrop::take(&mut self.done) };
+        let fence = HeldFence(self.fence.clone());
+        release_after(done, fence, self.registered.get(), |fence| {
+            // SAFETY: a plain call on a live fence.
+            unsafe { fence.0.GetCompletedValue() }
+        });
     }
 }
 

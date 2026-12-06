@@ -148,6 +148,9 @@ pub struct FeedParams {
     pub recheck_100ns: i64,
     /// The tracker's landing probe: told the time of every frame (`LandingProbe::on_frame`).
     pub probe: Option<Arc<LandingProbe>>,
+    /// Set when the start is not wanted any more (the mirror stopped): a start that waits for another one's capture
+    /// device ([`device_pool::take`]) gives up.
+    pub cancelled: Arc<AtomicBool>,
 }
 
 /// Whether the pool thread handles frames, and the ring it writes. Changed while the session lives: a parked session

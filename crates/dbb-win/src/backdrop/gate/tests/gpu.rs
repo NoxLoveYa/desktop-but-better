@@ -1,6 +1,8 @@
 //! The GPU reduction on a real capture device. Skipped without a hardware adapter.
 
-use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+use windows::Win32::{
+    Foundation::GetHandleInformation, Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA,
+};
 
 use super::*;
 
@@ -250,8 +252,16 @@ fn a_region_past_the_old_cap_is_gated_at_a_coarser_level() {
     assert_eq!(mip_size(822, 111, level_for(822, 111)), (103, 14));
 }
 
+/// Whether the handle is still open (a closed one is refused; a number reused by another object looks open, so this only
+/// proves "not closed yet", never "closed").
+fn is_open(handle: HANDLE) -> bool {
+    let mut flags = 0;
+    // SAFETY: a plain query of a handle number; a closed one is an error.
+    unsafe { GetHandleInformation(handle, &mut flags) }.is_ok()
+}
+
 /// A gate that is dropped while the GPU still owes its last fence value does not wait for it (the UI thread drops
-/// gates): the closer on the pool holds its event until the fence gets there.
+/// gates): the closer on the pool holds its event until the fence gets there, and registers nothing again.
 #[test]
 fn dropping_a_gate_does_not_wait_for_the_fence_it_signalled() {
     let (w, h) = (1920u32, 600u32);
@@ -262,11 +272,16 @@ fn dropping_a_gate_does_not_wait_for_the_fence_it_signalled() {
     let value = gate
         .submit(&d3d, &t, (0, 0, w, h))
         .expect("the reduction is queued");
+    assert_eq!(gate.registered.get(), value, "the registration is noted");
     let fence = gate.fence.clone();
     let context = gate.context.clone();
-    // A value the GPU never reaches by itself: the old drop waited `GPU_WAIT_MS` for it.
+    let done = gate.done.0;
+    // A higher registration on the same event for a value the GPU never reaches by itself, as an earlier probe that timed
+    // out leaves one pending behind the later ones: the old drop waited `GPU_WAIT_MS` for it.
     let never = value + (1 << 40);
-    gate.signalled.set(never);
+    // SAFETY: a plain call on a live fence and event.
+    unsafe { fence.SetEventOnCompletion(never, done) }.expect("registered");
+    gate.registered.set(never);
     let started = Instant::now();
     drop(gate);
     assert!(
@@ -274,8 +289,17 @@ fn dropping_a_gate_does_not_wait_for_the_fence_it_signalled() {
         "the drop waited {:?}",
         started.elapsed()
     );
-    // The reduction runs on, then the value the closer waits for is signalled: it closes the event (no crash, no leak
-    // that a later signal would hit).
+    // The reduction runs on and signals the event for the lower value: the event stays open for the higher one.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: a plain call on a live fence.
+    while unsafe { fence.GetCompletedValue() } < value {
+        assert!(Instant::now() < deadline, "the reduction never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(is_open(done), "closed while a registration was pending");
+    // Then the value the closer waits for is signalled: it closes the event (no crash, no leak that a later signal
+    // would hit).
     // SAFETY: plain calls on a live fence and context.
     unsafe {
         context.Signal(&fence, never).expect("signal");
