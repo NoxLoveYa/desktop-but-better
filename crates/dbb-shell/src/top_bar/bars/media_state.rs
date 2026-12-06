@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dbb_config::Settings;
+use windows::Win32::Foundation::HWND;
 
 use super::{TopBars, WM_APP_MEDIA_ICON};
 use crate::apps::icons::{IconCache, IconImage, Notify};
@@ -11,6 +12,7 @@ use crate::bar::window::BarWindow;
 use crate::media::{self, Command, Controls, View};
 use crate::top_bar::compose::MEDIA_COVER_PX;
 use crate::top_bar::media_row::MediaInputs;
+use crate::top_bar::tip;
 
 /// The picture of a session's cover as the worker decoded it: premultiplied RGBA, a square. Two covers are the same when
 /// their hash and size are.
@@ -150,6 +152,10 @@ impl TopBars {
     /// The media model changed (a session, its title, state or cover, a resolved app name) or the setting did: the item is
     /// taken again, and the bars are drawn again only when what it draws differs from before.
     pub fn on_media(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        // A tip that is up says what the session said: it goes.
+        if self.media_tip.changed() {
+            tip::hide(HWND(crate::msgs::app_hwnd() as *mut _));
+        }
         if self.sync_media(settings) {
             self.refresh(bars, settings);
         }
@@ -160,6 +166,138 @@ impl TopBars {
         let ready = self.icons.as_mut().map_or(0, |c| c.pump().len());
         if ready > 0 {
             self.on_media(bars, settings);
+        }
+    }
+}
+
+/// How long the pointer rests on the item's cover or text before its tip shows (docs/media-player.md 5.3), the tray
+/// icons' dwell. The tip shares the tray's dwell timer: the pointer is on one item at a time.
+pub(super) const TIP_DWELL_MS: u32 = 400;
+
+/// "Title — Artist · Album (App)": what the tip of the item says (docs/media-player.md 5.3). An empty artist or album is
+/// left out with its separator, and so is the app when it is the title already (a track without a title shows the app's
+/// name). Runs of white space (and line breaks) in the texts are one space.
+pub(super) fn tip_text(title: &str, artist: &str, album: &str, app: &str) -> String {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (title, artist, album, app) = (
+        one_line(title),
+        one_line(artist),
+        one_line(album),
+        one_line(app),
+    );
+    let mut text = title.clone();
+    if !artist.is_empty() {
+        text.push_str(" — ");
+        text.push_str(&artist);
+    }
+    if !album.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&album);
+    }
+    if !app.is_empty() && !app.eq_ignore_ascii_case(&title) {
+        text.push_str(" (");
+        text.push_str(&app);
+        text.push(')');
+    }
+    text
+}
+
+/// The tip of the shown session now; `None`: nothing is shown.
+pub(super) fn tip_line() -> Option<String> {
+    let view = media::view()?;
+    let s = &view.session;
+    let source = media::source_of(&s.aumid);
+    Some(tip_text(
+        view.display_title(&source.name),
+        &s.artist,
+        &s.album,
+        &source.name,
+    ))
+}
+
+/// What the dwell timer is asked to do after the pointer moved ([`TipPhase::hover`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TipTimer {
+    Keep,
+    /// Start it (again) for [`TIP_DWELL_MS`].
+    Arm,
+    /// Stop it and take the tip down.
+    Stop,
+}
+
+/// Where the tip of the media item stands, per the bar (`device`) the pointer is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum TipPhase {
+    #[default]
+    Idle,
+    /// The pointer is on the item and the dwell runs.
+    Waiting(String),
+    Shown(String),
+    /// A click or a change took the tip down while the pointer stayed: no new tip until it leaves and comes back.
+    Spent(String),
+}
+
+impl TipPhase {
+    fn device(&self) -> Option<&str> {
+        match self {
+            TipPhase::Idle => None,
+            TipPhase::Waiting(d) | TipPhase::Shown(d) | TipPhase::Spent(d) => Some(d),
+        }
+    }
+
+    /// The pointer is on the item of bar `device` (`on`), or on anything else (or nothing). The same item again (the bars
+    /// were drawn under a pointer that did not move) changes nothing.
+    pub(super) fn hover(&mut self, device: &str, on: bool) -> TipTimer {
+        match (on, self.device()) {
+            (true, Some(d)) if d == device => TipTimer::Keep,
+            (true, _) => {
+                *self = TipPhase::Waiting(device.to_string());
+                TipTimer::Arm
+            }
+            (false, Some(_)) => {
+                *self = TipPhase::Idle;
+                TipTimer::Stop
+            }
+            (false, None) => TipTimer::Keep,
+        }
+    }
+
+    /// The dwell timer fired: the bar whose tip shows now, if the pointer is still resting on the item.
+    pub(super) fn dwell(&mut self) -> Option<String> {
+        let TipPhase::Waiting(device) = self else {
+            return None;
+        };
+        let device = std::mem::take(device);
+        *self = TipPhase::Shown(device.clone());
+        Some(device)
+    }
+
+    /// The item was clicked: the tip goes, or is not shown at all after the click. `true`: take it down.
+    pub(super) fn click(&mut self) -> bool {
+        match std::mem::take(self) {
+            TipPhase::Waiting(d) | TipPhase::Shown(d) => {
+                *self = TipPhase::Spent(d);
+                true
+            }
+            other => {
+                *self = other;
+                false
+            }
+        }
+    }
+
+    /// What the session shows changed: a tip that is up goes (a pending one reads the text when it shows). `true`: take
+    /// it down.
+    pub(super) fn changed(&mut self) -> bool {
+        match std::mem::take(self) {
+            TipPhase::Shown(d) => {
+                *self = TipPhase::Spent(d);
+                true
+            }
+            other => {
+                *self = other;
+                false
+            }
         }
     }
 }

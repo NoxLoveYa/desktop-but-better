@@ -2,7 +2,10 @@
 
 use dbb_config::Settings;
 
-use super::media_state::{button_command, enabled_buttons, media_inputs, CoverPic, MediaDraw};
+use super::media_state::{
+    button_command, enabled_buttons, media_inputs, tip_text, CoverPic, MediaDraw, TipPhase,
+    TipTimer,
+};
 use super::*;
 use crate::media::{Command, Controls};
 
@@ -15,6 +18,91 @@ fn draw() -> MediaDraw {
         cover: None,
         icon: None,
     }
+}
+
+#[test]
+fn the_tip_says_title_artist_album_and_app() {
+    assert_eq!(
+        tip_text("Song", "Band", "Record", "Spotify"),
+        "Song — Band · Record (Spotify)"
+    );
+    // What is empty goes with its separator.
+    assert_eq!(
+        tip_text("Song", "", "Record", "Spotify"),
+        "Song · Record (Spotify)"
+    );
+    assert_eq!(
+        tip_text("Song", "Band", "", "Spotify"),
+        "Song — Band (Spotify)"
+    );
+    assert_eq!(tip_text("Song", "", "", ""), "Song");
+    // A track without a title shows the app's name as its title: the app is not said twice.
+    assert_eq!(tip_text("Spotify", "", "", "Spotify"), "Spotify");
+    assert_eq!(tip_text("spotify", "Band", "", "Spotify"), "spotify — Band");
+    // Line breaks and runs of white space are one space.
+    assert_eq!(
+        tip_text("  Two\nlines\t", "A  B", " ", "App"),
+        "Two lines — A B (App)"
+    );
+}
+
+#[test]
+fn the_tip_waits_for_the_dwell_and_shows_once_per_visit() {
+    let mut t = TipPhase::default();
+    assert_eq!(t.hover("A", true), TipTimer::Arm);
+    // The bars drawn again under a pointer that did not move: the dwell is not restarted.
+    assert_eq!(t.hover("A", true), TipTimer::Keep);
+    assert_eq!(t.dwell(), Some("A".to_string()));
+    assert_eq!(t.dwell(), None, "the timer fires once");
+    assert_eq!(t.hover("A", true), TipTimer::Keep, "already up");
+    assert_eq!(t.hover("A", false), TipTimer::Stop);
+    assert_eq!(t, TipPhase::Idle);
+    assert_eq!(t.hover("A", false), TipTimer::Keep, "nothing to stop");
+    assert_eq!(t.dwell(), None);
+}
+
+#[test]
+fn leaving_before_the_dwell_ends_shows_nothing() {
+    let mut t = TipPhase::default();
+    assert_eq!(t.hover("A", true), TipTimer::Arm);
+    assert_eq!(t.hover("A", false), TipTimer::Stop);
+    assert_eq!(t.dwell(), None);
+    // Onto the item of another bar: its own dwell.
+    assert_eq!(t.hover("A", true), TipTimer::Arm);
+    assert_eq!(t.hover("B", true), TipTimer::Arm);
+    assert_eq!(t.dwell(), Some("B".to_string()));
+}
+
+#[test]
+fn a_click_ends_the_tip_for_the_visit_and_a_change_ends_one_that_is_up() {
+    // Before the dwell ends or after: the click takes the tip down and it does not come back while the pointer stays.
+    for dwelled in [false, true] {
+        let mut t = TipPhase::default();
+        t.hover("A", true);
+        if dwelled {
+            t.dwell();
+        }
+        assert!(t.click());
+        assert!(!t.click(), "once");
+        assert_eq!(t.hover("A", true), TipTimer::Keep);
+        assert_eq!(t.dwell(), None);
+        // It leaves and comes back: a new visit.
+        assert_eq!(t.hover("A", false), TipTimer::Stop);
+        assert_eq!(t.hover("A", true), TipTimer::Arm);
+    }
+    // A change of the media: a tip that is up goes; one that waits reads the new text when it shows.
+    let mut t = TipPhase::default();
+    t.hover("A", true);
+    assert!(!t.changed());
+    assert_eq!(t.dwell(), Some("A".to_string()));
+    assert!(t.changed());
+    assert!(!t.changed(), "once");
+    assert_eq!(
+        t.hover("A", true),
+        TipTimer::Keep,
+        "not again in this visit"
+    );
+    assert!(!TipPhase::default().changed() && !TipPhase::default().click());
 }
 
 #[test]

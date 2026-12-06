@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
 use crate::apps::launch::Target;
-use crate::apps::AppId;
+use crate::apps::{AppId, Hwnd};
 use crate::top_bar::names;
 
 /// More names than this in the cache and it starts over (a session never has this many players).
@@ -52,6 +52,22 @@ pub fn find_running<'a>(aumid: &str, apps: &'a [RunningApp]) -> Option<&'a Runni
         by_aumid.as_ref() == Some(&a.id)
             || matches!((&a.id, &image), (AppId::Path(p), Some(file)) if p.ends_with(file.as_str()))
     })
+}
+
+/// How "Open <app>" goes (docs/media-player.md 6.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// The app runs: bring this window of it to the front.
+    Focus(Hwnd),
+    /// The app does not run (or has no window the shell knows): start it.
+    Launch,
+}
+
+/// What "Open" does for the source app `running` (`Source::running`), given the front window of each running app.
+pub fn open_way(running: Option<&AppId>, fronts: &[(AppId, Hwnd)]) -> Open {
+    running
+        .and_then(|id| fronts.iter().find(|(app, _)| app == id))
+        .map_or(Open::Launch, |(_, hwnd)| Open::Focus(*hwnd))
 }
 
 /// The name and icon of the app behind `aumid`: `running` is [`find_running`]'s answer, `folder` the apps folder's

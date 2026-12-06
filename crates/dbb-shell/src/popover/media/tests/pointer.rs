@@ -235,9 +235,30 @@ fn a_player_without_a_seek_range_has_no_seek_bar_to_press() {
 }
 
 #[test]
-fn the_open_row_launches_and_closes() {
+fn the_open_row_asks_to_open_the_app_and_closes() {
     let mut m = playing_alone();
     let open = m.layout.open;
     assert!(click(&mut m, open).close);
-    assert_eq!(acts(), [Act::Open(AppTarget::from_aumid("App1.exe"))]);
+    assert_eq!(
+        acts(),
+        [Act::Open {
+            target: AppTarget::from_aumid("App1.exe"),
+            running: None
+        }]
+    );
+}
+
+#[test]
+fn the_open_row_names_the_running_app_so_it_comes_to_the_front() {
+    let running = AppId::from_path(r"c:\spotify\spotify.exe").unwrap();
+    let mut s = snap(session(1, Status::Playing), vec![]);
+    s.source.running = Some(running.clone());
+    show(s);
+    let mut m = popover(96);
+    let open = m.layout.open;
+    assert!(click(&mut m, open).close);
+    assert!(matches!(
+        acts().as_slice(),
+        [Act::Open { running: Some(id), .. }] if *id == running
+    ));
 }

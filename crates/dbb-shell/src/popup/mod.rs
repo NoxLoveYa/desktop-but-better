@@ -257,6 +257,13 @@ pub trait Content {
     fn opened(&mut self) -> TimerRequest {
         TimerRequest::Keep
     }
+    /// A pinned popup went off the screen (`shown == false`: a fullscreen app runs on its monitor, also when it opened
+    /// that way) or came back. A content that polls or subscribes while it is open stops while nothing is on screen and
+    /// answers the timer it wants now (`Cancel` to stop its tick, `Arm` to resume). Nothing by default.
+    fn visibility(&mut self, shown: bool) -> TimerRequest {
+        let _ = shown;
+        TimerRequest::Keep
+    }
     /// The popup is gone (windows destroyed, foreground returned). A pick is posted to the app from here.
     fn closed(&mut self, reason: CloseReason);
     /// Keep option B (plain glass) for this popup whatever `glass.mode` says: no refraction source is made for it.

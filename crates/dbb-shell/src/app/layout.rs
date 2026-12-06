@@ -44,6 +44,9 @@ impl App {
             self.sync_fronts();
             crate::trace::step("top bars");
         }
+        if delta.any() {
+            self.sync_media_fronts();
+        }
         if timed {
             crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }

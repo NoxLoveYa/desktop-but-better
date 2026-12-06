@@ -4,6 +4,7 @@ use super::model::Other;
 use super::rules::Clock;
 use super::*;
 use crate::apps::launch::Target as AppTarget;
+use crate::apps::AppId;
 use crate::media::{Source, View};
 use dbb_win::media::{Command, Controls, Repeat, Session, Status, Timeline};
 

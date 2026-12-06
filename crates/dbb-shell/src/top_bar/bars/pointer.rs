@@ -3,7 +3,7 @@
 use dbb_config::Settings;
 use windows::Win32::Foundation::HWND;
 
-use super::media_state::button_command;
+use super::media_state::{button_command, tip_line as media_tip_line, TipTimer, TIP_DWELL_MS};
 use super::platform::{double_click_ms, kill_timer, open_start, set_timer, tick_ms};
 use super::present::present;
 use super::{action, Action, TopBars, TIMER_TRAY_DWELL};
@@ -66,11 +66,8 @@ impl TopBars {
             self.wheel.reset();
         }
         let device = device.clone();
-        if before != after
-            && (matches!(before, Some(Item::TrayIcon(_)))
-                || matches!(after, Some(Item::TrayIcon(_))))
-        {
-            self.tray_hover(&device, after);
+        if before != after {
+            self.hover_moved(&device, before, after);
         }
         if outcome.redraw {
             if let (Some(bar), Some(st)) = (
@@ -91,6 +88,9 @@ impl TopBars {
             self.wheel_volume(delta, bars, settings);
         }
         if let Some((button, item)) = outcome.click {
+            if item == Item::MediaInfo {
+                self.media_tip_click();
+            }
             match (item, action(button, item)) {
                 (Item::TrayIcon(n), _) => self.tray_click(&device, button, usize::from(n)),
                 (_, Some(Action::TrayToggle)) => self.toggle_tray(&device, bars, settings),
@@ -164,9 +164,74 @@ impl TopBars {
         }
     }
 
+    /// The hovered item of bar `device` changed from `before` to `after`: the tray icons and the media item's tip follow.
+    fn hover_moved(&mut self, device: &str, before: Option<Item>, after: Option<Item>) {
+        let tray = |i: Option<Item>| matches!(i, Some(Item::TrayIcon(_)));
+        if tray(before) || tray(after) {
+            self.tray_hover(device, after);
+        }
+        // After the tray's, which may stop the shared dwell timer for an item that is not its own.
+        if before == Some(Item::MediaInfo) || after == Some(Item::MediaInfo) {
+            self.media_hover(device, after);
+        }
+    }
+
+    /// The pointer moved onto the media item's cover and text of bar `device`, or off it (`to` is any other item or none):
+    /// the tip waits for the dwell (docs/media-player.md 5.3), and a tip that is up goes.
+    fn media_hover(&mut self, device: &str, to: Option<Item>) {
+        match self.media_tip.hover(device, to == Some(Item::MediaInfo)) {
+            TipTimer::Keep => {}
+            TipTimer::Arm => set_timer(TIMER_TRAY_DWELL, TIP_DWELL_MS),
+            TipTimer::Stop => {
+                tip::hide(HWND(msgs::app_hwnd() as *mut _));
+                // A tray icon the pointer went onto has armed its own dwell on this timer.
+                if !matches!(to, Some(Item::TrayIcon(_))) {
+                    kill_timer(TIMER_TRAY_DWELL);
+                }
+            }
+        }
+    }
+
+    /// The media item was clicked: the tip, up or not yet, does not show for this visit.
+    fn media_tip_click(&mut self) {
+        if self.media_tip.click() {
+            tip::hide(HWND(msgs::app_hwnd() as *mut _));
+            kill_timer(TIMER_TRAY_DWELL);
+        }
+    }
+
+    /// The pointer rested on the media item: its tip shows in a label under it.
+    fn on_media_dwell(&mut self, device: &str) {
+        let Some(((plate, monitor), text)) = self
+            .plate_on_screen(device, Item::MediaInfo)
+            .zip(media_tip_line())
+        else {
+            return;
+        };
+        let dpi = self
+            .states
+            .get(device)
+            .and_then(|s| s.geometry)
+            .map_or(96, |g| g.dpi);
+        let (cx, y) = tray_row::anchor_of(plate);
+        tip::show(
+            HWND(msgs::app_hwnd() as *mut _),
+            &text,
+            cx,
+            y + crate::bar::scale(TIP_GAP, dpi),
+            monitor.left,
+            monitor.right,
+            dpi,
+        );
+    }
+
     /// The pointer rested on its tray icon: a version 4 icon that draws its own pop-up is sent `NIN_POPUPOPEN`; any other with a
-    /// tip gets the tip in a label under it.
+    /// tip gets the tip in a label under it. On the media item, its tip shows instead.
     pub(super) fn on_tray_dwell(&mut self) {
+        if let Some(device) = self.media_tip.dwell() {
+            self.on_media_dwell(&device);
+            return;
+        }
         let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone())
         else {
             return;
@@ -235,9 +300,7 @@ impl TopBars {
             };
             let (now, was) = (st.item_at(x, y), st.pointer.hover);
             st.pointer.hover = now;
-            if matches!(now, Some(Item::TrayIcon(_))) || matches!(was, Some(Item::TrayIcon(_))) {
-                self.tray_hover(&device, now);
-            }
+            self.hover_moved(&device, was, now);
             if now != was {
                 if let (Some(bar), Some(st)) = (
                     bars.iter_mut().find(|b| b.device == device),

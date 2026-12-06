@@ -158,3 +158,50 @@ fn another_player_being_shown_ends_a_drag() {
     m.external_changed();
     assert!(m.drag.is_none());
 }
+
+#[test]
+fn off_the_screen_the_timeline_the_cover_and_the_tick_stop_and_come_back_with_it() {
+    let mut m = opened(96);
+    assert_eq!(m.timer(true), TimerRequest::Arm(1015));
+    assert_eq!(m.visibility(false), TimerRequest::Cancel, "the tick stops");
+    assert_eq!(acts(), [Act::Timeline(false), Act::CoverPx(None)]);
+    assert_eq!(m.tick_delay(), None);
+    assert_eq!(
+        m.timer(true),
+        TimerRequest::Keep,
+        "nothing re-arms it hidden"
+    );
+    assert_eq!(m.visibility(false), TimerRequest::Keep, "once");
+    assert!(acts().is_empty());
+    // A change while hidden (a new track) does not start the tick.
+    let mut next = session(1, Status::Playing);
+    next.title = "Another".into();
+    show(snap(next, vec![]));
+    assert_eq!(m.external_changed().timer, TimerRequest::Keep);
+    assert_eq!(m.visibility(true), TimerRequest::Arm(1015));
+    assert_eq!(
+        acts(),
+        [Act::Timeline(true), Act::CoverPx(Some(m.cover_px()))]
+    );
+    assert_eq!(m.visibility(true), TimerRequest::Keep, "once");
+}
+
+#[test]
+fn a_popover_opened_hidden_is_told_so_and_a_closed_one_ignores_visibility() {
+    let mut m = playing_alone();
+    assert_eq!(m.visibility(true), TimerRequest::Keep, "not open yet");
+    assert_eq!(m.visibility(false), TimerRequest::Keep);
+    assert!(acts().is_empty());
+    // The host calls `opened`, then `visibility(false)` when the popup starts under a fullscreen app.
+    assert!(matches!(m.opened(), TimerRequest::Arm(_)));
+    assert_eq!(m.visibility(false), TimerRequest::Cancel);
+    assert_eq!(
+        acts(),
+        [
+            Act::Timeline(true),
+            Act::CoverPx(Some(m.cover_px())),
+            Act::Timeline(false),
+            Act::CoverPx(None)
+        ]
+    );
+}
