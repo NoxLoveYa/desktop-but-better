@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::UnhookWinEvent;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow, RegisterClassExW,
-    SetTimer, TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -22,11 +22,11 @@ use super::explorer::{
     taskbar_created,
 };
 use super::messages::{end_watch, wndproc};
+use super::settle;
 use super::steps::{RaiseLimiter, RebroadcastGate, Steps};
 use super::{
-    raw, wide, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
-    RAISE_AFTER_BROADCAST_MS, RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG, TIMER_RAISE_A,
-    TIMER_RAISE_B,
+    raw, wide, with_state, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
+    RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG,
 };
 use crate::tray::icons::Cache;
 pub(super) struct Win32Steps {
@@ -146,6 +146,7 @@ impl Win32Steps {
             watches: HashMap::new(),
             limiter: RaiseLimiter::default(),
             gate: RebroadcastGate::default(),
+            settle: None,
             parse_errors: 0,
             forward: !self.isolated || self.forward_to.is_some(),
             fixed_target: self.forward_to,
@@ -210,24 +211,25 @@ impl Steps for Win32Steps {
             return;
         };
         raise_to_top(raw(h));
-        for (id, ms) in [TIMER_RAISE_A, TIMER_RAISE_B]
-            .into_iter()
-            .zip(RAISE_AFTER_BROADCAST_MS)
-        {
-            // SAFETY: one-shot timers on our own window, killed when they fire.
-            unsafe { SetTimer(Some(h), id, ms, None) };
-        }
     }
 
+    /// The first broadcast (the state exists: our window is first, then the re-add window is watched) or the last one, after
+    /// `destroy` (no state: a plain broadcast, the apps go back to explorer).
     fn broadcast(&mut self) {
         if self.isolated {
             return;
         }
-        let ok = broadcast_taskbar_created(&self.skip);
-        log::info!(
-            "tray host: TaskbarCreated broadcast {}",
-            if ok { "posted" } else { "failed" }
-        );
+        match with_state(|s| s.gate.allow(s.start.elapsed().as_millis() as u64)) {
+            Some(true) => settle::broadcast("host start"),
+            Some(false) => log::warn!("tray host: the start's broadcast was refused by the gate"),
+            None => {
+                let ok = broadcast_taskbar_created(&self.skip);
+                log::info!(
+                    "tray host: TaskbarCreated broadcast {}",
+                    if ok { "posted" } else { "failed" }
+                );
+            }
+        }
     }
 
     fn pump(&mut self) {

@@ -12,16 +12,18 @@ use windows::Win32::System::Threading::{
     WORKER_THREAD_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, KillTimer, PostMessageW, PostQuitMessage, WM_CLOSE, WM_DESTROY,
+    DefWindowProcW, DestroyWindow, KillTimer, PostMessageW, PostQuitMessage, SetWindowPos,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, WM_CLOSE, WM_DESTROY,
     WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER,
 };
 
 use super::explorer::{on_restart_timer, on_taskbar_created, raise_if_needed};
-use super::forward::{forward, on_copydata, Payload};
+use super::forward::{calls, forward, on_copydata, Payload};
+use super::settle;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
-    MAX_WATCHES, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_RAISE, TIMER_RAISE_A, TIMER_RAISE_B,
-    TIMER_RESTART, WM_APP_PROCESS_EXIT,
+    MAX_WATCHES, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_RAISE, TIMER_RESTART, TIMER_SETTLE,
+    WM_APP_PROCESS_EXIT,
 };
 // --- apps that end -------------------------------------------------------------------------------------------------------
 
@@ -136,13 +138,57 @@ fn on_process_ended(pid: u32) {
 
 // --- the procedure ---------------------------------------------------------------------------------------------------------
 
-/// Forward a message other than `WM_COPYDATA` when the policy says it is addressed to the taskbar.
+/// Forward a message other than `WM_COPYDATA` when the policy says it is addressed to the taskbar. What is not window
+/// housekeeping (the private range, registered messages, commands) is written to the log, rate limited: it shows what an app
+/// sends to "the taskbar" that nobody here knew about.
 fn on_other(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if !policy::should_forward(msg) {
+    let forwarded = policy::should_forward(msg);
+    if policy::is_interesting(msg) {
+        calls::log_message(msg, wp.0, lp.0, forwarded);
+    }
+    if !forwarded {
         // SAFETY: default handling of a message of our own window.
         return unsafe { DefWindowProcW(h, msg, wp, lp) };
     }
     forward(msg, wp, lp, Payload::Other).unwrap_or(LRESULT(0))
+}
+
+/// The rectangle our window last got, with the window it was for (a new host has a new window, which starts at 1 x 1).
+static LAST_RECT: std::sync::Mutex<Option<(isize, WindowRect)>> = std::sync::Mutex::new(None);
+
+/// `left, top, right, bottom`.
+type WindowRect = (i32, i32, i32, i32);
+
+/// Gives our window the rectangle `r` (`left, top, right, bottom`): apps that look "the taskbar" up with `FindWindow` read its
+/// rectangle to learn on which edge and monitor it is and where to open their menu, so it is the strip of the bar the user
+/// works with (`tray::rects::strip`). The window is never shown. Asynchronous (`SWP_ASYNCWINDOWPOS`): the UI's call never waits
+/// for this thread; nothing is done when the window already has `r`. `true` when a change was asked for.
+pub fn set_window_rect(r: WindowRect) -> bool {
+    let ours = HOST_HWND.load(Ordering::Acquire);
+    if ours == 0 || r.2 <= r.0 || r.3 <= r.1 {
+        return false;
+    }
+    {
+        let mut last = LAST_RECT.lock().unwrap_or_else(|p| p.into_inner());
+        if *last == Some((ours, r)) {
+            return false;
+        }
+        *last = Some((ours, r));
+    }
+    // SAFETY: a plain call on our own window; asynchronous, so it never waits for the thread that owns it. No z-order change
+    // (the raise logic owns that), no activation.
+    unsafe {
+        SetWindowPos(
+            hwnd_of(ours),
+            None,
+            r.0,
+            r.1,
+            r.2 - r.0,
+            r.3 - r.1,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .is_ok()
 }
 
 /// Tests: a message that makes the procedure panic (the host must end cleanly, not abort the process).
@@ -173,7 +219,7 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     RAISE_ARMED.store(false, Ordering::Release);
                     raise_if_needed();
                 }
-                TIMER_RAISE_A | TIMER_RAISE_B => raise_if_needed(),
+                TIMER_SETTLE => settle::on_timer(),
                 TIMER_RESTART => on_restart_timer(),
                 _ => {}
             }

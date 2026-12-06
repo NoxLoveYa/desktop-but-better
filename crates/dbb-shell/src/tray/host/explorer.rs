@@ -12,7 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
-use super::steps::{broadcast_target, needs_raise, RebroadcastGate};
+use super::settle;
+use super::steps::{broadcast_target, raise_verdict, RebroadcastGate, Verdict};
 use super::{
     bump, guarded, hwnd_of, pid_of, raw, wide, with_state, CLASS, HOST_HWND, RAISE_ARMED,
     RAISE_DEBOUNCE_MS, REBROADCAST_AFTER_RESTART_MS, TIMER_RAISE, TIMER_RESTART,
@@ -32,7 +33,7 @@ pub(super) fn explorer_tray_not(found: Option<isize>, skip: isize) -> Option<isi
 }
 
 /// What `FindWindow("Shell_TrayWnd")` returns now: the window an app that looks the taskbar up reaches first.
-fn first_tray() -> isize {
+pub(super) fn first_tray() -> isize {
     let class = wide(CLASS);
     // SAFETY: `class` is NUL-terminated and outlives the call.
     unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }
@@ -57,24 +58,38 @@ pub(super) fn raise_to_top(ours: isize) -> bool {
     .is_ok()
 }
 
-/// The z-order check: raises the window when an app would find another `Shell_TrayWnd` first. Rate-limited.
+/// The z-order check: raises the window when an app would find another `Shell_TrayWnd` first. Only a needed raise is
+/// rate-limited, and not at all in the re-add window of a broadcast (`raise_verdict`). When the other window got above ours
+/// *inside* that window, the apps that re-added their icons meanwhile reached explorer instead of us: the raise is followed
+/// by one more broadcast (a few per start, `RebroadcastGate::retry`).
 pub(super) fn raise_if_needed() {
     let first = first_tray();
-    let Some((ours, allowed)) = with_state(|s| {
+    let Some((ours, now, in_settle, verdict)) = with_state(|s| {
         let now = s.start.elapsed().as_millis() as u64;
-        (s.ours, s.limiter.allow(now))
+        let ours = s.ours;
+        let in_settle = s.gate.in_settle(now);
+        let verdict = raise_verdict(first, ours, in_settle, &mut s.limiter, now);
+        (ours, now, in_settle, verdict)
     }) else {
         return;
     };
-    if !needs_raise(first, ours) {
-        return;
+    match verdict {
+        Verdict::Fine => {}
+        Verdict::Throttled => {
+            log::warn!(
+                "tray host: explorer's taskbar keeps getting above ours; not raising again for a moment"
+            );
+        }
+        Verdict::Raise => {
+            log::debug!("tray host: {first:#x} was found before our window {ours:#x}: raising it");
+            raise_to_top(ours);
+            if in_settle && with_state(|s| s.gate.retry(now)) == Some(true) {
+                settle::broadcast(
+                    "explorer's taskbar got above ours while the apps were re-adding their icons",
+                );
+            }
+        }
     }
-    if !allowed {
-        log::warn!("tray host: explorer's taskbar keeps getting above ours; not raising again for a moment");
-        return;
-    }
-    log::debug!("tray host: {first:#x} was found before our window {ours:#x}: raising it");
-    raise_to_top(ours);
 }
 
 // --- the z-order hooks ----------------------------------------------------------------------------------------------
@@ -261,12 +276,16 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
     if real {
         // The new explorer has its own pid: the reorder hook listens to it from now on.
         follow_explorer();
-        log::info!("tray host: explorer restarted (TaskbarCreated): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms");
+        log::info!(
+            "tray host: explorer restarted (TaskbarCreated): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms"
+        );
         // Through the same limiter as every raise: a program that sends `TaskbarCreated` in a loop cannot make us raise in one.
         if allowed {
             raise_to_top(raw(h));
         } else {
-            log::warn!("tray host: too many raises just now; the window is not raised for this TaskbarCreated");
+            log::warn!(
+                "tray host: too many raises just now; the window is not raised for this TaskbarCreated"
+            );
         }
         // SAFETY: a one-shot timer on our own window; a second `TaskbarCreated` in the meantime moves it.
         unsafe { SetTimer(Some(h), TIMER_RESTART, REBROADCAST_AFTER_RESTART_MS, None) };
@@ -274,30 +293,16 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
     LRESULT(0)
 }
 
-/// The timer after a restart: raise again, tell the apps again (at most once per [`RebroadcastGate::MIN_GAP_MS`]).
+/// The timer after a restart: tell the apps again (at most once per [`RebroadcastGate::MIN_GAP_MS`]); the window is put above
+/// explorer's before the message goes out, and the re-add window is watched like the first one (`settle::broadcast`).
 pub(super) fn on_restart_timer() {
     // Explorer's window may not have existed yet at `TaskbarCreated`: look again (no-op when the hook already follows it).
     follow_explorer();
-    let Some((ours, raise, allowed, skip)) = with_state(|s| {
-        let now = s.start.elapsed().as_millis() as u64;
-        (
-            s.ours,
-            s.limiter.allow(now),
-            s.gate.allow(now),
-            s.skip.clone(),
-        )
-    }) else {
+    let Some(allowed) = with_state(|s| s.gate.allow(s.start.elapsed().as_millis() as u64)) else {
         return;
     };
-    if raise {
-        raise_to_top(ours);
-    }
     if allowed {
-        let ok = broadcast_taskbar_created(&skip);
-        log::info!(
-            "tray host: TaskbarCreated broadcast after the restart {}",
-            if ok { "posted" } else { "failed" }
-        );
+        settle::broadcast("after the restart");
     } else {
         log::warn!(
             "tray host: TaskbarCreated came again within {} ms; not telling the apps again",

@@ -144,7 +144,12 @@ impl Model {
                 .map(|mut a| a.insert(i.key.clone()))
                 .unwrap_or(false);
             if first {
-                log::info!("tray: explorer's volume icon is left out of the bar (pid {} uid {} tip {:?}); the speaker item is the control", i.owner_pid, i.uid, i.tip);
+                log::info!(
+                    "tray: explorer's volume icon is left out of the bar (pid {} uid {} tip {:?}); the speaker item is the control",
+                    i.owner_pid,
+                    i.uid,
+                    i.tip
+                );
             }
         }
         hidden
@@ -161,7 +166,7 @@ impl Model {
         alive: &dyn Fn(u32) -> bool,
     ) -> Applied {
         let before = self.views();
-        let key = dbb_win::tray::table::key_of(&p.nid);
+        let key = self.table.key_for(p);
         let owner_before = self
             .table
             .get(&key)
@@ -225,7 +230,6 @@ impl Model {
     }
 
     /// How many icons are visible and have a window (`alive`), with nothing removed.
-    #[cfg(test)]
     pub fn visible_count(&self, alive: impl Fn(isize) -> bool) -> usize {
         self.table
             .visible()

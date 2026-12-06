@@ -22,12 +22,18 @@
 //!   window is topmost like explorer's and is put above it when the host starts, and again whenever the desktop reports a
 //!   z-order change that can matter: a reorder in **explorer's process** (`EVENT_OBJECT_REORDER` with `idProcess`, made
 //!   again when explorer restarts) or a foreground change (a click on the taskbar), handled a few milliseconds later by one
-//!   timer and rate-limited, plus two one-shot checks after the broadcast. Not every process's reorders: that woke the
-//!   thread about 130 times a second at idle. The wake-ups of the hooks are counted ([`Counters`]).
+//!   timer. Not every process's reorders: that woke the thread about 130 times a second at idle. The wake-ups of the hooks
+//!   are counted ([`Counters`]). Only a raise that is needed counts against the [`RaiseLimiter`], and none is limited while
+//!   the re-add window of a broadcast is open (`steps::raise_verdict`).
+//! * **An icon added to explorer is lost to us.** An app that re-adds its icon while explorer's window is above ours reaches
+//!   explorer only. So every broadcast is made with our window first (`settle::ensure_first`), the lookup is checked right
+//!   after it and by timers for about two seconds, and when explorer's window got above ours in that window the raise is
+//!   followed by one more broadcast, at most [`RebroadcastGate::MAX_RETRIES`] per start. The icons held are logged when the
+//!   window is over.
 //! * **Explorer restarts while we host.** `TaskbarCreated` reaches our window too: the window is raised at once, explorer's
-//!   window is looked up again, and one timer later the window is raised again and `TaskbarCreated` is posted once more to
-//!   the other programs (they re-added their icons to explorer's new taskbar first). It cannot loop: the broadcast skips this
-//!   process and the guard, and a gate allows one every [`RebroadcastGate::MIN_GAP_MS`].
+//!   window is looked up again, and one timer later `TaskbarCreated` is posted once more to the other programs (they
+//!   re-added their icons to explorer's new taskbar first), with our window first and the same watch. It cannot loop: the
+//!   broadcast skips this process and the guard, and a gate allows one start every [`RebroadcastGate::MIN_GAP_MS`].
 //! * **Restore on every way out** ([`run_steps`]): the window is destroyed, the class unregistered and `TaskbarCreated` is
 //!   posted to the other programs' windows (apps then add their icons to explorer again) when the loop ends, on a panic
 //!   that unwinds, and on `WM_ENDSESSION`. A process that dies outright is covered by the guard (`DBB_TRAY_HOSTING`).
@@ -44,19 +50,22 @@
 //! * `mod.rs`: the constants, the handle and the thread of the host, the state of its window.
 //! * `steps`: the sequence of a host's life (pure, tested with a fake), the raise limiter and the broadcast gate.
 //! * `win32`: the steps with Win32 calls (class, window, hook, destroy). `explorer`: explorer's window, the z-order and the
-//!   `TaskbarCreated` broadcast.
+//!   `TaskbarCreated` broadcast. `settle`: the broadcast with our window first and the watch of the re-add window after it.
 //! * `forward`: the calls handed on to explorer and the `WM_COPYDATA` of the apps. `messages`: the process waits and the
 //!   window procedure.
 
 mod explorer;
 mod forward;
 mod messages;
+mod settle;
 mod steps;
+mod taskbar_pos;
 mod win32;
 
 pub use explorer::find_explorer_tray;
 use steps::{run_steps, RaiseLimiter, RebroadcastGate};
 
+pub use messages::set_window_rect;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -80,6 +89,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const CLASS: &str = "Shell_TrayWnd";
 /// `COPYDATASTRUCT.dwData` of a tray message (confirmed live: assumption A1 of the S3 spike).
 const DW_DATA_TRAY: usize = 1;
+/// `COPYDATASTRUCT.dwData` of an app bar call (`SHAppBarMessage`; `dbb_taskbar::os::windows::appbar_wire`).
+const DW_DATA_APPBAR: usize = 0;
 /// Timeout of one forwarded message. Our thread waits meanwhile (the app that called waits for us), so it is short.
 const FORWARD_TIMEOUT_MS: u32 = 2000;
 /// Timeout of a *tray* forward made while another one is in progress (the thread cannot do anything else meanwhile; a lost
@@ -94,8 +105,6 @@ const _: () = assert!(STOP_WAIT.as_millis() > (FORWARD_TIMEOUT_MS * MAX_FORWARD_
 const _: () = assert!(NESTED_TIMEOUT_MS < FORWARD_TIMEOUT_MS);
 /// A z-order event is handled this long after the first of a burst.
 const RAISE_DEBOUNCE_MS: u32 = 25;
-/// The two checks after the first broadcast (apps re-add their icons in the first fraction of a second).
-const RAISE_AFTER_BROADCAST_MS: [u32; 2] = [60, 400];
 /// After `TaskbarCreated` (explorer restarted) the broadcast is made again this long later: apps have re-added their icons
 /// to the new taskbar by then, and our window is above it.
 const REBROADCAST_AFTER_RESTART_MS: u32 = 400;
@@ -105,8 +114,8 @@ const MAX_WATCHES: usize = 256;
 const MAX_PARSE_LOGS: u32 = 8;
 
 const TIMER_RAISE: usize = 1;
-const TIMER_RAISE_A: usize = 2;
-const TIMER_RAISE_B: usize = 3;
+/// The checks of the re-add window after a broadcast (`settle`, `steps::SETTLE_CHECKS_MS`).
+const TIMER_SETTLE: usize = 2;
 const TIMER_RESTART: usize = 4;
 /// Posted to our window by the wait of a process that ended: `wParam` = its pid. (Any process can post it too: it is only
 /// believed when the process handle is signalled.)
@@ -356,6 +365,8 @@ struct State {
     watches: HashMap<u32, Watch>,
     limiter: RaiseLimiter,
     gate: RebroadcastGate,
+    /// The re-add window of a broadcast is open: the index in `steps::SETTLE_CHECKS_MS` of the check the timer runs next.
+    settle: Option<usize>,
     parse_errors: u32,
     /// Calls are handed on to a window (explorer's, or `fixed_target`): not in an isolated host.
     forward: bool,

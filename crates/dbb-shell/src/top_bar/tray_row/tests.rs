@@ -173,6 +173,26 @@ fn the_anchor_is_the_middle_of_the_plate_on_its_lower_edge() {
 }
 
 #[test]
+fn the_anchor_an_app_gets_is_the_icons_centre_on_the_bars_bottom_edge() {
+    // The plate stops 2 px above the bar's edge: the app's menu must hang from the edge, not from the plate.
+    let plate = Rect {
+        left: 1000,
+        top: 2,
+        right: 1032,
+        bottom: 35,
+    };
+    assert_eq!(app_anchor(plate, 37), (1016, 37));
+    // A bar of a monitor above the primary: negative y stays negative; the bar's bottom is its own.
+    let up = Rect {
+        left: -400,
+        top: -1438,
+        right: -368,
+        bottom: -1405,
+    };
+    assert_eq!(app_anchor(up, -1403), (-384, -1403));
+}
+
+#[test]
 fn entering_an_icon_sends_a_mouse_move_and_leaving_it_sends_nothing_for_an_old_icon() {
     let icons = three();
     let mut g = Gestures::default();

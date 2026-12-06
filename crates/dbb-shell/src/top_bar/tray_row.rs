@@ -92,6 +92,14 @@ pub fn anchor_of(plate: Rect) -> (i32, i32) {
     ((plate.left + plate.right) / 2, plate.bottom)
 }
 
+/// The point an app gets as the anchor of its menu or window (`wParam` of a version 4 callback): the icon's horizontal centre
+/// on the **bottom edge of the bar** (`bar_bottom`), not of the plate. The taskbar is reported at the top
+/// (`ABM_GETTASKBARPOS`), so an app that centres its menu on the point or hangs it from it opens it just below the bar, under
+/// the icon. Screen pixels.
+pub fn app_anchor(plate: Rect, bar_bottom: i32) -> (i32, i32) {
+    ((plate.left + plate.right) / 2, bar_bottom)
+}
+
 /// What a change of hover asks.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Hover {

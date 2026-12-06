@@ -92,3 +92,37 @@ fn values_outside_16_bits_are_clamped_and_zero_is_never_sent() {
     assert_eq!(reply(Op::Position, (0, 0, 10, 10)), 1, "(0, 0) is `E_FAIL`");
     assert_eq!(reply(Op::Size, (5, 5, 5, 5)), (1 << 16) | 1, "at least 1x1");
 }
+
+#[test]
+fn the_strip_is_what_the_work_area_lost_on_its_edge() {
+    let monitor = (0, 0, 2560, 1440);
+    // The top bar reserves 37 px.
+    assert_eq!(
+        strip_of(monitor, (0, 37, 2560, 1440)),
+        Some((0, 0, 2560, 37))
+    );
+    // A bar at the bottom, and on a monitor left of the primary one.
+    assert_eq!(
+        strip_of(monitor, (0, 0, 2560, 1400)),
+        Some((0, 1400, 2560, 1440))
+    );
+    assert_eq!(
+        strip_of((-2560, 0, 0, 1440), (-2560, 37, 0, 1440)),
+        Some((-2560, 0, 0, 37))
+    );
+    // Sides, and the biggest loss when two edges lost something (a bar at the top and a dock at the bottom).
+    assert_eq!(
+        strip_of(monitor, (60, 0, 2560, 1440)),
+        Some((0, 0, 60, 1440))
+    );
+    assert_eq!(
+        strip_of(monitor, (0, 0, 2500, 1440)),
+        Some((2500, 0, 2560, 1440))
+    );
+    assert_eq!(
+        strip_of(monitor, (0, 37, 2560, 1360)),
+        Some((0, 1360, 2560, 1440))
+    );
+    // No bar: nothing to describe.
+    assert_eq!(strip_of(monitor, monitor), None);
+}

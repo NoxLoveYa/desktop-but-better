@@ -12,7 +12,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, ASFW_ANY};
 
-use super::{snapshot, window_alive};
+use super::{rects, snapshot, window_alive};
+
+mod probe;
 
 /// One click, hover or key for an app: which window gets which callback events, and where the pointer is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +104,8 @@ pub fn deliver(d: &Delivery) -> usize {
     if d.callback_msg == 0 || d.hwnd == 0 {
         return 0;
     }
+    // The pointer is on this bar: apps that look "the taskbar" up (and read its rectangle) find the strip of this bar.
+    rects::strip::follow(d.anchor);
     let hwnd = HWND(d.hwnd as *mut _);
     let (mut posted, mut grant, mut sent) = (0, String::from("none"), Vec::new());
     for act in d.acts() {
@@ -144,6 +148,9 @@ pub fn deliver(d: &Delivery) -> usize {
             sent.len(),
             sent.join(", ")
         );
+        if posted > 0 {
+            probe::later(d.pid);
+        }
     }
     if posted == 0 && !window_alive(d.hwnd) {
         let _ = snapshot();

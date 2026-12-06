@@ -111,8 +111,7 @@ fn window_alive(h: isize) -> bool {
     unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool()
 }
 
-/// How many icons are visible now and have a window (the host's tests read it).
-#[cfg(test)]
+/// How many icons are visible now and have a window (the host logs it after a broadcast settles; its tests read it).
 pub fn visible_count() -> usize {
     model().visible_count(window_alive)
 }
@@ -377,7 +376,11 @@ pub fn on_host_event(gen: u64, ev: u32) -> Option<bool> {
     let reaped = c.reap();
     c.run(reaped.cmds);
     let step = match ev {
-        host::EV_READY => c.life.on_ready(gen),
+        host::EV_READY => {
+            // Apps that look "the taskbar" up read its rectangle: not 1 x 1 at the origin.
+            rects::strip::follow_primary();
+            c.life.on_ready(gen)
+        }
         host::EV_ENDED => {
             c.forget(gen);
             c.life.on_ended(gen)

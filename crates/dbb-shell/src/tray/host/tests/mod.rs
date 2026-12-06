@@ -6,7 +6,9 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 mod forward;
+mod settle;
 mod steps;
+mod taskbar_pos;
 mod window;
 
 /// The host's window, model and a few statics belong to the one host a process runs: the tests that make a window run one

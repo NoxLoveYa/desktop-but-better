@@ -187,3 +187,61 @@ fn an_owner_that_is_gone_gives_its_icon_up() {
     assert_eq!((taken.hwnd, taken.owner_pid), (0x50, 400));
     assert!(!u.owned_by(100));
 }
+
+#[test]
+fn a_call_that_names_a_guid_icon_by_window_and_id_finds_it() {
+    // The app added the icon with a GUID and sets its version (or changes it) with window and id only.
+    let mut t = IconTable::default();
+    t.apply_from(&guid_call(NIM_ADD, 0x10, |_| {}), 100, &|_| true);
+    let key = key_of(&guid_call(NIM_ADD, 0x10, |_| {}).nid);
+    let by_id = |message: u32, f: fn(&mut Spec)| {
+        packet(message, |s| {
+            s.flags = 0;
+            s.hwnd = 0x10;
+            f(s);
+        })
+    };
+    assert_eq!(
+        t.apply_from(
+            &by_id(NIM_SETVERSION, |s| s.version_or_timeout = 4),
+            100,
+            &|_| true
+        ),
+        Outcome::VersionSet(4)
+    );
+    assert_eq!(t.get(&key).unwrap().version, 4);
+    assert_eq!(
+        t.apply_from(&by_id(NIM_SETFOCUS, |_| {}), 100, &|_| true),
+        Outcome::Focus
+    );
+    assert_eq!(
+        t.apply_from(&by_id(NIM_DELETE, |_| {}), 100, &|_| true),
+        Outcome::Deleted
+    );
+    assert_eq!(t.len(), 0);
+}
+
+#[test]
+fn window_and_id_only_match_an_icon_that_has_that_window_and_id() {
+    let mut t = IconTable::default();
+    t.apply(&guid_call(NIM_ADD, 0x10, |_| {}));
+    // Another window, another id and no window at all name no icon; a call with its own GUID never falls back.
+    for (hwnd, uid) in [(0x11, 7), (0x10, 8), (0, 7)] {
+        let call = packet(NIM_DELETE, |s| {
+            s.flags = 0;
+            s.hwnd = hwnd;
+            s.uid = uid;
+        });
+        assert_eq!(t.apply(&call), Outcome::UnknownIcon, "{hwnd:#x} {uid}");
+    }
+    let other_guid = guid_call(NIM_DELETE, 0x10, |s| s.guid = [8; 16]);
+    assert_eq!(t.apply(&other_guid), Outcome::UnknownIcon);
+    assert_eq!(t.len(), 1);
+    // An add is always a new icon: it does not take the key of an icon that has the same window and id.
+    let add = packet(NIM_ADD, |s| {
+        s.flags = NIF_MESSAGE;
+        s.hwnd = 0x10;
+    });
+    assert_eq!(t.apply(&add), Outcome::Added);
+    assert_eq!(t.len(), 2);
+}

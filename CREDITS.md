@@ -62,6 +62,11 @@ for the same problem. **No code was copied.**
 - A contrast that shaped our design: it re-checks the taskbar on a 100 ms timer; this project reacts to events
   instead, to keep idle CPU at zero.
   [`src/ManagedShell.AppBar/ExplorerHelper.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/ExplorerHelper.cs)
+- Answering `ABM_GETTASKBARPOS` as the taskbar: the call arrives as `WM_COPYDATA` with the caller's shared copy of its
+  `APPBARDATA`, which the taskbar locks with `SHLockShared(handle, source process)` and fills in (`uEdge`, `rc`). Our host
+  does the same (`dbb-shell` `tray::host::taskbar_pos`), with the lock only while we are not elevated, a check of the
+  memory before the write, and no `SHFreeShared` of the caller's block.
+  [`src/ManagedShell.AppBar/AppBarManager.cs`](https://github.com/cairoshell/ManagedShell/blob/master/src/ManagedShell.AppBar/AppBarManager.cs)
 
 ### Documentation
 
