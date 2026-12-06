@@ -5,7 +5,10 @@ fn look() -> Look {
         appearance: 0.5,
         opacity: 1.0,
         edge_dark: 0.5,
+        blur: 1.0,
+        refraction: 1.0,
         light: false,
+        refracting: true,
     }
 }
 
@@ -89,7 +92,10 @@ fn the_pill_takes_the_settings_and_its_shadow_fits_the_room() {
         appearance: 0.25,
         opacity: 0.8,
         edge_dark: 0.3,
+        blur: 1.0,
+        refraction: 1.0,
         light: true,
+        refracting: true,
     };
     let p = pill_params(&l, [180.0, 30.0], 15.0, 96.0, 20);
     assert_eq!(
@@ -104,5 +110,76 @@ fn the_pill_takes_the_settings_and_its_shadow_fits_the_room() {
     assert_eq!(
         pill_params(&look(), [180.0, 30.0], 15.0, 96.0, 100).scheme,
         0.0
+    );
+}
+
+fn pill(l: &Look) -> GlassParams {
+    pill_params(l, [180.0, 30.0], 15.0, 96.0, 100)
+}
+
+#[test]
+fn every_appearance_key_changes_the_pill() {
+    let base = look();
+    let same = format!("{:?}", pill(&base));
+    assert_eq!(same, format!("{:?}", pill(&base)));
+    let changed = [
+        Look {
+            appearance: 0.9,
+            ..base
+        },
+        Look {
+            opacity: 0.5,
+            ..base
+        },
+        Look {
+            edge_dark: 0.1,
+            ..base
+        },
+        Look { blur: 2.0, ..base },
+        Look {
+            refraction: 0.5,
+            ..base
+        },
+        Look {
+            light: true,
+            ..base
+        },
+        Look {
+            refracting: false,
+            ..base
+        },
+    ];
+    for l in changed {
+        assert_ne!(format!("{:?}", pill(&l)), same, "{l:?}");
+    }
+}
+
+#[test]
+fn blur_and_refraction_reach_the_pill_like_the_bars() {
+    let d = GlassParams::default();
+    let p = pill(&Look {
+        blur: 0.5,
+        refraction: 2.0,
+        ..look()
+    });
+    assert_eq!(
+        (p.blur_scale, p.lens_disp_rel),
+        (0.5 * d.blur_scale, 2.0 * d.lens_disp_rel)
+    );
+}
+
+#[test]
+fn option_b_is_the_frosted_pill_without_the_lens() {
+    let lens = pill(&look());
+    let b = pill(&Look {
+        refracting: false,
+        ..look()
+    });
+    assert!(lens.lens_disp_rel > 0.0);
+    assert_eq!((b.lens_disp_rel, b.chroma_max, b.spill), (0.0, 0.0, 0.0));
+    // The body and the edge are the same glass.
+    assert_eq!(
+        (b.blur_scale, b.appearance, b.rim_peak),
+        (lens.blur_scale, lens.appearance, lens.rim_peak)
     );
 }

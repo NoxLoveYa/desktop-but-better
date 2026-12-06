@@ -407,3 +407,63 @@ fn the_scheme_moves_the_sprite_veil_and_the_overlay_together() {
     assert!(pa.resolve().overlay_body < pb.resolve().overlay_body);
     assert!(pa.overlay && pb.overlay);
 }
+
+/// The shell and the settings preview share one mapping (`dbb_glass::look::base_params`): the shell's `Look` gives the
+/// same glass as the shared one for the defaults and for each key.
+#[test]
+fn the_shell_look_maps_through_the_shared_settings_mapping() {
+    let shared = |l: &Look| {
+        dbb_glass::look::base_params(
+            &dbb_glass::look::SettingsLook {
+                appearance: l.appearance,
+                scheme: l.scheme,
+                opacity: l.opacity,
+                edge_dark: l.edge_dark,
+                blur: l.blur,
+                refraction: l.refraction,
+                high_contrast: matches!(l.paint, Paint::HighContrast(_)),
+            },
+            [300.0, 40.0],
+            20.0,
+            96,
+        )
+    };
+    let looks = [
+        look(),
+        Look {
+            appearance: 0.1,
+            ..look()
+        },
+        Look {
+            scheme: 0.0,
+            ..look()
+        },
+        Look {
+            opacity: 0.3,
+            ..look()
+        },
+        Look {
+            edge_dark: 0.9,
+            ..look()
+        },
+        Look {
+            blur: 0.4,
+            ..look()
+        },
+        Look {
+            refraction: 1.7,
+            ..look()
+        },
+        Look {
+            paint: Paint::HighContrast([1.0, 1.0, 1.0]),
+            ..look()
+        },
+    ];
+    for l in looks {
+        assert_eq!(
+            format!("{:?}", base_params(&l, [300.0, 40.0], 20.0, 96)),
+            format!("{:?}", shared(&l)),
+            "{l:?}"
+        );
+    }
+}

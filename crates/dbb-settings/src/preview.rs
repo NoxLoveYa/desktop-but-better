@@ -5,6 +5,7 @@
 //! idle window costs nothing. The glass is our shader (refraction, rim light, dark edge), not DWM's host backdrop, so the
 //! strip shows the look the bars have, whatever the window's own glass does.
 
+use dbb_glass::look::{base_params, fit_params, without_lens, SettingsLook};
 use dbb_glass::{
     wgpu, GlassItem, GlassParams, Gpu, ItemId, ItemKind, LayerPipelines, Scene, SceneOutput,
 };
@@ -13,15 +14,22 @@ use dbb_glass::{
 const PILL_W: f32 = 180.0;
 const PILL_H: f32 = 30.0;
 
-/// Everything of the look the preview depends on.
+/// Everything of the look the preview depends on: the `glass.*` settings the bars use, and the resolved scheme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// `glass.appearance`, 0 clear .. 1 frosted.
     pub appearance: f32,
     pub opacity: f32,
     pub edge_dark: f32,
+    /// `glass.blur`: times the default blur.
+    pub blur: f32,
+    /// `glass.refraction`: times the default lens bending.
+    pub refraction: f32,
     /// The light veil (the resolved scheme).
     pub light: bool,
+    /// `glass.mode = refraction`: the glass bends the backdrop at its edge. Off is option B (DWM's frosted body and the
+    /// overlay's edge), shown here as the same glass without the lens.
+    pub refracting: bool,
 }
 
 /// A wallpaper crop: straight RGBA8, rows from the top.
@@ -31,45 +39,35 @@ pub struct Picture {
     pub size: [u32; 2],
 }
 
-/// The shader's shadow strength per scheme, and the hairline floor, as the bars use them (`dbb-shell`'s `look.rs`).
-const SHADOW_DARK: f32 = 0.05;
-const SHADOW_LIGHT: f32 = 0.05 * 0.65;
-const HAIRLINE_FLOOR_PX: f32 = 0.7;
-
-/// The glass parameters of the pill: the bars' mapping from the settings (`dbb-shell`'s `base_params`), with the shadow
-/// shrunk or dropped when it would not fit in `room` px around the pill (the scene refuses a glass whose draw rect leaves
-/// the canvas).
+/// The glass parameters of the pill: the bars' mapping from the settings (`dbb_glass::look::base_params`, the one
+/// `dbb-shell` uses), with the lens off in option B, and the shadow shrunk or dropped when it would not fit in `room` px
+/// around the pill (the scene refuses a glass whose draw rect leaves the canvas).
 pub fn pill_params(look: &Look, size: [f32; 2], radius: f32, dpi: f32, room: i64) -> GlassParams {
-    let d = GlassParams::default();
-    let hair = (dpi.max(1.0) / 96.0) / 2.0;
-    let scheme = if look.light { 1.0 } else { 0.0 };
-    let mut p = GlassParams {
-        size_px: size,
-        corner_radius_px: radius,
-        margin_px: 0,
-        opacity: look.opacity,
-        appearance: look.appearance,
-        scheme,
-        edge_dark: look.edge_dark,
-        rim_width_px: (d.rim_width_px * hair).max(HAIRLINE_FLOOR_PX),
-        dark_width_px: (d.dark_width_px * hair).max(HAIRLINE_FLOOR_PX),
-        dark_offset_px: d.dark_offset_px * hair,
-        shadow_opacity: SHADOW_DARK + (SHADOW_LIGHT - SHADOW_DARK) * scheme,
-        ..d
+    let base = base_params(
+        &SettingsLook {
+            appearance: look.appearance,
+            scheme: if look.light { 1.0 } else { 0.0 },
+            opacity: look.opacity,
+            edge_dark: look.edge_dark,
+            blur: look.blur,
+            refraction: look.refraction,
+            high_contrast: false,
+        },
+        size,
+        radius,
+        dpi.round().max(1.0) as u32,
+    );
+    let base = if look.refracting {
+        base
+    } else {
+        without_lens(base)
     };
-    if i64::from(p.resolve().margin) > room {
-        let min_side = size[0].min(size[1]);
-        let reach = (p.shadow_radius_rel.max(0.0) + p.shadow_offset_rel.abs()) * min_side;
-        if reach > 0.0 && room >= 1 {
-            let k = (room as f32 - 0.5) / reach;
-            p.shadow_radius_rel *= k;
-            p.shadow_offset_rel *= k;
-        }
-        if i64::from(p.resolve().margin) > room {
-            p.shadow_opacity = 0.0;
-        }
-    }
-    p
+    let room = room.clamp(0, i64::from(i32::MAX)) as i32;
+    fit_params(base.clone(), room).unwrap_or(GlassParams {
+        shadow_opacity: 0.0,
+        edge_dark: 0.0,
+        ..base
+    })
 }
 
 /// The sample backdrop: dark blue with an orange and a violet blob, straight RGBA8 (opaque), `w` by `h`.
