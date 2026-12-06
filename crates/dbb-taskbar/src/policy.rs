@@ -164,7 +164,9 @@ impl Policy {
             if now < until {
                 let arm = !self.backoff_timer_armed;
                 self.backoff_timer_armed = true;
-                return SweepGate::BackOff { arm_timer_ms: arm.then(|| until - now) };
+                return SweepGate::BackOff {
+                    arm_timer_ms: arm.then(|| until - now),
+                };
             }
             self.backoff_until = None;
             self.backoff_timer_armed = false;
@@ -182,11 +184,18 @@ impl Policy {
 
     /// A sweep hid at least one window (5.2 step 8): fight breaker bookkeeping and the settle schedule restart.
     pub fn note_hide(&mut self, now: u64) -> HideReport {
-        if self.last_hide.is_some_and(|l| now.saturating_sub(l) >= self.t.calm_period) {
+        if self
+            .last_hide
+            .is_some_and(|l| now.saturating_sub(l) >= self.t.calm_period)
+        {
             self.backoff_level = 0;
         }
         self.last_hide = Some(now);
-        while self.hides.front().is_some_and(|&h| now.saturating_sub(h) >= self.t.fight_window) {
+        while self
+            .hides
+            .front()
+            .is_some_and(|&h| now.saturating_sub(h) >= self.t.fight_window)
+        {
             self.hides.pop_front();
         }
         self.hides.push_back(now);
@@ -199,9 +208,15 @@ impl Policy {
             self.backoff_timer_armed = false;
             // A fresh window after the back-off: the next entry needs another full set of hides.
             self.hides.clear();
-            backoff = Some(BackoffEntry { hides: count, delay_ms: delay });
+            backoff = Some(BackoffEntry {
+                hides: count,
+                delay_ms: delay,
+            });
         }
-        HideReport { backoff, settle_delay_ms: self.arm_settle() }
+        HideReport {
+            backoff,
+            settle_delay_ms: self.arm_settle(),
+        }
     }
 
     /// Our `ABM_SETSTATE` returned at `returned_at` (a clock reading taken after the call, which can block for about
@@ -223,7 +238,9 @@ impl Policy {
             self.grace_started = Some(now);
         }
         let started = self.grace_started.unwrap_or(now);
-        let until = now.saturating_add(self.t.layout_grace).min(started.saturating_add(self.t.layout_grace_max));
+        let until = now
+            .saturating_add(self.t.layout_grace)
+            .min(started.saturating_add(self.t.layout_grace_max));
         if self.grace_until.is_none_or(|u| until > u) {
             self.grace_until = Some(until);
         }
@@ -259,7 +276,10 @@ impl Policy {
 
     fn backoff_delay(&self) -> u64 {
         let factor = 1u64 << self.backoff_level.min(32);
-        self.t.backoff_start.saturating_mul(factor).min(self.t.backoff_max)
+        self.t
+            .backoff_start
+            .saturating_mul(factor)
+            .min(self.t.backoff_max)
     }
 
     /// Back-off level (0 before the first back-off of a streak).
@@ -290,7 +310,10 @@ impl Policy {
 
     /// Focus rate limit (5.3 step 6). `true` means "move the focus now" and records the move.
     pub fn try_focus_move(&mut self, now: u64) -> bool {
-        if self.last_focus_move.is_some_and(|l| now.saturating_sub(l) < self.t.focus_move_min_interval) {
+        if self
+            .last_focus_move
+            .is_some_and(|l| now.saturating_sub(l) < self.t.focus_move_min_interval)
+        {
             return false;
         }
         self.last_focus_move = Some(now);
@@ -300,7 +323,10 @@ impl Policy {
     /// The same rate limit for the focus request of "Show Windows taskbar" (3.6): repeated `DBB_REVEAL_TASKBAR(1)`
     /// cannot take the focus in a loop. `true` means "request the focus now" and records it.
     pub fn try_reveal_focus(&mut self, now: u64) -> bool {
-        if self.last_reveal_focus.is_some_and(|l| now.saturating_sub(l) < self.t.focus_move_min_interval) {
+        if self
+            .last_reveal_focus
+            .is_some_and(|l| now.saturating_sub(l) < self.t.focus_move_min_interval)
+        {
             return false;
         }
         self.last_reveal_focus = Some(now);
@@ -317,9 +343,13 @@ pub enum WriteGate {
     NotNeeded,
     Allowed,
     /// Last write was less than `autohide_min_interval` ago.
-    RateLimited { retry_in_ms: u64 },
+    RateLimited {
+        retry_in_ms: u64,
+    },
     /// Re-assert delay after an external change to off.
-    Reassert { retry_in_ms: u64 },
+    Reassert {
+        retry_in_ms: u64,
+    },
     /// `autohide_max_attempts` consecutive unconfirmed writes: stop setting it (log `error` once, `capped` below).
     CapReached,
 }
@@ -337,7 +367,10 @@ pub enum ReassertTimer {
 pub enum WriteOutcome {
     Confirmed,
     /// Read off after our write. `capped` is true when this reached the cap (log `error`).
-    Unconfirmed { attempts: u32, capped: bool },
+    Unconfirmed {
+        attempts: u32,
+        capped: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,13 +454,17 @@ impl AutohideTracker {
         }
         if let Some(until) = self.reassert_until {
             if now < until {
-                return WriteGate::Reassert { retry_in_ms: until - now };
+                return WriteGate::Reassert {
+                    retry_in_ms: until - now,
+                };
             }
         }
         if let Some(w) = self.last_write {
             let age = now.saturating_sub(w);
             if age < self.t.autohide_min_interval {
-                return WriteGate::RateLimited { retry_in_ms: self.t.autohide_min_interval - age };
+                return WriteGate::RateLimited {
+                    retry_in_ms: self.t.autohide_min_interval - age,
+                };
             }
         }
         WriteGate::Allowed
@@ -444,7 +481,11 @@ impl AutohideTracker {
 
     /// The auto-hide check read `current` from `ABM_GETSTATE` (6.7 step 3).
     pub fn observe(&mut self, current: bool, now: u64) -> Observation {
-        let mut out = Observation { adopted: None, timer: ReassertTimer::Unchanged, write: None };
+        let mut out = Observation {
+            adopted: None,
+            timer: ReassertTimer::Unchanged,
+            write: None,
+        };
         let was_landing = self.landing;
 
         if self.awaiting_confirm {
@@ -579,7 +620,13 @@ mod tests {
         }
         // 9th hide at 799 ms: all 9 inside 1000 ms
         let r = p.note_hide(799);
-        assert_eq!(r.backoff, Some(BackoffEntry { hides: 9, delay_ms: 250 }));
+        assert_eq!(
+            r.backoff,
+            Some(BackoffEntry {
+                hides: 9,
+                delay_ms: 250
+            })
+        );
         assert!(p.in_backoff(799));
     }
 
@@ -677,7 +724,12 @@ mod tests {
             p.note_hide(0);
         }
         assert!(p.request_sweep());
-        assert_eq!(p.begin_sweep(10), SweepGate::BackOff { arm_timer_ms: Some(240) });
+        assert_eq!(
+            p.begin_sweep(10),
+            SweepGate::BackOff {
+                arm_timer_ms: Some(240)
+            }
+        );
         assert!(p.request_sweep());
         assert_eq!(p.begin_sweep(20), SweepGate::BackOff { arm_timer_ms: None });
         // expiry: next sweep runs
@@ -750,7 +802,10 @@ mod tests {
     fn reveal_focus_has_its_own_limit_once_per_interval() {
         let mut p = policy();
         assert!(p.try_focus_move(5000));
-        assert!(p.try_reveal_focus(5000), "a sweep's focus move does not block a reveal");
+        assert!(
+            p.try_reveal_focus(5000),
+            "a sweep's focus move does not block a reveal"
+        );
         assert!(!p.try_reveal_focus(5999));
         assert!(!p.try_focus_move(5500));
         assert!(p.try_reveal_focus(6000));
@@ -828,7 +883,13 @@ mod tests {
         let o = a.observe(false, 300);
         assert_eq!(o.adopted, None);
         assert_eq!(o.timer, ReassertTimer::Unchanged);
-        assert_eq!(o.write, Some(WriteOutcome::Unconfirmed { attempts: 1, capped: false }));
+        assert_eq!(
+            o.write,
+            Some(WriteOutcome::Unconfirmed {
+                attempts: 1,
+                capped: false
+            })
+        );
         assert!(!a.restore_autohide());
         // the write lands late: still not a user change
         let o = a.observe(true, 3000);
@@ -857,8 +918,14 @@ mod tests {
         a.observe(false, 0);
         a.note_write(1000);
         a.observe(false, 1300); // unconfirmed, cache off again
-        assert_eq!(a.write_gate(1300), WriteGate::RateLimited { retry_in_ms: 1700 });
-        assert_eq!(a.write_gate(2999), WriteGate::RateLimited { retry_in_ms: 1 });
+        assert_eq!(
+            a.write_gate(1300),
+            WriteGate::RateLimited { retry_in_ms: 1700 }
+        );
+        assert_eq!(
+            a.write_gate(2999),
+            WriteGate::RateLimited { retry_in_ms: 1 }
+        );
         assert_eq!(a.write_gate(3000), WriteGate::Allowed);
     }
 
@@ -872,7 +939,13 @@ mod tests {
             a.note_write(now);
             assert!(a.confirm_pending());
             let o = a.observe(false, now + 300);
-            assert_eq!(o.write, Some(WriteOutcome::Unconfirmed { attempts: n, capped: n == 3 }));
+            assert_eq!(
+                o.write,
+                Some(WriteOutcome::Unconfirmed {
+                    attempts: n,
+                    capped: n == 3
+                })
+            );
             assert!(!a.confirm_pending());
             now += 2000;
         }
@@ -908,7 +981,10 @@ mod tests {
         assert_eq!(a.write_gate(10_000), WriteGate::Unknown);
         a.observe(false, 10_000);
         assert_eq!(a.write_gate(10_000), WriteGate::Allowed);
-        assert_eq!(a.write_gate(4_100), WriteGate::RateLimited { retry_in_ms: 1900 });
+        assert_eq!(
+            a.write_gate(4_100),
+            WriteGate::RateLimited { retry_in_ms: 1900 }
+        );
     }
 
     #[test]
@@ -921,7 +997,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             self.0 >> 33
         }
     }
@@ -989,7 +1068,11 @@ mod tests {
                 let o = a.observe(world, now);
                 if before != Some(world) {
                     assert_eq!(a.restore_autohide(), world, "seed {seed} step {step}");
-                    assert_eq!(o.timer == ReassertTimer::Cancel, world, "seed {seed} step {step}");
+                    assert_eq!(
+                        o.timer == ReassertTimer::Cancel,
+                        world,
+                        "seed {seed} step {step}"
+                    );
                 } else {
                     assert_eq!(o.adopted, None);
                 }

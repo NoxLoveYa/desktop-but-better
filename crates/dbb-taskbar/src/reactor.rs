@@ -65,7 +65,14 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
 
     /// Earliest timer deadline; `None` when idle (no OS timer, no wakeup).
     pub fn next_deadline(&self) -> Option<u64> {
-        [self.timers.next_deadline(), self.reveal.deadline(), self.ui_wait.deadline()].into_iter().flatten().min()
+        [
+            self.timers.next_deadline(),
+            self.reveal.deadline(),
+            self.ui_wait.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The UI waits for the user's taskbar until it shows a bar (3.7): sweeps are paused.
@@ -89,7 +96,9 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
         if all_visible {
             self.focus_for_reveal(now);
         }
-        log::info!("reveal: Windows taskbar shown, hiding paused (all visible already: {all_visible})");
+        log::info!(
+            "reveal: Windows taskbar shown, hiding paused (all visible already: {all_visible})"
+        );
         Effects::default()
     }
 
@@ -135,7 +144,10 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
 
     /// The first sweep after the guard started (the hook is already in place).
     pub fn start(&mut self) -> Effects {
-        let mut fx = Effects { resync: true, ..Effects::default() };
+        let mut fx = Effects {
+            resync: true,
+            ..Effects::default()
+        };
         self.request_sweep(&mut fx);
         fx
     }
@@ -302,20 +314,29 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
             // everything that is owed (hide, auto-hide write), so nothing is kept from this one but the "post again"
             // permission.
             self.guard.policy_mut().cancel_pending();
-            log::debug!("sweep skipped: the Windows taskbar is revealed or the UI shows no bar yet");
+            log::debug!(
+                "sweep skipped: the Windows taskbar is revealed or the UI shows no bar yet"
+            );
             return;
         }
         // Evidence that explorer showed a window after our last hide: a show event, or the settle check finding one.
         // Other triggers (a setting broadcast, a resume) can run while a hide is still queued in a busy explorer.
         let evidence = self.show_seen || from_settle;
         let report: SweepReport = self.guard.hide_sweep_as(now, evidence);
-        log::debug!("sweep: hid {}, evidence {evidence}, {:?}", report.hid, report.outcome);
+        log::debug!(
+            "sweep: hid {}, evidence {evidence}, {:?}",
+            report.hid,
+            report.outcome
+        );
         if matches!(report.outcome, SweepOutcome::Ran | SweepOutcome::NoTaskbars) {
             self.show_seen = false;
         }
         fx.hid |= report.hid > 0;
         if from_settle && report.hid > 0 {
-            log::info!("re-show without event: settle check hid {} taskbar window(s)", report.hid);
+            log::info!(
+                "re-show without event: settle check hid {} taskbar window(s)",
+                report.hid
+            );
         }
         if let Some(ms) = report.settle_ms {
             self.timers.arm(TimerKind::Settle, now, ms);
@@ -323,7 +344,10 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
         if let Some(ms) = report.write_retry_ms {
             self.timers.arm(TimerKind::WriteRetry, now, ms);
         }
-        if let SweepOutcome::BackOff { arm_timer_ms: Some(ms) } = report.outcome {
+        if let SweepOutcome::BackOff {
+            arm_timer_ms: Some(ms),
+        } = report.outcome
+        {
             self.timers.arm(TimerKind::Backoff, now, ms);
         }
         if let Some(t) = report.reassert {
@@ -343,14 +367,19 @@ impl<S: Shell, T: StateStore> Reactor<S, T> {
             self.end_reveal(fx);
         }
         if self.ui_wait.expire(now) {
-            log::error!("the UI showed no bar within {} ms; terminating it", crate::supervise::UI_READY_TIMEOUT_MS);
+            log::error!(
+                "the UI showed no bar within {} ms; terminating it",
+                crate::supervise::UI_READY_TIMEOUT_MS
+            );
             fx.kill_ui = true;
         }
         if self.reveal.recheck_due(now) {
             // The foreground was a hidden, cloaked or gone window: it may be visible by now without a new event.
             let surface = self.guard.shell_mut().foreground_surface();
             if self.reveal.recheck(now, surface) == Foreground::Leave {
-                log::info!("reveal: the foreground is not the taskbar any more ({surface:?}); ending");
+                log::info!(
+                    "reveal: the foreground is not the taskbar any more ({surface:?}); ending"
+                );
                 self.end_reveal(fx);
             }
         }
@@ -428,7 +457,12 @@ mod tests {
     impl Shell for FakeShell {
         fn taskbars(&mut self) -> &[Taskbar] {
             let n = self.w.borrow().visible.len();
-            self.cache = (0..n).map(|i| Taskbar { hwnd: 0x100 + i as isize, is_primary: i == 0 }).collect();
+            self.cache = (0..n)
+                .map(|i| Taskbar {
+                    hwnd: 0x100 + i as isize,
+                    is_primary: i == 0,
+                })
+                .collect();
             &self.cache
         }
         fn invalidate(&mut self) {
@@ -518,8 +552,17 @@ mod tests {
     }
 
     fn reactor(w: &W) -> Reactor<FakeShell, FakeStore> {
-        let shell = FakeShell { w: w.clone(), cache: vec![] };
-        let started = Guard::start(shell, FakeStore(w.clone()), Timings::default(), Identity { pid: 1, created: 2 }, |_| None);
+        let shell = FakeShell {
+            w: w.clone(),
+            cache: vec![],
+        };
+        let started = Guard::start(
+            shell,
+            FakeStore(w.clone()),
+            Timings::default(),
+            Identity { pid: 1, created: 2 },
+            |_| None,
+        );
         match started {
             Ok(Started::Guard(g)) => Reactor::new(g),
             _ => panic!("expected a guard"),
@@ -534,7 +577,16 @@ mod tests {
     fn start_requests_one_sweep_and_a_resync() {
         let w = world(true, 2);
         let mut r = reactor(&w);
-        assert_eq!(r.start(), Effects { post_sweep: true, post_check: false, resync: true, hid: false, kill_ui: false });
+        assert_eq!(
+            r.start(),
+            Effects {
+                post_sweep: true,
+                post_check: false,
+                resync: true,
+                hid: false,
+                kill_ui: false
+            }
+        );
         assert_eq!(r.next_deadline(), None);
     }
 
@@ -544,7 +596,12 @@ mod tests {
         let mut r = reactor(&w);
         let first = r.handle(Event::SettingChange, 0);
         assert!(first.post_sweep && first.post_check);
-        for ev in [Event::SettingChange, Event::Show, Event::Resume, Event::SettingChange] {
+        for ev in [
+            Event::SettingChange,
+            Event::Show,
+            Event::Resume,
+            Event::SettingChange,
+        ] {
             let fx = r.handle(ev, 1);
             assert!(!fx.post_sweep && !fx.post_check, "{ev:?}");
         }
@@ -690,7 +747,10 @@ mod tests {
             w.borrow_mut().visible[0] = true;
             r.handle(Event::Show, t);
             r.handle(Event::Sweep, t);
-            assert!(all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t), "show {i}");
+            assert!(
+                all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t),
+                "show {i}"
+            );
         }
         assert!(!r.timers.is_armed(TimerKind::Backoff));
         // The first sweep after the window reports the absorbed count (once).
@@ -741,7 +801,10 @@ mod tests {
             w.borrow_mut().visible[0] = true;
             r.handle(Event::Show, t);
             r.handle(Event::Sweep, t);
-            assert!(all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t), "show {i}");
+            assert!(
+                all_hidden(&w) && !r.guard_mut().policy_mut().in_backoff(t),
+                "show {i}"
+            );
             t += 100; // 10 hides a second: more than the breaker allows, over 4 s
         }
         assert!(!r.timers.is_armed(TimerKind::Backoff));
@@ -816,7 +879,11 @@ mod tests {
         assert!(fx.post_check);
         r.handle(Event::Check, 5001);
         assert!(!r.guard_mut().restore_autohide());
-        assert!(!state::parse(w.borrow().file.as_deref().unwrap()).unwrap().restore_autohide);
+        assert!(
+            !state::parse(w.borrow().file.as_deref().unwrap())
+                .unwrap()
+                .restore_autohide
+        );
         assert!(r.timers.is_armed(TimerKind::Reassert));
         let sets = w.borrow().sets;
         r.handle(Event::Sweep, 5002); // inside the delay: no write
@@ -936,10 +1003,19 @@ mod tests {
         let mut r = hidden_guard(&w);
         let fx = r.reveal_start(5_000, false, None);
         assert_eq!(fx, Effects::default());
-        assert!(w.borrow().visible.iter().all(|v| *v), "SW_SHOWNA on every taskbar");
+        assert!(
+            w.borrow().visible.iter().all(|v| *v),
+            "SW_SHOWNA on every taskbar"
+        );
         assert!(r.reveal_active());
         // Explorer's show events, a setting broadcast and a display change all ask for sweeps: none hides.
-        for ev in [Event::Show, Event::SettingChange, Event::DisplayChange, Event::Sweep, Event::Sweep] {
+        for ev in [
+            Event::Show,
+            Event::SettingChange,
+            Event::DisplayChange,
+            Event::Sweep,
+            Event::Sweep,
+        ] {
             r.handle(ev, 5_100);
         }
         r.handle(Event::Sweep, 5_200);
@@ -964,7 +1040,11 @@ mod tests {
         r.foreground_changed(5_150, Surface::Taskbar);
         r.foreground_changed(5_200, Surface::Other);
         assert_eq!(w.borrow().sets, sets, "no ABM_SETSTATE");
-        assert_eq!(w.borrow().file, file, "the state file keeps the original value");
+        assert_eq!(
+            w.borrow().file,
+            file,
+            "the state file keeps the original value"
+        );
     }
 
     #[test]
@@ -972,7 +1052,11 @@ mod tests {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
         r.reveal_start(5_000, false, None);
-        assert_eq!(w.borrow().focused, 0, "the windows were hidden: wait until explorer has shown them");
+        assert_eq!(
+            w.borrow().focused,
+            0,
+            "the windows were hidden: wait until explorer has shown them"
+        );
         r.handle(Event::Show, 5_010);
         r.handle(Event::Show, 5_020);
         assert_eq!(w.borrow().focused, 1);
@@ -1020,7 +1104,11 @@ mod tests {
             let w = world(true, 1);
             let mut r = hidden_guard(&w);
             r.reveal_start(5_000, false, None);
-            assert_eq!(w.borrow().focused, 0, "{ev:?}: the taskbar is not shown yet");
+            assert_eq!(
+                w.borrow().focused,
+                0,
+                "{ev:?}: the taskbar is not shown yet"
+            );
             r.handle(ev, 5_020);
             assert_eq!(w.borrow().focused, 1, "{ev:?}");
             r.handle(ev, 5_030);
@@ -1052,7 +1140,11 @@ mod tests {
         let mut r = hidden_guard(&w);
         r.reveal_start(5_000, false, None);
         r.handle(Event::Rediscover, 5_000 + crate::reveal::RESYNC_FOCUS_MS);
-        assert_eq!(w.borrow().focused, 1, "exactly at the bound the request still goes out");
+        assert_eq!(
+            w.borrow().focused,
+            1,
+            "exactly at the bound the request still goes out"
+        );
     }
 
     #[test]
@@ -1088,7 +1180,11 @@ mod tests {
         w.borrow_mut().fg = Surface::Taskbar;
         let fx = r.handle(Event::Timer, 6_100);
         assert!(!fx.post_sweep && r.reveal_active());
-        assert_eq!(r.next_deadline(), None, "no timer while the taskbar has the focus");
+        assert_eq!(
+            r.next_deadline(),
+            None,
+            "no timer while the taskbar has the focus"
+        );
     }
 
     #[test]
@@ -1099,7 +1195,9 @@ mod tests {
         r.foreground_changed(5_000, Surface::Ignored); // the window stays hidden: fg stays Ignored
         let mut t;
         loop {
-            t = r.next_deadline().expect("a re-check is armed while the reveal runs");
+            t = r
+                .next_deadline()
+                .expect("a re-check is armed while the reveal runs");
             let fx = r.handle(Event::Timer, t);
             if !r.reveal_active() {
                 assert!(fx.post_sweep);
@@ -1136,12 +1234,24 @@ mod tests {
         let mut r = hidden_guard(&w);
         r.reveal_start(5_000, false, None);
         // The closing menu gives the focus back to the app first: still revealed.
-        assert_eq!(r.foreground_changed(5_010, Surface::Other), Effects::default());
+        assert_eq!(
+            r.foreground_changed(5_010, Surface::Other),
+            Effects::default()
+        );
         assert!(r.reveal_active());
         // The taskbar, then its flyout, keep it; so does a hidden window (an app before its tray menu).
-        assert_eq!(r.foreground_changed(5_020, Surface::Taskbar), Effects::default());
-        assert_eq!(r.foreground_changed(5_030, Surface::Taskbar), Effects::default());
-        assert_eq!(r.foreground_changed(5_040, Surface::Ignored), Effects::default());
+        assert_eq!(
+            r.foreground_changed(5_020, Surface::Taskbar),
+            Effects::default()
+        );
+        assert_eq!(
+            r.foreground_changed(5_030, Surface::Taskbar),
+            Effects::default()
+        );
+        assert_eq!(
+            r.foreground_changed(5_040, Surface::Ignored),
+            Effects::default()
+        );
         assert!(r.reveal_active());
         // An app takes the focus: the reveal ends and one sweep is posted.
         let fx = r.foreground_changed(5_050, Surface::Other);
@@ -1173,7 +1283,10 @@ mod tests {
         let w = world(true, 1);
         let mut r = hidden_guard(&w);
         r.reveal_start(5_000, false, None);
-        assert_eq!(r.next_deadline(), Some(5_000 + crate::reveal::REVEAL_TIMEOUT_MS));
+        assert_eq!(
+            r.next_deadline(),
+            Some(5_000 + crate::reveal::REVEAL_TIMEOUT_MS)
+        );
         let fx = r.handle(Event::Timer, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS);
         assert!(fx.post_sweep && !r.reveal_active());
         r.handle(Event::Sweep, 15_100);
@@ -1211,8 +1324,14 @@ mod tests {
         let mut r = hidden_guard(&w);
         r.reveal_start(5_000, false, None);
         r.reveal_start(9_000, false, None);
-        assert_eq!(r.next_deadline(), Some(9_000 + crate::reveal::REVEAL_TIMEOUT_MS));
-        assert!(!r.handle(Event::Timer, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS).post_sweep);
+        assert_eq!(
+            r.next_deadline(),
+            Some(9_000 + crate::reveal::REVEAL_TIMEOUT_MS)
+        );
+        assert!(
+            !r.handle(Event::Timer, 5_000 + crate::reveal::REVEAL_TIMEOUT_MS)
+                .post_sweep
+        );
         assert!(r.reveal_active());
     }
 
@@ -1260,13 +1379,28 @@ mod tests {
         let mut r = waiting_guard(&w);
         assert!(r.ui_waiting());
         // The first sweep (posted by `start`), the triggers and every timer leave the taskbar and the setting alone.
-        for ev in [Event::Sweep, Event::SettingChange, Event::Check, Event::Show, Event::DisplayChange, Event::Sweep, Event::Resume] {
+        for ev in [
+            Event::Sweep,
+            Event::SettingChange,
+            Event::Check,
+            Event::Show,
+            Event::DisplayChange,
+            Event::Sweep,
+            Event::Resume,
+        ] {
             r.handle(ev, 200);
         }
         r.handle(Event::Sweep, 250);
         r.handle(Event::Timer, 30_000);
-        assert!(w.borrow().visible.iter().all(|v| *v), "the Windows taskbar is the user's taskbar");
-        assert_eq!(w.borrow().sets, 0, "no ABM_SETSTATE: auto-hide is not turned on either");
+        assert!(
+            w.borrow().visible.iter().all(|v| *v),
+            "the Windows taskbar is the user's taskbar"
+        );
+        assert_eq!(
+            w.borrow().sets,
+            0,
+            "no ABM_SETSTATE: auto-hide is not turned on either"
+        );
         // The paused sweeps gave the "post again" permission back.
         assert!(r.handle(Event::SettingChange, 31_000).post_sweep);
     }
@@ -1281,8 +1415,14 @@ mod tests {
         assert!(fx.post_sweep, "the hide the wait held back is asked for");
         assert!(!r.ui_waiting());
         r.handle(Event::Sweep, 17_000);
-        assert!(all_hidden(&w), "hidden once the UI shows a bar, 17 s after it started");
-        assert!(w.borrow().autohide, "the auto-hide write the wait held back goes out now");
+        assert!(
+            all_hidden(&w),
+            "hidden once the UI shows a bar, 17 s after it started"
+        );
+        assert!(
+            w.borrow().autohide,
+            "the auto-hide write the wait held back goes out now"
+        );
         // Not evidence of a fight with explorer: the shows during the wait were ours.
         assert!(!r.guard_mut().policy_mut().in_backoff(17_000));
     }
@@ -1295,7 +1435,10 @@ mod tests {
         assert!(!r.ui_waiting());
         assert_eq!(r.ui_ready(), Effects::default());
         r.handle(Event::Sweep, 0);
-        assert!(all_hidden(&w), "the guard without a UI hides as it always did");
+        assert!(
+            all_hidden(&w),
+            "the guard without a UI hides as it always did"
+        );
     }
 
     #[test]
@@ -1306,13 +1449,23 @@ mod tests {
         r.ui_ready();
         r.handle(Event::Sweep, 5_100); // already hidden: nothing to do
         r.ui_down(); // the UI crashed
-        assert!(w.borrow().visible.iter().all(|v| *v), "no dbb bar on the screen: the Windows taskbar is shown");
+        assert!(
+            w.borrow().visible.iter().all(|v| *v),
+            "no dbb bar on the screen: the Windows taskbar is shown"
+        );
         assert!(r.ui_waiting());
         assert_eq!(r.ui_wait.deadline(), None, "no running UI to wait for");
         r.handle(Event::Show, 5_200);
         r.handle(Event::Sweep, 5_300);
-        assert!(w.borrow().visible.iter().all(|v| *v), "it stays while the respawn is pending");
-        assert_eq!(r.ui_ready(), Effects::default(), "a message of the dead UI still in flight is ignored");
+        assert!(
+            w.borrow().visible.iter().all(|v| *v),
+            "it stays while the respawn is pending"
+        );
+        assert_eq!(
+            r.ui_ready(),
+            Effects::default(),
+            "a message of the dead UI still in flight is ignored"
+        );
         r.ui_started(10_000); // the respawn
         assert!(r.ui_ready().post_sweep);
         r.handle(Event::Sweep, 10_400);
@@ -1327,8 +1480,14 @@ mod tests {
         assert_eq!(r.next_deadline(), Some(deadline));
         assert!(!r.handle(Event::Timer, deadline - 1).kill_ui);
         let fx = r.handle(Event::Timer, deadline);
-        assert!(fx.kill_ui, "the guard asks for the UI's termination: its exit goes through the respawn policy");
-        assert!(w.borrow().visible[0], "the Windows taskbar was never hidden");
+        assert!(
+            fx.kill_ui,
+            "the guard asks for the UI's termination: its exit goes through the respawn policy"
+        );
+        assert!(
+            w.borrow().visible[0],
+            "the Windows taskbar was never hidden"
+        );
         assert_eq!(r.next_deadline(), None);
         assert!(!r.handle(Event::Timer, deadline + 1).kill_ui, "once");
     }
@@ -1342,9 +1501,18 @@ mod tests {
         assert!(!r.handle(Event::Resume, woke).kill_ui);
         let deadline = woke + crate::supervise::UI_READY_TIMEOUT_MS;
         assert_eq!(r.next_deadline(), Some(deadline));
-        assert!(!r.handle(Event::Timer, deadline - 1).kill_ui, "a healthy UI is not killed at the resume");
-        assert!(r.handle(Event::Timer, deadline).kill_ui, "a UI still without a bar after the full wait is");
-        assert!(w.borrow().visible[0], "the Windows taskbar stayed all along");
+        assert!(
+            !r.handle(Event::Timer, deadline - 1).kill_ui,
+            "a healthy UI is not killed at the resume"
+        );
+        assert!(
+            r.handle(Event::Timer, deadline).kill_ui,
+            "a UI still without a bar after the full wait is"
+        );
+        assert!(
+            w.borrow().visible[0],
+            "the Windows taskbar stayed all along"
+        );
     }
 
     #[test]
@@ -1363,7 +1531,10 @@ mod tests {
         r.reveal_start(1_000, false, None);
         r.reveal_stop();
         r.handle(Event::Sweep, 1_100);
-        assert!(w.borrow().visible[0], "the end of the reveal asks for a sweep, which the wait still holds back");
+        assert!(
+            w.borrow().visible[0],
+            "the end of the reveal asks for a sweep, which the wait still holds back"
+        );
     }
 
     #[test]

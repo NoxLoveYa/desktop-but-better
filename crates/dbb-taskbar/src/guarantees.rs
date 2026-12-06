@@ -43,7 +43,8 @@ impl Shared {
 
     /// The state file holds `restore` (written at start and after each adoption).
     pub fn arm(&self, restore: bool) {
-        self.restore_autohide.store(u8::from(restore), Ordering::Release);
+        self.restore_autohide
+            .store(u8::from(restore), Ordering::Release);
     }
 
     /// `None` until the guard has written its first state file: there is nothing to restore before that.
@@ -64,7 +65,9 @@ impl Shared {
 
     /// `true` for the first caller only: that path runs the restore.
     pub fn claim_restore(&self) -> bool {
-        self.restored.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.restored
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 
     /// Gives the claim back: the path that claimed it did not complete the restore (the state file stays), so a later path
@@ -116,7 +119,9 @@ impl WatchdogSupervisor {
             return Respawn::GiveUp;
         }
         self.respawns += 1;
-        Respawn::Yes { attempt: self.respawns }
+        Respawn::Yes {
+            attempt: self.respawns,
+        }
     }
 }
 
@@ -136,8 +141,15 @@ pub enum WatchdogAction {
 /// `file`: the state file text, read only after the wait. `parent`: pid and creation time of the process that died, from
 /// the handle the watchdog holds; `None` when they cannot be read (then nothing proves the file is ours).
 pub fn watchdog_action(file: Option<&str>, parent: Option<(u32, u64)>) -> WatchdogAction {
-    let Some(text) = file else { return WatchdogAction::Exit };
-    let Ok(StateFile { pid, pid_created, .. }) = state::parse(text) else { return WatchdogAction::Corrupt };
+    let Some(text) = file else {
+        return WatchdogAction::Exit;
+    };
+    let Ok(StateFile {
+        pid, pid_created, ..
+    }) = state::parse(text)
+    else {
+        return WatchdogAction::Corrupt;
+    };
     if parent == Some((pid, pid_created)) {
         WatchdogAction::Restore
     } else {
@@ -152,7 +164,10 @@ pub const CTRL_CLOSE_EVENT: u32 = 2;
 /// Console control events that make the handler post `WM_CLOSE` (6.5). Logoff and shutdown reach only services; the
 /// window messages handle those.
 pub fn ctrl_closes(ctrl_type: u32) -> bool {
-    matches!(ctrl_type, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT)
+    matches!(
+        ctrl_type,
+        CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT
+    )
 }
 
 /// Start-up refusal below the build floor (10, 14). `build` is `None` when `RtlGetVersion` failed: the floor cannot be
@@ -161,7 +176,10 @@ pub fn floor_gate(build: Option<u32>) -> Result<()> {
     match build {
         Some(b) if state::build_supported(b) => Ok(()),
         Some(build) => Err(Error::BelowFloor { build }),
-        None => Err(Error::Os { code: 0, op: "RtlGetVersion" }),
+        None => Err(Error::Os {
+            code: 0,
+            op: "RtlGetVersion",
+        }),
     }
 }
 
@@ -170,7 +188,11 @@ mod tests {
     use super::*;
 
     fn file(pid: u32, created: u64, restore: bool) -> String {
-        state::serialize(&StateFile { pid, pid_created: created, restore_autohide: restore })
+        state::serialize(&StateFile {
+            pid,
+            pid_created: created,
+            restore_autohide: restore,
+        })
     }
 
     #[test]
@@ -202,7 +224,10 @@ mod tests {
         let s = Shared::new();
         assert!(s.claim_restore());
         s.release_restore();
-        assert!(s.claim_restore(), "a retry or --quit may run the restore again");
+        assert!(
+            s.claim_restore(),
+            "a retry or --quit may run the restore again"
+        );
         assert!(!s.claim_restore());
     }
 
@@ -240,17 +265,29 @@ mod tests {
     #[test]
     fn watchdog_restores_only_the_file_of_the_process_that_died() {
         let f = file(5, 7, false);
-        assert_eq!(watchdog_action(Some(&f), Some((5, 7))), WatchdogAction::Restore);
+        assert_eq!(
+            watchdog_action(Some(&f), Some((5, 7))),
+            WatchdogAction::Restore
+        );
         // A newer instance took over: other pid, or the same pid reused (other creation time).
-        assert_eq!(watchdog_action(Some(&f), Some((6, 7))), WatchdogAction::NotOurs);
-        assert_eq!(watchdog_action(Some(&f), Some((5, 8))), WatchdogAction::NotOurs);
+        assert_eq!(
+            watchdog_action(Some(&f), Some((6, 7))),
+            WatchdogAction::NotOurs
+        );
+        assert_eq!(
+            watchdog_action(Some(&f), Some((5, 8))),
+            WatchdogAction::NotOurs
+        );
         // The parent's identity could not be read: nothing proves the file is ours.
         assert_eq!(watchdog_action(Some(&f), None), WatchdogAction::NotOurs);
     }
 
     #[test]
     fn watchdog_with_a_corrupt_file_only_shows() {
-        assert_eq!(watchdog_action(Some("garbage"), Some((5, 7))), WatchdogAction::Corrupt);
+        assert_eq!(
+            watchdog_action(Some("garbage"), Some((5, 7))),
+            WatchdogAction::Corrupt
+        );
         assert_eq!(watchdog_action(Some(""), None), WatchdogAction::Corrupt);
     }
 
@@ -269,8 +306,14 @@ mod tests {
         assert!(floor_gate(Some(26100)).is_ok());
         assert!(floor_gate(Some(26300)).is_ok());
         assert!(floor_gate(Some(28000)).is_ok());
-        assert!(matches!(floor_gate(Some(26099)), Err(Error::BelowFloor { build: 26099 })));
-        assert!(matches!(floor_gate(Some(22631)), Err(Error::BelowFloor { build: 22631 })));
+        assert!(matches!(
+            floor_gate(Some(26099)),
+            Err(Error::BelowFloor { build: 26099 })
+        ));
+        assert!(matches!(
+            floor_gate(Some(22631)),
+            Err(Error::BelowFloor { build: 22631 })
+        ));
         assert!(matches!(floor_gate(None), Err(Error::Os { .. })));
     }
 

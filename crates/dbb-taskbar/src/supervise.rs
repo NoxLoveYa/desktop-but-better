@@ -64,13 +64,20 @@ impl Supervisor {
     /// The UI process ended at `now` with `exit_code` after running `ran_ms`.
     pub fn on_exit(&mut self, now: u64, exit_code: u32, ran_ms: u64) -> Action {
         if exit_code == EXIT_RESTART && ran_ms >= MIN_RESTART_UPTIME_MS {
-            return Action::Respawn { delay_ms: 0, counted: false };
+            return Action::Respawn {
+                delay_ms: 0,
+                counted: false,
+            };
         }
-        self.crashes.retain(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS);
+        self.crashes
+            .retain(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS);
         self.crashes.push(now);
         match self.crashes.len() {
             n if n > MAX_CRASHES => Action::GiveUp,
-            n => Action::Respawn { delay_ms: RESPAWN_DELAYS_MS[n - 1], counted: true },
+            n => Action::Respawn {
+                delay_ms: RESPAWN_DELAYS_MS[n - 1],
+                counted: true,
+            },
         }
     }
 
@@ -145,7 +152,12 @@ pub enum UiMsg {
 }
 
 /// Turns a window message into a [`UiMsg`]; `None` means "not ours".
-pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isize) -> Option<UiMsg> {
+pub fn decode_ui_message(
+    ids: UiMessageIds,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> Option<UiMsg> {
     let is = |id: u32| id != 0 && msg == id;
     if is(ids.appbar_add) {
         Some(UiMsg::AppBarAdd(wparam as isize))
@@ -157,7 +169,10 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
         Some(UiMsg::QuitAll)
     } else if is(ids.reveal_taskbar) {
         let point = (wparam == REVEAL_ON_POINT).then(|| unpack_point(lparam));
-        Some(UiMsg::RevealTaskbar { on: wparam != 0, point })
+        Some(UiMsg::RevealTaskbar {
+            on: wparam != 0,
+            point,
+        })
     } else if is(ids.ui_ready) {
         Some(UiMsg::UiReady(wparam as isize))
     } else if is(ids.tray_hosting) {
@@ -165,7 +180,10 @@ pub fn decode_ui_message(ids: UiMessageIds, msg: u32, wparam: usize, lparam: isi
     } else if msg == WM_APP_FOREGROUND {
         Some(UiMsg::Foreground(wparam as isize))
     } else if msg == WM_APP_UI_HANG_RESULT {
-        Some(UiMsg::HangResult { pid: wparam as u32, hung: lparam != 0 })
+        Some(UiMsg::HangResult {
+            pid: wparam as u32,
+            hung: lparam != 0,
+        })
     } else if msg == WM_HOTKEY && wparam == HOTKEY_ID {
         Some(UiMsg::Hotkey)
     } else {
@@ -261,7 +279,9 @@ pub enum UiWait {
 impl UiWait {
     /// The UI process started at `now`.
     pub fn started(&mut self, now: u64) {
-        *self = Self::Starting { deadline: now.saturating_add(UI_READY_TIMEOUT_MS) };
+        *self = Self::Starting {
+            deadline: now.saturating_add(UI_READY_TIMEOUT_MS),
+        };
     }
 
     /// The machine woke up at `now`. `GetTickCount64` counts the time asleep, so a sleep during the UI's start would end
@@ -319,7 +339,10 @@ pub const HANG_CHECK_TIMEOUT_MS: u32 = 2_000;
 
 /// The events that wake the guard on user intent (3.4): the hang check runs on these and on nothing else.
 pub fn is_intent_event(ev: Event) -> bool {
-    matches!(ev, Event::Show | Event::TaskbarCreated | Event::Resume | Event::DisplayChange)
+    matches!(
+        ev,
+        Event::Show | Event::TaskbarCreated | Event::Resume | Event::DisplayChange
+    )
 }
 
 /// One hang check at a time, at most one per [`HANG_CHECK_MIN_INTERVAL_MS`].
@@ -332,7 +355,11 @@ pub struct HangGate {
 impl HangGate {
     /// `true`: start a check now (the caller must call [`HangGate::finish`] when it ends).
     pub fn try_begin(&mut self, now: u64) -> bool {
-        if self.in_flight || self.last_start.is_some_and(|t| now.saturating_sub(t) < HANG_CHECK_MIN_INTERVAL_MS) {
+        if self.in_flight
+            || self
+                .last_start
+                .is_some_and(|t| now.saturating_sub(t) < HANG_CHECK_MIN_INTERVAL_MS)
+        {
             return false;
         }
         self.in_flight = true;
@@ -354,11 +381,21 @@ impl HangGate {
 mod tests {
     use super::*;
 
-    const IDS: UiMessageIds =
-        UiMessageIds { appbar_add: 0xC001, appbar_del: 0xC002, quit_all: 0xC003, reveal_taskbar: 0xC004, appbar_changed: 0xC005, ui_ready: 0xC006, tray_hosting: 0xC007 };
+    const IDS: UiMessageIds = UiMessageIds {
+        appbar_add: 0xC001,
+        appbar_del: 0xC002,
+        quit_all: 0xC003,
+        reveal_taskbar: 0xC004,
+        appbar_changed: 0xC005,
+        ui_ready: 0xC006,
+        tray_hosting: 0xC007,
+    };
 
     fn respawn(delay_ms: u64) -> Action {
-        Action::Respawn { delay_ms, counted: true }
+        Action::Respawn {
+            delay_ms,
+            counted: true,
+        }
     }
 
     #[test]
@@ -386,7 +423,10 @@ mod tests {
     fn the_fourth_abnormal_exit_in_five_minutes_gives_up() {
         let mut s = Supervisor::new();
         for t in [0, 10_000, 20_000] {
-            assert!(matches!(s.on_exit(t, 1, 5_000), Action::Respawn { counted: true, .. }));
+            assert!(matches!(
+                s.on_exit(t, 1, 5_000),
+                Action::Respawn { counted: true, .. }
+            ));
         }
         assert_eq!(s.on_exit(30_000, 1, 5_000), Action::GiveUp);
         assert_eq!(s.on_exit(31_000, 1, 5_000), Action::GiveUp); // stays given up while the window is full
@@ -419,7 +459,13 @@ mod tests {
     fn a_restart_request_respawns_at_once_and_is_not_counted() {
         let mut s = Supervisor::new();
         for i in 0..20 {
-            assert_eq!(s.on_exit(i * 10_000, EXIT_RESTART, 60_000), Action::Respawn { delay_ms: 0, counted: false });
+            assert_eq!(
+                s.on_exit(i * 10_000, EXIT_RESTART, 60_000),
+                Action::Respawn {
+                    delay_ms: 0,
+                    counted: false
+                }
+            );
         }
         assert_eq!(s.crashes_in_window(), 0);
         // It does not reset the crashes already counted either.
@@ -437,8 +483,17 @@ mod tests {
         assert_eq!(s.on_exit(3, EXIT_RESTART, 10), Action::GiveUp);
         // Exactly at the minimum uptime it is a real restart request.
         let mut s = Supervisor::new();
-        assert_eq!(s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS), Action::Respawn { delay_ms: 0, counted: false });
-        assert_eq!(s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS - 1), respawn(0));
+        assert_eq!(
+            s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS),
+            Action::Respawn {
+                delay_ms: 0,
+                counted: false
+            }
+        );
+        assert_eq!(
+            s.on_exit(0, EXIT_RESTART, MIN_RESTART_UPTIME_MS - 1),
+            respawn(0)
+        );
     }
 
     #[test]
@@ -450,29 +505,80 @@ mod tests {
 
     #[test]
     fn the_four_registered_messages_decode_with_their_arguments() {
-        assert_eq!(decode_ui_message(IDS, 0xC001, 0x1234, 0), Some(UiMsg::AppBarAdd(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC002, 0x1234, 0), Some(UiMsg::AppBarDel(0x1234)));
+        assert_eq!(
+            decode_ui_message(IDS, 0xC001, 0x1234, 0),
+            Some(UiMsg::AppBarAdd(0x1234))
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC002, 0x1234, 0),
+            Some(UiMsg::AppBarDel(0x1234))
+        );
         assert_eq!(decode_ui_message(IDS, 0xC003, 0, 0), Some(UiMsg::QuitAll));
-        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 0), Some(UiMsg::RevealTaskbar { on: true, point: None }));
-        assert_eq!(decode_ui_message(IDS, 0xC004, 0, 0), Some(UiMsg::RevealTaskbar { on: false, point: None }));
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, 1, 0),
+            Some(UiMsg::RevealTaskbar {
+                on: true,
+                point: None
+            })
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, 0, 0),
+            Some(UiMsg::RevealTaskbar {
+                on: false,
+                point: None
+            })
+        );
         // wParam 1 ignores lParam (the old message); wParam 2 carries the monitor point.
-        assert_eq!(decode_ui_message(IDS, 0xC004, 1, 77), Some(UiMsg::RevealTaskbar { on: true, point: None }));
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, 1, 77),
+            Some(UiMsg::RevealTaskbar {
+                on: true,
+                point: None
+            })
+        );
         let l = pack_point((2_500, -40));
         assert_eq!(
             decode_ui_message(IDS, 0xC004, REVEAL_ON_POINT, l),
-            Some(UiMsg::RevealTaskbar { on: true, point: Some((2_500, -40)) })
+            Some(UiMsg::RevealTaskbar {
+                on: true,
+                point: Some((2_500, -40))
+            })
         );
         assert_eq!(
             decode_ui_message(IDS, 0xC004, REVEAL_ON_POINT, 0),
-            Some(UiMsg::RevealTaskbar { on: true, point: Some((0, 0)) })
+            Some(UiMsg::RevealTaskbar {
+                on: true,
+                point: Some((0, 0))
+            })
         );
         // A wParam the message does not define still means "show", on the primary taskbar.
-        assert_eq!(decode_ui_message(IDS, 0xC004, 9, l), Some(UiMsg::RevealTaskbar { on: true, point: None }));
-        assert_eq!(decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0), Some(UiMsg::Foreground(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC005, 0x1234, 0), Some(UiMsg::AppBarChanged(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC006, 0x1234, 0), Some(UiMsg::UiReady(0x1234)));
-        assert_eq!(decode_ui_message(IDS, 0xC007, 1, 0), Some(UiMsg::TrayHosting(true)));
-        assert_eq!(decode_ui_message(IDS, 0xC007, 0, 0), Some(UiMsg::TrayHosting(false)));
+        assert_eq!(
+            decode_ui_message(IDS, 0xC004, 9, l),
+            Some(UiMsg::RevealTaskbar {
+                on: true,
+                point: None
+            })
+        );
+        assert_eq!(
+            decode_ui_message(IDS, WM_APP_FOREGROUND, 0x1234, 0),
+            Some(UiMsg::Foreground(0x1234))
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC005, 0x1234, 0),
+            Some(UiMsg::AppBarChanged(0x1234))
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC006, 0x1234, 0),
+            Some(UiMsg::UiReady(0x1234))
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC007, 1, 0),
+            Some(UiMsg::TrayHosting(true))
+        );
+        assert_eq!(
+            decode_ui_message(IDS, 0xC007, 0, 0),
+            Some(UiMsg::TrayHosting(false))
+        );
         assert_eq!(decode_ui_message(IDS, 0xC008, 1, 0), None);
         assert_eq!(decode_ui_message(IDS, 0x0001, 1, 0), None);
     }
@@ -480,7 +586,10 @@ mod tests {
     #[test]
     fn a_started_ui_is_awaited_until_it_says_ready() {
         let mut w = UiWait::default();
-        assert!(!w.is_waiting(), "no UI (guard only): the guard hides at once");
+        assert!(
+            !w.is_waiting(),
+            "no UI (guard only): the guard hides at once"
+        );
         assert!(!w.ready());
         w.started(1_000);
         assert!(w.is_waiting());
@@ -498,7 +607,10 @@ mod tests {
         w.down();
         assert!(w.is_waiting());
         assert_eq!(w.deadline(), None);
-        assert!(!w.ready(), "no UI runs: a message in flight from the dead one does not end the wait");
+        assert!(
+            !w.ready(),
+            "no UI runs: a message in flight from the dead one does not end the wait"
+        );
         assert!(w.is_waiting());
         w.started(5_000);
         assert!(w.ready(), "the next UI ends it");
@@ -533,7 +645,10 @@ mod tests {
         w.started(100);
         assert!(!w.expire(100 + UI_READY_TIMEOUT_MS - 1));
         assert!(w.expire(100 + UI_READY_TIMEOUT_MS));
-        assert!(w.is_waiting(), "the taskbar stays until a UI shows something");
+        assert!(
+            w.is_waiting(),
+            "the taskbar stays until a UI shows something"
+        );
         assert!(!w.expire(u64::MAX), "once");
         assert_eq!(w.deadline(), None);
         // A UI that was ready is never terminated by this.
@@ -545,7 +660,16 @@ mod tests {
 
     #[test]
     fn a_screen_point_round_trips_through_an_lparam() {
-        for p in [(0, 0), (1, 1), (-1, -1), (2_560, 1_440), (-1_920, 300), (-3, 4_000), (i32::MAX, i32::MIN), (i32::MIN, i32::MAX)] {
+        for p in [
+            (0, 0),
+            (1, 1),
+            (-1, -1),
+            (2_560, 1_440),
+            (-1_920, 300),
+            (-3, 4_000),
+            (i32::MAX, i32::MIN),
+            (i32::MIN, i32::MAX),
+        ] {
             assert_eq!(unpack_point(pack_point(p)), p, "{p:?}");
         }
     }
@@ -554,22 +678,37 @@ mod tests {
     fn a_failed_registration_never_matches() {
         let none = UiMessageIds::default();
         assert_eq!(decode_ui_message(none, 0, 5, 0), None); // WM_NULL
-        let partial = UiMessageIds { quit_all: 0xC003, ..UiMessageIds::default() };
+        let partial = UiMessageIds {
+            quit_all: 0xC003,
+            ..UiMessageIds::default()
+        };
         assert_eq!(decode_ui_message(partial, 0, 5, 0), None);
-        assert_eq!(decode_ui_message(partial, 0xC003, 0, 0), Some(UiMsg::QuitAll));
+        assert_eq!(
+            decode_ui_message(partial, 0xC003, 0, 0),
+            Some(UiMsg::QuitAll)
+        );
     }
 
     #[test]
     fn hang_result_and_hotkey_decode() {
         assert_eq!(
             decode_ui_message(IDS, WM_APP_UI_HANG_RESULT, 77, 1),
-            Some(UiMsg::HangResult { pid: 77, hung: true })
+            Some(UiMsg::HangResult {
+                pid: 77,
+                hung: true
+            })
         );
         assert_eq!(
             decode_ui_message(IDS, WM_APP_UI_HANG_RESULT, 77, 0),
-            Some(UiMsg::HangResult { pid: 77, hung: false })
+            Some(UiMsg::HangResult {
+                pid: 77,
+                hung: false
+            })
         );
-        assert_eq!(decode_ui_message(IDS, WM_HOTKEY, HOTKEY_ID, 0), Some(UiMsg::Hotkey));
+        assert_eq!(
+            decode_ui_message(IDS, WM_HOTKEY, HOTKEY_ID, 0),
+            Some(UiMsg::Hotkey)
+        );
         assert_eq!(decode_ui_message(IDS, WM_HOTKEY, HOTKEY_ID + 1, 0), None); // someone else's hotkey
     }
 
@@ -624,10 +763,23 @@ mod tests {
 
     #[test]
     fn only_user_intent_events_start_a_hang_check() {
-        for ev in [Event::Show, Event::TaskbarCreated, Event::Resume, Event::DisplayChange] {
+        for ev in [
+            Event::Show,
+            Event::TaskbarCreated,
+            Event::Resume,
+            Event::DisplayChange,
+        ] {
             assert!(is_intent_event(ev), "{ev:?}");
         }
-        for ev in [Event::Sweep, Event::Check, Event::Timer, Event::SettingChange, Event::ShellExited, Event::UiExited, Event::Close] {
+        for ev in [
+            Event::Sweep,
+            Event::Check,
+            Event::Timer,
+            Event::SettingChange,
+            Event::ShellExited,
+            Event::UiExited,
+            Event::Close,
+        ] {
             assert!(!is_intent_event(ev), "{ev:?}");
         }
     }

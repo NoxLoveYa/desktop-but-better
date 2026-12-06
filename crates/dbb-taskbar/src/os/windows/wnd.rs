@@ -11,9 +11,9 @@ use ::windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
-    GetWindowTextW,
-    GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, GA_PARENT, GA_ROOTOWNER,
+    FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow,
+    GetShellWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsWindow, IsWindowVisible, GA_PARENT, GA_ROOTOWNER,
 };
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -75,7 +75,12 @@ pub fn rect(h: isize) -> Rect {
     let mut r = RECT::default();
     // SAFETY: `r` outlives the call. A failure leaves the zero rectangle.
     let _ = unsafe { GetWindowRect(hwnd(h), &mut r) };
-    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
 }
 
 pub fn shell_window() -> isize {
@@ -112,7 +117,13 @@ fn image_file_name(pid: u32) -> Option<String> {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(process);
         if !ok {
             return None;
@@ -132,7 +143,12 @@ fn is_cloaked(h: isize) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: `cloaked` outlives the call and the size is its own.
     let r = unsafe {
-        DwmGetWindowAttribute(hwnd(h), DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), size_of::<u32>() as u32)
+        DwmGetWindowAttribute(
+            hwnd(h),
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
     };
     r.is_ok() && cloaked != 0
 }
@@ -146,7 +162,11 @@ pub fn surface(h: isize, shell_pid: Option<u32>) -> reveal::Surface {
     }
     let class = class_name(h);
     let pid = pid_tid(h).0;
-    let exe = if reveal::needs_exe(&class) { image_file_name(pid).unwrap_or_default() } else { String::new() };
+    let exe = if reveal::needs_exe(&class) {
+        image_file_name(pid).unwrap_or_default()
+    } else {
+        String::new()
+    };
     // SAFETY: GetAncestor accepts any handle value.
     let root = raw(unsafe { GetAncestor(hwnd(h), GA_ROOTOWNER) });
     // A taskbar-class window of another process is no taskbar: the root owner must belong to the shell process too.
@@ -169,7 +189,11 @@ pub fn surface(h: isize, shell_pid: Option<u32>) -> reveal::Surface {
 pub fn foreground_surface(shell_pid: Option<u32>) -> reveal::Surface {
     // SAFETY: no arguments.
     let fg = raw(unsafe { GetForegroundWindow() });
-    if fg == 0 { reveal::Surface::Ignored } else { surface(fg, shell_pid) }
+    if fg == 0 {
+        reveal::Surface::Ignored
+    } else {
+        surface(fg, shell_pid)
+    }
 }
 
 fn eq_ascii(units: &[u16], s: &str) -> bool {
@@ -202,13 +226,19 @@ pub fn is_taskbar_candidate(h: isize, check_process: bool) -> bool {
 
 /// The first pid, in z-order, that is no dead window (0) and whose image is explorer's: a taskbar-class window of
 /// another process (ours, once we host the tray) in front of it must not hide it.
-fn pick_explorer_pid(pids: impl IntoIterator<Item = u32>, is_explorer: impl Fn(u32) -> bool) -> Option<u32> {
+fn pick_explorer_pid(
+    pids: impl IntoIterator<Item = u32>,
+    is_explorer: impl Fn(u32) -> bool,
+) -> Option<u32> {
     pids.into_iter().find(|pid| *pid != 0 && is_explorer(*pid))
 }
 
 /// The first `(hwnd, pid)` in z-order whose pid is `shell_pid`.
 fn pick_owned(candidates: impl IntoIterator<Item = (isize, u32)>, shell_pid: u32) -> Option<isize> {
-    candidates.into_iter().find(|(_, pid)| *pid == shell_pid).map(|(h, _)| h)
+    candidates
+        .into_iter()
+        .find(|(_, pid)| *pid == shell_pid)
+        .map(|(h, _)| h)
 }
 
 /// The primary taskbar window that explorer owns: the `Shell_TrayWnd` with an empty title whose pid is the shell
@@ -222,14 +252,22 @@ pub fn explorer_primary_taskbar() -> Option<isize> {
         .map(|h| (h, pid_tid(h).0))
         .collect();
     let shell_hwnd = shell_window();
-    let shell_pid = if shell_hwnd != 0 { Some(pid_tid(shell_hwnd).0).filter(|p| *p != 0) } else { None };
+    let shell_pid = if shell_hwnd != 0 {
+        Some(pid_tid(shell_hwnd).0).filter(|p| *p != 0)
+    } else {
+        None
+    };
     pick_primary(windows, shell_pid, is_explorer_process)
 }
 
 /// The window of `windows` (z-order, `(hwnd, pid)`) that explorer owns: the first of the shell process `shell_pid`; with no
 /// shell window (explorer restarting) the first whose process image is explorer's (`is_explorer`), so a taskbar-class
 /// window of another process in front of it (our tray host's) is never taken.
-fn pick_primary(windows: Vec<(isize, u32)>, shell_pid: Option<u32>, is_explorer: impl Fn(u32) -> bool) -> Option<isize> {
+fn pick_primary(
+    windows: Vec<(isize, u32)>,
+    shell_pid: Option<u32>,
+    is_explorer: impl Fn(u32) -> bool,
+) -> Option<isize> {
     let pid = shell_pid.or_else(|| pick_explorer_pid(windows.iter().map(|w| w.1), is_explorer))?;
     pick_owned(windows, pid)
 }
@@ -245,14 +283,29 @@ pub struct Discovery {
 /// The 5.1 rebuild: shell pid, then both classes, keep a window with an empty title owned by the shell process.
 pub fn discover() -> Discovery {
     let shell_hwnd = shell_window();
-    let mut shell_pid = (shell_hwnd != 0).then(|| pid_tid(shell_hwnd).0).filter(|p| *p != 0);
+    let mut shell_pid = (shell_hwnd != 0)
+        .then(|| pid_tid(shell_hwnd).0)
+        .filter(|p| *p != 0);
 
-    let mut found: Vec<(isize, &str)> = find_all(PRIMARY_CLASS).into_iter().map(|h| (h, PRIMARY_CLASS)).collect();
-    found.extend(find_all(SECONDARY_CLASS).into_iter().map(|h| (h, SECONDARY_CLASS)));
+    let mut found: Vec<(isize, &str)> = find_all(PRIMARY_CLASS)
+        .into_iter()
+        .map(|h| (h, PRIMARY_CLASS))
+        .collect();
+    found.extend(
+        find_all(SECONDARY_CLASS)
+            .into_iter()
+            .map(|h| (h, SECONDARY_CLASS)),
+    );
 
     if shell_pid.is_none() {
         // No desktop window (explorer starting or gone): the first primary taskbar whose image is explorer.
-        shell_pid = pick_explorer_pid(found.iter().filter(|(_, c)| *c == PRIMARY_CLASS).map(|(h, _)| pid_tid(*h).0), is_explorer_process);
+        shell_pid = pick_explorer_pid(
+            found
+                .iter()
+                .filter(|(_, c)| *c == PRIMARY_CLASS)
+                .map(|(h, _)| pid_tid(*h).0),
+            is_explorer_process,
+        );
     }
 
     let candidates = found
@@ -279,7 +332,11 @@ pub fn discover() -> Discovery {
             }
         })
         .collect();
-    Discovery { shell_hwnd, shell_pid, candidates }
+    Discovery {
+        shell_hwnd,
+        shell_pid,
+        candidates,
+    }
 }
 
 #[cfg(test)]
@@ -306,14 +363,21 @@ mod tests {
     }
 
     #[test]
-    fn with_no_shell_window_the_first_taskbar_whose_image_is_explorer_is_picked_never_the_one_in_front_of_it() {
+    fn with_no_shell_window_the_first_taskbar_whose_image_is_explorer_is_picked_never_the_one_in_front_of_it(
+    ) {
         // 0x10 is our tray host's window in front (pid 7), 0x20 a dead one (0), 0x30 explorer's (pid 42).
         let windows = vec![(0x10, 7), (0x20, 0), (0x30, 42)];
         // The shell window is gone (explorer restarting): by image.
         assert_eq!(pick_primary(windows.clone(), None, |p| p == 42), Some(0x30));
         // The shell window is there: by its process, whatever the image check says.
-        assert_eq!(pick_primary(windows.clone(), Some(42), |_| false), Some(0x30));
-        assert_eq!(pick_primary(windows.clone(), Some(7), |_| false), Some(0x10));
+        assert_eq!(
+            pick_primary(windows.clone(), Some(42), |_| false),
+            Some(0x30)
+        );
+        assert_eq!(
+            pick_primary(windows.clone(), Some(7), |_| false),
+            Some(0x10)
+        );
         // No explorer window at all (it is starting): nothing, not the foreign one.
         assert_eq!(pick_primary(windows, None, |p| p == 99), None);
         assert_eq!(pick_primary(vec![], None, |_| true), None);

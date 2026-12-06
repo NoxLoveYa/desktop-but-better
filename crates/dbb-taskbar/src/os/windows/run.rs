@@ -13,9 +13,9 @@
 use super::proc::{self, Acquire};
 use super::{now_ms, process_created, session, ui, version, wnd, WinShell};
 use crate::events::{
-    classify_wake, decode, session_message, show_is_stale, Event, EventSet, HookMode, SessionMsg, ShellWatch, TimerCmd,
-    TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_FOREGROUND, WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE,
+    classify_wake, decode, session_message, show_is_stale, Event, EventSet, HookMode, SessionMsg,
+    ShellWatch, TimerCmd, TimerSync, Wake, TIMER_ID, WM_APP_AUTOHIDE_CHECK, WM_APP_FOREGROUND,
+    WM_APP_HIDE_SWEEP, WM_APP_SHOW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
 };
 #[cfg(debug_assertions)]
 use crate::events::{FAULT_TIMER_ID, WM_TIMER};
@@ -23,23 +23,27 @@ use crate::guarantees::{floor_gate, Respawn, WatchdogSupervisor, MAX_WATCHDOG_RE
 use crate::reactor::{Effects, Reactor};
 use crate::reveal::Surface;
 use crate::supervise::{
-    accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor, TrayHosting, UiMessageIds, UiMsg,
-    MAX_CRASHES, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING,
-    MSG_UI_READY, SPI_SETWORKAREA,
+    accept_bar, decode_ui_message, is_intent_event, Action, BarSet, HangGate, Supervisor,
+    TrayHosting, UiMessageIds, UiMsg, MAX_CRASHES, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED,
+    MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING, MSG_UI_READY,
+    SPI_SETWORKAREA,
 };
 use crate::sweep::{FileStore, Guard, Identity, RetryOutcome, Started};
 use crate::{Config, Error, Result};
 use ::windows::core::{w, PCWSTR};
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Threading::{OpenProcess, INFINITE, PROCESS_SYNCHRONIZE};
 use ::windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, KillTimer,
-    MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetTimer, CHILDID_SELF, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, OBJID_WINDOW, PM_REMOVE, QS_ALLINPUT,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, CHILDID_SELF,
+    EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
+    OBJID_WINDOW, PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use std::cell::{Cell, RefCell};
 
@@ -99,14 +103,19 @@ enum StartResult {
 /// change always do (explorer came up); after a start that got no answer (`unanswered`), a settings change or a resume
 /// does too. Never a timer.
 fn retries_start(ev: Event, unanswered: bool) -> bool {
-    matches!(ev, Event::TaskbarCreated | Event::Show | Event::Rediscover | Event::DisplayChange)
-        || (unanswered && matches!(ev, Event::SettingChange | Event::Resume))
+    matches!(
+        ev,
+        Event::TaskbarCreated | Event::Show | Event::Rediscover | Event::DisplayChange
+    ) || (unanswered && matches!(ev, Event::SettingChange | Event::Resume))
 }
 
 /// While the guard is retired (the taskbar restore ran, or tried): does `ev` retry a restore that was incomplete? The same
 /// natural events that bring explorer back; never a timer.
 fn retries_restore(ev: Event) -> bool {
-    matches!(ev, Event::TaskbarCreated | Event::SettingChange | Event::Resume)
+    matches!(
+        ev,
+        Event::TaskbarCreated | Event::SettingChange | Event::Resume
+    )
 }
 
 /// Does a restore run from the guard's shutdown (`Event::Close`, `dbb --quit`) check the state file first? Yes once the
@@ -255,7 +264,9 @@ impl Ctx {
         self.ui_path = Some(path);
         self.hotkey = ui::register_hotkey(self.hwnd);
         if !self.hotkey {
-            log::warn!("Ctrl+Shift+Win+F5 is taken by another program: no hotkey restart of the UI");
+            log::warn!(
+                "Ctrl+Shift+Win+F5 is taken by another program: no hotkey restart of the UI"
+            );
         }
         let now = now_ms();
         if !self.spawn_ui(now) {
@@ -264,7 +275,9 @@ impl Ctx {
     }
 
     fn spawn_ui(&mut self, now: u64) -> bool {
-        let Some(path) = self.ui_path.clone() else { return false };
+        let Some(path) = self.ui_path.clone() else {
+            return false;
+        };
         match ui::UiChild::spawn(&path, self.hwnd) {
             Ok(child) => {
                 log::info!("UI started: pid {} ({})", child.pid(), path.display());
@@ -287,10 +300,15 @@ impl Ctx {
 
     /// The UI handle was signaled (3.4): remove its stale bars, then respawn or give up.
     fn ui_exited(&mut self, now: u64) {
-        let Some(mut child) = self.ui.take() else { return };
+        let Some(mut child) = self.ui.take() else {
+            return;
+        };
         let code = child.exit_code().unwrap_or(1);
         let ran = now.saturating_sub(self.ui_started);
-        log::warn!("UI (pid {}) exited with code {code:#x} after {ran} ms", child.pid());
+        log::warn!(
+            "UI (pid {}) exited with code {code:#x} after {ran} ms",
+            child.pid()
+        );
         drop(child);
         self.remove_stale_bars();
         self.undo_tray_hosting();
@@ -303,7 +321,10 @@ impl Ctx {
 
     fn after_ui_exit(&mut self, now: u64, code: u32, ran_ms: u64) {
         match self.ui_policy.on_exit(now, code, ran_ms) {
-            Action::Respawn { delay_ms: 0, counted } => {
+            Action::Respawn {
+                delay_ms: 0,
+                counted,
+            } => {
                 log::info!("respawning the UI now (counted as a crash: {counted})");
                 if !self.spawn_ui(now) {
                     self.after_ui_exit(now, 1, 0); // bounded: the second counted exit already waits 1 s
@@ -351,7 +372,10 @@ impl Ctx {
     fn undo_tray_hosting(&mut self) {
         if self.tray.on_ui_exit() {
             let ok = ui::broadcast_taskbar_created_except_self();
-            log::warn!("the UI died while it hosted the tray: TaskbarCreated broadcast {}", if ok { "posted" } else { "failed" });
+            log::warn!(
+                "the UI died while it hosted the tray: TaskbarCreated broadcast {}",
+                if ok { "posted" } else { "failed" }
+            );
         }
     }
 
@@ -365,7 +389,9 @@ impl Ctx {
         if ui::remove_appbars(bars) {
             log::info!("removed {n} stale app bar(s) of the UI");
         } else {
-            log::warn!("removing {n} stale app bar(s) did not finish in time; explorer re-lays out later");
+            log::warn!(
+                "removing {n} stale app bar(s) did not finish in time; explorer re-lays out later"
+            );
         }
     }
 
@@ -385,7 +411,9 @@ impl Ctx {
     /// 3.4, hang row: on a user-intent wake ask the UI for a sign of life from a worker thread. At most one check at a
     /// time and one per few seconds; needs a registered bar window to message.
     fn maybe_hang_check(&mut self, now: u64) {
-        let (Some(ui), Some(bar)) = (self.ui.as_ref(), self.bars.first()) else { return };
+        let (Some(ui), Some(bar)) = (self.ui.as_ref(), self.bars.first()) else {
+            return;
+        };
         if !self.hang.try_begin(now) {
             return;
         }
@@ -415,7 +443,9 @@ impl Ctx {
             UiMsg::AppBarAdd(h) => {
                 let pid = wnd::pid_tid(h).0;
                 if !accept_bar(h, pid, self.ui.as_ref().map(ui::UiChild::pid)) {
-                    log::warn!("DBB_APPBAR_ADD {h:#x} refused: its process {pid} is not the UI child");
+                    log::warn!(
+                        "DBB_APPBAR_ADD {h:#x} refused: its process {pid} is not the UI child"
+                    );
                 } else if !self.bars.add(h) {
                     log::warn!("DBB_APPBAR_ADD {h:#x} refused: too many bars");
                 }
@@ -431,7 +461,11 @@ impl Ctx {
                 // Same trust as `AppBarAdd`: only a window of the UI child ends the wait.
                 if accept_bar(h, wnd::pid_tid(h).0, self.ui.as_ref().map(ui::UiChild::pid)) {
                     let now = now_ms();
-                    let fx = self.reactor.as_mut().map(Reactor::ui_ready).unwrap_or_default();
+                    let fx = self
+                        .reactor
+                        .as_mut()
+                        .map(Reactor::ui_ready)
+                        .unwrap_or_default();
                     self.apply(fx, now);
                 } else {
                     log::warn!("DBB_UI_READY {h:#x} refused: its process is not the UI child");
@@ -476,10 +510,9 @@ impl Ctx {
             self.set_fg_hook(true);
         }
         let on_taskbar = on
-            && self
-                .reactor
-                .as_mut()
-                .is_some_and(|r| crate::os::Shell::foreground_surface(r.guard_mut().shell_mut()) == Surface::Taskbar);
+            && self.reactor.as_mut().is_some_and(|r| {
+                crate::os::Shell::foreground_surface(r.guard_mut().shell_mut()) == Surface::Taskbar
+            });
         let fx = match self.reactor.as_mut() {
             Some(r) if on => r.reveal_start(now, on_taskbar, point),
             Some(r) => r.reveal_stop(),
@@ -495,11 +528,21 @@ impl Ctx {
         }
         // Read now, not when the hook saw it: an app that gets ready for its tray menu gives a hidden window the
         // foreground, and the window may be gone by the time this runs.
-        let shell_pid = self.reactor.as_mut().and_then(|r| r.guard_mut().shell_mut().shell_pid());
+        let shell_pid = self
+            .reactor
+            .as_mut()
+            .and_then(|r| r.guard_mut().shell_mut().shell_pid());
         let surface = wnd::surface(hwnd, shell_pid);
-        log::debug!("reveal: foreground {hwnd:#x} ({}): {surface:?}", wnd::class_name(hwnd));
+        log::debug!(
+            "reveal: foreground {hwnd:#x} ({}): {surface:?}",
+            wnd::class_name(hwnd)
+        );
         let now = now_ms();
-        let fx = self.reactor.as_mut().map(|r| r.foreground_changed(now, surface)).unwrap_or_default();
+        let fx = self
+            .reactor
+            .as_mut()
+            .map(|r| r.foreground_changed(now, surface))
+            .unwrap_or_default();
         self.apply(fx, now);
     }
 
@@ -521,7 +564,10 @@ impl Ctx {
                     )
                 };
                 if h.is_invalid() {
-                    log::warn!("foreground hook failed ({}): the reveal ends by its timeout", ::windows::core::Error::from_thread());
+                    log::warn!(
+                        "foreground hook failed ({}): the reveal ends by its timeout",
+                        ::windows::core::Error::from_thread()
+                    );
                 } else {
                     self.fg_hook = Some(h);
                 }
@@ -565,7 +611,9 @@ impl Ctx {
         if self.taskbar_restored {
             return;
         }
-        let Some(r) = self.reactor.as_mut() else { return };
+        let Some(r) = self.reactor.as_mut() else {
+            return;
+        };
         // One restore path per process (9.3): the end-session handler may have done it already. It puts auto-hide back
         // but shows no window, and a Restart Manager close (`ENDSESSION_CLOSEAPP`) leaves the session running: show the
         // known taskbar windows here (`ShowWindowAsync` only, never blocks).
@@ -575,7 +623,11 @@ impl Ctx {
             self.taskbar_restored = true;
             return;
         }
-        let result = if retry { r.retry_shutdown() } else { r.shutdown().map(RetryOutcome::Restored) };
+        let result = if retry {
+            r.retry_shutdown()
+        } else {
+            r.shutdown().map(RetryOutcome::Restored)
+        };
         match result {
             Ok(RetryOutcome::Restored(report) | RetryOutcome::RestoredFileKept(report)) => {
                 log::info!("restored ({report:?})");
@@ -583,7 +635,9 @@ impl Ctx {
                 EXIT_ERROR.with(|x| *x.borrow_mut() = None); // an earlier incomplete attempt is made good
             }
             Ok(RetryOutcome::Skipped(claim)) => {
-                log::info!("restore retry: the state file is {claim:?}; nothing sent, the restore is over");
+                log::info!(
+                    "restore retry: the state file is {claim:?}; nothing sent, the restore is over"
+                );
                 self.taskbar_restored = true;
                 EXIT_ERROR.with(|x| *x.borrow_mut() = None);
             }
@@ -625,7 +679,9 @@ impl Ctx {
                 log::warn!("watchdog exited; respawning ({attempt} of {MAX_WATCHDOG_RESPAWNS})");
                 self.spawn_watchdog();
             }
-            Respawn::GiveUp => log::error!("watchdog exited {MAX_WATCHDOG_RESPAWNS} times; not respawning it again"),
+            Respawn::GiveUp => log::error!(
+                "watchdog exited {MAX_WATCHDOG_RESPAWNS} times; not respawning it again"
+            ),
         }
     }
 
@@ -642,8 +698,19 @@ impl Ctx {
         if self.cfg.debug_fault.is_some() {
             FAULT.set(self.cfg.debug_fault);
             // SAFETY: our own window and a fixed id; a null callback delivers `WM_TIMER`.
-            let _ = unsafe { SetTimer(Some(wnd::hwnd(self.hwnd)), FAULT_TIMER_ID, crate::guarantees::DEBUG_FAULT_DELAY_MS, None) };
-            log::warn!("debug fault {:?} in {} ms", self.cfg.debug_fault, crate::guarantees::DEBUG_FAULT_DELAY_MS);
+            let _ = unsafe {
+                SetTimer(
+                    Some(wnd::hwnd(self.hwnd)),
+                    FAULT_TIMER_ID,
+                    crate::guarantees::DEBUG_FAULT_DELAY_MS,
+                    None,
+                )
+            };
+            log::warn!(
+                "debug fault {:?} in {} ms",
+                self.cfg.debug_fault,
+                crate::guarantees::DEBUG_FAULT_DELAY_MS
+            );
         }
     }
 
@@ -671,9 +738,19 @@ impl Ctx {
 
     fn try_start(&mut self) -> Result<StartResult> {
         let pid = std::process::id();
-        let created = process_created(pid).ok_or(Error::Os { code: 0, op: "GetProcessTimes (own process)" })?;
-        let store = FileStore::default_location().ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
-        let started = Guard::start(WinShell::new(), store, self.cfg.timings, Identity { pid, created }, process_created)?;
+        let created = process_created(pid).ok_or(Error::Os {
+            code: 0,
+            op: "GetProcessTimes (own process)",
+        })?;
+        let store = FileStore::default_location()
+            .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
+        let started = Guard::start(
+            WinShell::new(),
+            store,
+            self.cfg.timings,
+            Identity { pid, created },
+            process_created,
+        )?;
         Ok(match started {
             Started::Guard(g) => {
                 let mut r = Reactor::new(g);
@@ -795,10 +872,14 @@ impl Ctx {
             log::error!("PostMessageW(check) failed; checking inline");
             defer(Event::Check);
         }
-        let want = [self.reactor.as_ref().and_then(Reactor::next_deadline), self.respawn_at, self.start_backoff.due]
-            .into_iter()
-            .flatten()
-            .min();
+        let want = [
+            self.reactor.as_ref().and_then(Reactor::next_deadline),
+            self.respawn_at,
+            self.start_backoff.due,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         match self.timer.sync(want, now) {
             TimerCmd::Keep => {}
             TimerCmd::Set(ms) => {
@@ -848,9 +929,22 @@ impl Ctx {
         };
         // SAFETY: the callback is an `extern "system"` function with the WINEVENTPROC signature that never unwinds;
         // out-of-context, so it runs on this thread, from `PeekMessageW`, with no DLL injected anywhere.
-        let h = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(win_event_proc), pid, 0, flags) };
+        let h = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(win_event_proc),
+                pid,
+                0,
+                flags,
+            )
+        };
         if h.is_invalid() {
-            return Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op: "SetWinEventHook" });
+            return Err(Error::Os {
+                code: ::windows::core::Error::from_thread().code().0,
+                op: "SetWinEventHook",
+            });
         }
         HOOK_ABSENT.set(mode == HookMode::ShellAbsent);
         if let Some((old, _)) = self.hook.replace((h, mode)) {
@@ -918,7 +1012,15 @@ fn post(msg: u32) -> bool {
 
 fn post_with(msg: u32, wparam: usize) -> bool {
     // SAFETY: plain call; any handle value is accepted.
-    unsafe { PostMessageW(Some(wnd::hwnd(HIDDEN_HWND.get())), msg, WPARAM(wparam), LPARAM(0)) }.is_ok()
+    unsafe {
+        PostMessageW(
+            Some(wnd::hwnd(HIDDEN_HWND.get())),
+            msg,
+            WPARAM(wparam),
+            LPARAM(0),
+        )
+    }
+    .is_ok()
 }
 
 fn defer(ev: Event) {
@@ -955,7 +1057,9 @@ fn pop_ui() -> Option<UiMsg> {
 
 fn run_deferred() {
     let destroy = CTX.with(|c| {
-        let Ok(mut slot) = c.try_borrow_mut() else { return None };
+        let Ok(mut slot) = c.try_borrow_mut() else {
+            return None;
+        };
         let Some(ctx) = slot.as_mut() else {
             DEFERRED.set(EventSet::empty());
             UI_QUEUE.with(|q| q.borrow_mut().clear());
@@ -1009,7 +1113,9 @@ fn log_setting_change(wparam: WPARAM, lparam: LPARAM) {
 fn fire_debug_fault(hwnd: HWND) {
     let _ = unsafe { KillTimer(Some(hwnd), FAULT_TIMER_ID) }; // SAFETY: our own window; one-shot
     match FAULT.get() {
-        Some(crate::DebugFault::Panic) => panic!("--debug-panic: deliberate panic on the loop thread"),
+        Some(crate::DebugFault::Panic) => {
+            panic!("--debug-panic: deliberate panic on the loop thread")
+        }
         Some(crate::DebugFault::Crash) => {
             log::error!("--debug-crash: writing through a null pointer");
             log::logger().flush();
@@ -1043,7 +1149,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     let ev = if msg == WM_APP_SHOW {
         let bits = HOOK_BITS.replace(0);
 
-        Some(if bits & HOOK_REDISCOVER != 0 { Event::Rediscover } else { Event::Show })
+        Some(if bits & HOOK_REDISCOVER != 0 {
+            Event::Rediscover
+        } else {
+            Event::Show
+        })
     } else {
         decode(msg, wparam.0, TASKBAR_CREATED.get())
     };
@@ -1129,7 +1239,10 @@ unsafe extern "system" fn foreground_event_proc(
 fn create_window() -> Result<isize> {
     // SAFETY: plain calls. The class and window are used only on this thread.
     unsafe {
-        let module = GetModuleHandleW(None).map_err(|e| Error::Os { code: e.code().0, op: "GetModuleHandleW" })?;
+        let module = GetModuleHandleW(None).map_err(|e| Error::Os {
+            code: e.code().0,
+            op: "GetModuleHandleW",
+        })?;
         let instance = HINSTANCE(module.0);
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -1156,7 +1269,10 @@ fn create_window() -> Result<isize> {
             Some(instance),
             None,
         )
-        .map_err(|e| Error::Os { code: e.code().0, op: "CreateWindowExW" })?;
+        .map_err(|e| Error::Os {
+            code: e.code().0,
+            op: "CreateWindowExW",
+        })?;
         Ok(wnd::raw(hwnd))
     }
 }
@@ -1168,12 +1284,25 @@ fn create_window() -> Result<isize> {
 fn allow_messages(hwnd: isize) {
     let tc = TASKBAR_CREATED.get();
     let ids = UI_IDS.get();
-    for msg in [tc, WM_SETTINGCHANGE, WM_CLOSE, ids.appbar_add, ids.appbar_del, ids.appbar_changed, ids.quit_all, ids.reveal_taskbar, ids.ui_ready, ids.tray_hosting] {
+    for msg in [
+        tc,
+        WM_SETTINGCHANGE,
+        WM_CLOSE,
+        ids.appbar_add,
+        ids.appbar_del,
+        ids.appbar_changed,
+        ids.quit_all,
+        ids.reveal_taskbar,
+        ids.ui_ready,
+        ids.tray_hosting,
+    ] {
         if msg == 0 {
             continue;
         }
         // SAFETY: our own window; no struct is requested back.
-        if let Err(e) = unsafe { ChangeWindowMessageFilterEx(wnd::hwnd(hwnd), msg, MSGFLT_ALLOW, None) } {
+        if let Err(e) =
+            unsafe { ChangeWindowMessageFilterEx(wnd::hwnd(hwnd), msg, MSGFLT_ALLOW, None) }
+        {
             log::warn!("ChangeWindowMessageFilterEx({msg:#x}) failed: {e}");
         }
     }
@@ -1196,7 +1325,11 @@ fn wait_handles() -> ([HANDLE; 3], usize, [bool; 3]) {
     let (mut n, mut has) = (0, [false; 3]);
     CTX.with(|c| {
         if let Some(ctx) = c.try_borrow().ok().as_deref().and_then(Option::as_ref) {
-            let handles = [ctx.shell_proc.map(|(_, h)| h), ctx.watchdog, ctx.ui.as_ref().map(ui::UiChild::handle)];
+            let handles = [
+                ctx.shell_proc.map(|(_, h)| h),
+                ctx.watchdog,
+                ctx.ui.as_ref().map(ui::UiChild::handle),
+            ];
             for (i, h) in handles.into_iter().enumerate() {
                 if let Some(h) = h {
                     set[n] = h;
@@ -1216,13 +1349,20 @@ fn wait() -> Result<Wake> {
     let handles = (n > 0).then(|| &set[..n]);
     // SAFETY: `set` outlives the call and its first `n` entries are valid handles; `MWMO_INPUTAVAILABLE` returns for
     // input that was already in the queue.
-    let r = unsafe { MsgWaitForMultipleObjectsEx(handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+    let r =
+        unsafe { MsgWaitForMultipleObjectsEx(handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     if r == WAIT_FAILED {
-        return Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op: "MsgWaitForMultipleObjectsEx" });
+        return Err(Error::Os {
+            code: ::windows::core::Error::from_thread().code().0,
+            op: "MsgWaitForMultipleObjectsEx",
+        });
     }
     r.0.checked_sub(WAIT_OBJECT_0.0)
         .and_then(|i| classify_wake(has, i))
-        .ok_or(Error::Os { code: r.0 as i32, op: "MsgWaitForMultipleObjectsEx (unexpected result)" })
+        .ok_or(Error::Os {
+            code: r.0 as i32,
+            op: "MsgWaitForMultipleObjectsEx (unexpected result)",
+        })
 }
 
 /// Drain the queue. `true` once `WM_QUIT` was taken.
@@ -1319,7 +1459,7 @@ fn teardown(hwnd: isize, restore: bool) {
         ctx.shutdown(restore); // no-op when `Close` did it
     }
     SHARED.set_hwnd(0); // the console handler must not post to a window that is going away
-    // SAFETY: our own window; fails harmlessly when it is already destroyed.
+                        // SAFETY: our own window; fails harmlessly when it is already destroyed.
     let _ = unsafe { DestroyWindow(wnd::hwnd(hwnd)) };
 }
 
@@ -1328,8 +1468,10 @@ pub fn request_quit() -> Result<()> {
     // SAFETY: the class name is a NUL-terminated literal.
     let hwnd = unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) }.map_err(|_| Error::NotRunning)?;
     // SAFETY: plain call.
-    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
-        .map_err(|e| Error::Os { code: e.code().0, op: "PostMessageW(WM_CLOSE)" })
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|e| Error::Os {
+        code: e.code().0,
+        op: "PostMessageW(WM_CLOSE)",
+    })
 }
 
 #[cfg(test)]
@@ -1343,22 +1485,38 @@ mod tests {
         assert_eq!(events::WM_CLOSE, w32::WM_CLOSE);
         assert_eq!(events::WM_QUERYENDSESSION, w32::WM_QUERYENDSESSION);
         assert_eq!(events::WM_ENDSESSION, w32::WM_ENDSESSION);
-        assert_eq!(events::ENDSESSION_CLOSEAPP, w32::ENDSESSION_CLOSEAPP as usize);
+        assert_eq!(
+            events::ENDSESSION_CLOSEAPP,
+            w32::ENDSESSION_CLOSEAPP as usize
+        );
         assert_eq!(events::WM_SETTINGCHANGE, w32::WM_SETTINGCHANGE);
         assert_eq!(events::WM_DISPLAYCHANGE, w32::WM_DISPLAYCHANGE);
         assert_eq!(events::WM_TIMER, w32::WM_TIMER);
         assert_eq!(events::WM_POWERBROADCAST, w32::WM_POWERBROADCAST);
         assert_eq!(events::WM_HOTKEY, w32::WM_HOTKEY);
         assert_eq!(events::WM_APP, w32::WM_APP);
-        assert_eq!(events::PBT_APMRESUMEAUTOMATIC, w32::PBT_APMRESUMEAUTOMATIC as usize);
+        assert_eq!(
+            events::PBT_APMRESUMEAUTOMATIC,
+            w32::PBT_APMRESUMEAUTOMATIC as usize
+        );
     }
 
     #[test]
     fn an_unanswered_start_retries_on_settings_and_resume_but_a_plain_wait_does_not() {
-        for ev in [Event::TaskbarCreated, Event::Show, Event::Rediscover, Event::DisplayChange] {
-            assert!(retries_start(ev, false) && retries_start(ev, true), "{ev:?}");
+        for ev in [
+            Event::TaskbarCreated,
+            Event::Show,
+            Event::Rediscover,
+            Event::DisplayChange,
+        ] {
+            assert!(
+                retries_start(ev, false) && retries_start(ev, true),
+                "{ev:?}"
+            );
         }
-        assert!(!retries_start(Event::SettingChange, false) && !retries_start(Event::Resume, false));
+        assert!(
+            !retries_start(Event::SettingChange, false) && !retries_start(Event::Resume, false)
+        );
         assert!(retries_start(Event::SettingChange, true) && retries_start(Event::Resume, true));
         // Never the timer.
         assert!(!retries_start(Event::Timer, true));
@@ -1369,24 +1527,40 @@ mod tests {
         for ev in [Event::TaskbarCreated, Event::SettingChange, Event::Resume] {
             assert!(retries_restore(ev), "{ev:?}");
         }
-        assert!(!retries_restore(Event::Timer) && !retries_restore(Event::Show) && !retries_restore(Event::Sweep));
+        assert!(
+            !retries_restore(Event::Timer)
+                && !retries_restore(Event::Show)
+                && !retries_restore(Event::Sweep)
+        );
     }
 
     #[test]
     fn quit_on_a_retired_guard_checks_the_state_file_first() {
-        assert!(restore_is_retry(true), "dbb --quit after an incomplete restore must not overwrite a newer choice");
-        assert!(!restore_is_retry(false), "the first restore is unconditional");
+        assert!(
+            restore_is_retry(true),
+            "dbb --quit after an incomplete restore must not overwrite a newer choice"
+        );
+        assert!(
+            !restore_is_retry(false),
+            "the first restore is unconditional"
+        );
     }
 
     #[test]
     fn an_error_from_the_start_keeps_the_unanswered_flag() {
         let err = || -> Result<StartResult> { Err(Error::StateFile("x".into())) };
-        assert!(unanswered_after(true, &err()), "the settings/resume retry is not lost");
+        assert!(
+            unanswered_after(true, &err()),
+            "the settings/resume retry is not lost"
+        );
         assert!(!unanswered_after(false, &err()));
         assert!(unanswered_after(false, &Ok(StartResult::NoAnswer)));
         for was in [false, true] {
             assert!(!unanswered_after(was, &Ok(StartResult::NoTaskbar)));
-            assert!(!unanswered_after(was, &Ok(StartResult::Started(Effects::default()))));
+            assert!(!unanswered_after(
+                was,
+                &Ok(StartResult::Started(Effects::default()))
+            ));
             assert!(!unanswered_after(was, &Ok(StartResult::AnotherInstance)));
         }
     }

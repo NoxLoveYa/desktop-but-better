@@ -9,7 +9,9 @@ use super::wnd;
 use ::windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use ::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use ::windows::Win32::UI::Shell::{ABM_GETTASKBARPOS, ABM_QUERYPOS, ABM_SETPOS, APPBARDATA};
-use ::windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA,
+};
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -52,7 +54,11 @@ pub fn has_shared_data(message: u32) -> bool {
 /// `WM_COPYDATA` of `msg` to `explorer` with `SMTO_ABORTIFHUNG` and `timeout_ms`. `None` when the send failed (timeout,
 /// hung or gone window); otherwise explorer's answer.
 pub fn send(explorer: isize, wparam: usize, msg: &[u32; 16], timeout_ms: u32) -> Option<usize> {
-    let cds = COPYDATASTRUCT { dwData: 0, cbData: size_of::<[u32; 16]>() as u32, lpData: msg.as_ptr() as *mut c_void };
+    let cds = COPYDATASTRUCT {
+        dwData: 0,
+        cbData: size_of::<[u32; 16]>() as u32,
+        lpData: msg.as_ptr() as *mut c_void,
+    };
     let mut result = 0usize;
     // SAFETY: `cds` and `msg` outlive the synchronous call; the system copies them for explorer.
     let sent = unsafe {
@@ -85,7 +91,8 @@ mod tests {
     use super::*;
     use ::windows::Win32::Foundation::RECT;
     use ::windows::Win32::UI::Shell::{
-        ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_GETSTATE, ABM_NEW, ABM_REMOVE, ABM_SETSTATE, ABM_WINDOWPOSCHANGED,
+        ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_GETSTATE, ABM_NEW, ABM_REMOVE, ABM_SETSTATE,
+        ABM_WINDOWPOSCHANGED,
     };
 
     fn bar(hwnd: usize, edge: u32, rc: (i32, i32, i32, i32)) -> APPBARDATA {
@@ -94,7 +101,12 @@ mod tests {
             hWnd: HWND(hwnd as *mut c_void),
             uCallbackMessage: 0x8001,
             uEdge: edge,
-            rc: RECT { left: rc.0, top: rc.1, right: rc.2, bottom: rc.3 },
+            rc: RECT {
+                left: rc.0,
+                top: rc.1,
+                right: rc.2,
+                bottom: rc.3,
+            },
             ..Default::default()
         }
     }
@@ -126,8 +138,19 @@ mod tests {
 
     #[test]
     fn only_the_messages_that_answer_in_rc_carry_shared_data() {
-        assert!(has_shared_data(ABM_QUERYPOS) && has_shared_data(ABM_SETPOS) && has_shared_data(ABM_GETTASKBARPOS));
-        for m in [ABM_NEW, ABM_REMOVE, ABM_ACTIVATE, ABM_WINDOWPOSCHANGED, ABM_SETSTATE, ABM_GETSTATE] {
+        assert!(
+            has_shared_data(ABM_QUERYPOS)
+                && has_shared_data(ABM_SETPOS)
+                && has_shared_data(ABM_GETTASKBARPOS)
+        );
+        for m in [
+            ABM_NEW,
+            ABM_REMOVE,
+            ABM_ACTIVATE,
+            ABM_WINDOWPOSCHANGED,
+            ABM_SETSTATE,
+            ABM_GETSTATE,
+        ] {
             assert!(!has_shared_data(m), "{m}");
         }
     }
@@ -140,11 +163,34 @@ mod tests {
         d.lParam = LPARAM(3);
         assert_eq!(
             wire_message(ABM_SETSTATE, &d, 0, 0x8ef8),
-            [0x28, 0x30a2c, 0, 0, 0, 0, 0, 0, 3, 0, ABM_SETSTATE, 0, 0, 0, 0x8ef8, 0]
+            [
+                0x28,
+                0x30a2c,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                3,
+                0,
+                ABM_SETSTATE,
+                0,
+                0,
+                0,
+                0x8ef8,
+                0
+            ]
         );
         // `ABM_GETSTATE` carries only the size and the message.
-        let g = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+        let g = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
         let w = wire_message(ABM_GETSTATE, &g, 0, 0x8ef8);
-        assert_eq!((w[0], w[1], w[10], w[12], w[13], w[14]), (0x28, 0, ABM_GETSTATE, 0, 0, 0x8ef8));
+        assert_eq!(
+            (w[0], w[1], w[10], w[12], w[13], w[14]),
+            (0x28, 0, ABM_GETSTATE, 0, 0, 0x8ef8)
+        );
     }
 }

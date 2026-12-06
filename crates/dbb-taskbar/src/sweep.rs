@@ -4,10 +4,13 @@
 //! The caller (step 6: the message loop) owns the clock and the timers. Methods take `now` (milliseconds) and return
 //! the delays to arm.
 
-use crate::os::{Shell, Taskbar};
-use crate::policy::{AutohideTracker, BackoffEntry, Observation, Policy, ReassertTimer, SweepGate, Timings, WriteGate, WriteOutcome};
 use crate::guarantees::{watchdog_action, WatchdogAction};
-use crate::state::{self, StateFile, Startup};
+use crate::os::{Shell, Taskbar};
+use crate::policy::{
+    AutohideTracker, BackoffEntry, Observation, Policy, ReassertTimer, SweepGate, Timings,
+    WriteGate, WriteOutcome,
+};
+use crate::state::{self, Startup, StateFile};
 use crate::{Error, RestoreOutcome, Result};
 use std::path::PathBuf;
 
@@ -35,7 +38,11 @@ impl FileStore {
     /// The default location, `None` when `LOCALAPPDATA` is not set.
     pub fn default_location() -> Option<Self> {
         let base = std::env::var_os("LOCALAPPDATA")?;
-        Some(Self::new(PathBuf::from(base).join("desktop-but-better").join("taskbar-state.txt")))
+        Some(Self::new(
+            PathBuf::from(base)
+                .join("desktop-but-better")
+                .join("taskbar-state.txt"),
+        ))
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -160,7 +167,10 @@ impl RestoreReport {
 /// `restore_autohide`: the value from the state file, or `None` to leave the auto-hide setting alone and only show
 /// hidden windows (no state file, 6.6 step 3). With `Some`, the value put back is the restore rule `restore && current`.
 /// Idempotent: nothing is sent when the state already matches or every taskbar is visible.
-pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Option<bool>) -> RestoreReport {
+pub fn restore_taskbars<S: Shell + ?Sized>(
+    shell: &mut S,
+    restore_autohide: Option<bool>,
+) -> RestoreReport {
     shell.invalidate(); // find the taskbars fresh, never trust the cache
     let taskbars: Vec<Taskbar> = shell.taskbars().to_vec();
     let mut report = RestoreReport {
@@ -177,7 +187,10 @@ pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Opti
     }
 
     if let Some(restore) = restore_autohide {
-        let hung = taskbars.iter().find(|t| t.is_primary).is_some_and(|t| shell.is_hung(t));
+        let hung = taskbars
+            .iter()
+            .find(|t| t.is_primary)
+            .is_some_and(|t| shell.is_hung(t));
         if hung {
             report.skipped_hung = true;
             log::warn!("restore: primary taskbar is hung, ABM_SETSTATE skipped");
@@ -219,36 +232,50 @@ pub fn restore_taskbars<S: Shell + ?Sized>(shell: &mut S, restore_autohide: Opti
 ///
 /// `Err(Error::Incomplete)` when there is no taskbar, or explorer is hung, or the app-bar write failed: the file is
 /// kept so the next try still knows the original.
-pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(shell: &mut S, store: &T) -> Result<RestoreOutcome> {
+pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+) -> Result<RestoreOutcome> {
     let (restore, had_file) = match store.read()? {
         None => (None, false),
         Some(text) => match state::parse(&text) {
             Ok(s) => (Some(s.restore_autohide), true),
             Err(e) => {
                 // Cannot know the original: do not guess (6.6 step 3). Show only; the file is junk, drop it.
-                log::error!("restore: unparsable state file ({e}); leaving the auto-hide setting alone");
+                log::error!(
+                    "restore: unparsable state file ({e}); leaving the auto-hide setting alone"
+                );
                 (None, true)
             }
         },
     };
     let report = restore_taskbars(shell, restore);
     if report.taskbars == 0 {
-        return Err(Error::Incomplete("no taskbar found; explorer is not up. State file kept"));
+        return Err(Error::Incomplete(
+            "no taskbar found; explorer is not up. State file kept",
+        ));
     }
     if report.skipped_hung {
-        return Err(Error::Incomplete("the taskbar is hung; app-bar write skipped. State file kept"));
+        return Err(Error::Incomplete(
+            "the taskbar is hung; app-bar write skipped. State file kept",
+        ));
     }
     if report.autohide_failed {
         return Err(Error::Incomplete("ABM_SETSTATE failed. State file kept"));
     }
     if report.autohide_unread {
-        return Err(Error::Incomplete("ABM_GETSTATE got no answer; auto-hide not restored. State file kept"));
+        return Err(Error::Incomplete(
+            "ABM_GETSTATE got no answer; auto-hide not restored. State file kept",
+        ));
     }
     if had_file {
         store.delete()?;
     }
     Ok(match (restore, report.shown) {
-        (Some(_), shown) => RestoreOutcome::Restored { autohide: report.target.unwrap_or(false), shown },
+        (Some(_), shown) => RestoreOutcome::Restored {
+            autohide: report.target.unwrap_or(false),
+            shown,
+        },
         (None, 0) if !had_file => RestoreOutcome::NothingToRestore,
         (None, shown) => RestoreOutcome::ShownOnly { shown },
     })
@@ -314,11 +341,14 @@ pub fn watchdog_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     match watchdog_action(text.as_deref(), parent) {
         WatchdogAction::Exit => Ok(WatchdogOutcome::NoStateFile),
         WatchdogAction::NotOurs => {
-            log::warn!("watchdog: the state file is not the dead process's ({parent:?}); leaving it alone");
+            log::warn!(
+                "watchdog: the state file is not the dead process's ({parent:?}); leaving it alone"
+            );
             Ok(WatchdogOutcome::NotOurs)
         }
         WatchdogAction::Restore | WatchdogAction::Corrupt => {
-            restore_with_wait(shell, store, timeout_ms, now, wait_for_taskbar).map(WatchdogOutcome::Restored)
+            restore_with_wait(shell, store, timeout_ms, now, wait_for_taskbar)
+                .map(WatchdogOutcome::Restored)
         }
     }
 }
@@ -343,13 +373,19 @@ pub fn end_session_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     shell.invalidate();
     let taskbars: Vec<Taskbar> = shell.taskbars().to_vec();
     let Some(primary) = taskbars.iter().find(|t| t.is_primary) else {
-        return Err(Error::Incomplete("end session: no primary taskbar. State file kept"));
+        return Err(Error::Incomplete(
+            "end session: no primary taskbar. State file kept",
+        ));
     };
     if shell.is_hung(primary) {
-        return Err(Error::Incomplete("end session: the taskbar is hung; app-bar write skipped. State file kept"));
+        return Err(Error::Incomplete(
+            "end session: the taskbar is hung; app-bar write skipped. State file kept",
+        ));
     }
     let Some(current) = shell.autohide() else {
-        return Err(Error::Incomplete("end session: ABM_GETSTATE unavailable. State file kept"));
+        return Err(Error::Incomplete(
+            "end session: ABM_GETSTATE unavailable. State file kept",
+        ));
     };
     let target = state::restore_value(restore_autohide, current);
     let confirmed = if current == target {
@@ -367,7 +403,10 @@ pub fn end_session_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
 
 /// [`end_session_restore`] without the delete: the value is put back and confirmed, the state file stays (its owner is
 /// unknown; the watchdog or the next run finishes the job).
-fn end_session_put_back<S: Shell + ?Sized>(shell: &mut S, restore_autohide: bool) -> Result<AppBarRestore> {
+fn end_session_put_back<S: Shell + ?Sized>(
+    shell: &mut S,
+    restore_autohide: bool,
+) -> Result<AppBarRestore> {
     struct KeepFile;
     impl StateStore for KeepFile {
         fn read(&self) -> Result<Option<String>> {
@@ -421,8 +460,12 @@ pub fn end_session_job<S: Shell + ?Sized, T: StateStore + ?Sized>(
         }
     };
     match claim {
-        StateClaim::Ours => end_session_restore(shell, store, restore_autohide).map(EndSession::Restored),
-        StateClaim::Unknown => end_session_put_back(shell, restore_autohide).map(EndSession::RestoredFileKept),
+        StateClaim::Ours => {
+            end_session_restore(shell, store, restore_autohide).map(EndSession::Restored)
+        }
+        StateClaim::Unknown => {
+            end_session_put_back(shell, restore_autohide).map(EndSession::RestoredFileKept)
+        }
         StateClaim::Gone | StateClaim::Other => {
             log::info!("end session: the state file is {claim:?}; nothing sent");
             Ok(EndSession::Skipped(claim))
@@ -467,7 +510,11 @@ pub enum RetryOutcome {
 }
 
 fn on_off(v: bool) -> &'static str {
-    if v { "on" } else { "off" }
+    if v {
+        "on"
+    } else {
+        "off"
+    }
 }
 
 /// One guard: the shell, the state store, the policy and the auto-hide tracker, owned by the main thread (9.3).
@@ -509,17 +556,31 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
                 log::warn!("another instance is running (state file names a live process); changing nothing");
                 return Ok(Started::AnotherInstance);
             }
-            Startup::Fresh { .. } => log::info!("start: fresh, original auto-hide {}", on_off(current)),
+            Startup::Fresh { .. } => {
+                log::info!("start: fresh, original auto-hide {}", on_off(current))
+            }
             Startup::Recovered { restore_autohide } => {
-                log::warn!("recovered from unclean exit; original auto-hide {}", on_off(restore_autohide));
+                log::warn!(
+                    "recovered from unclean exit; original auto-hide {}",
+                    on_off(restore_autohide)
+                );
             }
             Startup::Corrupt { restore_autohide } => {
-                log::error!("state file unparsable; taking the current auto-hide {}", on_off(restore_autohide));
+                log::error!(
+                    "state file unparsable; taking the current auto-hide {}",
+                    on_off(restore_autohide)
+                );
             }
         }
-        let Some(restore) = startup.restore_autohide() else { return Ok(Started::AnotherInstance) };
+        let Some(restore) = startup.restore_autohide() else {
+            return Ok(Started::AnotherInstance);
+        };
         // 6.1: saved before the first ABM_SETSTATE or SW_HIDE. If this fails we have changed nothing.
-        store.write(&StateFile { pid: me.pid, pid_created: me.created, restore_autohide: restore })?;
+        store.write(&StateFile {
+            pid: me.pid,
+            pid_created: me.created,
+            restore_autohide: restore,
+        })?;
 
         // Every `restore` above is `<= current`, so the 6.7 step 4 precondition (cache off => restore off) holds.
         let mut tracker = AutohideTracker::new(restore, timings);
@@ -582,7 +643,11 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
 
     fn persist(&mut self) -> Result<()> {
         let restore = self.tracker.restore_autohide();
-        self.store.write(&StateFile { pid: self.me.pid, pid_created: self.me.created, restore_autohide: restore })?;
+        self.store.write(&StateFile {
+            pid: self.me.pid,
+            pid_created: self.me.created,
+            restore_autohide: restore,
+        })?;
         self.persisted = restore;
         Ok(())
     }
@@ -591,12 +656,16 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     /// primary taskbar, or hung): the cache stays and the next trigger tries again. An adopted change is written to the
     /// state file here, before the caller can send any `ABM_SETSTATE`.
     pub fn check_autohide(&mut self, now: u64) -> Result<Option<Observation>> {
-        let Some(primary) = self.primary() else { return Ok(None) };
+        let Some(primary) = self.primary() else {
+            return Ok(None);
+        };
         if self.shell.is_hung(&primary) {
             log::debug!("auto-hide check skipped: primary taskbar is hung");
             return Ok(None);
         }
-        let Some(current) = self.shell.autohide() else { return Ok(None) };
+        let Some(current) = self.shell.autohide() else {
+            return Ok(None);
+        };
         let obs = self.tracker.observe(current, now);
         if let Some(v) = obs.adopted {
             log::info!("adopted auto-hide change: {}", on_off(v));
@@ -668,8 +737,16 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         }
 
         // 3. Visible windows; stop if there is nothing to hide and nothing to write.
-        let visible: Vec<Taskbar> = taskbars.iter().filter(|t| self.shell.is_visible(t)).cloned().collect();
-        let gate = if primary.is_some() && !hung { self.tracker.write_gate(now) } else { WriteGate::Unknown };
+        let visible: Vec<Taskbar> = taskbars
+            .iter()
+            .filter(|t| self.shell.is_visible(t))
+            .cloned()
+            .collect();
+        let gate = if primary.is_some() && !hung {
+            self.tracker.write_gate(now)
+        } else {
+            WriteGate::Unknown
+        };
         let write_now = matches!(gate, WriteGate::Allowed);
         match gate {
             WriteGate::RateLimited { retry_in_ms } | WriteGate::Reassert { retry_in_ms } => {
@@ -696,7 +773,9 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
                 let started = std::time::Instant::now();
                 match self.shell.set_autohide(true) {
                     // `now` was stamped before the call, which can block; the window runs from when it returned.
-                    Ok(()) => self.policy.open_grace(now + started.elapsed().as_millis() as u64),
+                    Ok(()) => self
+                        .policy
+                        .open_grace(now + started.elapsed().as_millis() as u64),
                     Err(e) => log::warn!("ABM_SETSTATE failed: {e}"),
                 }
                 self.tracker.note_write(now);
@@ -736,7 +815,11 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
             let h = self.policy.note_hide(now);
             report.settle_ms = Some(h.settle_delay_ms);
             if let Some(b) = h.backoff {
-                log::warn!("fight breaker: {} hiding sweeps in the window, back-off {} ms", b.hides, b.delay_ms);
+                log::warn!(
+                    "fight breaker: {} hiding sweeps in the window, back-off {} ms",
+                    b.hides,
+                    b.delay_ms
+                );
             }
             report.backoff = h.backoff;
         } else if report.hid > 0 || report.autohide_written {
@@ -777,7 +860,9 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     pub fn restore(&mut self) -> Result<RestoreReport> {
         let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
         if !report.complete() {
-            return Err(Error::Incomplete("restore did not complete; state file kept"));
+            return Err(Error::Incomplete(
+                "restore did not complete; state file kept",
+            ));
         }
         self.store.delete()?;
         Ok(report)
@@ -800,9 +885,12 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
         match claim {
             StateClaim::Ours => self.restore().map(RetryOutcome::Restored),
             StateClaim::Unknown => {
-                let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
+                let report =
+                    restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
                 if !report.complete() {
-                    return Err(Error::Incomplete("restore did not complete; state file kept"));
+                    return Err(Error::Incomplete(
+                        "restore did not complete; state file kept",
+                    ));
                 }
                 Ok(RetryOutcome::RestoredFileKept(report))
             }
@@ -816,7 +904,9 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     fn restore_after_read_error(&mut self) -> Result<RetryOutcome> {
         let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
         if !report.complete() {
-            return Err(Error::Incomplete("restore did not complete; state file kept"));
+            return Err(Error::Incomplete(
+                "restore did not complete; state file kept",
+            ));
         }
         match self.store.read() {
             Ok(text) => match state_claim(text.as_deref(), self.me) {
@@ -827,7 +917,9 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
             },
             Err(e) => {
                 log::warn!("restore retry: the state file still cannot be read ({e}); file kept, retry later");
-                return Err(Error::Incomplete("state file unreadable after restore; file kept"));
+                return Err(Error::Incomplete(
+                    "state file unreadable after restore; file kept",
+                ));
             }
         }
         Ok(RetryOutcome::Restored(report))
@@ -883,7 +975,13 @@ mod tests {
 
     fn world(autohide: bool, taskbars: usize) -> W {
         let windows = (0..taskbars)
-            .map(|i| Win { tb: Taskbar { hwnd: 0x100 + i as isize, is_primary: i == 0 }, visible: true })
+            .map(|i| Win {
+                tb: Taskbar {
+                    hwnd: 0x100 + i as isize,
+                    is_primary: i == 0,
+                },
+                visible: true,
+            })
             .collect();
         Rc::new(RefCell::new(World {
             events: vec![],
@@ -907,18 +1005,31 @@ mod tests {
 
     impl FakeShell {
         fn new(w: &W) -> Self {
-            Self { w: w.clone(), cache: vec![] }
+            Self {
+                w: w.clone(),
+                cache: vec![],
+            }
         }
     }
 
     impl Shell for FakeShell {
         fn taskbars(&mut self) -> &[Taskbar] {
-            self.cache = self.w.borrow().windows.iter().map(|x| x.tb.clone()).collect();
+            self.cache = self
+                .w
+                .borrow()
+                .windows
+                .iter()
+                .map(|x| x.tb.clone())
+                .collect();
             &self.cache
         }
         fn invalidate(&mut self) {}
         fn is_visible(&self, t: &Taskbar) -> bool {
-            self.w.borrow().windows.iter().any(|x| x.tb == *t && x.visible)
+            self.w
+                .borrow()
+                .windows
+                .iter()
+                .any(|x| x.tb == *t && x.visible)
         }
         fn is_hung(&self, _t: &Taskbar) -> bool {
             self.w.borrow().hung
@@ -938,7 +1049,10 @@ mod tests {
             let mut w = self.w.borrow_mut();
             w.events.push(Ev::SetAutohide(on));
             if w.fail_set {
-                return Err(Error::Os { code: 0, op: "ABM_SETSTATE (no answer)" });
+                return Err(Error::Os {
+                    code: 0,
+                    op: "ABM_SETSTATE (no answer)",
+                });
             }
             if !w.ignore_set {
                 w.autohide = on;
@@ -949,7 +1063,10 @@ mod tests {
             let mut w = self.w.borrow_mut();
             w.events.push(Ev::Hide(t.hwnd));
             if w.fail_hide {
-                return Err(Error::Os { code: 1400, op: "ShowWindowAsync" });
+                return Err(Error::Os {
+                    code: 1400,
+                    op: "ShowWindowAsync",
+                });
             }
             for x in w.windows.iter_mut().filter(|x| x.tb == *t) {
                 x.visible = false;
@@ -992,7 +1109,9 @@ mod tests {
             if w.fail_state_write {
                 return Err(Error::StateFile("disk full".into()));
             }
-            w.events.push(Ev::StateWrite { restore: s.restore_autohide });
+            w.events.push(Ev::StateWrite {
+                restore: s.restore_autohide,
+            });
             w.file = Some(state::serialize(s));
             Ok(())
         }
@@ -1004,10 +1123,21 @@ mod tests {
         }
     }
 
-    const ME: Identity = Identity { pid: 10, created: 99 };
+    const ME: Identity = Identity {
+        pid: 10,
+        created: 99,
+    };
 
     fn start(w: &W) -> Box<Guard<FakeShell, FakeStore>> {
-        match Guard::start(FakeShell::new(w), FakeStore(w.clone()), Timings::default(), ME, |_| None).unwrap() {
+        match Guard::start(
+            FakeShell::new(w),
+            FakeStore(w.clone()),
+            Timings::default(),
+            ME,
+            |_| None,
+        )
+        .unwrap()
+        {
             Started::Guard(g) => g,
             _ => panic!("expected a guard"),
         }
@@ -1022,7 +1152,9 @@ mod tests {
     }
 
     fn pos(evs: &[Ev], e: &Ev) -> usize {
-        evs.iter().position(|x| x == e).unwrap_or_else(|| panic!("{e:?} not in {evs:?}"))
+        evs.iter()
+            .position(|x| x == e)
+            .unwrap_or_else(|| panic!("{e:?} not in {evs:?}"))
     }
 
     // --- start ---
@@ -1036,7 +1168,10 @@ mod tests {
             let ev = take(&w);
             assert_eq!(ev[0], Ev::GetState); // start reads once
             assert_eq!(ev[1], Ev::StateWrite { restore: want });
-            let first_change = ev.iter().position(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_))).unwrap();
+            let first_change = ev
+                .iter()
+                .position(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_)))
+                .unwrap();
             assert!(1 < first_change, "{ev:?}");
             let f = state::parse(w.borrow().file.as_deref().unwrap()).unwrap();
             assert_eq!((f.pid, f.pid_created, f.restore_autohide), (10, 99, want));
@@ -1047,19 +1182,37 @@ mod tests {
     fn failed_state_write_changes_nothing() {
         let w = world(false, 2);
         w.borrow_mut().fail_state_write = true;
-        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
+        let r = Guard::start(
+            FakeShell::new(&w),
+            FakeStore(w.clone()),
+            Timings::default(),
+            ME,
+            |_| None,
+        );
         assert!(matches!(r, Err(Error::StateFile(_))));
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_) | Ev::Show(_))));
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Hide(_) | Ev::Show(_))));
     }
 
     #[test]
     fn another_instance_changes_nothing() {
         let w = world(true, 2);
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
-        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |pid| {
-            assert_eq!(pid, 5);
-            Some(7)
-        });
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: false,
+        }));
+        let r = Guard::start(
+            FakeShell::new(&w),
+            FakeStore(w.clone()),
+            Timings::default(),
+            ME,
+            |pid| {
+                assert_eq!(pid, 5);
+                Some(7)
+            },
+        );
         assert!(matches!(r, Ok(Started::AnotherInstance)));
         let ev = take(&w);
         assert!(!ev.iter().any(|e| !matches!(e, Ev::GetState)), "{ev:?}");
@@ -1068,7 +1221,13 @@ mod tests {
     #[test]
     fn no_taskbar_reads_and_writes_nothing() {
         let w = world(false, 0);
-        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
+        let r = Guard::start(
+            FakeShell::new(&w),
+            FakeStore(w.clone()),
+            Timings::default(),
+            ME,
+            |_| None,
+        );
         assert!(matches!(r, Ok(Started::NoTaskbar)));
         assert!(take(&w).is_empty());
         assert!(w.borrow().file.is_none());
@@ -1078,13 +1237,21 @@ mod tests {
     fn unclean_exit_file_is_adopted_by_the_restore_rule() {
         // Crash left the forced state: file says the original was off, current is on. Off must stay the original.
         let w = world(true, 1);
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: false,
+        }));
         let g = start(&w);
         assert!(!g.restore_autohide());
         assert!(take(&w).contains(&Ev::StateWrite { restore: false }));
         // And the original-on case.
         let w = world(true, 1);
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: true }));
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: true,
+        }));
         assert!(start(&w).restore_autohide());
     }
 
@@ -1197,8 +1364,15 @@ mod tests {
         let r = g.hide_sweep(13_500);
         assert!(r.autohide_written);
         let ev = take(&w);
-        assert!(pos(&ev, &Ev::StateWrite { restore: false }) < pos(&ev, &Ev::SetAutohide(true)), "{ev:?}");
-        assert!(!state::parse(w.borrow().file.as_deref().unwrap()).unwrap().restore_autohide);
+        assert!(
+            pos(&ev, &Ev::StateWrite { restore: false }) < pos(&ev, &Ev::SetAutohide(true)),
+            "{ev:?}"
+        );
+        assert!(
+            !state::parse(w.borrow().file.as_deref().unwrap())
+                .unwrap()
+                .restore_autohide
+        );
         assert!(!g.restore_autohide());
     }
 
@@ -1264,7 +1438,11 @@ mod tests {
         let r = g.hide_sweep(1000);
         let ev = take(&w);
         assert_eq!(r.hid, 2);
-        assert!(!ev.iter().any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::Focus)), "{ev:?}");
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::Focus)),
+            "{ev:?}"
+        );
         assert!(g.check_autohide(2000).unwrap().is_none());
         assert!(take(&w).is_empty());
     }
@@ -1317,7 +1495,12 @@ mod tests {
             last = g.hide_sweep(1000 + i * 10);
         }
         assert!(last.backoff.is_some());
-        assert!(matches!(g.hide_sweep(1100).outcome, SweepOutcome::BackOff { arm_timer_ms: Some(_) }));
+        assert!(matches!(
+            g.hide_sweep(1100).outcome,
+            SweepOutcome::BackOff {
+                arm_timer_ms: Some(_)
+            }
+        ));
     }
 
     // --- restore ---
@@ -1325,11 +1508,20 @@ mod tests {
     #[test]
     fn restore_applies_the_restore_rule_for_all_pairs() {
         // (restore_autohide in memory, current) -> value put back
-        for (restore, current, target) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+        for (restore, current, target) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
             let w = world(current, 2);
             let mut sh = FakeShell::new(&w);
             let r = restore_taskbars(&mut sh, Some(restore));
-            assert_eq!(r.target, Some(target), "restore={restore} current={current}");
+            assert_eq!(
+                r.target,
+                Some(target),
+                "restore={restore} current={current}"
+            );
             assert_eq!(w.borrow().autohide, target);
             let sets = count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_)));
             assert_eq!(sets, usize::from(current != target));
@@ -1345,11 +1537,18 @@ mod tests {
         let r = restore_taskbars(&mut sh, Some(false));
         assert_eq!((r.shown, r.autohide_set), (1, Some(false)));
         let ev = take(&w);
-        assert_eq!(ev.iter().filter(|e| matches!(e, Ev::Show(_))).collect::<Vec<_>>(), vec![&Ev::Show(0x101)]);
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(e, Ev::Show(_)))
+                .collect::<Vec<_>>(),
+            vec![&Ev::Show(0x101)]
+        );
         // Second run: nothing to send.
         let r = restore_taskbars(&mut sh, Some(false));
         assert_eq!((r.shown, r.autohide_set), (0, None));
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
     }
 
     #[test]
@@ -1360,7 +1559,9 @@ mod tests {
         let r = restore_taskbars(&mut sh, None);
         assert_eq!((r.shown, r.target, r.autohide_set), (1, None, None));
         assert!(w.borrow().autohide);
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
     }
 
     #[test]
@@ -1372,7 +1573,9 @@ mod tests {
         let r = restore_taskbars(&mut sh, Some(false));
         assert!(r.skipped_hung && !r.complete());
         let ev = take(&w);
-        assert!(!ev.iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
+        assert!(!ev
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::GetState)));
         assert!(ev.contains(&Ev::Show(0x100))); // async show still goes out
     }
 
@@ -1415,7 +1618,11 @@ mod tests {
     // --- restore from the state file (--restore) ---
 
     fn put_file(w: &W, restore: bool) {
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: restore }));
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: restore,
+        }));
     }
 
     #[test]
@@ -1429,14 +1636,25 @@ mod tests {
         let mut sh = FakeShell::new(&w);
         let store = FakeStore(w.clone());
         let r = restore_from_store(&mut sh, &store).unwrap();
-        assert_eq!(r, RestoreOutcome::Restored { autohide: false, shown: 2 });
+        assert_eq!(
+            r,
+            RestoreOutcome::Restored {
+                autohide: false,
+                shown: 2
+            }
+        );
         assert!(!w.borrow().autohide);
         assert!(w.borrow().windows.iter().all(|x| x.visible));
         assert!(w.borrow().file.is_none());
         // Second run: nothing left.
         take(&w);
-        assert_eq!(restore_from_store(&mut sh, &store).unwrap(), RestoreOutcome::NothingToRestore);
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateWrite { .. })));
+        assert_eq!(
+            restore_from_store(&mut sh, &store).unwrap(),
+            RestoreOutcome::NothingToRestore
+        );
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateWrite { .. })));
     }
 
     #[test]
@@ -1446,9 +1664,18 @@ mod tests {
         put_file(&w, true);
         let mut sh = FakeShell::new(&w);
         let r = restore_from_store(&mut sh, &FakeStore(w.clone())).unwrap();
-        assert_eq!(r, RestoreOutcome::Restored { autohide: true, shown: 1 });
+        assert_eq!(
+            r,
+            RestoreOutcome::Restored {
+                autohide: true,
+                shown: 1
+            }
+        );
         assert!(w.borrow().autohide);
-        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert_eq!(
+            count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))),
+            0
+        );
     }
 
     #[test]
@@ -1478,14 +1705,20 @@ mod tests {
         let w = world(true, 0);
         put_file(&w, false);
         let mut sh = FakeShell::new(&w);
-        assert!(matches!(restore_from_store(&mut sh, &FakeStore(w.clone())), Err(Error::Incomplete(_))));
+        assert!(matches!(
+            restore_from_store(&mut sh, &FakeStore(w.clone())),
+            Err(Error::Incomplete(_))
+        ));
         assert!(w.borrow().file.is_some());
 
         let w = world(true, 1);
         w.borrow_mut().hung = true;
         put_file(&w, false);
         let mut sh = FakeShell::new(&w);
-        assert!(matches!(restore_from_store(&mut sh, &FakeStore(w.clone())), Err(Error::Incomplete(_))));
+        assert!(matches!(
+            restore_from_store(&mut sh, &FakeStore(w.clone())),
+            Err(Error::Incomplete(_))
+        ));
         assert!(w.borrow().file.is_some());
     }
 
@@ -1501,7 +1734,10 @@ mod tests {
         w.borrow_mut().fail_state_write = true;
         g.check_autohide(1000).unwrap_err();
         assert!(!g.restore_autohide());
-        assert!(g.persisted_restore_autohide(), "the file still says on: the failed write is not published");
+        assert!(
+            g.persisted_restore_autohide(),
+            "the file still says on: the failed write is not published"
+        );
         w.borrow_mut().fail_state_write = false;
         g.hide_sweep(5000); // retries the write before any ABM_SETSTATE
         assert!(!g.persisted_restore_autohide());
@@ -1510,7 +1746,13 @@ mod tests {
     // --- --restore waits for a taskbar (6.6 step 2) ---
 
     fn add_taskbar(w: &W) {
-        w.borrow_mut().windows.push(Win { tb: Taskbar { hwnd: 0x100, is_primary: true }, visible: false });
+        w.borrow_mut().windows.push(Win {
+            tb: Taskbar {
+                hwnd: 0x100,
+                is_primary: true,
+            },
+            visible: false,
+        });
     }
 
     #[test]
@@ -1533,7 +1775,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(waits, vec![30_000]);
-        assert_eq!(r, RestoreOutcome::Restored { autohide: false, shown: 1 });
+        assert_eq!(
+            r,
+            RestoreOutcome::Restored {
+                autohide: false,
+                shown: 1
+            }
+        );
         assert!(!w.borrow().autohide);
         assert!(w.borrow().windows[0].visible);
         assert!(w.borrow().file.is_none());
@@ -1588,19 +1836,44 @@ mod tests {
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
         put_file(&w, false);
-        let r = restore_with_wait(&mut FakeShell::new(&w), &FakeStore(w.clone()), 30_000, || 0, |_| panic!("no wait"));
-        assert_eq!(r.unwrap(), RestoreOutcome::Restored { autohide: false, shown: 1 });
+        let r = restore_with_wait(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            30_000,
+            || 0,
+            |_| panic!("no wait"),
+        );
+        assert_eq!(
+            r.unwrap(),
+            RestoreOutcome::Restored {
+                autohide: false,
+                shown: 1
+            }
+        );
 
         // No state file and no taskbar: nothing is hidden, nothing to wait for (6.6 step 3).
         let w = world(true, 0);
-        let r = restore_with_wait(&mut FakeShell::new(&w), &FakeStore(w.clone()), 30_000, || 0, |_| panic!("no wait"));
+        let r = restore_with_wait(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            30_000,
+            || 0,
+            |_| panic!("no wait"),
+        );
         assert!(matches!(r, Err(Error::Incomplete(_)))); // the no-taskbar error of restore_from_store, immediately
     }
 
     // --- the watchdog's restore (6.4) ---
 
     fn watchdog(w: &W, parent: Option<(u32, u64)>) -> Result<WatchdogOutcome> {
-        watchdog_restore(&mut FakeShell::new(w), &FakeStore(w.clone()), parent, 30_000, || 0, |_| false)
+        watchdog_restore(
+            &mut FakeShell::new(w),
+            &FakeStore(w.clone()),
+            parent,
+            30_000,
+            || 0,
+            |_| false,
+        )
     }
 
     #[test]
@@ -1610,9 +1883,19 @@ mod tests {
         for x in &mut w.borrow_mut().windows {
             x.visible = false;
         }
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: false }));
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: false,
+        }));
         let r = watchdog(&w, Some((5, 7))).unwrap();
-        assert_eq!(r, WatchdogOutcome::Restored(RestoreOutcome::Restored { autohide: false, shown: 2 }));
+        assert_eq!(
+            r,
+            WatchdogOutcome::Restored(RestoreOutcome::Restored {
+                autohide: false,
+                shown: 2
+            })
+        );
         assert!(!w.borrow().autohide);
         assert!(w.borrow().windows.iter().all(|x| x.visible));
         assert!(w.borrow().file.is_none());
@@ -1622,25 +1905,43 @@ mod tests {
     fn watchdog_after_a_clean_exit_changes_nothing() {
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
-        assert_eq!(watchdog(&w, Some((5, 7))).unwrap(), WatchdogOutcome::NoStateFile);
+        assert_eq!(
+            watchdog(&w, Some((5, 7))).unwrap(),
+            WatchdogOutcome::NoStateFile
+        );
         assert!(!w.borrow().windows[0].visible);
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateDelete)));
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_) | Ev::StateDelete)));
     }
 
     #[test]
     fn watchdog_leaves_a_newer_instances_file_alone() {
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 9, pid_created: 1, restore_autohide: false }));
-        assert_eq!(watchdog(&w, Some((5, 7))).unwrap(), WatchdogOutcome::NotOurs);
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 9,
+            pid_created: 1,
+            restore_autohide: false,
+        }));
+        assert_eq!(
+            watchdog(&w, Some((5, 7))).unwrap(),
+            WatchdogOutcome::NotOurs
+        );
         assert!(w.borrow().file.is_some());
-        assert!(!take(&w).iter().any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
+        assert!(!take(&w)
+            .iter()
+            .any(|e| matches!(e, Ev::SetAutohide(_) | Ev::Show(_))));
     }
 
     #[test]
     fn watchdog_waits_for_explorer_when_it_died_with_the_main_process() {
         let w = world(true, 0);
-        w.borrow_mut().file = Some(state::serialize(&StateFile { pid: 5, pid_created: 7, restore_autohide: true }));
+        w.borrow_mut().file = Some(state::serialize(&StateFile {
+            pid: 5,
+            pid_created: 7,
+            restore_autohide: true,
+        }));
         let mut waited = false;
         let r = watchdog_restore(
             &mut FakeShell::new(&w),
@@ -1655,7 +1956,13 @@ mod tests {
             },
         );
         assert!(waited);
-        assert_eq!(r.unwrap(), WatchdogOutcome::Restored(RestoreOutcome::Restored { autohide: true, shown: 1 }));
+        assert_eq!(
+            r.unwrap(),
+            WatchdogOutcome::Restored(RestoreOutcome::Restored {
+                autohide: true,
+                shown: 1
+            })
+        );
     }
 
     // --- end of session (6.5) ---
@@ -1668,12 +1975,25 @@ mod tests {
         }
         put_file(&w, false);
         let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).unwrap();
-        assert_eq!(r, AppBarRestore { target: false, confirmed: true });
+        assert_eq!(
+            r,
+            AppBarRestore {
+                target: false,
+                confirmed: true
+            }
+        );
         assert!(!w.borrow().autohide);
         assert!(w.borrow().file.is_none());
         let ev = take(&w);
-        assert_eq!(count(&ev, |e| matches!(e, Ev::GetState)), 2, "read, write, read again to confirm");
-        assert!(!ev.iter().any(|e| matches!(e, Ev::Show(_))), "windows stay hidden at logoff");
+        assert_eq!(
+            count(&ev, |e| matches!(e, Ev::GetState)),
+            2,
+            "read, write, read again to confirm"
+        );
+        assert!(
+            !ev.iter().any(|e| matches!(e, Ev::Show(_))),
+            "windows stay hidden at logoff"
+        );
         assert!(pos(&ev, &Ev::SetAutohide(false)) < pos(&ev, &Ev::StateDelete));
     }
 
@@ -1683,7 +2003,13 @@ mod tests {
         put_file(&w, false);
         w.borrow_mut().ignore_set = true; // explorer is going down: the write does not land
         let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).unwrap();
-        assert_eq!(r, AppBarRestore { target: false, confirmed: false });
+        assert_eq!(
+            r,
+            AppBarRestore {
+                target: false,
+                confirmed: false
+            }
+        );
         assert!(w.borrow().file.is_some());
     }
 
@@ -1698,7 +2024,13 @@ mod tests {
             Err(Error::Incomplete(_))
         ));
         assert!(w.borrow().file.is_some());
-        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_) | Ev::StateDelete)), 0);
+        assert_eq!(
+            count(&w.borrow().events, |e| matches!(
+                e,
+                Ev::SetAutohide(_) | Ev::StateDelete
+            )),
+            0
+        );
     }
 
     #[test]
@@ -1706,7 +2038,9 @@ mod tests {
         let w = world(true, 1);
         put_file(&w, false);
         w.borrow_mut().fail_set = true;
-        assert!(end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).is_err());
+        assert!(
+            end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), false).is_err()
+        );
         assert!(w.borrow().file.is_some());
         assert!(w.borrow().autohide);
     }
@@ -1731,7 +2065,11 @@ mod tests {
             }
             fn autohide(&self) -> Option<bool> {
                 self.1.set(self.1.get() + 1);
-                if self.1.get() > 1 { None } else { self.0.autohide() }
+                if self.1.get() > 1 {
+                    None
+                } else {
+                    self.0.autohide()
+                }
             }
             fn set_autohide(&self, on: bool) -> Result<()> {
                 self.0.set_autohide(on)
@@ -1757,7 +2095,13 @@ mod tests {
         }
         let mut s = FailSecondRead(FakeShell::new(&w2), std::cell::Cell::new(0));
         let r = end_session_restore(&mut s, &FakeStore(w2.clone()), false).unwrap();
-        assert_eq!(r, AppBarRestore { target: false, confirmed: false });
+        assert_eq!(
+            r,
+            AppBarRestore {
+                target: false,
+                confirmed: false
+            }
+        );
         assert!(w2.borrow().file.is_some());
     }
 
@@ -1773,8 +2117,17 @@ mod tests {
 
         let w = world(false, 1);
         w.borrow_mut().fail_get = true;
-        let r = Guard::start(FakeShell::new(&w), FakeStore(w.clone()), Timings::default(), ME, |_| None);
-        assert!(matches!(r, Ok(Started::NoAnswer)), "a taskbar with no answer is not 'no taskbar'");
+        let r = Guard::start(
+            FakeShell::new(&w),
+            FakeStore(w.clone()),
+            Timings::default(),
+            ME,
+            |_| None,
+        );
+        assert!(
+            matches!(r, Ok(Started::NoAnswer)),
+            "a taskbar with no answer is not 'no taskbar'"
+        );
         assert!(w.borrow().file.is_none());
     }
 
@@ -1788,8 +2141,14 @@ mod tests {
             win.visible = false;
         }
         assert!(matches!(g.restore(), Err(Error::Incomplete(_))));
-        assert!(w.borrow().file.is_some(), "no ABM_GETSTATE answer: the file stays");
-        assert!(w.borrow().windows.iter().all(|x| x.visible), "the windows are shown either way");
+        assert!(
+            w.borrow().file.is_some(),
+            "no ABM_GETSTATE answer: the file stays"
+        );
+        assert!(
+            w.borrow().windows.iter().all(|x| x.visible),
+            "the windows are shown either way"
+        );
 
         // restore_taskbars: the report says why
         let w = world(true, 1);
@@ -1824,8 +2183,17 @@ mod tests {
         let w = world(true, 1);
         put_file(&w, true);
         let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), true).unwrap();
-        assert_eq!(r, AppBarRestore { target: true, confirmed: true });
-        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert_eq!(
+            r,
+            AppBarRestore {
+                target: true,
+                confirmed: true
+            }
+        );
+        assert_eq!(
+            count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))),
+            0
+        );
         assert!(w.borrow().file.is_none());
 
         // Original on, the user turned it off and no trigger reported it: off wins.
@@ -1833,7 +2201,10 @@ mod tests {
         put_file(&w, true);
         let r = end_session_restore(&mut FakeShell::new(&w), &FakeStore(w.clone()), true).unwrap();
         assert!(!r.target);
-        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert_eq!(
+            count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))),
+            0
+        );
     }
 
     #[test]
@@ -1846,7 +2217,10 @@ mod tests {
             Err(Error::Incomplete(_))
         ));
         assert!(w.borrow().file.is_some());
-        assert_eq!(count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))), 0);
+        assert_eq!(
+            count(&w.borrow().events, |e| matches!(e, Ev::SetAutohide(_))),
+            0
+        );
 
         let w = world(true, 0);
         put_file(&w, false);
@@ -1877,7 +2251,10 @@ mod tests {
         let mut g = retired_guard(&w);
         w.borrow_mut().file = None;
         w.borrow_mut().autohide = true;
-        assert_eq!(g.retry_restore().unwrap(), RetryOutcome::Skipped(StateClaim::Gone));
+        assert_eq!(
+            g.retry_restore().unwrap(),
+            RetryOutcome::Skipped(StateClaim::Gone)
+        );
         assert!(take(&w).is_empty(), "no GET, no SET, no delete");
         assert!(w.borrow().autohide, "the user's choice stands");
     }
@@ -1888,15 +2265,30 @@ mod tests {
         let mut g = retired_guard(&w);
         w.borrow_mut().autohide = true;
         for text in [
-            state::serialize(&StateFile { pid: ME.pid + 1, pid_created: ME.created, restore_autohide: false }),
-            state::serialize(&StateFile { pid: ME.pid, pid_created: ME.created + 1, restore_autohide: false }),
+            state::serialize(&StateFile {
+                pid: ME.pid + 1,
+                pid_created: ME.created,
+                restore_autohide: false,
+            }),
+            state::serialize(&StateFile {
+                pid: ME.pid,
+                pid_created: ME.created + 1,
+                restore_autohide: false,
+            }),
         ] {
             w.borrow_mut().file = Some(text.clone());
-            assert_eq!(g.retry_restore().unwrap(), RetryOutcome::Skipped(StateClaim::Other), "{text:?}");
+            assert_eq!(
+                g.retry_restore().unwrap(),
+                RetryOutcome::Skipped(StateClaim::Other),
+                "{text:?}"
+            );
             assert!(take(&w).is_empty());
         }
         assert!(w.borrow().autohide);
-        assert!(w.borrow().file.is_some(), "someone else's file is left alone");
+        assert!(
+            w.borrow().file.is_some(),
+            "someone else's file is left alone"
+        );
     }
 
     #[test]
@@ -1906,10 +2298,16 @@ mod tests {
         let mut g = retired_guard(&w);
         w.borrow_mut().autohide = true;
         w.borrow_mut().file = Some("junk".into());
-        let RetryOutcome::RestoredFileKept(report) = g.retry_restore().unwrap() else { panic!("expected a kept file") };
+        let RetryOutcome::RestoredFileKept(report) = g.retry_restore().unwrap() else {
+            panic!("expected a kept file")
+        };
         assert!(report.complete());
         assert!(!w.borrow().autohide, "the value in memory went back");
-        assert_eq!(w.borrow().file.as_deref(), Some("junk"), "the file stays for the watchdog");
+        assert_eq!(
+            w.borrow().file.as_deref(),
+            Some("junk"),
+            "the file stays for the watchdog"
+        );
         let ev = take(&w);
         assert!(ev.contains(&Ev::SetAutohide(false)));
         assert!(!ev.contains(&Ev::StateDelete));
@@ -1921,7 +2319,10 @@ mod tests {
         let mut g = retired_guard(&w);
         w.borrow_mut().file = Some("junk".into());
         w.borrow_mut().fail_get = true;
-        assert!(g.retry_restore().is_err(), "the caller gives the claim back and retries later");
+        assert!(
+            g.retry_restore().is_err(),
+            "the caller gives the claim back and retries later"
+        );
         assert!(w.borrow().file.is_some());
     }
 
@@ -1930,7 +2331,9 @@ mod tests {
         let w = world(false, 1);
         let mut g = retired_guard(&w);
         w.borrow_mut().autohide = true; // a failed first attempt left it on
-        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else { panic!("expected a restore") };
+        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else {
+            panic!("expected a restore")
+        };
         assert!(report.complete());
         assert!(!w.borrow().autohide);
         assert!(w.borrow().file.is_none());
@@ -1957,7 +2360,9 @@ mod tests {
 
     fn locked_guard(w: &W, fails: u32) -> Guard<FakeShell, Locked> {
         let store = Locked(w.clone(), std::cell::Cell::new(0));
-        let Ok(Started::Guard(g)) = Guard::start(FakeShell::new(w), store, Timings::default(), ME, |_| None) else {
+        let Ok(Started::Guard(g)) =
+            Guard::start(FakeShell::new(w), store, Timings::default(), ME, |_| None)
+        else {
             panic!("expected a guard")
         };
         w.borrow_mut().autohide = true; // a failed first attempt left it on
@@ -1971,17 +2376,26 @@ mod tests {
         // The first read fails (antivirus), the read after the restore works: the file is ours and goes.
         let w = world(false, 1);
         let mut g = locked_guard(&w, 1);
-        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else { panic!("expected a full restore") };
+        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else {
+            panic!("expected a full restore")
+        };
         assert!(report.complete());
         let ev = take(&w);
         assert!(ev.contains(&Ev::SetAutohide(false)));
         assert!(ev.contains(&Ev::StateDelete));
-        assert!(w.borrow().file.is_none(), "no old value left for the watchdog or the next start");
+        assert!(
+            w.borrow().file.is_none(),
+            "no old value left for the watchdog or the next start"
+        );
     }
 
     #[test]
     fn a_restore_retry_with_a_brief_read_error_leaves_a_gone_or_foreign_file() {
-        let foreign = state::serialize(&StateFile { pid: ME.pid + 1, pid_created: ME.created, restore_autohide: false });
+        let foreign = state::serialize(&StateFile {
+            pid: ME.pid + 1,
+            pid_created: ME.created,
+            restore_autohide: false,
+        });
         for file in [None, Some(foreign)] {
             let w = world(false, 1);
             let mut g = locked_guard(&w, 1);
@@ -1996,10 +2410,16 @@ mod tests {
     fn a_restore_retry_that_cannot_read_the_file_twice_is_an_error_and_keeps_it() {
         let w = world(false, 1);
         let mut g = locked_guard(&w, 2);
-        assert!(g.retry_restore().is_err(), "the caller gives the claim back and retries later");
+        assert!(
+            g.retry_restore().is_err(),
+            "the caller gives the claim back and retries later"
+        );
         let ev = take(&w);
         assert!(ev.contains(&Ev::SetAutohide(false)));
-        assert!(!ev.contains(&Ev::StateDelete), "an unreadable file is not deleted blind");
+        assert!(
+            !ev.contains(&Ev::StateDelete),
+            "an unreadable file is not deleted blind"
+        );
         assert!(w.borrow().file.is_some());
     }
 
@@ -2020,10 +2440,23 @@ mod tests {
 
     #[test]
     fn state_claim_tells_gone_ours_and_other_apart() {
-        let ours = state::serialize(&StateFile { pid: ME.pid, pid_created: ME.created, restore_autohide: true });
+        let ours = state::serialize(&StateFile {
+            pid: ME.pid,
+            pid_created: ME.created,
+            restore_autohide: true,
+        });
         assert_eq!(state_claim(None, ME), StateClaim::Gone);
         assert_eq!(state_claim(Some(&ours), ME), StateClaim::Ours);
-        assert_eq!(state_claim(Some(&ours), Identity { pid: ME.pid, created: ME.created + 1 }), StateClaim::Other);
+        assert_eq!(
+            state_claim(
+                Some(&ours),
+                Identity {
+                    pid: ME.pid,
+                    created: ME.created + 1
+                }
+            ),
+            StateClaim::Other
+        );
         assert_eq!(state_claim(Some("junk"), ME), StateClaim::Unknown);
     }
 
@@ -2035,19 +2468,42 @@ mod tests {
             x.visible = false;
         }
         put_file(&w, false);
-        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, true).unwrap();
-        assert_eq!(r, EndSession::Restored(AppBarRestore { target: false, confirmed: true }));
+        let r = end_session_job(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some(FILE_OWNER),
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            EndSession::Restored(AppBarRestore {
+                target: false,
+                confirmed: true
+            })
+        );
         assert!(w.borrow().windows.iter().all(|x| x.visible));
         let ev = take(&w);
         assert_eq!(count(&ev, |e| matches!(e, Ev::Show(_))), 2);
-        assert!(pos(&ev, &Ev::Show(0x101)) < pos(&ev, &Ev::GetState), "the cheap, non-blocking part comes first");
+        assert!(
+            pos(&ev, &Ev::Show(0x101)) < pos(&ev, &Ev::GetState),
+            "the cheap, non-blocking part comes first"
+        );
         assert!(pos(&ev, &Ev::SetAutohide(false)) < pos(&ev, &Ev::StateDelete));
 
         // A real logoff: windows stay as they are.
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
         put_file(&w, false);
-        end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
+        end_session_job(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some(FILE_OWNER),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(!take(&w).iter().any(|e| matches!(e, Ev::Show(_))));
     }
 
@@ -2059,18 +2515,41 @@ mod tests {
         // A retired guard gave its claim back; the user (or a new instance) changed things since.
         for text in [
             None,
-            Some(state::serialize(&StateFile { pid: 6, pid_created: 7, restore_autohide: false })),
-            Some(state::serialize(&StateFile { pid: 5, pid_created: 8, restore_autohide: false })),
+            Some(state::serialize(&StateFile {
+                pid: 6,
+                pid_created: 7,
+                restore_autohide: false,
+            })),
+            Some(state::serialize(&StateFile {
+                pid: 5,
+                pid_created: 8,
+                restore_autohide: false,
+            })),
         ] {
             let w = world(true, 1);
             w.borrow_mut().file = text.clone();
-            let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
-            let claim = if text.is_none() { StateClaim::Gone } else { StateClaim::Other };
+            let r = end_session_job(
+                &mut FakeShell::new(&w),
+                &FakeStore(w.clone()),
+                Some(FILE_OWNER),
+                false,
+                false,
+            )
+            .unwrap();
+            let claim = if text.is_none() {
+                StateClaim::Gone
+            } else {
+                StateClaim::Other
+            };
             assert_eq!(r, EndSession::Skipped(claim), "{text:?}");
             assert!(w.borrow().autohide, "the user's choice stands");
             assert_eq!(w.borrow().file, text, "the other owner's file stays");
             let ev = take(&w);
-            assert!(!ev.iter().any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::StateDelete)), "{ev:?}");
+            assert!(
+                !ev.iter()
+                    .any(|e| matches!(e, Ev::GetState | Ev::SetAutohide(_) | Ev::StateDelete)),
+                "{ev:?}"
+            );
         }
     }
 
@@ -2078,7 +2557,14 @@ mod tests {
     fn end_session_for_a_restart_manager_close_still_shows_the_windows_when_the_file_is_not_ours() {
         let w = world(true, 1);
         w.borrow_mut().windows[0].visible = false;
-        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, true).unwrap();
+        let r = end_session_job(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some(FILE_OWNER),
+            false,
+            true,
+        )
+        .unwrap();
         assert_eq!(r, EndSession::Skipped(StateClaim::Gone));
         assert!(w.borrow().windows[0].visible);
     }
@@ -2088,8 +2574,21 @@ mod tests {
         // Junk: corruption, not another owner.
         let w = world(true, 1);
         w.borrow_mut().file = Some("junk".into());
-        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), Some(FILE_OWNER), false, false).unwrap();
-        assert_eq!(r, EndSession::RestoredFileKept(AppBarRestore { target: false, confirmed: true }));
+        let r = end_session_job(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            Some(FILE_OWNER),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            EndSession::RestoredFileKept(AppBarRestore {
+                target: false,
+                confirmed: true
+            })
+        );
         assert!(!w.borrow().autohide);
         assert_eq!(w.borrow().file.as_deref(), Some("junk"));
         assert!(!take(&w).contains(&Ev::StateDelete));
@@ -2097,7 +2596,14 @@ mod tests {
         // No identity to compare with: the file is not ours to delete either.
         let w = world(true, 1);
         put_file(&w, false);
-        let r = end_session_job(&mut FakeShell::new(&w), &FakeStore(w.clone()), None, false, false).unwrap();
+        let r = end_session_job(
+            &mut FakeShell::new(&w),
+            &FakeStore(w.clone()),
+            None,
+            false,
+            false,
+        )
+        .unwrap();
         assert!(matches!(r, EndSession::RestoredFileKept(_)));
         assert!(w.borrow().file.is_some());
 
@@ -2116,7 +2622,14 @@ mod tests {
         }
         let w = world(true, 1);
         put_file(&w, false);
-        let r = end_session_job(&mut FakeShell::new(&w), &Unreadable(w.clone()), Some(FILE_OWNER), false, false).unwrap();
+        let r = end_session_job(
+            &mut FakeShell::new(&w),
+            &Unreadable(w.clone()),
+            Some(FILE_OWNER),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(matches!(r, EndSession::RestoredFileKept(_)));
         assert!(!w.borrow().autohide);
         assert!(w.borrow().file.is_some());
@@ -2129,10 +2642,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dbb-taskbar-test-{}", std::process::id()));
         let store = FileStore::new(dir.join("sub").join("taskbar-state.txt"));
         assert_eq!(store.read().unwrap(), None);
-        let a = StateFile { pid: 1, pid_created: 2, restore_autohide: true };
+        let a = StateFile {
+            pid: 1,
+            pid_created: 2,
+            restore_autohide: true,
+        };
         store.write(&a).unwrap();
-        store.write(&StateFile { restore_autohide: false, ..a }).unwrap(); // replaces
-        assert!(!state::parse(&store.read().unwrap().unwrap()).unwrap().restore_autohide);
+        store
+            .write(&StateFile {
+                restore_autohide: false,
+                ..a
+            })
+            .unwrap(); // replaces
+        assert!(
+            !state::parse(&store.read().unwrap().unwrap())
+                .unwrap()
+                .restore_autohide
+        );
         assert!(!store.path().with_extension("txt.tmp").exists());
         store.delete().unwrap();
         store.delete().unwrap();

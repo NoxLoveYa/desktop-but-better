@@ -22,8 +22,13 @@ const EXPLORER_APP_CLASSES: [&str; 3] = ["CabinetWClass", "Progman", "WorkerW"];
 /// `Windows.UI.Core.CoreWindow` is the class of every UWP surface; only the ones of these shell hosts (Start, search,
 /// notification centre, calendar and quick settings flyouts) count as taskbar.
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
-const SHELL_HOSTS: [&str; 5] =
-    ["StartMenuExperienceHost.exe", "SearchHost.exe", "SearchApp.exe", "ShellExperienceHost.exe", "ShellHost.exe"];
+const SHELL_HOSTS: [&str; 5] = [
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
+    "SearchApp.exe",
+    "ShellExperienceHost.exe",
+    "ShellHost.exe",
+];
 
 /// Is `class` a taskbar window (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`)? For the root owner of another window.
 pub fn is_taskbar_window_class(class: &str) -> bool {
@@ -74,8 +79,12 @@ pub fn classify(w: &Window) -> Surface {
     if !w.exists || !w.visible || w.cloaked {
         return Surface::Ignored;
     }
-    let host = w.class == CORE_WINDOW_CLASS && SHELL_HOSTS.iter().any(|h| h.eq_ignore_ascii_case(w.exe));
-    if host || w.owner_is_taskbar || (w.in_shell_process && !EXPLORER_APP_CLASSES.contains(&w.class)) {
+    let host =
+        w.class == CORE_WINDOW_CLASS && SHELL_HOSTS.iter().any(|h| h.eq_ignore_ascii_case(w.exe));
+    if host
+        || w.owner_is_taskbar
+        || (w.in_shell_process && !EXPLORER_APP_CLASSES.contains(&w.class))
+    {
         Surface::Taskbar
     } else {
         Surface::Other
@@ -95,7 +104,10 @@ pub type Point = (i32, i32);
 
 /// The taskbar to focus. `taskbars` are `(hwnd, is_primary, monitor)`; `wanted` is the monitor the request came from.
 /// The taskbar on that monitor, else the primary one, else `None`.
-pub fn pick_target<M: PartialEq + Copy>(taskbars: &[(isize, bool, M)], wanted: Option<M>) -> Option<isize> {
+pub fn pick_target<M: PartialEq + Copy>(
+    taskbars: &[(isize, bool, M)],
+    wanted: Option<M>,
+) -> Option<isize> {
     wanted
         .and_then(|m| taskbars.iter().find(|t| t.2 == m))
         .or_else(|| taskbars.iter().find(|t| t.1))
@@ -171,7 +183,9 @@ impl Reveal {
     /// become visible without a new foreground event. Another window more than [`LATE_FOCUS_MS`] after the start drops
     /// a focus request that is still pending.
     pub fn foreground(&mut self, now: u64, surface: Surface) -> Foreground {
-        let Some(a) = self.active.as_mut() else { return Foreground::Keep };
+        let Some(a) = self.active.as_mut() else {
+            return Foreground::Keep;
+        };
         match surface {
             Surface::Ignored => {
                 if a.seen && a.ignored_since.is_none() {
@@ -203,14 +217,18 @@ impl Reveal {
     /// `true` when the re-check of an ignored foreground is due: the caller reads the foreground and calls
     /// [`Reveal::recheck`].
     pub fn recheck_due(&self, now: u64) -> bool {
-        self.active.and_then(|a| a.recheck_at).is_some_and(|t| t <= now)
+        self.active
+            .and_then(|a| a.recheck_at)
+            .is_some_and(|t| t <= now)
     }
 
     /// The re-check: `surface` is the foreground now. The taskbar has it again: the reveal goes on. Another window
     /// has it: the reveal is over. Still hidden, cloaked or gone: look again, until [`REVEAL_TIMEOUT_MS`] have passed
     /// since the first ignored foreground, then the reveal is over.
     pub fn recheck(&mut self, now: u64, surface: Surface) -> Foreground {
-        let Some(a) = self.active.as_mut() else { return Foreground::Keep };
+        let Some(a) = self.active.as_mut() else {
+            return Foreground::Keep;
+        };
         if a.recheck_at.is_none() {
             return Foreground::Keep;
         }
@@ -235,7 +253,11 @@ impl Reveal {
     /// The safety timeout: `true` (and the reveal is over) when the foreground never reached the taskbar in time.
     pub fn expire(&mut self, now: u64) -> bool {
         match self.active {
-            Some(Active { seen: false, deadline, .. }) if deadline <= now => {
+            Some(Active {
+                seen: false,
+                deadline,
+                ..
+            }) if deadline <= now => {
                 self.active = None;
                 true
             }
@@ -246,13 +268,20 @@ impl Reveal {
     /// When the OS timer must fire: the timeout while the foreground never reached the taskbar, the re-check of an
     /// ignored foreground after that; `None` otherwise and without a reveal.
     pub fn deadline(&self) -> Option<u64> {
-        self.active.and_then(|a| if a.seen { a.recheck_at } else { Some(a.deadline) })
+        self.active.and_then(|a| {
+            if a.seen {
+                a.recheck_at
+            } else {
+                Some(a.deadline)
+            }
+        })
     }
 
     /// The reveal began no more than [`RESYNC_FOCUS_MS`] ago: a rediscovery or display change may still carry the
     /// owed focus request (explorer's new taskbar windows after our show).
     pub fn started_within_resync_window(&self, now: u64) -> bool {
-        self.active.is_some_and(|a| now.saturating_sub(a.started) <= RESYNC_FOCUS_MS)
+        self.active
+            .is_some_and(|a| now.saturating_sub(a.started) <= RESYNC_FOCUS_MS)
     }
 
     /// Forget the focus request that is still owed (it came too late to be ours).
@@ -274,7 +303,6 @@ impl Reveal {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,16 +311,33 @@ mod tests {
 
     /// A visible, uncloaked window of another process, with no taskbar owner.
     fn win<'a>(class: &'a str, exe: &'a str) -> Window<'a> {
-        Window { exists: true, visible: true, cloaked: false, class, exe, in_shell_process: false, owner_is_taskbar: false }
+        Window {
+            exists: true,
+            visible: true,
+            cloaked: false,
+            class,
+            exe,
+            in_shell_process: false,
+            owner_is_taskbar: false,
+        }
     }
 
     fn shell<'a>(class: &'a str) -> Window<'a> {
-        Window { in_shell_process: true, ..win(class, "explorer.exe") }
+        Window {
+            in_shell_process: true,
+            ..win(class, "explorer.exe")
+        }
     }
 
     #[test]
     fn the_shell_hosts_count_other_core_windows_do_not() {
-        for exe in ["StartMenuExperienceHost.exe", "SearchHost.exe", "SearchApp.exe", "ShellExperienceHost.exe", "searchhost.EXE"] {
+        for exe in [
+            "StartMenuExperienceHost.exe",
+            "SearchHost.exe",
+            "SearchApp.exe",
+            "ShellExperienceHost.exe",
+            "searchhost.EXE",
+        ] {
             assert_eq!(classify(&win(CORE, exe)), Surface::Taskbar, "{exe}");
         }
         // A CoreWindow of an ordinary UWP app, or of unknown origin, is an app; so is a shell host's other class.
@@ -326,24 +371,65 @@ mod tests {
 
     #[test]
     fn a_window_owned_by_a_taskbar_window_is_the_taskbar_whatever_its_process() {
-        let w = Window { owner_is_taskbar: true, ..win("#32768", "other.exe") };
+        let w = Window {
+            owner_is_taskbar: true,
+            ..win("#32768", "other.exe")
+        };
         assert_eq!(classify(&w), Surface::Taskbar);
         // Even a file window class: the owner decides.
-        let w = Window { owner_is_taskbar: true, in_shell_process: true, ..win("CabinetWClass", "explorer.exe") };
+        let w = Window {
+            owner_is_taskbar: true,
+            in_shell_process: true,
+            ..win("CabinetWClass", "explorer.exe")
+        };
         assert_eq!(classify(&w), Surface::Taskbar);
-        assert!(is_taskbar_window_class("Shell_TrayWnd") && is_taskbar_window_class("Shell_SecondaryTrayWnd"));
+        assert!(
+            is_taskbar_window_class("Shell_TrayWnd")
+                && is_taskbar_window_class("Shell_SecondaryTrayWnd")
+        );
         assert!(!is_taskbar_window_class("CabinetWClass") && !is_taskbar_window_class(""));
     }
 
     #[test]
     fn a_window_that_is_gone_hidden_or_cloaked_is_ignored() {
         let base = shell("Shell_TrayWnd");
-        assert_eq!(classify(&Window { exists: false, ..base }), Surface::Ignored);
-        assert_eq!(classify(&Window { visible: false, ..base }), Surface::Ignored);
-        assert_eq!(classify(&Window { cloaked: true, ..base }), Surface::Ignored);
+        assert_eq!(
+            classify(&Window {
+                exists: false,
+                ..base
+            }),
+            Surface::Ignored
+        );
+        assert_eq!(
+            classify(&Window {
+                visible: false,
+                ..base
+            }),
+            Surface::Ignored
+        );
+        assert_eq!(
+            classify(&Window {
+                cloaked: true,
+                ..base
+            }),
+            Surface::Ignored
+        );
         // An app's hidden window before its tray menu, with or without a taskbar owner.
-        assert_eq!(classify(&Window { visible: false, ..win("TrayHost", "app.exe") }), Surface::Ignored);
-        assert_eq!(classify(&Window { visible: false, owner_is_taskbar: true, ..win("X", "") }), Surface::Ignored);
+        assert_eq!(
+            classify(&Window {
+                visible: false,
+                ..win("TrayHost", "app.exe")
+            }),
+            Surface::Ignored
+        );
+        assert_eq!(
+            classify(&Window {
+                visible: false,
+                owner_is_taskbar: true,
+                ..win("X", "")
+            }),
+            Surface::Ignored
+        );
         assert_eq!(classify(&Window::default()), Surface::Ignored);
     }
 
@@ -354,11 +440,19 @@ mod tests {
         r.start(1_000, false, None);
         assert_eq!(r.deadline(), Some(1_000 + REVEAL_TIMEOUT_MS));
         assert_eq!(r.foreground(1_050, Surface::Taskbar), Foreground::Keep); // the taskbar got the focus
-        assert_eq!(r.deadline(), None, "no timeout once the taskbar had the focus");
+        assert_eq!(
+            r.deadline(),
+            None,
+            "no timeout once the taskbar had the focus"
+        );
         assert_eq!(r.foreground(1_060, Surface::Taskbar), Foreground::Keep); // a flyout of the taskbar: still the taskbar
         assert_eq!(r.foreground(1_070, Surface::Other), Foreground::Leave);
         assert!(!r.is_active());
-        assert_eq!(r.foreground(1_080, Surface::Other), Foreground::Keep, "no reveal: nothing to leave");
+        assert_eq!(
+            r.foreground(1_080, Surface::Other),
+            Foreground::Keep,
+            "no reveal: nothing to leave"
+        );
     }
 
     #[test]
@@ -379,7 +473,11 @@ mod tests {
         let mut r = Reveal::default();
         r.start(0, false, None);
         r.foreground(10, Surface::Ignored);
-        assert_eq!(r.deadline(), Some(REVEAL_TIMEOUT_MS), "before: the timeout covers it");
+        assert_eq!(
+            r.deadline(),
+            Some(REVEAL_TIMEOUT_MS),
+            "before: the timeout covers it"
+        );
         assert!(!r.recheck_due(u64::MAX));
         r.foreground(20, Surface::Taskbar);
         assert_eq!(r.deadline(), None);
@@ -409,10 +507,20 @@ mod tests {
         r.foreground(100, Surface::Ignored);
         assert_eq!(r.recheck(1_100, Surface::Ignored), Foreground::Keep);
         assert_eq!(r.deadline(), Some(2_100));
-        assert_eq!(r.recheck(100 + REVEAL_TIMEOUT_MS - 1, Surface::Ignored), Foreground::Keep);
-        assert_eq!(r.recheck(100 + REVEAL_TIMEOUT_MS, Surface::Ignored), Foreground::Leave);
+        assert_eq!(
+            r.recheck(100 + REVEAL_TIMEOUT_MS - 1, Surface::Ignored),
+            Foreground::Keep
+        );
+        assert_eq!(
+            r.recheck(100 + REVEAL_TIMEOUT_MS, Surface::Ignored),
+            Foreground::Leave
+        );
         assert!(!r.is_active());
-        assert_eq!(r.recheck(u64::MAX, Surface::Other), Foreground::Keep, "no reveal");
+        assert_eq!(
+            r.recheck(u64::MAX, Surface::Other),
+            Foreground::Keep,
+            "no reveal"
+        );
     }
 
     #[test]
@@ -449,11 +557,17 @@ mod tests {
         let mut r = Reveal::default();
         r.start(1_000, false, None);
         // Early (the closing menu): the request stays.
-        assert_eq!(r.foreground(1_000 + LATE_FOCUS_MS, Surface::Other), Foreground::Keep);
+        assert_eq!(
+            r.foreground(1_000 + LATE_FOCUS_MS, Surface::Other),
+            Foreground::Keep
+        );
         assert!(r.take_focus_request());
         // Late: an app took the focus; a show event after that must not steal it back.
         r.start(1_000, false, None);
-        assert_eq!(r.foreground(1_000 + LATE_FOCUS_MS + 1, Surface::Other), Foreground::Keep);
+        assert_eq!(
+            r.foreground(1_000 + LATE_FOCUS_MS + 1, Surface::Other),
+            Foreground::Keep
+        );
         assert!(r.is_active(), "the timeout still ends it");
         assert!(!r.take_focus_request());
         // A late hidden window is not "another window".
@@ -524,9 +638,17 @@ mod tests {
         let bars = [(0x10, true, 1), (0x20, false, 2), (0x30, false, 3)];
         assert_eq!(pick_target(&bars, Some(2)), Some(0x20));
         assert_eq!(pick_target(&bars, Some(1)), Some(0x10));
-        assert_eq!(pick_target(&bars, Some(9)), Some(0x10), "no taskbar there: the primary");
+        assert_eq!(
+            pick_target(&bars, Some(9)),
+            Some(0x10),
+            "no taskbar there: the primary"
+        );
         assert_eq!(pick_target(&bars, None), Some(0x10));
-        assert_eq!(pick_target(&bars[1..], None), None, "no primary, no request monitor");
+        assert_eq!(
+            pick_target(&bars[1..], None),
+            None,
+            "no primary, no request monitor"
+        );
         assert_eq!(pick_target::<i32>(&[], Some(1)), None);
     }
 }

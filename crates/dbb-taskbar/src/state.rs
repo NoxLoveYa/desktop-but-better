@@ -45,7 +45,11 @@ pub fn parse(text: &str) -> Result<StateFile> {
                 restore = Some(match value {
                     "0" => false,
                     "1" => true,
-                    _ => return Err(Error::StateFile(format!("restore_autohide must be 0 or 1, got {value:?}"))),
+                    _ => {
+                        return Err(Error::StateFile(format!(
+                            "restore_autohide must be 0 or 1, got {value:?}"
+                        )))
+                    }
                 })
             }
             _ => {}
@@ -58,8 +62,10 @@ pub fn parse(text: &str) -> Result<StateFile> {
     }
     Ok(StateFile {
         pid: pid.ok_or_else(|| Error::StateFile("missing key: pid".into()))?,
-        pid_created: pid_created.ok_or_else(|| Error::StateFile("missing key: pid_created".into()))?,
-        restore_autohide: restore.ok_or_else(|| Error::StateFile("missing key: restore_autohide".into()))?,
+        pid_created: pid_created
+            .ok_or_else(|| Error::StateFile("missing key: pid_created".into()))?,
+        restore_autohide: restore
+            .ok_or_else(|| Error::StateFile("missing key: restore_autohide".into()))?,
     })
 }
 
@@ -118,15 +124,21 @@ pub fn select_startup(
     process_created: impl FnOnce(u32) -> Option<u64>,
 ) -> Startup {
     let Some(text) = file else {
-        return Startup::Fresh { restore_autohide: current };
+        return Startup::Fresh {
+            restore_autohide: current,
+        };
     };
     let Ok(state) = parse(text) else {
-        return Startup::Corrupt { restore_autohide: current };
+        return Startup::Corrupt {
+            restore_autohide: current,
+        };
     };
     if process_created(state.pid) == Some(state.pid_created) {
         Startup::AnotherInstance
     } else {
-        Startup::Recovered { restore_autohide: restore_value(state.restore_autohide, current) }
+        Startup::Recovered {
+            restore_autohide: restore_value(state.restore_autohide, current),
+        }
     }
 }
 
@@ -146,14 +158,22 @@ mod tests {
     use super::*;
 
     fn file(pid: u32, created: u64, restore: bool) -> String {
-        serialize(&StateFile { pid, pid_created: created, restore_autohide: restore })
+        serialize(&StateFile {
+            pid,
+            pid_created: created,
+            restore_autohide: restore,
+        })
     }
 
     // --- parse / serialize ---
 
     #[test]
     fn serialize_layout_matches_spec() {
-        let s = StateFile { pid: 12345, pid_created: 133779264000000000, restore_autohide: false };
+        let s = StateFile {
+            pid: 12345,
+            pid_created: 133779264000000000,
+            restore_autohide: false,
+        };
         assert_eq!(
             serialize(&s),
             "format=1\npid=12345\npid_created=133779264000000000\nrestore_autohide=0\n"
@@ -164,7 +184,11 @@ mod tests {
     fn round_trip() {
         for restore in [false, true] {
             for (pid, created) in [(0, 0), (12345, 133779264000000000), (u32::MAX, u64::MAX)] {
-                let s = StateFile { pid, pid_created: created, restore_autohide: restore };
+                let s = StateFile {
+                    pid,
+                    pid_created: created,
+                    restore_autohide: restore,
+                };
                 assert_eq!(parse(&serialize(&s)).unwrap(), s);
             }
         }
@@ -173,13 +197,27 @@ mod tests {
     #[test]
     fn unknown_keys_ignored() {
         let text = "format=1\nfuture=whatever\npid=7\npid_created=9\nrestore_autohide=1\nz=\n";
-        assert_eq!(parse(text).unwrap(), StateFile { pid: 7, pid_created: 9, restore_autohide: true });
+        assert_eq!(
+            parse(text).unwrap(),
+            StateFile {
+                pid: 7,
+                pid_created: 9,
+                restore_autohide: true
+            }
+        );
     }
 
     #[test]
     fn crlf_blank_lines_whitespace_and_bom_accepted() {
         let text = "\u{feff}format=1\r\n\r\n pid = 7 \r\npid_created=9\r\nrestore_autohide=0\r\n";
-        assert_eq!(parse(text).unwrap(), StateFile { pid: 7, pid_created: 9, restore_autohide: false });
+        assert_eq!(
+            parse(text).unwrap(),
+            StateFile {
+                pid: 7,
+                pid_created: 9,
+                restore_autohide: false
+            }
+        );
     }
 
     #[test]
@@ -194,20 +232,23 @@ mod tests {
             "",
             "garbage",
             "\0\0\0\0",
-            "format=1\npid=1\npid_created=2\n",                        // missing restore_autohide
-            "format=1\npid=1\nrestore_autohide=0\n",                   // missing pid_created
-            "format=1\npid_created=2\nrestore_autohide=0\n",           // missing pid
-            "pid=1\npid_created=2\nrestore_autohide=0\n",              // missing format
-            "format=2\npid=1\npid_created=2\nrestore_autohide=0\n",    // unsupported format
-            "format=1\npid=x\npid_created=2\nrestore_autohide=0\n",    // bad number
-            "format=1\npid=-1\npid_created=2\nrestore_autohide=0\n",   // negative
+            "format=1\npid=1\npid_created=2\n", // missing restore_autohide
+            "format=1\npid=1\nrestore_autohide=0\n", // missing pid_created
+            "format=1\npid_created=2\nrestore_autohide=0\n", // missing pid
+            "pid=1\npid_created=2\nrestore_autohide=0\n", // missing format
+            "format=2\npid=1\npid_created=2\nrestore_autohide=0\n", // unsupported format
+            "format=1\npid=x\npid_created=2\nrestore_autohide=0\n", // bad number
+            "format=1\npid=-1\npid_created=2\nrestore_autohide=0\n", // negative
             "format=1\npid=4294967296\npid_created=2\nrestore_autohide=0\n", // u32 overflow
-            "format=1\npid=1\npid_created=2\nrestore_autohide=2\n",    // not 0 or 1
+            "format=1\npid=1\npid_created=2\nrestore_autohide=2\n", // not 0 or 1
             "format=1\npid=1\npid_created=2\nrestore_autohide=true\n", // not 0 or 1
-            "format=1\npid=1\npid_created=2\nrestore_autohide\n",      // no '='
+            "format=1\npid=1\npid_created=2\nrestore_autohide\n", // no '='
         ];
         for c in cases {
-            assert!(matches!(parse(c), Err(Error::StateFile(_))), "should reject {c:?}");
+            assert!(
+                matches!(parse(c), Err(Error::StateFile(_))),
+                "should reject {c:?}"
+            );
         }
     }
 
@@ -220,7 +261,12 @@ mod tests {
     fn startup_absent_uses_current() {
         for current in [false, true] {
             let r = select_startup(None, current, |_| panic!("no file: no process lookup"));
-            assert_eq!(r, Startup::Fresh { restore_autohide: current });
+            assert_eq!(
+                r,
+                Startup::Fresh {
+                    restore_autohide: current
+                }
+            );
             assert_eq!(r.restore_autohide(), Some(current));
         }
     }
@@ -243,10 +289,21 @@ mod tests {
     #[test]
     fn startup_process_gone_adopts_by_restore_rule() {
         // (file, current) -> file && current
-        for (restore, current, want) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+        for (restore, current, want) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
             let text = file(PID, CREATED, restore);
             let r = select_startup(Some(&text), current, |_| None);
-            assert_eq!(r, Startup::Recovered { restore_autohide: want }, "file={restore} current={current}");
+            assert_eq!(
+                r,
+                Startup::Recovered {
+                    restore_autohide: want
+                },
+                "file={restore} current={current}"
+            );
             assert_eq!(r.restore_autohide(), Some(want));
         }
     }
@@ -257,7 +314,12 @@ mod tests {
         for current in [false, true] {
             let text = file(PID, CREATED, true);
             let r = select_startup(Some(&text), current, |_| Some(CREATED + 1));
-            assert_eq!(r, Startup::Recovered { restore_autohide: current });
+            assert_eq!(
+                r,
+                Startup::Recovered {
+                    restore_autohide: current
+                }
+            );
         }
     }
 
@@ -267,13 +329,17 @@ mod tests {
         let text = file(PID, CREATED, true);
         assert_eq!(
             select_startup(Some(&text), true, |_| None),
-            Startup::Recovered { restore_autohide: true }
+            Startup::Recovered {
+                restore_autohide: true
+            }
         );
         // File says original off: forced on must not become the new "original".
         let text = file(PID, CREATED, false);
         assert_eq!(
             select_startup(Some(&text), true, |_| None),
-            Startup::Recovered { restore_autohide: false }
+            Startup::Recovered {
+                restore_autohide: false
+            }
         );
     }
 
@@ -281,8 +347,15 @@ mod tests {
     fn startup_unparsable_uses_current() {
         for current in [false, true] {
             for text in ["", "garbage", "format=1\npid=1\n"] {
-                let r = select_startup(Some(text), current, |_| panic!("unparsable: no process lookup"));
-                assert_eq!(r, Startup::Corrupt { restore_autohide: current });
+                let r = select_startup(Some(text), current, |_| {
+                    panic!("unparsable: no process lookup")
+                });
+                assert_eq!(
+                    r,
+                    Startup::Corrupt {
+                        restore_autohide: current
+                    }
+                );
                 assert_eq!(r.restore_autohide(), Some(current));
             }
         }

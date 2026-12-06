@@ -130,7 +130,9 @@ pub const ENDSESSION_CLOSEAPP: usize = 0x1;
 pub fn session_message(msg: u32, wparam: usize, lparam: usize) -> Option<SessionMsg> {
     match msg {
         WM_QUERYENDSESSION => Some(SessionMsg::Query),
-        WM_ENDSESSION if wparam != 0 => Some(SessionMsg::Ending { close_app: lparam & ENDSESSION_CLOSEAPP != 0 }),
+        WM_ENDSESSION if wparam != 0 => Some(SessionMsg::Ending {
+            close_app: lparam & ENDSESSION_CLOSEAPP != 0,
+        }),
         WM_ENDSESSION => Some(SessionMsg::Cancelled),
         _ => None,
     }
@@ -149,7 +151,10 @@ pub enum Wake {
 /// `index` is the result minus `WAIT_OBJECT_0`; `None` for anything else (an abandoned handle, a bug).
 pub fn classify_wake(has: [bool; 3], index: u32) -> Option<Wake> {
     let mut left = index;
-    for (wake, present) in [Wake::ShellExited, Wake::WatchdogExited, Wake::UiExited].into_iter().zip(has) {
+    for (wake, present) in [Wake::ShellExited, Wake::WatchdogExited, Wake::UiExited]
+        .into_iter()
+        .zip(has)
+    {
         if present {
             if left == 0 {
                 return Some(wake);
@@ -203,7 +208,12 @@ pub enum TimerKind {
 }
 
 impl TimerKind {
-    const ALL: [TimerKind; 4] = [TimerKind::Settle, TimerKind::Backoff, TimerKind::Reassert, TimerKind::WriteRetry];
+    const ALL: [TimerKind; 4] = [
+        TimerKind::Settle,
+        TimerKind::Backoff,
+        TimerKind::Reassert,
+        TimerKind::WriteRetry,
+    ];
 }
 
 /// Kinds whose deadline has passed, returned by [`Timers::take_due`].
@@ -287,7 +297,11 @@ impl TimerSync {
         self.armed = want;
         match want {
             None => TimerCmd::Kill,
-            Some(d) => TimerCmd::Set(d.saturating_sub(now).saturating_add(TIMER_SLACK_MS).min(0x7FFF_FFFF) as u32),
+            Some(d) => TimerCmd::Set(
+                d.saturating_sub(now)
+                    .saturating_add(TIMER_SLACK_MS)
+                    .min(0x7FFF_FFFF) as u32,
+            ),
         }
     }
 
@@ -351,7 +365,10 @@ mod tests {
     #[test]
     fn decode_maps_the_messages_of_5_4() {
         assert_eq!(decode(WM_DISPLAYCHANGE, 0, TC), Some(Event::DisplayChange));
-        assert_eq!(decode(WM_SETTINGCHANGE, 0x2F, TC), Some(Event::SettingChange)); // any wParam
+        assert_eq!(
+            decode(WM_SETTINGCHANGE, 0x2F, TC),
+            Some(Event::SettingChange)
+        ); // any wParam
         assert_eq!(decode(WM_SETTINGCHANGE, 0, TC), Some(Event::SettingChange));
         assert_eq!(decode(WM_APP_HIDE_SWEEP, 0, TC), Some(Event::Sweep));
         assert_eq!(decode(WM_APP_AUTOHIDE_CHECK, 0, TC), Some(Event::Check));
@@ -361,7 +378,10 @@ mod tests {
 
     #[test]
     fn only_resume_automatic_counts_among_power_broadcasts() {
-        assert_eq!(decode(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, TC), Some(Event::Resume));
+        assert_eq!(
+            decode(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, TC),
+            Some(Event::Resume)
+        );
         for other in [0x4, 0x7, 0xA, 0x8013] {
             assert_eq!(decode(WM_POWERBROADCAST, other, TC), None, "{other:#x}");
         }
@@ -377,7 +397,7 @@ mod tests {
     fn unknown_messages_and_a_failed_registration_decode_to_nothing() {
         assert_eq!(decode(0x0001, 0, TC), None); // WM_CREATE
         assert_eq!(decode(WM_APP_SHOW, 0, TC), None); // the OS layer reads the hook bits
-        // RegisterWindowMessageW failed (0): message 0 (WM_NULL) is not TaskbarCreated.
+                                                      // RegisterWindowMessageW failed (0): message 0 (WM_NULL) is not TaskbarCreated.
         assert_eq!(decode(0, 0, 0), None);
     }
 
@@ -461,9 +481,15 @@ mod tests {
     #[test]
     fn os_timer_is_touched_only_on_a_change_and_has_slack() {
         let mut s = TimerSync::default();
-        assert_eq!(s.sync(Some(1300), 1000), TimerCmd::Set(300 + TIMER_SLACK_MS as u32));
+        assert_eq!(
+            s.sync(Some(1300), 1000),
+            TimerCmd::Set(300 + TIMER_SLACK_MS as u32)
+        );
         assert_eq!(s.sync(Some(1300), 1050), TimerCmd::Keep);
-        assert_eq!(s.sync(Some(1200), 1050), TimerCmd::Set(150 + TIMER_SLACK_MS as u32));
+        assert_eq!(
+            s.sync(Some(1200), 1050),
+            TimerCmd::Set(150 + TIMER_SLACK_MS as u32)
+        );
         assert_eq!(s.sync(None, 1100), TimerCmd::Kill);
         assert_eq!(s.sync(None, 1100), TimerCmd::Keep);
     }
@@ -471,7 +497,10 @@ mod tests {
     #[test]
     fn a_deadline_in_the_past_still_sets_a_short_timer() {
         let mut s = TimerSync::default();
-        assert_eq!(s.sync(Some(900), 1000), TimerCmd::Set(TIMER_SLACK_MS as u32));
+        assert_eq!(
+            s.sync(Some(900), 1000),
+            TimerCmd::Set(TIMER_SLACK_MS as u32)
+        );
     }
 
     #[test]
@@ -484,7 +513,10 @@ mod tests {
         s.fired();
         t.take_due(300);
         t.arm(TimerKind::Settle, 300, 2000);
-        assert_eq!(s.sync(t.next_deadline(), 300), TimerCmd::Set(2000 + TIMER_SLACK_MS as u32));
+        assert_eq!(
+            s.sync(t.next_deadline(), 300),
+            TimerCmd::Set(2000 + TIMER_SLACK_MS as u32)
+        );
         // Fired but nothing due and the handler armed nothing new: the deadline is re-armed, not lost.
         s.fired();
         assert!(matches!(s.sync(t.next_deadline(), 2000), TimerCmd::Set(_)));
@@ -512,16 +544,37 @@ mod tests {
 
     #[test]
     fn session_messages_of_6_5() {
-        assert_eq!(session_message(WM_QUERYENDSESSION, 0, 0), Some(SessionMsg::Query));
-        assert_eq!(session_message(WM_QUERYENDSESSION, 1, 0), Some(SessionMsg::Query));
-        assert_eq!(session_message(WM_ENDSESSION, 1, 0), Some(SessionMsg::Ending { close_app: false }));
-        assert_eq!(session_message(WM_ENDSESSION, 0, 0), Some(SessionMsg::Cancelled));
+        assert_eq!(
+            session_message(WM_QUERYENDSESSION, 0, 0),
+            Some(SessionMsg::Query)
+        );
+        assert_eq!(
+            session_message(WM_QUERYENDSESSION, 1, 0),
+            Some(SessionMsg::Query)
+        );
+        assert_eq!(
+            session_message(WM_ENDSESSION, 1, 0),
+            Some(SessionMsg::Ending { close_app: false })
+        );
+        assert_eq!(
+            session_message(WM_ENDSESSION, 0, 0),
+            Some(SessionMsg::Cancelled)
+        );
         assert_eq!(session_message(WM_CLOSE, 1, 0), None);
         // Logoff and shutdown flags are not a Restart Manager close; the close-app bit is.
         const ENDSESSION_LOGOFF: usize = 0x8000_0000;
-        assert_eq!(session_message(WM_ENDSESSION, 1, ENDSESSION_LOGOFF), Some(SessionMsg::Ending { close_app: false }));
-        assert_eq!(session_message(WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP), Some(SessionMsg::Ending { close_app: true }));
-        assert_eq!(session_message(WM_ENDSESSION, 0, ENDSESSION_CLOSEAPP), Some(SessionMsg::Cancelled));
+        assert_eq!(
+            session_message(WM_ENDSESSION, 1, ENDSESSION_LOGOFF),
+            Some(SessionMsg::Ending { close_app: false })
+        );
+        assert_eq!(
+            session_message(WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP),
+            Some(SessionMsg::Ending { close_app: true })
+        );
+        assert_eq!(
+            session_message(WM_ENDSESSION, 0, ENDSESSION_CLOSEAPP),
+            Some(SessionMsg::Cancelled)
+        );
         // They are not events of the reactor: decode leaves them alone.
         assert_eq!(decode(WM_ENDSESSION, 1, TC), None);
         assert_eq!(decode(WM_QUERYENDSESSION, 0, TC), None);
@@ -530,19 +583,37 @@ mod tests {
     #[test]
     fn wake_index_follows_the_wait_set_order() {
         // [shell, watchdog, ui, messages]
-        assert_eq!(classify_wake([true, true, true], 0), Some(Wake::ShellExited));
-        assert_eq!(classify_wake([true, true, true], 1), Some(Wake::WatchdogExited));
+        assert_eq!(
+            classify_wake([true, true, true], 0),
+            Some(Wake::ShellExited)
+        );
+        assert_eq!(
+            classify_wake([true, true, true], 1),
+            Some(Wake::WatchdogExited)
+        );
         assert_eq!(classify_wake([true, true, true], 2), Some(Wake::UiExited));
         assert_eq!(classify_wake([true, true, true], 3), Some(Wake::Messages));
         // [shell, watchdog, messages]
-        assert_eq!(classify_wake([true, true, false], 0), Some(Wake::ShellExited));
-        assert_eq!(classify_wake([true, true, false], 1), Some(Wake::WatchdogExited));
+        assert_eq!(
+            classify_wake([true, true, false], 0),
+            Some(Wake::ShellExited)
+        );
+        assert_eq!(
+            classify_wake([true, true, false], 1),
+            Some(Wake::WatchdogExited)
+        );
         assert_eq!(classify_wake([true, true, false], 2), Some(Wake::Messages));
         // [shell, messages]
-        assert_eq!(classify_wake([true, false, false], 0), Some(Wake::ShellExited));
+        assert_eq!(
+            classify_wake([true, false, false], 0),
+            Some(Wake::ShellExited)
+        );
         assert_eq!(classify_wake([true, false, false], 1), Some(Wake::Messages));
         // [watchdog, messages]
-        assert_eq!(classify_wake([false, true, false], 0), Some(Wake::WatchdogExited));
+        assert_eq!(
+            classify_wake([false, true, false], 0),
+            Some(Wake::WatchdogExited)
+        );
         assert_eq!(classify_wake([false, true, false], 1), Some(Wake::Messages));
         // [ui, messages] and [shell, ui, messages]
         assert_eq!(classify_wake([false, false, true], 0), Some(Wake::UiExited));
@@ -550,7 +621,10 @@ mod tests {
         assert_eq!(classify_wake([true, false, true], 1), Some(Wake::UiExited));
         assert_eq!(classify_wake([true, false, true], 2), Some(Wake::Messages));
         // [messages]
-        assert_eq!(classify_wake([false, false, false], 0), Some(Wake::Messages));
+        assert_eq!(
+            classify_wake([false, false, false], 0),
+            Some(Wake::Messages)
+        );
         // out of range
         assert_eq!(classify_wake([false, false, false], 1), None);
         assert_eq!(classify_wake([true, true, false], 3), None);
