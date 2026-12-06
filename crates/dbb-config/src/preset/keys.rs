@@ -1,0 +1,91 @@
+//! Which settings keys a preset holds (`docs/settings-presets.md` 2.2). Two explicit lists: every leaf of the settings
+//! must be in exactly one of them (a test walks `to_value(&Settings::default())`), so a new key fails the tests until its
+//! package decides. A machine-specific key cannot slip in under a prefix.
+
+/// Every key a preset holds, in table order. Includes the keys of part 1 of the spec; a key the settings do not have yet
+/// is skipped by `capture`, `apply` and `diff` until it exists.
+pub const PRESET_KEYS: &[&str] = &[
+    "glass.appearance",
+    "glass.blur",
+    "glass.scheme",
+    "glass.opacity",
+    "glass.edge_dark",
+    "glass.refraction",
+    "top_bar.scale",
+    "top_bar.height_px",
+    "top_bar.window_title",
+    "top_bar.notification_icon",
+    "top_bar.volume",
+    "top_bar.network",
+    "top_bar.battery",
+    "top_bar.background",
+    "top_bar.background_opacity",
+    "top_bar.item_background.windows",
+    "top_bar.item_background.app",
+    "top_bar.item_background.clock",
+    "top_bar.item_background.tray",
+    "top_bar.item_background.volume",
+    "top_bar.item_background.network",
+    "top_bar.item_background.battery",
+    "top_bar.item_background.bell",
+    "dock.scale",
+    "dock.height_px",
+    "dock.icon_px",
+    "dock.gap_px",
+    "dock.padding_px",
+    "dock.bottom_gap_px",
+    "dock.corner_radius",
+    "dock.space",
+    "dock.hover_effect",
+    "dock.magnification",
+    "dock.magnify_spread",
+    "dock.label",
+    "dock.label_weight",
+    "dock.label_px",
+    "dock.label_shadow",
+    "dock.label_style",
+    "dock.label_offset_px",
+    "dock.show_running",
+    "dock.start_button",
+    "dock.bounce",
+    "dock.indicator_style",
+    "dock.indicator_color",
+    "clock.format",
+    "clock.date_format",
+    "clock.seconds",
+    "motion.animations",
+    "motion.speed",
+    "accent.color",
+    "accent.highlights",
+];
+
+/// Every key of the file that a preset never holds: this PC's setup, records of this PC, and what could hide the bar or
+/// name a program.
+pub const LOCAL_KEYS: &[&str] = &[
+    "version",
+    "glass.mode",
+    "top_bar.enabled",
+    "top_bar.tray",
+    "top_bar.tray_expanded",
+    "dock.enabled",
+    "dock.monitor",
+    "dock.pinned",
+    "dock.pins_imported",
+    "dock.windows_pins",
+    "dock.unpinned",
+    "monitors",
+    "start_at_signin",
+];
+
+/// Whether `key` is a preset key.
+pub fn is_preset_key(key: &str) -> bool {
+    PRESET_KEYS.contains(&key)
+}
+
+/// Whether `key` is a known key that presets leave alone.
+pub fn is_local_key(key: &str) -> bool {
+    LOCAL_KEYS.contains(&key)
+}
+
+#[cfg(test)]
+mod tests;
