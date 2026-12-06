@@ -45,6 +45,87 @@ fn busy_settings() -> Settings {
     s
 }
 
+/// The Presets page with a list, the name field, the delete question and a preview with many changes and notes draws,
+/// and the buttons answer with the actions of `PresetAction`.
+#[test]
+fn the_presets_page_draws_each_of_its_states() {
+    use dbb_config::preset::{self, folder};
+    use dbb_settings::presets::{Mode, PresetAction};
+
+    let dir = std::env::temp_dir().join(format!("dbb-settings-ui-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    folder::save(
+        &dir,
+        &preset::capture(&Settings::default(), "Evening"),
+        false,
+    )
+    .unwrap();
+    std::fs::write(dir.join("broken.json"), "x").unwrap();
+    let listed = folder::list(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let settings = Settings::default();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let env = Env::default();
+    let view = View {
+        settings: &settings,
+        pal: theme::palette(true),
+        status: None,
+        env: &env,
+        preview: None,
+    };
+    let mut state = UiState::new(Page::Presets);
+    state.presets.set_list(listed, &settings);
+    let mut clock = 0.0;
+    let mut idle = |state: &mut UiState| {
+        let mut last = (Vec::new(), Duration::MAX);
+        for _ in 0..4 {
+            clock += 0.5;
+            last = run_frame(&ctx, state, &view, clock);
+        }
+        last.0
+    };
+    assert!(idle(&mut state).is_empty());
+
+    state.presets.begin_save();
+    assert!(idle(&mut state).is_empty());
+    assert_eq!(state.presets.mode, Mode::Saving);
+    state.presets.close_asking();
+
+    let evening = state
+        .presets
+        .entries()
+        .iter()
+        .find(|e| e.name == "Evening")
+        .cloned()
+        .unwrap();
+    state.presets.begin_rename(&evening);
+    assert!(idle(&mut state).is_empty());
+    state.presets.begin_delete(&evening);
+    assert!(idle(&mut state).is_empty());
+    state.presets.close_asking();
+
+    state
+        .presets
+        .applied("Minimal", preset::capture(&settings, "u"));
+    state.presets.ask_replace(PresetAction::SaveCurrent {
+        name: "Evening".into(),
+        replace: false,
+    });
+    assert!(idle(&mut state).is_empty());
+
+    let busy = r#"{"dbb_preset":1,"name":"Busy","settings":{"glass":{"appearance":0.1,"blur":0.5,
+        "edge_dark":0.1,"refraction":1.3,"opacity":0.9},"top_bar":{"background":true,
+        "background_opacity":40,"window_title":false},"clock":{"date_format":"none"},"dock":{
+        "hover_effect":"none","label":false,"bounce":false,"indicator_style":"dot","icon_px":40,
+        "pinned":[]}}}"#;
+    state
+        .presets
+        .open_preview(preset::import_json(busy).unwrap(), &settings);
+    assert!(idle(&mut state).is_empty());
+}
+
 /// Every page draws without panicking, in both schemes and on both bases, and a frame in which nobody touched
 /// anything asks for nothing: no action (a slider that re-rounds its value would show up here as a `Change` every
 /// frame and make the window redraw for ever) and no zero repaint delay once egui has settled.

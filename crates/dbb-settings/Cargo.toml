@@ -18,8 +18,6 @@ path = "src/main.rs"
 # Not in [workspace.dependencies] (the root Cargo.toml is limited to the members line for this package).
 dbb-config = { path = "../dbb-config" }
 log = { workspace = true }
-
-[dev-dependencies]
 serde_json = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

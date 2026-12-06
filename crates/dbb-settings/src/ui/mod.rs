@@ -4,6 +4,7 @@
 pub mod dropdown;
 pub mod icons;
 pub mod pages;
+pub mod presets;
 pub mod scrollbar;
 pub mod shadow;
 pub mod theme;
@@ -12,7 +13,11 @@ pub mod widgets;
 use std::path::PathBuf;
 
 use dbb_config::{Pin, Settings};
-use dbb_settings::{page::Page, rows::Value};
+use dbb_settings::{
+    page::Page,
+    presets::{PresetAction, PresetsState},
+    rows::Value,
+};
 use dbb_win::glyph::Glyph;
 use egui::{
     scroll_area::ScrollBarVisibility, Align2, Color32, CornerRadius, CursorIcon, Rect, RichText,
@@ -58,6 +63,8 @@ pub enum Action {
     OpenCredits,
     RestoreTaskbar,
     ResetSettings,
+    /// The Presets page asked for something (apply, copy, paste, save, rename, delete, undo).
+    Presets(PresetAction),
 }
 
 /// What the window remembers between frames.
@@ -74,6 +81,8 @@ pub struct UiState {
     pub scroll: scrollbar::ScrollBar,
     /// Dev switch (`--open-dropdown <key>`): the dropdown of this row opens by itself, once.
     pub dev_open: Option<String>,
+    /// The Presets page: its list, name field, preview and undo.
+    pub presets: PresetsState,
 }
 
 impl UiState {
@@ -85,6 +94,7 @@ impl UiState {
             clock_text: String::new(),
             scroll: scrollbar::ScrollBar::default(),
             dev_open: None,
+            presets: PresetsState::new(),
         }
     }
 }
@@ -163,6 +173,7 @@ fn page_glyph(page: Page) -> Glyph {
     match page {
         Page::General => Glyph::Gear,
         Page::Appearance => Glyph::Contrast,
+        Page::Presets => Glyph::Window,
         Page::TopBar => Glyph::TopBar,
         Page::Dock => Glyph::DockBar,
         Page::Pinned => Glyph::Pin,

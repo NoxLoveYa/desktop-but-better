@@ -61,6 +61,8 @@ pub struct RowSpec<'a> {
     pub control_w: f32,
     /// False greys the row and its control out.
     pub enabled: bool,
+    /// True greys the text only; the controls stay usable (a preset file that cannot be read still has Delete).
+    pub muted: bool,
 }
 
 impl<'a> RowSpec<'a> {
@@ -70,11 +72,17 @@ impl<'a> RowSpec<'a> {
             hint,
             control_w,
             enabled: true,
+            muted: false,
         }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
         self
     }
 }
@@ -93,10 +101,11 @@ pub fn row_frame(
         hint,
         control_w,
         enabled,
+        muted,
     } = spec;
     let width = ui.available_width();
     let text_w = (width - control_w - GAP).max(140.0);
-    let (label_color, hint_color) = if enabled {
+    let (label_color, hint_color) = if enabled && !muted {
         (pal.text, pal.weak)
     } else {
         (pal.weak, pal.weak.gamma_multiply(0.7))

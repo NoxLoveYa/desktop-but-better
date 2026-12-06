@@ -1,5 +1,5 @@
-//! The content of each page. General, Appearance, Top bar and Dock come from the row table; Pinned apps, Advanced and About
-//! are drawn by hand.
+//! The content of each page. General, Appearance, Top bar and Dock come from the row table; Presets, Pinned apps, Advanced
+//! and About are drawn by hand.
 
 use dbb_settings::{
     page::Page,
@@ -16,6 +16,7 @@ use super::{Action, UiState, View, PREVIEW_H, PREVIEW_PAD};
 
 pub fn show(ui: &mut Ui, state: &mut UiState, view: &View, out: &mut Vec<Action>) {
     match state.page {
+        Page::Presets => super::presets::show(ui, state, view, out),
         Page::Pinned => pinned(ui, view, out),
         Page::Advanced => advanced(ui, state, view, out),
         Page::About => about(ui, view, out),

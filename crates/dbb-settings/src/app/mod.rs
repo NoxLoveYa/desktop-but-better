@@ -6,6 +6,7 @@
 //! drawn by us and asked for only when something changed.
 
 mod actions;
+mod presets;
 mod running;
 
 use std::path::PathBuf;
