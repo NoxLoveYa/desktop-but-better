@@ -126,7 +126,7 @@ fn summaries_count_the_changes_from_default() {
             .clone()
     };
     assert_eq!(summary("Default"), "Resets the look");
-    assert_eq!(summary("Clear glass"), "7 changes from default");
+    assert_eq!(summary("Clear glass"), "6 changes from default");
     assert_eq!(summary("Alpha"), "1 change from default");
     assert!(summary("broken.json").starts_with("Not a dbb preset"));
 }
@@ -343,8 +343,11 @@ fn apply_writes_one_change_keeps_the_rest_and_undo_puts_the_look_back() {
 
     let done = apply_to_file(&path, &clear_glass()).unwrap();
     assert_eq!(done.settings.dock.indicator_style, IndicatorStyle::Dot);
-    // The look is the preset's, the rest is as it was: icon size (a preset key, absent from the preset) is the default.
-    assert_eq!(done.settings.dock.icon_px, Settings::default().dock.icon_px);
+    // The look is the preset's, the rest is as it was: icon size (a preset key, absent from the preset) is the release default.
+    assert_eq!(
+        done.settings.dock.icon_px,
+        dbb_config::release_defaults().dock.icon_px
+    );
     assert_eq!(done.settings.dock.pinned, start.dock.pinned);
     assert!(done.settings.start_at_signin);
     assert_eq!(dbb_config::load(&path).unwrap().settings, done.settings);

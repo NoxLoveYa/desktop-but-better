@@ -242,9 +242,13 @@ These are the same as for `settings.json` (1.2), so the window and the file agre
 They are read-only, always listed first, and defined in code as JSON in the format of 2.3
 (`dbb-config` `preset::builtin`). A test checks that each one imports with no notes.
 
-| Name | Settings (every other preset key at its default) |
+Each one after Default is the release defaults (`shell-design.md` 7.3) with the keys in its row set on top, so applying
+it changes only those keys and keeps the release sizes and scale (`dock.scale`, `glass.*`, and so on). A test checks
+that every listed key has the JSON's value and every other preset key equals the release default.
+
+| Name | Settings (every other preset key at its release default) |
 |---|---|
-| Default | the preset keys of the release defaults (`shell-design.md` 7.3; resets the look) |
+| Default | the preset keys of the release defaults (resets the look) |
 | Clear glass | `glass.appearance` 0, `glass.blur` 0.5, `glass.edge_dark` 0.35, `glass.refraction` 1.3, `top_bar.background` true, `top_bar.background_opacity` 40, `dock.indicator_style` `dot` |
 | Minimal | `glass.appearance` 0.75, `glass.edge_dark` 0.2, `top_bar.window_title` false, `clock.date_format` `none`, `dock.hover_effect` `none`, `dock.label` false, `dock.bounce` false, `dock.indicator_style` `dot` |
 

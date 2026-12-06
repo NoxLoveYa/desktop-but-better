@@ -75,6 +75,32 @@ fn default_is_the_release_defaults_and_the_others_differ_from_the_code_defaults(
 }
 
 #[test]
+fn each_json_built_in_is_the_release_defaults_with_only_its_listed_keys_set() {
+    let release = leaves(&crate::release_defaults());
+    let presets = all();
+    for (name, json) in sources() {
+        let raw: Value = serde_json::from_str(json).unwrap();
+        let listed = flatten(&raw["settings"]);
+        let preset = presets.iter().find(|p| p.name == *name).unwrap();
+        for (key, got) in leaves(preset.settings()) {
+            if !is_preset_key(&key) {
+                continue;
+            }
+            let want = match listed.iter().find(|(k, _)| *k == key) {
+                Some((_, v)) => v,
+                None => &release.iter().find(|(k, _)| *k == key).unwrap().1,
+            };
+            assert!(same(&got, want), "{name}: {key} is {got}, not {want}");
+        }
+    }
+    // The owner's dock scale is kept, not reset to the code default.
+    assert_eq!(
+        presets[1].settings().dock.scale,
+        crate::release_defaults().dock.scale
+    );
+}
+
+#[test]
 fn each_built_in_round_trips_through_text_and_file() {
     for p in all() {
         let from_clip = import(&export(&p)).unwrap();

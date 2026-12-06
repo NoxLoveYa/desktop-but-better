@@ -57,7 +57,7 @@ impl Entry {
         let summary = if preset::matches(&dbb_config::release_defaults(), &p) {
             "Resets the look".to_string()
         } else {
-            changes_from_default(&p)
+            changes_from_default(&dbb_config::release_defaults(), &p)
         };
         Self::of(Kind::BuiltIn, None, p, summary, current)
     }
@@ -82,7 +82,7 @@ impl Entry {
     fn listed(l: Listed, current: &Settings) -> Self {
         match l.item {
             Ok(i) => {
-                let summary = changes_from_default(&i.preset);
+                let summary = changes_from_default(&Settings::default(), &i.preset);
                 Self::of(Kind::File, Some(l.path), i.preset, summary, current)
             }
             Err(e) => Self {
@@ -108,9 +108,10 @@ impl Entry {
     }
 }
 
-/// "7 changes from default".
-fn changes_from_default(p: &Preset) -> String {
-    match preset::diff(&Settings::default(), p).len() {
+/// "7 changes from default": the keys `p` changes on `base` (the release defaults for a built-in, the code defaults
+/// for a saved file).
+fn changes_from_default(base: &Settings, p: &Preset) -> String {
+    match preset::diff(base, p).len() {
         0 => "No changes from default".to_string(),
         1 => "1 change from default".to_string(),
         n => format!("{n} changes from default"),

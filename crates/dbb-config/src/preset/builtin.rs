@@ -1,12 +1,16 @@
 //! The built-in presets (`docs/settings-presets.md` 2.7): defined as JSON in the format of 2.3, read-only, always first.
 
-use super::{capture, import_json, Preset};
+use serde_json::Value;
+
+use super::tree::{flatten, set_path};
+use super::{capture, import_json, is_preset_key, Preset};
+use crate::{parse, to_value, Settings};
 
 /// The name of the first built-in. Its settings are the release defaults (`crate::release_defaults`), not JSON.
 const DEFAULT_NAME: &str = "Default";
 
-/// Name and JSON of each built-in preset after "Default", in list order. They list only what differs from the code
-/// defaults.
+/// Name and JSON of each built-in preset after "Default", in list order. They list only what differs from the release
+/// defaults; every other preset key is the release value.
 const BUILTINS: [(&str, &str); 2] = [
     (
         "Clear glass",
@@ -25,16 +29,32 @@ const BUILTINS: [(&str, &str); 2] = [
     ),
 ];
 
-/// The built-in presets, in list order. "Default" holds the preset keys of the release defaults.
+/// The built-in presets, in list order. "Default" holds the preset keys of the release defaults; each other one is the
+/// release defaults with the keys its JSON lists set on top.
 pub fn all() -> Vec<Preset> {
-    let default = capture(&crate::release_defaults(), DEFAULT_NAME);
+    let release = crate::release_defaults();
+    let default = capture(&release, DEFAULT_NAME);
     std::iter::once(default)
         .chain(
             BUILTINS
                 .iter()
-                .filter_map(|(_, json)| import_json(json).ok().map(|i| i.preset)),
+                .filter_map(|(_, json)| on_release(&release, json)),
         )
         .collect()
+}
+
+/// The preset of `json` over `release`: only the preset keys the JSON lists replace the release values.
+fn on_release(release: &Settings, json: &str) -> Option<Preset> {
+    let imported = import_json(json).ok()?;
+    let raw: Value = serde_json::from_str(json).ok()?;
+    let mut tree = to_value(release);
+    for (key, value) in flatten(raw.get("settings")?) {
+        if is_preset_key(&key) {
+            set_path(&mut tree, &key, value);
+        }
+    }
+    let settings = parse(&tree.to_string()).ok()?.settings;
+    Some(capture(&settings, &imported.name))
 }
 
 /// The JSON text of each built-in preset after "Default", with its name.
