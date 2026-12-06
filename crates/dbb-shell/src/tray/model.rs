@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use dbb_win::tray::{
     payload::{Packet, NIF_ICON},
-    table::{IconKey, IconTable, Outcome},
+    table::{Icon, IconKey, IconTable, Outcome},
 };
 
 /// Icons larger than this (a side, in pixels) are refused: a hostile app could send huge bitmaps without end.
@@ -89,11 +89,21 @@ pub struct Applied {
 /// Remove Hardware) have other ids and stay.
 pub const EXPLORER_VOLUME_UID: u32 = 100;
 
+/// The prefix of the class name of the ATL windows explorer's system icons call back to (the rest is an address that
+/// changes every start): `hwnd=0x50408 class=ATL:00007FF90151A050`, observed live 2026-12-06. An observation, not documented.
+pub const EXPLORER_ICON_CLASS_PREFIX: &str = "ATL:";
+
+/// Whether `class` is the class of an explorer system-icon window ([`EXPLORER_ICON_CLASS_PREFIX`]).
+pub fn is_explorer_icon_class(class: &str) -> bool {
+    class.starts_with(EXPLORER_ICON_CLASS_PREFIX)
+}
+
 /// Whether an icon is explorer's own volume icon: owned by the shell's process (`explorer_pid`, 0: unknown, nothing is
-/// hidden) with the id above. Our own speaker item is the volume control, so this one would be a duplicate (owner decision
-/// 2026-12-06: hide only the volume).
-pub fn is_explorer_volume(owner_pid: u32, explorer_pid: u32, uid: u32) -> bool {
-    explorer_pid != 0 && owner_pid == explorer_pid && uid == EXPLORER_VOLUME_UID
+/// hidden) with the id above, and (`shell_window`) calling back to one of explorer's system-icon windows. Two signals: the
+/// id alone would also match an icon of explorer's that merely shares it. Our own speaker item is the volume control, so
+/// this one would be a duplicate (owner decision 2026-12-06: hide only the volume).
+pub fn is_explorer_volume(owner_pid: u32, explorer_pid: u32, uid: u32, shell_window: bool) -> bool {
+    explorer_pid != 0 && owner_pid == explorer_pid && uid == EXPLORER_VOLUME_UID && shell_window
 }
 
 #[derive(Default)]
@@ -102,12 +112,36 @@ pub struct Model {
     images: HashMap<IconKey, Arc<Image>>,
     /// The process of the shell window (explorer), for [`is_explorer_volume`]; the UI sets it before it reads (0: unknown).
     explorer_pid: u32,
+    /// Whether an icon's window is one of explorer's system-icon windows (a class check of the host); `None`: every window is
+    /// (the model alone touches no handle).
+    shell_window: Option<fn(isize) -> bool>,
+    /// The hidden volume icons already logged (one info line each).
+    announced: std::sync::Mutex<std::collections::HashSet<IconKey>>,
 }
 
 impl Model {
     /// Names the shell's process, whose volume icon is not listed ([`is_explorer_volume`]).
     pub fn set_explorer_pid(&mut self, pid: u32) {
         self.explorer_pid = pid;
+    }
+
+    /// Sets the check of a window's class for [`is_explorer_volume`].
+    pub fn set_shell_window_check(&mut self, check: fn(isize) -> bool) {
+        self.shell_window = Some(check);
+    }
+
+    /// Whether the list leaves `i` out: explorer's volume icon, logged once with its tip when it is first left out.
+    fn hides(&self, i: &Icon) -> bool {
+        // The class is asked only of an icon that passed the cheap tests: one icon at most, never a window per icon.
+        let cheap = is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid, true);
+        let hidden = cheap && self.shell_window.is_none_or(|check| check(i.hwnd));
+        if hidden {
+            let first = self.announced.lock().map(|mut a| a.insert(i.key.clone())).unwrap_or(false);
+            if first {
+                log::info!("tray: explorer's volume icon is left out of the bar (pid {} uid {} tip {:?}); the speaker item is the control", i.owner_pid, i.uid, i.tip);
+            }
+        }
+        hidden
     }
 
     /// Applies one parsed call. `image`: the picture extracted from `p`'s `hIcon` (only given when the call carries
@@ -153,7 +187,7 @@ impl Model {
         self.table
             .visible()
             .into_iter()
-            .filter(|i| !is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid))
+            .filter(|i| !self.hides(i))
             .map(|i| IconView {
                 key: i.key.clone(),
                 hwnd: i.hwnd,
@@ -171,7 +205,7 @@ impl Model {
     /// How many icons are visible and have a window (`alive`), with nothing removed.
     #[cfg(test)]
     pub fn visible_count(&self, alive: impl Fn(isize) -> bool) -> usize {
-        self.table.visible().into_iter().filter(|i| alive(i.hwnd) && !is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid)).count()
+        self.table.visible().into_iter().filter(|i| alive(i.hwnd) && !self.hides(i)).count()
     }
 
     /// Every icon, hidden ones too.
@@ -290,10 +324,12 @@ mod tests {
     #[test]
     fn only_explorers_own_volume_icon_is_left_out_of_the_list_and_the_count() {
         // The rule: the shell's process and the id seen live; no known shell process hides nothing.
-        assert!(is_explorer_volume(900, 900, 100));
-        assert!(!is_explorer_volume(900, 900, 101), "explorer's microphone, Bluetooth, Safely Remove keep other ids");
-        assert!(!is_explorer_volume(901, 900, 100), "another program's icon with the same id is not explorer's");
-        assert!(!is_explorer_volume(0, 0, 100) && !is_explorer_volume(900, 0, 100), "an unknown shell process hides nothing");
+        assert!(is_explorer_volume(900, 900, 100, true));
+        assert!(!is_explorer_volume(900, 900, 101, true), "explorer's microphone, Bluetooth, Safely Remove keep other ids");
+        assert!(!is_explorer_volume(901, 900, 100, true), "another program's icon with the same id is not explorer's");
+        assert!(!is_explorer_volume(0, 0, 100, true) && !is_explorer_volume(900, 0, 100, true), "an unknown shell process hides nothing");
+        assert!(!is_explorer_volume(900, 900, 100, false), "an icon of explorer's with that id but another kind of window stays");
+        assert!(is_explorer_icon_class("ATL:00007FF90151A050") && !is_explorer_icon_class("Shell_TrayWnd"));
 
         let mut m = Model::default();
         m.set_explorer_pid(900);
@@ -311,6 +347,33 @@ mod tests {
         assert_eq!(uids, [(900, 101), (777, 100)], "the volume icon is not listed");
         assert_eq!(m.visible_count(|_| true), 2, "the chevron's count and the list agree");
         assert_eq!(m.len(), 3, "the host still holds all of them: only the list leaves it out");
+    }
+
+    #[test]
+    fn the_class_of_the_icons_window_is_the_second_signal_and_a_left_out_icon_reports_no_change() {
+        let mut m = Model::default();
+        m.set_explorer_pid(900);
+        // Window 0x10 is one of explorer's system-icon windows, 0x20 another kind.
+        m.set_shell_window_check(|h| h == 0x10);
+        let volume = |hwnd: isize| {
+            packet(NIM_ADD, move |s| {
+                s.uid = 100;
+                s.hwnd = hwnd;
+            })
+        };
+        let a = m.put(&volume(0x10), Some(img(1)), 900);
+        assert!(!a.changed, "a left-out icon wakes nobody");
+        assert!(m.views().is_empty());
+        m.put(&volume(0x20), Some(img(2)), 900);
+        assert_eq!(m.views().len(), 1, "the id alone is not enough: another window's icon stays");
+        // An app that refreshes the left-out icon (the volume changes) changes nothing the UI could show.
+        let again = m.put(&packet(NIM_MODIFY, |s| {
+            s.uid = 100;
+            s.hwnd = 0x10;
+            s.flags = NIF_TIP;
+            s.tip = "Speakers: 40%".into();
+        }), None, 900);
+        assert!(!again.changed);
     }
 
     #[test]

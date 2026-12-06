@@ -18,6 +18,7 @@ use std::sync::Mutex;
 
 use dbb_config::{ItemBackground, Settings};
 use dbb_glass::{Alpha, Fill, RectF};
+use dbb_win::tray::table::IconKey;
 use dbb_win::{
     glyph::{self, Glyph},
     desktop_layer,
@@ -34,7 +35,7 @@ use super::input::{self, Button};
 use super::menus::{self, Anchor, AppTarget};
 use super::style::Ink;
 use super::tray_row::{self, Dwell, Gestures, TrayRow, MAX_INLINE};
-use super::{style, system, tip};
+use super::{style, system, tip, tray_write};
 use crate::appbar::Placed;
 use crate::apps::{AppId, Hwnd, Model};
 use crate::bar::window::BarWindow;
@@ -255,6 +256,27 @@ struct TrayView {
     icons: Vec<IconView>,
 }
 
+/// What of the tray row changes the picture of the bars: whether it is expanded, how many icons there are (the "more" item
+/// and the fit depend on it) and, of the icons that are drawn, which they are and which picture they have. The tip text, the
+/// callback and the other fields of an icon are not in it: an app that refreshes its tip every second redraws nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayDraw {
+    expanded: bool,
+    count: usize,
+    shown: Vec<(IconKey, Option<u64>)>,
+}
+
+/// The draw key of a tray row of which `drawn` icons fit on the widest bar (`None`: no chevron).
+fn draw_key(view: Option<&TrayView>, drawn: usize) -> Option<TrayDraw> {
+    let v = view?;
+    let n = if v.expanded { drawn.min(MAX_INLINE) } else { 0 };
+    Some(TrayDraw {
+        expanded: v.expanded,
+        count: v.icons.len(),
+        shown: v.icons.iter().take(n).map(|i| (i.key.clone(), i.image.as_ref().map(|p| p.hash))).collect(),
+    })
+}
+
 /// What the status items show: the glyphs and texts the settings and the system chose (`None`: no such item).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Status {
@@ -282,6 +304,8 @@ struct BarState {
     ink: Option<Ink>,
     /// The hash of the picture each tray icon's image slot holds (0: none).
     tray_uploaded: Vec<u64>,
+    /// Where the pointer was last seen in the window (`None`: outside it), to find what is under it after the layout changed.
+    pos: Option<(i32, i32)>,
 }
 
 /// All top bars.
@@ -313,6 +337,11 @@ pub struct TopBars {
     tray_expanded: bool,
     /// `top_bar.tray_expanded` as of the last [`TopBars::on_tray`].
     tray_setting: bool,
+    /// What the bars were last drawn with of the tray row ([`draw_key`]): a change of the list that leaves it alone draws nothing.
+    tray_draw: Option<TrayDraw>,
+    /// The number of the last click on the chevron ([`tray_write`]): a value of the file read while its write is not over
+    /// that is not the one the click set is an older one.
+    tray_seq: u64,
 }
 
 impl TopBars {
@@ -329,6 +358,10 @@ impl TopBars {
         let placed = crate::bar::reserve(bar, monitor.rect, thickness, true);
         let Placed::Strip { rect: strip, .. } = placed else { return placed };
 
+        // A bar that was made again has new windows: what the pointer was doing on its icons (a tip up, a pop-up open) is over.
+        if self.states.get(&bar.device).is_some_and(|s| s.input != 0 && s.input != bar.hwnds()[1]) {
+            self.tray_leave(&bar.device);
+        }
         let st = self.states.entry(bar.device.clone()).or_insert_with(|| BarState {
             input: 0,
             geometry: None,
@@ -338,12 +371,14 @@ impl TopBars {
             glyphs: GlyphPx::default(),
             ink: None,
             tray_uploaded: Vec::new(),
+            pos: None,
         });
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {
             st.input = input_hwnd;
             st.pointer = input::State::default();
+            st.pos = None;
             st.glyphs = GlyphPx::default();
             st.tray_uploaded.clear();
         }
@@ -356,6 +391,8 @@ impl TopBars {
 
     /// A bar went away: forget it, and stop the clock timer with the last one.
     pub fn forget(&mut self, device: &str) {
+        // Its icons are not under the pointer any more: a pop-up that was open is closed and a tip that was up goes.
+        self.tray_leave(device);
         self.states.remove(device);
         if self.states.is_empty() {
             kill_timer(TIMER_CLOCK);
@@ -545,6 +582,11 @@ impl TopBars {
     pub fn on_mouse(&mut self, window: u32, msg: u32, lparam: isize, bars: &mut [BarWindow], settings: &Settings) -> bool {
         let Some((device, st)) = self.states.iter_mut().find(|(_, s)| s.input as usize as u32 == window) else { return false };
         let Some(event) = input::decode(msg, lparam) else { return true };
+        match event {
+            input::Pointer::Move(x, y) | input::Pointer::Down(_, x, y) | input::Pointer::Up(_, x, y) => st.pos = Some((x, y)),
+            input::Pointer::Leave => st.pos = None,
+            input::Pointer::Wheel(_) => {}
+        }
         let Some(frame) = st.frame.as_ref() else { return true };
         let before = st.pointer.hover;
         let outcome = st.pointer.apply(event, |x, y| frame.item_at(x, y));
@@ -603,6 +645,10 @@ impl TopBars {
             Some(Item::TrayIcon(n)) => Some(usize::from(n)),
             _ => None,
         };
+        // The same icon again (the bars were drawn again under a pointer that did not move): its tip stays.
+        if self.gestures.is_on(&view.icons, on) {
+            return;
+        }
         let hover = self.gestures.hover_to(&view.icons, on);
         tip::hide(HWND(msgs::app_hwnd() as *mut _));
         for (i, events) in hover.send {
@@ -627,9 +673,10 @@ impl TopBars {
             }
             Dwell::Tip(i) => {
                 let Some(((plate, monitor), v)) = self.plate_on_screen(&device, Item::TrayIcon(i as u16)).zip(view.icons.get(i)) else { return };
-                let gap = crate::bar::scale(TIP_GAP, self.states.get(&device).and_then(|s| s.geometry).map_or(96, |g| g.dpi));
+                let dpi = self.states.get(&device).and_then(|s| s.geometry).map_or(96, |g| g.dpi);
                 let (cx, y) = tray_row::anchor_of(plate);
-                tip::show(HWND(msgs::app_hwnd() as *mut _), &crate::popover::tray::tip_line(&v.tip), cx, y + gap, monitor.left, monitor.right);
+                let text = crate::popover::tray::tip_line(&v.tip);
+                tip::show(HWND(msgs::app_hwnd() as *mut _), &text, cx, y + crate::bar::scale(TIP_GAP, dpi), monitor.left, monitor.right, dpi);
             }
         }
     }
@@ -660,15 +707,67 @@ impl TopBars {
         }
         tip::hide(HWND(msgs::app_hwnd() as *mut _));
         kill_timer(TIMER_TRAY_DWELL);
-        match dbb_config::settings_path() {
-            Some(path) => {
-                if let Err(e) = dbb_config::update(&path, |s| s.top_bar.tray_expanded = expanded) {
-                    log::warn!("top bar: cannot write top_bar.tray_expanded: {e}");
+        // The write is a worker's (the UI thread never waits for the disk); clicks that come while it writes are coalesced.
+        self.tray_seq += 1;
+        tray_write::queue(expanded, self.tray_seq);
+        self.refresh(bars, settings);
+        self.tray_draw = self.current_draw_key();
+        self.rehover(bars, settings);
+    }
+
+    /// The number of tray icons the widest bar draws now (the icons past it are in the popover): what [`draw_key`] counts as
+    /// visible. Before any bar was laid out: all that a bar could hold.
+    fn drawn_icons(&self) -> usize {
+        self.states.values().filter_map(|s| s.frame.as_ref()).map(|f| f.tray_icons.len()).max().unwrap_or(MAX_INLINE)
+    }
+
+    fn current_draw_key(&self) -> Option<TrayDraw> {
+        draw_key(self.status.tray.as_ref(), self.drawn_icons())
+    }
+
+    /// Takes the latest tray row (the gestures and the tips read it) and says whether the bars must be drawn again: only a
+    /// change of [`draw_key`] does. The key is kept as the one last drawn.
+    fn take_tray(&mut self, view: Option<TrayView>) -> bool {
+        self.status.tray = view;
+        let key = self.current_draw_key();
+        key != std::mem::replace(&mut self.tray_draw, key.clone())
+    }
+
+    /// What the pointer was doing on the icons of bar `device` is over (the bar went away or was made again): a pop-up that an
+    /// icon was told to open is closed, a tip that is up goes, the dwell is cancelled.
+    fn tray_leave(&mut self, device: &str) {
+        if self.tray_device.as_deref() != Some(device) {
+            return;
+        }
+        if let Some(view) = self.status.tray.as_ref() {
+            for (i, events) in self.gestures.leave(&view.icons).send {
+                self.tray_send(device, i, events);
+            }
+        }
+        tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        kill_timer(TIMER_TRAY_DWELL);
+        self.tray_device = None;
+    }
+
+    /// The bars were laid out again (an icon came or went, the row opened or closed): what is under each pointer is looked up
+    /// in the new frame, as the pointer has not moved, and an icon that is now there gets its `WM_MOUSEMOVE` (the first icon
+    /// leaving shifts the slots: the same slot may hold another icon). The bars whose hover changed are drawn again.
+    fn rehover(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        let devices: Vec<String> = self.states.keys().cloned().collect();
+        for device in devices {
+            let Some(st) = self.states.get_mut(&device) else { continue };
+            let (Some((x, y)), Some(frame)) = (st.pos, st.frame.as_ref()) else { continue };
+            let (now, was) = (frame.item_at(x, y), st.pointer.hover);
+            st.pointer.hover = now;
+            if matches!(now, Some(Item::TrayIcon(_))) || matches!(was, Some(Item::TrayIcon(_))) {
+                self.tray_hover(&device, now);
+            }
+            if now != was {
+                if let (Some(bar), Some(st)) = (bars.iter_mut().find(|b| b.device == device), self.states.get_mut(&device)) {
+                    present(st, bar, settings, &self.clock_text, self.fronts.get(&device), &self.status);
                 }
             }
-            None => log::warn!("top bar: no settings file (LOCALAPPDATA is not set)"),
         }
-        self.refresh(bars, settings);
     }
 
     /// The wheel turned over the volume item: whole notches move the volume by [`volume::WHEEL_STEP_PERCENT`] each. The
@@ -721,27 +820,32 @@ impl TopBars {
     /// while the host is on and at least one icon is visible (with the icons after it when expanded), and the bars are drawn
     /// again only when that differs from what they show.
     pub fn on_tray(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        self.tray_expanded = follow_setting(settings.top_bar.tray_expanded, &mut self.tray_setting, self.tray_expanded);
+        let stale = tray_write::pending(self.tray_seq);
+        self.tray_expanded = follow_setting(settings.top_bar.tray_expanded, &mut self.tray_setting, self.tray_expanded, stale);
         let view = if settings.top_bar.tray {
             let icons = crate::tray::snapshot();
             (!icons.is_empty()).then_some(TrayView { expanded: self.tray_expanded, icons })
         } else {
             None
         };
-        if view != self.status.tray {
-            // The icons the pointer was on may be gone: what it had open is closed first, against the old list.
-            if let (Some(old), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
-                let still = view.as_ref().map(|v| v.icons.as_slice());
-                if still.is_none_or(|s| self.gestures.hovered(s).is_none()) {
-                    let hover = self.gestures.leave(&old.icons);
-                    for (i, events) in hover.send {
-                        self.tray_send(&device, i, events);
-                    }
-                    tip::hide(HWND(msgs::app_hwnd() as *mut _));
+        if view == self.status.tray {
+            return;
+        }
+        // The icons the pointer was on may be gone: what it had open is closed first, against the old list.
+        if let (Some(old), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone()) {
+            let still = view.as_ref().map(|v| v.icons.as_slice());
+            if still.is_none_or(|s| self.gestures.hovered(s).is_none()) {
+                let hover = self.gestures.leave(&old.icons);
+                for (i, events) in hover.send {
+                    self.tray_send(&device, i, events);
                 }
+                tip::hide(HWND(msgs::app_hwnd() as *mut _));
             }
-            self.status.tray = view;
+        }
+        // The latest list is kept for the gestures and the tips; the bars are drawn again only when what they show changed.
+        if self.take_tray(view) {
             self.refresh(bars, settings);
+            self.rehover(bars, settings);
         }
     }
 
@@ -784,9 +888,10 @@ impl TopBars {
 
 /// Whether the tray icons are shown: the settings file's value when it differs from the one seen last (`seen`: an edit of
 /// the file, or the chevron's own write read back), else `current`, which the chevron may have flipped before the file was
-/// read back.
-fn follow_setting(setting: bool, seen: &mut bool, current: bool) -> bool {
-    if setting == *seen {
+/// read back. `stale`: the last click's write is not over, so a value that is not the one the click set is an echo of an
+/// older write (a double click: the first write read back after the second click) and is left alone.
+fn follow_setting(setting: bool, seen: &mut bool, current: bool, stale: bool) -> bool {
+    if setting == *seen || (stale && setting != current) {
         return current;
     }
     *seen = setting;
@@ -1228,19 +1333,111 @@ mod tests {
     fn the_chevrons_state_survives_until_the_file_is_read_back_and_a_file_edit_wins() {
         let mut seen = false;
         // Start: the file says collapsed.
-        assert!(!follow_setting(false, &mut seen, false));
+        assert!(!follow_setting(false, &mut seen, false, false));
         // The chevron flipped it to expanded; an icon came in before the file was read back: the file still says collapsed.
-        assert!(follow_setting(false, &mut seen, true), "not undone");
+        assert!(follow_setting(false, &mut seen, true, true), "not undone");
         // The write is read back.
-        assert!(follow_setting(true, &mut seen, true));
+        assert!(follow_setting(true, &mut seen, true, false));
         assert!(seen);
         // Another icon later: still expanded.
-        assert!(follow_setting(true, &mut seen, true));
+        assert!(follow_setting(true, &mut seen, true, false));
         // The user edits the file to collapsed: the file wins over the bar's state.
-        assert!(!follow_setting(false, &mut seen, true));
+        assert!(!follow_setting(false, &mut seen, true, false));
         // The file says expanded at start (a saved state): the first read adopts it.
         let mut fresh = false;
-        assert!(follow_setting(true, &mut fresh, false));
+        assert!(follow_setting(true, &mut fresh, false, false));
+    }
+
+    #[test]
+    fn an_echo_older_than_the_last_click_is_ignored_until_that_clicks_write_is_over() {
+        // The file said expanded; two quick clicks: collapsed, then expanded again. The first write is read back while the
+        // second is not written yet: the file says collapsed, the bar must stay expanded.
+        let mut seen = true;
+        assert!(follow_setting(false, &mut seen, true, true), "the older write's echo is not the bar's state");
+        assert!(seen, "and it is not remembered as seen");
+        // The second write lands: the file says expanded again, the same as the bar.
+        assert!(follow_setting(true, &mut seen, true, true));
+        // With no write pending an edit of the file wins, as before.
+        assert!(!follow_setting(false, &mut seen, true, false));
+        // A click's own value read back while its write is not over (a watcher that fires between the rename and the
+        // worker's last line) is adopted: it is the click's value.
+        let mut seen = false;
+        assert!(follow_setting(true, &mut seen, true, true));
+        assert!(seen);
+    }
+
+    fn icon(uid: u32, tip: &str, picture: Option<u8>) -> IconView {
+        IconView {
+            key: IconKey::Id { hwnd: 0x100 + uid as isize, uid },
+            hwnd: 0x100 + uid as isize,
+            uid,
+            version: 4,
+            callback_msg: 0x400 + uid,
+            tip: tip.into(),
+            show_tip: false,
+            image: picture.map(|p| std::sync::Arc::new(crate::tray::model::Image::new(1, 1, vec![p, p, p, 255]))),
+            pid: 4000 + uid,
+        }
+    }
+
+    fn row(expanded: bool, icons: Vec<IconView>) -> Option<TrayView> {
+        Some(TrayView { expanded, icons })
+    }
+
+    #[test]
+    fn only_what_is_drawn_of_the_tray_row_is_in_the_draw_key() {
+        let base = vec![icon(1, "one", Some(1)), icon(2, "two", Some(2)), icon(3, "three", Some(3))];
+        let key = |v: &Option<TrayView>, drawn| draw_key(v.as_ref(), drawn);
+        let a = row(true, base.clone());
+        // Only the tip text changed (an app that updates it every second, a download's progress).
+        let mut tips = base.clone();
+        tips[0].tip = "one: 41%".into();
+        tips[2].tip = "three: now".into();
+        assert_eq!(key(&a, 3), key(&row(true, tips), 3), "a tip-only change draws nothing");
+        // A callback, a version, the tip flag are not drawn either.
+        let mut other = base.clone();
+        other[1].callback_msg += 1;
+        other[1].version = 3;
+        other[1].show_tip = true;
+        assert_eq!(key(&a, 3), key(&row(true, other), 3));
+        // A picture of a drawn icon, the order, the count and the expanded state are.
+        let mut pic = base.clone();
+        pic[1].image = icon(2, "two", Some(9)).image;
+        assert_ne!(key(&a, 3), key(&row(true, pic.clone()), 3), "a picture of a drawn icon");
+        let mut order = base.clone();
+        order.swap(0, 1);
+        assert_ne!(key(&a, 3), key(&row(true, order), 3), "the order");
+        assert_ne!(key(&a, 3), key(&row(true, base[..2].to_vec()), 3), "one icon fewer");
+        assert_ne!(key(&a, 3), key(&row(false, base.clone()), 3), "collapsed");
+        assert_ne!(key(&a, 3), key(&None, 3), "no row at all");
+        // An icon that is not drawn (the bar is too narrow: it is in the popover) changes nothing visible; collapsed, none is.
+        assert_eq!(key(&a, 2), key(&row(true, {
+            let mut hidden = pic.clone();
+            hidden[1].image = base[1].image.clone();
+            hidden[2].image = icon(3, "three", Some(7)).image;
+            hidden
+        }), 2), "the third icon is not drawn");
+        let mut quiet = base.clone();
+        quiet[0].image = icon(1, "one", Some(8)).image;
+        assert_eq!(key(&row(false, base), 3), key(&row(false, quiet), 3), "collapsed: no picture is drawn");
+    }
+
+    #[test]
+    fn a_tip_only_change_takes_the_latest_list_and_draws_nothing_and_a_new_picture_draws() {
+        let mut bars = TopBars::new();
+        let base = vec![icon(1, "one", Some(1)), icon(2, "two", Some(2))];
+        assert!(bars.take_tray(row(true, base.clone())), "the row appeared");
+        assert!(!bars.take_tray(row(true, base.clone())), "the same list again");
+        let mut tips = base.clone();
+        tips[1].tip = "two: 90%".into();
+        assert!(!bars.take_tray(row(true, tips)), "a tip-only change: no redraw");
+        assert_eq!(bars.status.tray.as_ref().map(|t| t.icons[1].tip.as_str()), Some("two: 90%"), "but the gestures and tips see it");
+        let mut pic = base.clone();
+        pic[0].image = icon(1, "one", Some(5)).image;
+        assert!(bars.take_tray(row(true, pic)), "a new picture is drawn");
+        assert!(bars.take_tray(row(false, base)), "the row closed");
+        assert!(bars.take_tray(None), "the row is gone");
+        assert!(!bars.take_tray(None));
     }
 
     #[test]

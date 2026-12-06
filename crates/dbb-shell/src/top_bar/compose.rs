@@ -410,27 +410,32 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         areas.push(Area { item: Item::Volume, rect: plate(left, left + width) });
         Some((glyph_box(left + pad, volume_px), glyph))
     });
-    // The tray row is the innermost item of the group, left of the speaker: the chevron, then the icons, then "more" when
-    // they did not all fit (docs/visual-design.md 4). It takes what the group has left; with a clock that is room between the
-    // clock and the speaker, so the left text is not touched; without one the text is cut by what the row took (below).
+    // The tray row sits left of the speaker. The chevron is its innermost item and stays where it is whether the row is
+    // collapsed or expanded (the pointer is on it when it is clicked); the icons grow to its left, in order, then "more" when
+    // they did not all fit, next to the chevron (docs/visual-design.md 4). The row takes what the group has left; with a clock
+    // that is room between the clock and the speaker, so the left text is not touched; without one the text is cut by what the
+    // row took (below).
     let (chevron_w, icon_w) = (tray_px + 2 * pad, tray_icon_px + 2 * pad);
     let (mut tray, mut tray_icons, mut tray_more) = (None, Vec::new(), None);
     let tray_open = i.tray.is_some_and(|t| t.expanded);
     if let Some(TrayRow { expanded, icons }) = i.tray {
         let fit = tray_row::fit(cur.room(), chevron_w, icon_w, chevron_w, icons, expanded);
-        if let Some(left) = fit.and_then(|f| cur.take(f.width(chevron_w, icon_w, chevron_w))) {
+        if let Some(chevron_left) = fit.and_then(|_| cur.take(chevron_w)) {
             let f = fit.unwrap_or(tray_row::Fit { shown: 0, more: false });
-            areas.push(Area { item: Item::Tray, rect: plate(left, left + chevron_w) });
-            tray = Some(glyph_box(left + pad, tray_px));
-            for n in 0..f.shown {
-                let at = left + chevron_w + n as i32 * icon_w;
-                areas.push(Area { item: Item::TrayIcon(n as u16), rect: plate(at, at + icon_w) });
-                tray_icons.push(glyph_box(at + pad, tray_icon_px));
-            }
-            if f.more {
-                let at = left + chevron_w + f.shown as i32 * icon_w;
+            areas.push(Area { item: Item::Tray, rect: plate(chevron_left, chevron_left + chevron_w) });
+            tray = Some(glyph_box(chevron_left + pad, tray_px));
+            // `fit` counted the room of all three: these takes succeed.
+            let more_left = f.more.then(|| cur.take(chevron_w)).flatten();
+            if let Some(at) = more_left {
                 areas.push(Area { item: Item::TrayMore, rect: plate(at, at + chevron_w) });
                 tray_more = Some(glyph_box(at + pad, tray_px));
+            }
+            if let Some(first) = (f.shown > 0).then(|| cur.take(f.shown as i32 * icon_w)).flatten() {
+                for n in 0..f.shown {
+                    let at = first + n as i32 * icon_w;
+                    areas.push(Area { item: Item::TrayIcon(n as u16), rect: plate(at, at + icon_w) });
+                    tray_icons.push(glyph_box(at + pad, tray_icon_px));
+                }
             }
         }
     }
@@ -807,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_the_row_is_the_chevron_alone_pointing_left_and_expanded_it_points_right_with_the_icons_after_it() {
+    fn collapsed_the_row_is_the_chevron_alone_pointing_left_and_expanded_it_points_right_with_the_icons_before_it() {
         let collapsed = frame(&Inputs { tray: row(3, false), ..all_on() });
         assert!(!collapsed.tray_open, "collapsed: the chevron says \"show\", it points left");
         assert!(collapsed.tray_icons.is_empty() && collapsed.tray_more.is_none());
@@ -820,11 +825,13 @@ mod tests {
         let items: Vec<_> = open.areas.iter().map(|a| a.item).collect();
         assert_eq!(
             items,
-            [Item::Logo, Item::AppName, Item::Clock, Item::Tray, Item::TrayIcon(0), Item::TrayIcon(1), Item::TrayIcon(2), Item::Volume, Item::Network, Item::Battery, Item::Bell]
+            [Item::Logo, Item::AppName, Item::Clock, Item::TrayIcon(0), Item::TrayIcon(1), Item::TrayIcon(2), Item::Tray, Item::Volume, Item::Network, Item::Battery, Item::Bell]
         );
-        // Each icon has the status items' glyph size (18) in a plate of 18 + 2 * 7, and the plates touch: chevron, icons, speaker.
-        let volume = open.area(Item::Volume).unwrap();
-        let mut at = open.area(Item::Tray).unwrap().right;
+        // Each icon has the status items' glyph size (18) in a plate of 18 + 2 * 7, and the plates touch: icons in order, the
+        // chevron, the speaker.
+        let (volume, chevron) = (open.area(Item::Volume).unwrap(), open.area(Item::Tray).unwrap());
+        assert_eq!(chevron.right, volume.left, "the chevron touches the speaker's plate");
+        let mut at = open.area(Item::TrayIcon(0)).unwrap().left;
         for n in 0..3u16 {
             let plate = open.area(Item::TrayIcon(n)).unwrap();
             assert_eq!((plate.left, plate.width()), (at, 32), "icon {n}");
@@ -832,7 +839,7 @@ mod tests {
             assert_eq!((pic.width(), pic.height(), pic.left, pic.top), (18, 18, plate.left + 7, (37 - 18) / 2), "icon {n}");
             at = plate.right;
         }
-        assert_eq!(at, volume.left, "the last icon touches the speaker's plate");
+        assert_eq!(at, chevron.left, "the last icon touches the chevron's plate");
         // The row moves nothing else: the clock and the other items are where they were.
         for item in [Item::Clock, Item::Bell, Item::Volume, Item::Network, Item::Battery] {
             assert_eq!(open.area(item), collapsed.area(item), "{item:?}");
@@ -840,6 +847,29 @@ mod tests {
         // Without a tray row there is no chevron either.
         let none = frame(&all_on());
         assert!(none.tray.is_none() && none.tray_icons.is_empty() && !none.tray_open);
+    }
+
+    #[test]
+    fn the_chevron_stays_put_when_the_row_opens_and_closes() {
+        for icons in [1, 3, 8] {
+            let collapsed = frame(&Inputs { tray: row(icons, false), ..all_on() });
+            let open = frame(&Inputs { tray: row(icons, true), ..all_on() });
+            assert_eq!(collapsed.area(Item::Tray), open.area(Item::Tray), "{icons} icons: the plate");
+            assert_eq!(collapsed.tray, open.tray, "{icons} icons: the glyph");
+            // Whatever is on the pointer's side of the chevron is where it was.
+            for item in [Item::Volume, Item::Network, Item::Battery, Item::Bell] {
+                assert_eq!(collapsed.area(item), open.area(item), "{icons} icons: {item:?}");
+            }
+            // The icons are all to the chevron's left.
+            let chevron = open.area(Item::Tray).unwrap();
+            assert!(open.tray_icons.iter().all(|r| r.right <= chevron.left));
+        }
+        // Too narrow for every icon: the chevron still does not move.
+        for w in 300..=1400 {
+            let collapsed = frame(&Inputs { tray: row(8, false), window_w: w, ..all_on() });
+            let open = frame(&Inputs { tray: row(8, true), window_w: w, ..all_on() });
+            assert_eq!(collapsed.area(Item::Tray), open.area(Item::Tray), "w {w}");
+        }
     }
 
     #[test]
@@ -866,13 +896,17 @@ mod tests {
             }
             assert!(f.area(Item::TrayIcon(icons as u16)).is_none(), "w {w}: only the shown ones have a plate");
             if let Some(more) = f.area(Item::TrayMore) {
-                // The more item ends the row, touching the speaker (or the next item) and the chevron's side of it.
-                let last = f.area(Item::TrayIcon(icons.saturating_sub(1) as u16)).unwrap_or_else(|| f.area(Item::Tray).unwrap());
-                assert_eq!(more.left, last.right, "w {w}");
+                // The more item follows the icons and touches the chevron, which is next to the speaker.
+                let chevron = f.area(Item::Tray).unwrap();
+                assert_eq!(more.right, chevron.left, "w {w}");
+                if icons > 0 {
+                    assert_eq!(f.area(Item::TrayIcon(icons as u16 - 1)).unwrap().right, more.left, "w {w}");
+                }
                 assert_eq!(more.width(), 30, "w {w}");
             }
-            if let (Some(c), Some(t)) = (f.area(Item::Clock), f.area(Item::Tray)) {
-                assert!(t.left >= c.right + GROUP_GAP, "w {w}: the row reaches the clock");
+            if let (Some(c), Some(_)) = (f.area(Item::Clock), f.area(Item::Tray)) {
+                let row_left = f.areas.iter().filter(|a| matches!(a.item, Item::Tray | Item::TrayIcon(_) | Item::TrayMore)).map(|a| a.rect.left).min().unwrap();
+                assert!(row_left >= c.right + GROUP_GAP, "w {w}: the row reaches the clock");
             }
             // The row and the items after it never overlap.
             for pair in f.areas.windows(2) {
@@ -901,9 +935,9 @@ mod tests {
             let a = f.area(item).unwrap();
             assert_eq!(f.item_at((a.left + a.right) / 2, 20), Some(item));
         }
-        let first = f.area(Item::TrayIcon(0)).unwrap();
-        assert_eq!(f.item_at(first.left - 1, 20), Some(Item::Tray), "the chevron's plate ends where the icon's begins");
-        assert_eq!(f.item_at(first.left, 1), None, "above the plates");
+        let chevron = f.area(Item::Tray).unwrap();
+        assert_eq!(f.item_at(chevron.left - 1, 20), Some(Item::TrayIcon(1)), "the last icon's plate ends where the chevron's begins");
+        assert_eq!(f.item_at(chevron.left, 1), None, "above the plates");
     }
 
     #[test]

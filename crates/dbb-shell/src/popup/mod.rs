@@ -1232,9 +1232,6 @@ impl Host {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
-        // The pick is reported first: nothing below (hiding windows, a hook thread that has to wake to be unhooked) stands
-        // between the user's click and the app hearing of it. The windows are not what the content waits for.
-        content.closed(reason);
         // A source that was waiting for a frame leaves its deadline behind: the app sets its timer again (a menu that
         // closes before its first frame cancels the start with its windows, and no timer stays armed for it).
         let waiting = self.backdrop_deadline().is_some();
@@ -1246,8 +1243,16 @@ impl Host {
                 cancel_tracking(first.input_hwnd());
             }
         }
+        // Our windows come off the screen first (a plain hide each), then the pick is reported: a content that hands the
+        // foreground to an app (its grant and its posts) must come last, with nothing of ours left that could take it back.
+        // Nothing slow stands between the click and the app hearing of it: the pool, the hook threads and the destroying of
+        // windows follow the report.
+        let closed = pool::close_and_report(windows, &|i| visible.get(i).copied().unwrap_or(false), |ids| {
+            forget_messages_of(ids);
+            content.closed(reason);
+        });
         // The windows that hold a session wait for the next popup; the others go.
-        let parked = park_windows(windows, &|i| visible.get(i).copied().unwrap_or(false), device);
+        let parked = store_closed(closed, device);
         if waiting || parked {
             // The app sets its one deadline timer again: a parked window is released after `pool::KEEP`.
             crate::msgs::post_backdrop();
@@ -1274,10 +1279,16 @@ fn forget_messages_of(windows: &[isize]) {
 /// source go to the pool, with their images, quads and text dropped and their mirror suspended (as for a fullscreen app:
 /// no thumbnails, no hooks, no frames). The rest are destroyed. `true` when one was parked.
 fn park_windows(windows: Vec<GlassWindow>, shown: &dyn Fn(usize) -> bool, device: Option<String>) -> bool {
-    let now = Instant::now();
     // A window that has no source (never shown, refraction off, failed) has no session worth keeping.
-    let pool::Closed { keep, dropped, ids } = pool::close_windows(windows, shown);
-    forget_messages_of(&ids);
+    let closed = pool::close_windows(windows, shown);
+    forget_messages_of(&closed.ids);
+    store_closed(closed, device)
+}
+
+/// Parks the windows [`pool::close_windows`] sorted to keep and releases the rest. `true` when one was parked.
+fn store_closed(closed: pool::Closed<GlassWindow>, device: Option<String>) -> bool {
+    let now = Instant::now();
+    let pool::Closed { keep, dropped, .. } = closed;
     let parked = !keep.is_empty();
     let mut over = Vec::new();
     let _ = POOL.try_with(|p| match p.try_borrow_mut() {

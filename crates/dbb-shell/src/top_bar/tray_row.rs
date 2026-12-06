@@ -2,12 +2,13 @@
 //!
 //! ```text
 //! collapsed   ...clock...                 [‹] [speaker] [network] [battery] [bell]
-//! expanded    ...clock...   [›] [a] [b] [c] [speaker] [network] [battery] [bell]
-//! too narrow  ...clock...   [›] [a] [b] [v] [speaker] ...        ([v]: the rest, in the tray popover)
+//! expanded    ...clock...   [a] [b] [c] [›] [speaker] [network] [battery] [bell]
+//! too narrow  ...clock...   [a] [b] [v] [›] [speaker] ...        ([v]: the rest, in the tray popover)
 //! ```
 //!
-//! The chevron at the left end of the row toggles it: collapsed it shows only the chevron, pointing left (the icons are to be
-//! shown); expanded the icons follow it and it points right (they are to be hidden). The state is `top_bar.tray_expanded`.
+//! The chevron next to the speaker toggles the row and never moves: collapsed it shows only the chevron, pointing left (the
+//! icons are to be shown); expanded the icons grow to its left and it points right (they are to be hidden), so the pointer
+//! stays on it. The state is `top_bar.tray_expanded`.
 //! [`fit`] says how many icons the room holds; the compose module places them. [`Gestures`] is what a pointer on an icon
 //! means for the app (the events of `dbb_win::tray::table`, the same as in the popover), with the clock injected.
 
@@ -38,7 +39,9 @@ pub struct Fit {
 }
 
 impl Fit {
-    /// The width of the row with these widths: the chevron, the icons, the "more" item.
+    /// The width of the row with these widths: the chevron, the icons, the "more" item (the compose module takes the three
+    /// parts one by one, from the chevron outwards).
+    #[cfg(test)]
     pub fn width(&self, chevron_w: i32, icon_w: i32, more_w: i32) -> i32 {
         chevron_w + self.shown as i32 * icon_w + if self.more { more_w } else { 0 }
     }
@@ -108,6 +111,11 @@ impl Gestures {
     /// The icon the pointer is on, as an index of `icons`.
     pub fn hovered(&self, icons: &[IconView]) -> Option<usize> {
         self.hover.as_ref().and_then(|k| Self::index(icons, k))
+    }
+
+    /// Whether the pointer is already on icon `on` of `icons` (`None`: on none): a move to it is no news.
+    pub fn is_on(&self, icons: &[IconView], on: Option<usize>) -> bool {
+        self.hover == on.and_then(|i| icons.get(i)).map(|v| v.key.clone())
     }
 
     /// The pointer is now on icon `to` of `icons`, or on none: the old icon is done with (`NIN_POPUPCLOSE` when it was sent
@@ -319,6 +327,20 @@ mod tests {
         g.dwell(&icons);
         g.click(&icons, 1, false, 5, 500);
         assert!(g.hover_to(&icons, None).send.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_that_stays_on_a_slot_whose_icon_changed_is_on_another_icon() {
+        let mut icons = three();
+        let mut g = Gestures::default();
+        g.hover_to(&icons, Some(1));
+        assert!(g.is_on(&icons, Some(1)) && !g.is_on(&icons, Some(0)) && !g.is_on(&icons, None));
+        // The first icon went: slot 1 now holds what was icon 2. The same slot is not the same icon.
+        icons.remove(0);
+        assert!(!g.is_on(&icons, Some(1)), "another icon under the pointer: it must be told");
+        let h = g.hover_to(&icons, Some(1));
+        assert_eq!(h, Hover { send: vec![(1, vec![WM_MOUSEMOVE])], dwell: true });
+        assert!(Gestures::default().is_on(&icons, None), "no hover and no icon: nothing to do");
     }
 
     #[test]

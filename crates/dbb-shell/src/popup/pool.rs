@@ -119,6 +119,15 @@ pub fn close_windows<W: Parkable>(windows: Vec<W>, shown: &dyn Fn(usize) -> bool
     closed
 }
 
+/// [`close_windows`], then `report` (it gets the handles of every window), and only then the sorted windows are handed back:
+/// the popup is off the screen before the content hears that it closed. A content whose `closed` hands the foreground to
+/// an app (its tray menu: a grant and the posts) must find no window of ours that could take it back or flash.
+pub fn close_and_report<W: Parkable>(windows: Vec<W>, shown: &dyn Fn(usize) -> bool, report: impl FnOnce(&[isize])) -> Closed<W> {
+    let closed = close_windows(windows, shown);
+    report(&closed.ids);
+    closed
+}
+
 /// One parked value and what a taker matches it on.
 struct Parked<T> {
     value: T,
@@ -442,6 +451,37 @@ mod tests {
         assert_eq!(started.get(), 3, "ten opens, one source");
         pool.drain();
         assert_eq!((started.get(), stopped.get()), (3, 3));
+    }
+
+    #[test]
+    fn the_windows_are_hidden_before_the_content_is_told_it_closed() {
+        use std::{cell::RefCell, rc::Rc};
+        struct Logged(Rc<RefCell<Vec<&'static str>>>);
+        impl Parkable for Logged {
+            fn hide(&mut self) {
+                self.0.borrow_mut().push("hide");
+            }
+            fn holds_source(&self) -> bool {
+                true
+            }
+            fn make_ready(&mut self) {
+                self.0.borrow_mut().push("ready");
+            }
+            fn size(&self) -> (i32, i32) {
+                (256, 256)
+            }
+            fn ids(&self) -> [isize; 2] {
+                [1, 2]
+            }
+        }
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let windows = vec![Logged(log.clone()), Logged(log.clone())];
+        let closed = close_and_report(windows, &|_| true, |ids| {
+            assert_eq!(ids.len(), 4);
+            log.borrow_mut().push("closed");
+        });
+        assert_eq!(*log.borrow(), ["hide", "ready", "hide", "ready", "closed"], "every window is off the screen first, the report is last");
+        assert_eq!(closed.keep.len(), 2);
     }
 
     /// Capture sessions a run of `opens` menus needs. A session is made when a window is made (its first show), when a

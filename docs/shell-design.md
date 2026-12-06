@@ -715,8 +715,8 @@ the S3 spike, which now uses them), `dbb-shell/src/tray/` (`host` the window and
 | **Chevron and popover** | The popover (all icons, pinnable, same glass and refraction rules, `visual-design.md` §4 "Tray popover") opens from the row's "more" item and from a right click on the chevron. |
 
 Decisions and limits. **(1) A click closes the popover first** (not pinned), in this order: the popover closes **without giving the foreground back**
-to the window it came from (`Content::gives_foreground`, `popup::pin::should_restore(.., to_app, ..)`), then `AllowSetForegroundWindow(pid)` (`ASFW_ANY` when it is refused or the process is
-unknown), then the posts (`Delivery::acts`: the grant first, never for a hover; one debug line per click lists the grant and each message with its `wParam` and
+to the window it came from (`Content::gives_foreground`, `popup::pin::should_restore(.., to_app, ..)`) and its windows are hidden **before** `Content::closed` runs
+(`pool::close_and_report`), then `AllowSetForegroundWindow(pid)` (`ASFW_ANY` only when the process is unknown, never as a fallback for a refusal), then the posts (`Delivery::acts`: the grant first, never for a hover; one debug line per click lists the grant and each message with its `wParam` and
 `lParam`). The app handles them on its own thread afterwards, so its menu is not behind our glass. **Cause of "right-click menus sometimes do not pop"** (by reading the code; not reproduced live):
 the popup host restored the foreground to the user's window (`SetForegroundWindow(previous)`) in the same turn that posted the callbacks. An app opens its
 tray menu with `SetForegroundWindow(own window)` then `TrackPopupMenu`; if the app ran first, our restore took the foreground from it and the menu closed at once (a menu
