@@ -45,6 +45,7 @@
 #![allow(dead_code)] // the setters are used by the dock and top bar content (W7a, W7b) and the popups (W11)
 
 mod content;
+mod draw;
 mod gpu;
 pub mod look;
 pub mod mode;
@@ -55,7 +56,7 @@ pub mod refraction;
 use dbb_glass::RectF;
 use dbb_win::{
     backdrop::{BackdropSource, Rect},
-    comp::{CompHost, GlassSprite, GlassTarget, OverlayTarget, RectMode},
+    comp::{CompHost, GlassSprite, GlassTarget, OverlayTarget},
     hit_test::{apply_region, HitTest, Span},
     window::set_window_rect,
 };
@@ -70,8 +71,7 @@ pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec}
 pub use popup::{raise_foreground, PopupSpec};
 
 use content::{Content, PieceData};
-use gpu::{Outcome, Render};
-use look::sprite_look;
+use gpu::Render;
 
 /// One glass window. Everything runs on the UI thread that made it.
 pub struct GlassWindow {
@@ -402,216 +402,6 @@ impl GlassWindow {
 
     pub fn clear_text(&mut self, slot: usize) {
         self.dirty |= self.content.clear_text(slot);
-    }
-
-    // --- drawing ----------------------------------------------------------------------------------------------
-
-    /// Brings the screen up to date with the model, in the order of the frame tick (see the module docs). Returns
-    /// `true` when a frame was presented. Does nothing, and costs no GPU work, when nothing changed. Failures are
-    /// logged (once per distinct message); the sprites are updated whatever the GPU side did.
-    pub fn draw(&mut self) -> bool {
-        self.refraction_sync();
-        let presented = self.draw_frame();
-        // The GPU side may exist now (the first draw makes it), or the pieces changed: start, move or stop the source.
-        self.refraction_sync();
-        presented
-    }
-
-    /// The frame of [`draw`](Self::draw) without the mode bookkeeping around it (the mode machine's own actions draw
-    /// through this). Draws when the model changed or a new backdrop frame arrived.
-    fn draw_frame(&mut self) -> bool {
-        self.check_device();
-        // The hand-over waits for the first luma: nothing presents before it, so the first refraction frame is drawn
-        // once, with the right scheme (`finish_first`). The flags stay set for that frame.
-        if self.refraction.blocks_present() {
-            return false;
-        }
-        if !self.dirty && !self.backdrop_new && !self.sprites_stale {
-            return false;
-        }
-        let model_changed = self.dirty || self.sprites_stale;
-        self.dirty = false;
-        self.backdrop_new = false;
-        let presented = self.draw_overlay();
-        // The first refraction frame is on screen: the DWM sprites go one compositor frame later, not in this commit
-        // (`hide_sprites`), so a frame DWM composes before the overlay's one is not left without glass.
-        if presented
-            && self
-                .refraction
-                .schedule_hide(std::time::Instant::now(), self.frame_delay())
-        {
-            crate::msgs::post_backdrop();
-        }
-        // Hidden sprites need nothing while refraction runs: no composition work per frame.
-        let sprites_matter = !self.refraction.hides_sprites() || self.sprites_stale;
-        if model_changed && sprites_matter {
-            self.commit_sprites();
-        }
-        self.show_when_ready();
-        presented
-    }
-
-    /// Steps 2 and 3 of the tick: the sprites follow the model, and the glass tree and the overlay's visual are committed.
-    fn commit_sprites(&mut self) {
-        self.sprites_stale = false;
-        let result = self.sync_sprites();
-        if let Some(t) = &self.target {
-            if let Err(e) = t.commit() {
-                self.report(format!("glass commit: {e}"));
-            }
-        }
-        if let Some(r) = &self.render {
-            r.commit_visual();
-        }
-        if let Err(e) = result {
-            self.report(e);
-        }
-    }
-
-    /// A system change (theme, transparency, high contrast, a lost device): redraw everything, and try the GPU side
-    /// again if it failed before. A failed refraction source is a retry trigger.
-    pub fn refresh(&mut self) -> bool {
-        self.check_device();
-        self.render_failed = false;
-        self.dirty = true;
-        // The facts as they are now (a lost device has no GPU side), then the retry: a source that failed starts again
-        // once the GPU side exists.
-        self.refraction_sync();
-        let now = std::time::Instant::now();
-        let actions = self.refraction.retry_actions(now);
-        self.run(actions, now);
-        self.draw()
-    }
-
-    /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model. Refraction
-    /// ends with it: the source's textures live on the old device, and the new render starts in option B.
-    fn check_device(&mut self) {
-        if self.render.as_ref().is_some_and(Render::is_lost) {
-            log::warn!(
-                "glass window {:#x}: rebuilding the GPU side after a lost device",
-                self.hwnd()
-            );
-            self.refraction_device_gone();
-            self.render = None;
-            self.rebuilds += 1;
-            self.dirty = true;
-        }
-    }
-
-    /// Step 1 of the tick: the scene and its present. At most two tries: a device found lost while presenting is
-    /// rebuilt at once.
-    fn draw_overlay(&mut self) -> bool {
-        for attempt in 0..2 {
-            if self.render.is_none() && !self.render_failed && gpu::warming() {
-                // The device is being made on the worker thread; its end redraws every window (`refresh`).
-                self.dirty = true;
-                return false;
-            }
-            if self.render.is_none() && !self.render_failed {
-                let size = [
-                    self.rect.width().max(1) as u32,
-                    self.rect.height().max(1) as u32,
-                ];
-                let made = match &self.overlay {
-                    Some(o) => crate::trace::timed_with(
-                        || format!("Render::new {}x{}", size[0], size[1]),
-                        || Render::new(o, size),
-                    ),
-                    None => Err("no overlay target".to_string()),
-                };
-                match made {
-                    Ok(r) => self.render = Some(r),
-                    Err(e) => {
-                        self.render_failed = true;
-                        self.report(format!(
-                            "glass GPU: {e} (bars show the glass without the overlay)"
-                        ));
-                    }
-                }
-            }
-            let Some(render) = &mut self.render else {
-                return false;
-            };
-            render.resize([
-                self.rect.width().max(1) as u32,
-                self.rect.height().max(1) as u32,
-            ]);
-            render.sync(&self.content, &self.look, self.dpi);
-            match render.present() {
-                Ok(Outcome::Drawn) => {
-                    self.presents += 1;
-                    crate::trace::count("present", 0);
-                    log::debug!(
-                        "glass window {:#x}: present #{}",
-                        self.hwnd(),
-                        self.presents
-                    );
-                    return true;
-                }
-                Ok(Outcome::Idle) => return false,
-                Ok(Outcome::Retry) => {
-                    // Occluded or timed out: the frame is owed, the next draw tries again.
-                    self.dirty = true;
-                    return false;
-                }
-                Ok(Outcome::Lost) => {
-                    self.refraction_device_gone();
-                    self.render = None;
-                    self.rebuilds += 1;
-                    if attempt == 1 {
-                        self.dirty = true;
-                        return false;
-                    }
-                }
-                Err(e) => {
-                    self.report(format!("glass overlay: {e}"));
-                    return false;
-                }
-            }
-        }
-        false
-    }
-
-    /// Step 2 of the tick: the sprites follow the model.
-    fn sync_sprites(&mut self) -> Result<(), String> {
-        let target = self.target.as_ref().ok_or("no glass target")?;
-        let n = self.content.pieces.len();
-        while self.sprites.len() > n {
-            if let Some(s) = self.sprites.pop() {
-                let _ = target.remove_sprite(&s);
-            }
-        }
-        let glass = self.look.paint == Paint::Glass;
-        // While refraction shows, the sprites stay in the tree, hidden (docs/shell-design.md 5.3).
-        let visible = !self.refraction.hides_sprites();
-        for (i, p) in self.content.pieces.iter().enumerate() {
-            let look = sprite_look(&self.look, [p.rect.w, p.rect.h], p.radius, self.dpi);
-            if i == self.sprites.len() {
-                self.sprites
-                    .push(target.add_sprite(&look).map_err(|e| e.to_string())?);
-            }
-            let s = &mut self.sprites[i];
-            s.set_visible(visible).map_err(|e| e.to_string())?;
-            s.set_look(&look).map_err(|e| e.to_string())?;
-            s.set_fallback(!glass).map_err(|e| e.to_string())?;
-            match p.bounds {
-                Some(b) => {
-                    s.set_mode(RectMode::ClipOnly).map_err(|e| e.to_string())?;
-                    s.set_bounds(b).map_err(|e| e.to_string())?;
-                }
-                None => s.set_mode(RectMode::Resize).map_err(|e| e.to_string())?,
-            }
-            s.set_rect(p.rect, p.radius).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    /// Logs `message` unless it is the one logged last.
-    fn report(&mut self, message: String) {
-        if self.last_error.as_deref() != Some(message.as_str()) {
-            log::warn!("{message}");
-            self.last_error = Some(message);
-        }
     }
 }
 
