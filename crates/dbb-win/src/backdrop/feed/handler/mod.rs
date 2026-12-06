@@ -1,21 +1,22 @@
 //! The pool-thread side of a feed: what handles each frame (`Handler`).
 
+mod write;
+
 use std::sync::{atomic::Ordering, Arc, Mutex};
 
 use super::{frame_fit, Fit, Shared};
 use crate::{
     backdrop::{
         anim::probe::LandingProbe,
-        capture::{lock, D3d, FrameView, LocalRect, Reader, RetainedFrame},
-        frame::BackdropFrame,
+        capture::{lock, D3d, FrameView, Reader, RetainedFrame},
         gate::{
             gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen,
             WaitHandle,
         },
         geometry::{valid_rect, Region},
-        share::{fill_off_monitor, plan_copies, CopyOp, SharedRing, Written},
+        share::{CopyOp, SharedRing},
         source::{SourceCounters, Wake},
-        tap::{FrameTap, TapFrame},
+        tap::FrameTap,
         timer::TimerHandle,
     },
     clock::qpc_100ns,
@@ -220,20 +221,7 @@ impl Handler {
             self.counters.parked_frames.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        if self.shared.restart.swap(false, Ordering::Acquire) {
-            self.published = 0;
-            self.last_seen = None;
-            self.quiet = None;
-            self.drop_held();
-        }
-        self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
-        self.counters
-            .skipped
-            .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
-        // Before the dirty, fit and change checks: a frame dropped below still has a valid time.
-        if let Some(probe) = &self.probe {
-            probe.on_frame(frame.time, frame.skipped_before);
-        }
+        self.begin_frame(frame);
         let region = *lock(&self.shared.region);
         let first = self.published == 0;
         // The glass did not show the frame published last: it is not what the next frame is compared with.
@@ -255,43 +243,73 @@ impl Handler {
         }
         match ring {
             Some(ring) if fit == Fit::Fits => {
-                // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
-                // the pixels of the region before a frame is published and the glass redraws.
-                // A check said "same pixels" a moment ago: drop the frame unchecked until the recheck interval is over.
-                // The capture sends frames only on change, so the dropped frame is kept and checked when the
-                // interval is over, unless a newer frame is checked first.
-                if skips_probe(
-                    self.quiet,
-                    frame.time,
-                    region,
-                    first,
-                    self.tapping(),
-                    self.recheck_100ns,
-                ) && self.hold_skipped(frame, region, epoch)
-                {
-                    self.counters.clean.fetch_add(1, Ordering::Relaxed);
-                    self.counters
-                        .recheck_skipped
-                        .fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                // This frame shows newer pixels than the one that was kept.
-                self.drop_held();
-                if let Some(until) = self.check_and_publish(d3d, frame, &ring, epoch, region, first)
-                {
-                    let held = Held {
-                        time: frame.time,
-                        region,
-                        size: frame.size,
-                        epoch,
-                    };
-                    self.keep_blocked(frame.retain(), held, &ring, until);
-                }
+                self.on_frame_ring(d3d, frame, &ring, epoch, region, first);
             }
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
             Some(_) => {}
             None => self.on_frame_cpu(d3d, frame, region),
+        }
+    }
+
+    /// The frame is in the live session: the restart of the feed, the counters and the landing probe.
+    fn begin_frame(&mut self, frame: &FrameView) {
+        if self.shared.restart.swap(false, Ordering::Acquire) {
+            self.published = 0;
+            self.last_seen = None;
+            self.quiet = None;
+            self.drop_held();
+        }
+        self.counters.os_frames.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .skipped
+            .fetch_add(u64::from(frame.skipped_before), Ordering::Relaxed);
+        // Before the dirty, fit and change checks: a frame dropped below still has a valid time.
+        if let Some(probe) = &self.probe {
+            probe.on_frame(frame.time, frame.skipped_before);
+        }
+    }
+
+    /// A frame that fits the ring: dropped unchecked inside the recheck interval, else checked and published.
+    fn on_frame_ring(
+        &mut self,
+        d3d: &D3d,
+        frame: &FrameView,
+        ring: &Arc<SharedRing>,
+        epoch: u64,
+        region: Region,
+        first: bool,
+    ) {
+        // DWM reports a whole thumbnail as dirty when the window behind changes anywhere: look at
+        // the pixels of the region before a frame is published and the glass redraws.
+        // A check said "same pixels" a moment ago: drop the frame unchecked until the recheck interval is over.
+        // The capture sends frames only on change, so the dropped frame is kept and checked when the
+        // interval is over, unless a newer frame is checked first.
+        if skips_probe(
+            self.quiet,
+            frame.time,
+            region,
+            first,
+            self.tapping(),
+            self.recheck_100ns,
+        ) && self.hold_skipped(frame, region, epoch)
+        {
+            self.counters.clean.fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .recheck_skipped
+                .fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        // This frame shows newer pixels than the one that was kept.
+        self.drop_held();
+        if let Some(until) = self.check_and_publish(d3d, frame, ring, epoch, region, first) {
+            let held = Held {
+                time: frame.time,
+                region,
+                size: frame.size,
+                epoch,
+            };
+            self.keep_blocked(frame.retain(), held, ring, until);
         }
     }
 
@@ -470,111 +488,5 @@ impl Handler {
     /// Whether the tap wants the pixels of this frame.
     fn tapping(&self) -> bool {
         self.tap.as_ref().is_some_and(|t| t.wants_pixels())
-    }
-
-    /// One frame through the shared GPU ring. No pixel leaves the GPU: the per-frame work is the
-    /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up. A tap reads the slot back
-    /// afterwards, once the frame is published.
-    ///
-    /// `Some(until)` when the ring had no slot: the frame is dropped, to be written again once fence B has reached `until`.
-    fn on_frame_gpu(
-        &mut self,
-        d3d: &D3d,
-        frame: &FrameView,
-        ring: &Arc<SharedRing>,
-        epoch: u64,
-        region: Region,
-    ) -> Option<u64> {
-        if !matches!(&self.plan, Some((r, _)) if *r == region) {
-            let ops = valid_rect(region, &self.monitor)
-                .map_or_else(Vec::new, |v| plan_copies(region.w, region.h, v));
-            self.plan = Some((region, ops));
-        }
-        let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        let slot = match ring.write(&frame.texture, ops, frame.time, region, epoch) {
-            Written::Slot { slot, .. } => slot,
-            Written::NoSlot { until } => return until,
-            Written::Lost => return None,
-        };
-        self.published += 1;
-        self.counters.published.fetch_add(1, Ordering::Relaxed);
-        self.wake.call();
-        if self.tapping() {
-            self.tap_gpu_slot(d3d, frame, ring, slot, region);
-        }
-        None
-    }
-
-    /// Reads the slot a frame was just copied into and hands it to the tap.
-    fn tap_gpu_slot(
-        &mut self,
-        d3d: &D3d,
-        frame: &FrameView,
-        ring: &SharedRing,
-        slot: usize,
-        region: Region,
-    ) {
-        let spare = std::mem::take(&mut *lock(&self.shared.spare));
-        let rect = LocalRect {
-            x: 0,
-            y: 0,
-            w: region.w,
-            h: region.h,
-        };
-        let slot_texture = ring.slot_texture(slot);
-        let Some(bgra) = self.reader.read(d3d, slot_texture, frame.size, rect, spare) else {
-            return;
-        };
-        self.show_tap(frame.time, region, true, &bgra);
-        *lock(&self.shared.spare) = bgra;
-    }
-
-    /// Hands pixels to the tap.
-    fn show_tap(&self, time: i64, region: Region, gpu: bool, bgra: &[u8]) {
-        if let Some(tap) = &self.tap {
-            tap.frame(&TapFrame {
-                time,
-                region,
-                valid: valid_rect(region, &self.monitor),
-                gpu,
-                bgra,
-            });
-        }
-    }
-
-    /// One frame through CPU memory.
-    fn on_frame_cpu(&mut self, d3d: &D3d, frame: &FrameView, region: Region) {
-        let spare = std::mem::take(&mut *lock(&self.shared.spare));
-        let rect = LocalRect {
-            x: 0,
-            y: 0,
-            w: region.w,
-            h: region.h,
-        };
-        let Some(mut bgra) = self
-            .reader
-            .read(d3d, &frame.texture, frame.size, rect, spare)
-        else {
-            return;
-        };
-        if self.tapping() {
-            self.show_tap(frame.time, region, false, &bgra);
-        }
-        if let Some(v) = valid_rect(region, &self.monitor) {
-            fill_off_monitor(&mut bgra, region.w, region.h, v);
-        }
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        self.published += 1;
-        self.counters.published.fetch_add(1, Ordering::Relaxed);
-        let seq = self.shared.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let published = BackdropFrame::new(region, bgra, frame.time, seq);
-        if let Some(old) = lock(&self.shared.slot).replace(published) {
-            if let Some(bgra) = old.into_bgra() {
-                *lock(&self.shared.spare) = bgra;
-            }
-        }
-        self.wake.call();
     }
 }

@@ -13,15 +13,20 @@ use super::{
     handler::{Handler, HandlerCell},
     FeedKeep, FeedParams, Shared, Steps, Target, WindowFeed, POOL_BUFFERS,
 };
-use crate::backdrop::{
-    capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
-    device_pool::{self, Removal, Taken},
-    error::{win32, BackdropError, Result},
-    gate::{Event, PoolWait, Recheck},
-    geometry::Region,
-    share::{GpuHandles, SharedRing},
-    source::{SourceCounters, Wake},
-    timer::OneShot,
+use crate::{
+    backdrop::{
+        anim::probe::LandingProbe,
+        capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
+        device_pool::{self, Removal, Taken},
+        error::{win32, BackdropError, Result},
+        gate::{Event, PoolWait, Recheck},
+        geometry::Region,
+        share::{GpuHandles, SharedRing},
+        source::{SourceCounters, Wake},
+        tap::FrameTap,
+        timer::OneShot,
+    },
+    monitor::MonitorInfo,
 };
 
 impl WindowFeed {
@@ -65,39 +70,16 @@ impl WindowFeed {
             live: true,
         };
         let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
-        // The timer that ends a quiet spell ([`Handler::hold_skipped`]): made once for the session, armed only while a
-        // dropped frame waits. Without a timer no frame is ever dropped unchecked.
-        let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
-        let timer = recheck_timer(&slot, gpu.is_some() && pixel_gate && recheck_100ns > 0);
-        // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
-        // GPU path feed. Without it such a frame is dropped.
-        let slot_wait = slot_wait(&slot, ring.as_ref());
-        let handler = Handler {
-            shared: shared.clone(),
-            counters,
-            wake,
+        let parts = HandlerParts {
             monitor,
-            reader: Reader::default(),
-            published: 0,
-            plan: None,
             tap,
             pixel_gate,
-            gate: None,
-            gate_refused: None,
-            last_seen: None,
-            quiet: None,
             recheck_100ns,
             probe,
-            stop: stop.clone(),
-            d3d: d3d.clone(),
-            held: Recheck::default(),
-            kept: Default::default(),
-            timer: timer.as_ref().map(OneShot::handle),
-            blocked: Default::default(),
-            slot_wait: slot_wait.as_ref().map(PoolWait::handle),
+            gpu: gpu.is_some(),
         };
-        let handler = Arc::new(HandlerCell(Mutex::new(handler)));
-        let _ = slot.set(Arc::downgrade(&handler));
+        let (handler, timer, slot_wait) =
+            new_handler(parts, &shared, counters, wake, &stop, &d3d, ring.as_ref());
         let item = steps.time("capture item", || item_for_window(hwnd))?;
         let closed_hook = watch_closed(&item, closed_counters, closed_wake);
         let session = steps.time("capture session", || {
@@ -200,6 +182,67 @@ fn open_device(
         None => (steps.time("capture device", D3d::new)?, None),
     };
     Ok((d3d, ring, epoch))
+}
+
+/// What the handler takes from the feed's parameters.
+struct HandlerParts {
+    monitor: MonitorInfo,
+    tap: Option<Arc<dyn FrameTap>>,
+    pixel_gate: bool,
+    recheck_100ns: i64,
+    probe: Option<Arc<LandingProbe>>,
+    /// The GPU path is on.
+    gpu: bool,
+}
+
+/// The handler of a session behind its cell, with the timer and the wait it arms (the cell is told to them through a
+/// slot, set once the cell exists).
+fn new_handler(
+    parts: HandlerParts,
+    shared: &Arc<Shared>,
+    counters: Arc<SourceCounters>,
+    wake: Wake,
+    stop: &Arc<Event>,
+    d3d: &D3d,
+    ring: Option<&Arc<SharedRing>>,
+) -> (Arc<HandlerCell>, Option<OneShot>, Option<PoolWait>) {
+    // The timer that ends a quiet spell ([`Handler::hold_skipped`]): made once for the session, armed only while a
+    // dropped frame waits. Without a timer no frame is ever dropped unchecked.
+    let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
+    let timer = recheck_timer(
+        &slot,
+        parts.gpu && parts.pixel_gate && parts.recheck_100ns > 0,
+    );
+    // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
+    // GPU path feed. Without it such a frame is dropped.
+    let slot_wait = slot_wait(&slot, ring);
+    let handler = Handler {
+        shared: shared.clone(),
+        counters,
+        wake,
+        monitor: parts.monitor,
+        reader: Reader::default(),
+        published: 0,
+        plan: None,
+        tap: parts.tap,
+        pixel_gate: parts.pixel_gate,
+        gate: None,
+        gate_refused: None,
+        last_seen: None,
+        quiet: None,
+        recheck_100ns: parts.recheck_100ns,
+        probe: parts.probe,
+        stop: stop.clone(),
+        d3d: d3d.clone(),
+        held: Recheck::default(),
+        kept: Default::default(),
+        timer: timer.as_ref().map(OneShot::handle),
+        blocked: Default::default(),
+        slot_wait: slot_wait.as_ref().map(PoolWait::handle),
+    };
+    let handler = Arc::new(HandlerCell(Mutex::new(handler)));
+    let _ = slot.set(Arc::downgrade(&handler));
+    (handler, timer, slot_wait)
 }
 
 /// The one-shot timer that checks the kept frame at the end of a quiet spell: it reaches the handler through `slot`.
