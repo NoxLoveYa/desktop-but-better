@@ -161,6 +161,30 @@ fn foreign(icon: &Icon, nid: &Nid, caller: u32, alive: &dyn Fn(u32) -> bool) -> 
 }
 
 impl IconTable {
+    /// The key of the icon a call names. A call of an icon that was added with a GUID may name it by window and id only (a
+    /// `NIM_SETVERSION` or `NIM_MODIFY` without `NIF_GUID`): when no icon has the call's own key, the icon with the same
+    /// window and id is the one meant. A call that carries a GUID names that GUID alone, and a call without a window has
+    /// nothing to match.
+    pub fn resolve(&self, nid: &Nid) -> IconKey {
+        let key = key_of(nid);
+        if matches!(key, IconKey::Guid(_)) || nid.hwnd == 0 || self.icons.contains_key(&key) {
+            return key;
+        }
+        self.icons
+            .values()
+            .find(|i| i.hwnd == nid.hwnd && i.uid == nid.uid)
+            .map_or(key, |i| i.key.clone())
+    }
+
+    /// The key a call acts on: its own for an add (a new icon), [`resolve`](Self::resolve) for every other call.
+    pub fn key_for(&self, p: &Packet) -> IconKey {
+        if p.message == NIM_ADD {
+            key_of(&p.nid)
+        } else {
+            self.resolve(&p.nid)
+        }
+    }
+
     /// [`apply_from`](Self::apply_from) with a caller we cannot tell apart (no process is checked).
     pub fn apply(&mut self, p: &Packet) -> Outcome {
         self.apply_from(p, 0, &|_| true)
@@ -173,7 +197,7 @@ impl IconTable {
     /// of another process, is [`Outcome::Refused`]. An owner that is gone gives the icon up: a `NIM_ADD` of its key replaces it
     /// (the app started again), and a `NIM_MODIFY` of it from another process takes it over.
     pub fn apply_from(&mut self, p: &Packet, caller: u32, alive: &dyn Fn(u32) -> bool) -> Outcome {
-        let key = key_of(&p.nid);
+        let key = self.key_for(p);
         match p.message {
             NIM_ADD => {
                 if let Some(old) = self.icons.get(&key) {

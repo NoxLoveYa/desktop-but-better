@@ -57,6 +57,7 @@ mod win32;
 pub use explorer::find_explorer_tray;
 use steps::{run_steps, RaiseLimiter, RebroadcastGate};
 
+pub use messages::set_window_rect;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;

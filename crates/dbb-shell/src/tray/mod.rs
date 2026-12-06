@@ -377,7 +377,11 @@ pub fn on_host_event(gen: u64, ev: u32) -> Option<bool> {
     let reaped = c.reap();
     c.run(reaped.cmds);
     let step = match ev {
-        host::EV_READY => c.life.on_ready(gen),
+        host::EV_READY => {
+            // Apps that look "the taskbar" up read its rectangle: not 1 x 1 at the origin.
+            rects::strip::follow_primary();
+            c.life.on_ready(gen)
+        }
         host::EV_ENDED => {
             c.forget(gen);
             c.life.on_ended(gen)

@@ -6,6 +6,8 @@
 //! any bar that draws it; an icon no bar draws (it is in the popover) answers with the chevron's rectangle, the place the
 //! popover hangs from; an icon that is not in the list at all is unknown (explorer is asked, as before).
 
+pub mod strip;
+
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -118,11 +120,16 @@ pub fn prefer(device: &str) {
     lock().prefer(device);
 }
 
-/// The reply to a `dwData` 3 call (`bytes`: its buffer): `Some(LRESULT)` when the icon is one we hold a place for, `None`
-/// when the layout is not known or the icon is not in our list (the call goes on to explorer).
+/// [`answer_request`] on the bytes of a call (the tests send what shell32 sends).
+#[cfg(test)]
 pub fn answer(bytes: &[u8]) -> Option<isize> {
-    let request = rect::parse_request(bytes)?;
-    let r = lock().find(&request)?;
+    answer_request(&rect::parse_request(bytes)?)
+}
+
+/// The reply to a `dwData` 3 call: `Some(LRESULT)` when the icon is one we hold a place for, `None` when it is not in our
+/// list (the call goes on to explorer).
+pub fn answer_request(request: &Request) -> Option<isize> {
+    let r = lock().find(request)?;
     Some(rect::reply(request.op, (r.left, r.top, r.right, r.bottom)))
 }
 

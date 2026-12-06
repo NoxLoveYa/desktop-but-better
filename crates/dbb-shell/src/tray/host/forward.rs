@@ -5,6 +5,7 @@ use std::cell::Cell;
 use dbb_win::tray::payload::{self, Packet, NIF_ICON, NIM_ADD, NIM_MODIFY};
 use dbb_win::tray::policy;
 use dbb_win::tray::rect;
+use dbb_win::tray::table::Outcome;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,6 +19,10 @@ use super::{
     NESTED_TIMEOUT_MS,
 };
 use crate::tray::icons;
+
+pub(super) mod calls;
+use calls::Seen;
+
 /// How a call is forwarded to explorer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendMode {
@@ -138,7 +143,9 @@ pub(super) fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Opt
         ForwardPlan::Send(m) => m,
         ForwardPlan::Answer => {
             bump(|c| &c.forwards_answered);
-            log::warn!("tray host: {depth} forwards already wait for explorer; message {msg:#x} is answered here");
+            log::warn!(
+                "tray host: {depth} forwards already wait for explorer; message {msg:#x} is answered here"
+            );
             return None;
         }
     };
@@ -177,47 +184,104 @@ pub(super) fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Opt
     (r.0 != 0).then_some(LRESULT(result as isize))
 }
 
-/// One `WM_COPYDATA`: copy the bytes out, understand them, keep the icon, hand the call on to explorer.
-pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
+/// One `WM_COPYDATA`, copied out: its kind, its declared size and (for a tray call or a rectangle request) its bytes.
+struct Call {
+    dw: usize,
+    size: usize,
+    bytes: Vec<u8>,
+}
+
+/// Copies what the call carries; `None`: no `COPYDATASTRUCT`.
+fn read_call(lp: LPARAM) -> Option<Call> {
     let cds = lp.0 as *const COPYDATASTRUCT;
-    let mut handled = false;
-    let mut kind = Payload::Other;
-    if !cds.is_null() {
-        // SAFETY: for `WM_COPYDATA` the system passes a valid `COPYDATASTRUCT` whose `lpData` addresses `cbData` readable bytes
-        // for the duration of this call. The kind is read first; the size is capped before the slice is made, and only a tray
-        // message is copied out.
-        let (dw, bytes) = unsafe {
-            let c = &*cds;
-            let len = c.cbData as usize;
-            if !matches!(c.dwData, DW_DATA_TRAY | rect::DW_DATA_GETRECT)
-                || c.lpData.is_null()
-                || len == 0
-                || len > payload::MAX_PAYLOAD
-            {
-                (c.dwData, Vec::new())
-            } else {
+    if cds.is_null() {
+        return None;
+    }
+    // SAFETY: for `WM_COPYDATA` the system passes a valid `COPYDATASTRUCT` whose `lpData` addresses `cbData` readable bytes
+    // for the duration of this call. The kind is read first; the size is capped before the slice is made, and only a tray
+    // message is copied out.
+    unsafe {
+        let c = &*cds;
+        let size = c.cbData as usize;
+        let wanted = matches!(c.dwData, DW_DATA_TRAY | rect::DW_DATA_GETRECT)
+            && !c.lpData.is_null()
+            && size != 0
+            && size <= payload::MAX_PAYLOAD;
+        let bytes = if wanted {
+            std::slice::from_raw_parts(c.lpData as *const u8, size).to_vec()
+        } else {
+            Vec::new()
+        };
+        Some(Call {
+            dw: c.dwData,
+            size,
+            bytes,
+        })
+    }
+}
+
+/// What a call is, for the table and the log: the packet applied (`handled`: a call we hold), the rectangle request, the
+/// payload that did not parse, or something else.
+fn understand(call: &Call) -> (Seen, bool) {
+    if call.dw == DW_DATA_TRAY {
+        return match payload::parse(&call.bytes) {
+            Ok(p) => {
+                let (handled, outcome) = handle_packet(&p);
+                (Seen::Tray(Box::new(p), outcome), handled)
+            }
+            Err(e) => {
+                note_parse_error(&e.to_string(), call.bytes.len());
                 (
-                    c.dwData,
-                    std::slice::from_raw_parts(c.lpData as *const u8, len).to_vec(),
+                    Seen::BadTray {
+                        why: e.to_string(),
+                        size: call.size,
+                    },
+                    false,
                 )
             }
         };
-        kind = Payload::of_copydata(dw);
-        if kind == Payload::Tray {
-            match payload::parse(&bytes) {
-                Ok(p) => handled = handle_packet(&p),
-                Err(e) => note_parse_error(&e.to_string(), bytes.len()),
-            }
-        } else if dw == rect::DW_DATA_GETRECT {
-            // `Shell_NotifyIconGetRect`: explorer knows nothing of the places our bars drew the icons at, so an icon of
-            // ours is answered here. Any other (explorer's own, an unknown layout) goes on to explorer.
-            if let Some(reply) = crate::tray::rects::answer(&bytes) {
-                return LRESULT(reply);
-            }
+    }
+    if call.dw == rect::DW_DATA_GETRECT {
+        if let Some(r) = rect::parse_request(&call.bytes) {
+            return (Seen::Rect(r), false);
+        }
+    }
+    (
+        Seen::Other {
+            dw: call.dw,
+            size: call.size,
+        },
+        false,
+    )
+}
+
+/// One `WM_COPYDATA`: copy the bytes out, understand them, keep the icon, hand the call on to explorer. Every call that
+/// reaches us from an app is written to the log (rate limited), with the answer of explorer.
+pub(super) fn on_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // `wParam` of a `WM_COPYDATA` is the sender's window.
+    let sender = pid_of(wp.0 as isize);
+    let call = read_call(lp);
+    let kind = call
+        .as_ref()
+        .map_or(Payload::Other, |c| Payload::of_copydata(c.dw));
+    let (seen, handled) = call.as_ref().map_or((None, false), |c| {
+        let (s, h) = understand(c);
+        (Some(s), h)
+    });
+    // `Shell_NotifyIconGetRect`: explorer knows nothing of the places our bars drew the icons at, so an icon of ours is
+    // answered here. Any other (explorer's own, an unknown layout) goes on to explorer.
+    if let Some(s @ Seen::Rect(r)) = &seen {
+        if let Some(reply) = crate::tray::rects::answer_request(r) {
+            calls::log_call(sender, s, Some(reply), None);
+            return LRESULT(reply);
         }
     }
     // Explorer gets the original call whatever we made of it: an unknown layout never breaks an app's icon.
-    match forward(policy::WM_COPYDATA, wp, lp, kind) {
+    let forwarded = forward(policy::WM_COPYDATA, wp, lp, kind);
+    if let Some(s) = &seen {
+        calls::log_call(sender, s, None, forwarded.map(|r| r.0));
+    }
+    match forwarded {
         Some(r) => r,
         // No explorer to ask (it is starting, or gone): the answer is ours.
         None => LRESULT(isize::from(handled)),
@@ -235,8 +299,9 @@ fn note_parse_error(why: &str, len: usize) {
     });
 }
 
-/// Keeps what a call means: the picture, the table, the wait on the app's process. `true` when the call was one we hold.
-fn handle_packet(p: &Packet) -> bool {
+/// Keeps what a call means: the picture, the table, the wait on the app's process. `true` when the call was one we hold; the
+/// outcome is what the table made of it.
+fn handle_packet(p: &Packet) -> (bool, Outcome) {
     let n = &p.nid;
     let wants_icon =
         matches!(p.message, NIM_ADD | NIM_MODIFY) && n.flags & NIF_ICON != 0 && n.hicon != 0;
@@ -256,19 +321,19 @@ fn handle_packet(p: &Packet) -> bool {
     if applied.changed {
         crate::msgs::post_tray();
     }
-    use dbb_win::tray::table::Outcome;
     if let Some(idle) = applied.idle_pid {
         unwatch_process(idle);
     }
     if pid != 0 && matches!(applied.outcome, Outcome::Added | Outcome::Modified) {
         watch_process(pid);
     }
-    matches!(
+    let held = matches!(
         applied.outcome,
         Outcome::Added
             | Outcome::Modified
             | Outcome::Deleted
             | Outcome::Focus
             | Outcome::VersionSet(_)
-    )
+    );
+    (held, applied.outcome)
 }
