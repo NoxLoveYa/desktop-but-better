@@ -20,6 +20,10 @@ use crate::top_bar::tray_row::MAX_INLINE;
 use crate::tray::model::Image;
 use crate::tray::IconView;
 
+/// The tray icons are drawn over the media item, which slides along the row's edge while the row moves: where a fading icon
+/// and the item meet, the icon is on top.
+const Z_ICON: i32 = Z_CONTENT + 1;
+
 /// What `paint` needs of the tray row: the list the frame's icon boxes are of, the hash of the picture each of the window's
 /// image slots holds, and, while the row moves, what is drawn.
 pub(super) struct TrayPaint<'a> {
@@ -132,7 +136,7 @@ pub(super) fn tray_icon_quads(
                 }
                 // White fill: the picture's own colours (the quad's fill tints the texel).
                 QuadSpec {
-                    z: Z_CONTENT,
+                    z: Z_ICON,
                     rect,
                     radius: 0.0,
                     fill: Fill::Solid([1.0; 4]),
@@ -141,7 +145,7 @@ pub(super) fn tray_icon_quads(
                 }
             }
             None => QuadSpec {
-                z: Z_CONTENT,
+                z: Z_ICON,
                 rect,
                 radius: rect.w / 2.0,
                 fill: Fill::Solid([colour[0], colour[1], colour[2], 0.35]),

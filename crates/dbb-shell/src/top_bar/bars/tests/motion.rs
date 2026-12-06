@@ -55,6 +55,8 @@ fn row(n: u32) -> Option<Layout> {
     Some(Layout {
         open: true,
         origin: 400.0,
+        pad: 7.0,
+        base: 385.0,
         slots: (0..n)
             .map(|i| icon(i + 1, 360.0 - (n - 1 - i) as f32 * 32.0))
             .collect(),
@@ -65,6 +67,8 @@ fn shut() -> Option<Layout> {
     Some(Layout {
         open: false,
         origin: 400.0,
+        pad: 7.0,
+        base: 385.0,
         slots: Vec::new(),
     })
 }

@@ -427,8 +427,8 @@ impl BarState {
         }
     }
 
-    /// The item under a point of the window, if the pointer may act on it: while the row moves its icons and the "more"
-    /// item are out of reach ([`live`]).
+    /// The item under a point of the window, if the pointer may act on it: while the row moves its icons, the "more"
+    /// item and the media item that slides with it are out of reach ([`live`]).
     fn item_at(&self, x: i32, y: i32) -> Option<Item> {
         let moving = self.motion.running();
         self.frame

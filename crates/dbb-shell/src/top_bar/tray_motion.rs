@@ -14,7 +14,10 @@
 //!   [`Motion::retarget`] snaps. So does everything while animations are off, and the first layout of a bar.
 //! * A new target while a run is on starts from what is drawn now, so nothing jumps.
 //!
-//! While a run is on the icons are not under the pointer: [`live`] says which items of the bar take it.
+//! * The media item, left of the row, slides with the row's drawn left edge over the same run
+//!   ([`Motion::neighbour_shift`]); nothing else of the bar moves.
+//!
+//! While a run is on the icons and the media item are not under the pointer: [`live`] says which items of the bar take it.
 
 use std::time::Duration;
 
@@ -65,6 +68,10 @@ pub struct Slot {
 pub struct Layout {
     pub open: bool,
     pub origin: f32,
+    /// The padding inside an element's plate, left and right of its picture.
+    pub pad: f32,
+    /// The left edge of the chevron's plate: where the row begins when it has no icon.
+    pub base: f32,
     pub slots: Vec<Slot>,
 }
 
@@ -84,9 +91,12 @@ pub fn layout_of(frame: &Frame, icons: &[IconView]) -> Option<Layout> {
         .map(|(r, v)| slot(Elem::Icon(v.key.clone()), *r))
         .chain(frame.tray_more.map(|r| slot(Elem::More, r)))
         .collect();
+    let plate = frame.area(Item::Tray).unwrap_or(chevron);
     Some(Layout {
         open: frame.tray_open,
         origin: (chevron.left + chevron.right) as f32 / 2.0,
+        pad: (plate.width() - chevron.width()) as f32 / 2.0,
+        base: plate.left as f32,
         slots,
     })
 }
@@ -302,6 +312,33 @@ impl Motion {
     pub fn drawn(&self) -> Option<&Drawn> {
         self.run.as_ref().map(|_| &self.drawn)
     }
+
+    /// How far (pixels, positive to the right) what is laid out left of the row, flush with it, is from where the final
+    /// layout puts it: the row's drawn left edge now minus its left edge in the final layout. At the start of a run that is
+    /// the old edge minus the new one (the neighbours stay where they were), at its end and at rest it is 0.
+    pub fn neighbour_shift(&self) -> f32 {
+        match (&self.layout, &self.run) {
+            (Some(layout), Some(_)) => {
+                left_edge(&self.drawn, layout) - left_edge(&Drawn::rest(layout), layout)
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+/// The left edge of the row as `drawn` shows it: the chevron's plate, or further left where an element's plate reaches. An
+/// element that is not there yet or not there any more takes room by its opacity: its plate is cut from the left by the
+/// share it lacks, so the edge neither jumps when an icon begins to show nor when one is gone, and an icon at the left end
+/// that fades while the others stay in place lets the edge pass over to its neighbour.
+fn left_edge(drawn: &Drawn, layout: &Layout) -> f32 {
+    drawn
+        .items
+        .iter()
+        .map(|s| {
+            let w = s.side + 2.0 * layout.pad;
+            s.pose.cx - w / 2.0 + (1.0 - s.pose.alpha) * w
+        })
+        .fold(layout.base, f32::min)
 }
 
 /// The run from what is `from` to `to`. `toggled`: the row opens or closes.
@@ -406,11 +443,21 @@ fn stagger(rank: usize, n: usize, reverse: bool) -> (f32, f32) {
     (place as f32 * step, ITEM_SPAN)
 }
 
-/// Whether the pointer may act on `item` of the bar: while the row moves its icons and the "more" item are not under it
-/// (the simplest safe rule: nothing is clicked or hovered mid-slide, and a tip does not follow an icon that is moving); the
-/// chevron stays where it is, so a second click on it turns the run back. When the run ends the pointer is looked up again.
+/// Whether the pointer may act on `item` of the bar: while the row moves its icons, the "more" item and the media item, which
+/// slides with the row's edge ([`Motion::neighbour_shift`]), are not under it (the simplest safe rule: nothing is clicked or
+/// hovered mid-slide, and a tip does not follow an item that is moving); the chevron stays where it is, so a second click on
+/// it turns the run back. When the run ends the pointer is looked up again.
 pub fn live(item: Item, moving: bool) -> bool {
-    !(moving && matches!(item, Item::TrayIcon(_) | Item::TrayMore))
+    !(moving
+        && matches!(
+            item,
+            Item::TrayIcon(_)
+                | Item::TrayMore
+                | Item::MediaInfo
+                | Item::MediaPrev
+                | Item::MediaPlay
+                | Item::MediaNext
+        ))
 }
 
 #[cfg(test)]
