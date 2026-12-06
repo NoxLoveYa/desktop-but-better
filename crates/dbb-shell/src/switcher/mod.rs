@@ -46,6 +46,12 @@ pub const WM_APP_SWITCH: u32 = WM_APP + 0x80;
 /// [`Switcher::on_thread_event`]. Never coalesced.
 pub const WM_APP_SWITCH_HOOK: u32 = WM_APP + 0x81;
 
+/// Whether keys may be sent over a fullscreen app (the hook's mask key, the overlay's keys, the dock's): the owner's
+/// `switcher.in_fullscreen`, which counts only while the switcher is on (`switcher.enabled`).
+pub fn keys_allowed(enabled: bool, in_fullscreen: bool) -> bool {
+    enabled && in_fullscreen
+}
+
 /// The switcher's hook thread and the facts that decide it. One per process: the hook's state is process wide.
 pub struct Switcher {
     life: Life,
@@ -93,8 +99,8 @@ impl Switcher {
         }
     }
 
-    /// `switcher.in_fullscreen`: the hook stays over a fullscreen app, and the switcher may send its unassigned key there
-    /// (the mask key, and the keys of [`fgkey`]).
+    /// `switcher.in_fullscreen` as [`keys_allowed`] decided: the hook stays over a fullscreen app, and the switcher may
+    /// send its unassigned key there (the mask key, and the keys of [`fgkey`]).
     pub fn set_in_fullscreen(&mut self, in_fullscreen: bool) {
         hook::set_keys_in_fullscreen(in_fullscreen);
         if self.gate.in_fullscreen != in_fullscreen {

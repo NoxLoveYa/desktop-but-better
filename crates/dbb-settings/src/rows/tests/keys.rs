@@ -337,15 +337,21 @@ fn the_switcher_rows_say_it_is_experimental_and_off_in_fullscreen_games() {
     assert!(on.hint.contains("full-screen games"), "{}", on.hint);
     let full = row_of("switcher.in_fullscreen").unwrap();
     assert!(matches!(full.control, Control::Toggle));
-    assert!(full.hint.contains("full-screen game"), "{}", full.hint);
+    assert!(
+        full.hint.contains("full-screen app (a game)"),
+        "{}",
+        full.hint
+    );
     assert!(full.hint.contains("default"), "{}", full.hint);
     assert!(
-        full.hint.contains("two unassigned key presses (0xE8)"),
+        full.hint
+            .contains("up to three unassigned key presses (0xE8)"),
         "{}",
         full.hint
     );
     assert!(
-        full.hint.contains("a dock click over a game sends one"),
+        full.hint
+            .contains("a dock click or window-list pick over one sends one"),
         "{}",
         full.hint
     );

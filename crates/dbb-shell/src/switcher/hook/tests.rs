@@ -170,6 +170,23 @@ fn the_mask_key_goes_over_a_fullscreen_app_only_when_the_setting_allows_it() {
 }
 
 #[test]
+fn in_fullscreen_with_the_switcher_off_sends_no_key_from_the_hook_the_overlay_or_the_dock() {
+    use crate::switcher::{fgkey, keys_allowed};
+    let off = keys_allowed(false, true);
+    assert!(!off, "in_fullscreen counts only with the switcher on");
+    assert!(keys_allowed(true, true));
+    assert!(!keys_allowed(true, false) && !keys_allowed(false, false));
+    // The hook: no mask key over a fullscreen app.
+    assert!(!settle(opening_verdict(), Some(true), true, off).mask);
+    // The overlay: no pair left, so no mask key for its raise either.
+    assert_eq!(fgkey::keys_left(off, 0), 0);
+    assert!(fgkey::mask_key(fgkey::keys_left(off, 0)).is_none());
+    // The dock click and the window list.
+    assert!(crate::apps::focus::dock_key(off).is_none());
+    assert!(crate::apps::focus::dock_key(keys_allowed(true, true)).is_some());
+}
+
+#[test]
 fn an_open_that_could_not_be_posted_is_not_swallowed_and_sends_no_mask() {
     for (fullscreen, allowed) in [(false, false), (true, false), (true, true)] {
         let out = settle(opening_verdict(), Some(false), fullscreen, allowed);

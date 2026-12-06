@@ -50,6 +50,36 @@ fn a_request_after_start_left_replaces_one_that_still_waited() {
     assert_eq!(g.timeout(), None, "the old request is gone");
 }
 
+#[test]
+fn a_held_activation_replaced_by_a_later_menu_request_never_runs() {
+    #[derive(Debug, PartialEq)]
+    enum Held {
+        Activate,
+        Menu,
+    }
+    let mut g = Gate::default();
+    assert_eq!(g.request(Held::Activate, true), Act::CloseAndWait);
+    // A right click while Start closes: the menu replaces the click's activation, and no second close is posted.
+    assert_eq!(g.request(Held::Menu, true), Act::Wait);
+    assert_eq!(g.foreground(false), Some(Held::Menu));
+    assert_eq!(g.timeout(), None, "the activation is gone, not held twice");
+}
+
+#[test]
+fn a_released_hold_is_queued_for_the_next_turn_once_and_the_latest_wins() {
+    let mut g = Gate::default();
+    let mut q = Queue::default();
+    assert_eq!(g.request("a", true), Act::CloseAndWait);
+    // The foreground handler releases the hold into the queue and runs nothing itself.
+    q.put(g.foreground(false).expect("released"));
+    assert_eq!(q.take(), Some("a"));
+    assert_eq!(q.take(), None, "it runs once");
+    q.put("b");
+    q.put("c");
+    assert_eq!(q.take(), Some("c"));
+    assert_eq!(q.take(), None);
+}
+
 /// `Start is in front` as the dock reads it for a Start host window in the given cloaked state (`top_bar::start_is_front`:
 /// only an open Start counts).
 fn start_in_front(cloaked: bool) -> bool {

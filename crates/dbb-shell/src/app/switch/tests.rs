@@ -58,6 +58,20 @@ fn the_hook_follows_enabled_locked_fullscreen_and_in_fullscreen() {
 }
 
 #[test]
+fn in_fullscreen_reaches_the_hook_only_with_the_switcher_on() {
+    for (enabled, in_fullscreen) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = state();
+        s.set_settings(enabled, in_fullscreen);
+        assert_eq!(
+            gate(&s).in_fullscreen,
+            enabled && in_fullscreen,
+            "enabled {enabled}, in_fullscreen {in_fullscreen}"
+        );
+        s.stop();
+    }
+}
+
+#[test]
 fn a_settings_change_starts_and_stops_the_thread_live() {
     let mut s = state();
     assert!(!s.hook.running());
