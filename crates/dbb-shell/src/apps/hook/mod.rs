@@ -18,9 +18,9 @@ use windows::{
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, EnumWindows, GetAncestor, GetDesktopWindow,
-                GetForegroundWindow, GetWindowLongPtrW, PostMessageW, RegisterClassExW, GA_PARENT,
-                GA_ROOTOWNER, GWL_EXSTYLE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                GetWindowLongPtrW, PostMessageW, RegisterClassExW, GA_PARENT, GA_ROOTOWNER,
+                GWL_EXSTYLE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_POPUP,
             },
         },
     },
@@ -29,7 +29,6 @@ mod tracker;
 
 pub use tracker::Tracker;
 
-use super::pending;
 use super::Hwnd;
 
 const CLASS_NAME: PCWSTR = w!("DesktopButBetter.ShellHook");
@@ -273,19 +272,12 @@ pub(super) fn last_input_tick() -> Option<u32> {
         .then_some(info.dwTime)
 }
 
-/// Brings a window of a launched app to the front. The plain call first (we may have just had the user's input).
-/// When that is refused, the fallback the popups use (share the foreground thread's input state for that one call) is
-/// only for the case that the click is still the last input: if the user typed or moved the mouse elsewhere since
-/// `click` (a `GetTickCount` value), pulling the app in front of what they work in would steal the focus, and Windows
-/// is left to flash the app's taskbar button instead.
+/// Brings a window of a launched app to the front by the shared activation ([`super::focus`]). The fallback that shares
+/// the foreground thread's input state is only for the case that the click is still the last input: if the user typed or
+/// moved the mouse elsewhere since `click` (a `GetTickCount` value), pulling the app in front of what they work in would
+/// steal the focus, and Windows is left to flash the app's taskbar button instead.
 fn bring_forward(h: Hwnd, click: u32) {
-    let hwnd = HWND(h as *mut _);
-    // SAFETY: a plain call.
-    if unsafe { GetForegroundWindow() } == hwnd {
-        return;
-    }
-    let attach = last_input_tick().is_some_and(|last| !pending::input_after_click(last, click));
-    crate::glass_window::raise_foreground(hwnd, attach);
+    super::focus::bring_to_front(h, super::focus::Entitlement::Click { at: click });
 }
 
 fn create_hook_window() -> Result<HWND, String> {

@@ -1,22 +1,20 @@
-//! Launching and activating apps (docs/shell-design.md 6.1, W6a). The dock's left-click rules are a pure function
-//! ([`click_action`]); the calls into other processes are asynchronous: `ShellExecuteExW` runs on a short-lived thread
+//! Launching and activating apps (docs/shell-design.md 6.1, W6a). What a click does is decided by [`super::click`]; this
+//! module performs it. The calls into other processes are asynchronous: `ShellExecuteExW` runs on a short-lived thread
 //! of its own (a slow shortcut or a network share never stalls the UI), windows are restored and minimised with
-//! `ShowWindowAsync`, and `SetForegroundWindow` does not wait for the target.
+//! `ShowWindowAsync`, and `SetForegroundWindow` does not wait for the target ([`super::focus`]).
 
 use windows::{
-    core::PCWSTR,
+    core::{w, PCWSTR},
     Win32::{
-        Foundation::HWND,
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
-            WindowsAndMessaging::{
-                AllowSetForegroundWindow, GetForegroundWindow, GetMessageTime, IsHungAppWindow,
-                IsIconic, ShowWindowAsync, ASFW_ANY, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-            },
+            WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL},
         },
     },
 };
+
+use super::{click::ClickAction, focus};
 
 /// Prefix of the parsing name of an app in the "Applications" virtual folder (`shell:AppsFolder\<AUMID>`).
 const APPS_FOLDER: &str = "shell:AppsFolder\\";
@@ -92,6 +90,11 @@ impl Target {
         }
     }
 
+    /// Whether the target has a file path (an elevated start needs one: an AUMID alone cannot be started with `runas`).
+    pub fn has_path(&self) -> bool {
+        non_empty(&self.path).is_some()
+    }
+
     /// The ways to reach the target, best first: the AUMID in the apps folder, then the path with its arguments.
     pub fn attempts(&self) -> Vec<Attempt> {
         let mut v = Vec::new();
@@ -101,153 +104,50 @@ impl Target {
                 args: None,
             });
         }
-        if let Some(p) = non_empty(&self.path) {
-            v.push(Attempt {
-                file: p.to_string(),
-                args: non_empty(&self.args).map(str::to_string),
-            });
-        }
+        v.extend(self.path_attempt());
         v
     }
-}
 
-/// A window of an app as the click rules see it. `hwnd` is the raw window handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AppWindow {
-    pub hwnd: isize,
-    pub minimized: bool,
-}
-
-impl From<&super::WindowInfo> for AppWindow {
-    fn from(w: &super::WindowInfo) -> Self {
-        Self {
-            hwnd: w.hwnd,
-            minimized: w.minimized,
-        }
+    fn path_attempt(&self) -> Option<Attempt> {
+        non_empty(&self.path).map(|p| Attempt {
+            file: p.to_string(),
+            args: non_empty(&self.args).map(str::to_string),
+        })
     }
 }
 
-impl AppWindow {
-    /// Reads the minimised state of a window now (`IsIconic` does not wait for the window's thread).
-    pub fn probe(hwnd: isize) -> Self {
-        // SAFETY: a plain call; a window that is gone gives false.
-        let minimized = unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool();
-        Self { hwnd, minimized }
-    }
-}
-
-/// What a left click on a dock icon does (6.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClickAction {
-    /// Not running: start the target.
-    Launch,
-    /// Already starting, nothing to activate yet: a second click does nothing.
-    Ignore,
-    /// Bring a window forward, restoring it first when it is minimised.
-    Activate { hwnd: isize, restore: bool },
-    /// The app is in front: minimise all its windows that are not minimised yet.
-    MinimizeAll(Vec<isize>),
-}
-
-/// Left-click rules. `windows` are the app's windows, most recently active first; `foreground` = the app owns the
-/// foreground window; `starting` = a launch is under way (its first window has not appeared).
-pub fn click_action(windows: &[AppWindow], foreground: bool, starting: bool) -> ClickAction {
-    let Some(first) = windows.first() else {
-        return if starting {
-            ClickAction::Ignore
-        } else {
-            ClickAction::Launch
-        };
-    };
-    if foreground {
-        let open: Vec<isize> = windows
-            .iter()
-            .filter(|w| !w.minimized)
-            .map(|w| w.hwnd)
-            .collect();
-        if !open.is_empty() {
-            return ClickAction::MinimizeAll(open);
-        }
-    }
-    ClickAction::Activate {
-        hwnd: first.hwnd,
-        restore: first.minimized,
-    }
-}
-
-/// What bringing a window to the front takes, decided from the state at the click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RaisePlan {
-    /// Restore it first (it is minimised; only then: `SW_RESTORE` would un-maximise a maximised window).
-    pub restore: bool,
-    /// The fallback may borrow the foreground thread's input state ([`crate::glass_window::raise_foreground`]).
-    pub attach: bool,
-}
-
-/// Pure decision of [`activate`]. `None`: nothing to do (the window is in front already and not minimised: the click
-/// rules chose to activate it anyway, for example after a stale probe). `click_is_last_input`: the user gave no input
-/// since the click, so it still entitles us to the foreground; with other input since, Windows is left to flash the
-/// taskbar button instead of pulling the app in front of what the user types in. `target_hung`: a hung window never
-/// reads its queue, so no attachment (the foreground window's hang is checked at the call, where it is known).
-pub fn raise_plan(
-    minimized: bool,
-    already_front: bool,
-    click_is_last_input: bool,
-    target_hung: bool,
-) -> Option<RaisePlan> {
-    if already_front && !minimized {
-        return None;
-    }
-    Some(RaisePlan {
-        restore: minimized,
-        attach: click_is_last_input && !target_hung,
-    })
-}
-
-/// Brings a window of another app to the front on the monitor it is on (it is never moved): restores it when
-/// `restore` (minimised), then raises it. Call it on the UI thread while handling the user's click: our input
-/// windows are `WS_EX_NOACTIVATE`, so the process is never the foreground one, and a bare `SetForegroundWindow`
-/// later only flashes the taskbar button. The click is the last input then, which is what Windows asks for.
-pub fn activate(hwnd: isize, restore: bool) {
-    let h = HWND(hwnd as *mut _);
-    // SAFETY: plain calls with a handle by value (it may be stale: the calls then fail or answer false), and a read of
-    // the time of the message being handled.
-    let (front, hung, click) = unsafe {
-        (
-            GetForegroundWindow(),
-            IsHungAppWindow(h).as_bool(),
-            GetMessageTime() as u32,
-        )
-    };
-    let click_is_last_input = super::hook::last_input_tick()
-        .is_some_and(|last| !super::pending::input_after_click(last, click));
-    let Some(plan) = raise_plan(restore, front == h, click_is_last_input, hung) else {
-        return;
-    };
-    if plan.restore {
-        // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window.
-        let _ = unsafe { ShowWindowAsync(h, SW_RESTORE) };
-    }
-    crate::glass_window::raise_foreground(h, plan.attach);
+/// Brings a window of another app to the front (restoring it when minimised) as the answer to the user's input being
+/// handled now: the shared activation of [`focus::bring_to_front`] with the click as the entitlement. Call it on the UI
+/// thread inside the input's handler (our input windows are `WS_EX_NOACTIVATE`, so the process is never the foreground
+/// one; the click is the last input, which is what Windows asks for). `restore` is the caller's view of the window and
+/// is not trusted: the window is probed now.
+pub fn activate(hwnd: super::Hwnd, _restore: bool) {
+    focus::bring_to_front(hwnd, focus::Entitlement::click_now());
 }
 
 /// Minimises windows, each asynchronously.
-pub fn minimize_all(hwnds: &[isize]) {
+pub fn minimize_all(hwnds: &[super::Hwnd]) {
     for &hwnd in hwnds {
-        // SAFETY: a plain asynchronous call on a handle that may be stale.
-        let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_MINIMIZE) };
+        focus::minimize(hwnd);
     }
 }
 
 /// Starts the target on a thread of its own. `done` runs on that thread with the outcome (post a message from it;
 /// never touch UI state): `Ok` as soon as the shell accepted the launch, `Err` with the last failure otherwise.
 pub fn launch(target: Target, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    spawn(target, false, done);
+}
+
+/// As [`launch`], as administrator: the `runas` verb on the target's path (the UAC prompt belongs to the shell). A
+/// cancelled prompt is an `Err`.
+pub fn launch_elevated(target: Target, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    spawn(target, true, done);
+}
+
+fn spawn(target: Target, elevated: bool, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("dbb-launch".into())
-        .spawn({
-            let target = target.clone();
-            move || done(launch_blocking(&target))
-        });
+        .spawn(move || done(launch_blocking(&target, elevated)));
     if let Err(e) = spawned {
         log::error!("launch thread: {e}");
     }
@@ -264,8 +164,8 @@ pub fn allow_foreground() {
     }
 }
 
-/// Performs a click action. `Launch` starts `target` through [`launch`] and brings its first window forward
-/// ([`super::pending`]); the other actions ignore `done`.
+/// Performs a click action. `Launch` and `LaunchElevated` start `target` through [`launch`] and bring its first window
+/// forward ([`super::pending`]); `OpenList` is the dock's and does nothing here; the others ignore `done`.
 pub fn run(
     action: &ClickAction,
     target: &Target,
@@ -277,14 +177,29 @@ pub fn run(
             super::pending::note_click(target.app_ids());
             launch(target.clone(), done);
         }
-        ClickAction::Ignore => {}
+        ClickAction::LaunchElevated => {
+            allow_foreground();
+            super::pending::note_click(target.app_ids());
+            launch_elevated(target.clone(), done);
+        }
+        ClickAction::Ignore | ClickAction::OpenList { .. } => {}
         ClickAction::Activate { hwnd, restore } => activate(*hwnd, *restore),
+        ClickAction::Minimize(hwnd) => focus::minimize(*hwnd),
         ClickAction::MinimizeAll(hwnds) => minimize_all(hwnds),
     }
 }
 
-fn launch_blocking(target: &Target) -> Result<(), String> {
-    let attempts = target.attempts();
+/// The ways to start the target; an elevated start goes through the path only (`runas` has no AppsFolder verb).
+fn attempts_for(target: &Target, elevated: bool) -> Vec<Attempt> {
+    if elevated {
+        target.path_attempt().into_iter().collect()
+    } else {
+        target.attempts()
+    }
+}
+
+fn launch_blocking(target: &Target, elevated: bool) -> Result<(), String> {
+    let attempts = attempts_for(target, elevated);
     if attempts.is_empty() {
         return Err("the target has neither an AUMID nor a path".into());
     }
@@ -293,7 +208,7 @@ fn launch_blocking(target: &Target) -> Result<(), String> {
     let mut last = String::new();
     let mut result = Err(String::new());
     for a in &attempts {
-        match shell_execute(a) {
+        match shell_execute(a, elevated) {
             Ok(()) => {
                 result = Ok(());
                 break;
@@ -308,7 +223,7 @@ fn launch_blocking(target: &Target) -> Result<(), String> {
     result.map_err(|_| last)
 }
 
-fn shell_execute(a: &Attempt) -> windows::core::Result<()> {
+fn shell_execute(a: &Attempt, elevated: bool) -> windows::core::Result<()> {
     let file: Vec<u16> = a.file.encode_utf16().chain(Some(0)).collect();
     let args: Option<Vec<u16>> = a
         .args
@@ -318,6 +233,11 @@ fn shell_execute(a: &Attempt) -> windows::core::Result<()> {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: this thread ends right after the call, so the shell must not hand the work to another thread.
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: if elevated {
+            w!("runas")
+        } else {
+            PCWSTR::null()
+        },
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
         nShow: SW_SHOWNORMAL.0,

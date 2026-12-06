@@ -7,6 +7,8 @@
 //!   when there is something to process (no polling; the only timer is the caller's one-shot for
 //!   [`hook::Tracker::next_timeout_ms`]).
 //! - [`identity`] says which app a window belongs to (AUMID, else image path) and reads the facts of a window.
+//! - [`click`] is the decision table of a click on a dock icon (pure); [`focus`] is the one routine that brings a
+//!   window to the front (docs/window-switching.md 2.3, 2.5); [`launch`] performs the actions.
 //!
 //! Wiring (done by the package that owns `app.rs`): `Tracker::start(app_hwnd, WM_APP_APPS)`, on that message call
 //! `Tracker::process()` and redraw what the returned [`Delta`] names; on `TaskbarCreated` call
@@ -16,6 +18,8 @@
 // Nothing outside this module consumes the model until the dock and the top bar are wired (W7a, W7b).
 #![allow(dead_code)]
 
+pub mod click;
+pub mod focus;
 pub mod hook;
 pub mod icons;
 pub mod identity;
@@ -135,6 +139,19 @@ pub struct WindowInfo {
     pub attention: bool,
     /// The system's foreground window.
     pub foreground: bool,
+    /// A sequence number given when the window was first seen, kept across updates: windows of one app sorted by it
+    /// are in the order they opened (Ctrl+click on the dock icon cycles in it).
+    pub opened: u64,
+}
+
+/// One window of the switcher list (`Model::switch_list`): any tracked window, with the app it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchEntry {
+    pub hwnd: Hwnd,
+    pub app: AppId,
+    pub title: String,
+    pub monitor: String,
+    pub minimized: bool,
 }
 
 /// A running (or starting) app, as the dock shows it.

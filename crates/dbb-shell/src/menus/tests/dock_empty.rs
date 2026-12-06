@@ -217,6 +217,7 @@ fn app_refs_put_the_asked_window_first_and_keep_minimised_state() {
                 minimized: false,
                 attention: false,
                 foreground: true,
+                opened: 1,
             },
             crate::apps::WindowInfo {
                 hwnd: 2,
@@ -225,6 +226,7 @@ fn app_refs_put_the_asked_window_first_and_keep_minimised_state() {
                 minimized: true,
                 attention: false,
                 foreground: false,
+                opened: 0,
             },
         ],
         foreground: true,

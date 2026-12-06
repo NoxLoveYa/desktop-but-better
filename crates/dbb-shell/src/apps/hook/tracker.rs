@@ -151,6 +151,11 @@ impl Tracker {
         &self.model
     }
 
+    /// Every tracked window, most recently active first (the switcher's list).
+    pub fn switch_list(&self) -> Vec<super::super::SwitchEntry> {
+        self.model.switch_list()
+    }
+
     fn now(&self) -> Ms {
         self.started.elapsed().as_millis() as Ms
     }
