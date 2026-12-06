@@ -1,0 +1,296 @@
+//! The window procedure of the app window: one helper per group of messages, tried in the order of the arms.
+
+use std::sync::atomic::Ordering;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, KillTimer, WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+};
+
+use crate::appbar::{self, ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use crate::dock::wm as dock_wm;
+use crate::msgs::{self, *};
+use crate::reentry::Tag;
+use crate::refraction_triggers;
+use crate::top_bar;
+
+use super::{
+    arm_relayout, is_intl_change, post_clock, post_wallpaper_changed, wake_app, with_app, Quit,
+    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
+    TASKBAR_CREATED,
+};
+
+pub(super) unsafe extern "system" fn app_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    if msg == WM_TIMER {
+        crate::trace::count("timer", wp.0 as u32);
+    } else {
+        crate::trace::count("msg", msg);
+    }
+    let tag = Tag(msg, if msg == WM_TIMER { wp.0 } else { 0 });
+    if let Some(result) = os_message(hwnd, msg, wp, lp) {
+        return result;
+    }
+    if let Some(result) = app_message(msg, wp, lp, tag) {
+        return result;
+    }
+    if let Some(result) = power_message(hwnd, msg, wp, lp, tag) {
+        return result;
+    }
+    if let Some(result) = timer_message(hwnd, msg, wp, lp, tag) {
+        return result;
+    }
+    if let Some(result) = routed_message(msg, wp, lp, tag) {
+        return result;
+    }
+    if let Some(result) = session_message(msg, wp) {
+        return result;
+    }
+    // SAFETY: forwarding the message this procedure was called with.
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Display, setting, time and app bar messages.
+fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let result = match msg {
+        WM_DISPLAYCHANGE => {
+            msgs::post_monitors();
+            crate::glass_window::display_changed();
+            // The layer under the strips may look different now (resolution, arrangement): read it again.
+            post_wallpaper_changed();
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            if wp.0 == SPI_SETWORKAREA {
+                arm_relayout(hwnd, RELAYOUT_QUIET_MS);
+            } else if wp.0 == SPI_SETHIGHCONTRAST {
+                msgs::post_system();
+            } else if wp.0 == SPI_SETDESKWALLPAPER {
+                // Another picture (or slideshow step): the top bars read what is under their strips again.
+                post_wallpaper_changed();
+            } else if is_intl_change(lp) {
+                // The user's date and time formats changed: the clock text is made again.
+                post_clock();
+            }
+            LRESULT(0)
+        }
+        // The system time or time zone changed (sent, so only a post is safe here).
+        WM_TIMECHANGE => {
+            post_clock();
+            crate::popover::post_time_changed();
+            LRESULT(0)
+        }
+        WM_APP_APPBAR => {
+            match msgs::decode_appbar(wp.0) {
+                (ABN_POSCHANGED, _) => arm_relayout(hwnd, RELAYOUT_QUIET_MS),
+                (ABN_FULLSCREENAPP, _) => msgs::post_fullscreen(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// The `WM_APP_*` posts from our own threads and windows.
+fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
+    let result = match msg {
+        WM_APP_WAKE => wake_app(),
+        WM_APP_MONITORS => with_app(tag, |a| a.on_monitors()),
+        WM_APP_FULLSCREEN => with_app(tag, |a| a.on_fullscreen()),
+        msgs::WM_APP_FOREGROUND => with_app(tag, |a| a.on_foreground()),
+        WM_APP_TASKBAR => with_app(tag, |a| a.on_taskbar_created()),
+        msgs::WM_APP_EXPLORER_ANSWERED => {
+            let generation = wp.0 as u64;
+            with_app(tag, move |a| a.on_explorer_answered(generation))
+        }
+        WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
+        // A refraction source has a frame, or its capture closed.
+        WM_APP_BACKDROP => with_app(tag, |a| a.on_backdrop()),
+        WM_APP_RETRY_REFRACTION => with_app(tag, |a| a.retry_refraction()),
+        // The volume, mute or output devices changed (`dbb_win::audio`'s worker).
+        msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
+        // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
+        msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
+        // A tray icon came, went or changed (the tray host's thread posts it).
+        msgs::WM_APP_TRAY => with_app(tag, |a| a.on_tray()),
+        // The tray host's thread made its window or ended (`wParam` = its generation, `lParam` = which).
+        msgs::WM_APP_TRAY_HOST => {
+            let (gen, event) = (wp.0 as u64, lp.0 as u32);
+            with_app(tag, move |a| a.on_tray_host(gen, event))
+        }
+        // The effective power mode changed (`dbb_win::power`'s callback).
+        msgs::WM_APP_BATTERY => with_app(tag, |a| {
+            msgs::take_battery();
+            a.on_battery();
+        }),
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// Power broadcasts and session changes.
+fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
+    let result = match msg {
+        // Energy saver changed: the glass reads the system again (`Env::read`), and so does the battery item. The battery
+        // level and the power source (registered while the item is on) and the power status only move the battery item.
+        refraction_triggers::WM_POWERBROADCAST => {
+            if wp.0 == refraction_triggers::PBT_POWERSETTINGCHANGE {
+                // SAFETY: `lp` is the `lParam` of this very message.
+                if let Some(on) = unsafe { refraction_triggers::energy_saver_of(lp.0) } {
+                    with_app(tag, move |a| {
+                        a.on_energy_saver(on);
+                        a.on_battery();
+                    });
+                // SAFETY: as above.
+                } else if unsafe { refraction_triggers::battery_setting_of(lp.0) } {
+                    with_app(tag, |a| a.on_battery());
+                }
+            } else if wp.0 == refraction_triggers::PBT_APMPOWERSTATUSCHANGE {
+                with_app(tag, |a| a.on_battery());
+            } else if let Some(resumed) = refraction_triggers::sleep_change(wp.0) {
+                // The GPU warm-up's deadlines do not count the time asleep; the battery may have drained or been plugged.
+                with_app(tag, move |a| {
+                    a.on_power_change(resumed);
+                    if resumed {
+                        a.on_battery();
+                    }
+                });
+            }
+            // SAFETY: forwarding the message this procedure was called with (the default result is TRUE).
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        // Unlock, console or remote connect: a refraction source that failed tries again.
+        refraction_triggers::WM_WTSSESSION_CHANGE => {
+            if refraction_triggers::is_retry_event(wp.0) {
+                msgs::post_retry_refraction();
+                // An animated wallpaper has moved on while locked, and a capture that failed there is tried again.
+                post_wallpaper_changed();
+            }
+            LRESULT(0)
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// The first layout, the cursor, quit, reveal, the one-shot timers and the names worker.
+fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
+    let result = match msg {
+        // One step of the first layout: when it is slow the log names where the time went (`trace::end_steps`).
+        WM_APP_BOOT => with_app(tag, |a| {
+            crate::trace::begin_steps();
+            a.on_boot();
+            crate::trace::step("boot rest");
+            crate::trace::end_steps(|| "boot step".to_string());
+        }),
+        WM_APP_CURSOR => with_app(tag, |a| a.on_cursor_check()),
+        WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
+        WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
+        WM_TIMER if wp.0 == TIMER_WARM_DEADLINE => with_app(tag, |a| a.on_warm_deadline()),
+        WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
+        WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
+        WM_APP_REVEAL => {
+            let point = msgs::decode_reveal(wp.0, lp.0);
+            with_app(tag, move |a| a.reveal_taskbar(point))
+        }
+        WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| {
+            crate::trace::begin_steps();
+            a.on_relayout_timer();
+            crate::trace::step("relayout rest");
+            crate::trace::end_steps(|| "relayout".to_string());
+        }),
+        // The work area after the first direct app bar call: reads the OS only, no app state.
+        WM_TIMER if wp.0 == msgs::TIMER_WORK_AREA => {
+            // SAFETY: our own window and timer id.
+            let _ = unsafe { KillTimer(Some(hwnd), msgs::TIMER_WORK_AREA) };
+            appbar::check_work_area_reserved();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
+        WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => {
+            with_app(tag, |a| a.on_foreground_settle_timer())
+        }
+        // A dock menu waited for Start to leave the foreground and the wait ran out: it opens anyway.
+        WM_TIMER if wp.0 == TIMER_MENU_START => with_app(tag, |_| crate::dock::menus::on_timer()),
+        WM_TIMER if wp.0 == TIMER_RUN_END => with_app(tag, |a| {
+            log::info!("--run-secs elapsed: quitting");
+            // SAFETY: our own window and timer id.
+            let _ = unsafe { KillTimer(Some(a.hwnd), TIMER_RUN_END) };
+            a.quit(Quit::All);
+        }),
+        // The names worker resolved the name of an app that became the front: the bars draw it.
+        top_bar::names::WM_APP_NAMES => with_app(tag, |a| {
+            if a.top.take_names() {
+                a.sync_fronts();
+            }
+        }),
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// The messages routed to a component: top bars, input, dock, hot key, menus and popovers.
+fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
+    let result = match msg {
+        // The top bar's clock timer, time and locale changes, Start check (W7b).
+        m if top_bar::owns_message(m, wp.0) => {
+            let wp = wp.0;
+            with_app(tag, move |a| {
+                a.top.on_message(m, wp, &mut a.top_bars, &a.settings)
+            })
+        }
+        // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').
+        m if m == crate::dock::wm::INPUT => with_app(tag, move |a| a.on_input(wp.0, lp.0)),
+        // The dock (W7a): frames, window tracker, icons, launches, the end of a `starting` state, `TaskbarCreated`.
+        WM_TIMER if wp.0 == dock_wm::TIMER_STARTING => with_app(tag, move |a| {
+            a.dock_message(dock_wm::TIMER, wp, lp);
+        }),
+        // The leave timer of an auto-hiding dock.
+        WM_TIMER if wp.0 == dock_wm::TIMER_AUTOHIDE => with_app(tag, move |a| {
+            a.dock_message(dock_wm::AUTOHIDE, wp, lp);
+        }),
+        m if dock_wm::owns(m) => with_app(tag, move |a| {
+            a.dock_message(m, wp, lp);
+        }),
+        // Esc during a drag of a pinned icon (the hot key exists only then).
+        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC => with_app(tag, |a| {
+            a.dock_ui.cancel_drag(&mut a.docks);
+            a.sync_follow_after_slide();
+        }),
+        // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
+        crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
+        crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
+        // The calendar and About popovers (W12): a request from the clock click or the dbb menu's About row.
+        crate::popover::WM_APP_POPOVER_OPEN => with_app(tag, |a| a.on_popover_open()),
+        // The system time changed: an open calendar reads today again (the popup host is not part of `App`).
+        crate::popover::WM_APP_POPOVER_TIME => with_app(tag, |_| crate::popup::time_changed()),
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// Logoff and `TaskbarCreated`.
+fn session_message(msg: u32, wp: WPARAM) -> Option<LRESULT> {
+    let result = match msg {
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                let bars = REGISTERED.lock().map(|r| r.clone()).unwrap_or_default();
+                appbar::remove_all_bounded(bars, END_SESSION_WAIT_MS);
+            }
+            LRESULT(0)
+        }
+        m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
+            msgs::post_taskbar_created();
+            LRESULT(0)
+        }
+        _ => return None,
+    };
+    Some(result)
+}

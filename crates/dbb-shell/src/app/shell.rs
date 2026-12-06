@@ -1,0 +1,339 @@
+//! Reactions to the system: monitors, explorer, fullscreen, foreground, theme and settings changes.
+
+use dbb_win::comp::SystemWatch;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
+use crate::appbar;
+use crate::apps::Tracker;
+use crate::bar::render;
+use crate::bar::window::Kind;
+use crate::dock::dodge;
+use crate::dock::wm as dock_wm;
+use crate::fullscreen::{self, Step, RESTORE_DELAY_MS};
+use crate::monitors;
+use crate::msgs::{self, *};
+use crate::settings_watch;
+use crate::top_bar;
+
+use super::{arm_relayout, App, Quit};
+
+impl App {
+    pub(super) fn on_monitors(&mut self) {
+        msgs::take_monitors();
+        let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
+        let changes = monitors::diff(&self.monitors, &new);
+        self.monitors = new;
+        if changes.is_empty() {
+            return;
+        }
+        log::info!("monitors changed: {changes:?}");
+        let set: Vec<&str> = self.monitors.iter().map(|m| m.device.as_str()).collect();
+        self.fullscreen.retain(|d, _| set.contains(&d.as_str()));
+        self.reconcile();
+        self.restart_watchers();
+        self.on_fullscreen();
+        self.on_foreground();
+        // Pinned popovers: closed with their monitor, laid out again for a new scale or arrangement.
+        self.refresh_pinned();
+        // A display change is a retry trigger for a refraction source that failed.
+        self.retry_refraction();
+    }
+
+    pub(super) fn on_relayout_timer(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_RELAYOUT) };
+        self.layout_all();
+    }
+
+    /// Explorer handled the probe sent after the retries ran out: it answers again, so the bars are laid out. Posted by the
+    /// probe's callback, so this runs on a turn of the loop, never inside that callback.
+    pub(super) fn on_explorer_answered(&mut self, generation: u64) {
+        if self.relayout.answered(generation) {
+            log::info!("explorer answers again: laying the bars out");
+            arm_relayout(self.hwnd, RELAYOUT_QUIET_MS);
+        }
+    }
+
+    /// `TaskbarCreated`. Explorer restarted: it forgot every app bar, so `ABM_NEW` again for all of them, then the same
+    /// strips. Any other sender (a rebroadcast, a DPI change): explorer is the same window and process, the registrations
+    /// stand and only `SETPOS` is sent again.
+    pub(super) fn on_taskbar_created(&mut self) {
+        let explorer = appbar::explorer_id();
+        log::info!("TaskbarCreated: explorer is {explorer:?}; the bars register again unless it is the one they registered with");
+        self.relayout.restart(); // a new explorer: the retries start from the short wait again, an old probe is forgotten
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            bar.appbar.taskbar_created(explorer);
+        }
+        self.dock_message(dock_wm::TASKBAR, WPARAM(0), LPARAM(0));
+        self.layout_all();
+    }
+
+    pub(super) fn on_fullscreen(&mut self) {
+        msgs::take_fullscreen();
+        self.judge_fullscreen();
+        self.apply_z_order();
+        self.update_follow();
+    }
+
+    /// Judges every monitor again by its front window (`fullscreen::evaluate`) and moves its state. `true`: a monitor got a
+    /// fullscreen app (its bars must drop out of topmost; a monitor that lost one waits for the restore timer).
+    fn judge_fullscreen(&mut self) -> bool {
+        let reading = self.read_windows();
+        self.judge_fullscreen_with(&reading)
+    }
+
+    /// The foreground window and the front window of each monitor, read once (a handful of calls) for whoever needs them.
+    fn read_windows(&self) -> fullscreen::Reading {
+        fullscreen::Reading::read(&self.monitors, self.apps.as_ref().map(Tracker::model))
+    }
+
+    /// [`App::judge_fullscreen`] on a reading made by the caller.
+    fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
+        let now = reading.judge(&self.monitors);
+        let (mut start_timer, mut hide) = (false, false);
+        for (m, now) in self.monitors.iter().zip(now) {
+            let state = self.fullscreen.entry(m.device.clone()).or_default();
+            match state.observe(now) {
+                Step::Hide => {
+                    log::info!("fullscreen app on {}: bars drop out of topmost", m.device);
+                    hide = true;
+                }
+                Step::StartRestore => start_timer = true,
+                _ => {}
+            }
+        }
+        if start_timer {
+            // SAFETY: our own window and timer id.
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_FULLSCREEN_RESTORE,
+                    RESTORE_DELAY_MS,
+                    None,
+                )
+            };
+        }
+        hide
+    }
+
+    /// The foreground window changed, moved, hid or showed (the fullscreen watcher's hooks), the window model changed (a
+    /// window came, went, was minimised or moved to another monitor), or the docks or monitors changed: the auto-hiding
+    /// docks judge whether the front window of their monitor covers them (`dock::dodge`), and every monitor is judged for a
+    /// fullscreen app again by its own front window (`fullscreen::judge`): a game that was behind the focus when it ended or
+    /// was minimised is noticed here, the foreground hooks never hear of it.
+    pub(super) fn on_foreground(&mut self) {
+        msgs::take_foreground();
+        // One read of the windows for both rules.
+        let reading = self.read_windows();
+        if self.judge_fullscreen_with(&reading) {
+            self.apply_z_order();
+            self.update_follow();
+        }
+        self.sync_start_open();
+        self.read_foreground(&reading);
+        // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
+        // only by those messages.
+        if msgs::take_foreground_settle() {
+            // SAFETY: our own window and timer id; setting it again restarts it.
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_FOREGROUND_SETTLE,
+                    FOREGROUND_SETTLE_MS,
+                    None,
+                )
+            };
+        }
+    }
+
+    /// Start opened or closed (the foreground window is or was its host): the hover labels of the docks hide and come back,
+    /// and a dock menu that waited for Start to close opens (`dock::start_gate`). One read per foreground event.
+    fn sync_start_open(&mut self) {
+        let open = top_bar::start_is_front();
+        crate::dock::menus::on_foreground(open);
+        if crate::dock::start_gate::set_start_open(open) != open {
+            self.dock_ui.start_changed(&mut self.docks, !open, open);
+        }
+    }
+
+    /// The second read of [`App::on_foreground`].
+    pub(super) fn on_foreground_settle_timer(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOREGROUND_SETTLE) };
+        if !self.docks.is_empty() {
+            let reading = self.read_windows();
+            self.read_foreground(&reading);
+        }
+    }
+
+    /// Hands the docks the front windows of `reading`.
+    fn read_foreground(&mut self, reading: &fullscreen::Reading) {
+        // Read in every mode, not only `autohide`: a dock switched into it later finds the answer in the cache.
+        if !self.docks.is_empty() {
+            if self.apps.is_none() {
+                // Without the tracker there is no front window for a monitor the focus is not on: a dock there is judged
+                // by the foreground window alone. Said once, not at every read.
+                static NO_TRACKER: std::sync::Once = std::sync::Once::new();
+                NO_TRACKER.call_once(|| log::warn!("dock cover: no window tracker; only the foreground window decides when a dock hides"));
+            }
+            self.dock_ui
+                .set_front(&mut self.docks, dodge::read(reading.behind(&self.monitors)));
+        }
+    }
+
+    pub(super) fn on_restore_timer(&mut self) {
+        // SAFETY: our own window and timer id.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE) };
+        let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        for (m, now) in self.monitors.iter().zip(now) {
+            if let Some(state) = self.fullscreen.get_mut(&m.device) {
+                if state.restore_due(now) == Step::Restore {
+                    log::info!("fullscreen app left {}: bars topmost again", m.device);
+                }
+            }
+        }
+        self.apply_z_order();
+        self.update_follow();
+    }
+
+    pub(super) fn on_system(&mut self) {
+        use crate::glass_window::WarmFailure;
+        // A warm-up that failed is started again once; the second failure ends the UI (never a device made on this thread).
+        match crate::glass_window::settle_warm_failure() {
+            WarmFailure::None => {}
+            WarmFailure::Retried => {
+                self.warm_slow_seen = false;
+                // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
+                unsafe {
+                    SetTimer(
+                        Some(self.hwnd),
+                        TIMER_WARM_DEADLINE,
+                        crate::glass_window::WARM_SLOW_MS,
+                        None,
+                    )
+                };
+            }
+            WarmFailure::Failed => {
+                // SAFETY: our own window and timer id.
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+                self.quit(Quit::Fatal);
+                return;
+            }
+        }
+        self.glass_env = render::Env::read(
+            self._system.as_ref().map(SystemWatch::snapshot),
+            self.energy_saver,
+        );
+        log::debug!(
+            "system settings: {:?}; device lost: {}",
+            self.glass_env,
+            crate::glass_window::device_lost()
+        );
+        if !crate::glass_window::warming() {
+            // SAFETY: our own window and timer id; killing a timer that is not set fails, which is fine.
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
+        }
+        let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
+        // The environment first (transparency, high contrast, energy saver may end refraction), then each bar's refresh,
+        // which also retries a source that failed.
+        self.sync_refraction();
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            let look = if bar.kind() == Kind::TopBar {
+                top_look
+            } else {
+                dock_look
+            };
+            let what =
+                crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
+            crate::trace::timed(&what, || bar.apply_system(look));
+        }
+        // The text and plate colours follow the scheme.
+        crate::trace::timed("top.refresh", || {
+            self.top.refresh(&mut self.top_bars, &self.settings)
+        });
+        crate::trace::timed("dock on_look", || self.dock_ui.on_look(&mut self.docks));
+        self.sync_animations();
+        // A system change (theme, transparency, high contrast) reaches an open popup too.
+        self.sync_popup_look();
+        // High contrast on or off, or another theme: the popovers read its colours when they were built, so a pinned one
+        // (it outlives the change) is made again if they differ. Nothing is done when no popover is pinned.
+        self.refresh_pinned();
+        // The end of the GPU warm-up lands here too: a popup opened meanwhile draws its overlay now.
+        crate::popup::redraw();
+        self.report_ready();
+        self.open_boot_popover();
+    }
+
+    /// The settings folder changed: re-read the file and apply the difference (7.1).
+    pub(super) fn on_settings_signal(&mut self) {
+        crate::trace::count("settings-signal", 0);
+        let Some(watch) = &self.watch else { return };
+        let keys = watch.on_signal(&mut self.settings);
+        self.apply_settings(&keys);
+    }
+
+    fn apply_settings(&mut self, keys: &[String]) {
+        let plan = settings_watch::plan(keys);
+        if plan.bars {
+            self.reconcile();
+            self.restart_watchers();
+            self.on_fullscreen();
+            self.on_foreground();
+        } else if plan.layout {
+            self.layout_all();
+            // A taller or smaller strip covers other pixels of the wallpaper.
+            if keys
+                .iter()
+                .any(|k| k == "top_bar.scale" || k == "top_bar.height_px")
+            {
+                self.top.request_wallpaper();
+            }
+        }
+        if plan.look {
+            let (top_look, dock_look) = (self.look_of(Kind::TopBar), self.look_of(Kind::Dock));
+            for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+                bar.set_look(if bar.kind() == Kind::TopBar {
+                    top_look
+                } else {
+                    dock_look
+                });
+            }
+            // `glass.mode` is one of the keys: refraction starts or stops here.
+            self.sync_refraction();
+            self.top.refresh(&mut self.top_bars, &self.settings);
+            self.dock_ui.on_look(&mut self.docks);
+            self.sync_popup_look();
+        }
+        if keys.iter().any(|k| k == "top_bar.volume") {
+            self.sync_audio();
+        }
+        if keys.iter().any(|k| k == "top_bar.network") {
+            self.sync_network();
+        }
+        if keys.iter().any(|k| k == "top_bar.battery") {
+            self.sync_battery();
+        }
+        if keys.iter().any(|k| k == "top_bar.tray") {
+            self.sync_tray();
+        } else if keys.iter().any(|k| k == "top_bar.tray_expanded") {
+            // The chevron wrote it (the bars show it already) or the file was edited: the row shows or hides its icons.
+            self.top.on_tray(&mut self.top_bars, &self.settings);
+        }
+        // What the top bar shows: the title, the notification icon, the clock format.
+        if keys.iter().any(|k| {
+            k.starts_with("clock.")
+                || k == "top_bar.window_title"
+                || k == "top_bar.notification_icon"
+        }) {
+            self.top.on_settings(&mut self.top_bars, &self.settings);
+        }
+    }
+
+    /// The dbb menu's "Show Windows taskbar": the guard owns the taskbar, so it is asked. Nothing without a guard.
+    pub(super) fn reveal_taskbar(&self, point: Option<(i32, i32)>) {
+        if let Some(g) = &self.guard {
+            g.reveal_taskbar(point);
+        }
+    }
+}
