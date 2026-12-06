@@ -941,9 +941,17 @@ The owner answered the list below:
 
 ## Style pass 2026-12
 
-Status 2026-12-06: planned, not started. It runs after the next release. Measured on `main` at 61e40e6; another agent
-was still editing `dbb-taskbar/src/{sweep.rs, os/windows/run.rs}` and `dbb-shell/src/appbar.rs`, so their numbers will
-move a little. **Move code by item name; line numbers are hints only.**
+Status 2026-12-06: **done** (packages T, A to K and Z merged on `main`). Final numbers: 728 `.rs` files in `crates/` and
+`tools/`, the largest has 495 lines (none over 500); no non-test function over 80 lines except `dbb-settings`
+`rows.rs` `set` (104), a key table that feature work extends, left whole on purpose; the longest test function has 112
+lines (limit 120). Z split the last stragglers: `backdrop/win_event_hub.rs` (hub thread to `win_event_hub/hooks.rs`),
+`tray/mod.rs` (`tray/deliver.rs`) and nine long functions. `cargo test --workspace`, `cargo clippy --workspace
+--all-targets` (0 warnings) and `cargo fmt -p <crate> --check` for the 9 crates pass; the glass-lab PNG hashes (52)
+equal `png.sha256`; the test lists of `dbb-win` (438), `dbb-shell` (1082) and `dbb-settings` (55) are equal before and
+after Z. `cargo fmt --all --check` still reports `spikes/`, which the pass never formats. The text below is the plan as
+it ran. Measured on `main` at 61e40e6; another agent was still editing `dbb-taskbar/src/{sweep.rs,
+os/windows/run.rs}` and `dbb-shell/src/appbar.rs`, so their numbers moved a little. **Move code by item name; line
+numbers are hints only.**
 
 ### Decided by the owner
 

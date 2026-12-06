@@ -557,7 +557,8 @@ monitor helpers, clocks, the DirectComposition surface, the input window's regio
 - `gfx/offscreen.rs` offscreen render and the CPU compositing of the PNG exports
 - `demo.rs` the layers demo: layout, scene items, sync; `demo/icons.rs` procedural icons (its label text comes from
   `dbb_win::text`, the GDI rasteriser)
-- `panel.rs` egui panel
+- `panel/mod.rs` egui panel: `Action`, `PanelOut`, `show`; `panel/stats.rs` the stats and backdrop blocks;
+  `panel/controls.rs` the switches, demo block, buttons and sliders
 - `settings/mod.rs` everything tunable, `Settings`; `settings/fields.rs` the slider table;
   `settings/json.rs` `settings.json` (versioned, clamped); `settings/tests.rs` its tests
 - `input_window.rs` the invisible input window (drag, wheel, keys): the winit window; its glass-shaped region is a
@@ -568,5 +569,6 @@ monitor helpers, clocks, the DirectComposition surface, the input window's regio
 - `log.rs` `outln!` / `errln!` that cannot panic, the panic hook, the exit reasons
 - `win.rs` what the preview adds to `dbb-win`: winit `Window` adapters over `dbb_win::window`, the hide
   counter of the drop test, the Ctrl+Alt+R hotkey (no display affinity is ever set)
+- A unit test of `foo.rs` is in `foo/tests.rs`; a file has 500 lines at most.
 - the light/dark scheme (`scheme`), the glass silhouette (`Shape`) and the GPU pass timer (`PassTimer`) are in
   `dbb-glass`

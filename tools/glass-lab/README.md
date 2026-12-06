@@ -375,3 +375,4 @@ The library parts (shaders, `gpu`, `params`, `blur`, `renderer`, `content`, `sce
 - `src/layers_demo/verify.rs` the check rows of a rendered scene
 - `src/layers_demo/art.rs` procedural icons, bitmap-font label and striped poster
 - `src/layers_demo/checks.rs` CPU checks on the rendered scenes
+- A unit test of `foo.rs` is in `foo/tests.rs`; a file has 500 lines at most.

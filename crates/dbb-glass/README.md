@@ -237,7 +237,7 @@ needs them:
   0, or a rect without area, draws nothing and causes no dependency. Images are shared by `ImageId`; replace the
   pixels (never per frame) to re-rasterise a label or an icon.
 
-The planner, `scene::plan::plan`, is pure CPU with its own unit tests (`src/scene/plan/tests.rs`).
+The planner, `scene::plan::plan`, is pure CPU with its own unit tests (`src/scene/plan/tests/`).
 
 ## Using the library from a live tool
 
@@ -293,7 +293,9 @@ images and custom items.
 - `src/params/pack.rs` `GlassParams::pack`: the 13-vec4 uniform layout of `glass.wgsl`
 - `src/params/names.rs` `GlassParams::set` (the CLI's `--set`) and `ParamError`
 - `src/params/tests.rs` unit tests of the parameters
-- `src/blur.rs` kernel (linear trick), decimation, `BlurPipeline`, blur chain
+- `src/blur/mod.rs` kernel (linear trick), decimation constants, `BlurPipeline`
+- `src/blur/plan.rs` the pure chain plan: pass geometry, uniform packing, `plan_chain`, `span_writes`
+- `src/blur/chain.rs` `BlurChain`: the textures and bind groups of one chain, and its passes
 - `src/renderer.rs` `GlassPipeline`, `GlassRenderer`, `OutputMode`: one glass (Composite / Layer), no scene
 - `src/content/mod.rs` module docs and re-exports
 - `src/content/quad.rs` `Fill`, `QuadParams` (uniform packing), `View`, `quad_bounds`
@@ -305,13 +307,15 @@ images and custom items.
 - `src/scene/custom.rs` `CustomPaint`, `PaintView`
 - `src/scene/item.rs` private per-item state and pure helpers
 - `src/scene/prepare.rs` `Scene::prepare` and everything it allocates or writes
+- `src/scene/glass.rs` the glass items' side of `prepare`: `build_glass`, `create_glass`, bindings and uniform writes
 - `src/scene/encode.rs` `encode_composite`, `encode_layer` and the draw helpers
 - `src/scene/plan/mod.rs` pure-CPU planner: `ItemId`, footprints, dependencies, passes
-- `src/scene/plan/tests.rs` unit tests of the planner
+- `src/scene/plan/tests/` unit tests of the planner (`mod.rs` and `footprint.rs`)
 - `src/reference/mod.rs` `ReferencePipeline`, `ReferenceRenderer` (MIT-derived; feature `reference`)
 - `src/reference/layer.rs` `ReferenceLayerPipeline`, `ReferenceLayer`: the canvas as a premultiplied layer
 - `src/reference/params.rs` `RefParams` and its uniform packing (MIT-derived)
-- `tests/blur.rs` GPU tests of the blur chain
+- `tests/blur.rs`, `tests/blur_region.rs` GPU tests of the blur chain
 - `tests/content/` GPU tests of the quads and the blit (one test binary: `main.rs`, `support.rs`, `quads.rs`, `blit.rs`)
-- `tests/scene/` GPU tests of the scene (one test binary: `main.rs`, `support.rs` and one file per topic; `overlay.rs`
-  is the overlay glass: one pass, no backdrop read, film equal to the glass's)
+- `tests/scene/` GPU tests of the scene (one test binary: `main.rs`, `support/` (`mod.rs`, `layout.rs`, `pixels.rs`) and
+  one file per topic; `overlay.rs` is the overlay glass: one pass, no backdrop read, film equal to the glass's)
+- A unit test of `foo.rs` is in `foo/tests.rs` (`mod.rs`, `lib.rs`: `tests.rs` beside it); a file has 500 lines at most.
