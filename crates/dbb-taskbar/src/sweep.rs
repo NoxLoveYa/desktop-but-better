@@ -787,13 +787,14 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
     /// process. When it is gone (`--restore` finished) or another process owns it, nothing is sent: the setting may
     /// have changed since and must not be overwritten. A file that cannot be read or understood (corruption: writes are
     /// atomic) keeps the restore possible with the value in memory, but the file stays: its owner is unknown, and the
-    /// watchdog finishes the job.
+    /// watchdog finishes the job. A read error (antivirus, sharing lock) is brief and the file is likely still ours:
+    /// the restore runs from memory, then the file is read again (see `restore_after_read_error`).
     pub fn retry_restore(&mut self) -> Result<RetryOutcome> {
         let claim = match self.store.read() {
             Ok(text) => state_claim(text.as_deref(), self.me),
             Err(e) => {
-                log::warn!("restore retry: the state file cannot be read ({e}); retrying anyway, file kept");
-                StateClaim::Unknown
+                log::warn!("restore retry: the state file cannot be read ({e}); restoring from memory, then reading again");
+                return self.restore_after_read_error();
             }
         };
         match claim {
@@ -807,6 +808,29 @@ impl<S: Shell, T: StateStore> Guard<S, T> {
             }
             StateClaim::Gone | StateClaim::Other => Ok(RetryOutcome::Skipped(claim)),
         }
+    }
+
+    /// The state file could not be read at the start of a retry. Restore with the value in memory, then read the file
+    /// again: ours is deleted (a kept file would put the old value over a newer user choice at exit), gone or another
+    /// owner's is left alone, still unreadable is `Incomplete` (the caller gives the claim back; a later event retries).
+    fn restore_after_read_error(&mut self) -> Result<RetryOutcome> {
+        let report = restore_taskbars(&mut self.shell, Some(self.tracker.restore_autohide()));
+        if !report.complete() {
+            return Err(Error::Incomplete("restore did not complete; state file kept"));
+        }
+        match self.store.read() {
+            Ok(text) => match state_claim(text.as_deref(), self.me) {
+                StateClaim::Ours => self.store.delete()?,
+                StateClaim::Gone | StateClaim::Other => {}
+                // Junk: the owner is unknown, the file stays for the watchdog.
+                StateClaim::Unknown => return Ok(RetryOutcome::RestoredFileKept(report)),
+            },
+            Err(e) => {
+                log::warn!("restore retry: the state file still cannot be read ({e}); file kept, retry later");
+                return Err(Error::Incomplete("state file unreadable after restore; file kept"));
+            }
+        }
+        Ok(RetryOutcome::Restored(report))
     }
 
     /// Show the known taskbar windows that are hidden: no `ABM_GETSTATE`, no `ABM_SETSTATE`, no state file, never blocks.
@@ -1913,33 +1937,66 @@ mod tests {
         assert!(take(&w).contains(&Ev::SetAutohide(false)));
     }
 
-    #[test]
-    fn a_restore_retry_that_cannot_read_the_file_still_retries() {
-        // Readable at start, locked afterwards.
-        struct Locked(W, std::cell::Cell<bool>);
-        impl StateStore for Locked {
-            fn read(&self) -> Result<Option<String>> {
-                if self.1.get() {
-                    return Err(Error::StateFile("locked".into()));
-                }
-                FakeStore(self.0.clone()).read()
+    /// A store whose next `fails` reads error out (a sharing lock); readable at start.
+    struct Locked(W, std::cell::Cell<u32>);
+    impl StateStore for Locked {
+        fn read(&self) -> Result<Option<String>> {
+            if self.1.get() > 0 {
+                self.1.set(self.1.get() - 1);
+                return Err(Error::StateFile("locked".into()));
             }
-            fn write(&self, s: &StateFile) -> Result<()> {
-                FakeStore(self.0.clone()).write(s)
-            }
-            fn delete(&self) -> Result<()> {
-                FakeStore(self.0.clone()).delete()
-            }
+            FakeStore(self.0.clone()).read()
         }
-        let w = world(false, 1);
-        let store = Locked(w.clone(), std::cell::Cell::new(false));
-        let Ok(Started::Guard(mut g)) = Guard::start(FakeShell::new(&w), store, Timings::default(), ME, |_| None) else {
+        fn write(&self, s: &StateFile) -> Result<()> {
+            FakeStore(self.0.clone()).write(s)
+        }
+        fn delete(&self) -> Result<()> {
+            FakeStore(self.0.clone()).delete()
+        }
+    }
+
+    fn locked_guard(w: &W, fails: u32) -> Guard<FakeShell, Locked> {
+        let store = Locked(w.clone(), std::cell::Cell::new(0));
+        let Ok(Started::Guard(g)) = Guard::start(FakeShell::new(w), store, Timings::default(), ME, |_| None) else {
             panic!("expected a guard")
         };
-        w.borrow_mut().autohide = true;
-        g.store.1.set(true);
-        take(&w);
-        assert!(matches!(g.retry_restore(), Ok(RetryOutcome::RestoredFileKept(_))));
+        w.borrow_mut().autohide = true; // a failed first attempt left it on
+        g.store.1.set(fails);
+        take(w);
+        *g
+    }
+
+    #[test]
+    fn a_restore_retry_with_a_brief_read_error_restores_then_deletes_our_file() {
+        // The first read fails (antivirus), the read after the restore works: the file is ours and goes.
+        let w = world(false, 1);
+        let mut g = locked_guard(&w, 1);
+        let RetryOutcome::Restored(report) = g.retry_restore().unwrap() else { panic!("expected a full restore") };
+        assert!(report.complete());
+        let ev = take(&w);
+        assert!(ev.contains(&Ev::SetAutohide(false)));
+        assert!(ev.contains(&Ev::StateDelete));
+        assert!(w.borrow().file.is_none(), "no old value left for the watchdog or the next start");
+    }
+
+    #[test]
+    fn a_restore_retry_with_a_brief_read_error_leaves_a_gone_or_foreign_file() {
+        let foreign = state::serialize(&StateFile { pid: ME.pid + 1, pid_created: ME.created, restore_autohide: false });
+        for file in [None, Some(foreign)] {
+            let w = world(false, 1);
+            let mut g = locked_guard(&w, 1);
+            w.borrow_mut().file = file.clone();
+            assert!(matches!(g.retry_restore(), Ok(RetryOutcome::Restored(_))));
+            assert!(!take(&w).contains(&Ev::StateDelete));
+            assert_eq!(w.borrow().file, file);
+        }
+    }
+
+    #[test]
+    fn a_restore_retry_that_cannot_read_the_file_twice_is_an_error_and_keeps_it() {
+        let w = world(false, 1);
+        let mut g = locked_guard(&w, 2);
+        assert!(g.retry_restore().is_err(), "the caller gives the claim back and retries later");
         let ev = take(&w);
         assert!(ev.contains(&Ev::SetAutohide(false)));
         assert!(!ev.contains(&Ev::StateDelete), "an unreadable file is not deleted blind");

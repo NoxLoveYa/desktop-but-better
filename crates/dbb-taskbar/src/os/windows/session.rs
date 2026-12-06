@@ -92,6 +92,9 @@ fn run_end_session_worker(restore: bool, close_app: bool) {
     let spawned = std::thread::Builder::new().name("dbb-end-session".into()).spawn(move || {
         let pid = std::process::id();
         let me = super::process_created(pid).map(|created| Identity { pid, created });
+        if me.is_none() {
+            log::warn!("end session: cannot read this process's creation time; an existing state file counts as owner unknown and stays");
+        }
         let result = match FileStore::default_location() {
             Some(store) => sweep::end_session_job(&mut WinShell::new(), &store, me, restore, close_app),
             None => Err(crate::Error::StateFile("LOCALAPPDATA is not set".into())),
