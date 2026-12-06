@@ -10,6 +10,16 @@ fn level_from_env_value() {
 }
 
 #[test]
+fn only_the_guard_rotates_and_only_when_full() {
+    assert!(should_rotate(MAX_BYTES, true));
+    assert!(!should_rotate(MAX_BYTES - 1, true));
+    assert!(
+        !should_rotate(MAX_BYTES * 2, false),
+        "a short-lived process only appends"
+    );
+}
+
+#[test]
 fn timestamp_known_instants() {
     assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01 00:00:00.000");
     // 2000-03-01 00:00:00 UTC (just after a leap day), 2026-12-04 13:45:56.789 UTC.

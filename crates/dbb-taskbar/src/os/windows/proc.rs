@@ -10,11 +10,11 @@ use ::windows::Win32::Foundation::{
 };
 use ::windows::Win32::System::Threading::{
     CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetProcessId,
-    GetProcessTimes, InitializeProcThreadAttributeList, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT,
-    IDLE_PRIORITY_CLASS, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW,
-    STARTUPINFOW,
+    GetProcessTimes, InitializeProcThreadAttributeList, SetPriorityClass,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW,
+    EXTENDED_STARTUPINFO_PRESENT, IDLE_PRIORITY_CLASS, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
+    NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW, STARTUPINFOW,
 };
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -218,7 +218,7 @@ pub fn wait_for_parent(handle: &str) -> Result<Option<(u32, u64)>> {
     let value: usize = handle
         .trim()
         .parse()
-        .map_err(|_| Error::Incomplete("--watchdog needs a process handle value"))?;
+        .map_err(|_| Error::BadArgument("--watchdog needs a process handle value"))?;
     let parent = HANDLE(value as *mut c_void);
     // SAFETY: plain calls; an invalid handle makes them fail, and nothing is dereferenced.
     let pid = unsafe { GetProcessId(parent) };
@@ -236,6 +236,11 @@ pub fn wait_for_parent(handle: &str) -> Result<Option<(u32, u64)>> {
         });
     }
     log::info!("watchdog: pid {pid} ended");
+    // Idle priority only while it sleeps: the restore must not starve behind busy processes at logoff or after a crash.
+    // SAFETY: plain call on this process's pseudo handle.
+    if let Err(e) = unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) } {
+        log::warn!("watchdog: SetPriorityClass failed: {e}");
+    }
     if created.is_none() {
         log::error!(
             "watchdog: GetProcessTimes failed; cannot match the state file to the dead process"

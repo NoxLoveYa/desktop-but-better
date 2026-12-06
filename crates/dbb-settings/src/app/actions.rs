@@ -12,10 +12,16 @@ use dbb_win::window::hwnd_of;
 use winit::window::{ResizeDirection, Theme};
 
 use crate::gfx::glass_look;
-use crate::os;
+use crate::os::{self, DbbJob, DbbOutcome};
 use crate::ui::{Action, Edge, Status};
 
-use super::{Running, UserEvent, RELOAD_DELAY, WRITE_DELAY};
+use super::{Running, UserEvent, WRITE_DELAY};
+
+/// With edits waiting, does a reload write them now? Yes when no write is planned or the planned one is due; a write
+/// planned for later (the slider throttle, a failed write's back-off) is left to its timer.
+pub(super) fn write_is_due(write_due: Option<Instant>, now: Instant) -> bool {
+    write_due.is_none_or(|t| t <= now)
+}
 
 impl Running {
     pub(super) fn select(&mut self, page: Page) {
@@ -86,12 +92,51 @@ impl Running {
                     self.set_status(e, true);
                 }
             }
-            Action::RestoreTaskbar => match os::run_dbb(&["--restore"]) {
-                Ok(()) => self.set_status("Asked dbb to restore the Windows taskbar.", false),
-                Err(e) => self.set_status(format!("Could not restore the taskbar: {e}"), true),
-            },
+            Action::WriteNow => {
+                if !self.model.queue.is_empty() {
+                    self.write_due = Some(Instant::now());
+                }
+            }
+            Action::RestoreTaskbar => self.run_dbb(DbbJob::Restore),
             Action::ResetSettings => self.reset(),
             Action::Presets(action) => self.presets_action(action),
+        }
+    }
+
+    /// Starts `dbb.exe` for `job` on a worker; [`Running::dbb_done`] carries out its result. One job at a time.
+    fn run_dbb(&mut self, job: DbbJob) {
+        if self.dbb_busy {
+            self.set_status("dbb is still busy with the last request.", false);
+            return;
+        }
+        match os::spawn_dbb(job, self.proxy.clone()) {
+            Ok(()) => self.dbb_busy = true,
+            Err(e) => self.set_status(format!("could not start dbb.exe: {e}"), true),
+        }
+    }
+
+    /// The worker of [`Running::run_dbb`] finished.
+    pub(super) fn dbb_done(&mut self, job: DbbJob, outcome: DbbOutcome) {
+        self.dbb_busy = false;
+        match (job, outcome) {
+            (DbbJob::Restore, DbbOutcome::Done) => {
+                self.set_status("Asked dbb to restore the Windows taskbar.", false);
+            }
+            (DbbJob::Restore, DbbOutcome::InstanceRunning) => self.set_status(
+                "dbb is running and owns the taskbar. Quit it first (dbb --quit), then restore.",
+                true,
+            ),
+            (DbbJob::Restore, DbbOutcome::Failed(e)) => {
+                self.set_status(format!("Could not restore the taskbar: {e}"), true);
+            }
+            (DbbJob::Autostart(on), DbbOutcome::Done) => {
+                // The file only mirrors the Run entry, so it changes only now that the entry changed.
+                self.apply_change("start_at_signin", Value::Bool(on), true);
+            }
+            (DbbJob::Autostart(_), DbbOutcome::InstanceRunning) => {}
+            (DbbJob::Autostart(_), DbbOutcome::Failed(e)) => {
+                self.set_status(format!("Could not change start at sign-in: {e}"), true);
+            }
         }
     }
 
@@ -99,13 +144,16 @@ impl Running {
     /// a slider keeps moving).
     fn change(&mut self, key: &'static str, value: Value, urgent: bool) {
         if key == "start_at_signin" {
-            // The Run entry is the guard's: dbb.exe writes it. The file only mirrors it, so it changes only when that worked.
-            let Value::Bool(on) = value else { return };
-            if let Err(e) = os::run_dbb(&["--autostart", if on { "on" } else { "off" }]) {
-                self.set_status(format!("Could not change start at sign-in: {e}"), true);
-                return;
+            // The Run entry is the guard's: dbb.exe writes it, on a worker; `dbb_done` applies the change.
+            if let Value::Bool(on) = value {
+                self.run_dbb(DbbJob::Autostart(on));
             }
+            return;
         }
+        self.apply_change(key, value, urgent);
+    }
+
+    fn apply_change(&mut self, key: &'static str, value: Value, urgent: bool) {
         if !self.model.change(key, value) {
             return;
         }
@@ -117,7 +165,8 @@ impl Running {
         }
     }
 
-    /// Writes the queued edits to `settings.json`.
+    /// Writes the queued edits to `settings.json`. A write that fails is tried again after the back-off of
+    /// [`Model::retry_delay`] (1 s, 2 s, 4 s, 8 s, then every 10 s), not at once and not never.
     pub(super) fn flush(&mut self) {
         self.write_due = None;
         if self.model.queue.is_empty() {
@@ -132,7 +181,12 @@ impl Running {
                     self.status = None;
                 }
             }
-            Err(e) => self.set_status(format!("Could not save: {e}"), true),
+            Err(e) => {
+                self.set_status(format!("Could not save: {e}"), true);
+                if let Some(wait) = self.model.retry_delay() {
+                    self.write_due = Some(Instant::now() + wait);
+                }
+            }
         }
         self.apply_look();
     }
@@ -144,7 +198,11 @@ impl Running {
             return;
         };
         if !self.model.queue.is_empty() {
-            self.reload_due = Some(Instant::now() + RELOAD_DELAY);
+            // Edits first. The reload is not re-armed: the write that empties the queue changes the file, and that
+            // change brings the next reload. When the write timer has nothing pending (or ran out), write now.
+            if write_is_due(self.write_due, Instant::now()) {
+                self.flush();
+            }
             return;
         }
         match self.model.reload(&path) {

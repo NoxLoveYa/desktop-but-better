@@ -2,17 +2,13 @@
 
 use dbb_taskbar::os::{self, Rect, Snapshot};
 use dbb_taskbar::state;
+use dbb_taskbar::sweep::FileStore;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// `%LOCALAPPDATA%\desktop-but-better\taskbar-state.txt` (6.1).
 fn state_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(
-        PathBuf::from(base)
-            .join("desktop-but-better")
-            .join("taskbar-state.txt"),
-    )
+    FileStore::default_location().map(|s| s.path().to_path_buf())
 }
 
 fn rect(r: &Rect) -> String {

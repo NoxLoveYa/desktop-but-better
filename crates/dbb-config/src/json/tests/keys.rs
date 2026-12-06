@@ -297,7 +297,7 @@ fn a_new_key_is_written_into_the_file_only_when_it_changes() {
     new.motion.speed = 1.5;
     new.switcher.enabled = true;
     let mut root = Obj::new();
-    apply_changes(&mut root, &old, &new);
+    apply_changes(&mut root, &old, &new, &[]);
     assert_eq!(
         Value::Object(root),
         json!({"motion": {"speed": 1.5}, "switcher": {"enabled": true}})

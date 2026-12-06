@@ -9,12 +9,14 @@ use crate::Settings;
 
 /// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
 /// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default
-/// are not added, and keys this version does not know (or a newer one wrote) are kept.
-pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings) {
+/// are not added, and keys this version does not know (or a newer one wrote) are kept. The dotted keys in `forced` are
+/// written even when `old` and `new` agree: the file may hold a bad or clamped value that reads as the same setting.
+pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forced: &[&str]) {
     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
     flatten("", &to_value(old), &mut a);
     flatten("", &to_value(new), &mut b);
-    for (key, value) in b.into_iter().filter(|(k, v)| a.get(k) != Some(v)) {
+    let wanted = |k: &String, v: &Value| a.get(k) != Some(v) || forced.contains(&k.as_str());
+    for (key, value) in b.into_iter().filter(|(k, v)| wanted(k, v)) {
         let mut parts: Vec<&str> = key.split('.').collect();
         let leaf = parts.pop().unwrap_or_default();
         let mut at = &mut *root;

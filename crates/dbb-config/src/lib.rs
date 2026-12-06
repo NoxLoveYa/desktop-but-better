@@ -17,7 +17,10 @@ mod store;
 pub use accent::AccentColor;
 pub use choices::*;
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
-pub use store::{atomic_write, load, reload, settings_dir, settings_path, update, Error};
+pub use store::{
+    atomic_write, load, reload, remove_stale_temp_files, settings_dir, settings_path, update,
+    update_keys, Error,
+};
 
 /// File format version, written as `"version"`. Reading ignores it (every key is optional); it is there for a later
 /// migration.

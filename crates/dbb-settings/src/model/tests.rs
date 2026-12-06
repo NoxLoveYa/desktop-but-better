@@ -188,6 +188,52 @@ fn a_failed_flush_keeps_the_edits_for_the_next_try() {
 }
 
 #[test]
+fn a_failing_write_backs_off_1_2_4_8_then_10_seconds_and_a_good_write_resets_it() {
+    let secs: Vec<u64> = (1..=7).map(|n| write_retry_delay(n).as_secs()).collect();
+    assert_eq!(secs, [1, 2, 4, 8, 10, 10, 10]);
+    assert_eq!(write_retry_delay(u32::MAX).as_secs(), 10, "capped");
+
+    let s = Scratch::new();
+    let path = s.file();
+    // A folder in the place of the file: every write fails.
+    std::fs::create_dir_all(&path).unwrap();
+    let mut m = Model::default();
+    assert_eq!(m.retry_delay(), None);
+    assert!(m.change("dock.label", Value::Bool(false)));
+    for want in [1, 2, 4, 8, 10] {
+        assert!(m.flush(&path).is_err());
+        assert_eq!(m.retry_delay(), Some(Duration::from_secs(want)));
+        assert!(!m.queue.is_empty(), "the edit is kept");
+    }
+    std::fs::remove_dir_all(&path).unwrap();
+    m.flush(&path).unwrap();
+    assert_eq!(m.retry_delay(), None);
+    assert!(!load(&path).unwrap().settings.dock.label);
+}
+
+#[test]
+fn setting_a_bad_value_to_the_value_it_reads_as_writes_the_good_value() {
+    let s = Scratch::new();
+    let path = s.file();
+    // 5000 reads as the largest icon size, 112.
+    atomic_write(&path, r#"{"dock": {"icon_px": 5000}}"#).unwrap();
+    let parsed = load(&path).unwrap();
+    assert_eq!(parsed.settings.dock.icon_px, 112);
+    let mut m = Model::with_warnings(parsed.settings, &parsed.warnings);
+    assert!(
+        m.change("dock.icon_px", Value::Num(112.0)),
+        "the file holds something else"
+    );
+    m.flush(&path).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("112"));
+    assert!(load(&path).unwrap().warnings.is_empty());
+    assert!(
+        !m.change("dock.icon_px", Value::Num(112.0)),
+        "repaired: the same value is nothing again"
+    );
+}
+
+#[test]
 fn reload_takes_in_a_change_of_the_file_unless_edits_are_waiting() {
     let s = Scratch::new();
     let path = s.file();

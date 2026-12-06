@@ -55,7 +55,7 @@ fn main() -> std::process::ExitCode {
 
     if !single::claim() {
         log::info!("already open; asking it to come forward");
-        single::activate_first(parsed.page);
+        single::activate_first_waiting(parsed.page);
         logger::flush();
         return ExitCode::SUCCESS;
     }

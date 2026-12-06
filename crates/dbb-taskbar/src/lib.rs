@@ -37,9 +37,10 @@ pub enum Error {
     BelowFloor {
         build: u32,
     },
-    /// Stub marker for build steps that are not done yet (docs/taskbar-hide-restore.md section 11). Remove when the
-    /// last stub is gone.
+    /// The feature exists on Windows only; this build is for another OS.
     NotImplemented(&'static str),
+    /// A command-line argument the caller got wrong (`--watchdog` without a process handle value).
+    BadArgument(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -59,6 +60,7 @@ impl fmt::Display for Error {
                 state::MIN_BUILD
             ),
             Error::NotImplemented(what) => write!(f, "not implemented: {what}"),
+            Error::BadArgument(what) => write!(f, "bad argument: {what}"),
         }
     }
 }
@@ -123,17 +125,6 @@ pub enum RestoreOutcome {
     Restored { autohide: bool, shown: usize },
 }
 
-/// Owns the guard thread started by [`spawn`].
-#[derive(Debug)]
-pub struct GuardHandle {}
-
-impl GuardHandle {
-    /// Posts `WM_CLOSE` to the guard thread, joins it; the guard restores on the way out.
-    pub fn stop(self) -> Result<()> {
-        Err(Error::NotImplemented("GuardHandle::stop"))
-    }
-}
-
 /// Phase 1 `dbb` main: hide and keep hidden until `WM_CLOSE` (`dbb --quit`, a console control event or the end of the
 /// session), then restore and return. Runs the message loop of 5.4 on the calling thread, which must not run another
 /// loop. Returns `Err` when the guard could not start (nothing was changed: below the build floor, another instance, no
@@ -180,20 +171,20 @@ pub fn set_autostart(on: bool) -> Result<()> {
     }
 }
 
-/// Runs the guard on its own thread with its own message loop (phase 2 seam, 9.5).
-pub fn spawn(_cfg: Config) -> Result<GuardHandle> {
-    Err(Error::NotImplemented("spawn (build steps 5 to 7)"))
-}
-
 /// `--restore`: put back the original auto-hide value and show the taskbars (6.6). When a state file exists but explorer
 /// has no taskbar yet, waits up to 30 s for one (global show hook plus `TaskbarCreated`: an event wait, not a poll).
 /// Works on any Windows build (14).
 pub fn restore_from_state_file() -> Result<RestoreOutcome> {
     #[cfg(windows)]
     {
-        if os::instance_running() {
-            return Ok(RestoreOutcome::InstanceRunning);
-        }
+        // Hold the single-instance mutex for the whole run: no guard can start and rewrite the state file between our
+        // read and our delete (6.6 step 1).
+        let _instance = match os::windows::proc::acquire_instance()? {
+            os::windows::proc::Acquire::Acquired(m) => m,
+            os::windows::proc::Acquire::AlreadyRunning => {
+                return Ok(RestoreOutcome::InstanceRunning)
+            }
+        };
         let store = sweep::FileStore::default_location()
             .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
         let mut waiter = os::windows::wait::Waiter::default();

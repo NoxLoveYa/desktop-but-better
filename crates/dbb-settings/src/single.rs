@@ -46,6 +46,27 @@ pub fn claim() -> bool {
     }
 }
 
+/// How long a second launch waits for the first window to appear (the first instance holds the mutex while it builds its
+/// window, which takes well under a second) and how often it looks.
+const FIRST_WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const FIRST_WINDOW_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// [`activate_first`], waiting a little for a first instance that is still opening its window, so the page of a second
+/// launch (`--page dock`) is not lost. This short-lived process has nothing else to do. Logs when it gave up.
+pub fn activate_first_waiting(page: Option<Page>) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        if activate_first(page) {
+            return true;
+        }
+        if started.elapsed() >= FIRST_WINDOW_WAIT {
+            log::warn!("the open settings window never appeared; {page:?} was not shown");
+            return false;
+        }
+        std::thread::sleep(FIRST_WINDOW_STEP);
+    }
+}
+
 /// Brings the first instance's window to the front and, with `page`, on that page. False when no such window exists
 /// (the first instance is still starting up).
 pub fn activate_first(page: Option<Page>) -> bool {

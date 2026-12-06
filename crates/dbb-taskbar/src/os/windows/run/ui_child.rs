@@ -1,7 +1,7 @@
 //! `impl Ctx` for the UI child: start, respawn policy, stale bars, hang check, and the messages it sends.
 
 use super::super::{now_ms, ui, wnd};
-use super::{Ctx, Flow, QUIT_GRACE_MS};
+use super::{stop_grace_ms, Ctx, Flow, QUIT_GRACE_MS};
 use crate::reactor::Reactor;
 use crate::supervise::{accept_bar, Action, UiMsg, MAX_CRASHES};
 
@@ -151,10 +151,14 @@ impl Ctx {
         }
     }
 
-    /// 3.4: stop the UI (shutdown): let it leave for `ui_grace_ms`, then terminate it, then clear its bars.
+    /// 3.4: stop the UI (shutdown): let it leave on its own, then terminate it, then clear its bars. A UI that is already
+    /// leaving (`DBB_QUIT_ALL`) gets `ui_grace_ms`; otherwise (`dbb --quit`, Ctrl+C, logoff) it is asked with `WM_CLOSE`
+    /// and gets [`QUIT_GRACE_MS`]. The longest this takes is the grace, 1 s for the kill and 0.5 s for the bars: well inside
+    /// the console handler's `CONSOLE_RESTORE_WAIT_MS`, and the restore runs after it whether or not the UI left.
     pub(super) fn stop_ui(&mut self) {
         if let Some(mut child) = self.ui.take() {
-            if !child.wait_exit(self.ui_grace_ms) {
+            let grace = stop_grace_ms(self.ui_grace_ms, || child.request_close());
+            if !child.wait_exit(grace) {
                 log::info!("stopping the UI (pid {})", child.pid());
                 child.kill();
                 child.wait_exit(1000);

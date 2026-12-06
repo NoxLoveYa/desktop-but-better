@@ -8,7 +8,8 @@ use crate::ui::theme::{self, Palette};
 use crate::ui::Action;
 
 /// A thin track and a round white knob, no value text. The value follows the pointer (and the arrow keys when it has
-/// the focus) and is rounded to the control's step. Returns the new value when it differs from `now`.
+/// the focus) and is rounded to the control's step. Returns the new value when it differs from `now`, and whether the
+/// pointer was let go this frame (the value is final).
 fn slider_bar(
     ui: &mut Ui,
     pal: &Palette,
@@ -16,7 +17,7 @@ fn slider_bar(
     range: &std::ops::RangeInclusive<f64>,
     step: f64,
     now: f64,
-) -> Option<f64> {
+) -> (Option<f64>, bool) {
     const KNOB_R: f32 = 8.0;
     let (lo, hi) = (*range.start(), *range.end());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::click_and_drag());
@@ -70,7 +71,9 @@ fn slider_bar(
     if response.has_focus() {
         p.circle_stroke(knob, KNOB_R + 2.5, Stroke::new(1.5, pal.accent));
     }
-    ((value - now).abs() >= step * 0.5).then_some(value)
+    let changed = ((value - now).abs() >= step * 0.5).then_some(value);
+    // A drag that ended or a plain click: the value is final, the file should have it now.
+    (changed, response.drag_stopped() || response.clicked())
 }
 
 /// A slider row control. egui re-rounds nothing here: the bar only reports a value that differs from the current one by
@@ -101,7 +104,7 @@ pub(super) fn slider(
         10f64.powi(-(decimals as i32))
     };
     let width = if ends.is_some() { 140.0 } else { 180.0 };
-    let changed = slider_bar(ui, pal, width, &range, step, now);
+    let (changed, released) = slider_bar(ui, pal, width, &range, step, now);
     if let Some((low, _)) = ends {
         ui.label(
             RichText::new(low)
@@ -115,5 +118,8 @@ pub(super) fn slider(
             value: Value::Num(v),
             urgent: false,
         });
+    }
+    if released {
+        out.push(Action::WriteNow);
     }
 }

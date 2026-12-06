@@ -23,6 +23,7 @@ use winit::{
 };
 
 use crate::gfx::Gfx;
+use crate::os::{DbbJob, DbbOutcome};
 use crate::preview::{Picture, Preview};
 use crate::ui::{Env, Status, UiState};
 use crate::wallpaper;
@@ -41,10 +42,12 @@ pub enum UserEvent {
     Wallpaper(Option<Picture>),
     /// The wallpaper or the display configuration changed (from the desktop watch thread).
     DesktopChanged,
+    /// `dbb.exe` finished the job it was started for.
+    Dbb(DbbJob, DbbOutcome),
 }
 
-/// A slider that keeps moving is written at most this often.
-const WRITE_DELAY: Duration = Duration::from_millis(60);
+/// A slider that keeps moving is written at most this often (and once more when it is let go).
+const WRITE_DELAY: Duration = Duration::from_millis(250);
 /// A change of the settings folder comes as a burst (temp file, rename); read the file once after it.
 const RELOAD_DELAY: Duration = Duration::from_millis(80);
 
@@ -167,4 +170,9 @@ struct Running {
     write_due: Option<Instant>,
     reload_due: Option<Instant>,
     repaint_at: Option<Instant>,
+    /// A `dbb.exe` job runs on its worker: no second one starts until it ends.
+    dbb_busy: bool,
 }
+
+#[cfg(test)]
+mod tests;
