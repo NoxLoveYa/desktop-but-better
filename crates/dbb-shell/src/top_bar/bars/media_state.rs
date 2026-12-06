@@ -144,8 +144,8 @@ impl TopBars {
     /// The media model changed (a session, its title, state or cover, a resolved app name) or the setting did: the item is
     /// taken again, and the bars are drawn again only when what it draws differs from before.
     pub fn on_media(&mut self, bars: &mut [BarWindow], settings: &Settings) {
-        // A tip that is up says what the session said: it goes.
-        if self.media_tip.changed() {
+        // A tip that is up goes when the session says something else than it did.
+        if self.media_tip.changed(tip_line) {
             tip::hide(HWND(crate::msgs::app_hwnd() as *mut _));
         }
         if self.sync_media(settings) {
@@ -222,7 +222,8 @@ pub(super) enum TipPhase {
     Idle,
     /// The pointer is on the item and the dwell runs.
     Waiting(String),
-    Shown(String),
+    /// The tip is up on the bar `device`, with the text it was shown with (empty until [`TipPhase::show`]).
+    Shown(String, String),
     /// A click or a change took the tip down while the pointer stayed: no new tip until it leaves and comes back.
     Spent(String),
 }
@@ -231,7 +232,7 @@ impl TipPhase {
     fn device(&self) -> Option<&str> {
         match self {
             TipPhase::Idle => None,
-            TipPhase::Waiting(d) | TipPhase::Shown(d) | TipPhase::Spent(d) => Some(d),
+            TipPhase::Waiting(d) | TipPhase::Shown(d, _) | TipPhase::Spent(d) => Some(d),
         }
     }
 
@@ -258,14 +259,31 @@ impl TipPhase {
             return None;
         };
         let device = std::mem::take(device);
-        *self = TipPhase::Shown(device.clone());
+        *self = TipPhase::Shown(device.clone(), String::new());
         Some(device)
+    }
+
+    /// Bar `device` went away or was made again under the pointer: what the tip was doing there is over. `true`: take it
+    /// down and stop its dwell.
+    pub(super) fn leave(&mut self, device: &str) -> bool {
+        if self.device() != Some(device) {
+            return false;
+        }
+        *self = TipPhase::Idle;
+        true
+    }
+
+    /// The tip was shown with `text`.
+    pub(super) fn show(&mut self, text: &str) {
+        if let TipPhase::Shown(_, shown) = self {
+            *shown = text.to_string();
+        }
     }
 
     /// The item was clicked: the tip goes, or is not shown at all after the click. `true`: take it down.
     pub(super) fn click(&mut self) -> bool {
         match std::mem::take(self) {
-            TipPhase::Waiting(d) | TipPhase::Shown(d) => {
+            TipPhase::Waiting(d) | TipPhase::Shown(d, _) => {
                 *self = TipPhase::Spent(d);
                 true
             }
@@ -276,11 +294,12 @@ impl TipPhase {
         }
     }
 
-    /// What the session shows changed: a tip that is up goes (a pending one reads the text when it shows). `true`: take
-    /// it down.
-    pub(super) fn changed(&mut self) -> bool {
+    /// The media model changed: a tip that is up goes when its text is no longer `now()` (a pending one reads the text
+    /// when it shows; `now` is read only for a tip that is up). A change that leaves the text alone (an icon that came,
+    /// a position) keeps the tip. `true`: take it down.
+    pub(super) fn changed(&mut self, now: impl FnOnce() -> Option<String>) -> bool {
         match std::mem::take(self) {
-            TipPhase::Shown(d) => {
+            TipPhase::Shown(d, text) if now().as_deref() != Some(text.as_str()) => {
                 *self = TipPhase::Spent(d);
                 true
             }

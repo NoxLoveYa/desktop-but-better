@@ -223,6 +223,7 @@ impl TopBars {
             monitor.right,
             dpi,
         );
+        self.media_tip.show(&text);
     }
 
     /// The pointer rested on its tray icon: a version 4 icon that draws its own pop-up is sent `NIN_POPUPOPEN`; any other with a

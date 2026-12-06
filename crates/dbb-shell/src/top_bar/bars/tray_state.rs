@@ -90,8 +90,13 @@ impl TopBars {
     }
 
     /// What the pointer was doing on the icons of bar `device` is over (the bar went away or was made again): a pop-up that an
-    /// icon was told to open is closed, a tip that is up goes, the dwell is cancelled.
+    /// icon was told to open is closed, a tip that is up goes (the media item's too), the dwell is cancelled.
     pub(super) fn tray_leave(&mut self, device: &str) {
+        // The media item's tip, up or waiting for its dwell, is over as well.
+        if self.media_tip.leave(device) {
+            tip::hide(HWND(msgs::app_hwnd() as *mut _));
+            kill_timer(TIMER_TRAY_DWELL);
+        }
         if self.tray_device.as_deref() != Some(device) {
             return;
         }
