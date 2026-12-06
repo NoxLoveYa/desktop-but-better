@@ -20,6 +20,7 @@ use windows::{
 
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
+use super::cover::Plan;
 use super::state::Command;
 
 pub(super) type Res<T> = windows::core::Result<T>;
@@ -100,7 +101,7 @@ pub(super) enum Job {
         read: Read,
         hash: u64,
         size: Size,
-        side: u32,
+        plan: Plan,
         bitmap: Res<SoftwareBitmap>,
     },
     /// A command came back: `ok` false is an error or a refusal.

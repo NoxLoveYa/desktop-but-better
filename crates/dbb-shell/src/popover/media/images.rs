@@ -17,7 +17,8 @@ use crate::popover::{IRect, Z_ICON, Z_MARK};
 /// What an image slot holds, to upload only what changed.
 pub enum Pic {
     Glyph(Glyph, u32),
-    Cover(u64, u32),
+    /// The picture's hash and the size of the image made from it.
+    Cover(u64, u32, u32),
     Icon(Arc<IconImage>),
 }
 
@@ -25,15 +26,12 @@ impl Pic {
     pub(super) fn same(&self, other: &Pic) -> bool {
         match (self, other) {
             (Pic::Glyph(a, x), Pic::Glyph(b, y)) => a == b && x == y,
-            (Pic::Cover(a, x), Pic::Cover(b, y)) => a == b && x == y,
+            (Pic::Cover(a, w, h), Pic::Cover(b, x, y)) => a == b && (w, h) == (x, y),
             (Pic::Icon(a), Pic::Icon(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
-
-/// What one paint shares: where the glass is in the window, the colours, and the target that has the plate.
-#[derive(Clone, Copy)]
 
 /// What stands in the box of a cover: the cover, else the app's icon, else the note.
 pub(super) struct Art<'a> {
@@ -137,15 +135,15 @@ impl Media {
         hash: u64,
         image: &Image,
     ) -> bool {
-        let want = Pic::Cover(hash, image.size);
+        let want = Pic::Cover(hash, image.width, image.height);
         if self.pic_is(slot, &want) {
             return true;
         }
         match win.set_image(
             slot,
             &image.rgba,
-            image.size,
-            image.size,
+            image.width,
+            image.height,
             Alpha::Premultiplied,
         ) {
             Ok(()) => self.set_pic(slot, want),

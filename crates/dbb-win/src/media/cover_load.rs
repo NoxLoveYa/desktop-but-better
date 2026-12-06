@@ -6,7 +6,7 @@
 //!
 //! The chain: `OpenReadAsync` → `LoadAsync(MAX_BYTES + 1)` → size cap → hash (a known picture with its sizes stops
 //! here) → the bytes are copied into an in-memory stream → `BitmapDecoder` → pixel cap → one
-//! `GetSoftwareBitmapTransformedAsync` per missing size → letterbox into a square. The decoder reads only the bytes
+//! `GetSoftwareBitmapTransformedAsync` per missing size → cut the middle out (a square for the small size, the picture's shape for the big one). The decoder reads only the bytes
 //! that were hashed, never the player's stream.
 
 use std::sync::mpsc::Sender;
@@ -25,7 +25,7 @@ use windows::{
 use windows_future::{IAsyncInfo, IAsyncOperation};
 
 use super::cover::{
-    fit, fnv1a64, letterbox, pixels_ok, stream_size_ok, todo, with_image, Want, MAX_BYTES,
+    crop, fnv1a64, pixels_ok, plan, stream_size_ok, todo, with_image, Plan, Want, MAX_BYTES,
 };
 use super::flight::{cancel_all, canceller, Finish};
 use super::jobs::{on_complete, Job, Mta, Read, Res, Size};
@@ -270,13 +270,13 @@ impl Tracked {
         self.pixels_left = 0;
         for (size, side) in [(Size::Small, todo.small), (Size::Big, todo.big)] {
             let Some(side) = side else { continue };
-            let Some(fitted) = fit(ow, oh, side) else {
+            let Some(plan) = plan(ow, oh, side, size == Size::Small) else {
                 continue;
             };
             let asked = if swapped {
-                (fitted.1, fitted.0)
+                (plan.scaled.1, plan.scaled.0)
             } else {
-                fitted
+                plan.scaled
             };
             let started = scaled(&decoder, asked).and_then(|op| {
                 let handle = canceller(&op);
@@ -284,7 +284,7 @@ impl Tracked {
                     read,
                     hash,
                     size,
-                    side,
+                    plan,
                     bitmap,
                 })?;
                 Ok(handle)
@@ -311,7 +311,7 @@ impl Tracked {
         read: Read,
         hash: u64,
         size: Size,
-        side: u32,
+        plan: Plan,
         bitmap: Res<SoftwareBitmap>,
         want: Want,
     ) -> Step {
@@ -325,11 +325,16 @@ impl Tracked {
             let image = bitmap
                 .and_then(|b| bgra_of(&b))
                 .ok()
-                .and_then(|(bgra, w, h)| letterbox(&bgra, w, h, side));
+                .and_then(|(bgra, w, h)| crop(&bgra, w, h, &plan));
             match image {
                 Some(image) => {
-                    let cover =
-                        with_image(self.data.cover.as_deref(), hash, size == Size::Small, image);
+                    let small = size == Size::Small;
+                    let cover = with_image(
+                        self.data.cover.as_deref(),
+                        hash,
+                        small,
+                        (image, plan.source),
+                    );
                     self.set_cover(Some(cover));
                 }
                 None => log::debug!("media: cover of {}: no {size:?} pixels", self.data.aumid),

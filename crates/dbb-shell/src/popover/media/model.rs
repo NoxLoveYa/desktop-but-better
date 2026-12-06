@@ -6,14 +6,17 @@ use crate::apps::click::ClickAction;
 use crate::apps::focus::{self, Entitlement, Way};
 use crate::apps::launch::{self, Target as AppTarget};
 use crate::apps::AppId;
+use crate::media::volume::{self, Level, Target as VolumeTarget};
 use crate::media::{self, Command, Open, Session, Source, View};
 
-/// What the popover shows: the shown session, the app behind it, and the other players.
+/// What the popover shows: the shown session, the app behind it, the other players, and the volume of the app (`None`:
+/// not read yet, or there is nothing to set).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snap {
     pub view: View,
     pub source: Source,
     pub others: Vec<Other>,
+    pub volume: Option<Level>,
 }
 
 /// One row of "Other players".
@@ -31,6 +34,11 @@ impl Snap {
     /// The title to draw: the track's, else the app's name.
     pub fn title(&self) -> &str {
         self.view.display_title(&self.source.name)
+    }
+
+    /// Whose audio sessions the volume row sets.
+    pub fn volume_target(&self) -> VolumeTarget {
+        volume::target_of(&self.view.session.aumid, self.source.running.as_ref())
     }
 
     /// What "Open <app>" starts or activates.
@@ -61,6 +69,11 @@ pub enum Act {
     CoverPx(Option<u32>),
     /// One timeline tick, for the idle counter.
     Tick,
+    /// Watch the audio sessions of this app (the popover is open and shows it); `None`: stop, nothing is registered.
+    Volume(Option<VolumeTarget>),
+    /// The volume row: the app's volume (0.0 to 1.0), mute on or off.
+    SetVolume(f32),
+    SetMuted(bool),
 }
 
 /// The system, as the popover sees it.
@@ -98,6 +111,7 @@ fn read_live() -> Option<Snap> {
         view,
         source,
         others,
+        volume: volume::state(),
     })
 }
 
@@ -110,6 +124,10 @@ fn act_live(act: Act) {
         Act::Timeline(wanted) => media::set_timeline_wanted(wanted),
         Act::CoverPx(px) => media::set_big_cover_px(px),
         Act::Tick => crate::trace::media_tick(),
+        Act::Volume(Some(target)) => volume::start(target),
+        Act::Volume(None) => volume::stop(),
+        Act::SetVolume(v) => volume::set_volume(v),
+        Act::SetMuted(m) => volume::set_muted(m),
     }
 }
 

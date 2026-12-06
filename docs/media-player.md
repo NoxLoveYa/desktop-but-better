@@ -165,8 +165,8 @@ the play glyph: the next `PlaybackInfoChanged` (typically well under 100 ms [U])
 - **Shown position** (pure, `media::timeline`): while Playing,
   `position + (now_utc - base_utc) * rate`, clamped to `[start, end]`; otherwise `position`. `now_utc` is
   `GetSystemTimePreciseAsFileTime`.
-- A timeline is shown only when `end > start`. Live streams and players without one show no seek row (the row keeps
-  its height).
+- A timeline is shown only when `end > start`. Live streams and players without one (Arc publishes none) show no seek
+  band and no times: the band collapses, the popover is shorter (6.1).
 
 **What ticks, exactly**: only the popover's own popup timer (`popup::Timer`, the one the calendar uses), and only while
 all of these hold: the popover is open (or pinned and not hidden by a fullscreen app), the shown session is Playing, it
@@ -190,8 +190,13 @@ shows the requested position until the next timeline event or 2 s, on the same t
 - **Two sizes, decoded once each per cover**: `small` = the larger of the bar's cover box and the popover's row
   cover box (28) at the largest DPI that has a bar; `big` = the popover's cover box (272 × popover DPI / 96), **only
   for the shown session and only while the popover is open or pinned** (decoded when it opens; a reopen with the same
-  track reuses it). Non-square covers are fitted inside the square and centred (letterbox transparent, the quad's
-  rounded corners clip the square).
+  track reuses it). **No letterbox, no bars.** `small` is a square cut from the middle of the picture (the bar's 20 px
+  cover and the rows' 28 px cover are squares). `big` is `size` wide (the box's width) and as tall as the picture's
+  shape says, `cover_height`: height = width x h / w, held between 9:16 tall (x 16/9) and 16:9 wide (x 9/16); a picture
+  beyond that is cut at the middle. Both are scaled to cover their box, then cut (`cover::plan`, `cover::crop`; the
+  scaled bitmap is at most 4 x `size` a side, so a 1:1000 picture is squeezed a little rather than held in memory).
+  `Image` carries `size` (the box it was made for, the cache key), `width` and `height`; `Cover::source` is the picture's
+  own size, known from the small decode, so the popover sizes its cover box before the big image has arrived.
 - **Cache**: per session, the last cover (`Arc<Cover { hash, small, big: Option<Image> }>`), at most 8 sessions.
   Memory: small ≤ 56 × 56 × 4 B (12.5 KiB at 200 %) per session; one big ≤ 544 × 544 × 4 B (1.13 MiB at 200 %,
   289 KiB at 100 %). Total under 1.3 MiB plus the GPU copies in the open windows. The big image is dropped when the
@@ -201,6 +206,30 @@ shows the requested position until the next timeline event or 2 s, on the same t
   `top_bar.scale`) re-reads the current reference.
 - **No cover** (`Thumbnail` null, read or decode failed): the item and the popover show the source app's icon
   (`apps::icons`, the dock's worker) on a rounded plate; without an icon, `Glyph::MusicNote` on the plate.
+
+### 4.4a The source app's volume (`dbb_win::audio::app`)
+
+For the popover's volume row (6.1). **Registered only while the popover is open** (`start` on `opened`, `stop` on
+`closed`, `stop` while a pinned one is hidden under a fullscreen app, `start` again when it is back); nothing exists
+before or after.
+
+- One worker thread `audio-app` (MTA, the pattern of `audio`): the default output device's `IAudioSessionManager2`
+  (`RegisterSessionNotification`: a browser's session appears when its audio starts), the sessions that belong to the
+  app (`IAudioSessionControl2::GetProcessId`, each with an `IAudioSessionEvents`: `OnSimpleVolumeChanged` and
+  `OnSessionDisconnected`), the master `IAudioEndpointVolume` callback (for the fallback) and an
+  `IMMNotificationClient` (default device changed). Every callback only sends a job; the worker re-reads, keeps the level
+  for `state()` and calls `notify` (`post_media`, and `media::update` reports it) when the level differs. No polling.
+- **Which sessions** (`pick::matches`, pure): a session's process belongs to the app when its pid is the target's, or its
+  AUMID (`GetApplicationUserModelId`, packaged apps) equals the session's AUMID, or its image path is the image path of the
+  app's running window (`Source::running`), or the AUMID is an image name (`chrome.exe`) and the image has that file name.
+  A browser's helper processes share the image, so all of them match.
+- **One number**: the sessions are set together (`SetMasterVolume` on each; raising above 0 also unmutes) and the **loudest**
+  is shown; muted only when every session is. Our own writes carry `EVENT_CONTEXT`, so their echo is not news; a read does
+  not overwrite a set that is still queued (`Shared::pending`).
+- **Fallback**: no session of the app (it is not playing, or not known): the level is the default device's master volume and
+  says `Scope::System`; the row labels it "System 43%". A session appearing moves the row to the app at once.
+- Calls: `start(target, notify)` (runs already: it retargets), `retarget`, `stop`, `state() -> Option<Level>`,
+  `set_volume`, `set_muted`. The shell side is `media::volume` (the target from the session's AUMID and `AppId`).
 
 ### 4.5 Required `windows` features
 
@@ -306,16 +335,17 @@ above it.
  │ [ic16] Spotify                                          [pin24] │ 14..42   header: app icon 16, name 12 px 70 %
  │ ┌────────────────────────────────────────────────────────────┐ │ 50
  │ │                                                            │ │
- │ │                    cover 272 × 272, radius 10              │ │
- │ │                                                            │ │
- │ └────────────────────────────────────────────────────────────┘ │ 322
- │ Song title (15 px semibold, 1 line, ellipsis)                   │ 334..354
- │ Artist (13 px, 70 %)                                            │ 356..374
- │ Album (12 px, 55 %)                                             │ 374..390
- │ ━━━━━━━━━━━━━━━●───────────────────────────────────────────── │ 398..414 seek band, track 4 px at y 404..408
- │ 1:23                                                     −2:05 │ 414..428 11 px 70 %
- │  [⇄]          [⏮]          ( ⏸ )          [⏭]           [↻]   │ 434..478 transport
- │ ──────────────────────────────────────────────────────────────  │ 484..495 separator (11)
+  │ │         cover 272 × 272 here (1:1), radius 10              │ │   272 wide, as tall as the picture (below)
+  │ │                                                            │ │
+  │ └────────────────────────────────────────────────────────────┘ │ 322 = 50 + cover height
+  │ Song title (15 px semibold, 1 line, ellipsis)                   │ +10: 332..352
+  │ Artist (13 px, 70 %)                                            │ 354..372   (row absent when empty)
+  │ Album (12 px, 55 %)                                             │ 372..388   (row absent when empty)
+  │ ━━━━━━━━━━━━━━━●───────────────────────────────────────────── │ +4: 392..408 seek band, track 4 px at y 398..402
+  │ 1:23                                                     −2:05 │ 408..422 11 px 70 %   (band and times absent without a timeline)
+  │  [⇄]          [⏮]          ( ⏸ )          [⏭]           [↻]   │ +6: 428..468 transport (+8 after the texts without a timeline)
+  │ [🔈]  ●━━━━━━━━━━━━━━○──────────────────────────  System 43%    │ +4: 472..504 volume row (absent until a level is read)
+  │ ──────────────────────────────────────────────────────────────  │ +4: 508..519 separator (11)
  │ Other players                                                   │ +26 header (only with 2+ sessions)
  │ [cv28] Video title                                       [⏸]   │ +40 per row, at most 4
  │        Firefox · Playing                                        │
@@ -324,24 +354,49 @@ above it.
  └────────────────────────────────────────────────────────────────┘ +8
 ```
 
-Height: **531** with one session; + 26 + 40 per other player + 11 (608 with two, 728 with five). Too tall for the work
-area: the existing `fit_dpi` shrinks it.
+**What is absent leaves no gap**, and the rhythm is tight: 8 to 12 px between groups (the title 10 under the cover, the
+band 4 under the texts, the transport 6 under the times, the volume row 4 under the transport, the separator 4 under the
+volume row). Height (100 %, one session, a square cover, no other player), from `Layout::new(dpi, Shape)`:
+
+| Case | Height |
+|---|---|
+| Timeline, artist, album, volume row | **555** |
+| No timeline (no band, no times: -32) | 523 |
+| No volume row (-36) | 519 |
+| No timeline, no volume row | 487 |
+| No artist (-18), no album (-16) | 537, 539 |
+| Cover 16:9 (153 high, -119) / 9:16 (484 high, +212) | 436 / 767 |
+
+Shuffle and repeat being absent changes nothing (the transport row and the centred play button stay). Each other player
+adds 26 + 40 per row + 11 (632 with one, 712 with three, 752 with four, with the volume row and the timeline). Too tall
+for the work area: the existing `fit_dpi` shrinks it. The popover re-fits in place (`Shape` changed: rows, cover shape,
+text rows, timeline, volume row; same `after_change` path) when a track of another shape or a timeline or a level
+arrives; it keeps its place under its anchor.
 
 | Part | Size and rule |
 |---|---|
 | Header | Height 28. App icon 16 (§4.6) at x 14, name 12 px 70 % at x 38, cut before the pin button (24, `pin_box`, `pin_room`) |
-| Cover | 272 × 272 at (14, 50), radius 10. No cover: plate at 8 % ink with the app icon at 64 px, else `MusicNote` 48 px |
-| Title, artist, album | Three rows always reserved (the height does not change with the track); an empty field leaves its row blank. Title empty: the app name |
-| Seek band | Full content width 272, 16 tall (hit area), track 4 tall radius 2 at 22 % ink, fill 100 % ink; knob 12 px circle only while hovered, focused or dragged. Seekable only when `IsPlaybackPositionEnabled` and `max_seek > min_seek`; otherwise no knob, no hover, the fill only. No timeline: the band and the times are blank |
-| Times | Elapsed left at x 14, remaining "−m:ss" right-aligned at x 286; `h:mm:ss` from one hour. 11 px, 70 % |
-| Transport | Row 44. Play/pause plate 44 (circle, glyph 24) centred at x 150; previous and next plates 36 (glyph 18) centred at x 90 and x 210; shuffle plate 28 (glyph 16) at x 14, repeat at x 258. Shuffle and repeat are **absent** (not dimmed) when `IsShuffleEnabled` / `IsRepeatEnabled` are false. Active shuffle or repeat: the glyph at 100 % with a 4 px dot under it; inactive 55 %. Repeat cycles None → List → Track (`RepeatOne`) → None |
+| Cover | **272 wide at (14, 50), as tall as the picture**: 272 x h / w (`cover_height`), held between 9:16 tall (484) and 16:9 wide (153); radius 10, **no letterbox bars** (the worker made the image exactly that size, cutting a longer or wider picture at the middle). The shape comes from `Cover::source` (known from the small decode), so the box is right before the big image is decoded. No cover: a square plate at 8 % ink with the app icon at 64 px, else `MusicNote` 48 px |
+| Title, artist, album | The title row is always there (empty: the app name). The artist and album rows are there only when they have text: an empty one has no height and no gap |
+| Seek band | Only with a timeline that has a length (`end > start`). Full content width 272, 16 tall (hit area; 4 under the texts), track 4 tall radius 2 at 22 % ink, fill 100 % ink; knob 12 px circle only while hovered, focused or dragged. Seekable only when `IsPlaybackPositionEnabled` and `max_seek > min_seek`; otherwise no knob, no hover, the fill only. **No timeline: the band and the times are absent (no height, not hit, not in the Tab walk)** |
+| Times | Directly under the band (14 tall). Elapsed left at x 14, remaining "−m:ss" right-aligned at x 286; `h:mm:ss` from one hour. 11 px, 70 % |
+| Transport | Row 40 (6 under the times, 8 under the texts without a timeline). Play/pause plate 40 (circle, glyph 24) centred at x 150, **with a resting plate at 11 % ink** so it reads as a button; previous and next plates 32 (glyph 18) centred at x 90 and x 210; shuffle plate 28 (glyph 16) at x 14, repeat at x 258. Shuffle and repeat are **absent** (not dimmed) when `IsShuffleEnabled` / `IsRepeatEnabled` are false; the row and the play button do not move. Active shuffle or repeat: the glyph at 100 % with a 4 px dot under it; inactive 55 %. Repeat cycles None → List → Track (`RepeatOne`) → None |
+| Volume row | Only while a level is read (`Snap::volume`; the row appears a few ms after opening, from the first read of `audio::app`). Row 32 (4 under the transport): speaker plate 28 at x 14 (a mute toggle; `glyph_for` the level, crossed when muted), slider x 48, 162 wide (hit band 32 tall; track 4 tall radius 2 at 22 % ink, thumb 16 inset by 8 so it stays in the band, always drawn as in the volume popover; fill in the accent, `dim` when muted; the thumb takes the accent while held or focused), level text 11 px 70 % right-aligned in the last 72: "43%", or **"System 43%"** when the app has no audio session and the row sets the output device (4.4a) |
 | Other players | Only with 2+ candidate sessions: every candidate except the shown one, in §3 order, at most 4. Row 40: cover 28 radius 5 (or app icon) at x 14; title 13 px at x 50; "App · Playing/Paused" 11 px 70 %; play/pause plate 28 (glyph 14) at x 258. A click on the row picks that session (§3 rule 1); a click on its button sends `PlayPause` to it without picking |
 | Open row | "Open <app>" (menu row: height 28, `ROW_PAD_X` 10, radius 9, 13 px). Activates or launches (§4.6); closes the popover (a pinned one stays) |
 
-Hover and pressed plates: the popovers' (0.17 white or 0.11 black, × 1.6 pressed, radius 9; circles for the transport).
-Disabled controls: 35 %, no plate, no action. The popover follows `WM_APP_MEDIA` while open (`external_changed`): a
-track change redraws in place; the shown session changing redraws everything (same size unless the "Other players"
-count changed).
+**Looks clickable.** Hover and pressed plates: the popovers' (0.17 white or 0.11 black, × 1.6 pressed, radius 9; circles for
+the transport and the speaker), the accent when `accent.highlights` is on (`menu_palette`, as the menus). The plate under a
+control the pointer reaches (or the focus moves to) **fades in over 110 ms** (ease-out, `ease.rs`): the popup's one timer
+runs a 16 ms frame only while a fade lasts (a still popover costs nothing; a frame is not counted as a timeline tick).
+The seek bar and the slider draw their knob instead of a plate. A **disabled** control (not enabled by the app, e.g. Arc's
+previous and next) is drawn at about 30 % ink, has no hover, no plate, no press, no action and is skipped by Tab. The open
+row has the same plate; the pin button's own plate is `pin.rs`'s (hover and pressed, shared by every popover). A hand
+cursor is not shown: the popup host sets no cursor per hit (`popup/`), so that stays as it is. Keyboard focus: the
+focused control shows the hover plate (the seek bar and the slider their knob).
+
+The popover follows `WM_APP_MEDIA` while open (`external_changed`): a track change redraws in place (and re-fits if its
+shape changed); the shown session changing redraws everything and points the volume watcher at the new app.
 
 ### 6.2 Input
 
@@ -353,7 +408,11 @@ count changed).
 | Home | Seek to the start (seekable only) |
 | Page Up / Page Down | Previous / next track |
 | S, R | Shuffle, repeat (when present) |
-| Tab, Shift+Tab | Walk the controls: seek, shuffle, previous, play, next, repeat, other players' rows, open row, pin. The focused one shows the hover plate |
+| Press on the volume slider | The volume jumps there and follows the drag (the popup has the mouse capture); each step is sent. Esc during the drag ends it (the volume stays) |
+| Wheel over the volume row | ±2 % per notch (a precision wheel adds up), as the bar's volume item |
+| Click on the speaker, M | Mute or unmute the app (or the system) |
+| Volume slider focused | Left / Down −2 %, Right / Up +2 %, Page Down / Up −10 / +10 %, Home 0 %, End 100 % (instead of seek, rows and tracks); Space still plays and pauses |
+| Tab, Shift+Tab | Walk the controls: seek, shuffle, previous, play, next, repeat, speaker, volume slider, other players' rows, open row, pin. The focused one shows the hover plate (seek bar and slider: their knob). Absent and disabled ones are skipped |
 | Up / Down | Walk the "Other players" rows; Enter picks |
 | P | Pin or unpin (as every popover) |
 | Esc | Closes (a pinned one: unpins and closes, as every popover) |
@@ -438,4 +497,4 @@ P5 and P6 both call into P4's `media` module only; neither touches `app.rs`.
 | 3 | Source switcher | (a) "Other players" list at the bottom of the popover, visible with 2+ sessions, one click to switch, a play/pause per row; (b) a drop-down in the popover header; (c) none: automatic only (§3) | **(a)**: no hidden UI, and pausing a background tab without switching is one click |
 | 4 | VLC 3 | (a) document the vlc-win10smtc plugin; (b) our own title-and-`WM_APPCOMMAND` fallback; (c) VLC's HTTP interface | **(a)**: zero code, full metadata and cover; (b) only if a plugin is not acceptable; (c) rejected (polling) |
 | 5 | Button glyphs | (a) our own vector glyphs (`dbb_win::glyph`); (b) Nerd Font codepoints from the bundled font | **(a)**: the same tint, shadow and box rules as every other bar glyph |
-| 6 | Cover size in the popover | 272 (full width, popover 531 tall with one player) or a smaller 200 | **272** [U: taste; one constant] |
+| 6 | Cover size in the popover | 272 wide (full width; the height follows the picture, 6.1) or a smaller 200 | **272** [U: taste; one constant] |

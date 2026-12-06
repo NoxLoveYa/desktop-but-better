@@ -2,6 +2,7 @@
 
 use dbb_win::media::Command;
 
+use super::ease::{self, Fade};
 use super::layout::Target;
 use super::model::Act;
 use super::rules::{self, Pending, PENDING_MS, SEEK_STEP};
@@ -26,11 +27,41 @@ impl Media {
     pub(super) fn present(&self, t: Target) -> bool {
         let Some(snap) = &self.snap else { return false };
         match t {
+            Target::Seek => self.layout.shape.seek,
             Target::Shuffle => rules::has_shuffle(snap.session()),
             Target::Repeat => rules::has_repeat(snap.session()),
+            Target::Mute | Target::Volume => self.layout.shape.volume && snap.volume.is_some(),
             Target::Row(i) | Target::RowPlay(i) => i < snap.others.len(),
             _ => true,
         }
+    }
+
+    /// The target that has the plate: the hovered one, else the focused one; not the seek bar and the slider (they draw a
+    /// knob), not a disabled one.
+    pub(super) fn plated(&self) -> Option<Target> {
+        self.hover
+            .or(self.focus)
+            .filter(|t| !matches!(t, Target::Seek | Target::Volume) && self.enabled(*t))
+    }
+
+    /// The plate moved to another target: its fade starts. `true` when it did (the timer must run the frames).
+    pub(super) fn sync_fade(&mut self) -> bool {
+        let now = self.plated();
+        if now == self.lit {
+            return false;
+        }
+        self.lit = now;
+        self.fade = now.map(|target| Fade {
+            target,
+            since: (self.hooks.now)().ms,
+        });
+        self.fade.is_some()
+    }
+
+    /// Milliseconds to the next frame of a fade that is going; `None` when none is.
+    fn fade_delay(&self) -> Option<u32> {
+        let now = (self.hooks.now)().ms;
+        self.fade.filter(|f| f.active(now)).map(|_| ease::FRAME_MS)
     }
 
     /// The target takes a click: it is present and not disabled (35 %, no plate, no action).
@@ -45,6 +76,7 @@ impl Media {
                 Target::Previous => rules::can_previous(s, live),
                 Target::Next => rules::can_next(s, live),
                 Target::Play => rules::can_play_pause(s, live),
+                Target::Mute | Target::Volume => true,
                 Target::Row(_) | Target::Open => true,
                 Target::RowPlay(i) => rules::can_play_pause(&snap.others[i].session, true),
             }
@@ -59,10 +91,14 @@ impl Media {
 
     /// Does what a press on `target` does; `true` when it closes the popover.
     fn press(&mut self, target: Target) -> bool {
+        if target == Target::Mute {
+            self.toggle_mute();
+            return false;
+        }
         let Some(snap) = &self.snap else { return false };
         let s = snap.session();
         let act = match target {
-            Target::Seek => return false,
+            Target::Seek | Target::Volume | Target::Mute => return false,
             Target::Shuffle => Act::Command(rules::shuffle_command(s)),
             Target::Repeat => Act::Command(rules::repeat_command(s)),
             Target::Previous => Act::Command(Command::Previous),
@@ -89,65 +125,46 @@ impl Media {
         let mut changed = false;
         let mut force = false;
         match event {
-            Event::MouseMove { x, y } => {
-                changed |= self.drag.is_some() && self.drag_to(x);
-                let hit = self.hit(x, y);
-                if hit != self.hover {
-                    self.hover = hit;
-                    changed = true;
-                }
-            }
-            Event::MouseDown { x, y, primary } => {
-                let before = self.pressed;
-                self.pressed = self.hit(x, y).filter(|_| primary);
-                changed |= self.pressed.is_some() || before.is_some();
-                if self.pressed == Some(Target::Seek) {
-                    self.focus = Some(Target::Seek);
-                    self.drag = None;
-                    self.drag_to(x);
-                    changed = true;
-                }
-            }
-            Event::MouseUp { x, y, primary } => {
-                if primary && self.drag.is_some() {
-                    self.finish_drag();
-                    (changed, force) = (true, true);
-                }
-                if let Some(pressed) = self.pressed.take() {
-                    changed = true;
-                    if primary && self.hit(x, y) == Some(pressed) && self.press(pressed) {
-                        return closing();
-                    }
-                }
-            }
-            // Nobody will release the button: the press and the seek drag end here, the seek is not sent.
+            Event::MouseMove { x, y } => changed |= self.mouse_move(x, y),
+            Event::MouseDown { x, y, primary } => changed |= self.mouse_down(x, y, primary),
+            Event::MouseUp { x, y, primary } => match self.mouse_up(x, y, primary) {
+                Ok(moved) => (changed, force) = (moved.0, moved.1),
+                Err(reply) => return reply,
+            },
+            // Nobody will release the button: the press, the seek drag and the volume drag end here, the seek is not sent.
             Event::CaptureLost => {
-                changed |= self.pressed.take().is_some() | self.drag.take().is_some();
+                changed |= self.pressed.take().is_some()
+                    | self.drag.take().is_some()
+                    | std::mem::take(&mut self.vdrag);
                 force = true;
             }
+            Event::Wheel { x, y, delta } => changed |= self.volume_wheel(x, y, delta),
             Event::Key(vk) => match self.key(vk) {
                 Ok(moved) => (changed, force) = (moved, moved),
                 Err(reply) => return reply,
             },
             Event::Char(c) => {
-                let target = match c {
-                    's' | 'S' => Some(Target::Shuffle),
-                    'r' | 'R' => Some(Target::Repeat),
-                    _ => None,
+                changed |= match c {
+                    's' | 'S' => self.press_enabled(Target::Shuffle).is_some(),
+                    'r' | 'R' => self.press_enabled(Target::Repeat).is_some(),
+                    'm' | 'M' => self.enabled(Target::Mute) && self.toggle_mute(),
+                    _ => false,
                 };
-                changed |= target.is_some_and(|t| self.press_enabled(t).is_some());
             }
             Event::Timer => {
-                (self.hooks.act)(Act::Tick);
+                // A frame of a fade is not a tick of the timeline (the idle counter counts those).
+                if std::mem::take(&mut self.tick_timer) {
+                    (self.hooks.act)(Act::Tick);
+                }
                 let now = (self.hooks.now)();
                 self.pending = self.pending.filter(|p| now.ms < p.until);
                 (changed, force) = (true, true);
             }
             // Not opted in (`wants_middle`, `wants_alt_keys`): never delivered.
-            Event::Wheel { .. }
-            | Event::MiddleDown { .. }
-            | Event::MiddleUp { .. }
-            | Event::AltUp => {}
+            Event::MiddleDown { .. } | Event::MiddleUp { .. } | Event::AltUp => {}
+        }
+        if self.sync_fade() {
+            (changed, force) = (true, true);
         }
         Reply {
             redraw: changed,
@@ -156,10 +173,74 @@ impl Media {
         }
     }
 
+    /// The pointer moved: a drag follows it, the hover moves to what is under it. `true` when something changed.
+    fn mouse_move(&mut self, x: i32, y: i32) -> bool {
+        let mut changed = self.drag.is_some() && self.drag_to(x);
+        changed |= self.vdrag && self.volume_drag_to(x);
+        let hit = self.hit(x, y);
+        if hit != self.hover {
+            self.hover = hit;
+            changed = true;
+        }
+        changed
+    }
+
+    /// A button went down: the target under the pointer is pressed; the seek bar and the slider start a drag.
+    fn mouse_down(&mut self, x: i32, y: i32, primary: bool) -> bool {
+        let before = self.pressed;
+        self.pressed = self.hit(x, y).filter(|_| primary);
+        let mut changed = self.pressed.is_some() || before.is_some();
+        match self.pressed {
+            Some(Target::Seek) => {
+                self.focus = Some(Target::Seek);
+                self.drag = None;
+                self.drag_to(x);
+                changed = true;
+            }
+            Some(Target::Volume) => {
+                self.focus = Some(Target::Volume);
+                self.vdrag = true;
+                self.volume_drag_to(x);
+                changed = true;
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    /// A button went up: a drag ends (the seek is sent), the pressed target is clicked when the pointer is still on it.
+    /// `Ok((changed, force))`, or `Err(reply)` when the click closes the popover.
+    fn mouse_up(&mut self, x: i32, y: i32, primary: bool) -> Result<(bool, bool), Reply> {
+        let (mut changed, mut force) = (false, false);
+        if primary && self.vdrag {
+            self.vdrag = false;
+            changed = true;
+        }
+        if primary && self.drag.is_some() {
+            self.finish_drag();
+            (changed, force) = (true, true);
+        }
+        if let Some(pressed) = self.pressed.take() {
+            changed = true;
+            if primary && self.hit(x, y) == Some(pressed) && self.press(pressed) {
+                return Err(closing());
+            }
+        }
+        Ok((changed, force))
+    }
+
     /// A key: `Ok(changed)` to go on with the reply built from it, `Err(reply)` to answer at once (close).
     fn key(&mut self, vk: u32) -> Result<bool, Reply> {
+        if self.focus == Some(Target::Volume)
+            && !matches!(vk, VK_ESCAPE | VK_TAB | VK_RETURN | VK_SPACE)
+        {
+            if let Some(changed) = self.volume_key(vk) {
+                return Ok(changed);
+            }
+        }
         match vk {
-            // Esc during the drag cancels it; the popover stays.
+            // Esc during a drag cancels it (the volume stays where the pointer put it); the popover stays.
+            VK_ESCAPE if self.vdrag => Ok(std::mem::take(&mut self.vdrag)),
             VK_ESCAPE if self.drag.take().is_some() => Ok(true),
             VK_ESCAPE => Err(closing()),
             VK_TAB => Ok(self.walk((self.hooks.shift)())),
@@ -177,7 +258,7 @@ impl Media {
     /// Enter or Space: the focused control is pressed; Space with nothing (or the seek bar) focused plays or pauses.
     fn press_focus(&mut self, space: bool) -> Result<bool, Reply> {
         let target = match self.focus {
-            Some(t) if t != Target::Seek => t,
+            Some(t) if !matches!(t, Target::Seek | Target::Volume) => t,
             _ if space => Target::Play,
             _ => return Ok(false),
         };
@@ -188,8 +269,8 @@ impl Media {
         }
     }
 
-    /// Tab (or Shift+Tab): seek, shuffle, previous, play, next, repeat, the rows, the open row. Absent and disabled
-    /// controls are skipped.
+    /// Tab (or Shift+Tab): seek, shuffle, previous, play, next, repeat, the speaker, the slider, the rows, the open row.
+    /// Absent and disabled controls are skipped.
     fn walk(&mut self, back: bool) -> bool {
         let rows = self.snap.as_ref().map_or(0, |s| s.others.len());
         let list: Vec<Target> = [
@@ -199,6 +280,8 @@ impl Media {
             Target::Play,
             Target::Next,
             Target::Repeat,
+            Target::Mute,
+            Target::Volume,
         ]
         .into_iter()
         .chain((0..rows).map(Target::Row))
@@ -340,9 +423,15 @@ impl Media {
     /// The timer request after a change: the one-shot is armed when something moves and was not armed (or `force`: the
     /// state it was computed from changed), cancelled when nothing moves any more.
     pub(super) fn timer(&mut self, force: bool) -> TimerRequest {
-        match self.tick_delay() {
+        let (tick, fade) = (self.tick_delay(), self.fade_delay());
+        let delay = match (tick, fade) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match delay {
             Some(ms) if force || !self.armed => {
                 self.armed = true;
+                self.tick_timer = tick.is_some() && fade.is_none();
                 TimerRequest::Arm(ms)
             }
             Some(_) => TimerRequest::Keep,

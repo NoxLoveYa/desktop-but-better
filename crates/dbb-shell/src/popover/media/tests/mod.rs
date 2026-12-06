@@ -5,14 +5,17 @@ use super::rules::Clock;
 use super::*;
 use crate::apps::launch::Target as AppTarget;
 use crate::apps::AppId;
+use crate::media::volume::{Level, Scope};
 use crate::media::{Source, View};
 use dbb_win::media::{Command, Controls, Repeat, Session, Status, Timeline};
 
+mod buttons;
 mod keys;
 mod layout;
 mod others;
 mod pointer;
 mod tick;
+mod volume;
 
 pub(super) const SEC: i64 = 10_000_000;
 /// The base time of the timelines below (FILETIME ticks).
@@ -107,7 +110,23 @@ pub(super) fn snap(shown: Session, others: Vec<Session>) -> Snap {
                 session,
             })
             .collect(),
+        volume: None,
     }
+}
+
+/// The app's own volume as the watcher reads it.
+pub(super) fn level(volume: f32, muted: bool) -> Level {
+    Level {
+        volume,
+        muted,
+        scope: Scope::App,
+    }
+}
+
+/// `snap` with the volume row's level.
+pub(super) fn with_level(mut snap: Snap, level: Level) -> Snap {
+    snap.volume = Some(level);
+    snap
 }
 
 /// Shows `snap` and forgets what was asked of the system so far.
@@ -237,6 +256,7 @@ fn nothing_shown_closes_and_the_same_state_changes_nothing() {
 #[test]
 fn a_new_track_redraws_in_place() {
     let mut m = playing_alone();
+    let before = m.layout.h;
     let mut next = session(1, Status::Playing);
     next.title = "Another".into();
     show(snap(next, vec![]));
@@ -246,7 +266,7 @@ fn a_new_track_redraws_in_place() {
         m.snap.as_ref().map(|s| s.title().to_string()).as_deref(),
         Some("Another")
     );
-    assert_eq!(m.layout.h, Layout::new(96, 0).h, "the size does not change");
+    assert_eq!(m.layout.h, before, "the size does not change");
 }
 
 #[test]
@@ -259,16 +279,21 @@ fn an_empty_title_shows_the_apps_name() {
 }
 
 #[test]
-fn open_asks_for_the_timeline_and_the_cover_and_close_lets_go() {
+fn open_asks_for_the_timeline_the_cover_and_the_volume_and_close_lets_go() {
     let mut m = playing_alone();
     m.opened();
+    let watch = Act::Volume(Some(snap_target(&m)));
     assert_eq!(
         acts(),
-        [Act::Timeline(true), Act::CoverPx(Some(272))],
-        "the cover box at 100 %"
+        [Act::Timeline(true), Act::CoverPx(Some(272)), watch.clone()],
+        "the cover box at 100 %, the volume of the shown app"
     );
     m.closed(CloseReason::Content);
-    assert_eq!(acts(), [Act::Timeline(false), Act::CoverPx(None)]);
+    assert_eq!(
+        acts(),
+        [Act::Timeline(false), Act::CoverPx(None), Act::Volume(None)],
+        "nothing stays registered"
+    );
     m.closed(CloseReason::Dismissed);
     assert!(acts().is_empty(), "once");
     let anchor = Anchor::Below(Rect {
@@ -285,7 +310,19 @@ fn open_asks_for_the_timeline_and_the_cover_and_close_lets_go() {
     };
     let mut big = Media::with(anchor, tall, 192, hooks());
     big.opened();
-    assert_eq!(acts(), [Act::Timeline(true), Act::CoverPx(Some(544))]);
+    assert_eq!(
+        acts(),
+        [
+            Act::Timeline(true),
+            Act::CoverPx(Some(544)),
+            Act::Volume(Some(snap_target(&big)))
+        ]
+    );
+}
+
+/// What the volume watcher is pointed at for the shown session.
+pub(super) fn snap_target(m: &Media) -> crate::media::volume::Target {
+    m.snap.as_ref().unwrap().volume_target()
 }
 
 #[test]

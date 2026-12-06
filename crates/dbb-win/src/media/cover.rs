@@ -1,6 +1,7 @@
-//! Cover art as the worker publishes it: premultiplied RGBA squares in the sizes the UI asked for, the caps that keep a
-//! hostile or huge picture out, the hash that makes a repeated read free, and the box arithmetic. No WinRT here (the
-//! reading and decoding is `cover_load`).
+//! Cover art as the worker publishes it: premultiplied RGBA pictures in the sizes the UI asked for (squares cut from the
+//! middle for the small one, the picture's own shape for the large one), the caps that keep a hostile or huge picture
+//! out, the hash that makes a repeated read free, and the box arithmetic. No WinRT here (the reading and decoding is
+//! `cover_load`).
 
 use std::sync::Arc;
 
@@ -9,11 +10,14 @@ pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// A cover picture wider or taller than this many pixels is "no cover".
 pub const MAX_PIXELS: u32 = 8192;
 
-/// A square image, premultiplied RGBA, 4 bytes per pixel, `size * size * 4` bytes. A picture that is not square is
-/// fitted inside and centred; the rest is transparent.
+/// An image, premultiplied RGBA, 4 bytes per pixel, `width * height * 4` bytes. `size` is the box it was made for (the
+/// width the UI asked for): the small image is a `size` square cut from the middle of the picture; the large one is
+/// `size` wide and as tall as the picture's shape says ([`cover_height`]).
 #[derive(Clone, Debug)]
 pub struct Image {
     pub size: u32,
+    pub width: u32,
+    pub height: u32,
     pub rgba: Arc<[u8]>,
 }
 
@@ -22,6 +26,9 @@ pub struct Image {
 pub struct Cover {
     /// FNV-1a 64 of the stream's bytes: the same hash is the same picture.
     pub hash: u64,
+    /// The picture's own width and height as it is shown: the popover sizes its cover box from them before the large image
+    /// is decoded.
+    pub source: (u32, u32),
     /// The size for the bar and the popover's rows.
     pub small: Option<Image>,
     /// The size for the popover's large cover; only for the shown session while the popover is open.
@@ -33,6 +40,7 @@ impl PartialEq for Cover {
     fn eq(&self, other: &Self) -> bool {
         let size = |i: &Option<Image>| i.as_ref().map(|i| i.size);
         self.hash == other.hash
+            && self.source == other.source
             && size(&self.small) == size(&other.small)
             && size(&self.big) == size(&other.big)
     }
@@ -91,6 +99,7 @@ impl Cover {
     pub(super) fn without_big(&self) -> Cover {
         Cover {
             hash: self.hash,
+            source: self.source,
             small: self.small.clone(),
             big: None,
         }
@@ -99,11 +108,17 @@ impl Cover {
 
 /// The cover after `image` of the kind `small` was decoded for `hash`: it joins the held cover of that hash, else it
 /// starts a new one.
-pub(super) fn with_image(cached: Option<&Cover>, hash: u64, small: bool, image: Image) -> Cover {
+pub(super) fn with_image(
+    cached: Option<&Cover>,
+    hash: u64,
+    small: bool,
+    (image, source): (Image, (u32, u32)),
+) -> Cover {
     let mut cover = match cached.filter(|c| c.hash == hash) {
         Some(c) => c.clone(),
         None => Cover {
             hash,
+            source,
             small: None,
             big: None,
         },
@@ -153,36 +168,78 @@ pub(super) fn pixels_ok(width: u32, height: u32) -> bool {
     (1..=MAX_PIXELS).contains(&width) && (1..=MAX_PIXELS).contains(&height)
 }
 
-/// The picture of `width` × `height` scaled to fit a `side` × `side` box, the longer side being `side` (a small picture
-/// is scaled up as well, so the UI gets one pixel size per box). Both sides are at least 1.
-pub(super) fn fit(width: u32, height: u32, side: u32) -> Option<(u32, u32)> {
+/// The widest and the tallest the large cover gets, as its height over its width (16:9 wide, 9:16 tall).
+pub const TALLEST: (u32, u32) = (16, 9);
+pub const WIDEST: (u32, u32) = (9, 16);
+
+/// The height of a cover of `width` that shows a picture of `w` × `h`: the picture's shape, between 16:9 wide and 9:16
+/// tall (a picture beyond that is cut). At least 1.
+pub fn cover_height(width: u32, w: u32, h: u32) -> u32 {
+    let width = u64::from(width.max(1));
+    let (w, h) = (u64::from(w.max(1)), u64::from(h.max(1)));
+    let by =
+        |(num, den): (u32, u32)| (width * u64::from(num) + u64::from(den) / 2) / u64::from(den);
+    let shape = (width * h + w / 2) / w;
+    shape.clamp(by(WIDEST), by(TALLEST)).max(1) as u32
+}
+
+/// What to ask of the decoder and what to keep: the picture (`source`, as it is shown, EXIF orientation applied) is scaled
+/// to `scaled` (it covers `target`, the shape is kept) and the middle `target` is cut out of it, for the box `side`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub side: u32,
+    pub source: (u32, u32),
+    pub scaled: (u32, u32),
+    pub target: (u32, u32),
+}
+
+/// The plan for a picture of `width` × `height` and a `side` box. `square`: the bar's and the rows' cover, a `side` square
+/// cut from the middle of the picture. Else the large cover: `side` wide, as tall as [`cover_height`] says. A small
+/// picture is scaled up as well, so the UI gets one pixel size per box. The scaled picture is at most 4 × `side` a side
+/// (a very long picture is squeezed rather than held in memory).
+pub(super) fn plan(width: u32, height: u32, side: u32, square: bool) -> Option<Plan> {
     if width == 0 || height == 0 || side == 0 {
         return None;
     }
-    let scaled = |v: u32, long: u32| {
-        ((u64::from(v) * u64::from(side) + u64::from(long) / 2) / u64::from(long)).max(1) as u32
-    };
-    let long = width.max(height);
-    Some((
-        scaled(width, long).min(side),
-        scaled(height, long).min(side),
-    ))
+    let target = (
+        side,
+        if square {
+            side
+        } else {
+            cover_height(side, width, height)
+        },
+    );
+    let f = (f64::from(target.0) / f64::from(width)).max(f64::from(target.1) / f64::from(height));
+    let cap = side.saturating_mul(4);
+    // Rounded, and never below the target: the bitmap covers the target to within a pixel, `crop` cuts what is left.
+    let grown = |v: u32, t: u32| ((f64::from(v) * f).round() as u32).clamp(t, cap.max(t));
+    Some(Plan {
+        side,
+        source: (width, height),
+        scaled: (grown(width, target.0), grown(height, target.1)),
+        target,
+    })
 }
 
-/// `bgra` (`width` × `height`, premultiplied, as the decoder gives it) placed in the middle of a transparent
-/// `side` × `side` square, as RGBA. `None` when `bgra` is not exactly `width * height * 4` bytes or the picture does not
-/// fit the square.
-pub(super) fn letterbox(bgra: &[u8], width: u32, height: u32, side: u32) -> Option<Image> {
-    let (w, h, s) = (width as usize, height as usize, side as usize);
-    if w == 0 || h == 0 || w > s || h > s || bgra.len() != w * h * 4 {
+/// The middle `plan.target` of `bgra` (`width` × `height`, premultiplied, as the decoder gives it), as RGBA. A target larger
+/// than the bitmap is cut down to it. `None` when `bgra` is not exactly `width * height * 4` bytes.
+pub(super) fn crop(bgra: &[u8], width: u32, height: u32, plan: &Plan) -> Option<Image> {
+    let (w, h) = (width as usize, height as usize);
+    let side = plan.side;
+    if w == 0 || h == 0 || bgra.len() != w * h * 4 {
         return None;
     }
-    let mut out = vec![0_u8; s * s * 4];
-    let (x0, y0) = ((s - w) / 2, (s - h) / 2);
-    for y in 0..h {
-        let src = &bgra[y * w * 4..(y + 1) * w * 4];
-        let dst = &mut out[((y0 + y) * s + x0) * 4..((y0 + y) * s + x0 + w) * 4];
-        // Both slices are whole pixels: their lengths are `w * 4`.
+    let (tw, th) = (
+        (plan.target.0 as usize).clamp(1, w),
+        (plan.target.1 as usize).clamp(1, h),
+    );
+    let (x0, y0) = ((w - tw) / 2, (h - th) / 2);
+    let mut out = vec![0_u8; tw * th * 4];
+    for y in 0..th {
+        let from = ((y0 + y) * w + x0) * 4;
+        let src = &bgra[from..from + tw * 4];
+        let dst = &mut out[y * tw * 4..(y + 1) * tw * 4];
+        // Both slices are whole pixels: their lengths are `tw * 4`.
         for (d, p) in dst
             .as_chunks_mut::<4>()
             .0
@@ -194,6 +251,8 @@ pub(super) fn letterbox(bgra: &[u8], width: u32, height: u32, side: u32) -> Opti
     }
     Some(Image {
         size: side,
+        width: tw as u32,
+        height: th as u32,
         rgba: out.into(),
     })
 }

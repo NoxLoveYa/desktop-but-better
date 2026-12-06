@@ -8,6 +8,7 @@
 //!               the grace of a session that left and of a title that went empty
 //! timeline.rs   the extrapolated position, the popover's tick interval, m:ss text
 //! source.rs     the app behind a session: name and icon (4.6)
+//! volume.rs     the volume of that app, watched only while the popover is open (6.1)
 //! ```
 //!
 //! # Flow
@@ -30,6 +31,7 @@ use dbb_config::Settings;
 pub mod select;
 pub mod source;
 pub mod timeline;
+pub mod volume;
 
 pub use dbb_win::media::{Command, Controls, Session, State, Status};
 pub use select::View;
@@ -140,7 +142,10 @@ pub fn update() -> Update {
     if let Some(id) = out.shown {
         dbb_win::media::set_shown(id);
     }
-    out.update
+    // The popover's volume row: the watcher's change is a change of what the popover shows.
+    let mut update = out.update;
+    update.changed |= volume::take_dirty();
+    update
 }
 
 /// What is shown now; `None`: no item (nothing plays or was played, or the service is off or unavailable).

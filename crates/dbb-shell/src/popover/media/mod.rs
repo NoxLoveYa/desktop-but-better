@@ -27,6 +27,7 @@ use crate::menu::style::{self, px, Hc};
 use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 
 mod controls;
+mod ease;
 mod images;
 mod input;
 mod layout;
@@ -34,8 +35,10 @@ mod model;
 mod paint;
 mod rules;
 mod slots;
+mod volume;
 
-use layout::{Layout, Target, COVER};
+use ease::Fade;
+use layout::{Layout, Shape, Target, COVER};
 use model::{Act, Hooks, Snap};
 use rules::Pending;
 
@@ -56,6 +59,15 @@ pub struct Media {
     pressed: Option<Target>,
     /// The seek knob is held: the part of the track (0.0 to 1.0) it is at.
     drag: Option<f32>,
+    /// The volume slider is held (it follows the pointer, which the popup has captured).
+    vdrag: bool,
+    /// Adds up the small steps of a precision wheel over the volume row.
+    wheel: crate::volume::Wheel,
+    /// The plate under the lit target is fading in (`ease`); the target the last paint had the plate under.
+    fade: Option<Fade>,
+    lit: Option<Target>,
+    /// The armed one-shot is due for the timeline tick (not only for a fade frame).
+    tick_timer: bool,
     pending: Option<Pending>,
     /// Between `opened` and `closed`.
     open: bool,
@@ -68,14 +80,14 @@ pub struct Media {
     hooks: Hooks,
 }
 
-/// The scale to use, the layout and the glass rectangle for `rows` rows of other players.
-fn geometry(anchor: Anchor, work: Rect, base: u32, rows: usize) -> (u32, Layout, Rect) {
-    let first = Layout::new(base, rows);
+/// The scale to use, the layout and the glass rectangle for `shape`.
+fn geometry(anchor: Anchor, work: Rect, base: u32, shape: Shape) -> (u32, Layout, Rect) {
+    let first = Layout::new(base, shape);
     let dpi = fit_dpi(base, (first.w, first.h), work);
     let layout = if dpi == base {
         first
     } else {
-        Layout::new(dpi, rows)
+        Layout::new(dpi, shape)
     };
     let glass = place::place(
         anchor,
@@ -86,10 +98,6 @@ fn geometry(anchor: Anchor, work: Rect, base: u32, rows: usize) -> (u32, Layout,
     (dpi, layout, glass)
 }
 
-fn rows_of(snap: &Option<Snap>) -> usize {
-    snap.as_ref().map_or(0, |s| s.others.len())
-}
-
 impl Media {
     /// The popover under `anchor` on the monitor with work area `work`, showing what plays now.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
@@ -98,7 +106,7 @@ impl Media {
 
     fn with(anchor: Anchor, work: Rect, dpi: u32, hooks: Hooks) -> Self {
         let snap = (hooks.read)();
-        let (used, layout, glass) = geometry(anchor, work, dpi, rows_of(&snap));
+        let (used, layout, glass) = geometry(anchor, work, dpi, Shape::of(snap.as_ref()));
         Self {
             snap,
             layout,
@@ -112,6 +120,11 @@ impl Media {
             focus: None,
             pressed: None,
             drag: None,
+            vdrag: false,
+            wheel: crate::volume::Wheel::default(),
+            fade: None,
+            lit: None,
+            tick_timer: false,
             pending: None,
             open: false,
             hidden: false,
@@ -149,22 +162,25 @@ impl Media {
     }
 
     /// What follows from a new state: a drag or a pending seek on another session or track ends, the focus leaves what is
-    /// gone, and the popover takes the size the number of rows asks for.
+    /// gone, the volume watcher follows the shown app, and the popover takes the size its shape asks for (the number of
+    /// rows, the cover's aspect, the rows of text, the seek band and the volume row that are there).
     fn after_change(&mut self, old: Option<&Snap>) {
         let id = |s: Option<&Snap>| s.map(|s| s.session().id);
         if id(old) != id(self.snap.as_ref()) {
             self.drag = None;
+            self.vdrag = false;
             self.pending = None;
             self.hover = None;
             self.pressed = None;
+            self.watch_volume();
         }
         let timeline = self.snap.as_ref().and_then(|s| s.session().timeline);
         if self.pending.is_some_and(|p| timeline != Some(p.from)) {
             self.pending = None;
         }
-        let rows = rows_of(&self.snap);
-        if rows != self.layout.rows.len() {
-            let (dpi, layout, glass) = geometry(self.anchor, self.work, self.base_dpi, rows);
+        let shape = Shape::of(self.snap.as_ref());
+        if shape != self.layout.shape {
+            let (dpi, layout, glass) = geometry(self.anchor, self.work, self.base_dpi, shape);
             let scaled = dpi != self.dpi;
             (self.dpi, self.layout, self.glass) = (dpi, layout, glass);
             self.hover = None;
@@ -173,8 +189,23 @@ impl Media {
                 (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
             }
         }
+        if !shape.seek {
+            self.drag = None;
+        }
+        if !shape.volume {
+            self.vdrag = false;
+        }
         if self.focus.is_some_and(|t| !self.present(t)) {
             self.focus = None;
+        }
+        self.sync_fade();
+    }
+
+    /// Points the volume watcher at the shown app while the popover is on screen (`None` when nothing is shown).
+    fn watch_volume(&mut self) {
+        if self.open && !self.hidden {
+            let target = self.snap.as_ref().map(Snap::volume_target);
+            (self.hooks.act)(Act::Volume(target));
         }
     }
 }
@@ -218,6 +249,7 @@ impl Content for Media {
         self.open = true;
         (self.hooks.act)(Act::Timeline(true));
         (self.hooks.act)(Act::CoverPx(Some(self.cover_px())));
+        self.watch_volume();
         self.timer(true)
     }
 
@@ -230,6 +262,11 @@ impl Content for Media {
         self.hidden = !shown;
         (self.hooks.act)(Act::Timeline(shown));
         (self.hooks.act)(Act::CoverPx(shown.then(|| self.cover_px())));
+        if shown {
+            self.watch_volume();
+        } else {
+            (self.hooks.act)(Act::Volume(None));
+        }
         self.timer(true)
     }
 
@@ -237,8 +274,10 @@ impl Content for Media {
         if std::mem::take(&mut self.open) {
             (self.hooks.act)(Act::Timeline(false));
             (self.hooks.act)(Act::CoverPx(None));
+            (self.hooks.act)(Act::Volume(None));
         }
         self.armed = false;
+        self.vdrag = false;
     }
 }
 
