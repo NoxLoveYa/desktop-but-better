@@ -44,13 +44,9 @@ pub use source::{RunningApp, Source};
 use select::Chooser;
 use source::Sources;
 
-/// Whether the media service runs until `top_bar.media` exists.
-pub const MEDIA_ENABLED_DEFAULT: bool = true;
-
 /// `top_bar.media` is on (docs/media-player.md 7): the worker runs and the item and the popover exist.
-// TODO(feat-keys): read top_bar.media
-pub fn media_enabled(_settings: &Settings) -> bool {
-    MEDIA_ENABLED_DEFAULT
+pub fn media_enabled(settings: &Settings) -> bool {
+    settings.top_bar.media
 }
 
 /// What the UI thread keeps of the media state.
