@@ -5,7 +5,9 @@
 //! idle window costs nothing. The glass is our shader (refraction, rim light, dark edge), not DWM's host backdrop, so the
 //! strip shows the look the bars have, whatever the window's own glass does.
 
-use dbb_glass::{wgpu, GlassItem, GlassParams, Gpu, ItemId, ItemKind, LayerPipelines, Scene, SceneOutput};
+use dbb_glass::{
+    wgpu, GlassItem, GlassParams, Gpu, ItemId, ItemKind, LayerPipelines, Scene, SceneOutput,
+};
 
 /// The glass pill, in points: about the size of a slice of the top bar.
 const PILL_W: f32 = 180.0;
@@ -75,9 +77,21 @@ pub fn sample_backdrop(w: u32, h: u32) -> Vec<u8> {
     let (w, h) = (w.max(1), h.max(1));
     let unit = h as f32; // blobs are round: distances in units of the strip's height
     let blobs = [
-        ([0.40 * w as f32, 0.55 * unit], 1.15 * unit, [255.0, 138.0, 38.0]),
-        ([0.62 * w as f32, 0.40 * unit], 1.35 * unit, [138.0, 72.0, 236.0]),
-        ([0.12 * w as f32, 0.30 * unit], 0.9 * unit, [236.0, 78.0, 140.0]),
+        (
+            [0.40 * w as f32, 0.55 * unit],
+            1.15 * unit,
+            [255.0, 138.0, 38.0],
+        ),
+        (
+            [0.62 * w as f32, 0.40 * unit],
+            1.35 * unit,
+            [138.0, 72.0, 236.0],
+        ),
+        (
+            [0.12 * w as f32, 0.30 * unit],
+            0.9 * unit,
+            [236.0, 78.0, 140.0],
+        ),
     ];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -103,7 +117,9 @@ pub fn sample_backdrop(w: u32, h: u32) -> Vec<u8> {
 pub fn resample(src: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
     let (sw, sh) = (from[0].max(1), from[1].max(1));
     let (dw, dh) = (to[0].max(1), to[1].max(1));
-    let at = |x: u32, y: u32, c: usize| f32::from(src[((y.min(sh - 1) * sw + x.min(sw - 1)) * 4) as usize + c]);
+    let at = |x: u32, y: u32, c: usize| {
+        f32::from(src[((y.min(sh - 1) * sw + x.min(sw - 1)) * 4) as usize + c])
+    };
     let mut out = Vec::with_capacity((dw * dh * 4) as usize);
     for y in 0..dh {
         let fy = ((y as f32 + 0.5) * sh as f32 / dh as f32 - 0.5).max(0.0);
@@ -145,7 +161,12 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { pipelines: LayerPipelines::new(&gpu.device, &gpu.queue), built: None, picture: None, picture_gen: 0 }
+        Self {
+            pipelines: LayerPipelines::new(&gpu.device, &gpu.queue),
+            built: None,
+            picture: None,
+            picture_gen: 0,
+        }
     }
 
     /// The wallpaper crop arrived: the next `update` uses it instead of the sample backdrop.
@@ -171,8 +192,15 @@ impl Preview {
         ppp: f32,
         look: Look,
     ) -> Option<egui::TextureId> {
-        let size = [(logical[0] * ppp).round().max(16.0) as u32, (logical[1] * ppp).round().max(16.0) as u32];
-        if self.built.as_ref().is_some_and(|b| b.size != size || b.picture_gen != self.picture_gen) {
+        let size = [
+            (logical[0] * ppp).round().max(16.0) as u32,
+            (logical[1] * ppp).round().max(16.0) as u32,
+        ];
+        if self
+            .built
+            .as_ref()
+            .is_some_and(|b| b.size != size || b.picture_gen != self.picture_gen)
+        {
             self.release(renderer);
         }
         if self.built.is_none() {
@@ -181,9 +209,14 @@ impl Preview {
         let b = self.built.as_mut()?;
         if b.drawn != Some(look) {
             let dpi = 96.0 * ppp;
-            let pill = [(PILL_W * ppp).round().min(size[0] as f32 - 8.0).max(8.0), (PILL_H * ppp).round()];
+            let pill = [
+                (PILL_W * ppp).round().min(size[0] as f32 - 8.0).max(8.0),
+                (PILL_H * ppp).round(),
+            ];
             let centre = [(size[0] / 2) as i32, (size[1] / 2) as i32];
-            let room = ((size[1] as f32 - pill[1]) / 2.0).floor().min(((size[0] as f32 - pill[0]) / 2.0).floor()) as i64;
+            let room = ((size[1] as f32 - pill[1]) / 2.0)
+                .floor()
+                .min(((size[0] as f32 - pill[0]) / 2.0).floor()) as i64;
             let params = pill_params(&look, pill, (pill[1] / 2.0).round(), dpi, room);
             b.scene.set_glass(b.glass, &GlassItem { centre, params });
             match b.scene.prepare(gpu) {
@@ -200,7 +233,11 @@ impl Preview {
             encoder.copy_texture_to_texture(
                 b.target.as_image_copy(),
                 b.display.as_image_copy(),
-                wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
             );
             gpu.queue.submit([encoder.finish()]);
             b.drawn = Some(look);
@@ -208,7 +245,14 @@ impl Preview {
         Some(b.id)
     }
 
-    fn build(&self, gpu: &Gpu, renderer: &mut egui_wgpu::Renderer, size: [u32; 2], ppp: f32, look: Look) -> Built {
+    fn build(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut egui_wgpu::Renderer,
+        size: [u32; 2],
+        ppp: f32,
+        look: Look,
+    ) -> Built {
         let rgba = match &self.picture {
             Some(p) => resample(&p.rgba, p.size, size),
             None => sample_backdrop(size[0], size[1]),
@@ -218,7 +262,11 @@ impl Preview {
         // egui reads its textures as sRGB; the copy of `target` into this one keeps the bytes and changes the reading.
         let display = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("preview-display"),
-            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -228,10 +276,39 @@ impl Preview {
         });
         let view = display.create_view(&wgpu::TextureViewDescriptor::default());
         let id = renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
-        let mut scene = Scene::new(gpu, &self.pipelines, &backdrop, SceneOutput::Composite { target: target.clone() });
-        let params = pill_params(&look, [PILL_W * ppp, PILL_H * ppp], PILL_H * ppp / 2.0, 96.0 * ppp, 0);
-        let glass = scene.insert(0, ItemKind::Glass(GlassItem { centre: [(size[0] / 2) as i32, (size[1] / 2) as i32], params }));
-        Built { size, backdrop, target, display, scene, glass, id, drawn: None, picture_gen: self.picture_gen }
+        let mut scene = Scene::new(
+            gpu,
+            &self.pipelines,
+            &backdrop,
+            SceneOutput::Composite {
+                target: target.clone(),
+            },
+        );
+        let params = pill_params(
+            &look,
+            [PILL_W * ppp, PILL_H * ppp],
+            PILL_H * ppp / 2.0,
+            96.0 * ppp,
+            0,
+        );
+        let glass = scene.insert(
+            0,
+            ItemKind::Glass(GlassItem {
+                centre: [(size[0] / 2) as i32, (size[1] / 2) as i32],
+                params,
+            }),
+        );
+        Built {
+            size,
+            backdrop,
+            target,
+            display,
+            scene,
+            glass,
+            id,
+            drawn: None,
+            picture_gen: self.picture_gen,
+        }
     }
 }
 
@@ -240,7 +317,12 @@ mod tests {
     use super::*;
 
     fn look() -> Look {
-        Look { appearance: 0.5, opacity: 1.0, edge_dark: 0.5, light: false }
+        Look {
+            appearance: 0.5,
+            opacity: 1.0,
+            edge_dark: 0.5,
+            light: false,
+        }
     }
 
     #[test]
@@ -261,11 +343,19 @@ mod tests {
     /// pixels in the middle, and a different look draws again while the same look draws nothing.
     #[test]
     fn the_strip_is_the_backdrop_with_a_pill_on_it() {
-        let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else { return };
-        let mut renderer = egui_wgpu::Renderer::new(&gpu.device, dbb_glass::FORMAT, egui_wgpu::RendererOptions::default());
+        let Ok(gpu) = Gpu::new(wgpu::Backends::DX12) else {
+            return;
+        };
+        let mut renderer = egui_wgpu::Renderer::new(
+            &gpu.device,
+            dbb_glass::FORMAT,
+            egui_wgpu::RendererOptions::default(),
+        );
         let mut preview = Preview::new(&gpu);
         let size = [606.0, 70.0];
-        let id = preview.update(&gpu, &mut renderer, size, 1.0, look()).expect("drawn");
+        let id = preview
+            .update(&gpu, &mut renderer, size, 1.0, look())
+            .expect("drawn");
         let b = preview.built.as_ref().unwrap();
         assert_eq!((b.size, b.id), ([606, 70], id));
         let backdrop = gpu.read_rgba8(&b.backdrop);
@@ -273,22 +363,36 @@ mod tests {
         let at = |px: &[u8], x: usize, y: usize| px[(y * 606 + x) * 4..][..4].to_vec();
         // Far from the pill: the target is the backdrop, and the backdrop is not black.
         assert_eq!(at(&target, 20, 35), at(&backdrop, 20, 35));
-        assert!(at(&backdrop, 20, 35)[..3].iter().any(|&v| v > 10), "{:?}", at(&backdrop, 20, 35));
+        assert!(
+            at(&backdrop, 20, 35)[..3].iter().any(|&v| v > 10),
+            "{:?}",
+            at(&backdrop, 20, 35)
+        );
         // Inside the pill the glass changed something.
-        assert!((0..30).any(|i| at(&target, 303 - 60 + i * 4, 35) != at(&backdrop, 303 - 60 + i * 4, 35)));
+        assert!((0..30)
+            .any(|i| at(&target, 303 - 60 + i * 4, 35) != at(&backdrop, 303 - 60 + i * 4, 35)));
         // The same look draws nothing; another look draws again.
         let drawn = |p: &Preview| p.built.as_ref().unwrap().drawn;
-        preview.update(&gpu, &mut renderer, size, 1.0, look()).unwrap();
+        preview
+            .update(&gpu, &mut renderer, size, 1.0, look())
+            .unwrap();
         assert_eq!(drawn(&preview), Some(look()));
-        let other = Look { appearance: 1.0, ..look() };
-        preview.update(&gpu, &mut renderer, size, 1.0, other).unwrap();
+        let other = Look {
+            appearance: 1.0,
+            ..look()
+        };
+        preview
+            .update(&gpu, &mut renderer, size, 1.0, other)
+            .unwrap();
         assert_eq!(drawn(&preview), Some(other));
         assert_eq!(gpu.error_count(), 0);
     }
 
     #[test]
     fn resampling_keeps_a_flat_picture_and_the_size() {
-        let src: Vec<u8> = (0..4 * 3 * 4).map(|i| if i % 4 == 3 { 255 } else { 100 }).collect();
+        let src: Vec<u8> = (0..4 * 3 * 4)
+            .map(|i| if i % 4 == 3 { 255 } else { 100 })
+            .collect();
         let out = resample(&src, [4, 3], [10, 7]);
         assert_eq!(out.len(), 10 * 7 * 4);
         assert!(out.chunks(4).all(|p| p == [100, 100, 100, 255]));
@@ -296,14 +400,25 @@ mod tests {
 
     #[test]
     fn the_pill_takes_the_settings_and_its_shadow_fits_the_room() {
-        let l = Look { appearance: 0.25, opacity: 0.8, edge_dark: 0.3, light: true };
+        let l = Look {
+            appearance: 0.25,
+            opacity: 0.8,
+            edge_dark: 0.3,
+            light: true,
+        };
         let p = pill_params(&l, [180.0, 30.0], 15.0, 96.0, 20);
-        assert_eq!((p.appearance, p.opacity, p.edge_dark, p.scheme), (0.25, 0.8, 0.3, 1.0));
+        assert_eq!(
+            (p.appearance, p.opacity, p.edge_dark, p.scheme),
+            (0.25, 0.8, 0.3, 1.0)
+        );
         assert_eq!((p.size_px, p.corner_radius_px), ([180.0, 30.0], 15.0));
         assert!(i64::from(p.resolve().margin) <= 20);
         // No room at all: the shadow goes.
         let none = pill_params(&look(), [180.0, 30.0], 15.0, 96.0, 0);
         assert_eq!(none.shadow_opacity, 0.0);
-        assert_eq!(pill_params(&look(), [180.0, 30.0], 15.0, 96.0, 100).scheme, 0.0);
+        assert_eq!(
+            pill_params(&look(), [180.0, 30.0], 15.0, 96.0, 100).scheme,
+            0.0
+        );
     }
 }

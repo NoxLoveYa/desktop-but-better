@@ -87,7 +87,10 @@ pub struct Model {
 
 impl Model {
     pub fn new(settings: Settings) -> Self {
-        Self { settings, queue: EditQueue::default() }
+        Self {
+            settings,
+            queue: EditQueue::default(),
+        }
     }
 
     /// A control changed `key`. The value is clamped as the file would clamp it, stored in the working copy and queued.
@@ -157,7 +160,11 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
-            let dir = std::env::temp_dir().join(format!("dbb-settings-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            let dir = std::env::temp_dir().join(format!(
+                "dbb-settings-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -186,14 +193,20 @@ mod tests {
         s.dock.icon_px = 90;
         s.glass.scheme = dbb_config::Scheme::Dark;
         s.clock.format = "HH:mm".into();
-        s.dock.pinned = vec![Pin { path: Some("a.exe".into()), ..Pin::default() }];
+        s.dock.pinned = vec![Pin {
+            path: Some("a.exe".into()),
+            ..Pin::default()
+        }];
         s.dock.pins_imported = true;
         s.dock.windows_pins = vec!["path:a.exe".into()];
         s.dock.unpinned = vec!["path:b.exe".into()];
         s.start_at_signin = true;
         reset(&mut s);
         let mut want = Settings::default();
-        want.dock.pinned = vec![Pin { path: Some("a.exe".into()), ..Pin::default() }];
+        want.dock.pinned = vec![Pin {
+            path: Some("a.exe".into()),
+            ..Pin::default()
+        }];
         want.dock.pins_imported = true;
         want.dock.windows_pins = vec!["path:a.exe".into()];
         want.dock.unpinned = vec!["path:b.exe".into()];
@@ -206,7 +219,13 @@ mod tests {
         let mut m = Model::default();
         assert!(m.change("dock.icon_px", Value::Num(5000.0)));
         assert_eq!(m.settings.dock.icon_px, 112);
-        assert_eq!(m.queue.take(), [Edit { key: "dock.icon_px", value: Value::Num(112.0) }]);
+        assert_eq!(
+            m.queue.take(),
+            [Edit {
+                key: "dock.icon_px",
+                value: Value::Num(112.0)
+            }]
+        );
     }
 
     #[test]
@@ -217,7 +236,10 @@ mod tests {
         assert!(!m.change("nope", Value::Bool(true)));
         // The slider re-reports the same value every frame: it must not queue again.
         assert!(m.change("dock.icon_px", Value::Num(70.0)));
-        assert!(!m.change("dock.icon_px", Value::Num(70.2)), "rounds to the same pixel");
+        assert!(
+            !m.change("dock.icon_px", Value::Num(70.2)),
+            "rounds to the same pixel"
+        );
         assert!(m.queue.take().len() == 1);
     }
 
@@ -228,7 +250,10 @@ mod tests {
         q.push("dock.label", Value::Bool(false));
         q.push("dock.icon_px", Value::Num(64.0));
         let e = q.take();
-        assert_eq!(e.iter().map(|e| e.key).collect::<Vec<_>>(), ["dock.icon_px", "dock.label"]);
+        assert_eq!(
+            e.iter().map(|e| e.key).collect::<Vec<_>>(),
+            ["dock.icon_px", "dock.label"]
+        );
         assert_eq!(e[0].value, Value::Num(64.0));
         assert!(q.is_empty());
     }
@@ -243,7 +268,10 @@ mod tests {
         q.push("monitors", Value::Name("primary".into()));
         q.restore(failed);
         let e = q.take();
-        assert_eq!(e.iter().map(|e| e.key).collect::<Vec<_>>(), ["dock.icon_px", "dock.label", "monitors"]);
+        assert_eq!(
+            e.iter().map(|e| e.key).collect::<Vec<_>>(),
+            ["dock.icon_px", "dock.label", "monitors"]
+        );
         assert_eq!(e[0].value, Value::Num(70.0));
     }
 
@@ -254,7 +282,11 @@ mod tests {
         atomic_write(&path, r#"{"future": 1, "dock": {"icon_px": 70}}"#).unwrap();
         let mut m = Model::new(load(&path).unwrap().settings);
         // The shell pins an app after the window loaded the file.
-        atomic_write(&path, r#"{"future": 1, "dock": {"icon_px": 70, "pinned": [{"path": "a.exe"}]}}"#).unwrap();
+        atomic_write(
+            &path,
+            r#"{"future": 1, "dock": {"icon_px": 70, "pinned": [{"path": "a.exe"}]}}"#,
+        )
+        .unwrap();
 
         assert!(m.change("dock.label", Value::Bool(false)));
         m.flush(&path).unwrap();
@@ -263,9 +295,23 @@ mod tests {
         let on_disk = load(&path).unwrap().settings;
         assert!(!on_disk.dock.label);
         assert_eq!(on_disk.dock.icon_px, 70);
-        assert_eq!(on_disk.dock.pinned, [Pin { path: Some("a.exe".into()), ..Pin::default() }]);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("\"future\""), "unknown keys stay");
-        assert_eq!(m.settings, on_disk, "the working copy shows what was read back");
+        assert_eq!(
+            on_disk.dock.pinned,
+            [Pin {
+                path: Some("a.exe".into()),
+                ..Pin::default()
+            }]
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"future\""),
+            "unknown keys stay"
+        );
+        assert_eq!(
+            m.settings, on_disk,
+            "the working copy shows what was read back"
+        );
     }
 
     #[test]
@@ -277,8 +323,15 @@ mod tests {
         assert!(m.change("dock.label", Value::Bool(false)));
         assert!(m.flush(&path).is_err());
         assert!(!m.queue.is_empty());
-        assert!(!m.settings.dock.label, "the window still shows the user's choice");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ \"dock\": ", "a broken file is never overwritten");
+        assert!(
+            !m.settings.dock.label,
+            "the window still shows the user's choice"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ \"dock\": ",
+            "a broken file is never overwritten"
+        );
 
         atomic_write(&path, "{}").unwrap();
         m.flush(&path).unwrap();
@@ -290,7 +343,10 @@ mod tests {
         let s = Scratch::new();
         let path = s.file();
         let mut m = Model::default();
-        assert!(!m.reload(&path).unwrap(), "no file: the defaults, no change");
+        assert!(
+            !m.reload(&path).unwrap(),
+            "no file: the defaults, no change"
+        );
         atomic_write(&path, r#"{"glass": {"scheme": "dark"}}"#).unwrap();
         assert!(m.reload(&path).unwrap());
         assert_eq!(m.settings.glass.scheme, dbb_config::Scheme::Dark);
@@ -301,6 +357,10 @@ mod tests {
         assert!(!m.reload(&path).unwrap(), "held back while an edit waits");
         assert_eq!(m.settings.glass.scheme, dbb_config::Scheme::Dark);
         m.flush(&path).unwrap();
-        assert_eq!(m.settings.glass.scheme, dbb_config::Scheme::Light, "the flush read the file back");
+        assert_eq!(
+            m.settings.glass.scheme,
+            dbb_config::Scheme::Light,
+            "the flush read the file back"
+        );
     }
 }

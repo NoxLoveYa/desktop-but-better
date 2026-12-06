@@ -75,7 +75,11 @@ pub struct Opened {
 
 /// The glass window has no native frame: our own rounded outline, title strip, buttons and resize border (`ui`), and a
 /// shadow window of our own behind it (`shadow_win.rs`). The opaque fallback keeps the native frame, so it can always be moved and closed.
-fn attributes(glass: bool, dark: bool, position: Option<PhysicalPosition<i32>>) -> WindowAttributes {
+fn attributes(
+    glass: bool,
+    dark: bool,
+    position: Option<PhysicalPosition<i32>>,
+) -> WindowAttributes {
     let mut a = Window::default_attributes()
         .with_title(TITLE)
         .with_inner_size(LogicalSize::new(880.0, 640.0))
@@ -88,18 +92,29 @@ fn attributes(glass: bool, dark: bool, position: Option<PhysicalPosition<i32>>) 
         // WM_NCCALCSIZE, so on Windows 11 DWM still draws its 1 px border and rounds the corners at the HWND's edge,
         // which is the window's rectangle. No border colour and no DWM rounding: the only outline is our own rounded
         // one. The shadow is a window of its own behind this one (`shadow_win.rs`).
-        a = a.with_decorations(false).with_border_color(None).with_corner_preference(CornerPreference::DoNotRound);
+        a = a
+            .with_decorations(false)
+            .with_border_color(None)
+            .with_corner_preference(CornerPreference::DoNotRound);
     }
     if let Some(p) = position {
         // A placed window is a dev check on another monitor: it must not take the foreground from the owner's work.
-        a = a.with_position(p).with_active(false).with_window_level(WindowLevel::AlwaysOnTop);
+        a = a
+            .with_position(p)
+            .with_active(false)
+            .with_window_level(WindowLevel::AlwaysOnTop);
     }
     a
 }
 
 /// Opens the window on glass; on any failure of the glass setup, opens the opaque one. `position` places it (a dev
 /// switch, `--monitor secondary`); `None` leaves it to Windows.
-pub fn open(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
+pub fn open(
+    el: &ActiveEventLoop,
+    look: &GlassLook,
+    dark: bool,
+    position: Option<PhysicalPosition<i32>>,
+) -> Result<Opened, String> {
     match open_glass(el, look, dark, position) {
         Ok(o) => Ok(o),
         Err(e) => {
@@ -109,8 +124,16 @@ pub fn open(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Option
     }
 }
 
-fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
-    let window = Arc::new(el.create_window(attributes(true, dark, position)).map_err(|e| format!("create window: {e}"))?);
+fn open_glass(
+    el: &ActiveEventLoop,
+    look: &GlassLook,
+    dark: bool,
+    position: Option<PhysicalPosition<i32>>,
+) -> Result<Opened, String> {
+    let window = Arc::new(
+        el.create_window(attributes(true, dark, position))
+            .map_err(|e| format!("create window: {e}"))?,
+    );
     let hwnd = hwnd_of(&*window).ok_or("no window handle")?;
     let scale = window.scale_factor() as f32;
     let size = window.inner_size();
@@ -120,20 +143,48 @@ fn open_glass(el: &ActiveEventLoop, look: &GlassLook, dark: bool, position: Opti
     let target = GlassTarget::new(&host, hwnd, [w as f32, h as f32]).map_err(|e| e.to_string())?;
     let overlay = OverlayTarget::new(hwnd).map_err(|e| e.to_string())?;
     let mut sprite = target.add_sprite(look).map_err(|e| e.to_string())?;
-    sprite.set_rect(body(w, h), WINDOW_RADIUS * scale).map_err(|e| e.to_string())?;
-    let (dev, surface, _) = LayerDevice::from_visual(&overlay, [w, h], "dbb-settings", PresentRequest::AutoVsync)?;
+    sprite
+        .set_rect(body(w, h), WINDOW_RADIUS * scale)
+        .map_err(|e| e.to_string())?;
+    let (dev, surface, _) =
+        LayerDevice::from_visual(&overlay, [w, h], "dbb-settings", PresentRequest::AutoVsync)?;
     host.commit().map_err(|e| e.to_string())?;
-    log::info!("glass window on {} ({:?})", dev.gpu.info.name, dev.gpu.info.backend);
+    log::info!(
+        "glass window on {} ({:?})",
+        dev.gpu.info.name,
+        dev.gpu.info.backend
+    );
     // The window is shown by now; a missing shadow is a lesser look, not a reason to fall back to the opaque window.
-    let shadow = ShadowWindow::attach(hwnd, dark).map_err(|e| log::warn!("window shadow: {e}")).ok();
+    let shadow = ShadowWindow::attach(hwnd, dark)
+        .map_err(|e| log::warn!("window shadow: {e}"))
+        .ok();
     Ok(Opened {
         window,
-        gfx: Gfx { surface, base: Some(GlassBase { sprite, target, _overlay: overlay, host }), dev, format: FORMAT, scale, shadow },
+        gfx: Gfx {
+            surface,
+            base: Some(GlassBase {
+                sprite,
+                target,
+                _overlay: overlay,
+                host,
+            }),
+            dev,
+            format: FORMAT,
+            scale,
+            shadow,
+        },
     })
 }
 
-fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPosition<i32>>) -> Result<Opened, String> {
-    let window = Arc::new(el.create_window(attributes(false, dark, position)).map_err(|e| format!("create window: {e}"))?);
+fn open_plain(
+    el: &ActiveEventLoop,
+    dark: bool,
+    position: Option<PhysicalPosition<i32>>,
+) -> Result<Opened, String> {
+    let window = Arc::new(
+        el.create_window(attributes(false, dark, position))
+            .map_err(|e| format!("create window: {e}"))?,
+    );
     let size = window.inner_size();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
@@ -146,14 +197,38 @@ fn open_plain(el: &ActiveEventLoop, dark: bool, position: Option<PhysicalPositio
     }))
     .map_err(|e| format!("no device: {e}"))?;
     let gpu = dbb_glass::Gpu::from_parts(device, queue, adapter.get_info(), false);
-    let (surface, format) =
-        opaque_surface(&instance, &adapter, &gpu.device, window.clone(), [size.width, size.height])?;
-    Ok(Opened { window, gfx: Gfx { surface, base: None, dev: LayerDevice { instance, adapter, gpu }, format, scale: 1.0, shadow: None } })
+    let (surface, format) = opaque_surface(
+        &instance,
+        &adapter,
+        &gpu.device,
+        window.clone(),
+        [size.width, size.height],
+    )?;
+    Ok(Opened {
+        window,
+        gfx: Gfx {
+            surface,
+            base: None,
+            dev: LayerDevice {
+                instance,
+                adapter,
+                gpu,
+            },
+            format,
+            scale: 1.0,
+            shadow: None,
+        },
+    })
 }
 
 /// The glass body: the whole window (its shadow is another window).
 fn body(w: u32, h: u32) -> RectF {
-    RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }
+    RectF {
+        x: 0.0,
+        y: 0.0,
+        w: w as f32,
+        h: h as f32,
+    }
 }
 
 /// How a frame ended.
@@ -176,7 +251,10 @@ impl Gfx {
         self.surface.resize(&self.dev.gpu.device, w, h);
         let radius = WINDOW_RADIUS * self.scale;
         if let Some(b) = &mut self.base {
-            let result = b.target.set_size([w as f32, h as f32]).and_then(|()| b.sprite.set_rect(body(w, h), radius));
+            let result = b
+                .target
+                .set_size([w as f32, h as f32])
+                .and_then(|()| b.sprite.set_rect(body(w, h), radius));
             match result.and_then(|()| b.host.commit()) {
                 Ok(()) => {}
                 Err(e) => log::warn!("glass resize: {e}"),
@@ -233,9 +311,13 @@ impl Gfx {
             pixels_per_point,
         };
         let painted = match self.surface.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
                 let extra = renderer.update_buffers(device, queue, &mut encoder, jobs, &screen);
                 {
                     let mut pass = encoder
@@ -245,7 +327,10 @@ impl Gfx {
                                 view: &view,
                                 depth_slice: None,
                                 resolve_target: None,
-                                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(clear),
+                                    store: wgpu::StoreOp::Store,
+                                },
                             })],
                             depth_stencil_attachment: None,
                             timestamp_writes: None,

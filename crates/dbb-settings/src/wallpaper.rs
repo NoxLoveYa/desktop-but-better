@@ -75,28 +75,37 @@ impl Wanted {
 pub fn monitor_rect(window: &winit::window::Window) -> Option<Rect> {
     let m = window.current_monitor()?;
     let (p, s) = (m.position(), m.size());
-    Some(Rect { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 })
+    Some(Rect {
+        left: p.x,
+        top: p.y,
+        right: p.x + s.width as i32,
+        bottom: p.y + s.height as i32,
+    })
 }
 
 /// Takes the crop of `rect` on a worker thread and sends it (`None`: neither the layer nor the file gave one).
 pub fn spawn(rect: Rect, proxy: &EventLoopProxy<UserEvent>) {
     let reply = proxy.clone();
-    let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
-        let t = Instant::now();
-        let (rgba, source) = desktop_layer::pick(
-            || {
-                let c = desktop_layer::capture_crop(rect, SIZE, WIDTH_FRAC)?;
-                for why in &c.tried {
-                    log::info!("preview wallpaper: {why}");
-                }
-                Ok(c.rgba)
-            },
-            || wallpaper::crop(rect, SIZE, WIDTH_FRAC),
-            |step, why| log::info!("preview wallpaper: {step:?} failed: {why}"),
-        );
-        log::info!("preview wallpaper: {source:?} in {:?}", t.elapsed());
-        let _ = reply.send_event(UserEvent::Wallpaper(rgba.map(|rgba| Picture { rgba, size: SIZE })));
-    });
+    let spawned = std::thread::Builder::new()
+        .name("wallpaper".into())
+        .spawn(move || {
+            let t = Instant::now();
+            let (rgba, source) = desktop_layer::pick(
+                || {
+                    let c = desktop_layer::capture_crop(rect, SIZE, WIDTH_FRAC)?;
+                    for why in &c.tried {
+                        log::info!("preview wallpaper: {why}");
+                    }
+                    Ok(c.rgba)
+                },
+                || wallpaper::crop(rect, SIZE, WIDTH_FRAC),
+                |step, why| log::info!("preview wallpaper: {step:?} failed: {why}"),
+            );
+            log::info!("preview wallpaper: {source:?} in {:?}", t.elapsed());
+            let _ = reply.send_event(UserEvent::Wallpaper(
+                rgba.map(|rgba| Picture { rgba, size: SIZE }),
+            ));
+        });
     if let Err(e) = spawned {
         log::warn!("wallpaper thread: {e}");
         // The answer never comes: free the slot so the next request can try again.
@@ -115,7 +124,10 @@ mod tests {
         assert!(!w.start(true, now), "nothing was asked");
         w.request();
         assert!(!w.start(false, now), "the page is not shown");
-        assert!(w.start(true, now), "the page opened: the waiting request runs");
+        assert!(
+            w.start(true, now),
+            "the page opened: the waiting request runs"
+        );
         assert!(!w.start(true, now), "and only once");
     }
 
@@ -128,7 +140,10 @@ mod tests {
         w.request();
         assert!(!w.start(true, now), "busy");
         w.finished();
-        assert!(w.start(true, now), "the second request runs after the first answered");
+        assert!(
+            w.start(true, now),
+            "the second request runs after the first answered"
+        );
     }
 
     #[test]
@@ -137,8 +152,14 @@ mod tests {
         let mut w = Wanted::default();
         w.changed(t0);
         w.changed(t0 + Duration::from_millis(100));
-        assert!(!w.start(true, t0 + Duration::from_millis(350)), "the last message was 250 ms ago");
-        assert_eq!(w.settle_at(), Some(t0 + Duration::from_millis(100) + SETTLE));
+        assert!(
+            !w.start(true, t0 + Duration::from_millis(350)),
+            "the last message was 250 ms ago"
+        );
+        assert_eq!(
+            w.settle_at(),
+            Some(t0 + Duration::from_millis(100) + SETTLE)
+        );
         assert!(w.start(true, t0 + Duration::from_millis(100) + SETTLE));
         assert_eq!(w.settle_at(), None);
     }

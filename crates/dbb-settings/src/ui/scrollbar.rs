@@ -37,7 +37,10 @@ pub fn track(full: Rect, top: f32) -> Rect {
 
 /// The strip along the right edge that wakes the bar.
 pub fn near_strip(full: Rect, track: Rect) -> Rect {
-    Rect::from_min_max(pos2(full.right() - NEAR_W, track.top()), pos2(full.right(), full.bottom()))
+    Rect::from_min_max(
+        pos2(full.right() - NEAR_W, track.top()),
+        pos2(full.right(), full.bottom()),
+    )
 }
 
 /// The thumb in `track` for a view of `view` points over `content` points scrolled by `offset`; `None` when the content
@@ -47,9 +50,13 @@ pub fn thumb_rect(track: Rect, view: f32, content: f32, offset: f32) -> Option<R
     if view <= 0.0 || max <= 0.5 {
         return None;
     }
-    let height = (track.height() * view / content).clamp(MIN_THUMB.min(track.height()), track.height());
+    let height =
+        (track.height() * view / content).clamp(MIN_THUMB.min(track.height()), track.height());
     let top = track.top() + (track.height() - height) * (offset / max).clamp(0.0, 1.0);
-    Some(Rect::from_min_size(pos2(track.left(), top), vec2(track.width(), height)))
+    Some(Rect::from_min_size(
+        pos2(track.left(), top),
+        vec2(track.width(), height),
+    ))
 }
 
 /// The scroll offset that puts the top of a thumb `thumb_h` high at `thumb_top`, for content that scrolls `max` points.
@@ -112,25 +119,52 @@ impl ScrollBar {
             return None;
         };
         let grab_area = track.expand2(vec2(SLACK, 0.0));
-        let response = ui.interact(grab_area, ui.scope_id().with("scroll-bar"), Sense::click_and_drag());
-        let pointer = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on() || response.dragged());
+        let response = ui.interact(
+            grab_area,
+            ui.scope_id().with("scroll-bar"),
+            Sense::click_and_drag(),
+        );
+        let pointer = response
+            .interact_pointer_pos()
+            .filter(|_| response.is_pointer_button_down_on() || response.dragged());
         self.hot = response.hovered() || pointer.is_some();
         let Some(p) = pointer else {
             self.grab = None;
             return None;
         };
         // A press on the thumb keeps the spot; a press beside it centres the thumb on the pointer.
-        let grab = *self.grab.get_or_insert(if thumb.contains(p) { p.y - thumb.top() } else { thumb.height() / 2.0 });
-        Some(offset_at(track, thumb.height(), self.content - self.view, p.y - grab))
+        let grab = *self.grab.get_or_insert(if thumb.contains(p) {
+            p.y - thumb.top()
+        } else {
+            thumb.height() / 2.0
+        });
+        Some(offset_at(
+            track,
+            thumb.height(),
+            self.content - self.view,
+            p.y - grab,
+        ))
     }
 
     /// Call after the scroll area, with what it reported: remembers it, draws the thumb and asks for the frames the fade
     /// needs.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&mut self, ui: &Ui, track: Rect, near: Rect, pal: &Palette, offset: f32, view: f32, content: f32) {
+    pub fn paint(
+        &mut self,
+        ui: &Ui,
+        track: Rect,
+        near: Rect,
+        pal: &Palette,
+        offset: f32,
+        view: f32,
+        content: f32,
+    ) {
         let now = ui.input(|i| i.time);
         let scrolled = self.view > 0.0 && (offset - self.offset).abs() > 0.01;
-        let near_now = self.grab.is_some() || ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| near.contains(p));
+        let near_now = self.grab.is_some()
+            || ui
+                .input(|i| i.pointer.latest_pos())
+                .is_some_and(|p| near.contains(p));
         // The hold starts when the pointer leaves, not when it last moved inside.
         if scrolled || near_now || self.near {
             self.active_at = now;
@@ -138,7 +172,11 @@ impl ScrollBar {
         self.near = near_now;
         (self.offset, self.view, self.content) = (offset, view, content);
 
-        let alpha = if self.pinned || near_now { 1.0 } else { opacity(now, self.active_at) };
+        let alpha = if self.pinned || near_now {
+            1.0
+        } else {
+            opacity(now, self.active_at)
+        };
         if alpha <= 0.0 {
             return;
         }
@@ -152,7 +190,11 @@ impl ScrollBar {
         }
         if let Some(thumb) = thumb_rect(track, view, content, offset) {
             let color = if self.hot { pal.scroll_hot } else { pal.scroll };
-            ui.painter().rect_filled(thumb, CornerRadius::same(THUMB_RADIUS), color.gamma_multiply(alpha));
+            ui.painter().rect_filled(
+                thumb,
+                CornerRadius::same(THUMB_RADIUS),
+                color.gamma_multiply(alpha),
+            );
         }
     }
 }

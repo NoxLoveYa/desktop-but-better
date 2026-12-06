@@ -19,22 +19,28 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::{
-            Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND},
+            Dwm::{
+                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+            },
             Gdi::{
-                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject,
-                AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
-                MONITOR_DEFAULTTONEAREST,
+                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+                GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+                AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+                MONITORINFO, MONITOR_DEFAULTTONEAREST,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
-                CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-                IsWindowVisible, IsZoomed, RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                UpdateLayeredWindow, GWLP_WNDPROC, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW,
-                WM_WINDOWPOSCHANGED, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-                WS_POPUP,
+                CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetPropW,
+                GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
+                RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, UpdateLayeredWindow, GWLP_WNDPROC, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+                SW_HIDE, ULW_ALPHA, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW,
+                WM_WINDOWPOSCHANGED, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -66,8 +72,13 @@ fn work_area(main: HWND) -> Option<RECT> {
         if m.is_invalid() {
             return None;
         }
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        GetMonitorInfoW(m, &mut info).as_bool().then_some(info.rcWork)
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(m, &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
     }
 }
 
@@ -77,11 +88,23 @@ fn work_area(main: HWND) -> Option<RECT> {
 fn render_into(buf: &mut [u8], w: u32, h: u32, pad: u32, radius: f32, reach: f32, strength: f32) {
     let (bw, bh) = ((w + 2 * pad) as i32, (h + 2 * pad) as i32);
     debug_assert_eq!(buf.len(), bw as usize * bh as usize * 4);
-    let body = Rect::from_min_size(Pos2::new(pad as f32, pad as f32), egui::vec2(w as f32, h as f32));
+    let body = Rect::from_min_size(
+        Pos2::new(pad as f32, pad as f32),
+        egui::vec2(w as f32, h as f32),
+    );
     let mesh = shadow::mesh(body, radius, reach, strength);
     for tri in mesh.indices.as_chunks::<3>().0 {
         let v = tri.map(|i| &mesh.vertices[i as usize]);
-        fill_triangle(buf, bw, bh, [(v[0].pos, v[0].color.a()), (v[1].pos, v[1].color.a()), (v[2].pos, v[2].color.a())]);
+        fill_triangle(
+            buf,
+            bw,
+            bh,
+            [
+                (v[0].pos, v[0].color.a()),
+                (v[1].pos, v[1].color.a()),
+                (v[2].pos, v[2].color.a()),
+            ],
+        );
     }
 }
 
@@ -106,7 +129,9 @@ fn fill_triangle(buf: &mut [u8], bw: i32, bh: i32, v: [(Pos2, u8); 3]) {
             if l0 < -1e-4 || l1 < -1e-4 || l2 < -1e-4 {
                 continue;
             }
-            let alpha = (l0 * f32::from(aa) + l1 * f32::from(ab) + l2 * f32::from(ac)).round().clamp(0.0, 255.0) as u8;
+            let alpha = (l0 * f32::from(aa) + l1 * f32::from(ab) + l2 * f32::from(ac))
+                .round()
+                .clamp(0.0, 255.0) as u8;
             let i = (y as usize * bw as usize + x as usize) * 4 + 3;
             buf[i] = buf[i].max(alpha);
         }
@@ -142,7 +167,11 @@ impl Inner {
                 && GetWindowRect(self.main, &mut r).is_ok()
         };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if !placed || w <= 0 || h <= 0 || work_area(self.main).is_some_and(|work| touches_work_area(&r, &work)) {
+        if !placed
+            || w <= 0
+            || h <= 0
+            || work_area(self.main).is_some_and(|work| touches_work_area(&r, &work))
+        {
             // SAFETY: `shadow` is our window.
             unsafe {
                 let _ = ShowWindow(self.shadow, SW_HIDE);
@@ -175,13 +204,30 @@ impl Inner {
         }
         // SAFETY: both are windows of this thread. Just below the glass window; shown without taking the focus.
         unsafe {
-            let _ = SetWindowPos(self.shadow, Some(self.main), x, y, ow, oh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                self.shadow,
+                Some(self.main),
+                x,
+                y,
+                ow,
+                oh,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 
     /// Draws the bitmap and puts it, with the window, at `(x, y)` with size `ow` by `oh`.
     #[allow(clippy::too_many_arguments)]
-    fn draw(&self, x: i32, y: i32, ow: i32, oh: i32, body: [u32; 2], pad: u32, scale: f32) -> Result<(), String> {
+    fn draw(
+        &self,
+        x: i32,
+        y: i32,
+        ow: i32,
+        oh: i32,
+        body: [u32; 2],
+        pad: u32,
+        scale: f32,
+    ) -> Result<(), String> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -203,13 +249,43 @@ impl Inner {
             let dib = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0);
             let result = match dib {
                 Ok(dib) if !bits.is_null() => {
-                    let buf = std::slice::from_raw_parts_mut(bits.cast::<u8>(), ow as usize * oh as usize * 4);
-                    render_into(buf, body[0], body[1], pad, WINDOW_RADIUS * scale, (SHADOW_PAD - 2.0) * scale, self.strength);
+                    let buf = std::slice::from_raw_parts_mut(
+                        bits.cast::<u8>(),
+                        ow as usize * oh as usize * 4,
+                    );
+                    render_into(
+                        buf,
+                        body[0],
+                        body[1],
+                        pad,
+                        WINDOW_RADIUS * scale,
+                        (SHADOW_PAD - 2.0) * scale,
+                        self.strength,
+                    );
                     let old = SelectObject(mem, dib.into());
-                    let (at, size, from) = (POINT { x, y }, SIZE { cx: ow, cy: oh }, POINT { x: 0, y: 0 });
-                    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-                    let done = UpdateLayeredWindow(self.shadow, Some(screen), Some(&at), Some(&size), Some(mem), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA)
-                        .map_err(|e| format!("UpdateLayeredWindow: {e}"));
+                    let (at, size, from) = (
+                        POINT { x, y },
+                        SIZE { cx: ow, cy: oh },
+                        POINT { x: 0, y: 0 },
+                    );
+                    let blend = BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: 255,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    };
+                    let done = UpdateLayeredWindow(
+                        self.shadow,
+                        Some(screen),
+                        Some(&at),
+                        Some(&size),
+                        Some(mem),
+                        Some(&from),
+                        COLORREF(0),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    )
+                    .map_err(|e| format!("UpdateLayeredWindow: {e}"));
                     SelectObject(mem, old);
                     let _ = DeleteObject(dib.into());
                     done
@@ -252,7 +328,12 @@ const PROP_PROC: PCWSTR = w!("DesktopButBetter.Settings.Shadow.Proc");
 const PROP_INNER: PCWSTR = w!("DesktopButBetter.Settings.Shadow.Inner");
 
 /// The subclass of the glass window: after the window has handled a message, the shadow follows.
-unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     // SAFETY: the property is set by `attach` before this procedure is installed and removed after it is.
     let old = unsafe { GetPropW(hwnd, PROP_PROC) };
     // SAFETY: `old` is the procedure `SetWindowLongPtrW` returned, called with the message as received.
@@ -293,7 +374,12 @@ fn inner_of(main: HWND) -> Option<*mut Inner> {
 }
 
 /// The shadow window's procedure: it takes no input, so the default does everything.
-unsafe extern "system" fn shadow_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn shadow_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     // SAFETY: the arguments are the ones the system passed.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -329,11 +415,26 @@ fn create_window() -> Result<HWND, String> {
         .map_err(|e| format!("create shadow window: {e}"))?;
         // No show animation, no rounding, no border: the picture is all there is.
         let off = 1i32;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const off).cast(), size_of::<i32>() as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const off).cast(),
+            size_of::<i32>() as u32,
+        );
         let none = 0xFFFF_FFFEu32; // DWMWA_COLOR_NONE
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const none).cast(), size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const none).cast(),
+            size_of::<u32>() as u32,
+        );
         let round = DWMWCP_DONOTROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size_of_val(&round) as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
+        );
         Ok(hwnd)
     }
 }
@@ -347,8 +448,13 @@ impl ShadowWindow {
     /// Makes the shadow of `main` and keeps it in place from now on. Call on the thread of `main`.
     pub fn attach(main: HWND, dark: bool) -> Result<Self, String> {
         let shadow = create_window()?;
-        let inner =
-            Box::into_raw(Box::new(Inner { main, shadow, strength: window_shadow_strength(dark), drawn: None, draw_failed: false }));
+        let inner = Box::into_raw(Box::new(Inner {
+            main,
+            shadow,
+            strength: window_shadow_strength(dark),
+            drawn: None,
+            draw_failed: false,
+        }));
         // SAFETY: `inner` stays valid until the properties are removed (`subclass_proc`, `Drop`); the properties are set
         // before the procedure is swapped in, so it always finds them.
         unsafe {
@@ -384,7 +490,9 @@ impl Drop for ShadowWindow {
     fn drop(&mut self) {
         // A window that is already gone had its properties removed (and the data freed) at `WM_NCDESTROY`, so nothing
         // is found then. Otherwise the old procedure goes back and the data is freed here.
-        let Some(inner) = inner_of(self.main) else { return };
+        let Some(inner) = inner_of(self.main) else {
+            return;
+        };
         // SAFETY: both properties were set by `attach`.
         unsafe {
             if GetWindowLongPtrW(self.main, GWLP_WNDPROC) != subclass_proc as *const () as isize {
@@ -434,8 +542,23 @@ mod tests {
 
     #[test]
     fn a_window_that_touches_the_work_area_has_no_shadow() {
-        let work = RECT { left: 0, top: 0, right: 2560, bottom: 1400 };
-        let at = |left, top, right, bottom| touches_work_area(&RECT { left, top, right, bottom }, &work);
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1400,
+        };
+        let at = |left, top, right, bottom| {
+            touches_work_area(
+                &RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                &work,
+            )
+        };
         // Floating: clear of every edge.
         assert!(!at(200, 100, 1080, 740));
         // Snapped to a half, a quarter, or the top; maximised; flush with the bottom.
@@ -446,9 +569,30 @@ mod tests {
         assert!(at(100, 700, 900, 1400));
         // One pixel off an edge still has its shadow; a work area that does not start at the origin counts from its own.
         assert!(!at(1, 1, 2559, 1399));
-        let second = RECT { left: -2560, top: 0, right: 0, bottom: 1400 };
-        assert!(touches_work_area(&RECT { left: -2560, top: 100, right: -1700, bottom: 700 }, &second));
-        assert!(!touches_work_area(&RECT { left: -2000, top: 100, right: -1200, bottom: 700 }, &second));
+        let second = RECT {
+            left: -2560,
+            top: 0,
+            right: 0,
+            bottom: 1400,
+        };
+        assert!(touches_work_area(
+            &RECT {
+                left: -2560,
+                top: 100,
+                right: -1700,
+                bottom: 700
+            },
+            &second
+        ));
+        assert!(!touches_work_area(
+            &RECT {
+                left: -2000,
+                top: 100,
+                right: -1200,
+                bottom: 700
+            },
+            &second
+        ));
     }
 
     #[test]
@@ -475,10 +619,18 @@ mod tests {
         let bottom = alpha(&buf, bw, cx, PAD + H);
         let top = alpha(&buf, bw, cx, PAD - 1);
         let full = (STRENGTH * 255.0) as u8;
-        assert!(bottom >= full - 12 && bottom <= full, "bottom {bottom} vs {full}");
-        assert!(top < bottom && top > bottom / 3, "top {top}, bottom {bottom}");
+        assert!(
+            bottom >= full - 12 && bottom <= full,
+            "bottom {bottom} vs {full}"
+        );
+        assert!(
+            top < bottom && top > bottom / 3,
+            "top {top}, bottom {bottom}"
+        );
         // It falls off with the distance.
-        let column: Vec<u8> = (PAD + H..PAD + H + PAD).map(|y| alpha(&buf, bw, cx, y)).collect();
+        let column: Vec<u8> = (PAD + H..PAD + H + PAD)
+            .map(|y| alpha(&buf, bw, cx, y))
+            .collect();
         assert!(column.windows(2).all(|p| p[0] >= p[1]), "{column:?}");
         assert!(column[0] > column[10] && column[10] > 0, "{column:?}");
     }

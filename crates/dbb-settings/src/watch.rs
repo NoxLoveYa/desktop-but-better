@@ -22,8 +22,12 @@ use crate::app::UserEvent;
 /// Starts the watch thread. It ends when the event loop is gone. A folder that cannot be watched is logged and the
 /// window then shows the file as it was when it opened.
 pub fn spawn(proxy: EventLoopProxy<UserEvent>) {
-    let Some(dir) = dbb_config::settings_dir() else { return };
-    let result = std::thread::Builder::new().name("settings-watch".into()).spawn(move || run(&dir, &proxy));
+    let Some(dir) = dbb_config::settings_dir() else {
+        return;
+    };
+    let result = std::thread::Builder::new()
+        .name("settings-watch".into())
+        .spawn(move || run(&dir, &proxy));
     if let Err(e) = result {
         log::warn!("settings watch thread: {e}");
     }
@@ -34,7 +38,11 @@ fn run(dir: &std::path::Path, proxy: &EventLoopProxy<UserEvent>) {
         log::warn!("settings folder {}: {e}; no settings watch", dir.display());
         return;
     }
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
     let handle = unsafe {
         FindFirstChangeNotificationW(
@@ -46,7 +54,10 @@ fn run(dir: &std::path::Path, proxy: &EventLoopProxy<UserEvent>) {
     let handle = match handle {
         Ok(h) => h,
         Err(e) => {
-            log::warn!("FindFirstChangeNotificationW({}): {e}; no settings watch", dir.display());
+            log::warn!(
+                "FindFirstChangeNotificationW({}): {e}; no settings watch",
+                dir.display()
+            );
             return;
         }
     };
