@@ -67,7 +67,9 @@ impl Hooks {
     fn system() -> Self {
         Self {
             activate: |h| {
-                focus::bring_to_front(h, Entitlement::Foreground);
+                // One mask key pair over a fullscreen game when `switcher.in_fullscreen` is on.
+                let key = focus::dock_key(crate::switcher::keys_in_fullscreen());
+                focus::bring_to_front_keyed(h, Entitlement::Foreground, false, key);
             },
             minimize: focus::minimize,
             close: focus::close,
@@ -82,7 +84,8 @@ impl Hooks {
     fn preview() -> Self {
         Self {
             activate: |h| {
-                focus::bring_to_front(h, Entitlement::click_now());
+                let key = focus::dock_key(crate::switcher::keys_in_fullscreen());
+                focus::bring_to_front_keyed(h, Entitlement::click_now(), false, key);
             },
             ..Self::system()
         }

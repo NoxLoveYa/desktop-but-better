@@ -133,19 +133,36 @@ pub fn activate(source: Source, hwnd: super::Hwnd, _restore: bool) {
 /// Start closes (`dock::menus::activate`) and activates when Start has left the foreground. The age of the click is in the
 /// log line; other input since the click ends the entitlement (`focus::Entitlement::is_last_input`).
 pub fn activate_entitled(source: Source, hwnd: super::Hwnd, e: focus::Entitlement) {
-    activate_with(source, hwnd, e, focus::bring_to_front_with);
+    let key = key_for(source, crate::switcher::keys_in_fullscreen());
+    activate_with(source, hwnd, e, key, focus::bring_to_front_keyed);
 }
 
-/// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry)`), for the tests.
+/// The mask key a source may send over a fullscreen app (`allowed`: `switcher.in_fullscreen`): one pair for a dock click,
+/// none for a menu row.
+fn key_for(source: Source, allowed: bool) -> Option<focus::MaskKey> {
+    match source {
+        Source::DockClick => focus::dock_key(allowed),
+        Source::Menu => None,
+    }
+}
+
+/// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry, key)`), for the tests. The retry gets no key
+/// ([`focus::bring_to_front_keyed`] passes it to the first raise only).
 fn activate_with(
     source: Source,
     hwnd: super::Hwnd,
     e: focus::Entitlement,
-    raise: impl FnOnce(super::Hwnd, focus::Entitlement, bool) -> focus::Activated,
+    key: Option<focus::MaskKey>,
+    raise: impl FnOnce(
+        super::Hwnd,
+        focus::Entitlement,
+        bool,
+        Option<focus::MaskKey>,
+    ) -> focus::Activated,
 ) -> focus::Activated {
     let after = e.age_ms(focus::tick_now());
     let started = Instant::now();
-    let done = raise(hwnd, e, true);
+    let done = raise(hwnd, e, true, key);
     let took = started.elapsed().as_millis() as u32;
     log::info!("{}", report::activated(source, hwnd, &done, after, took));
     done

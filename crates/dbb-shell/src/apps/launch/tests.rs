@@ -135,7 +135,7 @@ fn a_dock_activation_asks_for_the_retry_and_keeps_the_click_as_its_entitlement()
     use focus::{Activated, Entitlement, Way};
     let click = Entitlement::Click { at: 5_000 };
     let mut seen = None;
-    let done = activate_with(Source::DockClick, 7, click, |h, e, retry| {
+    let done = activate_with(Source::DockClick, 7, click, None, |h, e, retry, _| {
         seen = Some((h, e, retry));
         Activated::of(Way::AttachedTarget)
     });
@@ -144,6 +144,35 @@ fn a_dock_activation_asks_for_the_retry_and_keeps_the_click_as_its_entitlement()
     // The attach fallback and the grant are allowed while the click is still the last input (the mouse may settle).
     assert!(click.is_last_input(Some(5_000)));
     assert!(click.is_last_input(Some(5_000 + super::super::pending::INPUT_GRACE_MS)));
+}
+
+#[test]
+fn a_dock_click_with_the_setting_on_offers_one_pair_and_a_menu_row_never_a_key() {
+    assert_eq!(key_for(Source::DockClick, true).map(|k| k.left), Some(1));
+    assert!(key_for(Source::DockClick, false).is_none(), "setting off");
+    assert!(
+        key_for(Source::Menu, true).is_none(),
+        "menu rows never inject"
+    );
+    assert!(key_for(Source::Menu, false).is_none());
+}
+
+#[test]
+fn the_key_reaches_the_first_raise_of_the_dock_click() {
+    use focus::{Activated, Entitlement, Way};
+    let click = Entitlement::Click { at: 5_000 };
+    let mut seen = None;
+    activate_with(
+        Source::DockClick,
+        7,
+        click,
+        key_for(Source::DockClick, true),
+        |_, _, retry, key| {
+            seen = Some((retry, key.map(|k| k.left)));
+            Activated::of(Way::Failed)
+        },
+    );
+    assert_eq!(seen, Some((true, Some(1))));
 }
 
 #[test]

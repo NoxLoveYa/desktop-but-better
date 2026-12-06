@@ -345,6 +345,11 @@ fn the_switcher_rows_say_it_is_experimental_and_off_in_fullscreen_games() {
         full.hint
     );
     assert!(
+        full.hint.contains("a dock click over a game sends one"),
+        "{}",
+        full.hint
+    );
+    assert!(
         full.hint.contains("anti-cheat sees them") && full.hint.contains("not recommended"),
         "{}",
         full.hint

@@ -16,6 +16,14 @@ fn the_retry_never_schedules_another() {
     assert!(!schedules(true, true, true));
 }
 
+#[test]
+fn the_retry_gets_no_key_even_with_the_setting_on() {
+    assert!(RETRY_KEY.is_none());
+    // The first raise of a dock click had its pair; the retry has none, whatever the setting says.
+    assert_eq!(super::super::dock_key(true).map(|k| k.left), Some(1));
+    assert!(RETRY_KEY.map_or(0, |k| k.left) == 0);
+}
+
 fn pending(since: u32) -> Pending {
     Pending {
         target: 1,

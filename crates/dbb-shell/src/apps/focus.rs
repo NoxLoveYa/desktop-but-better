@@ -4,12 +4,12 @@
 //!
 //! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
 //! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
-//! the raise never attaches to a hung thread. Never `SwitchToThisWindow`, never synthetic input, except the Alt+Tab
-//! switcher's one opt-in key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]). A click first unlocks the
-//! foreground (`LSFW_UNLOCK`, [`Plan::unlock`]); the dock waits for a visible Start to close before it asks
-//! (`dock::menus::activate`). The switcher's and the
-//! dock click's activation may be tried once more after it was refused (`retry`); a raise refused to the end brings the
-//! window to the top of the z-order without activating it (`zorder`, `Way::Raised`).
+//! the raise never attaches to a hung thread. Never `SwitchToThisWindow`, never synthetic input, except the one opt-in
+//! key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]) of the Alt+Tab switcher, the dock click and the dock
+//! window list ([`dock_key`]). The dock waits for a visible Start to close before it asks (`dock::menus::activate`). The
+//! switcher's and the dock click's activation may be tried once more after it was refused (`retry`, which sends no key);
+//! a raise refused to the end brings the window to the top of the z-order without activating it (`zorder`,
+//! `Way::Raised`).
 
 use windows::{
     core::w,
@@ -190,8 +190,6 @@ pub struct Facts {
     pub popup: Option<Popup>,
     /// The input that entitles us is still the last one ([`Entitlement::is_last_input`]).
     pub click_is_last_input: bool,
-    /// The entitlement is the user's click ([`Entitlement::Click`]), not a foreground we hold.
-    pub click: bool,
     /// `IsHungAppWindow` of the window.
     pub target_hung: bool,
 }
@@ -204,14 +202,11 @@ pub struct Plan {
     pub foreground_to: Hwnd,
     /// Restore the window afterwards (it is minimised; only then: `SW_RESTORE` would un-maximise a maximised window).
     pub restore: bool,
-    /// The fallback may borrow the foreground thread's input state ([`crate::glass_window::raise_foreground`]): only
+    /// The fallback may borrow the foreground thread's input state ([`crate::glass_window::raise_foreground_keyed`]): only
     /// while the entitling input is the last one, and never to a hung window.
     pub attach: bool,
     /// `AllowSetForegroundWindow` for the app's processes first: only while we are entitled.
     pub grant: bool,
-    /// `LockSetForegroundWindow(LSFW_UNLOCK)` before the plain call: only for a click that is still the last input (we
-    /// just received it); a held foreground has no lock to undo, and the switcher and the retry never ask.
-    pub unlock: bool,
 }
 
 /// Pure decision of [`bring_to_front`]. `None`: nothing to do (dead, hidden or cloaked, or in front and not minimised).
@@ -228,7 +223,6 @@ pub fn plan(f: &Facts) -> Option<Plan> {
         restore: f.live.minimized,
         attach: f.click_is_last_input && !f.target_hung,
         grant: f.click_is_last_input,
-        unlock: f.click && f.click_is_last_input,
     })
 }
 
@@ -258,7 +252,6 @@ fn read_facts(h: Hwnd, e: Entitlement) -> Facts {
         front_is_target: usable && front_root() == h,
         popup: if usable { read_popup(h) } else { None },
         click_is_last_input: e.is_last_input(super::hook::last_input_tick()),
-        click: matches!(e, Entitlement::Click { .. }),
         // SAFETY: a plain call that does not wait on the window.
         target_hung: usable && unsafe { IsHungAppWindow(hwnd(h)) }.as_bool(),
     }
@@ -337,9 +330,19 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
     bring_to_front_keyed(h, e, retry, None)
 }
 
-/// [`bring_to_front_with`] for the Alt+Tab switcher: `key` is its one injected key over a fullscreen app (`None`: the dock
-/// click, the window list and the menus never inject). The order of a refused activation: the plain call, the mask key
-/// and the plain call again, the attach to the target's thread, the one retry (without a key), the z-order raise.
+/// The one mask key pair of a dock click or a dock window-list pick (`allowed`: `switcher.in_fullscreen`, read with
+/// [`crate::switcher::keys_in_fullscreen`]); `None` when the setting is off. The raise sends it only over a fullscreen app
+/// of another process ([`crate::glass_window::rungs`]).
+pub fn dock_key(allowed: bool) -> Option<MaskKey> {
+    allowed.then_some(MaskKey {
+        left: 1,
+        send: crate::switcher::send_mask_key,
+    })
+}
+
+/// [`bring_to_front_with`] with `key`, the one injected key over a fullscreen app of the Alt+Tab switcher, the dock click
+/// and the dock window list (`None`: the menus never inject). The order of a refused activation: the plain call, the mask
+/// key and the plain call again, the attach to the target's thread, the one retry (without a key), the z-order raise.
 pub fn bring_to_front_keyed(
     h: Hwnd,
     e: Entitlement,
@@ -362,12 +365,8 @@ pub fn bring_to_front_keyed(
             grant(h);
         }
     }
-    let raise = crate::glass_window::raise_foreground_keyed(
-        hwnd(plan.foreground_to),
-        plan.attach,
-        key,
-        plan.unlock,
-    );
+    let raise =
+        crate::glass_window::raise_foreground_keyed(hwnd(plan.foreground_to), plan.attach, key);
     let mut way = raise.way;
     let mut detail = raise.describe();
     let next = zorder::after_first_raise(way, retry, plan.grant);

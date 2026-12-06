@@ -38,8 +38,9 @@ From `AGENTS.md`, the brief and the code:
   synthesises input. The one injected input of the switcher is one unassigned key (`VK 0xE8`, never Alt), down and up
   (§3.3, "Mask key"): the menu mask key on an Alt+Tab, only when the front window is **not** a fullscreen app. With
   "Use in fullscreen apps" (`switcher.in_fullscreen`, off by default) on, Alt+Tab over a fullscreen game sends up to two
-  more of these key presses so Windows lets the switch through, and the game's anti-cheat sees them (owner decision
-  2026-12-06). The dock click and the window list never inject.
+  more of these key presses so Windows lets the switch through, and a dock click or a dock window-list pick that
+  activates an app over a fullscreen game sends one (the same key, once per click), and the game's anti-cheat sees
+  them (owner decisions 2026-12-06). The menus never inject.
 - R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
   switcher working, at worst after one lost keystroke.
 - R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front.
@@ -247,22 +248,21 @@ The order, and why:
    foreground, or our process received the last input); it lets the app's own activation code (the restore below, a
    frame handing focus to its content process) succeed instead of flashing. `ASFW_ANY` stays for launches only
    (unknown pid, `launch::allow_foreground`).
-3b. **Unlock** (a click only, `Plan::unlock`: `Entitlement::Click` still the last input; owner, 2026-12-06).
-    `LockSetForegroundWindow(LSFW_UNLOCK)` right before the plain call; the result is in the raise steps
-    (`unlock: ok` or `unlock: refused(<error>)`). Why: a refused dock click with Start's host in the foreground (a closed,
-    cloaked `SearchHost.exe` that Windows leaves as the foreground window over a fullscreen game) was refused with error 0
-    for every attempt. Microsoft documents `LSFW_UNLOCK` as "enables calls to `SetForegroundWindow`" and says the system
-    re-enables them itself on Alt or on a foreground change it makes; it does not say who may call it (the remark is
-    written for the foreground process), so a refusal is possible and only logged. Only the unlock: never `LSFW_LOCK`, no
-    input is injected, never `SwitchToThisWindow`. The window list's and the menus' held foreground and the switcher do
-    not unlock; the one retry does not either. **Start in front:** an *open* Start holds the foreground and the click
-    waits for it (`dock::menus::activate`, `dock::start_gate`: close it with the shell's `SC_TASKLIST` post, activate when
-    `WM_APP_FOREGROUND` shows Start left the foreground, or after `start_gate::WAIT_MS` = 300 ms); a *closed* (cloaked)
-    Start in front is not waited for: the unlock, the plain call, the attach, the retry and the z-order raise run as
-    usual, and the raise steps say `front is a closed shell window (cloaked)`.
+3b. **Unlock: not done.** `LockSetForegroundWindow(LSFW_UNLOCK)` before the plain call was tried for a dock click (owner,
+    2026-12-06) and measured refused with error 5 (access denied) the same day, over a fullscreen game (Fortnite): as
+    Microsoft documents it, only the foreground process may unlock. It never helped, so the call, `Plan::unlock` and the
+    `unlock:` log text are gone; the fullscreen refusal is answered by the mask key of step 4 instead. **Start in
+    front:** an *open* Start holds the foreground and the click waits for it (`dock::menus::activate`,
+    `dock::start_gate`: close it with the shell's `SC_TASKLIST` post, activate when `WM_APP_FOREGROUND` shows Start left
+    the foreground, or after `start_gate::WAIT_MS` = 300 ms); a *closed* (cloaked) Start in front is not waited for: the
+    plain call, the attach, the retry and the z-order raise run as usual, and the raise steps say `front is a closed
+    shell window (cloaked)`.
 4. **Foreground** `SetForegroundWindow(target)` from the UI thread, in the turn of the user's input, checked with
    `GetForegroundWindow` (equal to the target or its root). Refused and `attach` (the input is still the last one,
-   neither window hung): the `glass_window::raise_foreground` attach fallback: the thread of the foreground window
+   neither window hung): first, over a fullscreen app of another process with `switcher.in_fullscreen` on, **one mask
+   key** (`VK 0xE8`, one pair, then the plain call again; offered by the dock click, the dock window-list pick and the
+   switcher, never by the menus or the retry; the dock click's raise steps say `mask key: sent, fg after mask:
+   taken|refused`); then the `glass_window::raise_foreground_keyed` attach fallback: the thread of the foreground window
    first, then the **target's**. When the foreground window is a **fullscreen app**
    (`fullscreen::is_fullscreen_app`, the bars' rule), its thread is never joined: only the target's (§3.3, "Games and
    anti-cheat"). Nor is the **target's** thread joined when the target is itself a fullscreen app
@@ -308,9 +308,9 @@ Rejected:
   Alt and our Alt+Tab hook, and R2 forbids it. The click already entitles us. This does not touch the switcher's menu
   mask key (§3.3): that is a different key (`VK 0xE8`, no Alt), sent when the hook swallows an Alt+Tab, so Alt's release
   opens no menu; it is skipped while a fullscreen app is in front unless `switcher.in_fullscreen` is on (§3.3, "Games
-  and anti-cheat"), and the dock click's activation still sends nothing.
+  and anti-cheat"); the dock click sends it only over a fullscreen app of another process with that setting on, once.
 - **`LockSetForegroundWindow(LSFW_LOCK)`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: change a system-wide
-  setting. (`LSFW_UNLOCK` on a click is used: step 3b.)
+  setting. `LSFW_UNLOCK` was tried for a click and is refused (error 5): step 3b.
 
 Minimise and restore animation: `ShowWindowAsync(SW_MINIMIZE / SW_RESTORE)` lets DWM animate when the user's "Animate
 windows when minimising and maximising" is on; we draw nothing. DWM aims the minimise at the rectangle explorer gives for
@@ -328,7 +328,7 @@ window [U], so the animation goes to the bottom edge roughly under the dock. Acc
 | UWP | The `ApplicationFrameWindow` is the tracked window; grant both processes (§2.5 step 3). A suspended app's frame that is cloaked is not tracked. |
 | Hung window | No attach (as today); the plain call and the async restore never wait. DWM's ghost window stands in. |
 | Elevated window | `SetForegroundWindow` works across integrity levels [U]; `ShowWindowAsync` and `WM_CLOSE` to it may be refused by UIPI [U]. A refused call is logged; nothing retries. |
-| Full screen game in front, click on another monitor's dock | Plain `SetForegroundWindow` first: the user asked for it (an exclusive-fullscreen game may minimise, as with the taskbar). The game's thread is never joined (§3.3). When the foreground is still refused (the game holds it), the window comes to the top of its own monitor without activation (§2.5 step 4b): our code never minimises the game. A click on the game's own monitor's dock is a normal activation. |
+| Full screen game in front, click on another monitor's dock | Plain `SetForegroundWindow` first: the user asked for it (an exclusive-fullscreen game may minimise, as with the taskbar). The game's thread is never joined (§3.3). With "Use in fullscreen apps" (`switcher.in_fullscreen`) on, a refused click also sends one unassigned key press (`VK 0xE8`) and asks again (§2.5 step 4, §3.3); the game's anti-cheat sees it. When the foreground is still refused (the game holds it), the window comes to the top of its own monitor without activation (§2.5 step 4b): our code never minimises the game. A click on the game's own monitor's dock is a normal activation. |
 
 ### 2.7 Model change
 
@@ -444,8 +444,12 @@ session, only while a fullscreen app of another process is the foreground window
    (`glass_window::raise::rungs`: plain, mask key and plain again, attach to the target's thread, then the caller's
    retry and the z-order raise, §2.5 step 4b). The retry sends none.
 
-Never `AttachThreadInput` to the game's thread (§2.5). The dock click, the window list and the menus pass no key
-(`MaskKey` is `None`). The hook's own key at the first Tab is counted apart, so a session over a fullscreen app can send
+Never `AttachThreadInput` to the game's thread (§2.5). **The dock** (owner decision 2026-12-06, the same setting and
+the same anti-cheat warning): a dock left click that activates an app, and a pick in the dock window list, pass a
+`MaskKey` with one pair (`apps::focus::dock_key`) when `switcher.in_fullscreen` is on, read from the atomic the
+switcher publishes (`switcher::keys_in_fullscreen`); the raise sends it under the same rule (`rungs`: plain refused, a
+fullscreen app of another process in front), at most one pair per click, and the retry sends none. A menu row passes
+no key (`MaskKey` is `None`). The hook's own key at the first Tab is counted apart, so a session over a fullscreen app can send
 three pairs in all (hook 1, open 1, commit 1). The session's line says how many went and what followed: `mask keys over
 a fullscreen app: N (hook h, ui u), fg after mask: taken|refused|-`; the raise steps say `fg after mask` too. What
 Microsoft documents: `SetForegroundWindow` may be called when "the calling process received the last input event" or
@@ -499,7 +503,8 @@ but we cannot promise what a kernel anti-cheat flags. So by default (`switcher.i
 injected, and Alt+Tab out of the game is Windows'. Turning `in_fullscreen` on keeps the hook and, over a fullscreen
 game, **sends up to two unassigned key presses (`VK 0xE8`, flagged `LLKHF_INJECTED`, our `dwExtraInfo` tag) so Windows
 lets the switch through** (plus the hook's own mask key at the first Tab, see "Mask key" and "Keys that let the
-foreground through"), **and the game's anti-cheat sees them**; the label says it is not recommended with anti-cheat
+foreground through"), and **one such key press for a dock click or dock list pick that activates an app over the
+game**, **and the game's anti-cheat sees them**; the label says it is not recommended with anti-cheat
 games. A **windowed** game (borderless or not, not judged fullscreen) can receive the mask key, per Alt+Tab, with the
 setting on or off. Never Alt, and the raise (§2.5) **never attaches to the thread of a fullscreen app**, whether it is in
 front (`AttachThreadInput` with the foreground thread) or the target: a kernel anti-cheat may read that as tampering.
@@ -616,7 +621,7 @@ foreground after, and `retry in 25 ms` when one was scheduled.
 | Key | Default | Meaning | Settings window |
 |---|---|---|---|
 | `switcher.enabled` | false | Our switcher on Alt+Tab (installs the keyboard hook) | General > Alt+Tab: "Use the dbb window switcher for Alt+Tab". Description: "Shows your open windows on glass while you hold Alt and press Tab. Windows' own switcher still opens over admin windows, the sign-in and lock screens, and full-screen games." |
-| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen game runs, which is safest with anti-cheat software); on, Alt+Tab over a game sends up to two unassigned key presses (0xE8) so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games." Usable only while the first is on |
+| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen game runs, which is safest with anti-cheat software); on, Alt+Tab over a game sends up to two unassigned key presses (0xE8) and a dock click over a game sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games." Usable only while the first is on |
 | `dock.multi_window_click` | `"list"` | `list` \| `recent` (§2.3) | Dock > Clicks: "Clicking an app with several windows": "Shows its windows" / "Brings the last one forward" |
 | `dock.hover_previews` | `true` (code and release defaults; in presets) | bool (§2.4b) | Dock > Icons: "Window previews on hover" |
 
