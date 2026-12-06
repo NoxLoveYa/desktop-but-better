@@ -57,13 +57,30 @@ pub(super) fn check_scene(
 ) -> Result<(), String> {
     let placed = &composite.placed;
     let window = placed.window;
-    let canvas = ctx.canvas_rect();
     println!(
         "\n{tag}: layer window {}x{} at ({}, {}), glass draw rect {}x{}",
         window.w, window.h, window.x, window.y, placed.glass_rect.w, placed.glass_rect.h
     );
 
-    // The plan: pass count and dependent glass, both modes, and nothing to redraw after.
+    check_plan(report, tag, expected_plan, composite, layer);
+    check_layer_vs_composite(ctx, report, tag, composite, layer);
+    check_layer_validity(ctx, report, tag, composite, layer);
+    check_exact_content(ctx, report, tag, composite, layer);
+
+    if matches!(layout, Layout::QuadBelow) {
+        check_refraction(ctx, report, tag, composite)?;
+    }
+    Ok(())
+}
+
+/// The plan: pass count and dependent glass, both modes, and nothing to redraw after.
+fn check_plan(
+    report: &mut Report,
+    tag: &str,
+    expected_plan: (u32, u32),
+    composite: &Rendered,
+    layer: &Rendered,
+) {
     let facts = |r: &Rendered| (r.stats.passes, r.stats.dependent_glass);
     println!(
         "{tag}: composite passes {} dependent glass {} | layer passes {} dependent glass {} work region {}",
@@ -88,8 +105,17 @@ pub(super) fn check_scene(
         composite.idle && layer.idle,
         "",
     );
+}
 
-    // Layer over the backdrop equals Composite (the design doc's test 15).
+/// Layer over the backdrop equals Composite (the design doc's test 15).
+fn check_layer_vs_composite(
+    ctx: &Ctx<'_>,
+    report: &mut Report,
+    tag: &str,
+    composite: &Rendered,
+    layer: &Rendered,
+) {
+    let window = composite.placed.window;
     let cpu = render::over_on_cpu(&layer.pixels, ctx.rgba, ctx.canvas[0], window);
     let d = render::diff_in_rect(&cpu, &composite.pixels, ctx.canvas[0], window);
     report.row(
@@ -101,8 +127,19 @@ pub(super) fn check_scene(
             d.mean_abs, d.max_abs
         ),
     );
+}
 
-    // Layer validity, and nothing drawn outside the items.
+/// Layer validity, and nothing drawn outside the items.
+fn check_layer_validity(
+    ctx: &Ctx<'_>,
+    report: &mut Report,
+    tag: &str,
+    composite: &Rendered,
+    layer: &Rendered,
+) {
+    let placed = &composite.placed;
+    let window = placed.window;
+    let canvas = ctx.canvas_rect();
     let stats = render::layer_stats(&layer.pixels);
     report.row(
         tag,
@@ -128,8 +165,18 @@ pub(super) fn check_scene(
             "layer pixels filled {layer_outside}, composite pixels changed {composite_outside}"
         ),
     );
+}
 
-    // Content above every glass item is exact, in both modes.
+/// Content above every glass item is exact, in both modes.
+fn check_exact_content(
+    ctx: &Ctx<'_>,
+    report: &mut Report,
+    tag: &str,
+    composite: &Rendered,
+    layer: &Rendered,
+) {
+    let placed = &composite.placed;
+    let window = placed.window;
     let expect = exact_pixels(placed);
     if !expect.is_empty() {
         let in_composite = checks::wrong_pixels(&composite.pixels, [0, 0], ctx.canvas[0], &expect);
@@ -144,11 +191,6 @@ pub(super) fn check_scene(
             ),
         );
     }
-
-    if matches!(layout, Layout::QuadBelow) {
-        check_refraction(ctx, report, tag, composite)?;
-    }
-    Ok(())
 }
 
 /// Content below glass is refracted: the scene equals the glass over a backdrop with the quad

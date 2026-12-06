@@ -1,6 +1,10 @@
 //! The layer rows L1 to L5 of the timing table (`--bench --layers`).
 
-use super::{measure_timed, single::bench_final, stats, Stats, FRAMES, WARMUP};
+use super::{
+    measure_timed,
+    single::{bench_final, Row},
+    stats, Stats, FRAMES, WARMUP,
+};
 use crate::layers_demo::{self, Dock, Layout, BUTTON_Z};
 use dbb_glass::{gpu::copy_full, GlassParams, Gpu, LayerPipelines, OutputMode};
 
@@ -88,8 +92,31 @@ pub fn run_layers(
     }
     let pipelines = LayerPipelines::new(&gpu.device, &gpu.queue);
     let centre = layers_demo::centre_of([backdrop.width(), backdrop.height()]);
+    let scenes = layer_scenes();
+    let mut rows = Vec::new();
+    for (id, name, layout, modes) in scenes {
+        for &composite in modes {
+            rows.push(bench_scene(
+                gpu, &pipelines, backdrop, base, id, name, layout, composite,
+            )?);
+        }
+    }
+    // The same look through GlassRenderer, for the L1 comparison.
+    let single = |mode| bench_final(gpu, backdrop, centre, base, mode, None, "single glass");
+    let reference = [
+        (OutputMode::Composite, single(OutputMode::Composite)),
+        (OutputMode::Layer, single(OutputMode::Layer)),
+    ];
+
+    print_layer_table(&rows, backdrop, base, centre);
+    let failed = check_l1(&rows, &reference);
+    Ok(failed)
+}
+
+/// The scenes of rows L1 to L5 and the modes each is timed in (`true` is composite).
+fn layer_scenes() -> [(&'static str, &'static str, Layout, &'static [bool]); 5] {
     let dock = |f: fn(Dock) -> Dock| Layout::Dock(f(Dock::DEMO));
-    let scenes: [(&str, &str, Layout, &[bool]); 5] = [
+    [
         (
             "L1",
             "one glass",
@@ -137,22 +164,15 @@ pub fn run_layers(
             }),
             &[false],
         ),
-    ];
-    let mut rows = Vec::new();
-    for (id, name, layout, modes) in scenes {
-        for &composite in modes {
-            rows.push(bench_scene(
-                gpu, &pipelines, backdrop, base, id, name, layout, composite,
-            )?);
-        }
-    }
-    // The same look through GlassRenderer, for the L1 comparison.
-    let single = |mode| bench_final(gpu, backdrop, centre, base, mode, None, "single glass");
-    let reference = [
-        (OutputMode::Composite, single(OutputMode::Composite)),
-        (OutputMode::Layer, single(OutputMode::Layer)),
-    ];
+    ]
+}
 
+fn print_layer_table(
+    rows: &[SceneRow],
+    backdrop: &wgpu::Texture,
+    base: &GlassParams,
+    centre: [i32; 2],
+) {
     let rect = base.draw_rect(centre);
     println!(
         "\n## Layer scenes, GPU µs, mean over {FRAMES} frames after {WARMUP} warm-up (backdrop {}x{}, panel 400x160, draw rect {}x{}, button 112x56)\n",
@@ -163,7 +183,7 @@ pub fn run_layers(
     );
     println!("| row | scene | mode | passes | sum of passes | frame span | per pass |");
     println!("|---|---|---|---|---|---|---|");
-    for r in &rows {
+    for r in rows {
         let per_pass = r
             .labels
             .iter()
@@ -183,10 +203,13 @@ pub fn run_layers(
             r.span.std
         );
     }
+}
 
+/// Compares L1 with the single-glass rows. Returns the number of failed rows.
+fn check_l1(rows: &[SceneRow], reference: &[(OutputMode, Row)]) -> usize {
     println!("\nL1 against GlassRenderer at the same look (sum of passes, µs):\n");
     let mut failed = 0;
-    for (mode, row) in &reference {
+    for (mode, row) in reference {
         let composite = matches!(mode, OutputMode::Composite);
         let blur = row
             .blur_h
@@ -212,5 +235,5 @@ pub fn run_layers(
             if ok { "PASS" } else { "FAIL" }
         );
     }
-    Ok(failed)
+    failed
 }

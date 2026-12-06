@@ -185,24 +185,7 @@ impl GlassRenderer {
                 .create_view(&wgpu::TextureViewDescriptor::default()),
             None => backdrop.create_view(&wgpu::TextureViewDescriptor::default()),
         };
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("glass"),
-            layout: &glass.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&glass.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&source_view),
-                },
-            ],
-        });
+        let bind_group = glass_bind_group(device, glass, &uniforms, &source_view);
 
         let renderer = Self {
             pipeline: glass.pipeline.clone(),
@@ -294,4 +277,31 @@ impl GlassRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// The bind group of one glass: its uniform buffer, the sampler and the texture it reads.
+fn glass_bind_group(
+    device: &wgpu::Device,
+    glass: &GlassPipeline,
+    uniforms: &wgpu::Buffer,
+    source_view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("glass"),
+        layout: &glass.layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&glass.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(source_view),
+            },
+        ],
+    })
 }

@@ -84,23 +84,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A second `prepare` finds nothing to do: an idle application draws nothing.
     assert!(!scene.prepare(&gpu)?, "an unchanged scene must not redraw");
 
+    save_png(&gpu, &target)?;
+
+    println!("wgpu errors: {}", gpu.error_count());
+    if gpu.error_count() > 0 {
+        return Err("wgpu reported errors".into());
+    }
+    Ok(())
+}
+
+/// Reads `target` back and writes it to the output path.
+fn save_png(gpu: &Gpu, target: &wgpu::Texture) -> Result<(), Box<dyn std::error::Error>> {
     let path = out_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     image::save_buffer(
         &path,
-        &gpu.read_rgba8(&target),
+        &gpu.read_rgba8(target),
         WIDTH,
         HEIGHT,
         image::ColorType::Rgba8,
     )?;
     println!("wrote {}", path.display());
-
-    println!("wgpu errors: {}", gpu.error_count());
-    if gpu.error_count() > 0 {
-        return Err("wgpu reported errors".into());
-    }
     Ok(())
 }
 
