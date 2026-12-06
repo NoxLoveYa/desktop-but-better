@@ -36,6 +36,10 @@ use crate::backdrop::{
     geometry::Region,
 };
 
+mod frame;
+
+pub use frame::GpuFrame;
+
 /// The BGRA format of captures; the glass's backdrop texture has the same one.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -177,9 +181,20 @@ fn make_slot(
     handles: &GpuHandles,
     d3d12: &ID3D12Device,
     d3d: &D3d,
-    (w, h): (u32, u32),
+    size: (u32, u32),
     index: usize,
 ) -> Result<Slot> {
+    let texture = create_shared_texture(d3d, size)?;
+    let resource = open_in_d3d12(d3d12, &texture)?;
+    let wgpu_texture = wrap_for_wgpu(handles, resource, size, index);
+    Ok(Slot {
+        d3d11: texture,
+        wgpu: wgpu_texture,
+    })
+}
+
+/// The shared texture, made on the capture device.
+fn create_shared_texture(d3d: &D3d, (w, h): (u32, u32)) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
@@ -199,10 +214,13 @@ fn make_slot(
     // SAFETY: `desc` is a valid description and `texture` a valid out pointer.
     unsafe { d3d.device.CreateTexture2D(&desc, None, Some(&mut texture)) }
         .map_err(win32("CreateTexture2D(shared)"))?;
-    let texture: ID3D11Texture2D = texture.ok_or(BackdropError::Missing(
+    texture.ok_or(BackdropError::Missing(
         "CreateTexture2D returned no texture",
-    ))?;
+    ))
+}
 
+/// The same texture opened on the D3D12 device, through an NT handle.
+fn open_in_d3d12(d3d12: &ID3D12Device, texture: &ID3D11Texture2D) -> Result<ID3D12Resource> {
     let handle: HANDLE = {
         let resource: IDXGIResource1 = texture.cast().map_err(win32("cast to IDXGIResource1"))?;
         // SAFETY: no security attributes, no name: an anonymous handle valid in this process only.
@@ -221,10 +239,18 @@ fn make_slot(
     // SAFETY: `handle` is ours and closed once.
     let _ = unsafe { CloseHandle(handle) };
     result.map_err(win32("OpenSharedHandle(texture)"))?;
-    let resource = opened.ok_or(BackdropError::Missing(
+    opened.ok_or(BackdropError::Missing(
         "OpenSharedHandle returned no resource",
-    ))?;
+    ))
+}
 
+/// The D3D12 resource wrapped as a wgpu texture on the glass's device.
+fn wrap_for_wgpu(
+    handles: &GpuHandles,
+    resource: ID3D12Resource,
+    (w, h): (u32, u32),
+    index: usize,
+) -> wgpu::Texture {
     let size = wgpu::Extent3d {
         width: w,
         height: h,
@@ -235,7 +261,7 @@ fn make_slot(
     // so wgpu never emits a state transition for memory it does not own: D3D12 promotes a shared
     // (simultaneous-access) texture from COMMON to COPY_SOURCE implicitly and decays it back when
     // the submit ends. The fences order the D3D11 writes against those reads.
-    let wgpu_texture = unsafe {
+    unsafe {
         let hal = wgpu::hal::dx12::Device::texture_from_raw(
             resource,
             FORMAT,
@@ -260,11 +286,7 @@ fn make_slot(
                 },
                 wgpu::wgt::TextureUses::COPY_SRC,
             )
-    };
-    Ok(Slot {
-        d3d11: texture,
-        wgpu: wgpu_texture,
-    })
+    }
 }
 
 impl SharedRing {
@@ -367,31 +389,65 @@ impl SharedRing {
             slot,
             wait,
             replaced,
-        } = {
-            let mut table = lock(&self.state);
-            let granted = if table.is_current(epoch) {
-                table.acquire()
-            } else {
-                None
-            };
-            drop(table);
-            let Some(grant) = granted else {
-                self.counters.dropped.fetch_add(1, Ordering::Relaxed);
-                return None;
-            };
-            grant
-        };
+        } = self.grant(epoch)?;
         if replaced {
             self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         }
+        let ready = self.next_a.fetch_add(1, Ordering::Relaxed) + 1;
+        let ok = self.copy_into_slot(slot, wait, ready, src, ops);
+        let mut table = lock(&self.state);
+        if !ok {
+            table.abandon(slot);
+            self.counters.failed.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        if !table.is_current(epoch) {
+            // The session this frame belongs to ended while it was copied: not published.
+            table.abandon(slot);
+            return None;
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&self.tags[slot]) = region;
+        if table.publish(slot, ready, time, seq) {
+            self.counters.replaced.fetch_add(1, Ordering::Relaxed);
+        }
+        self.counters.written.fetch_add(1, Ordering::Relaxed);
+        Some((seq, slot))
+    }
+
+    /// A slot for a frame of `epoch`; the frame is counted as dropped when there is none.
+    fn grant(&self, epoch: u64) -> Option<Grant> {
+        let mut table = lock(&self.state);
+        let granted = if table.is_current(epoch) {
+            table.acquire()
+        } else {
+            None
+        };
+        drop(table);
+        let Some(grant) = granted else {
+            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        Some(grant)
+    }
+
+    /// Copies `src` into `slot` by `ops` and signals fence A with `ready`, once fence B has reached `wait` (0: no
+    /// wait). False when a D3D11 call failed.
+    fn copy_into_slot(
+        &self,
+        slot: usize,
+        wait: u64,
+        ready: u64,
+        src: &ID3D11Texture2D,
+        ops: &[CopyOp],
+    ) -> bool {
         let w = &self.writer;
         let dst = &self.slots[slot].d3d11;
-        let ready = self.next_a.fetch_add(1, Ordering::Relaxed) + 1;
         // SAFETY: both textures are live; boxes come from `plan_copies` and lie inside the `size`
         // of the slot and of the frame (the caller checked the frame's size). Copies from the slot
         // itself read a part already written by an earlier op of this same list, and never overlap
         // their destination.
-        let ok = unsafe {
+        unsafe {
             // Do not overwrite what the glass queue may still be reading.
             let waited = wait == 0 || w.ctx.Wait(&w.fence_b, wait).is_ok();
             if waited {
@@ -416,25 +472,7 @@ impl SharedRing {
             // Hand the commands to the GPU now, not at the next implicit flush.
             w.ctx.Flush();
             signalled
-        };
-        let mut table = lock(&self.state);
-        if !ok {
-            table.abandon(slot);
-            self.counters.failed.fetch_add(1, Ordering::Relaxed);
-            return None;
         }
-        if !table.is_current(epoch) {
-            // The session this frame belongs to ended while it was copied: not published.
-            table.abandon(slot);
-            return None;
-        }
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        *lock(&self.tags[slot]) = region;
-        if table.publish(slot, ready, time, seq) {
-            self.counters.replaced.fetch_add(1, Ordering::Relaxed);
-        }
-        self.counters.written.fetch_add(1, Ordering::Relaxed);
-        Some((seq, slot))
     }
 
     /// Glass (UI thread): the newest frame not yet taken.
@@ -454,90 +492,6 @@ impl SharedRing {
 
     fn release(&self, slot: usize, read_done: u64) {
         lock(&self.state).release(slot, read_done);
-    }
-}
-
-/// A captured frame in GPU memory: one slot of the ring, owned by the glass until it is dropped.
-///
-/// Reading it is [`copy_to`](Self::copy_to), or: [`wait_for_capture`](Self::wait_for_capture), a copy from
-/// [`texture`](Self::texture), [`done_reading`](Self::done_reading), then `queue.submit`. The slot
-/// goes back to the writer when the frame is dropped, so drop it after the submit.
-pub struct GpuFrame {
-    ring: Arc<SharedRing>,
-    slot: usize,
-    ready: u64,
-    /// The region the frame was captured for.
-    pub region: Region,
-    /// When the OS composed the frame, in `clock::qpc_100ns` units.
-    pub time: i64,
-    /// Counts the frames of the ring, from 1.
-    pub seq: u64,
-    read_done: u64,
-}
-
-impl std::fmt::Debug for GpuFrame {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GpuFrame")
-            .field("slot", &self.slot)
-            .field("seq", &self.seq)
-            .finish()
-    }
-}
-
-impl GpuFrame {
-    /// The slot's texture, `COPY_SRC` only.
-    pub fn texture(&self) -> &wgpu::Texture {
-        &self.ring.slots[self.slot].wgpu
-    }
-
-    /// Makes the next `queue.submit` wait, on the GPU, until the capture device has finished
-    /// writing this frame.
-    pub fn wait_for_capture(&self, queue: &wgpu::Queue) -> Result<()> {
-        // SAFETY: the hal queue is only used to stage a fence wait; the guard is dropped at once.
-        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
-            BackdropError::Unsupported("the glass queue is not a DX12 queue"),
-        )?;
-        hal.add_wait_fence(self.ring.fence_a.clone(), self.ready);
-        Ok(())
-    }
-
-    /// The whole read of this frame in one call: the next `queue.submit` waits for the capture device, runs the copy of
-    /// `extent` from the slot into `dst` (recorded into `encoder`, which that submit must contain) and signals that the
-    /// slot may be reused. A glass that draws in the same submit pays for one GPU packet less than one that submits the
-    /// copy alone. Submit `encoder` before dropping the frame.
-    pub fn copy_to(
-        &mut self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        dst: wgpu::TexelCopyTextureInfo<'_>,
-        extent: wgpu::Extent3d,
-    ) -> Result<()> {
-        // Both fences are queued before the copy is recorded: a failure leaves no copy behind on a slot that goes back
-        // to the writer with `read_done = 0`.
-        self.wait_for_capture(queue)?;
-        self.done_reading(queue)?;
-        encoder.copy_texture_to_texture(self.texture().as_image_copy(), dst, extent);
-        Ok(())
-    }
-
-    /// Makes the next `queue.submit` signal fence B once its commands have run, and remembers the
-    /// value: the writer waits for it before it reuses the slot. Call it after recording the last
-    /// read of the slot, before submitting, and submit before dropping the frame.
-    pub fn done_reading(&mut self, queue: &wgpu::Queue) -> Result<()> {
-        // SAFETY: as in `wait_for_capture`.
-        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
-            BackdropError::Unsupported("the glass queue is not a DX12 queue"),
-        )?;
-        let value = self.ring.next_b.fetch_add(1, Ordering::Relaxed) + 1;
-        hal.add_signal_fence(self.ring.fence_b.clone(), value);
-        self.read_done = value;
-        Ok(())
-    }
-}
-
-impl Drop for GpuFrame {
-    fn drop(&mut self) {
-        self.ring.release(self.slot, self.read_done);
     }
 }
 
