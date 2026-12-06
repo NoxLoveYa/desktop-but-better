@@ -39,7 +39,9 @@ pub fn reserve(bar: &mut window::BarWindow, monitor: Rect, thickness: i32, reser
     let edge = bar.kind().edge();
     bar.reserves = reserve;
     if reserve {
-        match crate::trace::timed("app-bar reserve (explorer round trips)", || bar.appbar.place(monitor, thickness)) {
+        let placed = crate::trace::timed("app-bar reserve (explorer round trips)", || bar.appbar.place(monitor, thickness));
+        crate::trace::step("app-bar reserve");
+        match placed {
             Placed::NotRegistered => {
                 log::warn!("explorer refused the app bar of {}; the bar floats without a reservation", bar.device);
                 Placed::Strip { rect: appbar::cut(edge, monitor, thickness), committed_now: false }

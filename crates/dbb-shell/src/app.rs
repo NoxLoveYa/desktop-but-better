@@ -327,7 +327,13 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
-        WM_APP_BOOT => with_app(tag, |a| a.on_boot()),
+        // One step of the first layout: when it is slow the log names where the time went (`trace::end_steps`).
+        WM_APP_BOOT => with_app(tag, |a| {
+            crate::trace::begin_steps();
+            a.on_boot();
+            crate::trace::step("boot rest");
+            crate::trace::end_steps(|| "boot step".to_string());
+        }),
         WM_APP_CURSOR => with_app(tag, |a| a.on_cursor_check()),
         WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
@@ -338,7 +344,19 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let point = msgs::decode_reveal(wp.0, lp.0);
             with_app(tag, move |a| a.reveal_taskbar(point))
         }
-        WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| a.on_relayout_timer()),
+        WM_TIMER if wp.0 == TIMER_RELAYOUT => with_app(tag, |a| {
+            crate::trace::begin_steps();
+            a.on_relayout_timer();
+            crate::trace::step("relayout rest");
+            crate::trace::end_steps(|| "relayout".to_string());
+        }),
+        // The work area after the first direct app bar call: reads the OS only, no app state.
+        WM_TIMER if wp.0 == msgs::TIMER_WORK_AREA => {
+            // SAFETY: our own window and timer id.
+            let _ = unsafe { KillTimer(Some(hwnd), msgs::TIMER_WORK_AREA) };
+            appbar::check_work_area_reserved();
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TIMER_FULLSCREEN_RESTORE => with_app(tag, |a| a.on_restore_timer()),
         WM_TIMER if wp.0 == TIMER_FOREGROUND_SETTLE => with_app(tag, |a| a.on_foreground_settle_timer()),
         // A dock menu waited for Start to leave the foreground and the wait ran out: it opens anyway.

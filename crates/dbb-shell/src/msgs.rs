@@ -76,6 +76,8 @@ pub const TIMER_WARM_DEADLINE: usize = 6;
 pub const TIMER_MENU_START: usize = 8;
 /// The second foreground read after a maximise or snap (`post_foreground_settling`): a one-shot.
 pub const TIMER_FOREGROUND_SETTLE: usize = 7;
+/// The one read of the work area after the first direct app bar `SETPOS` (`appbar::WORK_AREA_CHECK_MS`): a one-shot.
+pub const TIMER_WORK_AREA: usize = 9;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 

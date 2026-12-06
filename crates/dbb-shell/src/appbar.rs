@@ -20,7 +20,8 @@
 //!   handle), answers TRUE and does nothing: no strip is reserved. The call is made to explorer's own window instead.
 
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use dbb_taskbar::os::windows::appbar_wire::{has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE};
@@ -33,7 +34,7 @@ use windows::{
                 SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE,
                 ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
             },
-            WindowsAndMessaging::IsHungAppWindow,
+            WindowsAndMessaging::{IsHungAppWindow, SetTimer},
         },
     },
 };
@@ -230,8 +231,60 @@ impl Placed {
     }
 }
 
-/// Whether the direct call has been checked for an effect on the work area yet (once per process).
-static WORK_AREA_CHECKED: AtomicBool = AtomicBool::new(false);
+/// How long after the first direct `SETPOS` the work area is read: explorer cuts it a moment after the call returns (the
+/// live log read it too early at +0.4 s and warned, yet it was cut a few seconds later).
+pub const WORK_AREA_CHECK_MS: u32 = 2000;
+
+/// The one check of the direct call's effect on the work area: made once per process, [`WORK_AREA_CHECK_MS`] after the first
+/// `SETPOS` that went through it.
+struct WorkAreaCheck {
+    /// The check was armed (it is never armed twice).
+    armed: bool,
+    /// What the check reads once the timer fires.
+    pending: Option<(Edge, Rect)>,
+}
+
+impl WorkAreaCheck {
+    const fn new() -> Self {
+        Self { armed: false, pending: None }
+    }
+
+    /// `true` the first time only: the caller starts the timer.
+    fn arm(&mut self, edge: Edge, strip: Rect) -> bool {
+        if self.armed {
+            return false;
+        }
+        self.armed = true;
+        self.pending = Some((edge, strip));
+        true
+    }
+
+    /// The strip to check, once.
+    fn take(&mut self) -> Option<(Edge, Rect)> {
+        self.pending.take()
+    }
+}
+
+static WORK_AREA_CHECK: Mutex<WorkAreaCheck> = Mutex::new(WorkAreaCheck::new());
+
+/// The work-area timer fired ([`msgs::TIMER_WORK_AREA`]): the strip of the first direct `SETPOS` must have cut its monitor's
+/// work area by now. If not, Windows' app bar layout changed under us.
+pub fn check_work_area_reserved() {
+    let Some((edge, strip)) = WORK_AREA_CHECK.lock().ok().and_then(|mut c| c.take()) else { return };
+    let probe = RECT { left: strip.left, top: strip.top, right: strip.right, bottom: strip.bottom };
+    // SAFETY: plain calls; `info` has `cbSize` set and outlives the call.
+    let work = unsafe {
+        let monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()).then_some(info.rcWork)
+    };
+    if let Some(w) = work {
+        let work = Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom };
+        if !strip_reserved(edge, strip, work) {
+            log::warn!("direct app bar call did not reserve; Windows layout changed?");
+        }
+    }
+}
 
 /// One bar window registered with explorer as an app bar.
 pub struct AppBar {
@@ -314,24 +367,19 @@ impl AppBar {
         true
     }
 
-    /// Once per process, after the first `SETPOS` that went through the direct call: the monitor's work area must have lost
-    /// the strip. If not, Windows' app bar layout changed under us.
+    /// Once per process, after the first `SETPOS` that went through the direct call: arms the one-shot timer that reads the
+    /// work area ([`check_work_area_reserved`]); explorer has not cut it yet when the call returns.
     fn check_direct_reserved(&self, strip: Rect) {
-        if !crate::tray::direct_app_bars() || strip.height() <= 0 || WORK_AREA_CHECKED.swap(true, Ordering::Relaxed) {
+        if !crate::tray::direct_app_bars() || strip.height() <= 0 {
             return;
         }
-        let probe = RECT { left: strip.left, top: strip.top, right: strip.right, bottom: strip.bottom };
-        // SAFETY: plain calls; `info` has `cbSize` set and outlives the call.
-        let work = unsafe {
-            let monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONULL);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()).then_some(info.rcWork)
-        };
-        if let Some(w) = work {
-            let work = Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom };
-            if !strip_reserved(self.edge, strip, work) {
-                log::warn!("direct app bar call did not reserve; Windows layout changed?");
-            }
+        if !WORK_AREA_CHECK.lock().is_ok_and(|mut c| c.arm(self.edge, strip)) {
+            return;
+        }
+        let app = crate::msgs::app_hwnd();
+        if app != 0 {
+            // SAFETY: our own window and timer id; a one-shot, killed by its handler.
+            unsafe { SetTimer(Some(HWND(app as *mut _)), crate::msgs::TIMER_WORK_AREA, WORK_AREA_CHECK_MS, None) };
         }
     }
 
@@ -497,6 +545,18 @@ mod tests {
         let dock = r(0, 1355, 2560, 1440);
         assert!(strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1355)));
         assert!(!strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1440)));
+    }
+
+    #[test]
+    fn the_work_area_check_is_armed_once_and_taken_once() {
+        let mut check = WorkAreaCheck::new();
+        assert_eq!(check.take(), None, "nothing armed, nothing to read");
+        let first = r(0, 0, 2560, 28);
+        assert!(check.arm(Edge::Top, first), "the first direct SETPOS starts the timer");
+        assert!(!check.arm(Edge::Bottom, r(0, 1355, 2560, 1440)), "a later SETPOS does not arm it again");
+        assert_eq!(check.take(), Some((Edge::Top, first)), "the timer reads the first strip");
+        assert_eq!(check.take(), None, "the check runs once");
+        assert!(!check.arm(Edge::Top, first), "and is never armed again after it ran");
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub fn layout_with(
         if let Err(e) = bar.place(at, &[glass]) {
             log::warn!("dock on {}: {e}", monitor.device);
         }
+        // Each `SetWindowPos` of the bar's windows sends `ABM_WINDOWPOSCHANGED` to explorer (`bar_proc`).
+        crate::trace::step("bar place");
     }
     (placed, strip)
 }
