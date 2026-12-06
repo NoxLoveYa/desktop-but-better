@@ -293,6 +293,10 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
         }),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
+        // A dock click that waited for Start to close: its activation runs on this turn, not in the foreground handler.
+        crate::dock::menus::WM_APP_DOCK_ACTIVATE => {
+            with_app(tag, |_| crate::dock::menus::run_queued())
+        }
         crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
         // The calendar and About popovers (W12): a request from the clock click or the dbb menu's About row.
         crate::popover::WM_APP_POPOVER_OPEN => with_app(tag, |a| a.on_popover_open()),

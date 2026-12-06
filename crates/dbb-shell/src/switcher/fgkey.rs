@@ -11,7 +11,8 @@
 //!    (`glass_window::raise::rungs`).
 //!
 //! The hook thread also sends its mask key at the first Tab over a fullscreen app when the setting is on; that one is
-//! counted apart ([`Report::hook`]). The dock click, the window list and the menus send nothing.
+//! counted apart ([`Report::hook`]): three pairs per Alt+Tab at most. The dock click and the window list send their own
+//! one pair (`apps::focus::dock_key`); the menus send nothing.
 
 use crate::apps::focus::MaskKey;
 use crate::glass_window::foreground_other_fullscreen;

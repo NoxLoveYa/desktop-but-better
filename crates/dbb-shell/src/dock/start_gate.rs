@@ -84,6 +84,31 @@ impl<T> Gate<T> {
     }
 }
 
+/// What a released hold leaves for the app's next turn of the loop: the foreground handler that released it does not run
+/// it (the activation would nest inside the foreground read). The latest one wins, as for a menu.
+#[derive(Debug)]
+pub struct Queue<T> {
+    next: Option<T>,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Queue { next: None }
+    }
+}
+
+impl<T> Queue<T> {
+    /// Keeps `item` for the next turn; the one that waited there is dropped.
+    pub fn put(&mut self, item: T) {
+        self.next = Some(item);
+    }
+
+    /// The queued item, once.
+    pub fn take(&mut self) -> Option<T> {
+        self.next.take()
+    }
+}
+
 /// Whether the hover label may show: the dock's label setting is on and Start is not open.
 pub fn label_allowed(label_on: bool, start_open: bool) -> bool {
     label_on && !start_open

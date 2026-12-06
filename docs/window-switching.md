@@ -36,11 +36,11 @@ From `AGENTS.md`, the brief and the code:
   woken per keystroke. Thumbnails exist only while a list or the switcher is on screen.
 - R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Activation never
   synthesises input. The one injected input of the switcher is one unassigned key (`VK 0xE8`, never Alt), down and up
-  (§3.3, "Mask key"): the menu mask key on an Alt+Tab, only when the front window is **not** a fullscreen app. With
-  "Use in fullscreen apps" (`switcher.in_fullscreen`, off by default) on, Alt+Tab over a fullscreen game sends up to two
-  more of these key presses so Windows lets the switch through, and a dock click or a dock window-list pick that
-  activates an app over a fullscreen game sends one (the same key, once per click), and the game's anti-cheat sees
-  them (owner decisions 2026-12-06). The menus never inject.
+  (§3.3, "Mask key"): the menu mask key on an Alt+Tab. Over a fullscreen app (a game) it goes only with "Use in
+  fullscreen apps" (`switcher.in_fullscreen`, off by default, and only while `switcher.enabled` is on), which then adds up
+  to two more of these key presses so Windows lets the switch through: three pairs per Alt+Tab at most. A dock click or
+  a dock window-list pick that activates an app over a fullscreen app (a game) sends one pair (the same key, once per
+  click), and the game's anti-cheat sees them (owner decisions 2026-12-06). The menus never inject.
 - R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
   switcher working, at worst after one lost keystroke.
 - R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front.
@@ -500,12 +500,12 @@ parked in `GetMessageW` (no CPU).
 calls it in our thread. Push-to-talk and hot-key tools use the same mechanism, and we know of no anti-cheat that bans it,
 but we cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
 **uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, nothing is
-injected, and Alt+Tab out of the game is Windows'. Turning `in_fullscreen` on keeps the hook and, over a fullscreen
-game, **sends up to two unassigned key presses (`VK 0xE8`, flagged `LLKHF_INJECTED`, our `dwExtraInfo` tag) so Windows
-lets the switch through** (plus the hook's own mask key at the first Tab, see "Mask key" and "Keys that let the
-foreground through"), and **one such key press for a dock click or dock list pick that activates an app over the
-game**, **and the game's anti-cheat sees them**; the label says it is not recommended with anti-cheat
-games. A **windowed** game (borderless or not, not judged fullscreen) can receive the mask key, per Alt+Tab, with the
+injected, and Alt+Tab out of the game is Windows'. Turning `in_fullscreen` on (it counts only while `switcher.enabled`
+is on) keeps the hook and, over a fullscreen app (a game), **sends up to two unassigned key presses (`VK 0xE8`, flagged
+`LLKHF_INJECTED`, our `dwExtraInfo` tag) so Windows lets the switch through** (plus the hook's own mask key at the first
+Tab, see "Mask key" and "Keys that let the foreground through": three pairs per Alt+Tab at most), and **one such key
+press for a dock click or dock list pick that activates an app over the fullscreen app**, **and the game's anti-cheat
+sees them**; the label says it is not recommended with anti-cheat games. A **windowed** game (borderless or not, not judged fullscreen) can receive the mask key, per Alt+Tab, with the
 setting on or off. Never Alt, and the raise (§2.5) **never attaches to the thread of a fullscreen app**, whether it is in
 front (`AttachThreadInput` with the foreground thread) or the target: a kernel anti-cheat may read that as tampering.
 When the foreground is refused to the end, the window is only put on top without activation (§2.5 step 4b), and never
@@ -621,7 +621,7 @@ foreground after, and `retry in 25 ms` when one was scheduled.
 | Key | Default | Meaning | Settings window |
 |---|---|---|---|
 | `switcher.enabled` | false | Our switcher on Alt+Tab (installs the keyboard hook) | General > Alt+Tab: "Use the dbb window switcher for Alt+Tab". Description: "Shows your open windows on glass while you hold Alt and press Tab. Windows' own switcher still opens over admin windows, the sign-in and lock screens, and full-screen games." |
-| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen game runs, which is safest with anti-cheat software); on, Alt+Tab over a game sends up to two unassigned key presses (0xE8) and a dock click over a game sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games." Usable only while the first is on |
+| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, which is safest with anti-cheat software); on, Alt+Tab over a full-screen app (a game) sends up to three unassigned key presses (0xE8), and a dock click or window-list pick over one sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games." Usable only while the first is on |
 | `dock.multi_window_click` | `"list"` | `list` \| `recent` (§2.3) | Dock > Clicks: "Clicking an app with several windows": "Shows its windows" / "Brings the last one forward" |
 | `dock.hover_previews` | `true` (code and release defaults; in presets) | bool (§2.4b) | Dock > Icons: "Window previews on hover" |
 

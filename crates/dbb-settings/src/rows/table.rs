@@ -78,7 +78,7 @@ pub const ROWS: &[Row] = &[
             "Alt+Tab",
             "switcher.in_fullscreen",
             "Also over full-screen games",
-            "Off is the default and recommended (no keyboard hook while a full-screen game runs, which is safest with anti-cheat software); on, Alt+Tab over a game sends up to two unassigned key presses (0xE8) and a dock click over a game sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games.",
+            "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, which is safest with anti-cheat software); on, Alt+Tab over a full-screen app (a game) sends up to three unassigned key presses (0xE8), and a dock click or window-list pick over one sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games.",
             Control::Toggle,
         ),
     ),

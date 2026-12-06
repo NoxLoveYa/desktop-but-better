@@ -145,6 +145,10 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("bars::WM_APP_TRAY_FRAME", crate::top_bar::WM_APP_TRAY_FRAME),
     ("menus::WM_APP_MENU_OPEN", crate::menus::WM_APP_MENU_OPEN),
     (
+        "dock::menus::WM_APP_DOCK_ACTIVATE",
+        crate::dock::menus::WM_APP_DOCK_ACTIVATE,
+    ),
+    (
         "popover::WM_APP_POPOVER_OPEN",
         crate::popover::WM_APP_POPOVER_OPEN,
     ),

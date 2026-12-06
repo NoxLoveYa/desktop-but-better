@@ -90,10 +90,11 @@ impl SwitchState {
         }
     }
 
-    /// The settings: `switcher.enabled` and `switcher.in_fullscreen`.
+    /// The settings: `switcher.enabled` and `switcher.in_fullscreen` (which counts only with the switcher on).
     pub(super) fn set_settings(&mut self, enabled: bool, in_fullscreen: bool) {
         self.enabled = enabled;
-        self.hook.set_in_fullscreen(in_fullscreen);
+        self.hook
+            .set_in_fullscreen(crate::switcher::keys_allowed(enabled, in_fullscreen));
         self.hook.set_wanted(wanted(enabled, self.locked));
     }
 

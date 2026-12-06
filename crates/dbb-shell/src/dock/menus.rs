@@ -7,11 +7,11 @@ use std::cell::RefCell;
 
 use dbb_win::backdrop::Rect;
 use windows::Win32::{
-    Foundation::HWND,
-    UI::WindowsAndMessaging::{KillTimer, SetTimer},
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},
 };
 
-use super::start_gate::{self, Act, Gate};
+use super::start_gate::{self, Act, Gate, Queue};
 use crate::apps::focus::Entitlement;
 use crate::apps::launch::{self, Target};
 use crate::apps::{AppInfo, Hwnd};
@@ -71,9 +71,15 @@ enum Held {
     },
 }
 
+/// Posted to the app window when a held activation was queued: the handler calls [`run_queued`]. Clear of the dock's block
+/// (+0x40 to +0x49), the menu request (+0x70) and the popovers (+0x72, +0x73).
+pub const WM_APP_DOCK_ACTIVATE: u32 = WM_APP + 0x71;
+
 thread_local! {
     /// The request that waits for the Start menu to leave the foreground (`start_gate`). UI thread only.
     static GATE: RefCell<Gate<Held>> = RefCell::new(Gate::default());
+    /// The activation a released hold left for the next turn of the loop. UI thread only.
+    static LATER: RefCell<Queue<(Hwnd, Entitlement)>> = RefCell::new(Queue::default());
 }
 
 /// A left click on a dock icon activates `hwnd` (`apps::launch::activate_entitled`). With an **open** Start in front it
@@ -138,11 +144,44 @@ fn release(held: Held) {
     }
 }
 
-/// The foreground changed (`WM_APP_FOREGROUND`): a request that waited for Start goes once Start left the foreground.
+/// The foreground changed (`WM_APP_FOREGROUND`): a request that waited for Start goes once Start left the foreground. A
+/// menu is only submitted (it opens on the app's next turn of the loop); a held activation is queued the same way
+/// ([`WM_APP_DOCK_ACTIVATE`]), so no raise runs inside the foreground handler that released it.
 pub fn on_foreground(start_front: bool) {
     if let Some(h) = GATE.with(|g| g.borrow_mut().foreground(start_front)) {
         kill_timer();
-        release(h);
+        match h {
+            Held::Activate { hwnd, click } => queue_activation(hwnd, click),
+            menu => release(menu),
+        }
+    }
+}
+
+/// Keeps the activation for the app's next turn of the loop and wakes the app window. Without a window to post to (it is
+/// gone, or a test) it runs at once.
+fn queue_activation(hwnd: Hwnd, click: Entitlement) {
+    LATER.with(|q| q.borrow_mut().put((hwnd, click)));
+    let app = msgs::app_hwnd();
+    // SAFETY: a plain call; a window that is gone makes it fail, which is handled below.
+    let posted = app != 0
+        && unsafe {
+            PostMessageW(
+                Some(HWND(app as *mut _)),
+                WM_APP_DOCK_ACTIVATE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        }
+        .is_ok();
+    if !posted {
+        run_queued();
+    }
+}
+
+/// `WM_APP_DOCK_ACTIVATE`: the queued activation of a dock click that waited for Start runs.
+pub fn run_queued() {
+    if let Some((hwnd, click)) = LATER.with(|q| q.borrow_mut().take()) {
+        launch::activate_entitled(launch::Source::DockClick, hwnd, click);
     }
 }
 
