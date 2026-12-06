@@ -306,6 +306,9 @@ impl App {
 
     /// The items and settings are made once; every dock lays itself out from them.
     pub(super) fn prepare_docks(&mut self) {
+        // TODO(P3b): the accent comes from `accent::resolve` and `App::sync_accent`.
+        self.dock_ui
+            .set_accent(crate::dock::render::accent_rgb(&self.settings.accent));
         self.dock_ui
             .prepare(&self.settings.dock, self.apps.as_ref().map(Tracker::model));
     }

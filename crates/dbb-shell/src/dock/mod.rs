@@ -87,6 +87,18 @@ pub fn strip_thickness(d: &Dock, dpi: u32) -> i32 {
     scale((d.height_px + d.bottom_gap_px) as i32, dpi)
 }
 
+/// Corner radius of a glass `glass_h` tall: `floor(glass_h * fraction + 0.5)` (`dock.corner_radius`; at 0.375 this is the
+/// `(glass_h * 3 + 4) / 8` the dock always had). The fraction is kept inside the setting's range.
+pub fn corner_radius(glass_h: i32, fraction: f32) -> i32 {
+    let range = dbb_config::range::DOCK_CORNER_RADIUS;
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(range.min as f32, range.max as f32)
+    } else {
+        range.default as f32
+    };
+    (glass_h as f32 * fraction + 0.5).floor() as i32
+}
+
 /// Sizes of the dock window at one scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Metrics {
@@ -114,7 +126,7 @@ pub fn metrics(d: &Dock, dpi: u32, slots: i32) -> Metrics {
     Metrics {
         glass_w,
         glass_h,
-        radius: (glass_h * 3 + 4) / 8,
+        radius: corner_radius(glass_h, d.corner_radius),
         bottom_gap: scale(d.bottom_gap_px as i32, dpi),
         margin,
         window_w: glass_w + 2 * margin,
@@ -164,7 +176,7 @@ pub fn geometry(d: &Dock, dpi: u32, kinds: &[Kind], avail: f32) -> Geometry {
         magnify::max_width(
             &params,
             kinds,
-            &Magnify::new(scale, params.icon + params.gap),
+            &Magnify::with_spread(scale, params.icon + params.gap, params.spread),
         )
     } else {
         rest_w

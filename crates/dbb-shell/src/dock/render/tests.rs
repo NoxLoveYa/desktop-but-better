@@ -1,4 +1,5 @@
 use super::*;
+use crate::dock::layout;
 use dbb_config::Dock;
 
 fn params() -> Params {
@@ -69,6 +70,206 @@ fn the_indicator_colour_is_orange_for_attention_opaque_in_front_dim_otherwise() 
     assert_eq!(
         indicator_fill(&i, false, false),
         Fill::Solid([0.07, 0.07, 0.09, RUNNING_ALPHA])
+    );
+}
+
+fn styled(style: IndicatorStyle) -> Params {
+    Params::new(
+        &Dock {
+            indicator_style: style,
+            ..Dock::default()
+        },
+        96,
+    )
+}
+
+#[test]
+fn the_bar_style_is_the_default_and_the_rect_of_today() {
+    assert_eq!(params().indicator_style, IndicatorStyle::Bar);
+    let r = indicator_rect(&styled(IndicatorStyle::Bar), 100.0, 200.0, false);
+    assert_eq!(r, indicator_rect(&params(), 100.0, 200.0, false));
+    assert_eq!((r.x, r.y, r.w, r.h), (191.0, 170.0, 18.0, 3.0));
+}
+
+#[test]
+fn the_dot_is_5_px_round_and_centred_where_the_bar_was() {
+    let (bar, dot) = (params(), styled(IndicatorStyle::Dot));
+    let (b, d) = (
+        indicator_rect(&bar, 100.0, 200.0, false),
+        indicator_rect(&dot, 100.0, 200.0, false),
+    );
+    assert_eq!((d.w, d.h), (5.0, 5.0));
+    assert_eq!(
+        (d.x + d.w / 2.0, d.y + d.h / 2.0),
+        (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    );
+    // Front and running apps have the same dot.
+    assert_eq!(d, indicator_rect(&dot, 100.0, 200.0, true));
+    // The room is the bar's: the icons do not move with the style.
+    assert_eq!(
+        (dot.icon_top, dot.indicator_gap, dot.indicator_h),
+        (bar.icon_top, bar.indicator_gap, bar.indicator_h)
+    );
+    // At least 3 px on a small dock, scaled on a big one.
+    let at = |dpi| {
+        Params::new(
+            &Dock {
+                indicator_style: IndicatorStyle::Dot,
+                ..Dock::default()
+            },
+            dpi,
+        )
+        .indicator_dot
+    };
+    assert_eq!((at(48), at(192)), (3.0, 10.0));
+}
+
+#[test]
+fn the_style_none_has_no_area_and_no_quad() {
+    let p = styled(IndicatorStyle::None);
+    let r = indicator_rect(&p, 100.0, 200.0, true);
+    assert_eq!((r.w, r.h), (0.0, 0.0));
+    for style in [IndicatorStyle::Bar, IndicatorStyle::Dot] {
+        assert!(
+            quad_of(&styled(style), None, true, false).is_some(),
+            "{style:?}"
+        );
+    }
+    assert!(quad_of(&p, None, true, false).is_none());
+    assert!(
+        quad_of(&p, None, true, true).is_none(),
+        "not even for attention"
+    );
+}
+
+fn item(running: bool, foreground: bool, attention: bool) -> Item {
+    use crate::apps::{AppId, AppInfo, WindowInfo};
+    let window = WindowInfo {
+        hwnd: 1,
+        title: String::new(),
+        monitor: String::new(),
+        minimized: false,
+        attention,
+        foreground,
+    };
+    Item {
+        key: "k".into(),
+        target: None,
+        app: Some(AppInfo {
+            id: AppId::from_path(r"c:\a\one.exe").unwrap(),
+            windows: if running { vec![window] } else { Vec::new() },
+            foreground,
+            attention,
+            starting: false,
+        }),
+        pinned: true,
+        start: false,
+        name: "One".into(),
+    }
+}
+
+/// The indicator quad of one running (or not) app in a dock with `p`.
+fn quad_of(
+    p: &Params,
+    accent: Option<[f32; 3]>,
+    foreground: bool,
+    attention: bool,
+) -> Option<QuadSpec> {
+    let kinds = [layout::Kind::Icon];
+    let mut frame = Frame::default();
+    layout::frame_into(&mut frame, p, &kinds, &[], 100.0, 9.0);
+    let slots = [Slot::Item(item(true, foreground, attention))];
+    let d = Drawing {
+        frame: &frame,
+        slots: &slots,
+        params: p,
+        radius: 20.0,
+        has_image: &[false],
+        scheme: 1.0,
+        accent,
+        previous: 0,
+        raised: None,
+    };
+    let Slot::Item(it) = &slots[0] else {
+        unreachable!()
+    };
+    indicator_quad(&d, 0, it, &ink(1.0))
+}
+
+#[test]
+fn a_dot_is_round_and_the_bar_keeps_its_rounded_ends() {
+    let q = quad_of(&styled(IndicatorStyle::Dot), None, true, false).unwrap();
+    assert_eq!((q.rect.w, q.radius), (5.0, 2.5));
+    let q = quad_of(&params(), None, true, false).unwrap();
+    assert_eq!((q.rect.w, q.rect.h, q.radius), (30.0, 3.0, 1.5));
+}
+
+#[test]
+fn the_accent_fills_the_indicator_but_attention_stays_orange() {
+    let i = ink(1.0);
+    let accent = [0.2, 0.4, 1.0];
+    assert_eq!(
+        indicator_fill_with(&i, Some(accent), true, false),
+        Fill::Solid([0.2, 0.4, 1.0, 1.0])
+    );
+    assert_eq!(
+        indicator_fill_with(&i, Some(accent), false, false),
+        Fill::Solid([0.2, 0.4, 1.0, RUNNING_ALPHA])
+    );
+    assert_eq!(
+        indicator_fill_with(&i, Some(accent), false, true),
+        Fill::Solid(ORANGE)
+    );
+    // No accent: the ink, as `indicator_fill` has always given.
+    for (fg, att) in [(true, false), (false, false), (false, true)] {
+        assert_eq!(
+            indicator_fill_with(&i, None, fg, att),
+            indicator_fill(&i, fg, att)
+        );
+    }
+    let q = quad_of(&params(), Some(accent), false, false).unwrap();
+    assert_eq!(q.fill, Fill::Solid([0.2, 0.4, 1.0, RUNNING_ALPHA]));
+    let q = quad_of(&params(), Some(accent), false, true).unwrap();
+    assert_eq!(q.fill, Fill::Solid(ORANGE));
+}
+
+#[test]
+fn the_accent_is_used_only_when_asked_and_never_in_high_contrast() {
+    use crate::glass_window::Paint;
+    let accent = [0.2, 0.4, 1.0];
+    let on = Dock {
+        indicator_color: IndicatorColor::Accent,
+        ..Dock::default()
+    };
+    assert_eq!(indicator_accent(&on, accent, Paint::Glass), Some(accent));
+    assert_eq!(indicator_accent(&on, accent, Paint::Tint), Some(accent));
+    assert_eq!(
+        indicator_accent(&on, accent, Paint::HighContrast([0.0, 0.0, 0.0])),
+        None,
+        "high contrast keeps the ink"
+    );
+    assert_eq!(
+        indicator_accent(&Dock::default(), accent, Paint::Glass),
+        None
+    );
+}
+
+#[test]
+fn the_accent_resolves_default_and_rgb_and_system_is_the_default_for_now() {
+    use dbb_config::AccentColor;
+    let acc = |color| Accent {
+        color,
+        ..Accent::default()
+    };
+    assert_eq!(accent_rgb(&Accent::default()), DEFAULT_ACCENT);
+    assert_eq!(
+        DEFAULT_ACCENT,
+        [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0]
+    );
+    assert_eq!(accent_rgb(&acc(AccentColor::System)), DEFAULT_ACCENT);
+    assert_eq!(
+        accent_rgb(&acc(AccentColor::Rgb([255, 136, 0]))),
+        [1.0, 136.0 / 255.0, 0.0]
     );
 }
 

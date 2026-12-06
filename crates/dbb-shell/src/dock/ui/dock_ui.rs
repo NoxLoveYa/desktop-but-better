@@ -47,6 +47,7 @@ impl DockUi {
                     msg: wm::ICONS,
                 }),
                 settings: Dock::default(),
+                accent: crate::dock::render::DEFAULT_ACCENT,
                 apps: Vec::new(),
                 slots: Vec::new(),
                 reordered: false,
@@ -63,6 +64,11 @@ impl DockUi {
     /// `--show-label <item>`: the docks made from now on show that item's label without a hover.
     pub fn set_dev_label(&mut self, item: Option<usize>) {
         self.dev_label = item;
+    }
+
+    /// The accent colour the docks take for `dock.indicator_color = accent`; seen from the next layout.
+    pub fn set_accent(&mut self, rgb: [f32; 3]) {
+        self.shared.accent = rgb;
     }
 
     /// Before the docks are laid out (once per pass, whatever their number): the settings and the apps the items come

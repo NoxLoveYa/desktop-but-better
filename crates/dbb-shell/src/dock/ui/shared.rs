@@ -177,6 +177,8 @@ pub fn icon_request_px(g: &Geometry) -> u32 {
 pub(super) struct Shared {
     pub(super) icons: IconCache,
     pub(super) settings: Dock,
+    /// The accent colour (`accent.color`), straight RGB.
+    pub(super) accent: [f32; 3],
     /// The running apps, from the model.
     pub(super) apps: Vec<AppInfo>,
     /// The Start button (when `dock.start_button`), pinned apps, divider, running apps.

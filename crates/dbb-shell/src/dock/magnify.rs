@@ -151,7 +151,7 @@ pub fn max_width(p: &Params, kinds: &[Kind], mg: &Magnify) -> f32 {
 /// there is none: `1.0`.
 pub fn limit_scale(p: &Params, kinds: &[Kind], wanted: f32, avail: f32) -> f32 {
     let pitch = p.icon + p.gap;
-    let wide = |s: f32| max_width(p, kinds, &Magnify::new(s, pitch));
+    let wide = |s: f32| max_width(p, kinds, &Magnify::with_spread(s, pitch, p.spread));
     if wide(wanted) <= avail {
         return wanted;
     }

@@ -136,6 +136,81 @@ fn the_dock_content_keys_relayout_the_dock() {
     }
 }
 
+/// The dock's look keys (docs/settings-presets.md 1.2): the corner radius, the indicator and the magnify spread are
+/// sized or drawn by the layout pass.
+#[test]
+fn the_dock_look_keys_relayout_the_dock() {
+    for k in [
+        "dock.corner_radius",
+        "dock.indicator_style",
+        "dock.indicator_color",
+        "dock.magnify_spread",
+    ] {
+        assert_eq!(
+            plan(&keys(&[k])),
+            Apply {
+                layout: true,
+                ..Apply::default()
+            },
+            "{k}"
+        );
+    }
+}
+
+/// `glass.blur` and `glass.refraction` are `glass.*` keys: the look is applied again, nothing is laid out.
+#[test]
+fn the_blur_and_the_refraction_restyle_and_lay_nothing_out() {
+    for k in ["glass.blur", "glass.refraction"] {
+        assert_eq!(
+            plan(&keys(&[k])),
+            Apply {
+                look: true,
+                ..Apply::default()
+            },
+            "{k}"
+        );
+    }
+}
+
+/// Later packages read these (`dock.bounce`: when an app starts; `motion.*`, `accent.*`: their own hooks), so the plan
+/// does nothing for them.
+#[test]
+fn the_keys_of_other_packages_do_not_touch_the_plan() {
+    assert!(!plan(&keys(&[
+        "dock.bounce",
+        "motion.animations",
+        "motion.speed",
+        "accent.color",
+        "accent.highlights",
+    ]))
+    .any());
+}
+
+/// An edit of each key becomes exactly that key, so the plan above is reached from a file.
+#[test]
+fn each_dock_look_key_is_a_key_of_the_file() {
+    use dbb_config::{IndicatorColor, IndicatorStyle};
+    let old = Settings::default();
+    type Edit = fn(&mut Settings);
+    let edits: [(&str, Edit); 6] = [
+        ("glass.blur", |s| s.glass.blur = 0.5),
+        ("glass.refraction", |s| s.glass.refraction = 2.0),
+        ("dock.corner_radius", |s| s.dock.corner_radius = 0.5),
+        ("dock.indicator_style", |s| {
+            s.dock.indicator_style = IndicatorStyle::Dot
+        }),
+        ("dock.indicator_color", |s| {
+            s.dock.indicator_color = IndicatorColor::Accent
+        }),
+        ("dock.magnify_spread", |s| s.dock.magnify_spread = 3.0),
+    ];
+    for (key, edit) in edits {
+        let mut new = old.clone();
+        edit(&mut new);
+        assert_eq!(changed_keys(&old, &new), keys(&[key]), "{key}");
+    }
+}
+
 /// The round trip W4a-1 promised: a file edit becomes changed keys, and the keys become an `Apply`.
 #[test]
 fn a_settings_file_edit_becomes_an_apply() {

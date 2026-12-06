@@ -52,6 +52,12 @@ pub fn plan(keys: &[String]) -> Apply {
             | "dock.label_shadow"
             | "dock.label_style"
             | "dock.label_offset_px" => a.layout = true,
+            // The dock's look (docs/settings-presets.md 1.2): the corner radius and the magnify spread change the
+            // metrics and the window's width, the indicator's style and colour what the layout pass draws.
+            "dock.corner_radius"
+            | "dock.indicator_style"
+            | "dock.indicator_color"
+            | "dock.magnify_spread" => a.layout = true,
             // The glass strip behind the top bar: the piece appears or goes in the layout pass, its opacity is part of the
             // top bar's look.
             // Crossing 0 % adds or removes the piece, so the opacity needs the layout pass too.

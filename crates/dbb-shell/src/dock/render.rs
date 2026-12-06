@@ -7,7 +7,9 @@
 //! The dock's strip is glass piece 0; the label's pill is glass piece `LABEL_PIECE` (its own DWM sprite and overlay, in
 //! the same window and the same `draw`), present only while a pill label shows.
 
-use dbb_config::{Dock, LabelStyle, LabelWeight};
+use dbb_config::{
+    Accent, AccentColor, Dock, IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight,
+};
 use dbb_glass::{Fill, RectF};
 use dbb_win::text::{self, Shadow, TextStyle, Weight};
 
@@ -65,28 +67,88 @@ fn colour(rgb: [f32; 3], a: f32) -> Fill {
     Fill::Solid([rgb[0], rgb[1], rgb[2], a])
 }
 
-/// The indicator under an icon centred at window x `cx`: 18 × 3 px, 30 px for the foreground app.
+/// The indicator under an icon centred at window x `cx` (`dock.indicator_style`): the bar is 18 × 3 px, 30 px for the
+/// foreground app; the dot is a circle of one size for every app, centred where the bar would be; `none` has no
+/// area (the draw loop draws nothing).
 pub fn indicator_rect(p: &Params, glass_top: f32, cx: f32, foreground: bool) -> RectF {
-    let w = if foreground {
-        p.indicator_w_fg
-    } else {
-        p.indicator_w
-    };
-    RectF {
-        x: cx - w / 2.0,
-        y: glass_top + p.indicator_top(),
-        w,
-        h: p.indicator_h,
+    let (top, bar_h) = (glass_top + p.indicator_top(), p.indicator_h);
+    match p.indicator_style {
+        IndicatorStyle::Bar => {
+            let w = if foreground {
+                p.indicator_w_fg
+            } else {
+                p.indicator_w
+            };
+            RectF {
+                x: cx - w / 2.0,
+                y: top,
+                w,
+                h: bar_h,
+            }
+        }
+        IndicatorStyle::Dot => {
+            let d = p.indicator_dot;
+            RectF {
+                x: cx - d / 2.0,
+                y: top + (bar_h - d) / 2.0,
+                w: d,
+                h: d,
+            }
+        }
+        IndicatorStyle::None => RectF {
+            x: cx,
+            y: top + bar_h / 2.0,
+            w: 0.0,
+            h: 0.0,
+        },
     }
 }
 
-/// The indicator's colour: orange for attention, opaque for the foreground app, dimmer for the others.
+/// The indicator's colour in the ink: orange for attention, opaque for the foreground app, dimmer for the others.
+#[cfg(test)]
 pub fn indicator_fill(ink: &Ink, foreground: bool, attention: bool) -> Fill {
+    indicator_fill_with(ink, None, foreground, attention)
+}
+
+/// [`indicator_fill`] with the colour `accent` instead of the ink (`dock.indicator_color = accent`). Attention stays
+/// orange.
+pub fn indicator_fill_with(
+    ink: &Ink,
+    accent: Option<[f32; 3]>,
+    foreground: bool,
+    attention: bool,
+) -> Fill {
     if attention {
         Fill::Solid(ORANGE)
     } else {
-        colour(ink.rgb, if foreground { 1.0 } else { RUNNING_ALPHA })
+        colour(
+            accent.unwrap_or(ink.rgb),
+            if foreground { 1.0 } else { RUNNING_ALPHA },
+        )
     }
+}
+
+/// The accent colour today's popovers use (#3D7BFF).
+pub const DEFAULT_ACCENT: [f32; 3] = [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0];
+
+/// `accent.color` as straight RGB. `default` and `#rrggbb` only.
+// TODO(P3b): `system` is the Windows accent colour (`SystemSnapshot::accent`) once `accent.rs` resolves it.
+pub fn accent_rgb(a: &Accent) -> [f32; 3] {
+    match a.color {
+        AccentColor::Rgb(c) => c.map(|v| v as f32 / 255.0),
+        AccentColor::Default | AccentColor::System => DEFAULT_ACCENT,
+    }
+}
+
+/// The colour of the indicators for `dock.indicator_color`: `Some(accent)` when it is `accent`, `None` for the ink.
+/// High contrast keeps the ink (the accent may not read against the system colours).
+pub fn indicator_accent(
+    d: &Dock,
+    accent: [f32; 3],
+    paint: crate::glass_window::Paint,
+) -> Option<[f32; 3]> {
+    let hc = matches!(paint, crate::glass_window::Paint::HighContrast(_));
+    (d.indicator_color == IndicatorColor::Accent && !hc).then_some(accent)
 }
 
 /// The Start item's Windows glyph is this percentage of the item's icon square, centred in it.
@@ -119,6 +181,8 @@ pub struct Drawing<'a> {
     /// Per slot: the icon's image is in the window (`set_image(i, ...)`); otherwise a placeholder is drawn.
     pub has_image: &'a [bool],
     pub scheme: f32,
+    /// The colour of the running indicators when it is not the ink ([`indicator_accent`]).
+    pub accent: Option<[f32; 3]>,
     /// How many slots the previous frame had, so the quads of slots that went are cleared.
     pub previous: usize,
     /// The slot of the icon being dragged: drawn above the others.
@@ -200,24 +264,28 @@ fn draw_item(g: &mut GlassWindow, d: &Drawing, i: usize, r: RectF, item: &Item, 
         }
     };
     g.set_quad(i, quad);
-    if item.running() {
-        // Under the icon's slot, not under the raised icon: the bar stays on the glass.
-        let cx = d.frame.slots.left[i] + d.frame.slots.width[i] / 2.0;
-        let rect = indicator_rect(d.params, d.frame.glass.y, cx, item.foreground());
-        g.set_quad(
-            SLOT_INDICATOR + i,
-            QuadSpec {
-                z: Z_INDICATOR,
-                rect,
-                radius: d.params.indicator_h / 2.0,
-                fill: indicator_fill(ink, item.foreground(), item.attention()),
-                image: None,
-                opacity: 1.0,
-            },
-        );
-    } else {
-        g.clear_quad(SLOT_INDICATOR + i);
+    match indicator_quad(d, i, item, ink) {
+        Some(q) => g.set_quad(SLOT_INDICATOR + i, q),
+        None => g.clear_quad(SLOT_INDICATOR + i),
     }
+}
+
+/// The running indicator of slot `i`, `None` when the app is not running or the style is `none`.
+fn indicator_quad(d: &Drawing, i: usize, item: &Item, ink: &Ink) -> Option<QuadSpec> {
+    if !item.running() || d.params.indicator_style == IndicatorStyle::None {
+        return None;
+    }
+    // Under the icon's slot, not under the raised icon: the bar stays on the glass.
+    let cx = d.frame.slots.left[i] + d.frame.slots.width[i] / 2.0;
+    let rect = indicator_rect(d.params, d.frame.glass.y, cx, item.foreground());
+    Some(QuadSpec {
+        z: Z_INDICATOR,
+        rect,
+        radius: rect.h / 2.0,
+        fill: indicator_fill_with(ink, d.accent, item.foreground(), item.attention()),
+        image: None,
+        opacity: 1.0,
+    })
 }
 
 /// The label's smallest text size: below it the glyphs are not readable, whatever `ui.scale` says.

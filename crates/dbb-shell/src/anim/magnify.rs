@@ -12,8 +12,10 @@ pub const DEFAULT_MAGNIFICATION: f32 = 1.6;
 pub const MIN_MAGNIFICATION: f32 = 1.1;
 pub const MAX_MAGNIFICATION: f32 = 2.0;
 /// Radius of influence in icon pitches (icon plus gap): icons farther than this from the cursor stay at
-/// scale 1 [U: tune].
+/// scale 1 [U: tune]. The default of `dock.magnify_spread` and its range.
 pub const INFLUENCE_PITCHES: f32 = 2.5;
+pub const MIN_SPREAD: f32 = 1.5;
+pub const MAX_SPREAD: f32 = 4.0;
 
 /// What the curve needs, in the dock's units (physical pixels, any unit that is the same for all three).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +29,17 @@ pub struct Magnify {
 impl Magnify {
     /// `max_scale` from the setting; `pitch`: the distance between two neighbouring icon centres at rest.
     pub fn new(max_scale: f32, pitch: f32) -> Self {
+        Self::with_spread(max_scale, pitch, INFLUENCE_PITCHES)
+    }
+
+    /// [`Magnify::new`] with the radius of influence `spread` pitches (`dock.magnify_spread`), clamped to
+    /// [`MIN_SPREAD`]..=[`MAX_SPREAD`].
+    pub fn with_spread(max_scale: f32, pitch: f32, spread: f32) -> Self {
+        let spread = if spread.is_finite() {
+            spread.clamp(MIN_SPREAD, MAX_SPREAD)
+        } else {
+            INFLUENCE_PITCHES
+        };
         let max_scale = if max_scale.is_finite() {
             max_scale.clamp(MIN_MAGNIFICATION, MAX_MAGNIFICATION)
         } else {
@@ -39,7 +52,7 @@ impl Magnify {
         };
         Self {
             max_scale,
-            radius: pitch * INFLUENCE_PITCHES,
+            radius: pitch * spread,
         }
     }
 

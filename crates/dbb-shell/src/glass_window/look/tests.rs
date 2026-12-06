@@ -202,6 +202,120 @@ fn the_overlay_degrades_in_order_and_refuses_below_two_pixels() {
 }
 
 #[test]
+fn the_default_blur_and_refraction_leave_the_glass_parameters_as_they_were() {
+    let d = GlassParams::default();
+    let p = base_params(&look(), [300.0, 40.0], 20.0, 96);
+    assert_eq!(
+        (p.blur_scale, p.lens_disp_rel),
+        (d.blur_scale, d.lens_disp_rel)
+    );
+    assert_eq!((p.blur_scale, p.lens_disp_rel), (1.0, 0.35));
+}
+
+#[test]
+fn blur_scales_the_blur_and_refraction_the_lens_and_nothing_else_moves() {
+    let size = [300.0, 40.0];
+    let base = base_params(&look(), size, 20.0, 96);
+    let soft = base_params(
+        &Look {
+            blur: 0.5,
+            ..look()
+        },
+        size,
+        20.0,
+        96,
+    );
+    assert_eq!(
+        (soft.blur_scale, soft.lens_disp_rel),
+        (0.5, base.lens_disp_rel)
+    );
+    let bent = base_params(
+        &Look {
+            refraction: 2.0,
+            ..look()
+        },
+        size,
+        20.0,
+        96,
+    );
+    assert_eq!(bent.lens_disp_rel, 2.0 * base.lens_disp_rel);
+    assert_eq!(bent.blur_scale, base.blur_scale);
+    // Everything else is the same: put the two keys back and the parameters are equal.
+    let back = GlassParams {
+        blur_scale: base.blur_scale,
+        lens_disp_rel: base.lens_disp_rel,
+        ..base_params(
+            &Look {
+                blur: 0.5,
+                refraction: 2.0,
+                ..look()
+            },
+            size,
+            20.0,
+            96,
+        )
+    };
+    assert_eq!(format!("{back:?}"), format!("{base:?}"));
+    // No blur at all, and a negative value is no value.
+    for blur in [0.0, -1.0] {
+        let p = base_params(&Look { blur, ..look() }, size, 20.0, 96);
+        assert_eq!(p.blur_scale, 0.0);
+    }
+}
+
+#[test]
+fn a_flat_panel_has_no_lens_whatever_the_refraction() {
+    let l = Look {
+        refraction: 2.0,
+        blur: 0.5,
+        ..look()
+    };
+    let flat = flat_glass_params(&l, [1920.0, 37.0], 0.0, 96, 2).expect("fits");
+    assert_eq!(
+        (flat.lens_disp_rel, flat.lens_height_px, flat.blur_scale),
+        (0.0, 0.0, 0.5),
+        "the body keeps its blur"
+    );
+    let full = glass_params(&l, [300.0, 40.0], 20.0, 96, 40).expect("fits");
+    assert_eq!(full.lens_disp_rel, 0.7);
+}
+
+#[test]
+fn the_sprite_follows_the_blur() {
+    // Option B's DWM blur is the floor, so the extra blur shows only where the glass asks for more than it: frosted.
+    let frosted = |blur| Look {
+        appearance: 1.0,
+        blur,
+        ..look()
+    };
+    // A big piece: the blur is a fraction of its size.
+    let big = [1200.0, 1200.0];
+    let extra = |blur| sprite_look(&frosted(blur), big, 20.0, 96).extra_sigma_px;
+    assert!(
+        extra(2.0) > extra(1.0) && extra(1.0) > 0.0,
+        "{} {}",
+        extra(2.0),
+        extra(1.0)
+    );
+    assert!(extra(1.0) > extra(0.5));
+    assert_eq!(
+        format!("{:?}", sprite_look(&frosted(1.0), [300.0, 40.0], 20.0, 96)),
+        format!(
+            "{:?}",
+            sprite_look(
+                &Look {
+                    appearance: 1.0,
+                    ..look()
+                },
+                [300.0, 40.0],
+                20.0,
+                96
+            )
+        )
+    );
+}
+
+#[test]
 fn hairlines_follow_the_dpi_rule_with_a_floor() {
     let at = |dpi| base_params(&look(), [100.0, 32.0], 16.0, dpi);
     // 100 %: half the 2x values, floored at 0.7 px.

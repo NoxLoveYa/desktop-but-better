@@ -135,6 +135,8 @@ struct View {
     app_hwnd: isize,
     animator: Animator<Clock>,
     settings: Dock,
+    /// The accent colour for `dock.indicator_color = accent` (`Shared::accent`, taken at each layout).
+    accent: [f32; 3],
     slots: Vec<Slot>,
     kinds: Vec<Kind>,
     geom: Option<Geometry>,

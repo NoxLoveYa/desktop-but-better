@@ -32,6 +32,25 @@ fn the_look_carries_the_settings() {
 }
 
 #[test]
+fn the_look_carries_blur_and_refraction_and_their_defaults_are_today() {
+    let d = look(&Glass::default(), &Env::default());
+    assert_eq!((d.blur, d.refraction), (1.0, 1.0));
+    let g = Glass {
+        blur: 0.5,
+        refraction: 2.0,
+        ..Glass::default()
+    };
+    let l = look(&g, &Env::default());
+    assert_eq!((l.blur, l.refraction), (0.5, 2.0));
+    // High contrast and transparency off still carry them (the base parameters ignore what they do not draw).
+    let hc = Env {
+        high_contrast: Some([0.0; 3]),
+        ..Env::default()
+    };
+    assert_eq!((look(&g, &hc).blur, look(&g, &hc).refraction), (0.5, 2.0));
+}
+
+#[test]
 fn only_the_auto_scheme_follows_the_backdrop_in_refraction() {
     let env = Env::default();
     assert!(look(&glass(Scheme::Auto), &env).scheme_auto);
