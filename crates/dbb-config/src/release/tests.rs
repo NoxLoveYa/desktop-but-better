@@ -52,7 +52,7 @@ fn owner() -> Settings {
     s.top_bar.tray = true;
     s.top_bar.background_opacity = 100;
     s.top_bar.item_background = ItemBackground {
-        clock: true,
+        clock: false,
         ..ItemBackground::default()
     };
     s.dock.enabled = true;

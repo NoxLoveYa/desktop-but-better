@@ -20,7 +20,7 @@
     "item_background": {
       "windows": false,
       "app": false,
-      "clock": true,
+      "clock": false,
       "tray": false,
       "volume": false,
       "network": false,
