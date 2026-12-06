@@ -548,6 +548,7 @@ impl Items {
             match (params, self.glass[i]) {
                 (Some(params), Some(id)) => {
                     scene.set_glass(id, &GlassItem { centre, params });
+                    scene.set_reads_backdrop(id, p.reads_backdrop);
                     scene.set_visible(id, true);
                     if let Some(reserve) = reserve {
                         scene.reserve_glass(id, reserve);
@@ -555,6 +556,7 @@ impl Items {
                 }
                 (Some(params), None) => {
                     let id = scene.insert(i as i32, ItemKind::Glass(GlassItem { centre, params }));
+                    scene.set_reads_backdrop(id, p.reads_backdrop);
                     if let Some(reserve) = reserve {
                         scene.reserve_glass(id, reserve);
                     }
@@ -1507,6 +1509,81 @@ mod tests {
         assert!(rig.content.set_piece_flat(0, true));
         rig.content.set_piece(0, RectF { w: whole.w - 1.0, ..whole }, 0.0);
         assert!(rig.content.pieces[0].flat);
+    }
+
+    /// The top bar's glass pieces as the bar makes them: the strip when `strip` (flat, the whole window), then a plate for
+    /// every element (the hover rectangles of the real layout, all toggles on, drawn in as `compose::plates` does).
+    fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
+        use crate::top_bar::compose::{self, Inputs, Measure};
+        use crate::top_bar::tray_row::TrayRow;
+        use dbb_win::{glyph::Glyph, text::TextStyle};
+
+        struct Ruler;
+        impl Measure for Ruler {
+            fn image(&self, text: &str, _: TextStyle) -> Option<[i32; 2]> {
+                (!text.is_empty()).then(|| [7 * text.chars().count() as i32 + 4, 21])
+            }
+        }
+        let inputs = Inputs {
+            window_w: TOP_BAR[0] as i32,
+            strip_h: TOP_BAR[1] as i32,
+            dpi: 96,
+            name: Some("Finder".into()),
+            title: Some("Documents".into()),
+            clock: "Fri 4 Dec 21:42".into(),
+            bell: true,
+            volume: Some(Glyph::Speaker2),
+            network: Some(Glyph::Wifi3),
+            battery: Some(crate::battery::Item { glyph: Glyph::Battery4, text: "83%".into() }),
+            tray: Some(TrayRow { expanded: false, icons: 3 }),
+        };
+        let frame = compose::compose(&inputs, &Ruler);
+        let all = dbb_config::ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        let plates = compose::plates(&frame, &all, TOP_BAR[1] as i32, 96);
+        let rect = |p: &crate::bar::Piece| RectF { x: p.rect.left as f32, y: p.rect.top as f32, w: p.rect.width() as f32, h: p.rect.height() as f32 };
+        let strip = compose::background(strip, TOP_BAR[0] as i32, TOP_BAR[1] as i32);
+        strip.iter().map(|p| (rect(p), p.radius as f32, true)).chain(plates.iter().map(|(_, p)| (rect(p), p.radius as f32, false))).collect()
+    }
+
+    /// A top bar window (37 px, no film) in refraction: the canvas is the window grown by `GROW`.
+    const TOP_BAR: [u32; 2] = [1920, 37];
+
+    /// Plans the pieces of a top bar in refraction with the plates (and the strip) reading the plain backdrop or not, and
+    /// returns what the scene planned: `(dependent glass, passes, textures made)`.
+    fn plan_top_bar(rig: &mut Rig, strip: bool, reads_backdrop: bool) -> (u32, u32, u32) {
+        rig.items.reset_glass(&mut rig.scene);
+        rig.content.truncate_pieces(0);
+        for (i, (rect, radius, flat)) in top_bar_pieces(strip).into_iter().enumerate() {
+            rig.content.set_piece(i, rect, radius);
+            rig.content.set_piece_flat(i, flat);
+            rig.content.set_piece_reads_backdrop(i, reads_backdrop);
+        }
+        assert!(rig.owed());
+        assert!(rig.items.glass.iter().all(Option::is_some), "every piece has its glass");
+        let s = rig.scene.stats();
+        (s.dependent_glass, s.passes, s.textures_created)
+    }
+
+    #[test]
+    fn the_top_bar_plates_and_strip_read_the_backdrop_and_none_is_dependent() {
+        let Some(mut rig) = rig_sized(TOP_BAR, Some(GROW)) else {
+            eprintln!("no DX12 adapter: skipped");
+            return;
+        };
+        for strip in [false, true] {
+            // The control: plates that touch each other, or lie on the strip, are dependent glass without the flag.
+            let (before, passes_before, textures_before) = plan_top_bar(&mut rig, strip, false);
+            assert!(before > 0, "strip {strip}: the layout does make dependent glass when the pieces do not ask for the backdrop");
+            let (dependent, passes, textures) = plan_top_bar(&mut rig, strip, true);
+            eprintln!("top bar, strip {strip}: dependent {before} -> {dependent}, passes {passes_before} -> {passes}, textures {textures_before} -> {textures}");
+            assert_eq!(dependent, 0, "strip {strip}");
+            // One blur (two passes) per piece and one pass for the layer: no work texture, no composite blur.
+            let pieces = top_bar_pieces(strip).len() as u32;
+            assert_eq!(passes, 2 * pieces + 1, "strip {strip}");
+            assert!(passes < passes_before && textures <= textures_before, "strip {strip}");
+        }
+        rig.gpu.wait();
+        assert_eq!(rig.gpu.error_count(), 0, "wgpu reported errors");
     }
 
     #[test]

@@ -37,6 +37,7 @@ fn glass(n: u32, z: i32, centre: [i32; 2], sigma: f32) -> PlanItem {
         glass: Some(GlassGeom {
             footprint: footprint(bounds, &params, CANVAS),
             blurred: sigma > 0.0,
+            reads_backdrop: false,
         }),
     }
 }
@@ -448,6 +449,7 @@ fn overlay_glass_reads_nothing_and_is_never_dependent() {
             glass: Some(GlassGeom {
                 footprint: footprint(bounds, &params, CANVAS),
                 blurred: params.resolve().blurs(),
+                reads_backdrop: false,
             }),
         }
     };
@@ -458,6 +460,27 @@ fn overlay_glass_reads_nothing_and_is_never_dependent() {
         assert_eq!(p.glass_plan(id(2)).unwrap().source, Source::Backdrop);
         assert_eq!(p.work_region, None);
         assert_eq!(p.pass_count(), 1);
+    }
+}
+
+#[test]
+fn a_glass_that_reads_the_backdrop_is_never_dependent() {
+    // A glass under it (z 0) overlaps its footprint: dependent, unless it asks for the plain backdrop.
+    let mut above = g(2, 1);
+    let items = [g(1, 0), above.clone()];
+    for mode in [PlanMode::Composite, layer(true)] {
+        assert_eq!(plan(CANVAS, mode, &items).glass_plan(id(2)).unwrap().source, Source::Composite);
+    }
+    above.glass.as_mut().unwrap().reads_backdrop = true;
+    let items = [g(1, 0), above];
+    for mode in [PlanMode::Composite, layer(true)] {
+        let p = plan(CANVAS, mode, &items);
+        assert_eq!(p.glass_plan(id(2)).unwrap().source, Source::Backdrop);
+        assert_eq!(p.work_region, None);
+        let clear = matches!(mode, PlanMode::Layer { .. });
+        // Both blurs first, then one pass; the glass above still blends over the one below.
+        assert_eq!(p.steps, vec![blur(1), blur(2), target(clear, &[1, 2])]);
+        assert!(!p.glass_plan(id(2)).unwrap().write_target);
     }
 }
 

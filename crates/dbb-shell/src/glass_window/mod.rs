@@ -69,7 +69,7 @@ pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::{raise_foreground, PopupSpec};
 
-use content::Content;
+use content::{Content, PieceData};
 use gpu::{Outcome, Render};
 use look::sprite_look;
 
@@ -90,6 +90,8 @@ pub struct GlassWindow {
     /// The look the app set (settings and Windows theme).
     app_look: Look,
     content: Content,
+    /// A piece that is not drawn but that the source is kept for (`keep_glass`).
+    keep: Option<PieceData>,
     dirty: bool,
     /// A new source frame is on the backdrop texture: the scene needs a frame although the model did not change.
     backdrop_new: bool,
@@ -134,6 +136,7 @@ impl GlassWindow {
             look: Look::default(),
             app_look: Look::default(),
             content: Content::default(),
+            keep: None,
             dirty: true,
             backdrop_new: false,
             sprites_stale: false,
@@ -303,6 +306,21 @@ impl GlassWindow {
     /// may touch the window's edges. The caller draws whatever outline it wants as a quad. `false`: normal glass.
     pub fn set_glass_flat(&mut self, i: usize, flat: bool) {
         self.dirty |= self.content.set_piece_flat(i, flat);
+    }
+
+    /// Piece `i` reads the plain backdrop in refraction, whatever pieces lie under it: it is never a dependent glass (no
+    /// work texture, no blur of the composite), and its blur and refraction see the backdrop and not the pieces below.
+    /// For pieces that sit on a translucent strip or beside each other, like the top bar's plates.
+    pub fn set_glass_reads_backdrop(&mut self, i: usize, reads: bool) {
+        self.dirty |= self.content.set_piece_reads_backdrop(i, reads);
+    }
+
+    /// Refraction: keeps the source alive and its region sized for a piece of `size` (window pixels, with corner
+    /// `radius`) while the window has no glass at the moment: the pieces of a bar that come and go (a plate behind the
+    /// app name when no window is in front) would otherwise stop the source, and start it again with a hand-over flash
+    /// when the next one comes. `None`: nothing is kept. Draws nothing.
+    pub fn keep_glass(&mut self, reserve: Option<([f32; 2], f32)>) {
+        self.keep = reserve.map(|([w, h], radius)| PieceData { rect: RectF { x: 0.0, y: 0.0, w, h }, radius, bounds: None, flat: false, reads_backdrop: false });
     }
 
     /// Keeps the first `n` pieces.

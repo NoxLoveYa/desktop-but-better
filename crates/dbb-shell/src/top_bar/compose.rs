@@ -262,10 +262,11 @@ pub fn background(on: bool, window_w: i32, strip_h: i32) -> Option<Piece> {
     on.then(|| Piece { rect: Rect { left: 0, top: 0, right: window_w.max(0), bottom: strip_h.max(0) }, radius: 0 })
 }
 
-/// The bottom outline of the strip: a hairline of `line_px` along the window's bottom edge, full width.
-pub fn strip_line(window_w: i32, strip_h: i32, dpi: u32) -> Rect {
-    let h = scale(1, dpi).max(1).min(strip_h.max(1));
-    Rect { left: 0, top: (strip_h - h).max(0), right: window_w.max(0), bottom: strip_h.max(0) }
+/// The bottom outline of the strip: a line of one physical pixel along the window's bottom edge, full width, at every
+/// scale (a hairline, not a border that grows with the bar).
+pub fn strip_line(window_w: i32, strip_h: i32) -> Rect {
+    let bottom = strip_h.max(0);
+    Rect { left: 0, top: (bottom - 1).max(0), right: window_w.max(0), bottom }
 }
 
 /// Whether the glass of the bar's pieces exists: the setting `on` and the opacity above 0 %. At 0 % there is nothing to
@@ -291,10 +292,24 @@ pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
     }
 }
 
+/// The space between a plate and the top and bottom of the strip, in window pixels.
+fn plate_inset_y(strip_h: i32, dpi: u32) -> i32 {
+    scale(PLATE_INSET_Y, dpi).min(strip_h / 4)
+}
+
+/// How far a glass plate is drawn in from each side of its hover plate, so that neighbouring plates (the hover plates
+/// touch: volume, network, battery, bell; the logo and the app) read as separate pills with a gap of twice this between
+/// them. Half the padding inside a plate (3 px at 100 %).
+fn plate_gap_inset(dpi: u32) -> i32 {
+    (scale(PAD_X, dpi) / 2).max(1)
+}
+
 /// The glass plates behind the elements that have one and are on the bar now, left to right: the hover plate's rectangle
-/// (the same inset and the same pill radius), always visible. The app's plate also wraps the window title. Pieces keep
-/// [`PLATE_GLASS_ROOM`] to the top and bottom of the window so that their overlay fits. `strip_h`: the window's height.
-pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32) -> Vec<(Item, Piece)> {
+/// (the same inset above and below and the same pill radius), drawn in by [`plate_gap_inset`] on both sides so that two
+/// plates never touch; always visible. The app's plate also wraps the window title. Pieces keep [`PLATE_GLASS_ROOM`] to
+/// the top and bottom of the window so that their overlay fits. `strip_h`: the window's height.
+pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32, dpi: u32) -> Vec<(Item, Piece)> {
+    let gap = plate_gap_inset(dpi);
     frame
         .areas
         .iter()
@@ -302,10 +317,21 @@ pub fn plates(frame: &Frame, b: &ItemBackground, strip_h: i32) -> Vec<(Item, Pie
         .map(|a| {
             let r = if a.item == Item::AppName { frame.app_island.unwrap_or(a.rect) } else { a.rect };
             let (top, bottom) = (r.top.max(PLATE_GLASS_ROOM), r.bottom.min(strip_h - PLATE_GLASS_ROOM));
-            let rect = Rect { top, bottom: bottom.max(top), ..r };
+            // A plate too narrow to draw in keeps its full width.
+            let gap = if r.width() > 2 * gap + 1 { gap } else { 0 };
+            let rect = Rect { left: r.left + gap, right: r.right - gap, top, bottom: bottom.max(top) };
             (a.item, Piece { rect, radius: rect.height() / 2 })
         })
         .collect()
+}
+
+/// The glass the top bar keeps its refraction source for while none of its plates is on the bar (the app plate with no
+/// window in front): a plate of the tallest height a plate has, wide enough that its shorter side is that height. Its
+/// blur then sizes the source's region the same as every plate does, so a plate that comes and goes never resizes it.
+pub fn plate_reserve(strip_h: i32, dpi: u32) -> Piece {
+    let inset = plate_inset_y(strip_h, dpi).max(PLATE_GLASS_ROOM);
+    let h = (strip_h - 2 * inset).max(1);
+    Piece { rect: Rect { left: 0, top: inset, right: 4 * h, bottom: inset + h }, radius: h / 2 }
 }
 
 /// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
@@ -315,7 +341,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let (edge, pad) = (s(EDGE), s(PAD_X));
     let (logo_px, bell_px, volume_px, network_px, battery_px, tray_px, tray_icon_px) =
         (s(LOGO_PX), s(BELL_PX), s(VOLUME_PX), s(NETWORK_PX), s(BATTERY_PX), s(TRAY_PX), s(TRAY_ICON_PX));
-    let plate_inset = s(PLATE_INSET_Y).min(i.strip_h / 4);
+    let plate_inset = plate_inset_y(i.strip_h, i.dpi);
     let plate = |left: i32, right: i32| Rect { left, top: plate_inset, right, bottom: i.strip_h - plate_inset };
     let glyph_box = |at: i32, px: i32| {
         let top = (i.strip_h - px) / 2;
@@ -1122,13 +1148,14 @@ mod tests {
 
     #[test]
     fn the_strip_has_one_hairline_along_its_bottom_edge_only() {
-        assert_eq!(strip_line(1920, 37, 96), Rect { left: 0, top: 36, right: 1920, bottom: 37 });
-        assert_eq!(strip_line(1920, 37, 72), Rect { left: 0, top: 36, right: 1920, bottom: 37 }, "never thinner than a pixel");
-        assert_eq!(strip_line(2560, 56, 192), Rect { left: 0, top: 54, right: 2560, bottom: 56 }, "two pixels at 200 %");
-        for dpi in [24, 72, 96, 192, 288] {
-            let l = strip_line(1920, 37, dpi);
-            assert!(l.bottom == 37 && l.left == 0 && l.right == 1920 && l.height() >= 1, "dpi {dpi}: {l:?}");
+        assert_eq!(strip_line(1920, 37), Rect { left: 0, top: 36, right: 1920, bottom: 37 });
+        // One physical pixel at every scale: a 200 % bar (56 px) has the same hairline.
+        assert_eq!(strip_line(2560, 56), Rect { left: 0, top: 55, right: 2560, bottom: 56 });
+        for strip_h in [1, 24, 37, 111] {
+            let l = strip_line(1920, strip_h);
+            assert!(l.bottom == strip_h && l.left == 0 && l.right == 1920 && l.height() == 1, "strip {strip_h}: {l:?}");
         }
+        assert_eq!(strip_line(1920, 0).height(), 0, "no bar, no line");
     }
 
     fn only(item: &str) -> ItemBackground {
@@ -1154,7 +1181,7 @@ mod tests {
     #[test]
     fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         let f = frame(&every_element());
-        assert!(plates(&f, &ItemBackground::default(), 37).is_empty(), "all off: no plates, no glass");
+        assert!(plates(&f, &ItemBackground::default(), 37, 96).is_empty(), "all off: no plates, no glass");
         for (name, item) in [
             ("windows", Item::Logo),
             ("app", Item::AppName),
@@ -1167,18 +1194,18 @@ mod tests {
         ] {
             let b = only(name);
             assert!(has_plate(&b, item), "{name}");
-            let p = plates(&f, &b, 37);
+            let p = plates(&f, &b, 37, 96);
             assert_eq!(p.len(), 1, "{name}");
             assert_eq!(p[0].0, item, "{name}");
-            // The hover plate's rectangle (2 px in from the strip's top and bottom), as a pill.
+            // The hover plate's rectangle (2 px in from the strip's top and bottom), drawn in by 3 px on each side, as a pill.
             let area = f.area(item).unwrap();
             let want = if item == Item::AppName { f.app_island.unwrap() } else { area };
-            assert_eq!(p[0].1.rect, want, "{name}");
+            assert_eq!(p[0].1.rect, Rect { left: want.left + 3, right: want.right - 3, ..want }, "{name}");
             assert_eq!(p[0].1.radius, want.height() / 2, "{name}");
             assert_eq!((p[0].1.rect.top, p[0].1.rect.bottom), (2, 35), "{name}");
         }
         let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
-        assert_eq!(plates(&f, &all, 37).len(), 8);
+        assert_eq!(plates(&f, &all, 37, 96).len(), 8);
     }
 
     #[test]
@@ -1199,7 +1226,7 @@ mod tests {
         let bare = frame(&Inputs { title: None, ..inputs() });
         assert_eq!(bare.app_island, bare.area(Item::AppName));
         let none = frame(&Inputs { name: None, title: None, ..inputs() });
-        assert!(none.app_island.is_none() && plates(&none, &only("app"), 37).is_empty());
+        assert!(none.app_island.is_none() && plates(&none, &only("app"), 37, 96).is_empty());
     }
 
     #[test]
@@ -1207,22 +1234,22 @@ mod tests {
         let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
         // Items that are switched off or absent have an area to switch on and no plate.
         let sparse = frame(&Inputs { bell: false, ..inputs() });
-        let items: Vec<Item> = plates(&sparse, &all, 37).into_iter().map(|(i, _)| i).collect();
+        let items: Vec<Item> = plates(&sparse, &all, 37, 96).into_iter().map(|(i, _)| i).collect();
         assert_eq!(items, [Item::Logo, Item::AppName, Item::Clock]);
         // A narrow bar drops the right group from the clock inwards: no plate for what was dropped.
         let narrow = frame(&Inputs { window_w: 440, ..every_element() });
         let on_bar: Vec<Item> = narrow.areas.iter().map(|a| a.item).filter(|i| !matches!(i, Item::TrayIcon(_) | Item::TrayMore)).collect();
-        let plated: Vec<Item> = plates(&narrow, &all, 37).into_iter().map(|(i, _)| i).collect();
+        let plated: Vec<Item> = plates(&narrow, &all, 37, 96).into_iter().map(|(i, _)| i).collect();
         assert_eq!(plated, on_bar);
         assert!(!plated.contains(&Item::Tray) && !plated.contains(&Item::Volume) && plated.contains(&Item::Network), "{plated:?}");
         // Plates stay inside the window.
-        for (_, p) in plates(&narrow, &all, 37) {
+        for (_, p) in plates(&narrow, &all, 37, 96) {
             assert!(p.rect.left >= 0 && p.rect.right <= 440 && p.rect.width() > 0);
         }
         // No clock (the logo would crowd it): no clock plate either.
         let tiny = frame(&Inputs { window_w: 150, ..every_element() });
         assert!(tiny.area(Item::Clock).is_none());
-        assert!(!plates(&tiny, &all, 37).iter().any(|(i, _)| *i == Item::Clock));
+        assert!(!plates(&tiny, &all, 37, 96).iter().any(|(i, _)| *i == Item::Clock));
     }
 
     #[test]
@@ -1230,7 +1257,7 @@ mod tests {
         let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
         let f = frame(&Inputs { tray: row(20, true), window_w: 700, ..all_on() });
         assert!(f.tray_more.is_some() && !f.tray_icons.is_empty(), "icons and the more item are on the bar");
-        let items: Vec<Item> = plates(&f, &all, 37).into_iter().map(|(i, _)| i).collect();
+        let items: Vec<Item> = plates(&f, &all, 37, 96).into_iter().map(|(i, _)| i).collect();
         assert!(items.contains(&Item::Tray));
         assert!(items.iter().all(|i| !matches!(i, Item::TrayIcon(_) | Item::TrayMore)), "{items:?}");
     }
@@ -1241,11 +1268,59 @@ mod tests {
         for dpi in [24, 48, 72, 96, 144, 192, 288] {
             let strip_h = scale(37, dpi).max(24);
             let f = compose(&Inputs { dpi, strip_h, window_w: 2560, ..every_element() }, &Fake);
-            for (item, p) in plates(&f, &all, strip_h) {
+            for (item, p) in plates(&f, &all, strip_h, dpi) {
                 assert!(p.rect.top >= 2 && strip_h - p.rect.bottom >= 2, "dpi {dpi} {item:?}: {p:?}");
                 assert!(p.rect.height() > 0 && p.radius == p.rect.height() / 2, "dpi {dpi} {item:?}: {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn plates_never_touch_each_other_and_the_hover_rectangles_stay_as_they_are() {
+        let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        for dpi in [72, 96, 120, 144, 192, 288] {
+            let strip_h = scale(37, dpi);
+            for window_w in [900, 1920, 2560] {
+                let f = compose(&Inputs { dpi, strip_h, window_w, ..every_element() }, &Fake);
+                let before = f.areas.clone();
+                let p = plates(&f, &all, strip_h, dpi);
+                assert!(p.len() >= 5, "{dpi}@{window_w}: {} plates", p.len());
+                // The plates are in the order of the bar: a gap of two insets (at least 2 px) between neighbours.
+                for w in p.windows(2) {
+                    let gap = w[1].1.rect.left - w[0].1.rect.right;
+                    assert!(gap >= 2, "{dpi}@{window_w}: {:?} and {:?} are {gap} px apart", w[0], w[1]);
+                }
+                for (item, piece) in &p {
+                    let hover = f.area(*item).unwrap();
+                    let hover = if *item == Item::AppName { f.app_island.unwrap() } else { hover };
+                    assert!(piece.rect.left > hover.left && piece.rect.right < hover.right, "{dpi} {item:?}: inside its hover rectangle");
+                    assert!(piece.rect.width() > hover.width() / 2, "{dpi} {item:?}: still a pill and not a dot");
+                }
+                assert_eq!(f.areas, before, "the hover rectangles do not move");
+            }
+        }
+        // Abutting hover plates (the right group) and the logo with the app: 6 px apart at 100 %.
+        let f = frame(&every_element());
+        let p = plates(&f, &all, 37, 96);
+        assert_eq!(f.area(Item::Volume).unwrap().right, f.area(Item::Network).unwrap().left, "the hover plates touch");
+        let (volume, network) = (p.iter().find(|(i, _)| *i == Item::Volume).unwrap().1.rect, p.iter().find(|(i, _)| *i == Item::Network).unwrap().1.rect);
+        assert_eq!(network.left - volume.right, 6);
+    }
+
+    #[test]
+    fn the_reserve_is_as_tall_as_a_plate_and_never_below_the_overlay_room() {
+        let all = ItemBackground { windows: true, app: true, clock: true, tray: true, volume: true, network: true, battery: true, bell: true };
+        for dpi in [24, 48, 72, 96, 144, 192, 288] {
+            let strip_h = scale(37, dpi).max(24);
+            let r = plate_reserve(strip_h, dpi);
+            let f = compose(&Inputs { dpi, strip_h, window_w: 2560, ..every_element() }, &Fake);
+            for (item, p) in plates(&f, &all, strip_h, dpi) {
+                assert_eq!(p.rect.height(), r.rect.height(), "dpi {dpi} {item:?}: every plate has the reserve's height");
+            }
+            assert!(r.rect.top >= PLATE_GLASS_ROOM && strip_h - r.rect.bottom >= PLATE_GLASS_ROOM && r.rect.width() >= r.rect.height(), "dpi {dpi}: {r:?}");
+            assert_eq!(r.radius, r.rect.height() / 2);
+        }
+        assert_eq!(plate_reserve(37, 96).rect, Rect { left: 0, top: 2, right: 4 * 33, bottom: 35 });
     }
 
     /// A face whose `1` is 3 px narrower than the other digits (7 px), the colon 4 px, other characters 7 px.

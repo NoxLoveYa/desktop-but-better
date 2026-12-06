@@ -57,11 +57,9 @@ pub fn plan(keys: &[String]) -> Apply {
                 a.layout = true;
                 a.look = true
             }
-            // The plates behind single elements are glass pieces too: they appear or go in the layout pass.
-            _ if k.starts_with("top_bar.item_background.") => {
-                a.layout = true;
-                a.look = true
-            }
+            // The plates behind single elements are glass pieces too: they appear or go in the layout pass. They change
+            // no look (the opacity is the strip's, above), so the bars' look is not applied again.
+            _ if k.starts_with("top_bar.item_background.") => a.layout = true,
             _ if k.starts_with("glass.") => a.look = true,
             _ => {}
         }
@@ -209,10 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn each_element_background_is_a_live_layout_and_look_change() {
+    fn each_element_background_is_a_live_layout_change_and_no_look_change() {
         for k in ["windows", "app", "clock", "tray", "volume", "network", "battery", "bell"] {
             let key = format!("top_bar.item_background.{k}");
-            assert_eq!(plan(&keys(&[key.as_str()])), Apply { layout: true, look: true, ..Apply::default() }, "{key}");
+            assert_eq!(plan(&keys(&[key.as_str()])), Apply { layout: true, ..Apply::default() }, "{key}");
         }
     }
 

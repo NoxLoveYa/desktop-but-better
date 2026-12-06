@@ -40,7 +40,7 @@ use crate::apps::{AppId, Hwnd, Model};
 use crate::bar::window::BarWindow;
 use crate::bar::{Piece, Rect};
 use crate::clock::{self, Locale};
-use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
+use crate::glass_window::{GlassWindow, Look, Paint, QuadSpec, TextSpec};
 use crate::monitors::MonitorDesc;
 use crate::msgs;
 use crate::tray::{Delivery, IconView};
@@ -825,12 +825,17 @@ fn present(st: &mut BarState, bar: &mut BarWindow, settings: &Settings, clock_te
     let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
     let tray = TrayPaint { icons: status.tray.as_ref().map_or(&[][..], |t| t.icons.as_slice()), uploaded: &mut st.tray_uploaded };
     paint(bar.glass(), frame, &mut st.glyphs, st.pointer, &look, &ink, tray);
-    let line = background.then(|| (compose::strip_line(g.window.width(), g.strip_h, g.dpi), style::resolve(&look, st.ink, true)));
+    let line = background.then(|| (compose::strip_line(g.window.width(), g.strip_h), style::resolve(&look, st.ink, true)));
     strip_line(bar.glass(), line, &look);
     let areas: Vec<Rect> = frame.areas.iter().map(|a| a.rect).collect();
     let piece = compose::background(background, g.window.width(), g.strip_h);
     // No plates at 0 % opacity, like the strip: nothing to see, but a sprite (and in refraction a source) to pay for.
-    let plates: Vec<Piece> = if pct > 0 { compose::plates(frame, &plated, g.strip_h).into_iter().map(|(_, p)| p).collect() } else { Vec::new() };
+    let plates_on = plated.any() && pct > 0;
+    let plates: Vec<Piece> = if plates_on { compose::plates(frame, &plated, g.strip_h, g.dpi).into_iter().map(|(_, p)| p).collect() } else { Vec::new() };
+    // A toggle is on, so a plate may come back at any moment (the app plate when a window is in front): the refraction
+    // source stays and its region is sized for a plate, so a plate that comes and goes neither stops it nor resizes it.
+    let reserve = plates_on.then(|| compose::plate_reserve(g.strip_h, g.dpi));
+    bar.glass().keep_glass(reserve.map(|p| ([p.rect.width() as f32, p.rect.height() as f32], p.radius as f32)));
     if let Err(e) = bar.place_flat(g.window, piece, &plates, &areas) {
         log::warn!("top bar on {}: {e}", bar.device);
     }
@@ -848,10 +853,14 @@ fn ink_of(item: Item, look: &Look, sampled: Option<Ink>, background: bool, plate
 /// piece), so this is the one outline the strip has.
 fn strip_line(glass: &mut GlassWindow, line: Option<(Rect, Ink)>, look: &Look) {
     match line {
-        Some((r, ink)) => glass.set_quad(
-            QUAD_STRIP_LINE,
-            QuadSpec { z: Z_PLATE - 1, rect: rect_f(r), radius: 0.0, fill: Fill::Solid(style::strip_line_rgba(look, ink)), image: None, opacity: 1.0 },
-        ),
+        Some((r, ink)) => {
+            // The theme's text colour in high contrast (read only then).
+            let hc_text = if matches!(look.paint, Paint::HighContrast(_)) { let [r, g, b, _] = crate::menu::style::system_hc().text; [r, g, b] } else { [0.0; 3] };
+            glass.set_quad(
+                QUAD_STRIP_LINE,
+                QuadSpec { z: Z_PLATE - 1, rect: rect_f(r), radius: 0.0, fill: Fill::Solid(style::strip_line_rgba(look, ink, hc_text)), image: None, opacity: 1.0 },
+            )
+        }
         None => glass.clear_quad(QUAD_STRIP_LINE),
     }
 }
@@ -1282,7 +1291,6 @@ mod tests {
 
     #[test]
     fn an_element_with_its_own_plate_takes_the_glass_scheme_and_the_others_keep_the_wallpaper() {
-        use crate::glass_window::Paint;
         // Light glass (scheme 1) over a dark wallpaper (light ink): the wallpaper asks for light text, the glass for dark.
         let glass = Look { scheme: 1.0, opacity: 0.7, ..Look::default() };
         let wallpaper = Some(Ink::Light);

@@ -54,6 +54,27 @@ fn set_z_reverses_the_stack_and_equal_z_keeps_insertion_order() {
 }
 
 #[test]
+fn a_glass_that_reads_the_backdrop_is_not_dependent_and_costs_no_extra_pass() {
+    let ctx = Ctx::new();
+    let [g1, g2] = pair();
+    let (mut scene, target) = ctx.composite_scene(&ctx.backdrop);
+    scene.insert(0, ItemKind::Glass(g1));
+    let upper = scene.insert(1, ItemKind::Glass(g2));
+    ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (1, 6));
+
+    scene.set_reads_backdrop(upper, true);
+    ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+    // Two independent blurs (two passes each) and one target pass.
+    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (0, 5));
+
+    scene.set_reads_backdrop(upper, false);
+    ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
+    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (1, 6));
+    ctx.no_errors();
+}
+
+#[test]
 fn hidden_and_removed_items_draw_nothing_and_cause_no_dependency() {
     let ctx = Ctx::new();
     let [g1, g2] = pair();

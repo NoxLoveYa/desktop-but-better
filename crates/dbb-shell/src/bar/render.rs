@@ -163,6 +163,9 @@ pub fn set_top_bar_pieces(window: &mut GlassWindow, strip: Option<Piece>, plates
     set_pieces(window, &all);
     for i in 0..all.len() {
         window.set_glass_flat(i, i == 0 && strip.is_some());
+        // Every top-bar piece blurs the plain backdrop, never the strip or a neighbour drawn before it: no dependent
+        // glass, no extra passes (the dock and popups keep the default).
+        window.set_glass_reads_backdrop(i, true);
     }
 }
 

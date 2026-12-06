@@ -117,6 +117,8 @@ pub(super) struct Item {
     /// Glass only: the largest draw rect size the blur textures are allocated for
     /// (`Scene::reserve_glass`); `[0, 0]` reserves the draw rect's own size.
     pub(super) reserve: [u32; 2],
+    /// Glass only: reads the plain backdrop whatever is drawn below it (`Scene::set_reads_backdrop`).
+    pub(super) reads_backdrop: bool,
 }
 
 /// The work texture `W` (Layer mode): canvas-sized, holds the backdrop and the items below
@@ -245,6 +247,7 @@ pub(super) fn plan_item(item: &Item, canvas: [u32; 2]) -> Option<PlanItem> {
                 Some(GlassGeom {
                     footprint: setup.footprint,
                     blurred: setup.blurred(),
+                    reads_backdrop: item.reads_backdrop,
                 }),
             )
         }

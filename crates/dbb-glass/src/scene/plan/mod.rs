@@ -84,6 +84,9 @@ pub struct GlassGeom {
     pub footprint: Rect,
     /// True when the blur chain runs (`Resolved::blurs`).
     pub blurred: bool,
+    /// The glass asks to read the plain backdrop whatever is drawn below it (`Scene::set_reads_backdrop`): it is never
+    /// dependent. Its own pixels then show the backdrop, not the items under it.
+    pub reads_backdrop: bool,
 }
 
 /// One visible item. `bounds` is the draw rect for glass, the pixel bounds for content.
@@ -198,7 +201,8 @@ impl Plan {
 /// visible items only.
 ///
 /// A glass item is *dependent* when an earlier item's bounds overlap its footprint with a
-/// non-zero area. See the module doc and `docs/glass-layers.md` for the step sequences.
+/// non-zero area, unless it reads the plain backdrop by request (`GlassGeom::reads_backdrop`).
+/// See the module doc and `docs/glass-layers.md` for the step sequences.
 pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
     let n = items.len();
     let dependent: Vec<bool> = items
@@ -206,9 +210,10 @@ pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
         .enumerate()
         .map(|(i, item)| {
             item.glass.is_some_and(|g| {
-                items[..i]
-                    .iter()
-                    .any(|earlier| intersects(earlier.bounds, g.footprint))
+                !g.reads_backdrop
+                    && items[..i]
+                        .iter()
+                        .any(|earlier| intersects(earlier.bounds, g.footprint))
             })
         })
         .collect();

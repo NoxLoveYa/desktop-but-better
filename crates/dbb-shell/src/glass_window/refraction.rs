@@ -234,9 +234,9 @@ pub(super) fn reserve_of(look: &Look, p: &PieceData, dpi: u32, room: i32) -> Opt
 
 /// How far the backdrop must reach beyond the window for every piece: the draw margin of the largest glass plus what its
 /// blur reads beyond the draw rect. 0 without glass.
-pub(super) fn reach_px(look: &Look, pieces: &[PieceData], dpi: u32) -> u32 {
+pub(super) fn reach_px<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a PieceData>, dpi: u32) -> u32 {
     pieces
-        .iter()
+        .into_iter()
         .filter_map(|p| {
             let big = pin_size(p);
             if !(big[0] >= 1.0 && big[1] >= 1.0) {
@@ -253,12 +253,30 @@ pub(super) fn reach_px(look: &Look, pieces: &[PieceData], dpi: u32) -> u32 {
 
 /// [`reach_px`] rounded up to a multiple of [`GROW_STEP`]: how many pixels the window grows on every side to make the
 /// region the source delivers. 0 only without glass.
-pub(super) fn grow_for(look: &Look, pieces: &[PieceData], dpi: u32) -> u32 {
+pub(super) fn grow_for<'a>(look: &Look, pieces: impl IntoIterator<Item = &'a PieceData>, dpi: u32) -> u32 {
     let reach = reach_px(look, pieces, dpi);
     if reach == 0 {
         return 0;
     }
     reach.div_ceil(GROW_STEP) * GROW_STEP
+}
+
+/// The window has glass for the mode machine: a piece with an area, or the piece it keeps its source for (`keep_glass`),
+/// which holds the source through the moments when no piece is drawn.
+fn has_glass(pieces: &[PieceData], keep: Option<&PieceData>) -> bool {
+    keep.is_some() || pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0)
+}
+
+/// The pieces whose backdrop the scheme is measured from: every piece but those that lie wholly inside a flat panel (the
+/// top bar's strip). The panel's rectangle already holds their pixels; read again as pieces of their own, a plate would
+/// weigh its area twice and pull the mean toward the backdrop under the plates.
+fn luma_pieces(pieces: &[PieceData]) -> impl Iterator<Item = &PieceData> {
+    let usable = |p: &PieceData| p.rect.w >= 1.0 && p.rect.h >= 1.0;
+    let inside = |p: &PieceData, q: &PieceData| {
+        let (a, b) = (super::look::Snapped::of(p.rect), super::look::Snapped::of(q.rect));
+        a.left >= b.left && a.top >= b.top && a.left + a.w <= b.left + b.w && a.top + a.h <= b.top + b.h
+    };
+    pieces.iter().filter(move |p| usable(p) && (p.flat || !pieces.iter().any(|q| q.flat && usable(q) && inside(p, q))))
 }
 
 /// The region of the virtual desktop for a window rectangle grown by `grow` on every side.
@@ -736,7 +754,7 @@ impl GlassWindow {
     pub(super) fn refraction_sync(&mut self) {
         let now = Instant::now();
         let r = &self.refraction;
-        let has_glass = self.content.pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0);
+        let has_glass = has_glass(&self.content.pieces, self.keep.as_ref());
         let inputs = r.inputs(has_glass, self.look.paint == super::look::Paint::Glass, self.render.is_some());
         if inputs != r.machine.inputs() {
             let actions = self.refraction.machine.set_inputs(inputs, now);
@@ -745,12 +763,17 @@ impl GlassWindow {
         self.follow_region(now);
     }
 
+    /// The growth of the region for the pieces now, and for the piece the window keeps its source for (`keep_glass`).
+    fn grow_now(&self) -> u32 {
+        grow_for(&self.look, self.content.pieces.iter().chain(self.keep.as_ref()), self.dpi)
+    }
+
     /// The region the source should deliver now, from the window and the pieces; `None` without a source.
     fn wanted_region(&self) -> Option<(Region, u32)> {
         if !self.refraction.machine.has_source() {
             return None;
         }
-        let grow = grow_for(&self.look, &self.content.pieces, self.dpi);
+        let grow = self.grow_now();
         Some((region_of(self.rect, grow), grow))
     }
 
@@ -834,7 +857,7 @@ impl GlassWindow {
             self.run(actions, now);
             return;
         };
-        let grow = grow_for(&self.look, &self.content.pieces, self.dpi);
+        let grow = self.grow_now();
         let region = region_of(self.rect, grow);
         let ctx = SourceContext {
             monitor,
@@ -1130,7 +1153,7 @@ impl GlassWindow {
         let Some(render) = self.render.as_mut() else { return false };
         let grow = self.refraction.grow as i32;
         let (mut rects, mut shapes) = (Vec::new(), Vec::new());
-        for p in &self.content.pieces {
+        for p in luma_pieces(&self.content.pieces) {
             let s = super::look::Snapped::of(p.rect);
             if s.w < 1 || s.h < 1 {
                 continue;
@@ -1246,7 +1269,7 @@ mod tests {
     }
 
     fn piece(w: f32, h: f32, bounds: Option<RectF>) -> PieceData {
-        PieceData { rect: RectF { x: 10.0, y: 9.0, w, h }, radius: h * 0.34, bounds, flat: false }
+        PieceData { rect: RectF { x: 10.0, y: 9.0, w, h }, radius: h * 0.34, bounds, flat: false, reads_backdrop: false }
     }
 
     fn dock_bounds(w: f32, h: f32) -> RectF {
@@ -1606,6 +1629,71 @@ mod tests {
     fn a_window_that_never_asked_is_not_hidden_and_is_not_a_popup() {
         let r = Refraction::default();
         assert!(!r.hidden && !r.popup, "a bar is never hidden, and keeps the list of windows its owner names");
+    }
+
+    fn flat_piece(w: f32, h: f32) -> PieceData {
+        PieceData { rect: RectF { x: 0.0, y: 0.0, w, h }, radius: 0.0, bounds: None, flat: true, reads_backdrop: true }
+    }
+
+    #[test]
+    fn a_plate_inside_the_strip_is_not_measured_twice() {
+        let strip = flat_piece(1920.0, 37.0);
+        let inside = piece(100.0, 28.0, None);
+        let sticking_out = PieceData { rect: RectF { x: 1880.0, y: 9.0, w: 100.0, h: 28.0 }, ..inside };
+        // The plate lies in the strip: only the strip is read. One that sticks out of it is its own area.
+        assert_eq!(luma_pieces(&[strip, inside]).count(), 1);
+        assert!(luma_pieces(&[strip, inside]).next().unwrap().flat);
+        assert_eq!(luma_pieces(&[strip, inside, sticking_out]).count(), 2);
+        // Without a strip every plate counts; an empty piece never does.
+        assert_eq!(luma_pieces(&[inside, sticking_out]).count(), 2);
+        assert_eq!(luma_pieces(&[strip, piece(0.0, 28.0, None)]).count(), 1);
+    }
+
+    #[test]
+    fn a_kept_piece_holds_the_source_while_the_only_plate_is_away_and_the_region_does_not_change_when_it_comes_back() {
+        let t0 = Instant::now();
+        let plate = piece(120.0, 29.0, None);
+        let kept = PieceData { rect: RectF { x: 0.0, y: 0.0, w: 116.0, h: 29.0 }, ..plate };
+        assert!(has_glass(&[plate], None));
+        assert!(!has_glass(&[], None), "nothing kept, nothing drawn: no glass, the source stops");
+        assert!(has_glass(&[], Some(&kept)), "nothing drawn, one kept: the source stays");
+        assert!(!has_glass(&[piece(0.0, 29.0, None)], None));
+        // The mode machine: the plate goes (the app plate with no window in front) and comes back.
+        let mut r = Refraction { setting: true, env_ok: true, monitor: Some(MonitorInfo { handle: 1, x: 0, y: 0, w: 1920, h: 1080, refresh_hz: 60 }), ..Refraction::default() };
+        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[plate], Some(&kept)), true, true), t0), vec![Action::StartSource]);
+        r.machine.first_frame();
+        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[], Some(&kept)), true, true), t0), vec![], "the plate went: nothing happens");
+        assert!(r.live());
+        // The region follows the toggles, not the plate that is shown.
+        let look = Look::default();
+        assert_eq!(grow_for(&look, [&plate, &kept], 96), grow_for(&look, [&kept], 96));
+        assert_eq!(grow_for(&look, [&kept], 96), grow_for(&look, [&plate], 96));
+        // Without it the source would have stopped.
+        let mut r = Refraction { setting: true, env_ok: true, monitor: r.monitor, ..Refraction::default() };
+        r.machine.set_inputs(r.inputs(true, true, true), t0);
+        r.machine.first_frame();
+        assert_eq!(r.machine.set_inputs(r.inputs(has_glass(&[], None), true, true), t0), vec![Action::ShowDwm, Action::StopSource]);
+    }
+
+    #[test]
+    fn the_region_for_a_kept_plate_is_that_of_every_plate_the_bar_can_have() {
+        use crate::top_bar::compose::plate_reserve;
+        let look = Look::default();
+        for dpi in [96u32, 144, 192] {
+            let r = plate_reserve(crate::bar::scale(37, dpi), dpi);
+            let of_width = |w: f32| PieceData {
+                rect: RectF { x: 8.0, y: r.rect.top as f32, w, h: r.rect.height() as f32 },
+                radius: r.radius as f32,
+                ..piece(1.0, 1.0, None)
+            };
+            let kept = of_width(r.rect.width() as f32);
+            let kept_grow = grow_for(&look, [&kept], dpi);
+            assert!(kept_grow > 0, "dpi {dpi}: a bar with plates on has a region even with none showing");
+            // A plate of any width the bar makes (a glyph's, the app name with its title) asks for no more.
+            for w in [r.rect.height() as f32, 60.0, 120.0, 400.0, 1200.0] {
+                assert!(grow_for(&look, [&of_width(w)], dpi) <= kept_grow, "dpi {dpi}, width {w}");
+            }
+        }
     }
 
     #[test]

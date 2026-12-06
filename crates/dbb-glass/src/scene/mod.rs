@@ -243,6 +243,7 @@ impl Scene {
             gpu: ItemGpu::None,
             uniforms_dirty: true,
             reserve: [0, 0],
+            reads_backdrop: false,
         });
         self.dirty.plan = true;
         self.dirty.frame = true;
@@ -338,6 +339,25 @@ impl Scene {
             return;
         }
         item.reserve = size;
+        if item.visible {
+            self.dirty.plan = true;
+            self.dirty.frame = true;
+        }
+    }
+
+    /// A glass that reads the plain backdrop, whatever is drawn below it (default off): it is
+    /// never dependent, so it costs no work texture, snapshot or composite blur. It is still
+    /// drawn at its `z`, over what lies below; only its blur and refraction see the backdrop
+    /// and not those items. For a glass whose look does not need the items below it, such as
+    /// a plate on a translucent strip. An unknown id or a non-glass item does nothing.
+    pub fn set_reads_backdrop(&mut self, id: ItemId, reads: bool) {
+        let Some(item) = self.item_mut(id) else {
+            return;
+        };
+        if !matches!(item.kind, ItemKind::Glass(_)) || item.reads_backdrop == reads {
+            return;
+        }
+        item.reads_backdrop = reads;
         if item.visible {
             self.dirty.plan = true;
             self.dirty.frame = true;
