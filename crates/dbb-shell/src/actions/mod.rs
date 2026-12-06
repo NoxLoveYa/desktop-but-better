@@ -11,6 +11,7 @@
 
 mod exec;
 mod force_quit;
+mod jumplist;
 mod lnk;
 mod pin_sync;
 mod pins;
@@ -45,7 +46,7 @@ pub struct AppRef {
 /// What a menu row asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Start the app again (6.1, W6b).
+    /// A new window: the jump list task of the app, else start it again (6.1, W6b).
     NewWindow,
     /// Minimise every window of the app.
     Minimise,
@@ -90,7 +91,13 @@ pub enum Step {
         hwnd: isize,
         restore: bool,
     },
-    Launch(Launch),
+    /// "New window": the app's jump list task for a new window when it has one (`jumplist`, read on the worker; the
+    /// app is found by AUMID, else by image path), else start `fallback` again.
+    NewWindow {
+        aumid: Option<String>,
+        image_path: Option<String>,
+        fallback: Launch,
+    },
     /// Open the folder of this file with it selected (`explorer.exe /select,`).
     Reveal(String),
     Pin(AppRef),
@@ -134,7 +141,11 @@ pub fn plan(action: &Action, app: &AppRef, others: &[AppRef], pins: &[Pin]) -> V
     let visible = |w: &&WindowRef| !w.minimised;
     match action {
         Action::NewWindow => launch_target(app, pins)
-            .map(Step::Launch)
+            .map(|fallback| Step::NewWindow {
+                aumid: app.aumid.clone(),
+                image_path: app.image_path.clone(),
+                fallback,
+            })
             .into_iter()
             .collect(),
         Action::Minimise => app

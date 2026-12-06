@@ -23,7 +23,7 @@ use windows::{
     },
 };
 
-use super::{pins, AppRef, Launch, Step};
+use super::{jumplist, pins, AppRef, Launch, Step};
 use crate::apps::launch::{self, allow_foreground, Target};
 use crate::apps::pending;
 use crate::apps::AppId;
@@ -57,13 +57,20 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
             }
             // The user just clicked our menu: the click is the last input, so the raise (with its fallback) is allowed.
             Step::Activate { hwnd: h, restore } => launch::activate(*h, *restore),
-            Step::Launch(l) => {
+            Step::NewWindow {
+                aumid,
+                image_path,
+                fallback,
+            } => {
                 // The user just picked this in our menu: the launched app may take the foreground, and its new window
                 // is brought forward when it shows up.
                 allow_foreground();
-                note_launch(l);
-                let l = l.clone();
-                spawn_worker("dbb-launch", move || launch(&l));
+                note_launch(fallback);
+                let (aumid, image) = (aumid.clone(), image_path.clone());
+                let fallback = fallback.clone();
+                spawn_worker("dbb-launch", move || {
+                    new_window(aumid.as_deref(), image.as_deref(), &fallback)
+                });
             }
             Step::Reveal(path) => {
                 allow_foreground();
@@ -112,10 +119,10 @@ fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 /// A COM apartment for the life of the guard (the shell wants one before `ShellExecute` and the item-ID calls).
-struct Apartment(bool);
+pub(super) struct Apartment(bool);
 
 impl Apartment {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         // SAFETY: a plain call; paired with `CoUninitialize` in `drop` only when it succeeded.
         let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
             .is_ok();
@@ -132,7 +139,7 @@ impl Drop for Apartment {
     }
 }
 
-fn shell_execute(file: &str, args: Option<&str>, dir: Option<&str>) -> bool {
+pub(super) fn shell_execute(file: &str, args: Option<&str>, dir: Option<&str>) -> bool {
     let file = HSTRING::from(file);
     let args = args.map(HSTRING::from);
     let dir = dir.map(HSTRING::from);
@@ -217,6 +224,24 @@ fn launch(target: &Launch) {
         log::warn!("New window: cannot start {target:?}");
         pending::cancel(&launch_ids(target));
     }
+}
+
+/// "New window" on a worker: the "new window" task of the app's jump list, else (no task, or it did not start) the plain
+/// launch of `fallback`.
+fn new_window(aumid: Option<&str>, image: Option<&str>, fallback: &Launch) {
+    let _com = Apartment::enter();
+    match jumplist::find_new_window(aumid, image) {
+        Some(task) if jumplist::run(&task) => {
+            log::info!("New window: jump list task {:?} started", task.title);
+            return;
+        }
+        Some(task) => log::info!(
+            "New window: jump list task {:?} did not start, starting the app again",
+            task.title
+        ),
+        None => log::info!("New window: no jump list task, starting the app again"),
+    }
+    launch(fallback);
 }
 
 /// Opens the folder of `path` with the file selected: `explorer.exe /select,"<path>"`, the documented command line.
