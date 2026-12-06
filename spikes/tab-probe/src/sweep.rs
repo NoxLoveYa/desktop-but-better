@@ -1,7 +1,7 @@
 //! `sweep` log and subscriptions: every WinEvent from the browser's processes, and a wide set of UIA handlers on the
 //! top-level window (subtree). Handlers read only cached ControlType, ClassName, AutomationId and ProcessId: never
-//! IsSelected or another VARIANT pattern value, never a Name. The property handler also `disown`s the event's VARIANT
-//! (README, "Pitfall found in the binding"). Every event is appended to the log file as it happens (`sweep_log`).
+//! IsSelected or another VARIANT pattern value, never a Name. The property handler is the hand-written COM object of
+//! `prop_handler`, which never drops the event's VARIANT (README, "Pitfall found in the binding"). Every event is appended to the log file as it happens (`sweep_log`).
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -14,7 +14,7 @@ use windows::{
     core::{implement, Ref, Result},
     Win32::{
         Foundation::HWND,
-        System::{Com::SAFEARRAY, Variant::VARIANT},
+        System::Com::SAFEARRAY,
         UI::{
             Accessibility::*,
             WindowsAndMessaging::{
@@ -25,9 +25,10 @@ use windows::{
     },
 };
 
+use crate::prop_handler;
 use crate::sweep_log;
 use crate::sweep_run::Change;
-use crate::uia::{disown, label, Ctx};
+use crate::uia::{label, Ctx};
 
 /// What happened, without a timestamp. The detail of a UIA event is `Type[class|automationId]`, no names.
 pub enum Key {
@@ -188,25 +189,16 @@ impl IUIAutomationStructureChangedEventHandler_Impl for Structure_Impl {
     }
 }
 
-#[implement(IUIAutomationPropertyChangedEventHandler)]
-struct Prop(Arc<Sweep>);
-
-impl IUIAutomationPropertyChangedEventHandler_Impl for Prop_Impl {
-    fn HandlePropertyChangedEvent(
-        &self,
-        sender: Ref<'_, IUIAutomationElement>,
-        id: UIA_PROPERTY_ID,
-        new: &VARIANT,
-    ) -> Result<()> {
-        // The binding's shim frees `new` after this returns; UIA frees it too. See `disown`.
-        disown(new);
+/// The property-changed handler: a hand-written COM object (`prop_handler`) that never touches UIA's VARIANT.
+fn prop_events(log: &Arc<Sweep>) -> IUIAutomationPropertyChangedEventHandler {
+    let log = log.clone();
+    prop_handler::new(Box::new(move |sender, id| {
         let fam = PROPS
             .iter()
-            .find(|(p, _)| *p == id)
+            .find(|(p, _)| p.0 == id)
             .map_or("uia-prop other", |(_, n)| n);
-        self.0.uia(fam, sender.as_ref());
-        Ok(())
-    }
+        log.uia(fam, sender);
+    }))
 }
 
 #[implement(IUIAutomationEventHandler)]
@@ -270,7 +262,7 @@ pub fn subscribe(
             ctx.auto
                 .AddStructureChangedEventHandler(root, TreeScope_Subtree, cache, &h),
         );
-        let h: IUIAutomationPropertyChangedEventHandler = Prop(log.clone()).into();
+        let h = prop_events(log);
         let ids: Vec<UIA_PROPERTY_ID> = PROPS.iter().map(|p| p.0).collect();
         note(
             "property",

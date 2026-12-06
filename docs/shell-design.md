@@ -672,23 +672,34 @@ of its own. Spike: `spikes/tab-probe` (owner's PC, Arc, tab switches and navigat
   (`plan::shown_document`).
 - **Signal:** UIA `PropertyChanged(Name)` (Arc's WinUI `TextBlock`/`ScrollViewer`) and `StructureChanged` `ChildAdded`
   (`WindowlessContentsControlAutomationPeer`) on the window, `TreeScope_Subtree`: both came in every change window and 0
-  times outside it over the idle minutes; idle cost about 0. The handlers only signal the worker.
+  times outside it over the idle minutes; idle cost about 0. The handlers filter on the cached `ClassName` of the sender
+  (`plan::is_name_signal`, `plan::is_structure_signal`): the page's own name changes and the other structure changes never
+  reach the worker. What passes only signals the worker.
 - **Thread and timing:** one worker thread (`dbb-tab-title`, COM MTA), started on the first need and parked on a channel; no
   UIA call on the UI thread. The UI thread sends "watch hwnd" / "stop" (`TabTitles::sync`, on every front change and on a
   `top_bar.window_title` change); the worker posts `WM_APP_TAB_TITLE` with the changed title (queue of owned strings). The
-  first signal of a burst opens a 60 ms window, then one read (`FindAll(Document)` with a cache request, about 18 ms; the
-  first call on a window about 10 ms); two reads are at least 200 ms apart (a page that renames things all the time costs at
-  most one search per gap). A title is posted only when it changed.
+  first signal of a burst opens a 60 ms window, then one read; the worker acts once on whatever queued meanwhile (the last
+  watch/stop/quit; signals only arm the window). A read is `FindAll(Document)` with a cache request under the
+  `webContentsHost` element, which is found once per watch (`FindFirst` on `AutomationId`) and held; a stale or empty host is
+  found again once. The search from the window root measured about 18 ms and the first call on a window about 10 ms; the
+  host-scoped search is not measured separately. Two reads are at least 200 ms apart, so a signal that keeps coming costs at
+  most one search per gap. A title is posted only when it changed; the post sets a flag that `take_ready` clears, and a
+  failed post leaves it clear so the next title posts again. UIA is told to give up on a hung browser after 1 s to connect
+  and 2 s per call (`IUIAutomation2`).
 - **When it runs:** only while a front window of such a browser is on a monitor (the foreground one first); it reads once at
-  the start and removes its handlers (`RemoveAllEventHandlers`) and drops the UIA object when that window loses the front,
-  the setting goes off or the app quits. One window is watched at a time: a second front Arc window on another monitor
-  shows its window title only.
+  the start and removes its two handlers by name and drops the UIA object when that window loses the front, the setting goes
+  off or the app quits. One window is watched at a time: a second front Arc window on another monitor shows its window title
+  only.
 - **Failure:** no `Document` on screen or a UIA error: the bar shows the app name only, one debug line, no retry until the
   next signal or front change. Titles are never logged (debug logs show a length).
 - **windows-rs bug:** `windows` 0.62.2's shim of `IUIAutomationPropertyChangedEventHandler`
   (`Win32/UI/Accessibility/mod.rs`, `HandlePropertyChangedEvent`, about line 14138) takes `newvalue` by value and drops it
-  (`VariantClear`) on UIA's shallow copy: heap corruption (0xC0000374), 4 of 4 spike runs without the workaround.
-  `apps/tab_title/uia.rs` `disown` overwrites the copy with `VT_EMPTY` first; the handler never reads the VARIANT.
+  (`VariantClear`) on UIA's shallow copy: heap corruption (0xC0000374), 4 of 4 spike runs without a workaround. The
+  first workaround wrote through the shim's `&VARIANT` (undefined behaviour). Now `apps/tab_title/uia/prop_handler.rs` is a
+  hand-written COM object for that one interface: its vtable declares the parameter as `ManuallyDrop<VARIANT>` (same ABI),
+  so nothing drops or reads it; the reference count is an `AtomicU32` and `QueryInterface` answers `IUnknown`, the interface
+  and `IAgileObject`. `windows` is pinned to `=0.62.2` in the root manifest because that vtable copies 0.62.2's layout. The
+  structure handler takes only borrowed arguments and still uses `#[implement]`.
 - **Not confirmed live:** Dia's tree (not running in the spike); a front Arc window that is not the foreground one; Arc
   updates that rename the shell layer.
 

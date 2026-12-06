@@ -2,9 +2,12 @@ use std::time::{Duration, Instant};
 
 use super::browsers::is_tab_browser;
 use super::plan::{
-    pick_target, plan, shown_document, title_for_bar, Bounds, Coalescer, DocFacts, Step,
+    is_name_signal, is_structure_signal, pick_target, plan, shown_document, title_for_bar, Bounds,
+    Coalescer, DocFacts, Step, CHILD_ADDED,
 };
-use crate::apps::AppId;
+use super::worker::{Msg, Worker};
+use super::TabTitles;
+use crate::apps::{AppId, Front};
 use crate::top_bar::compose::left_text;
 
 const ARC: &str = "c:\\program files\\windowsapps\\thebrowsercompany.arc_1.2.3.0_x64__abc\\arc.exe";
@@ -200,6 +203,136 @@ fn a_reset_forgets_the_pending_read_and_the_gap() {
     assert_eq!(c.wait(t0 + ms(6)), None);
     c.signal(t0 + ms(7));
     assert_eq!(c.wait(t0 + ms(7)), Some(ms(60)));
+}
+
+// --- which UIA events raise the worker --------------------------------------------------------------------------------
+
+#[test]
+fn only_arcs_shell_layer_name_changes_raise_the_worker() {
+    assert!(is_name_signal("TextBlock"));
+    assert!(is_name_signal("ScrollViewer"));
+    // The page's own elements have no class or a web one; a look-alike is not a match.
+    for class in [
+        "",
+        "Chrome_RenderWidgetHostHWND",
+        "textblock",
+        "TextBlock2",
+        "Pane",
+    ] {
+        assert!(!is_name_signal(class), "{class:?}");
+    }
+}
+
+#[test]
+fn only_child_added_from_the_web_contents_peer_raises_the_worker() {
+    let peer = "WindowlessContentsControlAutomationPeer";
+    assert_eq!(CHILD_ADDED, 0);
+    assert!(is_structure_signal(CHILD_ADDED, peer));
+    // Removed (1), invalidated (2), bulk (3, 4) and reordered (5) changes are noise.
+    for change in 1..=5 {
+        assert!(!is_structure_signal(change, peer), "{change}");
+    }
+    assert!(!is_structure_signal(CHILD_ADDED, ""));
+    assert!(!is_structure_signal(CHILD_ADDED, "TextBlock"));
+}
+
+// --- the UI side ---------------------------------------------------------------------------------------------------------
+
+fn titles() -> TabTitles {
+    let mut t = TabTitles::default();
+    // The table's answer is known: the image of window 5 is never asked.
+    t.kinds.insert(AppId::Path(ARC.into()), true);
+    t
+}
+
+fn arc_front(hwnd: isize) -> Vec<Front> {
+    vec![Front {
+        app: AppId::Path(ARC.into()),
+        hwnd,
+        title: "Arc".into(),
+    }]
+}
+
+fn no_worker() -> Option<Worker> {
+    panic!("no worker is started")
+}
+
+#[test]
+fn a_failed_send_leaves_nothing_watched_and_the_next_sync_tries_again() {
+    let mut t = titles();
+    t.worker = Some(Worker::dead());
+    t.sync_with(true, &arc_front(5), 5, &mut no_worker);
+    assert_eq!(t.watching, None);
+    assert!(t.worker.is_none());
+    // The next front change starts a new worker and tells it.
+    let (worker, rx) = Worker::channel();
+    let mut spare = Some(worker);
+    t.sync_with(true, &arc_front(5), 5, &mut || spare.take());
+    assert_eq!(t.watching, Some(5));
+    assert!(matches!(rx.try_recv(), Ok(Msg::Watch(5))));
+}
+
+#[test]
+fn a_worker_that_cannot_start_leaves_nothing_watched() {
+    let mut t = titles();
+    t.sync_with(true, &arc_front(5), 5, &mut || None);
+    assert_eq!(t.watching, None);
+    assert_eq!(t.title_of(5), None);
+}
+
+#[test]
+fn a_title_of_a_window_that_is_not_watched_any_more_is_dropped() {
+    let mut t = titles();
+    let (worker, _rx) = Worker::channel();
+    let mut spare = Some(worker);
+    t.sync_with(true, &arc_front(5), 5, &mut || spare.take());
+    // A late result of another window, then the right one.
+    assert!(!t.accept(vec![(6, "Other".into())]));
+    assert!(t.accept(vec![(6, "Other".into()), (5, "Page".into())]));
+    assert_eq!(t.title_of(5), Some("Page"));
+    assert!(!t.accept(vec![(5, "Page".into())]));
+    // The watch ends while a read is in flight: its result is dropped and the bar shows the window's own title.
+    t.sync_with(true, &[], 0, &mut no_worker);
+    assert_eq!(t.watching, None);
+    assert!(!t.accept(vec![(5, "Late".into())]));
+    assert_eq!(t.title_of(5), None);
+}
+
+#[test]
+fn stop_then_start_on_the_same_window_forgets_the_old_title() {
+    let mut t = titles();
+    let (worker, rx) = Worker::channel();
+    let mut spare = Some(worker);
+    t.sync_with(true, &arc_front(5), 5, &mut || spare.take());
+    assert!(t.accept(vec![(5, "Page".into())]));
+    t.sync_with(true, &[], 0, &mut no_worker);
+    t.sync_with(true, &arc_front(5), 5, &mut no_worker);
+    assert_eq!(t.watching, Some(5));
+    // Nothing is shown until the worker reads again, and the same title then counts as a change.
+    assert_eq!(t.title_of(5), None);
+    assert!(t.accept(vec![(5, "Page".into())]));
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(matches!(
+        sent[..],
+        [Msg::Watch(5), Msg::Stop, Msg::Watch(5)]
+    ));
+}
+
+#[test]
+fn a_stop_without_a_worker_starts_none() {
+    let mut t = titles();
+    t.sync_with(true, &[], 0, &mut no_worker);
+    assert!(t.worker.is_none());
+}
+
+#[test]
+fn a_process_id_answer_is_not_remembered() {
+    let mut t = TabTitles::default();
+    // Window 0 has no process: the image is none, so the answer is "no"; a process id may be another app next time.
+    assert!(!t.is_browser(&AppId::Process(7), 0));
+    assert!(t.kinds.is_empty());
+    assert!(!t.is_browser(&AppId::Path("c:\\x\\app.exe".into()), 0));
+    assert_eq!(t.kinds.len(), 1);
 }
 
 // --- what the bar shows ------------------------------------------------------------------------------------------------

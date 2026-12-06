@@ -51,7 +51,9 @@ windows-numerics = "0.3"
 # `IAsyncOperation` and its completion handler (the async WinRT calls of dbb-win's media module); already in Cargo.lock.
 windows-future = "0.3"
 # Union of every member's needs; a new `windows` feature is added HERE, never in a member.
-windows = { version = "0.62", features = [
+# Pinned: `apps/tab_title/uia/prop_handler.rs` hand-writes the vtable of `IUIAutomationPropertyChangedEventHandler`, whose
+# layout is that of 0.62.2's generated one (a VARIANT parameter by value); re-check it before moving to another version.
+windows = { version = "=0.62.2", features = [
     "Foundation", "Foundation_Collections", "Foundation_Numerics", "Graphics", "Graphics_Capture",
     "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "System", "UI", "UI_Composition", "UI_Composition_Desktop",
     "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D12",

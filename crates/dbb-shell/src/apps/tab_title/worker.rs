@@ -2,19 +2,22 @@
 //! a hung browser would block it for much longer). It starts on the first need, then parks on a channel: no polling.
 //!
 //! The UI thread sends [`Msg::Watch`] and [`Msg::Stop`]; the UIA handlers (on UIA's own threads) send [`Msg::Signal`].
-//! A signal opens a short window ([`Coalescer`]), then the shown document is read once; a title that differs from the
-//! last one is queued for the UI thread, which gets [`WM_APP_TAB_TITLE`].
+//! A signal opens a short window ([`super::plan::Coalescer`]), then the shown document is read once; a title that
+//! differs from the last one is queued for the UI thread, which gets [`WM_APP_TAB_TITLE`].
 
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+mod mailbox;
+mod state;
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-use super::plan::{Coalescer, COALESCE, MAX_TITLE_CHARS, MIN_GAP};
-use super::uia::{Notify, Session};
+use super::uia::Session;
 use super::WM_APP_TAB_TITLE;
 use crate::apps::Hwnd;
+use mailbox::Mailbox;
+use state::{Flow, State};
 
 /// What the worker is told.
 #[derive(Clone, Copy, Debug)]
@@ -29,27 +32,47 @@ pub(super) enum Msg {
     Quit,
 }
 
-/// Titles read and not yet taken by the UI thread: (window, title). An empty title says "no tab title".
-static READY: Mutex<Vec<(Hwnd, String)>> = Mutex::new(Vec::new());
-
-fn ready() -> std::sync::MutexGuard<'static, Vec<(Hwnd, String)>> {
-    READY.lock().unwrap_or_else(|e| e.into_inner())
+/// A message that changes what is watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cmd {
+    Watch(Hwnd),
+    Stop,
+    Quit,
 }
 
-/// Takes what the worker read.
-pub(super) fn take_ready() -> Vec<(Hwnd, String)> {
-    std::mem::take(&mut *ready())
+/// What a batch of messages comes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Folded {
+    /// The last `Watch`, `Stop` or `Quit` of the batch: the ones before it are void.
+    pub command: Option<Cmd>,
+    /// A signal of the current watch is in the batch and no command follows or precedes it: arm the coalescer.
+    pub arm: bool,
 }
 
-fn publish(hwnd: Hwnd, title: String) {
-    let first = {
-        let mut r = ready();
-        r.push((hwnd, title));
-        r.len() == 1
-    };
-    if first {
-        crate::msgs::post(WM_APP_TAB_TITLE, 0, 0);
+/// Folds the messages the worker found waiting (the one it woke for and what a drain added). Only the last command acts:
+/// a watch that is replaced at once is never started. Signals only arm the coalescer: they belong to the watch before any
+/// command of the batch (the new watch's handlers do not exist yet), so a command voids them; without one, those of the
+/// `current` watch count (an older watch's are stale).
+pub(super) fn fold(msgs: impl IntoIterator<Item = Msg>, current: u64) -> Folded {
+    let mut folded = Folded::default();
+    let mut signalled = false;
+    for m in msgs {
+        match m {
+            Msg::Watch(h) => folded.command = Some(Cmd::Watch(h)),
+            Msg::Stop => folded.command = Some(Cmd::Stop),
+            Msg::Quit => folded.command = Some(Cmd::Quit),
+            Msg::Signal(n) => signalled |= n == current,
+        }
     }
+    folded.arm = signalled && folded.command.is_none();
+    folded
+}
+
+static MAILBOX: Mailbox = Mailbox::new();
+
+/// Takes the titles the worker read (and re-arms the wake-up message).
+pub(super) fn take_ready() -> Vec<(Hwnd, String)> {
+    MAILBOX.take()
 }
 
 /// The handle of the worker thread, held by the UI side.
@@ -64,11 +87,7 @@ impl Worker {
         let own = tx.clone();
         let spawned = std::thread::Builder::new()
             .name("dbb-tab-title".into())
-            .spawn(move || {
-                if std::panic::catch_unwind(|| run(rx, own)).is_err() {
-                    log::error!("tab title worker panicked");
-                }
-            });
+            .spawn(move || run(rx, own));
         match spawned {
             Ok(_) => Some(Worker { tx }),
             Err(e) => {
@@ -78,9 +97,25 @@ impl Worker {
         }
     }
 
-    /// `false` when the worker is gone (it panicked): the caller makes a new one at its next need.
+    /// `false` when the worker is gone (its thread ended, for instance on a panic of a debug build; a release build
+    /// aborts): the caller makes a new one at its next need.
     pub(super) fn send(&self, msg: Msg) -> bool {
         self.tx.send(msg).is_ok()
+    }
+
+    /// A worker whose thread is not there: `send` fails, as after a panic.
+    #[cfg(test)]
+    pub(super) fn dead() -> Worker {
+        Worker {
+            tx: mpsc::channel().0,
+        }
+    }
+
+    /// A worker that is only a channel, and the end of it the test reads.
+    #[cfg(test)]
+    pub(super) fn channel() -> (Worker, Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        (Worker { tx }, rx)
     }
 }
 
@@ -91,126 +126,69 @@ impl Drop for Worker {
     }
 }
 
-/// The watch in progress.
-struct Watch {
-    hwnd: Hwnd,
-    /// The last title published (empty: none); `None` before the first read.
-    last: Option<String>,
+/// Balances the thread's COM initialisation, also when the thread unwinds.
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init() -> ComGuard {
+        // SAFETY: balanced by `Drop`; UIA client calls and handlers want the multithreaded apartment.
+        ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
 }
 
-fn run(rx: mpsc::Receiver<Msg>, own: Sender<Msg>) {
-    // SAFETY: balanced below; UIA client calls and handlers want the multithreaded apartment.
-    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let mut st = State {
-        session: None,
-        watch: None,
-        number: 0,
-        co: Coalescer::new(COALESCE, MIN_GAP),
-    };
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: pairs with the successful `CoInitializeEx` of `init`.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn open_session() -> Option<Session> {
+    match Session::new() {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::debug!("tab title: UI Automation is not available: {e}");
+            None
+        }
+    }
+}
+
+fn post_wake_up() -> bool {
+    crate::msgs::post(WM_APP_TAB_TITLE, 0, 0)
+}
+
+/// The next message, or `None` when the worker ends. A wait that runs out reads what is due and waits again.
+fn next_message(rx: &Receiver<Msg>, st: &mut State<Session>) -> Option<Msg> {
     loop {
-        let now = Instant::now();
-        let msg = match st.co.wait(now) {
-            None => match rx.recv() {
-                Ok(m) => m,
-                Err(_) => break,
-            },
+        match st.wait(Instant::now()) {
+            None => return rx.recv().ok(),
             Some(wait) => match rx.recv_timeout(wait) {
-                Ok(m) => m,
-                Err(RecvTimeoutError::Timeout) => {
-                    if st.co.is_due(Instant::now()) {
-                        st.read();
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
+                Ok(m) => return Some(m),
+                Err(RecvTimeoutError::Timeout) => st.tick(Instant::now()),
+                Err(RecvTimeoutError::Disconnected) => return None,
             },
-        };
-        match msg {
-            Msg::Watch(h) => st.start(h, &own),
-            Msg::Stop => st.stop(),
-            Msg::Signal(n) if n == st.number && st.watch.is_some() => st.co.signal(Instant::now()),
-            Msg::Signal(_) => {}
-            Msg::Quit => break,
         }
-    }
-    st.stop();
-    if com {
-        // SAFETY: pairs with the successful `CoInitializeEx` above.
-        unsafe { CoUninitialize() };
     }
 }
 
-struct State {
-    /// Made at the start of a watch and dropped at its end: while parked, no UIA client object exists.
-    session: Option<Session>,
-    watch: Option<Watch>,
-    /// The number of the current watch; the handlers carry it.
-    number: u64,
-    co: Coalescer,
-}
-
-impl State {
-    fn start(&mut self, hwnd: Hwnd, own: &Sender<Msg>) {
-        self.stop();
-        self.number += 1;
-        let session = match Session::new() {
-            Ok(s) => s,
-            Err(e) => {
-                log::debug!("tab title: UI Automation is not available: {e}");
-                publish(hwnd, String::new());
-                return;
-            }
-        };
-        let n = self.number;
-        let tx = own.clone();
-        let notify: Notify = Arc::new(move || {
-            let _ = tx.send(Msg::Signal(n));
-        });
-        if let Err(e) = session.subscribe(hwnd, &notify) {
-            // The title is still read once; later changes are not heard until the next front change.
-            log::debug!("tab title: no subscription on window {hwnd:#x}: {e}");
+fn run(rx: Receiver<Msg>, own: Sender<Msg>) {
+    // Declared first, dropped last: the state (and its UIA objects) goes before COM does.
+    let _com = ComGuard::init();
+    let mut st = State::new(
+        Box::new(open_session),
+        Box::new(|hwnd, title| MAILBOX.publish(hwnd, title, post_wake_up)),
+        own,
+    );
+    while let Some(first) = next_message(&rx, &mut st) {
+        // A burst of events queues many messages: act once on the whole of it.
+        let batch = std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()));
+        if st.apply(fold(batch, st.number()), Instant::now()) == Flow::Quit {
+            break;
         }
-        self.session = Some(session);
-        self.watch = Some(Watch { hwnd, last: None });
-        self.read();
-    }
-
-    fn stop(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.unsubscribe();
-        }
-        self.watch = None;
-        self.co.reset();
-    }
-
-    /// Reads the shown tab's title and publishes it when it differs from the last one. A window without a document, or a
-    /// UIA error, publishes an empty title (the bar shows the app name only); it is not tried again until the next signal
-    /// or front change.
-    fn read(&mut self) {
-        let (Some(session), Some(watch)) = (&self.session, &mut self.watch) else {
-            return;
-        };
-        let title = session.read_title(watch.hwnd);
-        let text: String = title
-            .as_deref()
-            .unwrap_or("")
-            .chars()
-            .take(MAX_TITLE_CHARS)
-            .collect();
-        if watch.last.as_deref() != Some(text.as_str()) {
-            if title.is_none() {
-                log::debug!("tab title: no document in window {:#x}", watch.hwnd);
-            } else {
-                // The title itself is never logged.
-                log::debug!(
-                    "tab title of window {:#x}: {} chars",
-                    watch.hwnd,
-                    text.chars().count()
-                );
-            }
-            watch.last = Some(text.clone());
-            publish(watch.hwnd, text);
-        }
-        self.co.read_done(Instant::now());
     }
 }
+
+#[cfg(test)]
+mod tests;

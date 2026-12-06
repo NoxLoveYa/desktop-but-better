@@ -36,7 +36,8 @@ pub struct TabTitles {
     watching: Option<Hwnd>,
     /// The last title of `watching` the worker read (empty: it found none); `None` before the first read.
     title: Option<String>,
-    /// Whether an app is a browser of the table, by app id (an image is read once per app).
+    /// Whether an app is a browser of the table, by app id (an image is read once per app; a process id is not kept: it is
+    /// reused by other processes).
     kinds: HashMap<AppId, bool>,
 }
 
@@ -44,6 +45,17 @@ impl TabTitles {
     /// The front windows changed (or the setting): start, keep or stop the watch. `fronts` are the front windows of the
     /// monitors, `foreground` the system's foreground window.
     pub fn sync(&mut self, enabled: bool, fronts: &[Front], foreground: Hwnd) {
+        self.sync_with(enabled, fronts, foreground, &mut Worker::start);
+    }
+
+    /// [`TabTitles::sync`] with the worker's start injected.
+    fn sync_with(
+        &mut self,
+        enabled: bool,
+        fronts: &[Front],
+        foreground: Hwnd,
+        start: &mut dyn FnMut() -> Option<Worker>,
+    ) {
         let browsers: Vec<Hwnd> = if enabled {
             fronts
                 .iter()
@@ -58,20 +70,24 @@ impl TabTitles {
             Step::Stop => {
                 self.watching = None;
                 self.title = None;
-                self.send(Msg::Stop);
+                self.send(Msg::Stop, start);
             }
             Step::Start(h) => {
                 self.watching = Some(h);
                 self.title = None;
-                self.send(Msg::Watch(h));
+                self.send(Msg::Watch(h), start);
             }
         }
     }
 
     /// Takes the titles the worker read; `true` when the one of the watched window changed (the bars draw again).
     pub fn take_ready(&mut self) -> bool {
+        self.accept(worker::take_ready())
+    }
+
+    fn accept(&mut self, ready: Vec<(Hwnd, String)>) -> bool {
         let mut changed = false;
-        for (hwnd, title) in worker::take_ready() {
+        for (hwnd, title) in ready {
             // A result of a window that is not watched any more (the watch ended while it was read) is dropped.
             if self.watching == Some(hwnd) && self.title.as_deref() != Some(title.as_str()) {
                 self.title = Some(title);
@@ -97,18 +113,21 @@ impl TabTitles {
         }
         let image = || identity::image_path(identity::process_id(HWND(hwnd as *mut _)));
         let known = browsers::is_tab_browser(id, image);
-        self.kinds.insert(id.clone(), known);
+        // A process id is reused by another process: only an app identity says the same thing next time.
+        if !matches!(id, AppId::Process(_)) {
+            self.kinds.insert(id.clone(), known);
+        }
         known
     }
 
-    /// Sends to the worker, starting it on the first need. A worker that is gone is made again at the next need.
-    fn send(&mut self, msg: Msg) {
+    /// Sends to the worker, starting it (`start`) on the first need. A worker that is gone is made again at the next need.
+    fn send(&mut self, msg: Msg, start: &mut dyn FnMut() -> Option<Worker>) {
         if self.worker.is_none() {
             // Nothing to stop when no worker ever ran.
             if matches!(msg, Msg::Stop) {
                 return;
             }
-            self.worker = Worker::start();
+            self.worker = start();
         }
         if !self.worker.as_ref().is_some_and(|w| w.send(msg)) {
             self.worker = None;
