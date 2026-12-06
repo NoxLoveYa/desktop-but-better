@@ -140,7 +140,8 @@ fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     assert_eq!(plates(&f, &all, 37, 96).len(), 8);
 }
 
@@ -196,7 +197,8 @@ fn a_plate_exists_only_for_an_element_that_is_on_the_bar() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     // Items that are switched off or absent have an area to switch on and no plate.
     let sparse = frame(&Inputs {
         bell: false,
@@ -255,7 +257,8 @@ fn the_tray_plate_is_behind_the_chevron_only_not_the_inline_icons() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     let f = frame(&Inputs {
         tray: row(20, true),
         window_w: 700,
@@ -289,7 +292,8 @@ fn plates_keep_the_room_the_overlay_needs_at_every_scale() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     for dpi in [24, 48, 72, 96, 144, 192, 288] {
         let strip_h = scale(37, dpi).max(24);
         let f = compose(
@@ -325,7 +329,8 @@ fn plates_never_touch_each_other_and_the_hover_rectangles_stay_as_they_are() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     for dpi in [72, 96, 120, 144, 192, 288] {
         let strip_h = scale(37, dpi);
         for window_w in [900, 1920, 2560] {
@@ -396,7 +401,8 @@ fn the_reserve_is_as_tall_as_a_plate_and_never_below_the_overlay_room() {
         network: true,
         battery: true,
         bell: true,
-        ..ItemBackground::default()    };
+        ..ItemBackground::default()
+    };
     for dpi in [24, 48, 72, 96, 144, 192, 288] {
         let strip_h = scale(37, dpi).max(24);
         let r = plate_reserve(strip_h, dpi);
