@@ -18,6 +18,7 @@ fn cfg(format: &str, seconds: bool) -> Clock {
     Clock {
         format: format.into(),
         seconds,
+        ..Clock::default()
     }
 }
 
@@ -108,7 +109,8 @@ fn the_text_now_is_not_empty() {
     assert!(!now_text(
         &Clock {
             format: "system".into(),
-            seconds: false
+            seconds: false,
+            ..Clock::default()
         },
         &Locale::user()
     )

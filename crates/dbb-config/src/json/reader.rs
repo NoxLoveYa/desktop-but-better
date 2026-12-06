@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::{Obj, ALL_MONITORS};
-use crate::{Choice, ItemBackground, Num, Pin, TrayExpanded};
+use crate::{check_date_format, AccentColor, Choice, ItemBackground, Num, Pin, TrayExpanded};
 
 /// Reads one JSON object (the root or one section) and collects the warnings.
 pub(super) struct Reader<'a> {
@@ -163,6 +163,36 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `accent.color`: `default`, `system` or `#rrggbb`.
+    pub(super) fn accent(&mut self, key: &str) -> AccentColor {
+        match self.get(key) {
+            None => AccentColor::default(),
+            Some(v) => v
+                .as_str()
+                .and_then(AccentColor::from_text)
+                .unwrap_or_else(|| {
+                    self.bad(key, "default, system or #rrggbb");
+                    AccentColor::default()
+                }),
+        }
+    }
+
+    /// `clock.date_format`: trimmed text, `none` or a picture of 1 to 32 characters without control characters. An
+    /// empty text means the default.
+    pub(super) fn date_format(&mut self, key: &str, default: &str) -> String {
+        match self.get(key) {
+            None => default.to_string(),
+            Some(Value::String(s)) if s.trim().is_empty() => default.to_string(),
+            Some(v) => match v.as_str().and_then(check_date_format) {
+                Some(s) => s.to_string(),
+                None => {
+                    self.bad(key, "none or a date picture of up to 32 characters");
+                    default.to_string()
+                }
+            },
+        }
+    }
+
     pub(super) fn pins(&mut self, key: &str) -> Vec<Pin> {
         let list = match self.get(key) {
             None => return Vec::new(),
@@ -243,5 +273,6 @@ pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBac
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
         bell: r.flag("bell", d.bell),
+        media: r.flag("media", d.media),
     }
 }

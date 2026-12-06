@@ -139,7 +139,7 @@ fn an_element_with_its_own_plate_takes_the_glass_scheme_and_the_others_keep_the_
         battery: true,
         bell: true,
         clock: false,
-    };
+        ..ItemBackground::default()    };
     for item in ITEMS {
         let want = if item == Item::Clock {
             Ink::Light
