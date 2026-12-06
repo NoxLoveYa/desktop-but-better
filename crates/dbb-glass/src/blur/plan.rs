@@ -3,7 +3,7 @@
 use super::{max_sigma_px, supported_decimation, Kernel, MAX_TAPS};
 use crate::geom::Rect;
 
-/// What [`BlurChain::set_region`] had to do.
+/// What [`BlurChain::set_region`](super::BlurChain::set_region) had to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RegionUpdate {
     /// The region (and the reserve) were already as asked: nothing was written.
