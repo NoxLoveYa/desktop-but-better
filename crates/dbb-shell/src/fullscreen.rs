@@ -7,6 +7,8 @@
 //! While a monitor runs a fullscreen app its bars drop out of topmost; leaving waits [`RESTORE_DELAY_MS`] before they
 //! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise).
 
+use std::time::{Duration, Instant};
+
 use dbb_win::backdrop::{fullscreen, windows_set, FullscreenWatcher};
 use windows::Win32::{
     Foundation::HWND,
@@ -47,9 +49,38 @@ pub enum Step {
 pub struct FullscreenState {
     on: bool,
     restoring: bool,
+    /// When the restore delay of this monitor ends (set by [`FullscreenState::arm`]; read only while `restoring`).
+    restore_at: Option<Instant>,
+}
+
+/// Milliseconds until the first of `deadlines` (at least 1, 0 when one has passed); `None` for no deadline. One timer
+/// serves every monitor: it is armed for the earliest ([`FullscreenState::restore_deadline`]).
+pub fn next_restore_ms(deadlines: impl IntoIterator<Item = Instant>, now: Instant) -> Option<u32> {
+    let first = deadlines.into_iter().min()?;
+    let ms = first
+        .saturating_duration_since(now)
+        .as_millis()
+        .min(u32::MAX as u128) as u32;
+    Some(ms.max(1))
 }
 
 impl FullscreenState {
+    /// [`Step::StartRestore`] was returned at `now`: the delay of this monitor ends [`RESTORE_DELAY_MS`] later, whatever
+    /// the other monitors do meanwhile.
+    pub fn arm(&mut self, now: Instant) {
+        self.restore_at = Some(now + Duration::from_millis(RESTORE_DELAY_MS as u64));
+    }
+
+    /// When the delay ends, while this monitor waits for it.
+    pub fn restore_deadline(&self) -> Option<Instant> {
+        self.restoring.then_some(self.restore_at).flatten()
+    }
+
+    /// The delay of this monitor is over at `now` (a monitor that was never armed counts as over).
+    pub fn delay_over(&self, now: Instant) -> bool {
+        self.restoring && self.restore_at.is_none_or(|t| t <= now)
+    }
+
     /// The bars are out of topmost (a fullscreen app runs, or left less than the delay ago).
     pub fn hidden(&self) -> bool {
         self.on
