@@ -428,14 +428,14 @@ fn assert_hidden_quad_costs_nothing(
     let stats = scene.stats();
     assert!(!stats.replanned);
     assert_eq!(stats.buffers_written, 0);
-    scene.set_quad(id, &base);
+    scene.set_quad(id, base);
     assert!(scene.prepare(&ctx.gpu).unwrap());
     assert!(scene.stats().replanned);
 }
 
 /// A set_z below the glass makes it dependent: W is allocated once, then reused.
 fn assert_work_texture_is_kept(ctx: &Ctx, scene: &mut Scene, id: ItemId, base: &Quad) {
-    scene.set_quad(id, &base);
+    scene.set_quad(id, base);
     scene.set_z(id, -1);
     assert!(scene.prepare(&ctx.gpu).unwrap());
     assert!(scene.stats().work_allocated);
