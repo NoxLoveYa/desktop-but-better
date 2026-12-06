@@ -28,13 +28,11 @@ use std::{
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    System::Threading::GetCurrentThreadId,
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            DispatchMessageW, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetMessageW,
-            GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, TranslateMessage,
-            GA_PARENT, MSG, PM_NOREMOVE, WM_APP, WM_QUIT,
+            GetAncestor, GetDesktopWindow, GetWindowThreadProcessId, PostThreadMessageW, GA_PARENT,
+            WM_APP, WM_QUIT,
         },
     },
 };
@@ -45,48 +43,18 @@ use super::{
 };
 use crate::clock::qpc_100ns;
 
-/// What happened to a window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// The foreground window changed.
-    Foreground,
-    /// The user started moving or resizing a window.
-    MoveSizeStart,
-    /// The user stopped moving or resizing a window.
-    MoveSizeEnd,
-    /// A window is being minimised.
-    MinimizeStart,
-    /// A window was restored from minimised.
-    MinimizeEnd,
-    /// A window was destroyed.
-    Destroy,
-    /// A window was shown.
-    Show,
-    /// A window was hidden.
-    Hide,
-    /// The z-order changed (`hwnd` is the desktop window).
-    Reorder,
-    /// A window moved or resized.
-    Location,
-    /// A window was cloaked.
-    Cloaked,
-    /// A window was uncloaked.
-    Uncloaked,
-}
+mod kind;
+mod threads;
 
-const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
-const EVENT_SYSTEM_MOVESIZESTART: u32 = 0x000A;
-const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
-const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
-const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
-const EVENT_OBJECT_DESTROY: u32 = 0x8001;
-const EVENT_OBJECT_SHOW: u32 = 0x8002;
-const EVENT_OBJECT_HIDE: u32 = 0x8003;
-const EVENT_OBJECT_REORDER: u32 = 0x8004;
-const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
-const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
-const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
-const OBJID_WINDOW: i32 = 0;
+pub use kind::{Event, EventStats, Kind};
+use kind::{
+    Handler, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, OBJID_WINDOW,
+};
+use threads::{hook_thread, shared_thread};
+
 pub(super) const WINEVENT_OUTOFCONTEXT: u32 = 0;
 
 /// The event ranges of a [`Scope::All`] hook set (and of the shared hook thread).
@@ -149,55 +117,6 @@ impl Kind {
             _ => return None,
         })
     }
-
-    /// True for events that can change which windows are behind a region, or their order.
-    pub fn is_structural(self) -> bool {
-        !matches!(
-            self,
-            Kind::Location | Kind::MoveSizeStart | Kind::MoveSizeEnd
-        )
-    }
-}
-
-/// What the hook thread hands to the handler.
-#[derive(Clone, Copy, Debug)]
-pub enum Event {
-    /// A window event (already filtered to top-level windows).
-    Window {
-        /// What happened.
-        kind: Kind,
-        /// The window (`HWND` as an integer).
-        hwnd: isize,
-        /// When the hook callback was entered ([`qpc_100ns`] units), before the handler's own work:
-        /// the time an animation counts from.
-        at: i64,
-    },
-    /// A command posted with [`WinEventWatcher::post`].
-    Command(usize),
-    /// Window events may have been lost (a [`Scope::Shared`] watcher only): the hub put its hooks in again after they
-    /// were off, or this watcher's queue overflowed and dropped location events. The handler should read the windows
-    /// as they are now instead of trusting what it kept.
-    Resync,
-}
-
-/// How many callbacks the system made and how many reached the handler.
-///
-/// For a [`Scope::All`] or [`Scope::Foreground`] watcher these are the callbacks of its own hooks. For a
-/// [`Scope::Shared`] watcher there are no callbacks of its own: the hub thread takes them once for the whole process
-/// (see [`callback_counts`], which therefore no longer grows with the number of watchers), and `callbacks` and
-/// `delivered` both count the window events that reached this watcher's thread (the top-level window events that
-/// passed the hub's filter, minus the ones it dropped).
-#[derive(Debug, Default)]
-pub struct EventStats {
-    /// Every callback (any object: caret, cursor, child windows); shared watcher: the window events that reached it.
-    pub callbacks: AtomicU64,
-    /// Callbacks for a top-level window that the handler saw; shared watcher: as `callbacks`.
-    pub delivered: AtomicU64,
-    /// Location events the hub did not post because this watcher's queue was full (shared watcher).
-    pub dropped: AtomicU64,
-    /// Thread messages that could not be posted to the watcher's thread: the queue was full or the thread is gone
-    /// (commands, hook switches, events of the hub).
-    pub failed_posts: AtomicU64,
 }
 
 impl EventStats {
@@ -206,8 +125,6 @@ impl EventStats {
         (self.failed_posts.fetch_add(1, Ordering::Relaxed) + 1).is_power_of_two()
     }
 }
-
-type Handler = Box<dyn FnMut(Event)>;
 
 /// Which windows the watcher hears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -608,215 +525,6 @@ impl Drop for WinEventWatcher {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// The thread of a [`Scope::Shared`] watcher: no hooks, only a message loop. It is in the hub's hearing before the
-/// handler is built (the first window list of a tracker), so an event between the list and the first message is
-/// queued and not lost.
-fn shared_thread<H, F>(
-    skip_process: Option<u32>,
-    hub: Arc<EventHub>,
-    make_handler: F,
-    stats: Arc<EventStats>,
-    quit: Arc<AtomicBool>,
-    ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
-) where
-    H: FnMut(Event) + 'static,
-    F: FnOnce() -> Result<H>,
-{
-    // A thread has no message queue until it asks for a message: the hub posts to it from here on.
-    let mut msg = MSG::default();
-    // SAFETY: `msg` is a live local the call writes into.
-    let _ = unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE) };
-    // SAFETY: no preconditions.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let subscription = match hub.subscribe(thread_id, skip_process, stats.clone()) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    let handler = match make_handler() {
-        Ok(h) => h,
-        Err(e) => {
-            drop(subscription);
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
-    let intake = subscription.intake();
-    let _ = ready.send(Ok((thread_id, Some(subscription.control()))));
-    let deliver = |event: Event| {
-        STATE.with(|s| {
-            if let Ok(mut s) = s.try_borrow_mut() {
-                if let Some((handler, stats)) = s.as_mut() {
-                    if matches!(event, Event::Window { .. }) {
-                        stats.callbacks.fetch_add(1, Ordering::Relaxed);
-                        stats.delivered.fetch_add(1, Ordering::Relaxed);
-                    }
-                    handler(event);
-                }
-            }
-        });
-    };
-    // SAFETY: `msg` is a live local the call writes into.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        if quit.load(Ordering::Acquire) {
-            break;
-        }
-        if !msg.hwnd.0.is_null() {
-            // SAFETY: `msg` was filled by `GetMessageW`.
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            continue;
-        }
-        let event = if msg.message == WM_COMMAND_FOR_HOOK {
-            Some(Event::Command(msg.wParam.0))
-        } else if msg.message == WM_RESYNC {
-            Some(Event::Resync)
-        } else {
-            Kind::from_message(msg.message).map(|kind| Event::Window {
-                kind,
-                hwnd: msg.wParam.0 as isize,
-                at: msg.lParam.0 as i64,
-            })
-        };
-        // A message of the hub leaves the queue (the count the hub caps), whatever the handler does with it.
-        let from_hub = matches!(event, Some(Event::Window { .. } | Event::Resync));
-        let resync_due = if from_hub {
-            intake.received()
-        } else {
-            intake.resync_due()
-        };
-        if let Some(event) = event {
-            deliver(event);
-        }
-        // The queue dropped events while it was full and has drained: read the windows again, once.
-        if resync_due && !matches!(event, Some(Event::Resync)) {
-            deliver(Event::Resync);
-        }
-    }
-    // Out of the hub's hearing before anything is dropped: the thread id may be reused once this thread is gone.
-    drop(subscription);
-    // Dropping the handler on this thread (it may own DWM thumbnails).
-    STATE.with(|s| *s.borrow_mut() = None);
-}
-
-fn hook_thread<H, F>(
-    scope: Scope,
-    make_handler: F,
-    stats: Arc<EventStats>,
-    quit: Arc<AtomicBool>,
-    ready: mpsc::Sender<Result<(u32, Option<Control>)>>,
-) where
-    H: FnMut(Event) + 'static,
-    F: FnOnce() -> Result<H>,
-{
-    let handler = match make_handler() {
-        Ok(h) => h,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    STATE.with(|s| *s.borrow_mut() = Some((Box::new(handler), stats)));
-    let all_ranges = ALL_RANGES;
-    let ranges: &[(u32, u32)] = match scope {
-        Scope::All => &all_ranges,
-        Scope::Foreground => &all_ranges[..1],
-        // Never here (a shared watcher has `shared_thread`).
-        Scope::Shared { .. } => &[],
-    };
-    let install = || -> Vec<HWINEVENTHOOK> {
-        ranges
-            .iter()
-            .map(|&(lo, hi)| {
-                // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this
-                // thread's `STATE`; out-of-context hooks run it from this thread's message loop.
-                unsafe {
-                    SetWinEventHook(
-                        lo,
-                        hi,
-                        None,
-                        Some(on_win_event),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT,
-                    )
-                }
-            })
-            .collect()
-    };
-    let mut hooks = install();
-    let unhook = |hooks: &[HWINEVENTHOOK]| {
-        unhook_all(hooks);
-        if let Some(f) = FOLLOW.with(|f| f.borrow_mut().take()) {
-            unhook_all(&f.hooks);
-        }
-        FOLLOW_MODE.with(|m| m.set(false));
-    };
-    if hooks.iter().any(|h| h.0.is_null()) {
-        unhook(&hooks);
-        STATE.with(|s| *s.borrow_mut() = None);
-        let _ = ready.send(Err(BackdropError::Unsupported("SetWinEventHook failed")));
-        return;
-    }
-    if scope == Scope::Foreground {
-        FOLLOW_MODE.with(|m| m.set(true));
-        // SAFETY: no preconditions.
-        follow_window(unsafe { GetForegroundWindow() });
-    }
-    // SAFETY: no preconditions.
-    let _ = ready.send(Ok((unsafe { GetCurrentThreadId() }, None)));
-    let mut msg = MSG::default();
-    // `GetMessageW` returns 0 on WM_QUIT and -1 on error: both end the loop.
-    // SAFETY: `msg` is a live local the call writes into.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        if quit.load(Ordering::Acquire) {
-            break;
-        }
-        if msg.hwnd.0.is_null() && msg.message == WM_COMMAND_FOR_HOOK {
-            STATE.with(|s| {
-                if let Ok(mut s) = s.try_borrow_mut() {
-                    if let Some((handler, _)) = s.as_mut() {
-                        handler(Event::Command(msg.wParam.0));
-                    }
-                }
-            });
-            continue;
-        }
-        if msg.hwnd.0.is_null() && msg.message == WM_HOOKS_FOR_HOOK {
-            // A foreground-scoped watcher follows one thread and has no use for this.
-            if scope == Scope::All {
-                if msg.wParam.0 == 0 {
-                    unhook_all(&hooks);
-                    hooks.clear();
-                } else if hooks.len() < ranges.len() {
-                    // Off, or only some hooks stayed after a failed install: whole set again.
-                    unhook_all(&hooks);
-                    hooks = install();
-                    hooks.retain(|h| !h.0.is_null());
-                    if hooks.len() < ranges.len() {
-                        // Kept short on purpose: the next `set_hooks(true)` tries again.
-                        log::warn!("win events: the hooks could not be put on again; window events are lost");
-                    }
-                }
-            }
-            continue;
-        }
-        // SAFETY: `msg` was filled by `GetMessageW`.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    unhook(&hooks);
-    // Dropping the handler on this thread (it may own DWM thumbnails).
-    STATE.with(|s| *s.borrow_mut() = None);
 }
 
 #[cfg(test)]

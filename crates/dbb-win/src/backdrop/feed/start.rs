@@ -1,0 +1,227 @@
+//! `WindowFeed::start`: the capture device, the ring, the handler and the session, made in stages.
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex, OnceLock, Weak,
+};
+
+use windows::{
+    core::IInspectable, Foundation::TypedEventHandler, Graphics::Capture::GraphicsCaptureItem,
+};
+
+use super::{
+    handler::{Handler, HandlerCell},
+    FeedKeep, FeedParams, Shared, Steps, Target, WindowFeed, POOL_BUFFERS,
+};
+use crate::backdrop::{
+    capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
+    device_pool,
+    error::{win32, Result},
+    gate::{Event, Recheck},
+    geometry::Region,
+    share::{GpuHandles, SharedRing},
+    source::{SourceCounters, Wake},
+    timer::OneShot,
+};
+
+impl WindowFeed {
+    /// Starts a session on the mirror window of `params`. With a `gpu`, frames stay on the GPU
+    /// ([`SharedRing`]); without it they are read back. The capture device and the ring of `keep` are used again when
+    /// they fit (same adapter, same size) and made otherwise; `keep` holds what this session uses afterwards. Each
+    /// step is timed into `steps`.
+    pub fn start(
+        params: FeedParams,
+        counters: Arc<SourceCounters>,
+        keep: &mut FeedKeep,
+        steps: &mut Steps,
+    ) -> Result<Self> {
+        let FeedParams {
+            hwnd,
+            region,
+            tag,
+            monitor,
+            wake,
+            gpu,
+            tap,
+            interval_100ns,
+            pixel_gate,
+            recheck_100ns,
+            probe,
+        } = params;
+        let shared = new_shared(tag);
+        let stop = Arc::new(Event::new(true).map_err(win32("CreateEventW"))?);
+        // The GPU path: the capture device must be on the glass's adapter, and the shared ring is
+        // made on it before the session starts.
+        let size = (region.w, region.h);
+        let (d3d, ring, epoch) = open_device(gpu.as_ref(), size, keep, steps)?;
+        counters.reset_closed();
+        *lock(&shared.target) = Target {
+            ring: ring.clone(),
+            epoch,
+            live: true,
+        };
+        let (closed_counters, closed_wake) = (counters.clone(), wake.clone());
+        // The timer that ends a quiet spell ([`Handler::hold_skipped`]): made once for the session, armed only while a
+        // dropped frame waits. Without a timer no frame is ever dropped unchecked.
+        let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
+        let timer = recheck_timer(&slot, gpu.is_some() && pixel_gate && recheck_100ns > 0);
+        let handler = Handler {
+            shared: shared.clone(),
+            counters,
+            wake,
+            monitor,
+            reader: Reader::default(),
+            published: 0,
+            plan: None,
+            tap,
+            pixel_gate,
+            gate: None,
+            gate_refused: None,
+            last_seen: None,
+            quiet: None,
+            recheck_100ns,
+            probe,
+            stop: stop.clone(),
+            d3d: d3d.clone(),
+            held: Recheck::default(),
+            kept_texture: None,
+            timer: timer.as_ref().map(OneShot::handle),
+        };
+        let handler = Arc::new(HandlerCell(Mutex::new(handler)));
+        let _ = slot.set(Arc::downgrade(&handler));
+        let item = steps.time("capture item", || item_for_window(hwnd))?;
+        let closed_hook = watch_closed(&item, closed_counters, closed_wake);
+        let session = steps.time("capture session", || {
+            start_session(d3d, item, interval_100ns, handler)
+        })?;
+        Ok(Self {
+            shared,
+            timer,
+            session: Some(session),
+            ring,
+            // The device and the ring belong to the feed from here on: they are parked with it.
+            keep: std::mem::take(keep),
+            size,
+            closed_hook,
+            stop,
+        })
+    }
+}
+
+/// What the pool thread and the UI thread share, at the start of a session.
+fn new_shared(tag: Arc<Mutex<Region>>) -> Arc<Shared> {
+    Arc::new(Shared {
+        region: tag,
+        target: Mutex::new(Target {
+            ring: None,
+            epoch: 0,
+            live: true,
+        }),
+        slot: Mutex::new(None),
+        spare: Mutex::new(Vec::new()),
+        seq: AtomicU64::new(0),
+        forget: AtomicBool::new(false),
+        restart: AtomicBool::new(false),
+    })
+}
+
+/// The capture device and, on the GPU path, the ring and its epoch: those of `keep` when they fit, made otherwise.
+fn open_device(
+    gpu: Option<&GpuHandles>,
+    size: (u32, u32),
+    keep: &mut FeedKeep,
+    steps: &mut Steps,
+) -> Result<(D3d, Option<Arc<SharedRing>>, u64)> {
+    let mut epoch = 0;
+    let (d3d, ring) = match gpu {
+        Some(handles) => {
+            let luid = handles.adapter_luid()?;
+            let key = (luid.LowPart, luid.HighPart);
+            let d3d = match keep.d3d.as_ref().filter(|(k, _)| *k == key) {
+                Some((_, d3d)) => d3d.clone(),
+                None => {
+                    // A ring belongs to its device; a device of another adapter is parked.
+                    keep.release_device();
+                    let d3d = match device_pool::take(key) {
+                        Some(d3d) => d3d,
+                        None => steps.time("capture device", || D3d::on_adapter(luid))?,
+                    };
+                    keep.d3d = Some((key, d3d.clone()));
+                    d3d
+                }
+            };
+            let ring = match keep.ring.as_ref().filter(|r| r.size() == size) {
+                Some(ring) => {
+                    epoch = ring.discard_pending();
+                    ring.clone()
+                }
+                None => {
+                    keep.ring = None;
+                    let ring =
+                        steps.time("shared ring", || SharedRing::new(handles, &d3d, size))?;
+                    epoch = ring.epoch();
+                    keep.ring = Some(ring.clone());
+                    ring
+                }
+            };
+            (d3d, Some(ring))
+        }
+        None => (steps.time("capture device", D3d::new)?, None),
+    };
+    Ok((d3d, ring, epoch))
+}
+
+/// The one-shot timer that checks the kept frame at the end of a quiet spell: it reaches the handler through `slot`.
+/// `None` when `wanted` is false or no timer could be made.
+fn recheck_timer(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Option<OneShot> {
+    if !wanted {
+        return None;
+    }
+    let slot = slot.clone();
+    OneShot::new(move || {
+        if let Some(cell) = slot.get().and_then(Weak::upgrade) {
+            lock(&cell.0).on_deadline();
+        }
+    })
+    .map_err(|e| log::warn!("feed: no recheck timer, every frame is checked: {e}"))
+    .ok()
+}
+
+/// Starts the capture session on `item`: `handler` sees every frame on the pool's threads.
+fn start_session(
+    d3d: D3d,
+    item: GraphicsCaptureItem,
+    interval_100ns: i64,
+    handler: Arc<HandlerCell>,
+) -> Result<CaptureSession> {
+    CaptureSession::start(
+        d3d,
+        item,
+        SessionOptions {
+            min_update_100ns: Some(interval_100ns),
+            buffers: POOL_BUFFERS,
+            every_frame: false,
+            dirty_report: true,
+        },
+        move |d3d, frame| lock(&handler.0).on_frame(d3d, frame),
+    )
+}
+
+/// Hears the item close: it closes when the secure desktop takes over (Win+L, a UAC prompt) or the window is gone;
+/// the session then delivers nothing more, and the owner needs to hear of it (it cannot tell that from an idle
+/// desktop). The item and the token to take the handler off again.
+fn watch_closed(
+    item: &GraphicsCaptureItem,
+    counters: Arc<SourceCounters>,
+    wake: Wake,
+) -> Option<(GraphicsCaptureItem, i64)> {
+    item.Closed(
+        &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+            counters.closed.store(true, Ordering::Release);
+            wake.call();
+            Ok(())
+        }),
+    )
+    .ok()
+    .map(|token| (item.clone(), token))
+}
