@@ -37,7 +37,9 @@ pub fn count(kind: &'static str, id: u32) {
 /// Logs `what` with the time since the start, when tracing is on (the steps of the startup).
 pub fn mark(what: &str) {
     if enabled() {
-        let ms = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+        let ms = START
+            .get()
+            .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
         log::info!("trace +{ms:.0} ms: {what}");
     }
 }
@@ -48,9 +50,14 @@ pub fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
         return f();
     }
     let started = Instant::now();
-    let at = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+    let at = START
+        .get()
+        .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
     let out = f();
-    log::info!("trace +{at:.0} ms: {what} took {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    log::info!(
+        "trace +{at:.0} ms: {what} took {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     out
 }
 
@@ -70,7 +77,11 @@ struct Steps {
 
 impl Steps {
     fn new(now: Instant) -> Self {
-        Self { started: now, last: now, steps: Vec::with_capacity(MAX_STEPS) }
+        Self {
+            started: now,
+            last: now,
+            steps: Vec::with_capacity(MAX_STEPS),
+        }
     }
 
     /// The time since the previous step (or the start) belongs to `name`; the same name adds up.
@@ -90,7 +101,11 @@ impl Steps {
     fn describe(&self) -> String {
         let mut sorted: Vec<&(&'static str, Duration)> = self.steps.iter().collect();
         sorted.sort_by_key(|s| std::cmp::Reverse(s.1));
-        sorted.iter().map(|(n, d)| format!("{n} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+        sorted
+            .iter()
+            .map(|(n, d)| format!("{n} {:.1} ms", d.as_secs_f64() * 1000.0))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -118,10 +133,17 @@ pub fn step(name: &'static str) {
 
 /// Ends the timings: when the handler took [`SLOW_STEPS`] or more, one warning lists the steps, longest first.
 pub fn end_steps(what: impl FnOnce() -> String) {
-    let Some(steps) = STEPS.with(|s| s.borrow_mut().take()) else { return };
+    let Some(steps) = STEPS.with(|s| s.borrow_mut().take()) else {
+        return;
+    };
     let total = steps.started.elapsed();
     if total >= SLOW_STEPS {
-        log::warn!("{} took {} ms: {}", what(), total.as_millis(), steps.describe());
+        log::warn!(
+            "{} took {} ms: {}",
+            what(),
+            total.as_millis(),
+            steps.describe()
+        );
     }
 }
 
@@ -150,53 +172,71 @@ pub fn init() {
         return;
     }
     ENABLED.store(true, Ordering::Relaxed);
-    let started = std::thread::Builder::new().name("dbb-trace".into()).spawn(|| {
-        let mut last_cpu = cpu_ms();
-        let first_cpu = last_cpu;
-        let mut total: BTreeMap<(&'static str, u32), u64> = BTreeMap::new();
-        let mut seconds = 0u32;
-        let mut last_raw = 0u64;
-        let mut last_hook: BTreeMap<u32, u64> = BTreeMap::new();
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            seconds += 1;
-            let mut snapshot = COUNTS.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default();
-            let raw = dbb_win::cursor_monitor::WM_INPUT_COUNT.load(Ordering::Relaxed);
-            if raw != last_raw {
-                snapshot.insert(("raw-input", 0), raw - last_raw);
-                last_raw = raw;
-            }
-            // The WinEvent hook threads live in dbb-win: their callbacks by event (the fullscreen watcher's own hooks and
-            // the one shared hub thread of the mirrors). The hub takes each callback once for all the mirrors, so a total
-            // here no longer grows with the number of sources (it did, x N, when every tracker had hooks of its own); the
-            // `fs-hook` name is kept for the trace's readers. A tracker's own count is `EventStats` (events that reached
-            // it), not these.
-            for (event, n) in dbb_win::backdrop::win_events::callback_counts() {
-                let seen = last_hook.entry(event).or_insert(0);
-                if n != *seen {
-                    snapshot.insert(("fs-hook", event), n - *seen);
-                    *seen = n;
+    let started = std::thread::Builder::new()
+        .name("dbb-trace".into())
+        .spawn(|| {
+            let mut last_cpu = cpu_ms();
+            let first_cpu = last_cpu;
+            let mut total: BTreeMap<(&'static str, u32), u64> = BTreeMap::new();
+            let mut seconds = 0u32;
+            let mut last_raw = 0u64;
+            let mut last_hook: BTreeMap<u32, u64> = BTreeMap::new();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                seconds += 1;
+                let mut snapshot = COUNTS
+                    .lock()
+                    .map(|mut m| std::mem::take(&mut *m))
+                    .unwrap_or_default();
+                let raw = dbb_win::cursor_monitor::WM_INPUT_COUNT.load(Ordering::Relaxed);
+                if raw != last_raw {
+                    snapshot.insert(("raw-input", 0), raw - last_raw);
+                    last_raw = raw;
+                }
+                // The WinEvent hook threads live in dbb-win: their callbacks by event (the fullscreen watcher's own hooks and
+                // the one shared hub thread of the mirrors). The hub takes each callback once for all the mirrors, so a total
+                // here no longer grows with the number of sources (it did, x N, when every tracker had hooks of its own); the
+                // `fs-hook` name is kept for the trace's readers. A tracker's own count is `EventStats` (events that reached
+                // it), not these.
+                for (event, n) in dbb_win::backdrop::win_events::callback_counts() {
+                    let seen = last_hook.entry(event).or_insert(0);
+                    if n != *seen {
+                        snapshot.insert(("fs-hook", event), n - *seen);
+                        *seen = n;
+                    }
+                }
+                let cpu = cpu_ms();
+                let line = snapshot
+                    .iter()
+                    .map(|((k, id), n)| format!("{k}:{id:#x}={n}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                log::info!(
+                    "trace t={seconds}s cpu={}ms (total {}ms) {line}",
+                    cpu - last_cpu,
+                    cpu - first_cpu
+                );
+                last_cpu = cpu;
+                for (key, n) in snapshot {
+                    *total.entry(key).or_insert(0) += n;
+                }
+                if seconds.is_multiple_of(10) {
+                    let sums = total
+                        .iter()
+                        .map(|((k, id), n)| format!("{k}:{id:#x}={n}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    log::info!("trace total after {seconds}s: {sums}");
+                }
+                // The memory breakdown: early, once more when it should be flat, then every ten minutes, and on demand
+                // (the file `dbb-trace-mem` in the temp folder; `Remove-Item` is the reply).
+                let on_demand =
+                    std::fs::remove_file(std::env::temp_dir().join("dbb-trace-mem")).is_ok();
+                if on_demand || seconds == 4 || seconds == 20 || seconds.is_multiple_of(600) {
+                    crate::memtrace::report(&format!("t={seconds}s"));
                 }
             }
-            let cpu = cpu_ms();
-            let line = snapshot.iter().map(|((k, id), n)| format!("{k}:{id:#x}={n}")).collect::<Vec<_>>().join(" ");
-            log::info!("trace t={seconds}s cpu={}ms (total {}ms) {line}", cpu - last_cpu, cpu - first_cpu);
-            last_cpu = cpu;
-            for (key, n) in snapshot {
-                *total.entry(key).or_insert(0) += n;
-            }
-            if seconds.is_multiple_of(10) {
-                let sums = total.iter().map(|((k, id), n)| format!("{k}:{id:#x}={n}")).collect::<Vec<_>>().join(" ");
-                log::info!("trace total after {seconds}s: {sums}");
-            }
-            // The memory breakdown: early, once more when it should be flat, then every ten minutes, and on demand
-            // (the file `dbb-trace-mem` in the temp folder; `Remove-Item` is the reply).
-            let on_demand = std::fs::remove_file(std::env::temp_dir().join("dbb-trace-mem")).is_ok();
-            if on_demand || seconds == 4 || seconds == 20 || seconds.is_multiple_of(600) {
-                crate::memtrace::report(&format!("t={seconds}s"));
-            }
-        }
-    });
+        });
     if let Err(e) = started {
         log::warn!("DBB_TRACE: cannot start the trace thread: {e}");
     }
@@ -208,51 +248,20 @@ fn cpu_ms() -> u64 {
         Foundation::FILETIME,
         System::Threading::{GetCurrentProcess, GetProcessTimes},
     };
-    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    let (mut c, mut e, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
     // SAFETY: the pseudo handle of this process and four live locals.
     if unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.is_err() {
         return 0;
     }
-    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10_000;
+    let ticks =
+        |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10_000;
     ticks(k) + ticks(u)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_add_up_by_name_and_list_the_longest_first() {
-        let t0 = Instant::now();
-        let at = |ms: u64| t0 + Duration::from_millis(ms);
-        let mut s = Steps::new(t0);
-        s.step("a", at(10));
-        s.step("b", at(310));
-        s.step("a", at(330));
-        assert_eq!(s.steps.len(), 2);
-        assert_eq!(s.describe(), "b 300.0 ms, a 30.0 ms");
-    }
-
-    #[test]
-    fn too_many_names_are_folded_into_the_last() {
-        let t0 = Instant::now();
-        let names: [&'static str; MAX_STEPS + 1] = std::array::from_fn(|i| Box::leak(format!("s{i}").into_boxed_str()) as &'static str);
-        let mut s = Steps::new(t0);
-        for (i, n) in names.iter().enumerate() {
-            s.step(n, t0 + Duration::from_millis(i as u64 + 1));
-        }
-        assert_eq!(s.steps.len(), MAX_STEPS);
-        assert_eq!(s.steps[MAX_STEPS - 1].1, Duration::from_millis(2));
-    }
-
-    #[test]
-    fn a_step_outside_a_handler_is_ignored_and_a_fast_handler_logs_nothing() {
-        step("nothing");
-        end_steps(|| panic!("no handler is being timed"));
-        begin_steps();
-        step("quick");
-        // Under the limit: the name is never built.
-        end_steps(|| panic!("a fast handler is not named"));
-        assert!(STEPS.with(|s| s.borrow().is_none()));
-    }
-}
+mod tests;

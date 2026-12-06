@@ -20,7 +20,10 @@ use std::fmt;
 #[derive(Debug)]
 pub enum Error {
     /// A failed OS call: the HRESULT or Win32 code and the name of the call.
-    Os { code: i32, op: &'static str },
+    Os {
+        code: i32,
+        op: &'static str,
+    },
     Io(std::io::Error),
     StateFile(String),
     /// A restore could not finish (no taskbar yet, explorer hung, app-bar write failed). The state file is kept, so
@@ -31,7 +34,9 @@ pub enum Error {
     /// A second plain `dbb` start: the single-instance mutex exists (7). Nothing was changed.
     AlreadyRunning,
     /// Start-up refusal below the build floor (10, 14). Nothing was changed.
-    BelowFloor { build: u32 },
+    BelowFloor {
+        build: u32,
+    },
     /// Stub marker for build steps that are not done yet (docs/taskbar-hide-restore.md section 11). Remove when the
     /// last stub is gone.
     NotImplemented(&'static str),
@@ -189,7 +194,8 @@ pub fn restore_from_state_file() -> Result<RestoreOutcome> {
         if os::instance_running() {
             return Ok(RestoreOutcome::InstanceRunning);
         }
-        let store = sweep::FileStore::default_location().ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
+        let store = sweep::FileStore::default_location()
+            .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
         let mut waiter = os::windows::wait::Waiter::default();
         sweep::restore_with_wait(
             &mut os::windows::WinShell::new(),
@@ -211,7 +217,8 @@ pub fn run_watchdog(handle: &str) -> Result<sweep::WatchdogOutcome> {
     #[cfg(windows)]
     {
         let parent = os::windows::proc::wait_for_parent(handle)?;
-        let store = sweep::FileStore::default_location().ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
+        let store = sweep::FileStore::default_location()
+            .ok_or_else(|| Error::StateFile("LOCALAPPDATA is not set".into()))?;
         let mut waiter = os::windows::wait::Waiter::default();
         sweep::watchdog_restore(
             &mut os::windows::WinShell::new(),

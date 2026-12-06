@@ -195,7 +195,13 @@ fn a_glass_without_blur_moves_without_a_chain() {
     let id = scene.insert(0, ItemKind::Glass(first.clone()));
     ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
     for centre in [[300, 170], [310, 175]] {
-        scene.set_glass(id, &GlassItem { centre, ..first.clone() });
+        scene.set_glass(
+            id,
+            &GlassItem {
+                centre,
+                ..first.clone()
+            },
+        );
         ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
         let stats = scene.stats();
         assert_eq!(

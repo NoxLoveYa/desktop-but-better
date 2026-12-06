@@ -8,9 +8,15 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::HWND,
-        System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+            COINIT_APARTMENTTHREADED,
+        },
         UI::{
-            Shell::{FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH},
+            Shell::{
+                FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FILEMUSTEXIST,
+                FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
+            },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
@@ -41,9 +47,22 @@ pub fn run_dbb(args: &[&str]) -> Result<(), String> {
 
 /// Opens a file in its default program or a folder in Explorer.
 pub fn open_path(path: &Path) -> Result<(), String> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call; the other arguments are literals or null.
-    let result = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
     // ShellExecuteW returns a value above 32 on success.
     if result.0 as usize > 32 {
         Ok(())
@@ -61,9 +80,12 @@ pub fn pick_program(owner: isize) -> Option<PathBuf> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let picked = (|| {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
             let options = dialog.GetOptions().ok()?;
-            dialog.SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+            dialog
+                .SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
+                .ok()?;
             dialog.SetTitle(w!("Pin an app to the dock")).ok()?;
             let owner = (owner != 0).then_some(HWND(owner as *mut std::ffi::c_void));
             dialog.Show(owner).ok()?; // an error here is also "cancelled"
@@ -84,5 +106,9 @@ pub fn pick_program(owner: isize) -> Option<PathBuf> {
 /// finds the one in the repository).
 pub fn find_credits() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    exe.ancestors().skip(1).take(4).map(|d| d.join("CREDITS.md")).find(|p| p.is_file())
+    exe.ancestors()
+        .skip(1)
+        .take(4)
+        .map(|d| d.join("CREDITS.md"))
+        .find(|p| p.is_file())
 }

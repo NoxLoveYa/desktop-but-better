@@ -11,7 +11,9 @@ use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        UI::WindowsAndMessaging::{DefWindowProcW, WM_ACTIVATE, WM_DPICHANGED, WM_WINDOWPOSCHANGED},
+        UI::WindowsAndMessaging::{
+            DefWindowProcW, WM_ACTIVATE, WM_DPICHANGED, WM_WINDOWPOSCHANGED,
+        },
     },
 };
 
@@ -32,8 +34,14 @@ pub enum Kind {
 impl Kind {
     fn spec(self) -> Spec {
         match self {
-            Kind::TopBar => Spec { class: CLASS_TOP_BAR, proc: bar_proc },
-            Kind::Dock => Spec { class: CLASS_DOCK, proc: bar_proc },
+            Kind::TopBar => Spec {
+                class: CLASS_TOP_BAR,
+                proc: bar_proc,
+            },
+            Kind::Dock => Spec {
+                class: CLASS_DOCK,
+                proc: bar_proc,
+            },
         }
     }
 
@@ -49,7 +57,9 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_APP_ABN => {
             match wp.0 as u32 {
-                ABN_POSCHANGED | ABN_FULLSCREENAPP => msgs::post_appbar(wp.0 as u32, lp.0, hwnd.0 as isize),
+                ABN_POSCHANGED | ABN_FULLSCREENAPP => {
+                    msgs::post_appbar(wp.0 as u32, lp.0, hwnd.0 as isize)
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -159,13 +169,23 @@ impl BarWindow {
     /// takes the mouse only on `areas` (window pixels), never on the glass; everywhere else the mouse goes to what is
     /// under the bar. Without a piece the window has no glass and no refraction source. Draws whatever changed and shows
     /// the windows on the first call.
-    pub fn place_flat(&mut self, rect: Rect, background: Option<Piece>, plates: &[Piece], areas: &[Rect]) -> Result<(), String> {
+    pub fn place_flat(
+        &mut self,
+        rect: Rect,
+        background: Option<Piece>,
+        plates: &[Piece],
+        areas: &[Rect],
+    ) -> Result<(), String> {
         self.glass.move_to(rect)?;
         self.pieces.clear();
         self.pieces.extend(background);
         self.pieces.extend_from_slice(plates);
         render::set_top_bar_pieces(&mut self.glass, background, plates);
-        let spans: Vec<Span> = areas.iter().filter(|r| r.width() > 0 && r.height() > 0).map(|r| (r.left, r.top, r.right, r.bottom)).collect();
+        let spans: Vec<Span> = areas
+            .iter()
+            .filter(|r| r.width() > 0 && r.height() > 0)
+            .map(|r| (r.left, r.top, r.right, r.bottom))
+            .collect();
         self.glass.set_input(&spans)?;
         self.placed = true;
         crate::trace::timed("glass draw (top bar)", || self.glass.draw());

@@ -13,8 +13,8 @@ use windows::{
         Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::{
             Dwm::{
-                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-                DWM_WINDOW_CORNER_PREFERENCE,
+                DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
             },
             Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
         },
@@ -23,11 +23,13 @@ use windows::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW, RegisterClassExW,
-                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW,
+                RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+                HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -80,7 +82,14 @@ fn post_input(wparam: usize, lparam: isize) {
     let app = crate::msgs::app_hwnd();
     if msg != 0 && app != 0 {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), msg, WPARAM(wparam), LPARAM(lparam)) };
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(app as *mut _)),
+                msg,
+                WPARAM(wparam),
+                LPARAM(lparam),
+            )
+        };
     }
 }
 
@@ -96,7 +105,12 @@ fn arm_leave(hwnd: HWND) {
         }
     });
     if fresh {
-        let mut e = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+        let mut e = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
         // SAFETY: `e` is a live local of the size passed in `cbSize`.
         let _ = unsafe { TrackMouseEvent(&mut e) };
     }
@@ -129,7 +143,10 @@ pub unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         // setting, on by default), also to a window that never has the focus.
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as u16 as i16;
-            post_input(((window << 32) | u64::from(msg)) as usize, isize::from(delta));
+            post_input(
+                ((window << 32) | u64::from(msg)) as usize,
+                isize::from(delta),
+            );
             LRESULT(0)
         }
         // SAFETY: forwarding the message this procedure was called with.
@@ -151,7 +168,12 @@ pub struct Spec {
 const CLASS_INPUT: PCWSTR = w!("DesktopButBetter.Input");
 
 /// The procedure of a window that does nothing special: never activates, paints nothing.
-pub unsafe extern "system" fn default_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+pub unsafe extern "system" fn default_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
     crate::trace::count("barwnd", msg);
     match msg {
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
@@ -189,12 +211,26 @@ fn no_dwm_frame(hwnd: HWND) {
     let (round, border) = (DWMWCP_DONOTROUND, DWMWA_COLOR_NONE);
     // SAFETY: our window; each value outlives its call and the size passed is its size.
     unsafe {
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border as *const u32).cast(), size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&round as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
     }
 }
 
-pub(super) fn create(class: PCWSTR, ex: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE, rect: Rect) -> Result<HWND, String> {
+pub(super) fn create(
+    class: PCWSTR,
+    ex: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE,
+    rect: Rect,
+) -> Result<HWND, String> {
     // SAFETY: plain calls with literals and values; the window is destroyed by `Pair::destroy`.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -231,7 +267,9 @@ impl Pair {
         let ex = REQUIRED_EX_STYLE | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let visible = create(spec.class, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT, rect)?;
         // SAFETY: our window; the layered window needs its alpha set before it is shown.
-        if let Err(e) = unsafe { SetLayeredWindowAttributes(visible, Default::default(), 255, LWA_ALPHA) } {
+        if let Err(e) =
+            unsafe { SetLayeredWindowAttributes(visible, Default::default(), 255, LWA_ALPHA) }
+        {
             // SAFETY: the window was made above and is destroyed once.
             let _ = unsafe { DestroyWindow(visible) };
             return Err(format!("SetLayeredWindowAttributes: {e}"));
@@ -261,7 +299,17 @@ impl Pair {
         let after = if topmost { HWND_TOPMOST } else { HWND_BOTTOM };
         for h in [self.visible, self.input] {
             // SAFETY: our windows; no move, no size, no activation.
-            let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            let _ = unsafe {
+                SetWindowPos(
+                    h,
+                    Some(after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
         }
     }
 
@@ -271,7 +319,8 @@ impl Pair {
         unsafe {
             match clip {
                 Some(c) => {
-                    let region = CreateRectRgn(c.left, c.top, c.right.max(c.left), c.bottom.max(c.top));
+                    let region =
+                        CreateRectRgn(c.left, c.top, c.right.max(c.left), c.bottom.max(c.top));
                     if SetWindowRgn(self.visible, Some(region), false) == 0 {
                         let _ = DeleteObject(region.into());
                     }

@@ -55,8 +55,9 @@ impl GpuHandles {
     fn d3d12_device(&self) -> Result<ID3D12Device> {
         // SAFETY: `as_hal` hands out the live hal device behind a guard; we only clone the COM
         // pointer out of it and do not keep the guard.
-        let hal = unsafe { self.device.as_hal::<wgpu::hal::api::Dx12>() }
-            .ok_or(BackdropError::Unsupported("the glass device is not a DX12 device"))?;
+        let hal = unsafe { self.device.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
+            BackdropError::Unsupported("the glass device is not a DX12 device"),
+        )?;
         Ok(hal.raw_device().clone())
     }
 
@@ -198,8 +199,9 @@ fn make_slot(
     // SAFETY: `desc` is a valid description and `texture` a valid out pointer.
     unsafe { d3d.device.CreateTexture2D(&desc, None, Some(&mut texture)) }
         .map_err(win32("CreateTexture2D(shared)"))?;
-    let texture: ID3D11Texture2D =
-        texture.ok_or(BackdropError::Missing("CreateTexture2D returned no texture"))?;
+    let texture: ID3D11Texture2D = texture.ok_or(BackdropError::Missing(
+        "CreateTexture2D returned no texture",
+    ))?;
 
     let handle: HANDLE = {
         let resource: IDXGIResource1 = texture.cast().map_err(win32("cast to IDXGIResource1"))?;
@@ -219,7 +221,9 @@ fn make_slot(
     // SAFETY: `handle` is ours and closed once.
     let _ = unsafe { CloseHandle(handle) };
     result.map_err(win32("OpenSharedHandle(texture)"))?;
-    let resource = opened.ok_or(BackdropError::Missing("OpenSharedHandle returned no resource"))?;
+    let resource = opened.ok_or(BackdropError::Missing(
+        "OpenSharedHandle returned no resource",
+    ))?;
 
     let size = wgpu::Extent3d {
         width: w,
@@ -240,20 +244,22 @@ fn make_slot(
             1,
             1,
         );
-        handles.device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
-            hal,
-            &wgpu::TextureDescriptor {
-                label: Some(&format!("shared backdrop slot {index}")),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            },
-            wgpu::wgt::TextureUses::COPY_SRC,
-        )
+        handles
+            .device
+            .create_texture_from_hal::<wgpu::hal::api::Dx12>(
+                hal,
+                &wgpu::TextureDescriptor {
+                    label: Some(&format!("shared backdrop slot {index}")),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                },
+                wgpu::wgt::TextureUses::COPY_SRC,
+            )
     };
     Ok(Slot {
         d3d11: texture,
@@ -271,10 +277,9 @@ impl SharedRing {
             .collect::<Result<Vec<_>>>()?;
         let (a12, a11) = shared_fence(&d3d12, d3d)?;
         let (b12, b11) = shared_fence(&d3d12, d3d)?;
-        let ctx: ID3D11DeviceContext4 = d3d
-            .context
-            .cast()
-            .map_err(win32("cast to ID3D11DeviceContext4 (needs Windows 10 1703)"))?;
+        let ctx: ID3D11DeviceContext4 = d3d.context.cast().map_err(win32(
+            "cast to ID3D11DeviceContext4 (needs Windows 10 1703)",
+        ))?;
         Ok(Arc::new(Self {
             size,
             slots,
@@ -290,7 +295,14 @@ impl SharedRing {
             next_b: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             tags: (0..SLOTS)
-                .map(|_| Mutex::new(Region { x: 0, y: 0, w: size.0, h: size.1 }))
+                .map(|_| {
+                    Mutex::new(Region {
+                        x: 0,
+                        y: 0,
+                        w: size.0,
+                        h: size.1,
+                    })
+                })
                 .collect(),
             counters: RingCounters::default(),
         }))
@@ -357,7 +369,11 @@ impl SharedRing {
             replaced,
         } = {
             let mut table = lock(&self.state);
-            let granted = if table.is_current(epoch) { table.acquire() } else { None };
+            let granted = if table.is_current(epoch) {
+                table.acquire()
+            } else {
+                None
+            };
             drop(table);
             let Some(grant) = granted else {
                 self.counters.dropped.fetch_add(1, Ordering::Relaxed);
@@ -478,8 +494,9 @@ impl GpuFrame {
     /// writing this frame.
     pub fn wait_for_capture(&self, queue: &wgpu::Queue) -> Result<()> {
         // SAFETY: the hal queue is only used to stage a fence wait; the guard is dropped at once.
-        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }
-            .ok_or(BackdropError::Unsupported("the glass queue is not a DX12 queue"))?;
+        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
+            BackdropError::Unsupported("the glass queue is not a DX12 queue"),
+        )?;
         hal.add_wait_fence(self.ring.fence_a.clone(), self.ready);
         Ok(())
     }
@@ -508,8 +525,9 @@ impl GpuFrame {
     /// read of the slot, before submitting, and submit before dropping the frame.
     pub fn done_reading(&mut self, queue: &wgpu::Queue) -> Result<()> {
         // SAFETY: as in `wait_for_capture`.
-        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }
-            .ok_or(BackdropError::Unsupported("the glass queue is not a DX12 queue"))?;
+        let hal = unsafe { queue.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
+            BackdropError::Unsupported("the glass queue is not a DX12 queue"),
+        )?;
         let value = self.ring.next_b.fetch_add(1, Ordering::Relaxed) + 1;
         hal.add_signal_fence(self.ring.fence_b.clone(), value);
         self.read_done = value;
@@ -524,159 +542,4 @@ impl Drop for GpuFrame {
 }
 
 #[cfg(test)]
-mod tests {
-    //! The ring against a real DX12 device: frames written on the capture device arrive whole in a wgpu texture through
-    //! `copy_to`, and a slot owes the writer a wait on fence B only when the glass queue read it. Skipped when there is
-    //! no DX12 adapter. No window and no desktop capture.
-
-    use super::*;
-    use crate::backdrop::share::slots::Phase;
-    use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
-
-    const W: u32 = 64;
-    const H: u32 = 32;
-
-    /// Fields drop in order: the ring first, then the capture device, the glass device last.
-    struct Rig {
-        ring: Arc<SharedRing>,
-        d3d: D3d,
-        gpu: dbb_glass::Gpu,
-    }
-
-    fn rig() -> Option<Rig> {
-        let Ok(gpu) = dbb_glass::Gpu::new(wgpu::Backends::DX12) else {
-            eprintln!("no DX12 adapter: skipped");
-            return None;
-        };
-        let handles = GpuHandles { device: gpu.device.clone() };
-        let d3d = D3d::on_adapter(handles.adapter_luid().expect("luid")).expect("capture device");
-        let ring = SharedRing::new(&handles, &d3d, (W, H)).expect("ring");
-        Some(Rig { ring, d3d, gpu })
-    }
-
-    /// Pixels that differ per position and per `seed`, BGRA, tightly packed.
-    fn pattern(seed: u8) -> Vec<u8> {
-        (0..W * H * 4).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
-    }
-
-    impl Rig {
-        /// A captured frame on the capture device, with `pixels`, written into the ring.
-        fn write(&self, pixels: &[u8]) -> (u64, usize) {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: W,
-                Height: H,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                ..Default::default()
-            };
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: W * 4, SysMemSlicePitch: 0 };
-            let mut src = None;
-            // SAFETY: `pixels` holds W * H * 4 bytes and outlives the call, which copies them.
-            unsafe { self.d3d.device.CreateTexture2D(&desc, Some(&data), Some(&mut src)) }.expect("source texture");
-            let src = src.expect("source texture");
-            let all = CopyOp { from: CopySource::Frame, x0: 0, y0: 0, x1: W, y1: H, dx: 0, dy: 0 };
-            let region = Region { x: 0, y: 0, w: W, h: H };
-            self.ring.write(&src, &[all], 0, region, self.ring.epoch()).expect("a free slot")
-        }
-
-        /// What the glass does for a frame: the copy in its own command buffer, a draw in another, one submit.
-        fn read_into(&self, frame: &mut GpuFrame, backdrop: &wgpu::Texture) {
-            let device = &self.gpu.device;
-            let mut copy = device.create_command_encoder(&Default::default());
-            let extent = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
-            frame.copy_to(&self.gpu.queue, &mut copy, backdrop.as_image_copy(), extent).expect("copy_to");
-            let target = self.gpu.target("test draw", 8, 8);
-            let view = target.create_view(&Default::default());
-            let mut draw = device.create_command_encoder(&Default::default());
-            drop(draw.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::RED), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            }));
-            self.gpu.queue.submit([copy.finish(), draw.finish()]);
-        }
-
-        /// The backdrop texture's pixels, read on the CPU.
-        fn read_back(&self, backdrop: &wgpu::Texture) -> Vec<u8> {
-            let device = &self.gpu.device;
-            let row = W * 4;
-            assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0, "rows need no padding");
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("test readback"),
-                size: u64::from(row * H),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                backdrop.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) },
-                },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
-            );
-            self.gpu.queue.submit([encoder.finish()]);
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-            self.gpu.wait();
-            let bytes = buffer.slice(..).get_mapped_range().expect("mapped range").to_vec();
-            buffer.unmap();
-            bytes
-        }
-
-        fn slot_state(&self, slot: usize) -> (Phase, u64) {
-            let table = lock(&self.ring.state);
-            (table.slots[slot].phase, table.slots[slot].read_done)
-        }
-    }
-
-    #[test]
-    fn a_frame_read_in_the_draw_submit_arrives_whole_even_when_the_slot_is_rewritten_at_once() {
-        let Some(rig) = rig() else { return };
-        let backdrop = rig.gpu.backdrop_texture("test backdrop", W, H, FORMAT);
-        let (_, slot) = rig.write(&pattern(1));
-        let mut frame = rig.ring.take().expect("the frame");
-        assert_eq!(frame.slot, slot);
-        rig.read_into(&mut frame, &backdrop);
-        drop(frame);
-        let (phase, owed) = rig.slot_state(slot);
-        assert_eq!(phase, Phase::Free);
-        assert!(owed > 0, "the slot was read: the writer owes a wait on fence B");
-        // The next frame lands in the slot the glass just released, with the GPU possibly still running the copy: the
-        // writer's wait on fence B is what keeps the first frame whole.
-        let (_, second) = rig.write(&pattern(2));
-        assert_eq!(second, slot, "the first free slot is reused");
-        assert_eq!(rig.slot_state(slot).1, 0, "the writer took the debt");
-        assert_eq!(rig.read_back(&backdrop), pattern(1));
-        assert_eq!(rig.gpu.error_count(), 0);
-    }
-
-    #[test]
-    fn a_frame_replaced_before_the_draw_comes_back_unread() {
-        let Some(rig) = rig() else { return };
-        let backdrop = rig.gpu.backdrop_texture("test backdrop", W, H, FORMAT);
-        // Two uploads before a present: the first frame is dropped without a read (the glass keeps the newest).
-        let (_, first) = rig.write(&pattern(1));
-        let unread = rig.ring.take().expect("the first frame");
-        let (_, second) = rig.write(&pattern(2));
-        let mut newest = rig.ring.take().expect("the second frame");
-        assert_ne!(first, second);
-        drop(unread);
-        assert_eq!(rig.slot_state(first), (Phase::Free, 0), "nothing read it: no wait is owed");
-        rig.read_into(&mut newest, &backdrop);
-        drop(newest);
-        let (phase, owed) = rig.slot_state(second);
-        assert_eq!(phase, Phase::Free);
-        assert!(owed > 0);
-        assert_eq!(rig.read_back(&backdrop), pattern(2));
-        assert_eq!(rig.gpu.error_count(), 0);
-    }
-}
+mod tests;

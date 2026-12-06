@@ -5,18 +5,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows::{core::BOOL, Win32::{
-    Foundation::{HWND, LPARAM, RECT},
-    Graphics::Dwm::{
-        DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
-        DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_VISIBLE,
+use windows::{
+    core::BOOL,
+    Win32::{
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::Dwm::{
+            DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+            DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
+            DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_VISIBLE,
+        },
+        System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
+        UI::WindowsAndMessaging::{
+            DestroyWindow, DispatchMessageW, EnumChildWindows, EnumWindows, GetClassNameW,
+            GetParent, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+            PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        },
     },
-    System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
-    UI::WindowsAndMessaging::{
-        DestroyWindow, DispatchMessageW, EnumChildWindows, EnumWindows, GetClassNameW, GetParent, GetShellWindow,
-        GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
-    },
-}};
+};
 
 use super::{covers, detect, source_rect, Captured, Layer, Node};
 use crate::backdrop::{
@@ -40,7 +45,13 @@ fn node_of(h: HWND) -> Node {
     // SAFETY: plain calls on a window handle; a stale handle makes them fail and the defaults stay.
     unsafe {
         GetWindowThreadProcessId(h, Some(&mut pid));
-        Node { hwnd: h.0 as isize, parent: GetParent(h).map_or(0, |p| p.0 as isize), class: class_of(h), pid, visible: IsWindowVisible(h).as_bool() }
+        Node {
+            hwnd: h.0 as isize,
+            parent: GetParent(h).map_or(0, |p| p.0 as isize),
+            class: class_of(h),
+            pid,
+            visible: IsWindowVisible(h).as_bool(),
+        }
     }
 }
 
@@ -82,7 +93,12 @@ fn rect_of(h: isize) -> Option<Rect> {
     let mut r = RECT::default();
     // SAFETY: `r` is a live local; a stale handle makes the call fail.
     unsafe { GetWindowRect(HWND(h as *mut _), &mut r) }.ok()?;
-    Some(Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+    Some(Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
 }
 
 thread_local! {
@@ -121,23 +137,39 @@ impl Mirror {
     /// Shows `source_rect` of `source` over the whole mirror window (`size` px).
     fn show(&mut self, source: isize, source_rect: Rect, size: [u32; 2]) -> Result<(), String> {
         // SAFETY: plain call with two window handles.
-        let thumb = unsafe { DwmRegisterThumbnail(self.window, HWND(source as *mut _)) }.map_err(|e| format!("DwmRegisterThumbnail: {e}"))?;
+        let thumb = unsafe { DwmRegisterThumbnail(self.window, HWND(source as *mut _)) }
+            .map_err(|e| format!("DwmRegisterThumbnail: {e}"))?;
         self.thumb = Some(thumb);
         // SAFETY: `thumb` was just registered.
-        let src = unsafe { DwmQueryThumbnailSourceSize(thumb) }.map_err(|e| format!("DwmQueryThumbnailSourceSize: {e}"))?;
+        let src = unsafe { DwmQueryThumbnailSourceSize(thumb) }
+            .map_err(|e| format!("DwmQueryThumbnailSourceSize: {e}"))?;
         if src.cx <= 0 || src.cy <= 0 {
             return Err("the window has no surface".into());
         }
         let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
-            rcDestination: RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 },
-            rcSource: RECT { left: source_rect.left, top: source_rect.top, right: source_rect.right, bottom: source_rect.bottom },
+            dwFlags: DWM_TNP_RECTDESTINATION
+                | DWM_TNP_RECTSOURCE
+                | DWM_TNP_OPACITY
+                | DWM_TNP_VISIBLE,
+            rcDestination: RECT {
+                left: 0,
+                top: 0,
+                right: size[0] as i32,
+                bottom: size[1] as i32,
+            },
+            rcSource: RECT {
+                left: source_rect.left,
+                top: source_rect.top,
+                right: source_rect.right,
+                bottom: source_rect.bottom,
+            },
             opacity: 255,
             fVisible: true.into(),
             fSourceClientAreaOnly: false.into(),
         };
         // SAFETY: a live thumbnail and a valid description.
-        unsafe { DwmUpdateThumbnailProperties(thumb, &props) }.map_err(|e| format!("DwmUpdateThumbnailProperties: {e}"))
+        unsafe { DwmUpdateThumbnailProperties(thumb, &props) }
+            .map_err(|e| format!("DwmUpdateThumbnailProperties: {e}"))
     }
 }
 
@@ -157,7 +189,12 @@ fn pump_messages() {
 /// the next. Blocks until DWM has composed the frame (tens to a few hundred ms) and keeps no window, session or
 /// thumbnail afterwards. Use it from a worker thread: it creates a hidden window and pumps that window's messages.
 /// The process needs per-monitor DPI awareness ([`crate::dpi::make_dpi_aware`]) for the pixel maths to hold.
-pub fn capture_region(layer: Layer, monitor: Rect, region: [f32; 4], out: [u32; 2]) -> Result<Captured, String> {
+pub fn capture_region(
+    layer: Layer,
+    monitor: Rect,
+    region: [f32; 4],
+    out: [u32; 2],
+) -> Result<Captured, String> {
     let (ow, oh) = (out[0].clamp(1, 4096), out[1].clamp(1, 4096));
     init_winrt();
     let mut tried: Vec<String> = Vec::new();
@@ -167,20 +204,43 @@ pub fn capture_region(layer: Layer, monitor: Rect, region: [f32; 4], out: [u32; 
             continue;
         };
         if !covers(window, monitor, region) {
-            tried.push(format!("window {source:#x} ({window:?}) does not cover the area"));
+            tried.push(format!(
+                "window {source:#x} ({window:?}) does not cover the area"
+            ));
             continue;
         }
         match capture_one(source, source_rect(window, monitor, region), [ow, oh]) {
-            Ok(rgba) => return Ok(Captured { rgba, size: [ow, oh], layer, source, tried }),
+            Ok(rgba) => {
+                return Ok(Captured {
+                    rgba,
+                    size: [ow, oh],
+                    layer,
+                    source,
+                    tried,
+                })
+            }
             Err(e) => tried.push(format!("window {source:#x}: {e}")),
         }
     }
-    Err(if tried.is_empty() { "no window to capture".into() } else { tried.join("; ") })
+    Err(if tried.is_empty() {
+        "no window to capture".into()
+    } else {
+        tried.join("; ")
+    })
 }
 
 fn capture_one(source: isize, rect: Rect, size: [u32; 2]) -> Result<Vec<u8>, String> {
-    let window = create_hidden_window(Region { x: 0, y: 0, w: size[0], h: size[1] }).map_err(|e| e.to_string())?;
-    let mut mirror = Mirror { window, thumb: None };
+    let window = create_hidden_window(Region {
+        x: 0,
+        y: 0,
+        w: size[0],
+        h: size[1],
+    })
+    .map_err(|e| e.to_string())?;
+    let mut mirror = Mirror {
+        window,
+        thumb: None,
+    };
     mirror.show(source, rect, size)?;
     let d3d = D3d::new().map_err(|e| e.to_string())?;
     let item = item_for_window(window.0 as isize).map_err(|e| e.to_string())?;
@@ -189,9 +249,19 @@ fn capture_one(source: isize, rect: Rect, size: [u32; 2]) -> Result<Vec<u8>, Str
     let _session = CaptureSession::start(
         d3d,
         item,
-        SessionOptions { min_update_100ns: None, buffers: 2, every_frame: false, dirty_report: false },
+        SessionOptions {
+            min_update_100ns: None,
+            buffers: 2,
+            every_frame: false,
+            dirty_report: false,
+        },
         move |d3d, frame| {
-            let r = LocalRect { x: 0, y: 0, w: size[0], h: size[1] };
+            let r = LocalRect {
+                x: 0,
+                y: 0,
+                w: size[0],
+                h: size[1],
+            };
             if let Some(bgra) = reader.read(d3d, &frame.texture, frame.size, r, Vec::new()) {
                 let _ = tx.send(bgra);
             }
@@ -228,21 +298,4 @@ fn to_opaque_rgba(px: &mut [u8]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bgra_becomes_opaque_rgba() {
-        let mut px = [10, 20, 30, 0, 1, 2, 3, 255];
-        to_opaque_rgba(&mut px);
-        assert_eq!(px, [30, 20, 10, 255, 3, 2, 1, 255]);
-    }
-
-    /// The real layer on this PC: detection never panics and finds a `Progman` on a normal desktop.
-    #[test]
-    fn the_real_desktop_has_a_layer() {
-        if let Some(l) = detect_now() {
-            assert!(l.window != 0 && l.progman != 0);
-        }
-    }
-}
+mod tests;

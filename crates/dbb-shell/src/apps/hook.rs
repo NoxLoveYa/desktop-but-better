@@ -13,16 +13,17 @@ use std::time::Instant;
 use windows::{
     core::{w, BOOL, PCWSTR},
     Win32::{
-        Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
         UI::{
             Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, EnumWindows, GetAncestor,
-                GetDesktopWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW, RegisterClassExW,
-                RegisterShellHookWindow, RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
+                EnumWindows, GetAncestor, GetDesktopWindow, GetForegroundWindow, GetWindowLongPtrW,
+                GetWindowThreadProcessId, PostMessageW, RegisterClassExW, RegisterShellHookWindow,
+                RegisterWindowMessageW, GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, WNDCLASSEXW,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -110,7 +111,10 @@ impl Action {
 pub fn classify(raw: Raw) -> Action {
     match raw {
         Raw::Shell { code, hwnd } => match code {
-            HSHELL_WINDOWCREATED | HSHELL_REDRAW | HSHELL_WINDOWREPLACED | HSHELL_WINDOWREPLACING => Action::Refresh(hwnd),
+            HSHELL_WINDOWCREATED
+            | HSHELL_REDRAW
+            | HSHELL_WINDOWREPLACED
+            | HSHELL_WINDOWREPLACING => Action::Refresh(hwnd),
             HSHELL_WINDOWDESTROYED => Action::Destroyed(hwnd),
             HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => Action::Activated(hwnd),
             HSHELL_FLASH => Action::Flash(hwnd),
@@ -123,7 +127,10 @@ pub fn classify(raw: Raw) -> Action {
             EVENT_SYSTEM_MINIMIZESTART => Action::Minimized(hwnd, true),
             EVENT_SYSTEM_MINIMIZEEND => Action::Minimized(hwnd, false),
             EVENT_OBJECT_DESTROY => Action::Destroyed(hwnd),
-            EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => Action::Refresh(hwnd),
+            EVENT_OBJECT_SHOW
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_CLOAKED
+            | EVENT_OBJECT_UNCLOAKED => Action::Refresh(hwnd),
             EVENT_OBJECT_NAMECHANGE => Action::Title(hwnd),
             _ => Action::Ignore,
         },
@@ -149,7 +156,9 @@ fn push(raw: Raw) {
     SHARED.with(|s| {
         // A procedure re-entered from inside `push` cannot happen (nothing here pumps messages); if it ever did,
         // the record is dropped and the overflow flag asks for a scan.
-        let Ok(mut s) = s.try_borrow_mut() else { return };
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return;
+        };
         if s.queue.len() >= QUEUE_CAP {
             s.overflow = true;
         } else {
@@ -158,7 +167,9 @@ fn push(raw: Raw) {
         if !s.posted {
             if let Some((hwnd, msg)) = s.notify {
                 // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-                let posted = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) }.is_ok();
+                let posted =
+                    unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) }
+                        .is_ok();
                 // A post that failed will never be answered: the next record posts again.
                 s.posted = posted;
             }
@@ -170,7 +181,10 @@ fn take_queue() -> (Vec<Raw>, bool) {
     SHARED.with(|s| {
         let mut s = s.borrow_mut();
         s.posted = false;
-        (std::mem::take(&mut s.queue), std::mem::take(&mut s.overflow))
+        (
+            std::mem::take(&mut s.queue),
+            std::mem::take(&mut s.overflow),
+        )
     })
 }
 
@@ -212,7 +226,10 @@ unsafe extern "system" fn on_win_event(
         return;
     }
     crate::trace::count("winevent-window", event);
-    push(Raw::Win { event, hwnd: h.0 as isize });
+    push(Raw::Win {
+        event,
+        hwnd: h.0 as isize,
+    });
 }
 
 fn is_top_level(h: Hwnd) -> bool {
@@ -248,9 +265,14 @@ fn is_topmost(h: Hwnd) -> bool {
 
 /// `GetTickCount` of the last input of the session (keyboard or mouse); `None` when the system does not say.
 pub(super) fn last_input_tick() -> Option<u32> {
-    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
     // SAFETY: `info` is a live local with its size set, as the call requires.
-    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then_some(info.dwTime)
 }
 
 /// Brings a window of a launched app to the front. The plain call first (we may have just had the user's input).
@@ -292,8 +314,16 @@ type Scope = (u32, u32);
 
 /// The scopes to hook and the scopes to unhook so that `have` becomes `wanted` (both without duplicates).
 fn scope_diff(wanted: &[Scope], have: &[Scope]) -> (Vec<Scope>, Vec<Scope>) {
-    let add = wanted.iter().copied().filter(|s| !have.contains(s)).collect();
-    let remove = have.iter().copied().filter(|s| !wanted.contains(s)).collect();
+    let add = wanted
+        .iter()
+        .copied()
+        .filter(|s| !have.contains(s))
+        .collect();
+    let remove = have
+        .iter()
+        .copied()
+        .filter(|s| !wanted.contains(s))
+        .collect();
     (add, remove)
 }
 
@@ -313,7 +343,11 @@ impl Tracker {
         let shellhook_msg = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
         SHARED.with(|s| {
             let mut s = s.borrow_mut();
-            *s = Shared { notify: Some((notify_hwnd, msg)), shellhook_msg, ..Shared::default() };
+            *s = Shared {
+                notify: Some((notify_hwnd, msg)),
+                shellhook_msg,
+                ..Shared::default()
+            };
         });
         identity::set_notify(notify_hwnd, msg);
         // SAFETY: our own window.
@@ -334,7 +368,17 @@ impl Tracker {
             .iter()
             // SAFETY: `on_win_event` has the `WINEVENTPROC` signature and only touches this thread's `SHARED`; an
             // out-of-context hook runs it from this thread's message loop.
-            .map(|&(lo, hi)| unsafe { SetWinEventHook(lo, hi, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT) })
+            .map(|&(lo, hi)| unsafe {
+                SetWinEventHook(
+                    lo,
+                    hi,
+                    None,
+                    Some(on_win_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            })
             .collect();
         if hooks.iter().any(|h| h.0.is_null()) {
             let mut t = Tracker {
@@ -414,8 +458,13 @@ impl Tracker {
     /// Other windows' titles come from `HSHELL_REDRAW` and are read again when the window comes to the front or when
     /// a menu lists them ([`Tracker::refresh_titles`]).
     fn sync_name_hooks(&mut self) {
-        let mut wanted: Vec<Scope> =
-            self.model.front_windows().into_iter().filter_map(thread_of).filter(|(pid, _)| *pid != self.our_pid).collect();
+        let mut wanted: Vec<Scope> = self
+            .model
+            .front_windows()
+            .into_iter()
+            .filter_map(thread_of)
+            .filter(|(pid, _)| *pid != self.our_pid)
+            .collect();
         wanted.sort_unstable();
         wanted.dedup();
         let have: Vec<Scope> = self.name_hooks.iter().map(|h| h.scope).collect();
@@ -430,7 +479,15 @@ impl Tracker {
         for scope in add {
             // SAFETY: as the hooks in `start`; the process and thread ids scope the hook to that one thread.
             let hook = unsafe {
-                SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_win_event), scope.0, scope.1, WINEVENT_OUTOFCONTEXT)
+                SetWinEventHook(
+                    EVENT_OBJECT_NAMECHANGE,
+                    EVENT_OBJECT_NAMECHANGE,
+                    None,
+                    Some(on_win_event),
+                    scope.0,
+                    scope.1,
+                    WINEVENT_OUTOFCONTEXT,
+                )
             };
             if !hook.0.is_null() {
                 self.name_hooks.push(ScopedHook { scope, hook });
@@ -444,7 +501,13 @@ impl Tracker {
         let now = self.now();
         let mut delta = Delta::default();
         for h in self.model.hwnds() {
-            delta.merge(self.model.apply(Event::Title { hwnd: h, title: identity::title(h) }, now));
+            delta.merge(self.model.apply(
+                Event::Title {
+                    hwnd: h,
+                    title: identity::title(h),
+                },
+                now,
+            ));
         }
         delta
     }
@@ -487,7 +550,11 @@ impl Tracker {
                 if h != 0 && !self.pending.is_empty() {
                     // Another window than the click's in front, and not a window of a waiting launch: the user moved on.
                     let ours = thread_of(h).is_some_and(|(pid, _)| pid == self.our_pid);
-                    let who = if ours { Vec::new() } else { self.identities_of(&[h, target]) };
+                    let who = if ours {
+                        Vec::new()
+                    } else {
+                        self.identities_of(&[h, target])
+                    };
                     crate::trace::step("process image");
                     self.pending.foreground(h, ours, &who);
                 }
@@ -497,7 +564,13 @@ impl Tracker {
                 if target != 0 && self.model.contains(target) {
                     let title = identity::title(target);
                     crate::trace::step("title read");
-                    delta.merge(self.model.apply(Event::Title { hwnd: target, title }, now));
+                    delta.merge(self.model.apply(
+                        Event::Title {
+                            hwnd: target,
+                            title,
+                        },
+                        now,
+                    ));
                     // The window is now the front of its monitor: the docks read the fronts again, after the model
                     // has it (the foreground hook of the fullscreen watcher may have been heard before this).
                     crate::msgs::post_foreground();
@@ -512,9 +585,13 @@ impl Tracker {
                 delta.merge(self.model.apply(Event::Flash(h), now));
                 delta
             }
-            Action::Title(h) if self.model.contains(h) => {
-                self.model.apply(Event::Title { hwnd: h, title: identity::title(h) }, now)
-            }
+            Action::Title(h) if self.model.contains(h) => self.model.apply(
+                Event::Title {
+                    hwnd: h,
+                    title: identity::title(h),
+                },
+                now,
+            ),
             Action::Monitor(h) if self.model.contains(h) => match identity::monitor_device(h) {
                 Some(monitor) => {
                     // The front window of a monitor that does not have the focus moved or was resized.
@@ -525,7 +602,8 @@ impl Tracker {
             },
             Action::Minimized(h, minimized) if self.model.contains(h) => {
                 crate::msgs::post_foreground();
-                self.model.apply(Event::Minimized { hwnd: h, minimized }, now)
+                self.model
+                    .apply(Event::Minimized { hwnd: h, minimized }, now)
             }
             Action::Title(_) | Action::Monitor(_) | Action::Minimized(..) => Delta::default(),
         }
@@ -545,10 +623,18 @@ impl Tracker {
         if !tracked && !is_top_level(h) {
             return Delta::default();
         }
-        let known: Option<AppId> = if recheck { None } else { self.model.app_of(h).cloned() };
+        let known: Option<AppId> = if recheck {
+            None
+        } else {
+            self.model.app_of(h).cloned()
+        };
         let facts: Option<Facts> = identity::read(h, self.our_pid, known.as_ref());
         crate::trace::step("identity read");
-        let fresh = if tracked { None } else { facts.as_ref().map(|f| (f.id.clone(), f.minimized)) };
+        let fresh = if tracked {
+            None
+        } else {
+            facts.as_ref().map(|f| (f.id.clone(), f.minimized))
+        };
         let mut delta = self.model.apply(Event::Seen { hwnd: h, facts }, now);
         crate::trace::step("model apply");
         if let Some((id, minimized)) = fresh {
@@ -591,10 +677,20 @@ impl Tracker {
     /// Every identity the foreground window is known by: the app of any of `windows` in the model, and the image of its
     /// process (a splash screen or tool window the model does not count is still the launched app's).
     fn identities_of(&self, windows: &[Hwnd]) -> Vec<AppId> {
-        let mut ids: Vec<AppId> = windows.iter().filter_map(|&w| self.model.app_of(w).cloned()).collect();
-        let image = windows.first().and_then(|&w| thread_of(w)).and_then(|(pid, _)| identity::image_path(pid));
+        let mut ids: Vec<AppId> = windows
+            .iter()
+            .filter_map(|&w| self.model.app_of(w).cloned())
+            .collect();
+        let image = windows
+            .first()
+            .and_then(|&w| thread_of(w))
+            .and_then(|(pid, _)| identity::image_path(pid));
         if let Some(path) = image {
-            ids.extend(if AppId::is_explorer_image(&path) { Some(AppId::explorer()) } else { AppId::from_path(&path) });
+            ids.extend(if AppId::is_explorer_image(&path) {
+                Some(AppId::explorer())
+            } else {
+                AppId::from_path(&path)
+            });
         }
         ids
     }
@@ -605,7 +701,12 @@ impl Tracker {
             let at = click.at.saturating_duration_since(self.started).as_millis() as Ms;
             // One of our own windows in front at the click is no window to stay at.
             let ours = thread_of(click.window).is_some_and(|(pid, _)| pid == self.our_pid);
-            self.pending.start(click.ids, at, if ours { 0 } else { click.window }, click.tick);
+            self.pending.start(
+                click.ids,
+                at,
+                if ours { 0 } else { click.window },
+                click.tick,
+            );
         }
         let failed = pending::take_cancelled();
         if !failed.is_empty() {
@@ -652,7 +753,10 @@ impl Tracker {
     /// when nothing is waiting.
     pub fn next_timeout_ms(&self) -> Option<u32> {
         let now = self.now();
-        let deadline = [self.model.next_deadline(), self.pending.next_deadline()].into_iter().flatten().min();
+        let deadline = [self.model.next_deadline(), self.pending.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         deadline.map(|d| d.saturating_sub(now).clamp(1, u32::MAX as u64) as u32)
     }
 
@@ -665,7 +769,12 @@ impl Tracker {
 
     fn stop(&mut self) {
         let scoped = self.name_hooks.drain(..).map(|h| h.hook);
-        for hook in self.hooks.drain(..).chain(scoped).filter(|h| !h.0.is_null()) {
+        for hook in self
+            .hooks
+            .drain(..)
+            .chain(scoped)
+            .filter(|h| !h.0.is_null())
+        {
             // SAFETY: the handle came from `SetWinEventHook` on this thread.
             let _ = unsafe { UnhookWinEvent(hook) };
         }
@@ -722,113 +831,4 @@ fn create_hook_window() -> Result<HWND, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shell(code: u32) -> Action {
-        classify(Raw::Shell { code, hwnd: 5 })
-    }
-
-    fn win(event: u32) -> Action {
-        classify(Raw::Win { event, hwnd: 5 })
-    }
-
-    #[test]
-    fn a_maximise_snap_or_monitor_change_asks_the_dock_for_a_foreground_read() {
-        assert!(changes_placement(HSHELL_GETMINRECT) && changes_placement(HSHELL_MONITORCHANGED));
-        for code in [HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, HSHELL_WINDOWACTIVATED, HSHELL_REDRAW, HSHELL_FLASH, 7, 0x8010] {
-            assert!(!changes_placement(code), "{code}");
-        }
-    }
-
-    #[test]
-    fn shell_hook_codes_map_to_actions() {
-        assert_eq!(shell(HSHELL_WINDOWCREATED), Action::Refresh(5));
-        assert_eq!(shell(HSHELL_REDRAW), Action::Refresh(5));
-        assert_eq!(shell(HSHELL_WINDOWREPLACED), Action::Refresh(5));
-        assert_eq!(shell(HSHELL_WINDOWREPLACING), Action::Refresh(5));
-        assert_eq!(shell(HSHELL_WINDOWDESTROYED), Action::Destroyed(5));
-        assert_eq!(shell(HSHELL_WINDOWACTIVATED), Action::Activated(5));
-        assert_eq!(shell(HSHELL_RUDEAPPACTIVATED), Action::Activated(5));
-        assert_eq!(shell(HSHELL_FLASH), Action::Flash(5));
-        assert_eq!(shell(HSHELL_MONITORCHANGED), Action::Monitor(5));
-        // GETMINRECT, TASKMAN, LANGUAGE, SYSMENU, APPCOMMAND ...
-        for code in [5, 7, 8, 9, 12, 0x8010] {
-            assert_eq!(shell(code), Action::Ignore, "{code}");
-        }
-    }
-
-    #[test]
-    fn win_events_map_to_actions() {
-        assert_eq!(win(EVENT_SYSTEM_FOREGROUND), Action::Activated(5));
-        assert_eq!(win(EVENT_SYSTEM_MOVESIZEEND), Action::Monitor(5));
-        assert_eq!(win(EVENT_SYSTEM_MINIMIZESTART), Action::Minimized(5, true));
-        assert_eq!(win(EVENT_SYSTEM_MINIMIZEEND), Action::Minimized(5, false));
-        assert_eq!(win(EVENT_OBJECT_DESTROY), Action::Destroyed(5));
-        for e in [EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED] {
-            assert_eq!(win(e), Action::Refresh(5), "{e:#x}");
-        }
-        assert_eq!(win(EVENT_OBJECT_NAMECHANGE), Action::Title(5));
-        assert_eq!(win(0x800B), Action::Ignore);
-    }
-
-    #[test]
-    fn every_action_has_its_own_step_name() {
-        let all = [
-            Action::Refresh(1),
-            Action::Destroyed(1),
-            Action::Activated(1),
-            Action::Flash(1),
-            Action::Title(1),
-            Action::Monitor(1),
-            Action::Minimized(1, true),
-            Action::Ignore,
-        ];
-        let names: HashSet<&str> = all.iter().map(|a| a.step_name()).collect();
-        assert_eq!(names.len(), all.len());
-    }
-
-    #[test]
-    fn a_hook_range_never_includes_the_noisy_location_change() {
-        // EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE is the only object range with more than one event.
-        assert!((EVENT_OBJECT_DESTROY..=EVENT_OBJECT_HIDE).all(|e| e != 0x800B && e != 0x8004));
-    }
-
-    #[test]
-    fn name_hooks_follow_the_front_threads() {
-        let (add, remove) = scope_diff(&[(1, 10), (2, 20)], &[(2, 20), (3, 30)]);
-        assert_eq!((add, remove), (vec![(1, 10)], vec![(3, 30)]));
-        let (add, remove) = scope_diff(&[(1, 10)], &[(1, 10)]);
-        assert!(add.is_empty() && remove.is_empty(), "nothing changed: no hook is touched");
-        let (add, remove) = scope_diff(&[], &[(1, 10)]);
-        assert_eq!((add, remove), (vec![], vec![(1, 10)]));
-    }
-
-    #[test]
-    fn a_notification_that_could_not_be_posted_does_not_stay_in_flight() {
-        // A window handle that does not exist: `PostMessageW` fails.
-        SHARED.with(|s| *s.borrow_mut() = Shared { notify: Some((0x7E57_0007, 0x8000)), ..Shared::default() });
-        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 1 });
-        assert!(!SHARED.with(|s| s.borrow().posted), "nobody will answer it: the flag stays clear");
-        assert_eq!(take_queue().0.len(), 1, "the record is kept for the next turn");
-        SHARED.with(|s| *s.borrow_mut() = Shared::default());
-    }
-
-    #[test]
-    fn the_queue_posts_one_notification_and_overflow_asks_for_a_scan() {
-        SHARED.with(|s| *s.borrow_mut() = Shared::default());
-        // No notify target: records are queued, nothing is posted.
-        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 1 });
-        push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: 2 });
-        let (q, overflow) = take_queue();
-        assert_eq!(q.len(), 2);
-        assert!(!overflow);
-        for i in 0..(QUEUE_CAP + 10) {
-            push(Raw::Win { event: EVENT_OBJECT_SHOW, hwnd: i as isize + 1 });
-        }
-        let (q, overflow) = take_queue();
-        assert_eq!(q.len(), QUEUE_CAP);
-        assert!(overflow);
-        assert!(!take_queue().1);
-    }
-}
+mod tests;

@@ -50,7 +50,10 @@ const TOOL_POWER: wgpu::PowerPreference = wgpu::PowerPreference::HighPerformance
 
 /// A wgpu adapter for the shell's windows: the one that drives the monitors, else [`SHELL_POWER`]; with a `surface`,
 /// one that can present to it. Logs the choice. See [`gpu_pick`](crate::gpu_pick).
-pub fn request_shell_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+pub fn request_shell_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, String> {
     crate::gpu_pick::request_shell_adapter(instance, surface, SHELL_POWER)
 }
 
@@ -86,14 +89,20 @@ impl PresentChoice {
 }
 
 /// The mode to configure for `request` on a surface that offers `offered`.
-pub fn choose_present_mode(request: PresentRequest, offered: &[wgpu::PresentMode]) -> PresentChoice {
+pub fn choose_present_mode(
+    request: PresentRequest,
+    offered: &[wgpu::PresentMode],
+) -> PresentChoice {
     let used = match request {
         PresentRequest::Mailbox if offered.contains(&wgpu::PresentMode::Mailbox) => {
             wgpu::PresentMode::Mailbox
         }
         _ => wgpu::PresentMode::AutoVsync,
     };
-    PresentChoice { requested: request, used }
+    PresentChoice {
+        requested: request,
+        used,
+    }
 }
 
 /// A window's surface and the configuration it was last configured with.
@@ -162,8 +171,19 @@ impl LayerDevice {
         let t = std::time::Instant::now();
         let instance = new_instance();
         let surface = visual_surface_of(&instance, overlay)?;
-        log::info!("LayerDevice: instance + surface {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
-        Self::finish(instance, surface, size, label, request, Some(overlay.device()), true)
+        log::info!(
+            "LayerDevice: instance + surface {:.1} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        Self::finish(
+            instance,
+            surface,
+            size,
+            label,
+            request,
+            Some(overlay.device()),
+            true,
+        )
     }
 
     /// The instance, adapter and device with no surface yet, so it can be made on a worker thread while the windows
@@ -204,7 +224,11 @@ impl LayerDevice {
     /// Switches `surface` to the present mode `request` asks for ([`PresentRequest::Mailbox`] while a live backdrop
     /// refracts, [`PresentRequest::AutoVsync`] for the rare frames of option B), reconfiguring the swap chain only when
     /// the mode actually changes. The returned choice says which mode the surface has now.
-    pub fn set_present_mode(&self, surface: &mut WindowSurface, request: PresentRequest) -> PresentChoice {
+    pub fn set_present_mode(
+        &self,
+        surface: &mut WindowSurface,
+        request: PresentRequest,
+    ) -> PresentChoice {
         let caps = surface.surface.get_capabilities(&self.adapter);
         let choice = choose_present_mode(request, &caps.present_modes);
         if surface.config.present_mode != choice.used {
@@ -237,7 +261,8 @@ impl LayerDevice {
         let adapter_ms = t.elapsed().as_secs_f64() * 1000.0;
         let gpu = Self::open(&adapter, label)?;
         let device_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let (surface, choice) = configure_new(surface, &adapter, &gpu.device, size, request, commit)?;
+        let (surface, choice) =
+            configure_new(surface, &adapter, &gpu.device, size, request, commit)?;
         log::info!(
             "LayerDevice: adapter {adapter_ms:.1} ms, device +{:.1} ms, first surface configured +{:.1} ms",
             device_ms - adapter_ms,
@@ -284,7 +309,12 @@ impl LayerDevice {
             ..Default::default()
         }))
         .map_err(|e| format!("no device: {e}"))?;
-        Ok(Gpu::from_parts(device, queue, adapter.get_info(), timestamps))
+        Ok(Gpu::from_parts(
+            device,
+            queue,
+            adapter.get_info(),
+            timestamps,
+        ))
     }
 }
 
@@ -451,76 +481,4 @@ impl WindowSurface {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_device_asks_for_small_descriptor_heaps_and_small_memory_blocks() {
-        let wanted = device_limits();
-        let default = wgpu::Limits::default();
-        assert!(wanted.max_non_sampler_bindings < default.max_non_sampler_bindings / 16);
-        assert_eq!(wgpu::Limits { max_non_sampler_bindings: default.max_non_sampler_bindings, ..wanted.clone() }, default);
-
-        // On a real adapter: the device keeps the limit, and the allocator's blocks are the small ones (DX12 only; the
-        // test is skipped without an adapter).
-        let Ok(device) = LayerDevice::headless("dbb-win test") else {
-            eprintln!("no DX12 adapter: skipped");
-            return;
-        };
-        assert_eq!(device.gpu.device.limits().max_non_sampler_bindings, wanted.max_non_sampler_bindings);
-        let buffer = device.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe"),
-            size: 256,
-            usage: wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: false,
-        });
-        if let Some(report) = device.gpu.device.generate_allocator_report() {
-            let reserved = report.total_reserved_bytes;
-            assert!(reserved > 0 && reserved <= 64 << 20, "the first blocks are small, got {reserved} bytes");
-        }
-        drop(buffer);
-    }
-
-    #[test]
-    fn config_is_vsynced_with_one_frame_of_latency_and_never_empty() {
-        let vsync = choose_present_mode(PresentRequest::default(), &[]).used;
-        let c = surface_config(
-            FORMAT,
-            wgpu::CompositeAlphaMode::PreMultiplied,
-            vsync,
-            [0, 0],
-        );
-        assert_eq!((c.width, c.height), (1, 1));
-        assert_eq!(c.format, FORMAT);
-        assert_eq!(c.alpha_mode, wgpu::CompositeAlphaMode::PreMultiplied);
-        assert_eq!(c.present_mode, wgpu::PresentMode::AutoVsync);
-        assert_eq!(c.desired_maximum_frame_latency, 1);
-        let c = surface_config(
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::CompositeAlphaMode::Opaque,
-            wgpu::PresentMode::AutoVsync,
-            [560, 880],
-        );
-        assert_eq!((c.width, c.height), (560, 880));
-    }
-
-    #[test]
-    fn the_default_request_is_auto_vsync_whatever_the_surface_offers() {
-        use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
-        assert_eq!(PresentRequest::default(), PresentRequest::AutoVsync);
-        let all = [Fifo, Mailbox, Immediate];
-        let c = choose_present_mode(PresentRequest::AutoVsync, &all);
-        assert_eq!(c.used, AutoVsync);
-        assert!(!c.fell_back());
-    }
-
-    #[test]
-    fn mailbox_is_used_when_offered_and_falls_back_to_auto_vsync_when_not() {
-        use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
-        let c = choose_present_mode(PresentRequest::Mailbox, &[Fifo, Mailbox]);
-        assert_eq!((c.used, c.fell_back()), (Mailbox, false));
-        let c = choose_present_mode(PresentRequest::Mailbox, &[Fifo, Immediate]);
-        assert_eq!((c.used, c.fell_back()), (AutoVsync, true));
-        assert_eq!(c.requested, PresentRequest::Mailbox);
-    }
-}
+mod tests;

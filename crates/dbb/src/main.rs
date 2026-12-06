@@ -18,7 +18,9 @@ const USAGE: &str = "usage: dbb [--no-shell | --quit | --restore | --diag | --au
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     /// Hide the taskbar and supervise `dbb-shell.exe`; `no_shell`: phase 1 only (docs/shell-design.md 3.5).
-    Run { no_shell: bool },
+    Run {
+        no_shell: bool,
+    },
     Autostart(bool),
     Quit,
     Restore,
@@ -34,7 +36,9 @@ enum Command {
 
 fn parse(args: &[String]) -> Command {
     let mut it = args.iter().map(String::as_str);
-    let Some(first) = it.next() else { return Command::Run { no_shell: false } };
+    let Some(first) = it.next() else {
+        return Command::Run { no_shell: false };
+    };
     let rest: Vec<&str> = it.collect();
     match (first, rest.as_slice()) {
         ("--no-shell", []) => Command::Run { no_shell: true },
@@ -59,7 +63,10 @@ fn parse(args: &[String]) -> Command {
 
 fn dispatch(cmd: Command) -> Result<(), Error> {
     match cmd {
-        Command::Run { no_shell } => dbb_taskbar::run_on_current_thread(Config { no_shell, ..Config::default() }),
+        Command::Run { no_shell } => dbb_taskbar::run_on_current_thread(Config {
+            no_shell,
+            ..Config::default()
+        }),
         Command::Autostart(on) => dbb_taskbar::set_autostart(on).map(|()| {
             log::info!("autostart {}", if on { "on" } else { "off" });
             // Release builds have no console of their own: print into the one that started us.
@@ -135,49 +142,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(args: &[&str]) -> Command {
-        parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn no_args_runs() {
-        assert_eq!(p(&[]), Command::Run { no_shell: false });
-    }
-
-    #[test]
-    fn no_shell_and_autostart() {
-        assert_eq!(p(&["--no-shell"]), Command::Run { no_shell: true });
-        assert_eq!(p(&["--autostart", "on"]), Command::Autostart(true));
-        assert_eq!(p(&["--autostart", "off"]), Command::Autostart(false));
-        assert!(matches!(p(&["--autostart"]), Command::Usage(_)));
-        assert!(matches!(p(&["--autostart", "maybe"]), Command::Usage(_)));
-        assert!(matches!(p(&["--autostart", "on", "off"]), Command::Usage(_)));
-        assert!(matches!(p(&["--no-shell", "--quit"]), Command::Usage(_)));
-    }
-
-    #[test]
-    fn every_command_of_section_10() {
-        assert_eq!(p(&["--quit"]), Command::Quit);
-        assert_eq!(p(&["--restore"]), Command::Restore);
-        assert_eq!(p(&["--diag"]), Command::Diag);
-        assert_eq!(p(&["--watchdog", "123"]), Command::Watchdog("123".to_owned()));
-        assert_eq!(p(&["--help"]), Command::Help);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn debug_fault_flags() {
-        assert_eq!(p(&["--debug-panic"]), Command::DebugPanic);
-        assert_eq!(p(&["--debug-crash"]), Command::DebugCrash);
-    }
-
-    #[test]
-    fn bad_input_is_usage() {
-        assert!(matches!(p(&["--watchdog"]), Command::Usage(_)));
-        assert!(matches!(p(&["--quit", "x"]), Command::Usage(_)));
-        assert!(matches!(p(&["--nope"]), Command::Usage(_)));
-    }
-}
+mod tests;

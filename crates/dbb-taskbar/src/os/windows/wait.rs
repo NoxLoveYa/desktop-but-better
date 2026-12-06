@@ -4,13 +4,16 @@
 
 use super::{now_ms, wnd};
 use ::windows::core::{w, PCWSTR};
-use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_TIMEOUT, WPARAM};
+use ::windows::Win32::Foundation::{
+    HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_TIMEOUT, WPARAM,
+};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjectsEx,
-    PeekMessageW, RegisterClassExW, RegisterWindowMessageW, CHILDID_SELF, EVENT_OBJECT_SHOW, MSG, MSGFLT_ALLOW,
-    MWMO_INPUTAVAILABLE, OBJID_WINDOW, PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WNDCLASSEXW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW, RegisterWindowMessageW,
+    CHILDID_SELF, EVENT_OBJECT_SHOW, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, OBJID_WINDOW,
+    PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use std::cell::Cell;
@@ -64,7 +67,12 @@ impl Waiter {
             }
             // SAFETY: no handles; the queue is this thread's. A finite timeout below INFINITE.
             let r = unsafe {
-                MsgWaitForMultipleObjectsEx(None, left.min(0x7FFF_FFFF) as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                MsgWaitForMultipleObjectsEx(
+                    None,
+                    left.min(0x7FFF_FFFF) as u32,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
             };
             if r == WAIT_TIMEOUT {
                 return SEEN.replace(false);
@@ -138,7 +146,10 @@ impl Parts {
                 let _ = DestroyWindow(hwnd);
                 return Err("SetWinEventHook failed".to_owned());
             }
-            Ok(Self { hwnd: wnd::raw(hwnd), hook })
+            Ok(Self {
+                hwnd: wnd::raw(hwnd),
+                hook,
+            })
         }
     }
 }

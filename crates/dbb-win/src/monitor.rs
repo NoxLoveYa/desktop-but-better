@@ -50,7 +50,12 @@ pub fn secondary_monitor() -> Option<MonitorInfo> {
     let mut all: Vec<isize> = Vec::new();
     // SAFETY: the callback only pushes into `all`, which outlives the call.
     let _ = unsafe {
-        EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut all as *mut Vec<isize> as isize))
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(add),
+            LPARAM(&mut all as *mut Vec<isize> as isize),
+        )
     };
     let primary = monitor_at(0, 0)?.handle;
     all.into_iter()
@@ -69,8 +74,13 @@ pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {
     };
     // SAFETY: `info` is a live local with `cbSize` set to the extended size, which is what the
     // cast pointer's callee reads.
-    if !unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }
-        .as_bool()
+    if !unsafe {
+        GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+    }
+    .as_bool()
     {
         return None;
     }
@@ -81,7 +91,11 @@ pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {
     };
     // SAFETY: `szDevice` is a NUL-terminated device name and `mode` a live local with `dmSize` set.
     let refresh_hz = if unsafe {
-        EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode)
+        EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
     }
     .as_bool()
     {
@@ -100,13 +114,4 @@ pub fn monitor_info(monitor: HMONITOR) -> Option<MonitorInfo> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_primary_monitor_has_a_size_and_a_refresh_rate() {
-        let m = monitor_at(0, 0).expect("a monitor");
-        assert!(m.w > 0 && m.h > 0);
-        assert!(m.refresh_hz > 0, "{m:?}");
-    }
-}
+mod tests;

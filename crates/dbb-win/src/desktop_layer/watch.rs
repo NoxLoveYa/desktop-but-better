@@ -11,8 +11,9 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW, PostThreadMessageW,
-            RegisterClassExW, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WM_DISPLAYCHANGE, WM_QUIT, WM_SETTINGCHANGE,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+            GetWindowLongPtrW, PostThreadMessageW, RegisterClassExW, SetWindowLongPtrW,
+            TranslateMessage, GWLP_USERDATA, MSG, WM_DISPLAYCHANGE, WM_QUIT, WM_SETTINGCHANGE,
             WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
@@ -57,7 +58,12 @@ impl Drop for Watcher {
     }
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if let Some(change) = classify(msg, wparam.0) {
         // SAFETY: the user data is the `Callback` box `spawn` stored, valid until the window is destroyed.
         let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Callback;
@@ -78,14 +84,20 @@ pub fn spawn(on_change: impl Fn(Change) + Send + 'static) -> Result<Watcher, Str
         .spawn(move || run(Box::new(on_change), tx))
         .map_err(|e| format!("desktop watch thread: {e}"))?;
     match rx.recv() {
-        Ok(Ok(thread_id)) => Ok(Watcher { thread_id, join: Some(join) }),
+        Ok(Ok(thread_id)) => Ok(Watcher {
+            thread_id,
+            join: Some(join),
+        }),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("desktop watch thread ended at once".into()),
     }
 }
 
 fn run(callback: Callback, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
-    let name: Vec<u16> = "dbb-desktop-watch".encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = "dbb-desktop-watch"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: plain calls; `name` outlives them. Registering twice fails with "class exists": harmless.
     let created = unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"));
@@ -141,20 +153,4 @@ fn run(callback: Callback, ready: std::sync::mpsc::Sender<Result<u32, String>>) 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_wallpaper_setting_and_display_changes_count() {
-        assert_eq!(classify(WM_SETTINGCHANGE, 0x14), Some(Change::Wallpaper));
-        assert_eq!(classify(WM_SETTINGCHANGE, 0x2A), None);
-        assert_eq!(classify(WM_DISPLAYCHANGE, 32), Some(Change::Display));
-        assert_eq!(classify(0x0001, 0x14), None);
-    }
-
-    #[test]
-    fn the_watcher_starts_and_stops() {
-        let w = spawn(|_| {}).expect("a watcher");
-        drop(w);
-    }
-}
+mod tests;

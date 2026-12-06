@@ -17,12 +17,14 @@ use windows::{
         Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL},
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYBD_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
-                VK_MENU, VK_RWIN, VK_SHIFT,
+                GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
+                VK_RWIN, VK_SHIFT,
             },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_SYSCOMMAND,
+                FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+                PostMessageW, SW_SHOWNORMAL, WM_SYSCOMMAND,
             },
         },
     },
@@ -56,7 +58,11 @@ pub enum StartOutcome {
 /// A window of the Start menu host: the CoreWindow of `StartMenuExperienceHost.exe` (or `SearchHost.exe`, which hosts
 /// Start in some builds).
 pub fn is_start_host(class: &str, image: &str) -> bool {
-    let image = image.rsplit(['\\', '/']).next().unwrap_or(image).to_ascii_lowercase();
+    let image = image
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(image)
+        .to_ascii_lowercase();
     class == START_CLASS && (image == "startmenuexperiencehost.exe" || image == "searchhost.exe")
 }
 
@@ -115,10 +121,12 @@ fn is_down(state: i16) -> bool {
 
 /// Shift, Ctrl, Alt or a Win key is held: a synthetic Win key tap or Win+X would combine with it.
 fn modifier_held() -> bool {
-    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(|vk| {
-        // SAFETY: a plain call with a key code by value.
-        is_down(unsafe { GetAsyncKeyState(i32::from(vk.0)) })
-    })
+    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(|vk| {
+            // SAFETY: a plain call with a key code by value.
+            is_down(unsafe { GetAsyncKeyState(i32::from(vk.0)) })
+        })
 }
 
 fn foreground() -> isize {
@@ -133,10 +141,19 @@ fn tray_for(monitor: Option<Rect>) -> Option<HWND> {
     // SAFETY: plain calls with handles by value; a missing window is an error value or a null handle.
     unsafe {
         if let Some(m) = monitor {
-            let target = MonitorFromPoint(POINT { x: (m.left + m.right) / 2, y: (m.top + m.bottom) / 2 }, MONITOR_DEFAULTTONULL);
+            let target = MonitorFromPoint(
+                POINT {
+                    x: (m.left + m.right) / 2,
+                    y: (m.top + m.bottom) / 2,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
             let mut after = None;
-            while let Ok(tray) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
-                if !target.is_invalid() && MonitorFromWindow(tray, MONITOR_DEFAULTTONULL) == target {
+            while let Ok(tray) =
+                FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
+            {
+                if !target.is_invalid() && MonitorFromWindow(tray, MONITOR_DEFAULTTONULL) == target
+                {
                     return Some(tray);
                 }
                 after = Some(tray);
@@ -155,7 +172,11 @@ pub fn open_start_on(monitor: Option<Rect>) -> StartOutcome {
     let was_open = start_is_front();
     let fg = foreground();
     // SAFETY: plain calls; a missing window or a refused post is an error value, not a fault.
-    let posted = unsafe { tray_for(monitor).is_some_and(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()) };
+    let posted = unsafe {
+        tray_for(monitor).is_some_and(|tray| {
+            PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()
+        })
+    };
     let keys_free = !modifier_held();
     if !keys_free {
         log::debug!("a modifier key is held at the Start click: no synthetic Win key");
@@ -183,7 +204,11 @@ pub fn open_start_on(monitor: Option<Rect>) -> StartOutcome {
 pub fn close_start_on(monitor: Option<Rect>) -> bool {
     cancel_start();
     // SAFETY: plain calls; a missing window or a refused post is an error value, not a fault.
-    unsafe { tray_for(monitor).is_some_and(|tray| PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()) }
+    unsafe {
+        tray_for(monitor).is_some_and(|tray| {
+            PostMessageW(Some(tray), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok()
+        })
+    }
 }
 
 /// The check after [`START_CHECK_MS`]: taps the Win key when the post did not bring Start up and the user has not moved
@@ -205,17 +230,39 @@ pub fn finish_start() -> bool {
 /// Opens the notification centre; returns `true` when it asked for it with `ms-actioncenter:`.
 pub fn open_notification_centre() -> bool {
     // SAFETY: plain call with literals.
-    let result = unsafe { ShellExecuteW(None, w!("open"), w!("ms-actioncenter:"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-actioncenter:"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
     if launch_ok(result.0 as isize) {
         return true;
     }
-    log::info!("ms-actioncenter: failed ({}): sending Win+N", result.0 as isize);
-    send_keys(&[(VK_LWIN, false), (VIRTUAL_KEY(b'N' as u16), false), (VIRTUAL_KEY(b'N' as u16), true), (VK_LWIN, true)]);
+    log::info!(
+        "ms-actioncenter: failed ({}): sending Win+N",
+        result.0 as isize
+    );
+    send_keys(&[
+        (VK_LWIN, false),
+        (VIRTUAL_KEY(b'N' as u16), false),
+        (VIRTUAL_KEY(b'N' as u16), true),
+        (VK_LWIN, true),
+    ]);
     false
 }
 
 /// The keys of the "power user" menu: Win+X.
-const WIN_X: [(VIRTUAL_KEY, bool); 4] = [(VK_LWIN, false), (VIRTUAL_KEY(b'X' as u16), false), (VIRTUAL_KEY(b'X' as u16), true), (VK_LWIN, true)];
+const WIN_X: [(VIRTUAL_KEY, bool); 4] = [
+    (VK_LWIN, false),
+    (VIRTUAL_KEY(b'X' as u16), false),
+    (VIRTUAL_KEY(b'X' as u16), true),
+    (VK_LWIN, true),
+];
 
 /// Opens the "power user" menu, which the real taskbar's Start button opens on a right click. Windows has no API for it:
 /// Win+X is sent as input, and only from the user's own right click on the dock's Start button. Whether the menu opened
@@ -241,7 +288,17 @@ fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
         .map(|&(vk, up)| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         })
         .collect();
@@ -253,66 +310,4 @@ fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn start_is_the_core_window_of_its_host_process() {
-        assert!(is_start_host("Windows.UI.Core.CoreWindow", "C:\\Windows\\SystemApps\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\StartMenuExperienceHost.exe"));
-        assert!(is_start_host("Windows.UI.Core.CoreWindow", "c:\\windows\\systemapps\\x\\SearchHost.exe"));
-        assert!(!is_start_host("Windows.UI.Core.CoreWindow", "C:\\Windows\\System32\\ShellExperienceHost.exe"));
-        assert!(!is_start_host("Notepad", "C:\\Windows\\SystemApps\\StartMenuExperienceHost.exe"));
-        assert!(!is_start_host("Windows.UI.Core.CoreWindow", ""));
-    }
-
-    #[test]
-    fn the_power_menu_keys_are_win_x_pressed_in_order_and_released_in_reverse() {
-        let keys: Vec<(u16, bool)> = WIN_X.iter().map(|(k, up)| (k.0, *up)).collect();
-        assert_eq!(keys, [(VK_LWIN.0, false), (u16::from(b'X'), false), (u16::from(b'X'), true), (VK_LWIN.0, true)]);
-    }
-
-    #[test]
-    fn the_check_taps_only_when_start_is_missing_and_the_user_has_not_moved_on() {
-        // Post went out, nothing changed, Start is not up: tap.
-        assert!(tap_needed(Some(7), false, 7));
-        // Start came up (or toggled open by the post): no tap.
-        assert!(!tap_needed(Some(7), true, 7));
-        // The foreground changed since the click (Esc, another app, a menu): the user moved on.
-        assert!(!tap_needed(Some(7), false, 8));
-        assert!(!tap_needed(Some(7), false, 0));
-    }
-
-    #[test]
-    fn no_pending_check_means_no_tap() {
-        // Start was already open at the click (the post toggled it), a right click, a newer click or a modifier key
-        // cancelled the check: `pending` is `None`.
-        assert!(!tap_needed(None, false, 7));
-        assert!(!tap_needed(None, false, 0));
-        // No window in front at the click and still none: that is "unchanged", so a pending check taps.
-        assert!(tap_needed(Some(0), false, 0));
-    }
-
-    #[test]
-    fn cancel_start_drops_the_pending_check_and_finish_takes_it_once() {
-        *pending() = Some(5);
-        cancel_start();
-        assert_eq!(*pending(), None);
-        *pending() = Some(5);
-        assert_eq!(pending().take(), Some(5));
-        assert_eq!(pending().take(), None, "a second timer tick has nothing to check");
-    }
-
-    #[test]
-    fn a_key_is_down_when_the_high_bit_of_its_state_is_set() {
-        assert!(is_down(i16::MIN));
-        assert!(is_down(-32767));
-        assert!(!is_down(0));
-        assert!(!is_down(1), "only the 'pressed since the last call' bit");
-    }
-
-    #[test]
-    fn shell_execute_succeeds_above_32() {
-        assert!(launch_ok(33) && launch_ok(4000));
-        assert!(!launch_ok(32) && !launch_ok(31) && !launch_ok(2) && !launch_ok(0));
-    }
-}
+mod tests;

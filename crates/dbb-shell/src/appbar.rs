@@ -24,18 +24,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use dbb_taskbar::os::windows::appbar_wire::{has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE};
-use windows::{
-    Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL},
-        UI::{
-            Shell::{
-                SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE,
-                ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA,
-            },
-            WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, SetTimer, WM_NULL},
+use dbb_taskbar::os::windows::appbar_wire::{
+    has_shared_data, send, wire_message, SEND_TIMEOUT_MS, WIRE_ABD_SIZE,
+};
+use windows::Win32::{
+    Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL},
+    UI::{
+        Shell::{
+            SHAllocShared, SHAppBarMessage, SHFreeShared, SHLockShared, SHUnlockShared, ABE_BOTTOM,
+            ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+            ABM_WINDOWPOSCHANGED, APPBARDATA,
         },
+        WindowsAndMessaging::{IsHungAppWindow, SendMessageCallbackW, SetTimer, WM_NULL},
     },
 };
 
@@ -52,8 +53,14 @@ pub const ABN_FULLSCREENAPP: u32 = 2;
 pub fn cut(edge: Edge, queried: Rect, thickness: i32) -> Rect {
     let t = thickness.clamp(0, queried.height().max(0));
     match edge {
-        Edge::Top => Rect { bottom: queried.top + t, ..queried },
-        Edge::Bottom => Rect { top: queried.bottom - t, ..queried },
+        Edge::Top => Rect {
+            bottom: queried.top + t,
+            ..queried
+        },
+        Edge::Bottom => Rect {
+            top: queried.bottom - t,
+            ..queried
+        },
     }
 }
 
@@ -97,7 +104,11 @@ pub enum OnTaskbarCreated {
 
 /// The decision of [`AppBar::taskbar_created`]: the registration is kept only when the bar is registered, remembers the
 /// explorer it registered with, and that explorer (window and pid) is still the one there.
-pub fn on_taskbar_created(registered: bool, registered_with: Option<ExplorerId>, now: Option<ExplorerId>) -> OnTaskbarCreated {
+pub fn on_taskbar_created(
+    registered: bool,
+    registered_with: Option<ExplorerId>,
+    now: Option<ExplorerId>,
+) -> OnTaskbarCreated {
     match (registered, registered_with, now) {
         (true, Some(with), Some(now)) if with == now => OnTaskbarCreated::KeepRegistration,
         _ => OnTaskbarCreated::Forget,
@@ -140,7 +151,12 @@ pub fn new_failure(elapsed_ms: u128, explorer_present: bool) -> Placed {
 /// The rectangle `ABM_QUERYPOS` proposed, or `None` when the call did not get through (answer 0, or the answer could not be
 /// read back): the strip would be cut from the unchanged monitor rectangle, and a `SETPOS` of it is wrong.
 pub fn queried(answer: usize, rc: RECT) -> Option<Rect> {
-    (answer != 0).then_some(Rect { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom })
+    (answer != 0).then_some(Rect {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.bottom,
+    })
 }
 
 /// Whether the monitor's work area `work` was cut by `strip` of a bar on `edge`.
@@ -162,7 +178,12 @@ static LEAKED_BLOCKS: AtomicU32 = AtomicU32::new(0);
 /// not be locked (`words` null).
 fn rc_from_words(words: Option<&[u32]>) -> Option<RECT> {
     let w = words?;
-    Some(RECT { left: w[4] as i32, top: w[5] as i32, right: w[6] as i32, bottom: w[7] as i32 })
+    Some(RECT {
+        left: w[4] as i32,
+        top: w[5] as i32,
+        right: w[6] as i32,
+        bottom: w[7] as i32,
+    })
 }
 
 /// `SHAppBarMessage`, or, while the tray host runs in this process, the same message sent to explorer's own window (see the
@@ -173,7 +194,9 @@ pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
         // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
         return unsafe { SHAppBarMessage(message, d) };
     }
-    let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else { return 0 };
+    let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else {
+        return 0;
+    };
     let mut shared = HANDLE::default();
     if has_shared_data(message) {
         // A block made for our own process is not a handle in explorer's: `find_explorer_tray(0)` must not return our window.
@@ -204,7 +227,10 @@ pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
         let rc = if p.is_null() {
             rc_from_words(None)
         } else {
-            let rc = rc_from_words(Some(std::slice::from_raw_parts(p as *const u32, WIRE_ABD_SIZE / 4)));
+            let rc = rc_from_words(Some(std::slice::from_raw_parts(
+                p as *const u32,
+                WIRE_ABD_SIZE / 4,
+            )));
             let _ = SHUnlockShared(p);
             rc
         };
@@ -305,7 +331,10 @@ impl RelayoutBackoff {
             Some(explorer) => {
                 self.probing = true;
                 self.probed = true;
-                RelayoutStep::Probe { explorer, generation: self.generation }
+                RelayoutStep::Probe {
+                    explorer,
+                    generation: self.generation,
+                }
             }
             None => RelayoutStep::Wait,
         }
@@ -354,12 +383,24 @@ impl RelayoutBackoff {
 pub fn probe_explorer(explorer: isize, generation: u64) -> bool {
     // SAFETY: a plain call on a window handle; `probe_answered` is an `extern "system"` function that never unwinds.
     unsafe {
-        SendMessageCallbackW(HWND(explorer as *mut _), WM_NULL, WPARAM(0), LPARAM(0), Some(probe_answered), generation as usize)
+        SendMessageCallbackW(
+            HWND(explorer as *mut _),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            Some(probe_answered),
+            generation as usize,
+        )
     }
     .is_ok()
 }
 
-unsafe extern "system" fn probe_answered(_hwnd: HWND, _msg: u32, generation: usize, _result: LRESULT) {
+unsafe extern "system" fn probe_answered(
+    _hwnd: HWND,
+    _msg: u32,
+    generation: usize,
+    _result: LRESULT,
+) {
     crate::msgs::post_explorer_answered(generation as u64);
 }
 
@@ -409,7 +450,10 @@ struct WorkAreaCheck {
 
 impl WorkAreaCheck {
     const fn new() -> Self {
-        Self { armed: false, pending: None }
+        Self {
+            armed: false,
+            pending: None,
+        }
     }
 
     /// `true` the first time only: the caller starts the timer.
@@ -433,16 +477,32 @@ static WORK_AREA_CHECK: Mutex<WorkAreaCheck> = Mutex::new(WorkAreaCheck::new());
 /// The work-area timer fired ([`msgs::TIMER_WORK_AREA`]): the strip of the first direct `SETPOS` must have cut its monitor's
 /// work area by now. If not, Windows' app bar layout changed under us.
 pub fn check_work_area_reserved() {
-    let Some((edge, strip)) = WORK_AREA_CHECK.lock().ok().and_then(|mut c| c.take()) else { return };
-    let probe = RECT { left: strip.left, top: strip.top, right: strip.right, bottom: strip.bottom };
+    let Some((edge, strip)) = WORK_AREA_CHECK.lock().ok().and_then(|mut c| c.take()) else {
+        return;
+    };
+    let probe = RECT {
+        left: strip.left,
+        top: strip.top,
+        right: strip.right,
+        bottom: strip.bottom,
+    };
     // SAFETY: plain calls; `info` has `cbSize` set and outlives the call.
     let work = unsafe {
         let monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONULL);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()).then_some(info.rcWork)
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool())
+            .then_some(info.rcWork)
     };
     if let Some(w) = work {
-        let work = Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom };
+        let work = Rect {
+            left: w.left,
+            top: w.top,
+            right: w.right,
+            bottom: w.bottom,
+        };
         if !strip_reserved(edge, strip, work) {
             log::warn!("direct app bar call did not reserve; Windows layout changed?");
         }
@@ -468,7 +528,12 @@ fn data(hwnd: HWND, edge: Edge, rc: Rect) -> APPBARDATA {
             Edge::Top => ABE_TOP,
             Edge::Bottom => ABE_BOTTOM,
         },
-        rc: RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom },
+        rc: RECT {
+            left: rc.left,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+        },
         ..Default::default()
     }
 }
@@ -484,7 +549,13 @@ pub fn explorer_hung() -> bool {
 
 impl AppBar {
     pub fn new(hwnd: HWND, edge: Edge) -> Self {
-        Self { hwnd, edge, registered: false, registered_with: None, committed: None }
+        Self {
+            hwnd,
+            edge,
+            registered: false,
+            registered_with: None,
+            committed: None,
+        }
     }
 
     pub fn is_registered(&self) -> bool {
@@ -517,8 +588,20 @@ impl AppBar {
         let mut answer = call(ABM_NEW, &mut d);
         let mut elapsed = started.elapsed().as_millis();
         if after_new(answer, elapsed, explorer.is_some()) == NewStep::RemoveAndRetry {
-            log::info!("app bar {:#x}: explorer refused ABM_NEW; ABM_REMOVE and ABM_NEW once more", self.hwnd.0 as isize);
-            let mut gone = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
+            log::info!(
+                "app bar {:#x}: explorer refused ABM_NEW; ABM_REMOVE and ABM_NEW once more",
+                self.hwnd.0 as isize
+            );
+            let mut gone = data(
+                self.hwnd,
+                self.edge,
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+            );
             call(ABM_REMOVE, &mut gone);
             let started = Instant::now();
             answer = call(ABM_NEW, &mut d);
@@ -539,13 +622,23 @@ impl AppBar {
         if !crate::tray::direct_app_bars() || strip.height() <= 0 {
             return;
         }
-        if !WORK_AREA_CHECK.lock().is_ok_and(|mut c| c.arm(self.edge, strip)) {
+        if !WORK_AREA_CHECK
+            .lock()
+            .is_ok_and(|mut c| c.arm(self.edge, strip))
+        {
             return;
         }
         let app = crate::msgs::app_hwnd();
         if app != 0 {
             // SAFETY: our own window and timer id; a one-shot, killed by its handler.
-            unsafe { SetTimer(Some(HWND(app as *mut _)), crate::msgs::TIMER_WORK_AREA, WORK_AREA_CHECK_MS, None) };
+            unsafe {
+                SetTimer(
+                    Some(HWND(app as *mut _)),
+                    crate::msgs::TIMER_WORK_AREA,
+                    WORK_AREA_CHECK_MS,
+                    None,
+                )
+            };
         }
     }
 
@@ -566,7 +659,10 @@ impl AppBar {
         // The call writes the proposed rectangle back into `d.rc`.
         let answer = call(ABM_QUERYPOS, &mut d);
         let Some(proposed) = queried(answer, d.rc) else {
-            log::warn!("app bar {:#x}: ABM_QUERYPOS got no answer; nothing committed, retrying", self.hwnd.0 as isize);
+            log::warn!(
+                "app bar {:#x}: ABM_QUERYPOS got no answer; nothing committed, retrying",
+                self.hwnd.0 as isize
+            );
             return Placed::Retry;
         };
         let strip = cut(self.edge, proposed, thickness);
@@ -583,14 +679,26 @@ impl AppBar {
                 log::warn!("app bar {:#x}: ABM_SETPOS was not delivered (explorer or the tray host did not answer); retried at the next layout", self.hwnd.0 as isize);
             }
         }
-        Placed::Strip { rect: strip, committed_now }
+        Placed::Strip {
+            rect: strip,
+            committed_now,
+        }
     }
 
     /// `ABM_REMOVE`; the window is destroyed right after. A no-op when the bar is not registered.
     pub fn remove(&mut self) {
         if self.registered && !explorer_hung() {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
-            let mut d = data(self.hwnd, self.edge, Rect { left: 0, top: 0, right: 0, bottom: 0 });
+            let mut d = data(
+                self.hwnd,
+                self.edge,
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+            );
             call(ABM_REMOVE, &mut d);
         }
         self.registered = false;
@@ -602,14 +710,28 @@ impl AppBar {
 /// `wait_ms`. `true` when the worker finished in time.
 pub fn remove_all_bounded(hwnds: Vec<isize>, wait_ms: u64) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("dbb-appbar-remove".into()).spawn(move || {
-        for h in hwnds {
-            let mut d = data(HWND(h as *mut _), Edge::Top, Rect { left: 0, top: 0, right: 0, bottom: 0 });
-            call(ABM_REMOVE, &mut d);
-        }
-        let _ = tx.send(());
-    });
-    spawned.is_ok() && rx.recv_timeout(std::time::Duration::from_millis(wait_ms)).is_ok()
+    let spawned = std::thread::Builder::new()
+        .name("dbb-appbar-remove".into())
+        .spawn(move || {
+            for h in hwnds {
+                let mut d = data(
+                    HWND(h as *mut _),
+                    Edge::Top,
+                    Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
+                );
+                call(ABM_REMOVE, &mut d);
+            }
+            let _ = tx.send(());
+        });
+    spawned.is_ok()
+        && rx
+            .recv_timeout(std::time::Duration::from_millis(wait_ms))
+            .is_ok()
 }
 
 /// `ABM_ACTIVATE`, for the bar's `WM_ACTIVATE`.
@@ -626,346 +748,18 @@ fn notify(message: u32, hwnd: HWND) {
     if explorer_hung() {
         return;
     }
-    let mut d = data(hwnd, Edge::Top, Rect { left: 0, top: 0, right: 0, bottom: 0 });
+    let mut d = data(
+        hwnd,
+        Edge::Top,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+    );
     call(message, &mut d);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
-        Rect { left: l, top: t, right: rr, bottom: b }
-    }
-
-    // The wire layout tests live with the encoder (`dbb_taskbar::os::windows::appbar_wire`).
-
-    fn id(hwnd: isize, pid: u32) -> Option<ExplorerId> {
-        Some(ExplorerId { hwnd, pid })
-    }
-
-    #[test]
-    fn a_taskbar_created_from_the_same_explorer_keeps_the_registration() {
-        let at_new = id(0x30a2c, 0x8ef8);
-        assert_eq!(on_taskbar_created(true, at_new, id(0x30a2c, 0x8ef8)), OnTaskbarCreated::KeepRegistration);
-    }
-
-    #[test]
-    fn a_new_explorer_window_or_process_or_none_forgets_the_bar() {
-        let at_new = id(0x30a2c, 0x8ef8);
-        assert_eq!(on_taskbar_created(true, at_new, id(0x30a2c, 0x1234)), OnTaskbarCreated::Forget, "new process");
-        assert_eq!(on_taskbar_created(true, at_new, id(0x77, 0x8ef8)), OnTaskbarCreated::Forget, "new window");
-        assert_eq!(on_taskbar_created(true, at_new, None), OnTaskbarCreated::Forget, "explorer has no taskbar window yet");
-        // Never registered, or registered without a known explorer: nothing to keep.
-        assert_eq!(on_taskbar_created(false, at_new, at_new), OnTaskbarCreated::Forget);
-        assert_eq!(on_taskbar_created(true, None, at_new), OnTaskbarCreated::Forget);
-    }
-
-    #[test]
-    fn a_kept_registration_drops_only_the_committed_strip() {
-        let mut b = AppBar::new(HWND(std::ptr::null_mut()), Edge::Top);
-        let strip = r(0, 0, 2560, 37);
-        b.registered = true;
-        b.registered_with = id(1, 2);
-        b.committed = Some(strip);
-        b.taskbar_created(id(1, 2));
-        assert!(b.is_registered() && b.committed.is_none());
-        assert!(needs_setpos(b.committed, strip), "SETPOS goes out again, without ABM_NEW");
-        b.committed = Some(strip);
-        b.taskbar_created(id(1, 3));
-        assert!(!b.is_registered() && b.registered_with.is_none() && b.committed.is_none());
-    }
-
-    #[test]
-    fn a_refused_new_is_retried_once_only_when_explorer_is_there_and_answered_in_time() {
-        assert_eq!(after_new(1, 10, true), NewStep::Registered);
-        assert_eq!(after_new(0, 10, true), NewStep::RemoveAndRetry);
-        assert_eq!(after_new(0, 10, false), NewStep::Refused, "explorer has no window");
-        assert_eq!(after_new(0, u128::from(CALL_TIMEOUT_MS), true), NewStep::Refused, "a timeout is not a refusal");
-        assert_eq!(after_new(1, u128::from(CALL_TIMEOUT_MS) + 5, true), NewStep::Registered);
-    }
-
-    #[test]
-    fn a_new_that_timed_out_with_explorer_there_is_a_retry_and_a_fast_false_is_a_refusal() {
-        let limit = u128::from(CALL_TIMEOUT_MS);
-        assert_eq!(new_failure(limit, true), Placed::Retry);
-        assert_eq!(new_failure(limit + 50, true), Placed::Retry);
-        assert!(new_failure(limit, true).wants_retry());
-        assert_eq!(new_failure(10, true), Placed::NotRegistered, "a fast FALSE: the REMOVE+NEW round already ran");
-        assert_eq!(new_failure(limit, false), Placed::NotRegistered, "explorer has no window: TaskbarCreated comes");
-        // A timeout skips the REMOVE+NEW round (`after_new`), so the failure is returned after one call.
-        assert_eq!(after_new(0, limit, true), NewStep::Refused);
-    }
-
-    #[test]
-    fn a_failed_querypos_gives_no_rectangle() {
-        let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
-        assert_eq!(queried(0, rc), None);
-        assert_eq!(queried(1, rc), Some(r(0, 0, 2560, 1440)));
-        assert!(Placed::Retry.wants_retry() && Placed::ExplorerHung.wants_retry());
-        assert!(!Placed::NotRegistered.wants_retry() && !Placed::NoExplorer.wants_retry());
-        assert!(!Placed::Strip { rect: r(0, 0, 1, 1), committed_now: true }.wants_retry());
-    }
-
-    #[test]
-    fn no_explorer_window_is_not_a_retry_and_a_hung_one_is() {
-        assert_eq!(gate(false, false), Some(Placed::NoExplorer));
-        assert_eq!(gate(false, true), Some(Placed::NoExplorer));
-        assert_eq!(gate(true, true), Some(Placed::ExplorerHung));
-        assert_eq!(gate(true, false), None);
-    }
-
-    #[test]
-    fn the_relayout_retry_backs_off_then_stops_and_a_success_starts_it_over() {
-        use RelayoutStep::{Probe, Retry, Wait};
-        let mut b = RelayoutBackoff::default();
-        let hwnd = || Some(0x40);
-        for ms in [1000, 2000, 4000, 8000, 16_000, 30_000] {
-            assert_eq!(b.next_step(|| panic!("explorer is not looked up while the ladder runs")), Retry(ms));
-        }
-        assert_eq!(b.next_step(hwnd), Probe { explorer: 0x40, generation: 0 }, "used up: one probe");
-        assert_eq!(b.next_step(|| panic!("one probe at a time")), Wait);
-        assert_eq!(b.next_step(hwnd), Wait);
-        b.reset();
-        assert_eq!(b.next_step(hwnd), Retry(1000));
-        assert_eq!(b.next_step(hwnd), Retry(2000));
-    }
-
-    #[test]
-    fn the_probe_is_armed_once_and_its_answer_starts_the_ladder_over() {
-        use RelayoutStep::{Probe, Retry, Wait};
-        let mut b = RelayoutBackoff::default();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        // Explorer has no taskbar window: `TaskbarCreated` covers it, nothing is sent or remembered.
-        assert_eq!(b.next_step(|| None), Wait);
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
-        assert_eq!(b.next_step(|| Some(7)), Wait);
-        // An answer that is not for the probe that is out changes nothing.
-        assert!(!b.answered(5));
-        assert_eq!(b.next_step(|| Some(7)), Wait);
-        // Explorer recovered: relayout, ladder reset.
-        assert!(b.answered(0));
-        assert!(!b.answered(0), "an answer counts once");
-        assert_eq!(b.next_step(|| None), Retry(1000));
-        // The probe was answered but the calls still fail: the ladder runs once more, then no second probe round.
-        for _ in 1..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| panic!("no second probe round")), Wait);
-        assert_eq!(b.next_step(|| Some(7)), Wait);
-        // A layout that went through (or a new explorer) allows one probe round again.
-        b.reset();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
-    }
-
-    #[test]
-    fn a_layout_that_went_through_forgets_a_probe_that_is_still_out() {
-        use RelayoutStep::{Probe, Retry};
-        let mut b = RelayoutBackoff::default();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
-        b.reset();
-        assert!(!b.answered(0), "its answer is ignored");
-        assert_eq!(b.next_step(|| None), Retry(1000));
-    }
-
-    #[test]
-    fn a_late_answer_of_a_probe_forgotten_by_a_reset_does_not_count_for_the_next_probe() {
-        use RelayoutStep::Probe;
-        let mut b = RelayoutBackoff::default();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
-        b.reset();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 1 }, "a new generation");
-        assert!(!b.answered(0), "the old probe's answer");
-        assert!(b.answered(1), "the new probe's own answer");
-    }
-
-    #[test]
-    fn a_new_explorer_forgets_the_probe_and_ignores_its_late_answer() {
-        use RelayoutStep::{Probe, Retry};
-        let mut b = RelayoutBackoff::default();
-        for _ in 0..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(7)), Probe { explorer: 7, generation: 0 });
-        b.restart();
-        assert!(!b.answered(0), "the old explorer's probe");
-        assert_eq!(b.next_step(|| None), Retry(1000));
-        for _ in 1..RELAYOUT_STEPS_MS.len() {
-            b.next_step(|| None);
-        }
-        assert_eq!(b.next_step(|| Some(9)), Probe { explorer: 9, generation: 1 });
-        // A failed send leaves no probe out: the next stall sends again.
-        b.probe_failed();
-        assert_eq!(b.next_step(|| Some(9)), Probe { explorer: 9, generation: 1 });
-    }
-
-    #[test]
-    fn after_one_bar_gets_no_answer_the_rest_of_the_pass_calls_nothing() {
-        let mut calls = Vec::new();
-        let mut stall = Stall::default();
-        for (i, answers) in [true, false, true, true].into_iter().enumerate() {
-            stall.run(|| {
-                calls.push(i);
-                !answers // explorer did not answer the second bar
-            });
-        }
-        assert_eq!(calls, [0, 1], "the third and fourth bar never call explorer");
-        assert!(stall.stalled());
-
-        let mut calls = 0;
-        let mut ok = Stall::default();
-        for _ in 0..3 {
-            ok.run(|| {
-                calls += 1;
-                false
-            });
-        }
-        assert_eq!((calls, ok.stalled()), (3, false));
-
-        // The first layout resumes a stall of an earlier step.
-        let mut calls = 0;
-        let mut resumed = Stall::new(true);
-        resumed.run(|| {
-            calls += 1;
-            false
-        });
-        assert_eq!((calls, resumed.stalled()), (0, true));
-    }
-
-    #[test]
-    fn a_bar_that_does_not_reserve_is_laid_out_even_when_the_pass_stalled() {
-        let mut calls = Vec::new();
-        let mut stall = Stall::default();
-        // (reserves, explorer answered)
-        for (i, (reserves, answers)) in [(true, false), (false, true), (true, true), (false, true)].into_iter().enumerate() {
-            stall.run_for(reserves, || {
-                calls.push(i);
-                !answers
-            });
-        }
-        assert_eq!(calls, [0, 1, 3], "the reserving bar after the stall waits; the overlay docks are drawn");
-        assert!(stall.stalled());
-
-        // A bar that does not reserve does not stall the others, and a resumed stall still lets it through.
-        let mut calls = 0;
-        let mut stall = Stall::new(true);
-        stall.run_for(false, || {
-            calls += 1;
-            false
-        });
-        assert_eq!((calls, stall.stalled()), (1, true));
-        let mut free = Stall::default();
-        free.run_for(false, || false);
-        free.run_for(true, || {
-            calls += 1;
-            false
-        });
-        assert_eq!((calls, free.stalled()), (2, false));
-    }
-
-    #[test]
-    fn an_answer_that_cannot_be_read_back_is_none() {
-        assert_eq!(rc_from_words(None), None);
-        let words = [0x28, 1, 2, 1, 0xffff_f600, 0, 0, 28, 0, 0];
-        assert_eq!(rc_from_words(Some(&words)), Some(RECT { left: -2560, top: 0, right: 0, bottom: 28 }));
-    }
-
-    #[test]
-    fn the_work_area_loses_the_strip_when_the_call_reserved() {
-        let top = r(0, 0, 2560, 37);
-        assert!(strip_reserved(Edge::Top, top, r(0, 37, 2560, 1392)));
-        assert!(strip_reserved(Edge::Top, top, r(0, 85, 2560, 1392)), "another bar below it");
-        assert!(!strip_reserved(Edge::Top, top, r(0, 0, 2560, 1392)), "the work area starts at the monitor's top");
-        let dock = r(0, 1355, 2560, 1440);
-        assert!(strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1355)));
-        assert!(!strip_reserved(Edge::Bottom, dock, r(0, 0, 2560, 1440)));
-    }
-
-    #[test]
-    fn the_work_area_check_is_armed_once_and_taken_once() {
-        let mut check = WorkAreaCheck::new();
-        assert_eq!(check.take(), None, "nothing armed, nothing to read");
-        let first = r(0, 0, 2560, 28);
-        assert!(check.arm(Edge::Top, first), "the first direct SETPOS starts the timer");
-        assert!(!check.arm(Edge::Bottom, r(0, 1355, 2560, 1440)), "a later SETPOS does not arm it again");
-        assert_eq!(check.take(), Some((Edge::Top, first)), "the timer reads the first strip");
-        assert_eq!(check.take(), None, "the check runs once");
-        assert!(!check.arm(Edge::Top, first), "and is never armed again after it ran");
-    }
-
-    #[test]
-    fn s1b_rects_at_100_percent_with_the_taskbar_visible() {
-        // QUERYPOS answers (0,0,2560,1392) for the monitor rectangle (the 48 px taskbar is cut off the bottom).
-        let q = r(0, 0, 2560, 1392);
-        assert_eq!(cut(Edge::Top, q, 37), r(0, 0, 2560, 37));
-        assert_eq!(cut(Edge::Bottom, q, 85), r(0, 1307, 2560, 1392));
-    }
-
-    #[test]
-    fn the_guard_hides_the_taskbar_so_the_dock_strip_starts_at_the_monitor_edge() {
-        let q = r(0, 0, 2560, 1440);
-        assert_eq!(cut(Edge::Bottom, q, 85), r(0, 1355, 2560, 1440));
-    }
-
-    #[test]
-    fn the_secondary_monitor_keeps_its_negative_x() {
-        let q = r(-2560, 0, 0, 1392);
-        assert_eq!(cut(Edge::Top, q, 37), r(-2560, 0, 0, 37));
-        assert_eq!(cut(Edge::Bottom, q, 85), r(-2560, 1307, 0, 1392));
-    }
-
-    #[test]
-    fn a_thickness_larger_than_the_answer_is_clamped() {
-        assert_eq!(cut(Edge::Top, r(0, 0, 100, 20), 50), r(0, 0, 100, 20));
-        assert_eq!(cut(Edge::Bottom, r(0, 0, 100, 20), -5), r(0, 20, 100, 20));
-    }
-
-    #[test]
-    fn setpos_only_when_the_strip_changed() {
-        let s = r(0, 1307, 2560, 1392);
-        assert!(needs_setpos(None, s));
-        assert!(!needs_setpos(Some(s), s));
-        assert!(needs_setpos(Some(s), r(0, 1308, 2560, 1392)));
-    }
-
-    #[test]
-    fn a_setpos_that_did_not_reach_explorer_is_not_committed_and_is_sent_again() {
-        let s = r(0, 0, 2560, 37);
-        // Delivered: explorer answers TRUE.
-        assert_eq!(committed_after(None, s, 1), Some(s));
-        // Not delivered (0): still nothing committed, so the next layout needs SETPOS again.
-        let after = committed_after(None, s, 0);
-        assert_eq!(after, None);
-        assert!(needs_setpos(after, s));
-        // A failed move keeps the older strip (which is what explorer holds), and the new one is still due.
-        let old = r(0, 0, 2560, 30);
-        let kept = committed_after(Some(old), s, 0);
-        assert_eq!(kept, Some(old));
-        assert!(needs_setpos(kept, s));
-    }
-
-    #[test]
-    fn moving_the_dock_to_another_monitor_changes_the_strip_and_only_the_strip() {
-        // The dock moves from DISPLAY1 (0..2560) to DISPLAY2 (-2560..0): same registration, new QUERYPOS rect.
-        let on_1 = cut(Edge::Bottom, r(0, 0, 2560, 1392), 85);
-        let on_2 = cut(Edge::Bottom, r(-2560, 0, 0, 1392), 85);
-        assert!(needs_setpos(Some(on_1), on_2));
-        assert_eq!((on_2.top, on_2.bottom), (on_1.top, on_1.bottom));
-        // A top bar next to it is untouched: its strip does not depend on the bottom edge.
-        assert_eq!(cut(Edge::Top, r(0, 0, 2560, 1392), 37), cut(Edge::Top, r(0, 0, 2560, 1440), 37));
-    }
-}
+mod tests;

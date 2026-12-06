@@ -40,16 +40,18 @@ pub fn plan(keys: &[String]) -> Apply {
     for k in keys {
         match k.as_str() {
             "top_bar.enabled" | "dock.enabled" | "dock.monitor" | "monitors" => a.bars = true,
-            "top_bar.scale" | "dock.scale" | "top_bar.height_px" | "dock.height_px" | "dock.icon_px" | "dock.gap_px" | "dock.padding_px"
-            | "dock.bottom_gap_px" | "dock.space" => a.layout = true,
+            "top_bar.scale" | "dock.scale" | "top_bar.height_px" | "dock.height_px"
+            | "dock.icon_px" | "dock.gap_px" | "dock.padding_px" | "dock.bottom_gap_px"
+            | "dock.space" => a.layout = true,
             // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
-            "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label" | "dock.show_running" | "dock.start_button" => {
-                a.layout = true
-            }
+            "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label"
+            | "dock.show_running" | "dock.start_button" => a.layout = true,
             // The label's look: its size and gap change the room above the icons, so the dock lays out again.
-            "dock.label_weight" | "dock.label_px" | "dock.label_shadow" | "dock.label_style" | "dock.label_offset_px" => {
-                a.layout = true
-            }
+            "dock.label_weight"
+            | "dock.label_px"
+            | "dock.label_shadow"
+            | "dock.label_style"
+            | "dock.label_offset_px" => a.layout = true,
             // The glass strip behind the top bar: the piece appears or goes in the layout pass, its opacity is part of the
             // top bar's look.
             // Crossing 0 % adds or removes the piece, so the opacity needs the layout pass too.
@@ -84,7 +86,11 @@ impl SettingsWatch {
             log::warn!("settings folder {}: {e}; no settings watch", dir.display());
             return None;
         }
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call.
         let handle = unsafe {
             FindFirstChangeNotificationW(
@@ -96,7 +102,10 @@ impl SettingsWatch {
         match handle {
             Ok(h) => Some(Self { handle: h }),
             Err(e) => {
-                log::warn!("FindFirstChangeNotificationW({}): {e}; no settings watch", dir.display());
+                log::warn!(
+                    "FindFirstChangeNotificationW({}): {e}; no settings watch",
+                    dir.display()
+                );
                 None
             }
         }
@@ -120,7 +129,9 @@ impl SettingsWatch {
 
 /// `dbb_config::reload` of the settings file with its warnings and errors logged.
 pub fn reload(current: &mut Settings) -> Vec<String> {
-    let Some(path) = dbb_config::settings_path() else { return Vec::new() };
+    let Some(path) = dbb_config::settings_path() else {
+        return Vec::new();
+    };
     match dbb_config::reload(&path, current) {
         Ok(keys) => {
             if !keys.is_empty() {
@@ -137,7 +148,9 @@ pub fn reload(current: &mut Settings) -> Vec<String> {
 
 /// The settings at start: the file, or the defaults when it is missing or broken. Warnings are logged.
 pub fn load_initial() -> Settings {
-    let Some(path) = dbb_config::settings_path() else { return Settings::default() };
+    let Some(path) = dbb_config::settings_path() else {
+        return Settings::default();
+    };
     match dbb_config::load(&path) {
         Ok(p) => {
             for w in &p.warnings {
@@ -164,82 +177,4 @@ impl Drop for SettingsWatch {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dbb_config::{atomic_write, changed_keys, load};
-
-    fn keys(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn a_bar_switch_changes_the_bar_set_and_then_the_layout() {
-        for k in ["top_bar.enabled", "dock.enabled", "dock.monitor", "monitors"] {
-            let a = plan(&keys(&[k]));
-            assert!(a.bars && a.layout && !a.look, "{k}");
-        }
-    }
-
-    #[test]
-    fn sizes_relayout_and_glass_keys_restyle() {
-        for k in ["top_bar.scale", "dock.scale", "top_bar.height_px", "dock.height_px", "dock.icon_px", "dock.gap_px", "dock.padding_px", "dock.bottom_gap_px", "dock.space"] {
-            assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
-        }
-        assert_eq!(plan(&keys(&["glass.scheme", "glass.opacity"])), Apply { look: true, ..Apply::default() });
-    }
-
-    /// `glass.mode` is a `glass.*` key: switching it re-applies the look, and the app's look pass tells every bar whether
-    /// refraction is wanted (`App::sync_refraction`), so a toggle in the menu or the settings window takes effect live.
-    #[test]
-    fn switching_the_glass_mode_is_a_live_look_change() {
-        assert_eq!(plan(&keys(&["glass.mode"])), Apply { look: true, ..Apply::default() });
-        // And it is a key of the file: an edit of `glass.mode` becomes exactly that key.
-        let old = Settings::default();
-        let mut new = old.clone();
-        new.glass.mode = dbb_config::GlassMode::Refraction;
-        assert_eq!(changed_keys(&old, &new), keys(&["glass.mode"]));
-    }
-
-    #[test]
-    fn the_top_bar_background_places_its_glass_and_both_keys_restyle() {
-        assert_eq!(plan(&keys(&["top_bar.background"])), Apply { layout: true, look: true, ..Apply::default() });
-        assert_eq!(plan(&keys(&["top_bar.background_opacity"])), Apply { layout: true, look: true, ..Apply::default() });
-    }
-
-    #[test]
-    fn each_element_background_is_a_live_layout_change_and_no_look_change() {
-        for k in ["windows", "app", "clock", "tray", "volume", "network", "battery", "bell"] {
-            let key = format!("top_bar.item_background.{k}");
-            assert_eq!(plan(&keys(&[key.as_str()])), Apply { layout: true, ..Apply::default() }, "{key}");
-        }
-    }
-
-    #[test]
-    fn keys_nobody_reads_yet_and_an_empty_list_apply_nothing() {
-        assert!(!plan(&keys(&["clock.format", "start_at_signin"])).any());
-        assert!(!plan(&[]).any());
-    }
-
-    #[test]
-    fn the_dock_content_keys_relayout_the_dock() {
-        for k in [
-            "dock.pinned", "dock.hover_effect", "dock.magnification", "dock.label", "dock.show_running", "dock.start_button",
-            "dock.label_weight", "dock.label_px", "dock.label_shadow", "dock.label_style", "dock.label_offset_px",
-        ] {
-            assert_eq!(plan(&keys(&[k])), Apply { layout: true, ..Apply::default() }, "{k}");
-        }
-    }
-
-    /// The round trip W4a-1 promised: a file edit becomes changed keys, and the keys become an `Apply`.
-    #[test]
-    fn a_settings_file_edit_becomes_an_apply() {
-        let dir = std::env::temp_dir().join(format!("dbb-shell-settings-{}", std::process::id()));
-        let path = dir.join("settings.json");
-        atomic_write(&path, r#"{"dock": {"icon_px": 64}, "glass": {"scheme": "dark"}}"#).unwrap();
-        let old = Settings::default();
-        let new = load(&path).unwrap().settings;
-        let a = plan(&changed_keys(&old, &new));
-        assert_eq!(a, Apply { bars: false, layout: true, look: true });
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

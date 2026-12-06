@@ -16,7 +16,8 @@ use windows::{
         UI::{
             HiDpi::GetDpiForWindow,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText,
+                EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
+                InternalGetWindowText,
             },
         },
     },
@@ -164,7 +165,12 @@ pub fn window_process(h: isize) -> u32 {
 
 /// `h` never shows in the backdrop: it is in the explicit list, or (`skip_process`) it belongs to that process. Pure:
 /// `process_of` is asked only when a process is skipped.
-pub fn is_left_out(h: isize, own: &[isize], skip_process: Option<u32>, process_of: impl Fn(isize) -> u32) -> bool {
+pub fn is_left_out(
+    h: isize,
+    own: &[isize],
+    skip_process: Option<u32>,
+    process_of: impl Fn(isize) -> u32,
+) -> bool {
     own.contains(&h) || skip_process.is_some_and(|pid| process_of(h) == pid)
 }
 
@@ -231,78 +237,14 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
 /// below it.
 pub fn visible_region(region: Region) -> Rect {
     let clip = region.rect();
-    let (cx, cy) = (region.x + (region.w / 2) as i32, region.y + (region.h / 2) as i32);
+    let (cx, cy) = (
+        region.x + (region.w / 2) as i32,
+        region.y + (region.h / 2) as i32,
+    );
     monitor_at(cx, cy)
         .and_then(|m| clip.intersect(&Rect::of_monitor(&m)))
         .unwrap_or(clip)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rules<'a>(animating: &'a dyn Fn(isize) -> bool) -> Rules<'a> {
-        Rules { animating, occlusion_cull: true, shadows: true, include: None, skip_process: None }
-    }
-
-    #[test]
-    fn a_window_is_left_out_when_listed_or_when_its_process_is_skipped() {
-        let process_of = |h: isize| if h < 100 { 7 } else { 8 };
-        // Listed: left out whatever the process rule says.
-        assert!(is_left_out(5, &[5], None, process_of));
-        assert!(is_left_out(500, &[500], Some(7), process_of));
-        // Not listed, no process skipped: only the list counts (a bar's own list).
-        assert!(!is_left_out(6, &[5], None, process_of));
-        // A process skipped: every window of it, listed or not, made before or after the list was; others stay.
-        assert!(is_left_out(6, &[5], Some(7), process_of), "a window made after the list was");
-        assert!(!is_left_out(500, &[5], Some(7), process_of), "another program's window");
-        // A window that is gone has process 0: kept, nothing of ours.
-        assert!(!is_left_out(9, &[], Some(7), |_| 0));
-        // The process is asked only when one is skipped.
-        assert!(!is_left_out(9, &[], None, |_| panic!("not asked")));
-    }
-
-    #[test]
-    fn a_window_that_is_gone_has_no_process() {
-        assert_eq!(window_process(1), 0);
-    }
-
-    #[test]
-    fn the_desktop_has_windows() {
-        let all = top_level_windows();
-        assert!(!all.is_empty());
-        assert!(all.iter().all(|&h| h != 0));
-    }
-
-    #[test]
-    fn a_mirror_that_is_not_in_the_z_order_has_nothing_behind_it() {
-        let region = Region { x: 0, y: 0, w: 100, h: 50 };
-        let none = |_| false;
-        let found = behind(1, region, &[], &rules(&none));
-        assert!(found.entries.is_empty() && found.order.is_empty());
-    }
-
-    #[test]
-    fn a_window_that_is_gone_has_no_rect_and_the_default_margin() {
-        assert_eq!(window_rect(1), None);
-        assert_eq!(frame_bounds(1), None);
-        assert_eq!(window_margin(1, true), shadow_margin(96));
-        assert_eq!(window_margin(1, false), Margin::ZERO);
-        assert_eq!(window_dpi(1), 0);
-    }
-
-    #[test]
-    fn the_shadow_counts_as_part_of_the_window_only_when_asked() {
-        let rect = Rect { left: 100, top: 100, right: 200, bottom: 200 };
-        assert_eq!(reach(1, rect, false), rect);
-        assert_eq!(reach(1, rect, true), shadow_margin(96).grow(rect));
-    }
-
-    #[test]
-    fn the_visible_region_is_the_part_on_a_monitor() {
-        let region = Region { x: 10, y: 10, w: 100, h: 40 };
-        let visible = visible_region(region);
-        assert!(region.rect().covers(&visible));
-        assert!(visible.width() > 0 && visible.height() > 0);
-    }
-}
+mod tests;

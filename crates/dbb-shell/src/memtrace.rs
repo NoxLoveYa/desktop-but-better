@@ -7,15 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use dbb_glass::wgpu;
-use windows::Win32::{
-    System::{
-        Memory::{
-            GetProcessHeaps, HeapSummary, VirtualQuery, HEAP_SUMMARY, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE,
-            MEM_PRIVATE,
-        },
-        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
-        Threading::GetCurrentProcess,
+use windows::Win32::System::{
+    Memory::{
+        GetProcessHeaps, HeapSummary, VirtualQuery, HEAP_SUMMARY, MEMORY_BASIC_INFORMATION,
+        MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE,
     },
+    ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
+    Threading::GetCurrentProcess,
 };
 
 use crate::trace;
@@ -34,7 +32,10 @@ struct WindowGpu {
     image_bytes: usize,
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { device: None, windows: BTreeMap::new() });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    device: None,
+    windows: BTreeMap::new(),
+});
 
 /// The shared device exists (or was replaced).
 pub fn note_device(device: &wgpu::Device) {
@@ -88,11 +89,18 @@ pub fn report(why: &str) {
 }
 
 fn process(why: &str) {
-    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    let mut c = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
     // SAFETY: the pseudo handle of this process and a live, correctly sized struct (its first field is the plain
     // counters struct, which is what the call's pointer type says).
     let ok = unsafe {
-        GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb)
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(),
+            c.cb,
+        )
     }
     .is_ok();
     if !ok {
@@ -115,7 +123,13 @@ fn process(why: &str) {
     loop {
         let mut m = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a plain query of our own address space into a live struct.
-        let n = unsafe { VirtualQuery(Some(addr as *const _), &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let n = unsafe {
+            VirtualQuery(
+                Some(addr as *const _),
+                &mut m,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
         if n == 0 {
             break;
         }
@@ -143,19 +157,38 @@ fn process(why: &str) {
     let n = (unsafe { GetProcessHeaps(&mut handles) } as usize).min(handles.len());
     let mut heaps = Vec::new();
     for h in &handles[..n] {
-        let mut s = HEAP_SUMMARY { cb: size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+        let mut s = HEAP_SUMMARY {
+            cb: size_of::<HEAP_SUMMARY>() as u32,
+            ..Default::default()
+        };
         // SAFETY: a heap handle just listed, and a live struct with `cb` set.
         if unsafe { HeapSummary(*h, 0, &mut s) }.as_bool() {
             heaps.push((s.cbCommitted as u64, s.cbAllocated as u64));
         }
     }
     heaps.sort_by_key(|h| std::cmp::Reverse(h.0));
-    let heap_list = heaps.iter().take(4).map(|(c, a)| format!("{} (used {})", mb(*c), mb(*a))).collect::<Vec<_>>().join(", ");
-    log::info!("trace mem {why}: {} heaps, committed/used: {heap_list}", heaps.len());
+    let heap_list = heaps
+        .iter()
+        .take(4)
+        .map(|(c, a)| format!("{} (used {})", mb(*c), mb(*a)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    log::info!(
+        "trace mem {why}: {} heaps, committed/used: {heap_list}",
+        heaps.len()
+    );
 
-    let mut big: Vec<_> = groups.into_iter().filter(|(_, (commit, _))| *commit >= 4 << 20).collect();
+    let mut big: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, (commit, _))| *commit >= 4 << 20)
+        .collect();
     big.sort_by_key(|(_, (commit, _))| std::cmp::Reverse(*commit));
-    let list = big.iter().take(12).map(|(base, (commit, _))| format!("{}@{base:#x}", mb(*commit))).collect::<Vec<_>>().join(" ");
+    let list = big
+        .iter()
+        .take(12)
+        .map(|(base, (commit, _))| format!("{}@{base:#x}", mb(*commit)))
+        .collect::<Vec<_>>()
+        .join(" ");
     let small = private - big.iter().map(|(_, (commit, _))| commit).sum::<u64>();
     log::info!(
         "trace mem {why}: committed private {} image {} mapped {}; private regions >= 4 MB: {list}; the rest {}",
@@ -189,10 +222,20 @@ fn gpu(why: &str) {
     );
     match device.generate_allocator_report() {
         Some(rep) => {
-            let blocks = rep.blocks.iter().map(|b| mb(b.size)).collect::<Vec<_>>().join(" ");
+            let blocks = rep
+                .blocks
+                .iter()
+                .map(|b| mb(b.size))
+                .collect::<Vec<_>>()
+                .join(" ");
             let mut top: Vec<_> = rep.allocations.iter().collect();
             top.sort_by_key(|a| std::cmp::Reverse(a.size));
-            let top = top.iter().take(6).map(|a| format!("{} {}", a.name, mb(a.size))).collect::<Vec<_>>().join(", ");
+            let top = top
+                .iter()
+                .take(6)
+                .map(|a| format!("{} {}", a.name, mb(a.size)))
+                .collect::<Vec<_>>()
+                .join(", ");
             log::info!(
                 "trace mem {why}: wgpu allocator: allocated {} of reserved {} in {} blocks [{blocks}]; {} allocations, biggest: {top}",
                 mb(rep.total_allocated_bytes),

@@ -16,7 +16,9 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
-        System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED},
+        System::Com::{
+            CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED,
+        },
         UI::{
             Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
             WindowsAndMessaging::{PostMessageW, WM_APP},
@@ -46,7 +48,11 @@ struct Shared {
     running: bool,
 }
 
-static SHARED: Mutex<Shared> = Mutex::new(Shared { queue: VecDeque::new(), ready: Vec::new(), running: false });
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    queue: VecDeque::new(),
+    ready: Vec::new(),
+    running: false,
+});
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
@@ -67,7 +73,10 @@ impl Names {
         if let Some(n) = self.cache.get(id) {
             return n.clone();
         }
-        let plain = fallback(id, identity::image_path(identity::process_id(HWND(hwnd as *mut c_void))).as_deref());
+        let plain = fallback(
+            id,
+            identity::image_path(identity::process_id(HWND(hwnd as *mut c_void))).as_deref(),
+        );
         if self.asked.insert(id.clone()) && !ask(id, hwnd) {
             // Turned away: asked again at the next front change.
             self.asked.remove(id);
@@ -104,7 +113,10 @@ fn ask(id: &AppId, hwnd: Hwnd) -> bool {
         !std::mem::replace(&mut s.running, true)
     };
     if start {
-        if let Err(e) = std::thread::Builder::new().name("dbb-names".into()).spawn(worker) {
+        if let Err(e) = std::thread::Builder::new()
+            .name("dbb-names".into())
+            .spawn(worker)
+        {
             log::warn!("app names worker: {e}");
             let mut s = shared();
             s.running = false;
@@ -137,7 +149,14 @@ fn worker() {
         let app = crate::msgs::app_hwnd();
         if app != 0 {
             // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-            let _ = unsafe { PostMessageW(Some(HWND(app as *mut c_void)), WM_APP_NAMES, WPARAM(0), LPARAM(0)) };
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(app as *mut c_void)),
+                    WM_APP_NAMES,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
         }
     }
     if com {
@@ -148,11 +167,18 @@ fn worker() {
 
 fn resolve(id: &AppId, hwnd: Hwnd) -> String {
     let h = HWND(hwnd as *mut c_void);
-    if let Some(name) = identity::window_aumid(h).and_then(|a| apps_folder_name(&a)).and_then(|n| clean(&n)) {
+    if let Some(name) = identity::window_aumid(h)
+        .and_then(|a| apps_folder_name(&a))
+        .and_then(|n| clean(&n))
+    {
         return name;
     }
     let path = identity::image_path(identity::process_id(h));
-    if let Some(name) = path.as_deref().and_then(file_description).and_then(|n| clean(&n)) {
+    if let Some(name) = path
+        .as_deref()
+        .and_then(file_description)
+        .and_then(|n| clean(&n))
+    {
         return name;
     }
     fallback(id, path.as_deref())
@@ -178,7 +204,8 @@ pub(crate) fn apps_folder_name(aumid: &str) -> Option<String> {
     let path = wide(&format!("shell:AppsFolder\\{aumid}"));
     // SAFETY: `path` lives through the call; the string the call returns is freed once, after it is copied.
     unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None::<&IBindCtx>).ok()?;
+        let item: IShellItem =
+            SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None::<&IBindCtx>).ok()?;
         let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
         let s = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const c_void));
@@ -191,7 +218,10 @@ pub(crate) fn apps_folder_name(aumid: &str) -> Option<String> {
 /// # Safety
 /// `p` must point to `n` readable units.
 unsafe fn read_units(p: *const u16, n: usize) -> String {
-    let units: Vec<u16> = (0..n).map(|i| unsafe { p.add(i).read_unaligned() }).take_while(|&c| c != 0).collect();
+    let units: Vec<u16> = (0..n)
+        .map(|i| unsafe { p.add(i).read_unaligned() })
+        .take_while(|&c| c != 0)
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -212,7 +242,15 @@ fn file_description(path: &str) -> Option<String> {
         let mut tables: Vec<(u16, u16)> = Vec::new();
         let (mut p, mut len) = (std::ptr::null_mut::<c_void>(), 0u32);
         let translation = wide("\\VarFileInfo\\Translation");
-        if VerQueryValueW(data.as_ptr().cast(), PCWSTR(translation.as_ptr()), &mut p, &mut len).as_bool() && !p.is_null() {
+        if VerQueryValueW(
+            data.as_ptr().cast(),
+            PCWSTR(translation.as_ptr()),
+            &mut p,
+            &mut len,
+        )
+        .as_bool()
+            && !p.is_null()
+        {
             for pair in 0..(len as usize / 4) {
                 let at = p.cast::<u16>().add(pair * 2);
                 tables.push((at.read_unaligned(), at.add(1).read_unaligned()));
@@ -221,9 +259,15 @@ fn file_description(path: &str) -> Option<String> {
         // The usual English tables when the resource names none (or none has the string).
         tables.extend([(0x0409, 0x04b0), (0x0409, 0x04e4)]);
         for (lang, codepage) in tables {
-            let sub = wide(&format!("\\StringFileInfo\\{lang:04x}{codepage:04x}\\FileDescription"));
+            let sub = wide(&format!(
+                "\\StringFileInfo\\{lang:04x}{codepage:04x}\\FileDescription"
+            ));
             let (mut p, mut len) = (std::ptr::null_mut::<c_void>(), 0u32);
-            if VerQueryValueW(data.as_ptr().cast(), PCWSTR(sub.as_ptr()), &mut p, &mut len).as_bool() && !p.is_null() && len > 1 {
+            if VerQueryValueW(data.as_ptr().cast(), PCWSTR(sub.as_ptr()), &mut p, &mut len)
+                .as_bool()
+                && !p.is_null()
+                && len > 1
+            {
                 if let Some(s) = clean(&read_units(p.cast::<u16>(), len as usize)) {
                     return Some(s);
                 }
@@ -238,13 +282,23 @@ fn file_description(path: &str) -> Option<String> {
 pub fn fallback(id: &AppId, image: Option<&str>) -> String {
     let from_path = |p: &str| {
         let file = p.rsplit(['\\', '/']).next().unwrap_or(p);
-        let stem = file.rsplit_once('.').map_or(file, |(stem, ext)| if ext.eq_ignore_ascii_case("exe") { stem } else { file });
+        let stem = file.rsplit_once('.').map_or(file, |(stem, ext)| {
+            if ext.eq_ignore_ascii_case("exe") {
+                stem
+            } else {
+                file
+            }
+        });
         stem.to_string()
     };
     let raw = match (image, id) {
         (Some(p), _) => from_path(p),
         (None, AppId::Path(p)) => from_path(p),
-        (None, AppId::Aumid(a)) => a.rsplit(['.', '!', '_']).find(|s| !s.is_empty()).unwrap_or(a).to_string(),
+        (None, AppId::Aumid(a)) => a
+            .rsplit(['.', '!', '_'])
+            .find(|s| !s.is_empty())
+            .unwrap_or(a)
+            .to_string(),
         (None, AppId::Process(_)) => String::new(),
     };
     let mut chars = raw.chars();
@@ -255,73 +309,4 @@ pub fn fallback(id: &AppId, image: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_fallback_is_the_image_name_without_exe() {
-        let id = AppId::Path("c:\\windows\\notepad.exe".into());
-        assert_eq!(fallback(&id, Some("C:\\Windows\\notepad.exe")), "Notepad");
-        assert_eq!(fallback(&id, None), "Notepad");
-        assert_eq!(fallback(&AppId::Process(4), Some("C:\\x\\my.tool.EXE")), "My.tool");
-        assert_eq!(fallback(&AppId::Process(4), Some("C:\\x\\README")), "README");
-    }
-
-    #[test]
-    fn the_fallback_of_an_aumid_is_its_last_part() {
-        assert_eq!(fallback(&AppId::Aumid("microsoft.windows.explorer".into()), None), "Explorer");
-        assert_eq!(fallback(&AppId::Aumid("microsoft.windowscalculator_8wekyb3d8bbwe!app".into()), None), "App");
-        assert_eq!(fallback(&AppId::Aumid("solo".into()), None), "Solo");
-    }
-
-    #[test]
-    fn an_unknown_process_is_just_app() {
-        assert_eq!(fallback(&AppId::Process(9), None), "App");
-    }
-
-    #[test]
-    fn an_empty_aumid_has_no_name() {
-        assert_eq!(apps_folder_name(""), None);
-        assert_eq!(apps_folder_name("  "), None);
-    }
-
-    #[test]
-    fn names_are_trimmed_and_blank_ones_dropped() {
-        assert_eq!(clean("  Notepad \r\n").as_deref(), Some("Notepad"));
-        assert_eq!(clean("   "), None);
-    }
-
-    #[test]
-    fn a_system_image_has_a_file_description() {
-        let d = file_description("C:\\Windows\\System32\\notepad.exe").expect("notepad has a version resource");
-        assert!(!d.is_empty());
-    }
-
-    #[test]
-    fn our_own_image_carries_its_file_description() {
-        // `build.rs` embeds the version resource; Windows' own parser must read it back.
-        let exe = std::env::current_exe().expect("the test executable");
-        assert_eq!(file_description(&exe.to_string_lossy()).as_deref(), Some("dbb shell"));
-    }
-
-    #[test]
-    fn a_missing_image_has_none_and_the_name_falls_back_once() {
-        assert!(file_description("C:\\no\\such\\file.exe").is_none());
-        let mut names = Names::default();
-        let id = AppId::Path("c:\\no\\such\\tool.exe".into());
-        // The first ask answers at once with the plain name and leaves the resolving to the worker.
-        assert_eq!(names.name(&id, 1), "Tool");
-        assert!(names.cache.is_empty() && names.asked.contains(&id), "not cached before the worker answers");
-        // Asked again before the answer: still one request.
-        assert_eq!(names.name(&id, 1), "Tool");
-        let started = std::time::Instant::now();
-        while !names.take_ready() {
-            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the worker never answered");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!((names.cache.get(&id).map(String::as_str), names.asked.len()), (Some("Tool"), 0));
-        assert_eq!(names.name(&id, 1), "Tool");
-        assert!(!names.take_ready(), "nothing more to take");
-    }
-
-}
+mod tests;

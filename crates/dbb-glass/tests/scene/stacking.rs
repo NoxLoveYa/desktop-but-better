@@ -61,16 +61,25 @@ fn a_glass_that_reads_the_backdrop_is_not_dependent_and_costs_no_extra_pass() {
     scene.insert(0, ItemKind::Glass(g1));
     let upper = scene.insert(1, ItemKind::Glass(g2));
     ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
-    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (1, 6));
+    assert_eq!(
+        (scene.stats().dependent_glass, scene.stats().passes),
+        (1, 6)
+    );
 
     scene.set_reads_backdrop(upper, true);
     ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
     // Two independent blurs (two passes each) and one target pass.
-    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (0, 5));
+    assert_eq!(
+        (scene.stats().dependent_glass, scene.stats().passes),
+        (0, 5)
+    );
 
     scene.set_reads_backdrop(upper, false);
     ctx.draw_composite(&mut scene, &ctx.backdrop, &target);
-    assert_eq!((scene.stats().dependent_glass, scene.stats().passes), (1, 6));
+    assert_eq!(
+        (scene.stats().dependent_glass, scene.stats().passes),
+        (1, 6)
+    );
     ctx.no_errors();
 }
 

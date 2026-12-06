@@ -72,13 +72,17 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::Gdi::ClientToScreen,
         UI::{
-            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_CANCEL, TME_LEAVE, TRACKMOUSEEVENT},
+            Input::KeyboardAndMouse::{
+                GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_CANCEL, TME_LEAVE,
+                TRACKMOUSEEVENT,
+            },
             WindowsAndMessaging::{
-                DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, KillTimer,
-                SetForegroundWindow, SetTimer, GWL_EXSTYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
-                WM_TIMER, WS_EX_NOACTIVATE,
+                DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow,
+                IsWindowVisible, KillTimer, SetForegroundWindow, SetTimer, GWL_EXSTYLE,
+                WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+                WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE,
             },
         },
     },
@@ -109,14 +113,29 @@ pub struct Context<'a> {
 /// An input event for the content. Positions are screen pixels (virtual desktop).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    MouseMove { x: i32, y: i32 },
+    MouseMove {
+        x: i32,
+        y: i32,
+    },
     /// A button went down on the glass (a press outside the glass dismisses the popup before the content sees it).
     /// `primary`: the left button.
-    MouseDown { x: i32, y: i32, primary: bool },
-    MouseUp { x: i32, y: i32, primary: bool },
+    MouseDown {
+        x: i32,
+        y: i32,
+        primary: bool,
+    },
+    MouseUp {
+        x: i32,
+        y: i32,
+        primary: bool,
+    },
     /// The wheel turned with the pointer at (`x`, `y`): `delta` in wheel units (120 per notch, positive away from the
     /// user).
-    Wheel { x: i32, y: i32, delta: i32 },
+    Wheel {
+        x: i32,
+        y: i32,
+        delta: i32,
+    },
     /// A key went down: the virtual-key code (`VK_*`).
     Key(u32),
     /// A character was typed (not control characters).
@@ -148,7 +167,11 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub const IDLE: Reply = Reply { redraw: false, close: false, timer: TimerRequest::Keep };
+    pub const IDLE: Reply = Reply {
+        redraw: false,
+        close: false,
+        timer: TimerRequest::Keep,
+    };
 }
 
 /// One window of a popup: the glass rectangle in screen pixels, its corner radius and the transparent film around it
@@ -173,7 +196,12 @@ impl Plan {
 
     /// The glass in window pixels.
     pub fn glass_in_window(&self) -> RectF {
-        RectF { x: self.margin as f32, y: self.margin as f32, w: self.glass.width() as f32, h: self.glass.height() as f32 }
+        RectF {
+            x: self.margin as f32,
+            y: self.margin as f32,
+            w: self.glass.width() as f32,
+            h: self.glass.height() as f32,
+        }
     }
 }
 
@@ -413,15 +441,28 @@ pub fn open(ctx: &Context<'_>, content: Box<dyn Content>) -> Result<(), String> 
 
 /// Opens `content` already pinned: shown where it is, never activated. Nothing happens when its widget is pinned already.
 /// `fullscreen`: the devices with a fullscreen app (as in [`sync_pinned`]): on one of them it starts hidden.
-pub fn open_pinned(ctx: &Context<'_>, content: Box<dyn Content>, fullscreen: &[String]) -> Result<(), String> {
+pub fn open_pinned(
+    ctx: &Context<'_>,
+    content: Box<dyn Content>,
+    fullscreen: &[String],
+) -> Result<(), String> {
     if let Some(id) = content.pin_id() {
         // Before any window is made.
-        if HOSTS.try_with(|h| h.try_borrow().is_ok_and(|h| h.has_pinned(id))).unwrap_or(false) {
+        if HOSTS
+            .try_with(|h| h.try_borrow().is_ok_and(|h| h.has_pinned(id)))
+            .unwrap_or(false)
+        {
             return Ok(());
         }
     }
     held(|| {
-        let host = Host::build(ctx, content, None, Mode::Pinned { engaged: false }, fullscreen)?;
+        let host = Host::build(
+            ctx,
+            content,
+            None,
+            Mode::Pinned { engaged: false },
+            fullscreen,
+        )?;
         if let Some(duplicate) = HOSTS.with(|h| h.borrow_mut().add_pinned(host)) {
             duplicate.close(CloseReason::Dismissed);
         }
@@ -446,7 +487,13 @@ pub fn dismiss_all() {
 
 /// Releases every parked window (their sources stop, on threads of their own).
 fn clear_pool() {
-    let gone = POOL.try_with(|p| p.try_borrow_mut().map(|mut p| p.drain()).unwrap_or_default()).unwrap_or_default();
+    let gone = POOL
+        .try_with(|p| {
+            p.try_borrow_mut()
+                .map(|mut p| p.drain())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     release(gone);
 }
 
@@ -454,7 +501,13 @@ fn clear_pool() {
 /// [`backdrop_deadline`]).
 fn sweep_pool() {
     let now = Instant::now();
-    let gone = POOL.try_with(|p| p.try_borrow_mut().map(|mut p| p.expire(now)).unwrap_or_default()).unwrap_or_default();
+    let gone = POOL
+        .try_with(|p| {
+            p.try_borrow_mut()
+                .map(|mut p| p.expire(now))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
     release(gone);
 }
 
@@ -470,7 +523,10 @@ fn release(windows: Vec<GlassWindow>) {
 /// Closes the pinned popup of widget `id`, if there is one (asking for a pinned widget again closes it). `true` when
 /// one was closed.
 pub fn close_pinned(id: &str) -> bool {
-    let host = HOSTS.try_with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.take_pinned(id))).ok().flatten();
+    let host = HOSTS
+        .try_with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.take_pinned(id)))
+        .ok()
+        .flatten();
     match host {
         Some(host) => {
             held(|| host.close(CloseReason::Dismissed));
@@ -482,7 +538,13 @@ pub fn close_pinned(id: &str) -> bool {
 
 /// The widgets that are pinned now.
 pub fn pinned_ids() -> Vec<&'static str> {
-    HOSTS.try_with(|h| h.try_borrow().map(|h| h.pinned.iter().filter_map(|p| p.content.pin_id()).collect()).unwrap_or_default()).unwrap_or_default()
+    HOSTS
+        .try_with(|h| {
+            h.try_borrow()
+                .map(|h| h.pinned.iter().filter_map(|p| p.content.pin_id()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
 }
 
 /// The monitors changed or a fullscreen app came or went. `present`: the devices that exist now; `fullscreen`: the ones
@@ -494,7 +556,9 @@ pub fn sync_pinned(present: &[String], fullscreen: &[String]) {
     held(|| {
         let gone: Vec<Host> = HOSTS
             .try_with(|h| {
-                let Ok(mut hosts) = h.try_borrow_mut() else { return Vec::new() };
+                let Ok(mut hosts) = h.try_borrow_mut() else {
+                    return Vec::new();
+                };
                 let mut gone = Vec::new();
                 let mut i = 0;
                 while i < hosts.pinned.len() {
@@ -597,11 +661,19 @@ pub fn backdrop_deadline() -> Option<Instant> {
     let open = HOSTS
         .try_with(|h| {
             let hosts = h.try_borrow().ok()?;
-            hosts.active.iter().chain(hosts.pinned.iter()).filter_map(Host::backdrop_deadline).min()
+            hosts
+                .active
+                .iter()
+                .chain(hosts.pinned.iter())
+                .filter_map(Host::backdrop_deadline)
+                .min()
         })
         .ok()
         .flatten();
-    let parked = POOL.try_with(|p| p.try_borrow().ok().and_then(|p| p.deadline())).ok().flatten();
+    let parked = POOL
+        .try_with(|p| p.try_borrow().ok().and_then(|p| p.deadline()))
+        .ok()
+        .flatten();
     [open, parked].into_iter().flatten().min()
 }
 
@@ -637,7 +709,15 @@ fn pinned_previous(foreground: isize) -> Option<isize> {
         return None;
     }
     HOSTS
-        .try_with(|h| h.try_borrow().ok()?.pinned.iter().find(|p| p.owns(foreground)).map(|p| p.previous).filter(|p| *p != 0))
+        .try_with(|h| {
+            h.try_borrow()
+                .ok()?
+                .pinned
+                .iter()
+                .find(|p| p.owns(foreground))
+                .map(|p| p.previous)
+                .filter(|p| *p != 0)
+        })
         .ok()
         .flatten()
 }
@@ -666,7 +746,10 @@ fn restore_foreground(window: isize) {
     let prev = hwnd(window);
     // SAFETY: plain calls with a handle by value; a stale handle fails.
     unsafe {
-        if IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() && !IsIconic(prev).as_bool() {
+        if IsWindow(Some(prev)).as_bool()
+            && IsWindowVisible(prev).as_bool()
+            && !IsIconic(prev).as_bool()
+        {
             let _ = SetForegroundWindow(prev);
         }
     }
@@ -676,12 +759,20 @@ fn restore_foreground(window: isize) {
 /// menus ask whether something holds the foreground.
 pub fn is_open() -> bool {
     // An error means the thread-local is being destroyed (the host's windows send messages while it drops): no popup.
-    HOSTS.try_with(|h| h.try_borrow().map_or(true, |hosts| hosts.active.is_some())).unwrap_or(false)
+    HOSTS
+        .try_with(|h| h.try_borrow().map_or(true, |hosts| hosts.active.is_some()))
+        .unwrap_or(false)
 }
 
 /// A popup is open, active or pinned (or being handled right now).
 pub fn any_open() -> bool {
-    HOSTS.try_with(|h| h.try_borrow().map_or(true, |hosts| hosts.active.is_some() || !hosts.pinned.is_empty())).unwrap_or(false)
+    HOSTS
+        .try_with(|h| {
+            h.try_borrow().map_or(true, |hosts| {
+                hosts.active.is_some() || !hosts.pinned.is_empty()
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn dispatch(raw: Raw) {
@@ -690,7 +781,10 @@ fn dispatch(raw: Raw) {
 
 fn dispatch_from(win: isize, raw: Raw) {
     // The queue is gone during thread-local destruction: the message has nobody to handle it.
-    if QUEUE.try_with(|q| q.borrow_mut().push_back(Msg { win, raw })).is_err() {
+    if QUEUE
+        .try_with(|q| q.borrow_mut().push_back(Msg { win, raw }))
+        .is_err()
+    {
         return;
     }
     pump();
@@ -702,10 +796,16 @@ fn pump() {
     if PUMPING.replace(true) {
         return;
     }
-    while let Some(msg) = QUEUE.try_with(|q| q.borrow_mut().pop_front()).ok().flatten() {
+    while let Some(msg) = QUEUE
+        .try_with(|q| q.borrow_mut().pop_front())
+        .ok()
+        .flatten()
+    {
         let closed = HOSTS.try_with(|h| {
             // The host list is borrowed by whoever called us: the message waits for the next pump, in its place.
-            let Ok(mut hosts) = h.try_borrow_mut() else { return None };
+            let Ok(mut hosts) = h.try_borrow_mut() else {
+                return None;
+            };
             Some(step(&mut hosts, msg, &foreground_now))
         });
         let closed = match closed {
@@ -726,12 +826,18 @@ fn pump() {
 
 /// Gives `msg` to the popups it is for (the one window's, or every popup's) and applies what they ask the list for. The
 /// popups that are over are returned, out of the list, to be closed outside the borrow.
-fn step(hosts: &mut Hosts<Host>, msg: Msg, foreground: &dyn Fn() -> isize) -> Vec<(Host, CloseReason)> {
+fn step(
+    hosts: &mut Hosts<Host>,
+    msg: Msg,
+    foreground: &dyn Fn() -> isize,
+) -> Vec<(Host, CloseReason)> {
     let mut closed = Vec::new();
     let for_it = |host: &Host| msg.win == 0 || host.owns(msg.win);
     // A press that makes a pinned popup take the foreground: the window to go back to is the user's, resolved through the
     // list before anything is activated (the foreground may be another pinned popup that is about to let it go).
-    let user_window = if matches!(msg.raw, Raw::Event(Event::MouseDown { .. })) && hosts.pinned.iter().any(&for_it) {
+    let user_window = if matches!(msg.raw, Raw::Event(Event::MouseDown { .. }))
+        && hosts.pinned.iter().any(&for_it)
+    {
         hosts.user_window(foreground()).unwrap_or(0)
     } else {
         0
@@ -757,7 +863,11 @@ fn step(hosts: &mut Hosts<Host>, msg: Msg, foreground: &dyn Fn() -> isize) -> Ve
             Outcome::Close(reason) => closed.push((hosts.pinned.remove(i), reason)),
             Outcome::Unpin => {
                 hosts.pinned[i].unpin(user_window);
-                closed.extend(hosts.unpin(i).map(|displaced| (displaced, CloseReason::Dismissed)));
+                closed.extend(
+                    hosts
+                        .unpin(i)
+                        .map(|displaced| (displaced, CloseReason::Dismissed)),
+                );
             }
             Outcome::Stay | Outcome::Pin => {}
         }
@@ -786,11 +896,16 @@ impl Host {
         fullscreen: &[String],
     ) -> Result<Self, String> {
         let plans = content.plan();
-        let first = plans.first().ok_or("popup: the content has no window")?.outer();
+        let first = plans
+            .first()
+            .ok_or("popup: the content has no window")?
+            .outer();
         let n = content.max_levels().max(plans.len()).max(1);
         let active = !mode.is_pinned();
         // The window of each level, in buckets (`pool`): a level that is not planned yet has the first one's size.
-        let wanted: Vec<Rect> = (0..n).map(|i| pool::bucketed(plans.get(i).map_or(first, Plan::outer))).collect();
+        let wanted: Vec<Rect> = (0..n)
+            .map(|i| pool::bucketed(plans.get(i).map_or(first, Plan::outer)))
+            .collect();
         let sizes: Vec<(i32, i32)> = wanted.iter().map(|r| pool::size_of(*r)).collect();
         // Windows of closed popups first: each has a source whose session is already paid for.
         let mut parked = take_parked(&sizes, Self::device_of(&plans).as_deref());
@@ -805,26 +920,49 @@ impl Host {
                     window.set_activatable(activatable);
                     // A window that is a little larger than the popup needs keeps its size (no new session).
                     let have = pool::size_of(window.rect());
-                    floors.push(if pool::fits(have, sizes[i]) { have } else { (0, 0) });
+                    floors.push(if pool::fits(have, sizes[i]) {
+                        have
+                    } else {
+                        (0, 0)
+                    });
                     Ok(window)
                 }
                 None => {
                     floors.push((0, 0));
-                    GlassWindow::new_popup(ctx.host, &PopupSpec { input_class: CLASS_INPUT, input_proc, activatable }, *rect)
+                    GlassWindow::new_popup(
+                        ctx.host,
+                        &PopupSpec {
+                            input_class: CLASS_INPUT,
+                            input_proc,
+                            activatable,
+                        },
+                        *rect,
+                    )
                 }
             };
             match window {
                 Ok(window) => windows.push(window),
                 Err(e) => {
                     // What was taken waits for the next popup instead of being lost.
-                    park_windows(windows.into_iter().chain(parked.into_iter().flatten()).collect(), &|_| false, None);
+                    park_windows(
+                        windows
+                            .into_iter()
+                            .chain(parked.into_iter().flatten())
+                            .collect(),
+                        &|_| false,
+                        None,
+                    );
                     return Err(e);
                 }
             }
         }
         // The window the previous popup left to return to (its pick opened this one), else the foreground now. A pinned
         // popup takes nothing, so has nothing to return.
-        let previous = if active { handover.unwrap_or_else(foreground_now) } else { 0 };
+        let previous = if active {
+            handover.unwrap_or_else(foreground_now)
+        } else {
+            0
+        };
         let mut host = Host {
             content,
             visible: vec![false; n],
@@ -839,7 +977,8 @@ impl Host {
             hidden: false,
             tracking: false,
         };
-        host.hidden = mode.is_pinned() && Host::device_of(&plans).is_some_and(|d| fullscreen.contains(&d));
+        host.hidden =
+            mode.is_pinned() && Host::device_of(&plans).is_some_and(|d| fullscreen.contains(&d));
         host.sync(plans);
         let timer = host.content.opened();
         host.apply_timer(timer);
@@ -871,7 +1010,11 @@ impl Host {
 
     /// One of the popup's windows is `window` (an input window or a visible one).
     fn owns(&self, window: isize) -> bool {
-        window != 0 && self.windows.iter().any(|w| w.hwnd() == window || w.input_hwnd() == window)
+        window != 0
+            && self
+                .windows
+                .iter()
+                .any(|w| w.hwnd() == window || w.input_hwnd() == window)
     }
 
     /// The monitor (`\\.\DISPLAY1`) the popup is on, by the middle of its first glass. `None`: on no monitor.
@@ -881,7 +1024,10 @@ impl Host {
 
     fn device_of(plans: &[Plan]) -> Option<String> {
         let glass = plans.first()?.glass;
-        screen::device_at((glass.left + glass.right) / 2, (glass.top + glass.bottom) / 2)
+        screen::device_at(
+            (glass.left + glass.right) / 2,
+            (glass.top + glass.bottom) / 2,
+        )
     }
 
     /// A pinned popup goes off the screen (a fullscreen app on its monitor) or comes back.
@@ -912,7 +1058,13 @@ impl Host {
         self.windows[0].set_activatable(false);
         // SAFETY: a plain call.
         let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if pin::should_restore(self.previous, false, false, self.foreground_is_ours(), nobody_in_front) {
+        if pin::should_restore(
+            self.previous,
+            false,
+            false,
+            self.foreground_is_ours(),
+            nobody_in_front,
+        ) {
             restore_foreground(self.previous);
         }
         self.previous = 0;
@@ -999,7 +1151,11 @@ impl Host {
             let outer = pool::bucketed(plan.outer());
             let size = pool::window_size(pool::size_of(outer), self.floors[i]);
             self.floors[i] = size;
-            let outer = Rect { right: outer.left + size.0, bottom: outer.top + size.1, ..outer };
+            let outer = Rect {
+                right: outer.left + size.0,
+                bottom: outer.top + size.1,
+                ..outer
+            };
             let moved = self.plans.get(i) != Some(plan);
             let window = &mut self.windows[i];
             window.set_look(self.look);
@@ -1011,7 +1167,12 @@ impl Host {
             if moved {
                 feed(window, plan.glass);
             }
-            let spans = rounded_spans(plan.glass.width(), plan.glass.height(), plan.radius, plan.margin);
+            let spans = rounded_spans(
+                plan.glass.width(),
+                plan.glass.height(),
+                plan.radius,
+                plan.margin,
+            );
             if let Err(e) = window.set_input(&spans) {
                 log::warn!("popup: set_input: {e}");
             }
@@ -1076,18 +1237,27 @@ impl Host {
 
     /// The earliest deadline of the refraction of this popup's windows.
     fn backdrop_deadline(&self) -> Option<Instant> {
-        self.windows.iter().filter_map(GlassWindow::backdrop_deadline).min()
+        self.windows
+            .iter()
+            .filter_map(GlassWindow::backdrop_deadline)
+            .min()
     }
 
     fn over_glass(&self, x: i32, y: i32) -> bool {
-        self.plans.iter().any(|p| x >= p.glass.left && x < p.glass.right && y >= p.glass.top && y < p.glass.bottom)
+        self.plans.iter().any(|p| {
+            x >= p.glass.left && x < p.glass.right && y >= p.glass.top && y < p.glass.bottom
+        })
     }
 
     /// One of the popup's own windows is the foreground window.
     fn foreground_is_ours(&self) -> bool {
         // SAFETY: a plain call.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;
-        fg != 0 && self.windows.iter().any(|w| w.hwnd() == fg || w.input_hwnd() == fg)
+        fg != 0
+            && self
+                .windows
+                .iter()
+                .any(|w| w.hwnd() == fg || w.input_hwnd() == fg)
     }
 
     /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
@@ -1096,10 +1266,18 @@ impl Host {
         let reply = match raw {
             Raw::Dismiss => return Outcome::Close(CloseReason::Dismissed),
             Raw::DismissActive => {
-                return if self.mode.is_pinned() { Outcome::Stay } else { Outcome::Close(CloseReason::Dismissed) };
+                return if self.mode.is_pinned() {
+                    Outcome::Stay
+                } else {
+                    Outcome::Close(CloseReason::Dismissed)
+                };
             }
             Raw::System => {
-                return if self.mode.system_change_closes() { Outcome::Close(CloseReason::Dismissed) } else { Outcome::Stay };
+                return if self.mode.system_change_closes() {
+                    Outcome::Close(CloseReason::Dismissed)
+                } else {
+                    Outcome::Stay
+                };
             }
             Raw::Lost => {
                 // The capture may be what went: a flag that says "held" would keep a pinned popup from taking it again.
@@ -1107,22 +1285,24 @@ impl Host {
                     self.captured = false;
                 }
                 match self.mode.on_lost(self.foreground_is_ours()) {
-                Lost::Close => return Outcome::Close(CloseReason::Dismissed),
-                // The user went to another program: a pinned popup lets the foreground go and stays.
-                Lost::Disengage => {
-                    self.disengage();
-                    self.content.event(Event::CaptureLost)
-                }
-                // The popup keeps the foreground but lost the mouse capture (or focus): the button-up that would end a
-                // press or a drag may never arrive.
-                Lost::Stay => self.content.event(Event::CaptureLost),
+                    Lost::Close => return Outcome::Close(CloseReason::Dismissed),
+                    // The user went to another program: a pinned popup lets the foreground go and stays.
+                    Lost::Disengage => {
+                        self.disengage();
+                        self.content.event(Event::CaptureLost)
+                    }
+                    // The popup keeps the foreground but lost the mouse capture (or focus): the button-up that would end a
+                    // press or a drag may never arrive.
+                    Lost::Stay => self.content.event(Event::CaptureLost),
                 }
             }
             Raw::Leave => {
                 self.tracking = false;
                 self.content.event(Event::MouseMove { x: FAR, y: FAR })
             }
-            Raw::Event(Event::MouseDown { x, y, .. }) if self.mode.outside_press_closes() && !self.over_glass(x, y) => {
+            Raw::Event(Event::MouseDown { x, y, .. })
+                if self.mode.outside_press_closes() && !self.over_glass(x, y) =>
+            {
                 return Outcome::Close(CloseReason::Dismissed);
             }
             Raw::Event(event) => {
@@ -1147,7 +1327,10 @@ impl Host {
             Raw::Look(look) => {
                 if look != self.look {
                     self.look = look;
-                    Reply { redraw: true, ..Reply::IDLE }
+                    Reply {
+                        redraw: true,
+                        ..Reply::IDLE
+                    }
                 } else {
                     return Outcome::Stay;
                 }
@@ -1228,7 +1411,13 @@ impl Host {
         // A pick that hands the foreground to an app (its tray menu) is not given back: the app takes it itself, and a
         // restore here would run between its grant and its `SetForegroundWindow`, or after it.
         let to_app = reason == CloseReason::Content && self.content.gives_foreground();
-        if pin::should_restore(self.previous, handed_over, to_app, self.foreground_is_ours(), nobody_in_front) {
+        if pin::should_restore(
+            self.previous,
+            handed_over,
+            to_app,
+            self.foreground_is_ours(),
+            nobody_in_front,
+        ) {
             restore_foreground(self.previous);
         }
         let mut content = std::mem::replace(&mut self.content, Box::new(Gone));
@@ -1247,10 +1436,14 @@ impl Host {
         // foreground to an app (its grant and its posts) must come last, with nothing of ours left that could take it back.
         // Nothing slow stands between the click and the app hearing of it: the pool, the hook threads and the destroying of
         // windows follow the report.
-        let closed = pool::close_and_report(windows, &|i| visible.get(i).copied().unwrap_or(false), |ids| {
-            forget_messages_of(ids);
-            content.closed(reason);
-        });
+        let closed = pool::close_and_report(
+            windows,
+            &|i| visible.get(i).copied().unwrap_or(false),
+            |ids| {
+                forget_messages_of(ids);
+                content.closed(reason);
+            },
+        );
         // The windows that hold a session wait for the next popup; the others go.
         let parked = store_closed(closed, device);
         if waiting || parked {
@@ -1264,7 +1457,12 @@ impl Host {
 /// `TrackMouseEvent` on `window` is cancelled: no `WM_MOUSELEAVE` comes for it later (the window may belong to another
 /// popup by then).
 fn cancel_tracking(window: isize) {
-    let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_CANCEL | TME_LEAVE, hwndTrack: hwnd(window), dwHoverTime: 0 };
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_CANCEL | TME_LEAVE,
+        hwndTrack: hwnd(window),
+        dwHoverTime: 0,
+    };
     // SAFETY: a live local and a window of ours; a window that is gone fails.
     let _ = unsafe { TrackMouseEvent(&mut track) };
 }
@@ -1272,13 +1470,20 @@ fn cancel_tracking(window: isize) {
 /// Drops what is queued for `windows`: the messages that hiding them sent (activation, focus, capture) are for a popup that
 /// is over, and the next popup may own these very windows.
 fn forget_messages_of(windows: &[isize]) {
-    let _ = QUEUE.try_with(|q| q.borrow_mut().retain(|m| m.win == 0 || !windows.contains(&m.win)));
+    let _ = QUEUE.try_with(|q| {
+        q.borrow_mut()
+            .retain(|m| m.win == 0 || !windows.contains(&m.win))
+    });
 }
 
 /// The windows of a popup that closed (`shown(i)`: window `i` is on screen): hidden, then the ones that hold a refraction
 /// source go to the pool, with their images, quads and text dropped and their mirror suspended (as for a fullscreen app:
 /// no thumbnails, no hooks, no frames). The rest are destroyed. `true` when one was parked.
-fn park_windows(windows: Vec<GlassWindow>, shown: &dyn Fn(usize) -> bool, device: Option<String>) -> bool {
+fn park_windows(
+    windows: Vec<GlassWindow>,
+    shown: &dyn Fn(usize) -> bool,
+    device: Option<String>,
+) -> bool {
     // A window that has no source (never shown, refraction off, failed) has no session worth keeping.
     let closed = pool::close_windows(windows, shown);
     forget_messages_of(&closed.ids);
@@ -1302,7 +1507,8 @@ fn store_closed(closed: pool::Closed<GlassWindow>, device: Option<String>) -> bo
     if parked {
         log::debug!(
             "popup pool: {} window(s) parked, {} released; capture sessions so far {}",
-            POOL.try_with(|p| p.try_borrow().map_or(0, |p| p.len())).unwrap_or(0),
+            POOL.try_with(|p| p.try_borrow().map_or(0, |p| p.len()))
+                .unwrap_or(0),
             over.len() + dropped.len(),
             dbb_win::backdrop::capture::sessions_started()
         );
@@ -1338,7 +1544,11 @@ impl pool::Parkable for GlassWindow {
 /// One parked window for each level of `sizes` (the pool's matching, `pool::Pool::take`); `None` where there is none.
 fn take_parked(sizes: &[(i32, i32)], device: Option<&str>) -> Vec<Option<GlassWindow>> {
     let none = || sizes.iter().map(|_| None).collect();
-    POOL.try_with(|p| p.try_borrow_mut().map_or_else(|_| none(), |mut p| p.take(sizes, device))).unwrap_or_else(|_| none())
+    POOL.try_with(|p| {
+        p.try_borrow_mut()
+            .map_or_else(|_| none(), |mut p| p.take(sizes, device))
+    })
+    .unwrap_or_else(|_| none())
 }
 
 /// The parked windows hear the app's wake-up too: a start that ended while a window was parked is adopted (its session
@@ -1374,12 +1584,17 @@ impl Content for Gone {
 /// state and the monitor for the source. Option B stays until all of it is known. The facts are copied out first: no
 /// borrow of them is held while the window starts, restarts or stops a source.
 fn feed(window: &mut GlassWindow, glass: Rect) {
-    let device = screen::device_at((glass.left + glass.right) / 2, (glass.top + glass.bottom) / 2);
+    let device = screen::device_at(
+        (glass.left + glass.right) / 2,
+        (glass.top + glass.bottom) / 2,
+    );
     let facts = FACTS.try_with(|f| {
         let f = f.borrow();
         (f.place(device.as_deref()), f.setting, f.env_ok)
     });
-    let Ok((place, setting, env_ok)) = facts else { return };
+    let Ok((place, setting, env_ok)) = facts else {
+        return;
+    };
     window.set_monitor(place.monitor);
     window.set_fullscreen(place.fullscreen);
     window.set_refraction(setting, env_ok);
@@ -1393,7 +1608,11 @@ pub fn rounded_spans(w: i32, h: i32, radius: i32, margin: i32) -> Vec<Span> {
     if w <= 0 || h <= 0 {
         return Vec::new();
     }
-    let shape = Shape { half_w: w as f32 / 2.0, half_h: h as f32 / 2.0, radius: radius as f32 };
+    let shape = Shape {
+        half_w: w as f32 / 2.0,
+        half_h: h as f32 / 2.0,
+        radius: radius as f32,
+    };
     glass_spans(&shape, w as u32, h as u32)
         .into_iter()
         .map(|s| (s.0 + margin, s.1 + margin, s.2 + margin, s.3 + margin))
@@ -1403,7 +1622,10 @@ pub fn rounded_spans(w: i32, h: i32, radius: i32, margin: i32) -> Vec<Span> {
 // --- the window procedure of the input windows -------------------------------------------------------------------
 
 fn point(hwnd: HWND, lp: LPARAM) -> (i32, i32) {
-    let mut p = POINT { x: (lp.0 & 0xFFFF) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
+    let mut p = POINT {
+        x: (lp.0 & 0xFFFF) as u16 as i16 as i32,
+        y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32,
+    };
     // SAFETY: `p` is a live local; on failure the client position stays (it is wrong only for a dying window).
     let _ = unsafe { ClientToScreen(hwnd, &mut p) };
     (p.x, p.y)
@@ -1415,7 +1637,14 @@ unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPA
     let from = window.0 as isize;
     let button = |down: bool, primary: bool| {
         let (x, y) = point(window, lp);
-        dispatch_from(from, Raw::Event(if down { Event::MouseDown { x, y, primary } } else { Event::MouseUp { x, y, primary } }));
+        dispatch_from(
+            from,
+            Raw::Event(if down {
+                Event::MouseDown { x, y, primary }
+            } else {
+                Event::MouseUp { x, y, primary }
+            }),
+        );
         LRESULT(0)
     };
     match msg {
@@ -1496,155 +1725,4 @@ unsafe extern "system" fn input_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPA
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_window_is_the_glass_and_its_film() {
-        let p = Plan { glass: Rect { left: 100, top: 200, right: 300, bottom: 450 }, radius: 14, margin: 12 };
-        assert_eq!(p.outer(), Rect { left: 88, top: 188, right: 312, bottom: 462 });
-        let g = p.glass_in_window();
-        assert_eq!((g.x, g.y, g.w, g.h), (12.0, 12.0, 200.0, 250.0));
-    }
-
-    /// A message-only window of a system class: it can own a timer and be asked for its `WM_TIMER`s.
-    fn timer_window() -> HWND {
-        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WS_OVERLAPPED};
-        // SAFETY: plain calls with static strings; a message-only window needs no parent procedure of ours.
-        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("dbb-timer-test"), WS_OVERLAPPED, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }
-            .expect("a message-only window")
-    }
-
-    /// `WM_TIMER` for `TIMER_ID` is due on `window` (taken off its queue).
-    fn timer_due(window: HWND) -> bool {
-        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE};
-        let mut msg = MSG::default();
-        // SAFETY: `msg` is a live local; the window belongs to this thread.
-        unsafe { PeekMessageW(&mut msg, Some(window), WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool() && msg.wParam.0 == TIMER_ID
-    }
-
-    #[test]
-    fn a_timer_that_fired_is_killed_and_does_not_tick_again() {
-        let window = timer_window();
-        let mut timer = Timer::default();
-        timer.arm(window, 1);
-        assert!(timer.armed);
-        let start = Instant::now();
-        while !timer_due(window) {
-            assert!(start.elapsed().as_secs() < 5, "the timer never fired");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        // What the host does when the tick reaches it: the content has not armed it again.
-        timer.fired(window);
-        assert!(!timer.armed);
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        assert!(!timer_due(window), "a repeating timer was left running: KillTimer never ran");
-        // Armed again by the content: it ticks again.
-        timer.arm(window, 1);
-        let start = Instant::now();
-        while !timer_due(window) {
-            assert!(start.elapsed().as_secs() < 5, "the timer did not restart");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        timer.kill(window);
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        assert!(!timer_due(window));
-        // SAFETY: our window.
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
-    }
-
-    #[test]
-    fn a_handed_over_foreground_is_used_once_and_only_while_it_is_fresh() {
-        // No window of that handle exists: nothing to give back.
-        HANDOVER.with(|h| h.set(Some((0x7fff_fff0, Instant::now()))));
-        assert_eq!(take_handover(), None);
-        assert_eq!(take_handover(), None, "taken either way");
-        // A real window, but too old.
-        let window = timer_window();
-        HANDOVER.with(|h| h.set(Some((window.0 as isize, Instant::now()))));
-        assert_eq!(take_handover(), Some(window.0 as isize));
-        assert_eq!(take_handover(), None, "once");
-        let stale = Instant::now().checked_sub(std::time::Duration::from_millis(HANDOVER_MS as u64 + 50));
-        if let Some(stale) = stale {
-            HANDOVER.with(|h| h.set(Some((window.0 as isize, stale))));
-            assert_eq!(take_handover(), None);
-        }
-        // SAFETY: our window.
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
-    }
-
-    #[test]
-    fn returning_the_handover_consumes_it_so_a_later_open_does_not_reuse_a_stale_one() {
-        let window = timer_window();
-        // A failed open (About could not open) returns it; the next popup then finds nothing to take over.
-        HANDOVER.with(|h| h.set(Some((window.0 as isize, Instant::now()))));
-        return_handover();
-        assert_eq!(take_handover(), None);
-        // Nothing owed: nothing happens (and nothing panics).
-        return_handover();
-        // A handover of a gone window is dropped without a foreground call.
-        HANDOVER.with(|h| h.set(Some((0x7fff_fff0, Instant::now()))));
-        return_handover();
-        assert_eq!(take_handover(), None);
-        restore_foreground(0);
-        // SAFETY: our window.
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
-    }
-
-    #[test]
-    fn a_message_that_arrives_while_the_host_list_is_borrowed_waits_and_is_not_dropped() {
-        assert!(QUEUE.with(|q| q.borrow().is_empty()));
-        HOSTS.with(|h| {
-            let _borrowed = h.borrow_mut();
-            dispatch(Raw::Redraw);
-            assert_eq!(QUEUE.with(|q| q.borrow().len()), 1, "dropped instead of kept for the next pump");
-        });
-        assert!(!PUMPING.get(), "a stopped pump must not stay marked as running");
-        // The borrow is over: the next pump takes it.
-        pump();
-        assert!(QUEUE.with(|q| q.borrow().is_empty()));
-    }
-
-    #[test]
-    fn a_capture_another_window_took_is_not_released_by_a_popup_that_lost_it() {
-        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
-        let (a, b) = (timer_window(), timer_window());
-        let (ha, hb) = (a.0 as isize, b.0 as isize);
-        // SAFETY: our windows, on this thread.
-        unsafe { SetCapture(a) };
-        assert!(holds_capture(ha) && !holds_capture(hb));
-        // `b` never had it (or lost it): releasing for `b` leaves `a`'s capture.
-        release_capture_of(hb);
-        assert!(holds_capture(ha), "released a capture that was not its own");
-        release_capture_of(ha);
-        assert!(!holds_capture(ha));
-        assert!(!holds_capture(0));
-        // SAFETY: our windows.
-        unsafe {
-            let _ = DestroyWindow(a);
-            let _ = DestroyWindow(b);
-        }
-    }
-
-    #[test]
-    fn a_new_look_without_an_open_popup_is_dropped_and_not_queued() {
-        assert!(!is_open());
-        set_look(Look { scheme: 0.0, ..Look::default() });
-        assert!(QUEUE.with(|q| q.borrow().is_empty()), "nobody would ever take it off the queue");
-    }
-
-    #[test]
-    fn the_input_region_is_the_rounded_glass_inside_the_film() {
-        let spans = rounded_spans(200, 100, 14, 12);
-        let hit = |x: i32, y: i32| spans.iter().any(|s| x >= s.0 && x < s.2 && y >= s.1 && y < s.3);
-        assert!(hit(12 + 100, 12 + 50), "the middle of the glass");
-        assert!(!hit(5, 50), "the film on the left takes no input");
-        assert!(!hit(100, 3), "the film above takes no input");
-        assert!(!hit(12, 12), "the rounded corner is cut away");
-        assert!(hit(12 + 14, 12), "the top edge past the corner");
-        for s in &spans {
-            assert!(s.0 >= 12 && s.1 >= 12 && s.2 <= 212 && s.3 <= 112, "{s:?}");
-        }
-        assert!(rounded_spans(0, 10, 4, 12).is_empty());
-    }
-}
+mod tests;

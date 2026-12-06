@@ -39,7 +39,11 @@ const DWM_TNP_VISIBLE: u32 = 0x8;
 enum Applied {
     Never,
     Hidden,
-    Shown { source: Rect, dest: Rect, opacity: u8 },
+    Shown {
+        source: Rect,
+        dest: Rect,
+        opacity: u8,
+    },
 }
 
 struct Thumb {
@@ -72,14 +76,20 @@ pub struct Posing<'a> {
 impl<'a> Posing<'a> {
     /// No window is animated.
     pub fn none() -> Self {
-        Self { animator: None, at: 0 }
+        Self {
+            animator: None,
+            at: 0,
+        }
     }
 
     /// The poses `animator` gives for an update that shows at `at` ([`clock::qpc_100ns`] units).
     ///
     /// [`clock::qpc_100ns`]: crate::clock::qpc_100ns
     pub fn at(animator: &'a Animator, at: i64) -> Self {
-        Self { animator: Some(animator), at }
+        Self {
+            animator: Some(animator),
+            at,
+        }
     }
 
     fn pose(&self, h: isize) -> Option<Pose> {
@@ -153,7 +163,11 @@ pub fn layout_posed(
 /// How many thumbnails at the bottom of `current` (windows, bottom to top) `wanted` keeps: the
 /// longest common prefix.
 fn common_bottom(current: &[isize], wanted: &[isize]) -> usize {
-    current.iter().zip(wanted).take_while(|(a, b)| a == b).count()
+    current
+        .iter()
+        .zip(wanted)
+        .take_while(|(a, b)| a == b)
+        .count()
 }
 
 /// True when making `current` into `wanted` unregisters the thumbnail of a window `leaving` says is
@@ -161,7 +175,9 @@ fn common_bottom(current: &[isize], wanted: &[isize]) -> usize {
 /// again, and the window of a close may be destroyed by then, so DWM refuses it and the fade is
 /// lost.
 pub fn drops_leaving(current: &[isize], wanted: &[isize], leaving: impl Fn(isize) -> bool) -> bool {
-    current[common_bottom(current, wanted)..].iter().any(|&h| leaving(h))
+    current[common_bottom(current, wanted)..]
+        .iter()
+        .any(|&h| leaving(h))
 }
 
 /// `dpi / 96` of a window (a DPI of 0, a window that is gone, counts as 96).
@@ -218,7 +234,11 @@ impl ThumbSet {
 
     /// Whether `apply(entries, ..)` would unregister the thumbnail of a window `leaving` says is
     /// leaving ([`drops_leaving`]).
-    pub fn would_drop_leaving(&self, entries: &[WinEntry], leaving: impl Fn(isize) -> bool) -> bool {
+    pub fn would_drop_leaving(
+        &self,
+        entries: &[WinEntry],
+        leaving: impl Fn(isize) -> bool,
+    ) -> bool {
         let current: Vec<isize> = self.windows().collect();
         let wanted: Vec<isize> = entries.iter().map(|e| e.hwnd).collect();
         drops_leaving(&current, &wanted, leaving)
@@ -226,11 +246,14 @@ impl ThumbSet {
 
     /// What is known of the thumbnail of `src`.
     pub fn info(&self, src: isize) -> Option<ThumbInfo> {
-        self.thumbs.iter().find(|t| t.src == src).map(|t| ThumbInfo {
-            rect: t.rect,
-            dpi_scale: t.dpi_scale,
-            animated: t.animated,
-        })
+        self.thumbs
+            .iter()
+            .find(|t| t.src == src)
+            .map(|t| ThumbInfo {
+                rect: t.rect,
+                dpi_scale: t.dpi_scale,
+                animated: t.animated,
+            })
     }
 
     /// Tells DWM how thumbnail `i` looks now, unless it was told the same already. Hidden when the
@@ -256,8 +279,15 @@ impl ThumbSet {
             return;
         }
         let props = match want {
-            Applied::Shown { source, dest, opacity } => DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
+            Applied::Shown {
+                source,
+                dest,
+                opacity,
+            } => DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION
+                    | DWM_TNP_RECTSOURCE
+                    | DWM_TNP_OPACITY
+                    | DWM_TNP_VISIBLE,
                 rcDestination: rect_of(dest),
                 rcSource: rect_of(source),
                 opacity,
@@ -318,7 +348,11 @@ impl ThumbSet {
                         rect: e.rect,
                         placeholder,
                         opacity: 255,
-                        margin: if self.shadows { shadow_margin(96) } else { Margin::ZERO },
+                        margin: if self.shadows {
+                            shadow_margin(96)
+                        } else {
+                            Margin::ZERO
+                        },
                         dpi_scale: 1.0,
                         animated: false,
                         pose: None,
@@ -349,7 +383,8 @@ impl ThumbSet {
             self.lay_out(i);
         }
         // Windows that left the list are forgotten (their handle may be reused).
-        self.placeholders.retain(|h| entries.iter().any(|e| e.hwnd == *h));
+        self.placeholders
+            .retain(|h| entries.iter().any(|e| e.hwnd == *h));
         registered
     }
 
@@ -427,78 +462,4 @@ impl Drop for ThumbSet {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn r(l: i32, t: i32, rr: i32, b: i32) -> Rect {
-        Rect {
-            left: l,
-            top: t,
-            right: rr,
-            bottom: b,
-        }
-    }
-
-    fn region() -> Region {
-        Region {
-            x: 100,
-            y: 50,
-            w: 400,
-            h: 100,
-        }
-    }
-
-    #[test]
-    fn an_empty_set_has_nothing_and_remembers_its_region() {
-        let mut set = ThumbSet::new(1, region(), true);
-        assert!(!set.contains(1) && set.is_empty());
-        assert_eq!(set.region(), region());
-        let moved = Region { x: 7, ..region() };
-        set.set_region(moved);
-        assert_eq!(set.region(), moved);
-        assert!(!set.move_window(1, r(0, 0, 1, 1)));
-        assert!(!set.remove(1) && set.info(1).is_none());
-        // Applying the empty list registers nothing and needs no window.
-        assert_eq!(set.apply(&[], &Posing::none()), 0);
-        assert_eq!(set.update_poses(&Posing::none()), 0);
-        set.clear();
-    }
-
-    #[test]
-    fn a_posed_window_keeps_its_source_and_scales_its_destination_about_the_anchor() {
-        let m = Margin { left: 48, top: 40, right: 48, bottom: 88 };
-        let window = r(200, 100, 400, 300);
-        let (src, plain) = layout_thumbnail(window, m, region()).unwrap();
-        // The identity pose is the plain layout.
-        let identity = Pose::scaled(1.0, (250.0, 120.0), 1.0);
-        assert_eq!(layout_posed(window, m, region(), Some(&identity)), Some((src, plain)));
-        assert_eq!(layout_posed(window, m, region(), None), Some((src, plain)));
-        // Half size about the top-left of the grown rectangle (152, 60): the same source, a
-        // destination of half the size whose corner stays put.
-        let half = Pose::scaled(0.5, (152.0, 60.0), 1.0);
-        let (src2, dst2) = layout_posed(window, m, region(), Some(&half)).unwrap();
-        assert_eq!(src2, src);
-        assert_eq!((dst2.left, dst2.top), (152 - 100, 60 - 50));
-        assert_eq!((dst2.width(), dst2.height()), (148, 164));
-        // Scaled out of the region: no thumbnail (the plain window reaches it).
-        let gone = Pose::scaled(0.01, (-5000.0, -5000.0), 1.0);
-        assert!(layout_posed(window, m, region(), Some(&gone)).is_none());
-    }
-
-    #[test]
-    fn a_rebuild_that_would_register_a_leaving_window_again_is_seen() {
-        let leaving = |h: isize| h == 3;
-        // The same order, or only windows above it changing: its thumbnail stays registered.
-        assert!(!drops_leaving(&[1, 2, 3], &[1, 2, 3], leaving));
-        assert!(!drops_leaving(&[1, 2, 3], &[1, 2, 3, 4], leaving));
-        assert!(!drops_leaving(&[1, 2, 3, 5], &[1, 2, 3, 6], leaving));
-        // A window that was raised under it (closing the foreground window activates the next
-        // one): the common bottom ends before the leaving window, which would be unregistered and
-        // registered again.
-        assert!(drops_leaving(&[1, 2, 3], &[2, 1, 3], leaving));
-        assert!(drops_leaving(&[1, 2, 3], &[1, 3], leaving));
-        assert!(drops_leaving(&[1, 2, 3], &[], leaving));
-        // Nothing leaving: any change is fine.
-        assert!(!drops_leaving(&[1, 2, 3], &[2, 1], |_| false));
-    }
-}
+mod tests;

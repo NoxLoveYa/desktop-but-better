@@ -30,7 +30,13 @@ pub struct Anchor {
 pub enum Request {
     /// An icon: the app it stands for (windows, foreground, ...) when it is running, whether it is pinned, its label,
     /// and what it points at (the pin, or the app's image) for an app that is not running.
-    Item { app: Option<AppInfo>, pinned: bool, name: String, target: Option<Target>, anchor: Anchor },
+    Item {
+        app: Option<AppInfo>,
+        pinned: bool,
+        name: String,
+        target: Option<Target>,
+        anchor: Anchor,
+    },
     /// The empty part of the dock.
     Empty { anchor: Anchor },
 }
@@ -38,10 +44,16 @@ pub enum Request {
 /// Where the glass menu goes: above the icon, centred on its top edge; at the cursor on the empty dock.
 fn popup_anchor(request: &Request) -> popup::Anchor {
     match request {
-        Request::Item { anchor, .. } => {
-            popup::Anchor::Above(Rect { left: anchor.x, top: anchor.y, right: anchor.x + 1, bottom: anchor.y + 1 })
-        }
-        Request::Empty { anchor } => popup::Anchor::Point { x: anchor.x, y: anchor.y },
+        Request::Item { anchor, .. } => popup::Anchor::Above(Rect {
+            left: anchor.x,
+            top: anchor.y,
+            right: anchor.x + 1,
+            bottom: anchor.y + 1,
+        }),
+        Request::Empty { anchor } => popup::Anchor::Point {
+            x: anchor.x,
+            y: anchor.y,
+        },
     }
 }
 
@@ -58,7 +70,14 @@ pub fn request(request: Request, monitor: Rect) {
     let anchor = popup_anchor(&request);
     log::debug!("dock menu requested: {request:?}");
     let pending = match request {
-        Request::Item { app, name, target, .. } => Pending::DockIcon { anchor, app, name, target },
+        Request::Item {
+            app, name, target, ..
+        } => Pending::DockIcon {
+            anchor,
+            app,
+            name,
+            target,
+        },
         Request::Empty { .. } => Pending::DockEmpty { anchor },
     };
     let start_front = crate::top_bar::start_is_front();
@@ -93,7 +112,9 @@ pub fn on_foreground(start_front: bool) {
 pub fn on_timer() {
     kill_timer();
     if let Some(p) = GATE.with(|g| g.borrow_mut().timeout()) {
-        log::debug!("dock menu: Start did not leave the foreground in time: opening the menu anyway");
+        log::debug!(
+            "dock menu: Start did not leave the foreground in time: opening the menu anyway"
+        );
         menus::submit(p);
     }
 }
@@ -115,17 +136,4 @@ fn kill_timer() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_icon_menu_opens_above_the_icon_top_and_the_empty_dock_menu_at_the_cursor() {
-        let at = Anchor { x: 400, y: 1300 };
-        let item = Request::Item { app: None, pinned: true, name: "Notes".into(), target: None, anchor: at };
-        assert_eq!(
-            popup_anchor(&item),
-            popup::Anchor::Above(Rect { left: 400, top: 1300, right: 401, bottom: 1301 })
-        );
-        assert_eq!(popup_anchor(&Request::Empty { anchor: at }), popup::Anchor::Point { x: 400, y: 1300 });
-    }
-}
+mod tests;

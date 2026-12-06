@@ -17,10 +17,15 @@ struct Logger {
     start: OnceLock<Instant>,
 }
 
-static LOGGER: Logger = Logger { out: Mutex::new(None), start: OnceLock::new() };
+static LOGGER: Logger = Logger {
+    out: Mutex::new(None),
+    start: OnceLock::new(),
+};
 
 fn open() -> Option<File> {
-    let path = dbb_config::settings_dir()?.join("logs").join("dbb-settings.log");
+    let path = dbb_config::settings_dir()?
+        .join("logs")
+        .join("dbb-settings.log");
     fs::create_dir_all(path.parent()?).ok()?;
     if fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_BYTES) {
         let _ = fs::rename(&path, path.with_extension("log.old"));
@@ -38,7 +43,13 @@ impl Log for Logger {
             return;
         }
         let t = self.start.get_or_init(Instant::now).elapsed();
-        let line = format!("+{:>4}.{:03} {:<5} {}\n", t.as_secs(), t.subsec_millis(), record.level(), record.args());
+        let line = format!(
+            "+{:>4}.{:03} {:<5} {}\n",
+            t.as_secs(),
+            t.subsec_millis(),
+            record.level(),
+            record.args()
+        );
         #[cfg(debug_assertions)]
         eprint!("{line}");
         if let Ok(mut guard) = self.out.lock() {
@@ -65,7 +76,10 @@ pub fn init() {
     if let Ok(mut guard) = LOGGER.out.lock() {
         *guard = open().map(BufWriter::new);
     }
-    let level = std::env::var("DBB_LOG").ok().and_then(|v| LevelFilter::from_str(v.trim()).ok()).unwrap_or(LevelFilter::Info);
+    let level = std::env::var("DBB_LOG")
+        .ok()
+        .and_then(|v| LevelFilter::from_str(v.trim()).ok())
+        .unwrap_or(LevelFilter::Info);
     if log::set_logger(&LOGGER).is_ok() {
         log::set_max_level(level);
     }

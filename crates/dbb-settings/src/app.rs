@@ -76,7 +76,15 @@ impl App {
         open_dropdown: Option<String>,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
-        Self { page, secondary, scroll_to, open_dropdown, proxy, run: None, failure: None }
+        Self {
+            page,
+            secondary,
+            scroll_to,
+            open_dropdown,
+            proxy,
+            run: None,
+            failure: None,
+        }
     }
 }
 
@@ -86,7 +94,12 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         el.set_control_flow(ControlFlow::Wait);
-        match Running::new(el, &self.proxy, self.page.unwrap_or(Page::General), self.secondary) {
+        match Running::new(
+            el,
+            &self.proxy,
+            self.page.unwrap_or(Page::General),
+            self.secondary,
+        ) {
             Ok(mut run) => {
                 if let Some(y) = self.scroll_to {
                     run.ui.scroll.dev_scroll_to(y as f32);
@@ -163,7 +176,12 @@ struct Running {
 }
 
 impl Running {
-    fn new(el: &ActiveEventLoop, proxy: &EventLoopProxy<UserEvent>, page: Page, secondary: bool) -> Result<Self, String> {
+    fn new(
+        el: &ActiveEventLoop,
+        proxy: &EventLoopProxy<UserEvent>,
+        page: Page,
+        secondary: bool,
+    ) -> Result<Self, String> {
         let path = dbb_config::settings_path();
         let mut status = None;
         let settings = match path.as_deref().map(dbb_config::load) {
@@ -175,11 +193,17 @@ impl Running {
             }
             Some(Err(e)) => {
                 log::warn!("settings not read, showing the defaults: {e}");
-                status = Some(Status { text: format!("{e}. Changes cannot be saved until the file is fixed."), error: true });
+                status = Some(Status {
+                    text: format!("{e}. Changes cannot be saved until the file is fixed."),
+                    error: true,
+                });
                 Settings::default()
             }
             None => {
-                status = Some(Status { text: "LOCALAPPDATA is not set; changes cannot be saved.".into(), error: true });
+                status = Some(Status {
+                    text: "LOCALAPPDATA is not set; changes cannot be saved.".into(),
+                    error: true,
+                });
                 Settings::default()
             }
         };
@@ -192,27 +216,41 @@ impl Running {
         })
         .map_err(|e| log::warn!("system settings watch: {e}"))
         .ok();
-        let sys = system.as_ref().map_or(SystemSnapshot { advanced_effects: true, animations: true, dark_theme: true }, SystemWatch::snapshot);
+        let sys = system.as_ref().map_or(
+            SystemSnapshot {
+                advanced_effects: true,
+                animations: true,
+                dark_theme: true,
+            },
+            SystemWatch::snapshot,
+        );
 
         let dark = is_dark(settings.glass.scheme, sys.dark_theme);
         let appearance = settings.glass.appearance;
         let position = if secondary {
             let m = dbb_win::monitor::secondary_monitor();
             if m.is_none() {
-                log::warn!("--monitor secondary: no second monitor, opening where Windows puts the window");
+                log::warn!(
+                    "--monitor secondary: no second monitor, opening where Windows puts the window"
+                );
             }
             m.map(|m| PhysicalPosition::new(m.x + 60, m.y + 40))
         } else {
             None
         };
-        let Opened { window, mut gfx } = gfx::open(el, &glass_look(appearance, !dark), dark, position)?;
+        let Opened { window, mut gfx } =
+            gfx::open(el, &glass_look(appearance, !dark), dark, position)?;
         if !sys.advanced_effects {
             gfx.set_tint(true);
         }
 
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         let state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
@@ -221,7 +259,11 @@ impl Running {
             window.theme(),
             Some(gfx.dev.gpu.device.limits().max_texture_dimension_2d as usize),
         );
-        let renderer = egui_wgpu::Renderer::new(&gfx.dev.gpu.device, gfx.format, egui_wgpu::RendererOptions::default());
+        let renderer = egui_wgpu::Renderer::new(
+            &gfx.dev.gpu.device,
+            gfx.format,
+            egui_wgpu::RendererOptions::default(),
+        );
 
         let env = Env {
             logs_dir: dbb_config::settings_dir().map(|d| d.join("logs")),
@@ -273,7 +315,10 @@ impl Running {
 
     /// Starts the wallpaper snapshot when one is due and the Appearance page is shown.
     fn start_wallpaper(&mut self) {
-        if !self.wanted.start(self.ui.page == Page::Appearance, Instant::now()) {
+        if !self
+            .wanted
+            .start(self.ui.page == Page::Appearance, Instant::now())
+        {
             return;
         }
         match wallpaper::monitor_rect(&self.window) {
@@ -388,7 +433,12 @@ impl Running {
             return None;
         }
         let g = &self.model.settings.glass;
-        let look = preview::Look { appearance: g.appearance, opacity: g.opacity, edge_dark: g.edge_dark, light: !self.applied.0 };
+        let look = preview::Look {
+            appearance: g.appearance,
+            opacity: g.opacity,
+            edge_dark: g.edge_dark,
+            light: !self.applied.0,
+        };
         let ppp = self.window.scale_factor() as f32;
         let logical = ui::preview_size(window_px[0] as f32 / ppp);
         let picture = &self.picture;
@@ -420,7 +470,15 @@ impl Running {
         if self.wanted.settle_at().is_some_and(|t| t <= now) {
             self.start_wallpaper();
         }
-        [self.write_due, self.reload_due, self.repaint_at, self.wanted.settle_at()].into_iter().flatten().min()
+        [
+            self.write_due,
+            self.reload_due,
+            self.repaint_at,
+            self.wanted.settle_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn render(&mut self) {
@@ -436,14 +494,26 @@ impl Running {
         let raw = self.state.take_egui_input(&self.window);
         let mut actions = Vec::new();
         let full = {
-            let view = View { settings: &self.model.settings, pal, status: self.status.as_ref(), env: &self.env, preview };
+            let view = View {
+                settings: &self.model.settings,
+                pal,
+                status: self.status.as_ref(),
+                env: &self.env,
+                preview,
+            };
             let ui_state = &mut self.ui;
-            self.ctx.run_ui(raw, |ui| ui::show(ui, ui_state, &view, &mut actions))
+            self.ctx
+                .run_ui(raw, |ui| ui::show(ui, ui_state, &view, &mut actions))
         };
-        self.state.handle_platform_output(&self.window, full.platform_output);
+        self.state
+            .handle_platform_output(&self.window, full.platform_output);
 
         let mut again = false;
-        match full.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay) {
+        match full
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+        {
             Some(d) if d.is_zero() => again = true,
             Some(d) if d < Duration::from_secs(3600) => self.repaint_at = Some(Instant::now() + d),
             _ => {}
@@ -453,9 +523,21 @@ impl Running {
             wgpu::Color::TRANSPARENT
         } else {
             let c = pal.page;
-            wgpu::Color { r: f64::from(c.r()) / 255.0, g: f64::from(c.g()) / 255.0, b: f64::from(c.b()) / 255.0, a: 1.0 }
+            wgpu::Color {
+                r: f64::from(c.r()) / 255.0,
+                g: f64::from(c.g()) / 255.0,
+                b: f64::from(c.b()) / 255.0,
+                a: 1.0,
+            }
         };
-        if self.gfx.paint(&mut self.renderer, &jobs, full.textures_delta, full.pixels_per_point, clear) == Painted::Again {
+        if self.gfx.paint(
+            &mut self.renderer,
+            &jobs,
+            full.textures_delta,
+            full.pixels_per_point,
+            clear,
+        ) == Painted::Again
+        {
             again = true;
         }
         again |= !actions.is_empty();
@@ -560,7 +642,9 @@ impl Running {
         if self.model.queue.is_empty() {
             return;
         }
-        let Some(path) = self.path.clone() else { return };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         match self.model.flush(&path) {
             Ok(()) => {
                 if self.status.as_ref().is_some_and(|s| s.error) {
@@ -575,7 +659,9 @@ impl Running {
     /// The file changed under us (the shell wrote a key, or somebody edited it): show it.
     fn reload(&mut self) {
         self.reload_due = None;
-        let Some(path) = self.path.clone() else { return };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         if !self.model.queue.is_empty() {
             self.reload_due = Some(Instant::now() + RELOAD_DELAY);
             return;
@@ -605,14 +691,21 @@ impl Running {
         }
         self.applied = (dark, appearance);
         self.gfx.set_look(&glass_look(appearance, !dark), dark);
-        self.window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
-        self.ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        self.window
+            .set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+        self.ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         self.window.request_redraw();
     }
 
     fn open_settings_file(&mut self) {
         self.flush();
-        let Some(path) = self.path.clone() else { return };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         // A first start has no file yet: write an empty object so there is something to open (the defaults need no keys).
         if !path.exists() {
             if let Err(e) = dbb_config::atomic_write(&path, "{}\n") {
@@ -628,7 +721,9 @@ impl Running {
 
     fn reset(&mut self) {
         self.flush();
-        let Some(path) = self.path.clone() else { return };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         let _ = std::fs::copy(&path, path.with_extension("json.bak"));
         match dbb_config::update(&path, reset) {
             Ok(settings) => {
@@ -646,10 +741,12 @@ impl Running {
         }
         let owner = hwnd_of(&*self.window).map_or(0, |h| h.0 as isize);
         let proxy = self.proxy.clone();
-        let spawned = std::thread::Builder::new().name("file-picker".into()).spawn(move || {
-            let picked = os::pick_program(owner);
-            let _ = proxy.send_event(UserEvent::Picked(picked));
-        });
+        let spawned = std::thread::Builder::new()
+            .name("file-picker".into())
+            .spawn(move || {
+                let picked = os::pick_program(owner);
+                let _ = proxy.send_event(UserEvent::Picked(picked));
+            });
         match spawned {
             Ok(_) => self.env.picking = true,
             Err(e) => self.set_status(format!("Could not open the file picker: {e}"), true),

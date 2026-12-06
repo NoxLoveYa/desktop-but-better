@@ -45,14 +45,19 @@ pub fn mesh(rect: Rect, radius: f32, reach: f32, strength: f32) -> Mesh {
             let share = TOP_SHARE + (1.0 - TOP_SHARE) * (normal[1] + 1.0) / 2.0;
             let alpha = (strength * share * fall * 255.0).round().clamp(0.0, 255.0) as u8;
             let pos = *p + egui::vec2(normal[0], normal[1]) * (reach * t);
-            mesh.vertices.push(Vertex { pos, uv: egui::epaint::WHITE_UV, color: Color32::from_black_alpha(alpha) });
+            mesh.vertices.push(Vertex {
+                pos,
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::from_black_alpha(alpha),
+            });
         }
     }
     for layer in 0..LAYERS {
         let (a, b) = ((layer * n) as u32, ((layer + 1) * n) as u32);
         for i in 0..n as u32 {
             let j = (i + 1) % n as u32;
-            mesh.indices.extend([a + i, a + j, b + i, a + j, b + j, b + i]);
+            mesh.indices
+                .extend([a + i, a + j, b + i, a + j, b + j, b + i]);
         }
     }
     mesh
@@ -64,22 +69,4 @@ pub fn paint(painter: &Painter, rect: Rect, radius: f32, reach: f32, strength: f
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_ring_starts_at_the_outline_fades_out_and_is_lighter_on_top() {
-        let rect = Rect::from_min_size(egui::pos2(30.0, 30.0), egui::vec2(200.0, 100.0));
-        let m = mesh(rect, 14.0, 20.0, 0.5);
-        let n = 4 * (STEPS + 1);
-        assert_eq!(m.vertices.len(), n * (LAYERS + 1));
-        assert_eq!(m.indices.len(), n * LAYERS * 6);
-        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
-        // The first ring lies on the outline (inside the rect expanded by a pixel), the last one `reach` away and clear.
-        assert!(m.vertices[..n].iter().all(|v| rect.expand(0.5).contains(v.pos)));
-        assert!(m.vertices[n * LAYERS..].iter().all(|v| v.color.a() == 0 && !rect.contains(v.pos)));
-        // Bottom-centre of the outline is darker than top-centre.
-        let at = |y: f32| m.vertices[..n].iter().filter(|v| (v.pos.y - y).abs() < 0.5).map(|v| v.color.a()).max().unwrap();
-        assert!(at(rect.bottom()) > at(rect.top()), "{} {}", at(rect.bottom()), at(rect.top()));
-    }
-}
+mod tests;

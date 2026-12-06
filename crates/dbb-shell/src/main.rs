@@ -24,16 +24,16 @@ mod menu;
 mod menus;
 mod monitors;
 mod msgs;
+mod network;
 mod popover;
 mod popup;
 mod reentry;
 mod refraction_triggers;
-mod network;
-mod volume;
 mod settings_watch;
 mod top_bar;
 mod trace;
 mod tray;
+mod volume;
 
 use std::process::ExitCode;
 
@@ -61,11 +61,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         None => return Ok(Command::Launch),
         Some("--standalone") => Mode::Standalone,
         Some("--guard") => {
-            let value = args.next().ok_or("--guard needs the guard's window handle")?;
-            let hwnd = value.parse::<isize>().map_err(|_| format!("--guard: {value:?} is not a window handle"))?;
+            let value = args
+                .next()
+                .ok_or("--guard needs the guard's window handle")?;
+            let hwnd = value
+                .parse::<isize>()
+                .map_err(|_| format!("--guard: {value:?} is not a window handle"))?;
             Mode::Guard(hwnd)
         }
-        Some(other) => return Err(format!("unknown argument {other:?} (use --guard <hwnd> or --standalone)")),
+        Some(other) => {
+            return Err(format!(
+                "unknown argument {other:?} (use --guard <hwnd> or --standalone)"
+            ))
+        }
     };
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
@@ -75,7 +83,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     // opens pinned and stays on screen (debugging).
     let mut dev = DevOpts::default();
     while let Some(arg) = args.next() {
-        let known = ["--only-monitor", "--run-secs", "--sim-cursor", "--show-label", "--open-popover"];
+        let known = [
+            "--only-monitor",
+            "--run-secs",
+            "--sim-cursor",
+            "--show-label",
+            "--open-popover",
+        ];
         let pin = arg == "--pin-popover";
         if !pin && (mode != Mode::Standalone || !known.contains(&arg.as_str())) {
             return Err(format!("unexpected argument {arg:?}"));
@@ -90,16 +104,25 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         } else if arg == "--only-monitor" {
             dev.only_monitor = Some(monitors::Only::parse(&value));
         } else if arg == "--show-label" {
-            dev.show_label = Some(value.parse::<usize>().map_err(|_| format!("--show-label: {value:?} is not an item index"))?);
+            dev.show_label = Some(
+                value
+                    .parse::<usize>()
+                    .map_err(|_| format!("--show-label: {value:?} is not an item index"))?,
+            );
         } else if arg == "--open-popover" {
             dev.open_popover = Some(
                 app::DevPopover::parse(&value)
                     .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery or tray"))?,
             );
         } else if arg == "--sim-cursor" {
-            dev.sim_cursor = dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
+            dev.sim_cursor =
+                dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;
         } else {
-            let secs = value.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(|| format!("--run-secs: {value:?} is not a number of seconds"))?;
+            let secs = value
+                .parse::<u32>()
+                .ok()
+                .filter(|s| *s > 0)
+                .ok_or_else(|| format!("--run-secs: {value:?} is not a number of seconds"))?;
             dev.run_secs = Some(secs);
         }
     }
@@ -108,8 +131,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
 
 /// `dbb.exe` next to this exe.
 fn launch_guard() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("dbb.exe");
-    std::process::Command::new(&exe).spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("dbb.exe");
+    std::process::Command::new(&exe)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot start {}: {e}", exe.display()))
 }
 
 /// The UI mutex `Local\desktop-but-better.shell` (3.5); `None` when another UI runs.
@@ -145,7 +173,11 @@ fn main() -> ExitCode {
                 log::error!("{e}");
             }
             logger::flush();
-            return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+            return if result.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
         }
         Command::Run(mode, dev) => (mode, dev),
     };
@@ -155,7 +187,11 @@ fn main() -> ExitCode {
         log::warn!("another dbb-shell is running");
         logger::flush();
         // A guard that starts a second UI must see a failure, a user who double-clicked must not.
-        return if matches!(mode, Mode::Guard(_)) { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+        return if matches!(mode, Mode::Guard(_)) {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
     };
     trace::init();
     log::info!("dbb-shell starts ({mode:?}, {dev:?})");
@@ -174,80 +210,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(list: &[&str]) -> Result<Command, String> {
-        parse_args(list.iter().map(|s| s.to_string()))
-    }
-
-    #[test]
-    fn no_arguments_launch_the_guard() {
-        assert_eq!(args(&[]), Ok(Command::Launch));
-    }
-
-    #[test]
-    fn the_two_modes() {
-        assert_eq!(args(&["--standalone"]), Ok(Command::Run(Mode::Standalone, DevOpts::default())));
-        assert_eq!(args(&["--guard", "263720"]), Ok(Command::Run(Mode::Guard(263720), DevOpts::default())));
-    }
-
-    #[test]
-    fn standalone_takes_the_development_options() {
-        let dev = DevOpts { only_monitor: Some(monitors::Only::Secondary), run_secs: Some(20), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--only-monitor", "secondary", "--run-secs", "20"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { only_monitor: Some(monitors::Only::Device("DISPLAY2".into())), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--only-monitor", "DISPLAY2"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { sim_cursor: vec![(2, monitors::Only::Secondary), (8, monitors::Only::Primary)], ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--sim-cursor", "secondary@2,primary@8"]), Ok(Command::Run(Mode::Standalone, dev)));
-        assert!(args(&["--standalone", "--sim-cursor", "secondary"]).is_err());
-        assert!(args(&["--guard", "1", "--sim-cursor", "primary@1"]).is_err());
-        let dev = DevOpts { show_label: Some(2), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--show-label", "2"]), Ok(Command::Run(Mode::Standalone, dev)));
-        assert!(args(&["--standalone", "--show-label", "x"]).is_err());
-        let dev = DevOpts { open_popover: Some(app::DevPopover::About), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--open-popover", "about"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { open_popover: Some(app::DevPopover::Volume), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--open-popover", "volume"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { open_popover: Some(app::DevPopover::Network), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--open-popover", "network"]), Ok(Command::Run(Mode::Standalone, dev)));
-        let dev = DevOpts { open_popover: Some(app::DevPopover::Battery), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--open-popover", "battery"]), Ok(Command::Run(Mode::Standalone, dev)));
-        assert!(args(&["--standalone", "--open-popover", "menu"]).is_err());
-        assert!(args(&["--guard", "1", "--open-popover", "about"]).is_err());
-        assert!(args(&["--standalone", "--only-monitor"]).is_err());
-        assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
-        assert!(args(&["--standalone", "--run-secs", "x"]).is_err());
-        assert!(args(&["--guard", "1", "--only-monitor", "primary"]).is_err());
-    }
-
-    #[test]
-    fn pin_popover_is_repeatable_and_works_standalone_and_under_the_guard() {
-        use app::DevPopover::{Battery, Calendar, Volume};
-        let dev = DevOpts { pin_popovers: vec![Calendar, Volume], ..DevOpts::default() };
-        assert_eq!(
-            args(&["--standalone", "--pin-popover", "calendar", "--pin-popover", "volume"]),
-            Ok(Command::Run(Mode::Standalone, dev.clone()))
-        );
-        assert_eq!(args(&["--guard", "7", "--pin-popover", "calendar", "--pin-popover", "volume"]), Ok(Command::Run(Mode::Guard(7), dev)));
-        // A repeat is one pin; all five widgets are known; the other development options mix in (standalone only).
-        let dev = DevOpts { pin_popovers: vec![Battery], ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--pin-popover", "battery", "--pin-popover", "battery"]), Ok(Command::Run(Mode::Standalone, dev)));
-        for name in ["calendar", "volume", "network", "battery", "about", "tray"] {
-            assert!(args(&["--standalone", "--pin-popover", name]).is_ok(), "{name}");
-        }
-        let dev = DevOpts { pin_popovers: vec![Calendar], run_secs: Some(20), ..DevOpts::default() };
-        assert_eq!(args(&["--standalone", "--pin-popover", "calendar", "--run-secs", "20"]), Ok(Command::Run(Mode::Standalone, dev)));
-        assert!(args(&["--guard", "7", "--pin-popover", "calendar", "--run-secs", "20"]).is_err());
-        assert!(args(&["--standalone", "--pin-popover", "menu"]).is_err());
-        assert!(args(&["--standalone", "--pin-popover"]).is_err());
-    }
-
-    #[test]
-    fn bad_command_lines_are_errors() {
-        assert!(args(&["--guard"]).is_err());
-        assert!(args(&["--guard", "abc"]).is_err());
-        assert!(args(&["--standalone", "--guard", "1"]).is_err());
-        assert!(args(&["--nope"]).is_err());
-    }
-}
+mod tests;

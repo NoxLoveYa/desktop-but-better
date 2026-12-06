@@ -25,7 +25,10 @@ mod tip;
 pub(crate) mod tray_row;
 mod tray_write;
 
-pub use bars::{close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER};
+pub use bars::{
+    close_start, open_power_menu, open_start, owns_message, start_is_front, TopBars,
+    WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER,
+};
 
 use crate::bar::scale;
 
@@ -35,13 +38,4 @@ pub fn strip_thickness(height_px: u32, dpi: u32) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_strip_scales_with_the_layout_dpi() {
-        assert_eq!(strip_thickness(37, 96), 37);
-        assert_eq!(strip_thickness(37, 72), 28);
-        assert_eq!(strip_thickness(37, 144), 56);
-    }
-}
+mod tests;

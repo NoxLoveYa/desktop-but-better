@@ -5,7 +5,9 @@ use crate::autostart::{run_value, RUN_KEY, VALUE_NAME};
 use crate::{Error, Result};
 use ::windows::core::PCWSTR;
 use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-use ::windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+use ::windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+};
 use std::ffi::c_void;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -31,13 +33,25 @@ pub fn set(on: bool) -> Result<()> {
             )
         };
         if r != ERROR_SUCCESS {
-            return Err(Error::Os { code: r.0 as i32, op: "RegSetKeyValueW (Run)" });
+            return Err(Error::Os {
+                code: r.0 as i32,
+                op: "RegSetKeyValueW (Run)",
+            });
         }
     } else {
         // SAFETY: the buffers are NUL-terminated and outlive the call.
-        let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr())) };
+        let r = unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+            )
+        };
         if r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND {
-            return Err(Error::Os { code: r.0 as i32, op: "RegDeleteKeyValueW (Run)" });
+            return Err(Error::Os {
+                code: r.0 as i32,
+                op: "RegDeleteKeyValueW (Run)",
+            });
         }
     }
     Ok(())

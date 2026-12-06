@@ -4,8 +4,8 @@
 use std::f32::consts::PI;
 
 use super::{
-    Glyph,
     shape::{Op, Shape, Vec2},
+    Glyph,
 };
 
 /// Grid units on a side.
@@ -303,7 +303,11 @@ fn wifi(bars: u8) -> Vec<Op> {
 fn network_off() -> Vec<Op> {
     let mut ops = wifi(3);
     let (a, b) = ([4.5, 4.5], [19.5, 19.5]);
-    ops.push(Op::Sub(Shape::Line { a, b, half_width: 2.2 }));
+    ops.push(Op::Sub(Shape::Line {
+        a,
+        b,
+        half_width: 2.2,
+    }));
     ops.push(line(a, b, 1.0));
     ops
 }
@@ -334,7 +338,11 @@ fn no_internet() -> Vec<Op> {
         // Room around the badge, then the badge, then its mark cut out.
         Op::Sub(circle(badge, 5.6)),
         Op::Add(circle(badge, 4.3)),
-        Op::Sub(Shape::Line { a: [badge[0], badge[1] - 2.3], b: [badge[0], badge[1] + 0.6], half_width: 0.65 }),
+        Op::Sub(Shape::Line {
+            a: [badge[0], badge[1] - 2.3],
+            b: [badge[0], badge[1] + 0.6],
+            half_width: 0.65,
+        }),
         Op::Sub(circle([badge[0], badge[1] + 2.3], 0.8)),
     ]
 }
@@ -343,7 +351,13 @@ fn no_internet() -> Vec<Op> {
 fn lock() -> Vec<Op> {
     vec![
         Op::Add(round_rect([12.0, 15.2], [5.6, 4.4], 1.3)),
-        Op::Add(Shape::Arc { center: [12.0, 10.4], radius: 3.6, half_width: 1.0, start_deg: 180.0, sweep_deg: 180.0 }),
+        Op::Add(Shape::Arc {
+            center: [12.0, 10.4],
+            radius: 3.6,
+            half_width: 1.0,
+            start_deg: 180.0,
+            sweep_deg: 180.0,
+        }),
         line([8.4, 10.4], [8.4, 12.0], 1.0),
         line([15.6, 10.4], [15.6, 12.0], 1.0),
     ]
@@ -364,7 +378,14 @@ enum Mark {
 /// The centre of the battery's body.
 const BATTERY_C: Vec2 = [11.3, 12.0];
 /// The bolt's corners around [`BATTERY_C`], at the size that fits inside the body with its halo.
-const BOLT: [Vec2; 6] = [[1.3, -3.8], [-2.5, 0.7], [-0.1, 0.7], [-1.3, 3.8], [2.5, -0.7], [0.1, -0.7]];
+const BOLT: [Vec2; 6] = [
+    [1.3, -3.8],
+    [-2.5, 0.7],
+    [-0.1, 0.7],
+    [-1.3, 3.8],
+    [2.5, -0.7],
+    [0.1, -0.7],
+];
 /// How much of the bolt's full size is drawn.
 const BOLT_SCALE: f32 = 0.82;
 
@@ -379,14 +400,30 @@ fn battery(fill: u8, mark: Mark) -> Vec<Op> {
     if fill > 0 {
         // The room inside the outline, one stroke's gap in: 4.7 to 17.9 on x.
         let width = 13.2 * f32::from(fill.min(5)) / 5.0;
-        ops.push(Op::Add(round_rect([4.7 + width / 2.0, 12.0], [width / 2.0, 2.9], 0.7)));
+        ops.push(Op::Add(round_rect(
+            [4.7 + width / 2.0, 12.0],
+            [width / 2.0, 2.9],
+            0.7,
+        )));
     }
     match mark {
         Mark::None => {}
         Mark::Bolt => {
-            let corners: Vec<Vec2> = BOLT.iter().map(|p| [BATTERY_C[0] + p[0] * BOLT_SCALE, BATTERY_C[1] + p[1] * BOLT_SCALE]).collect();
+            let corners: Vec<Vec2> = BOLT
+                .iter()
+                .map(|p| {
+                    [
+                        BATTERY_C[0] + p[0] * BOLT_SCALE,
+                        BATTERY_C[1] + p[1] * BOLT_SCALE,
+                    ]
+                })
+                .collect();
             for (i, a) in corners.iter().enumerate() {
-                ops.push(Op::Sub(Shape::Line { a: *a, b: corners[(i + 1) % corners.len()], half_width: 0.85 }));
+                ops.push(Op::Sub(Shape::Line {
+                    a: *a,
+                    b: corners[(i + 1) % corners.len()],
+                    half_width: 0.85,
+                }));
             }
             ops.push(Op::Add(Shape::Polygon(corners)));
         }
@@ -394,9 +431,17 @@ fn battery(fill: u8, mark: Mark) -> Vec<Op> {
             let prongs = [[10.2, 9.4], [12.4, 9.4]];
             ops.push(Op::Sub(round_rect([11.3, 12.7], [3.5, 2.5], 1.4)));
             for p in prongs {
-                ops.push(Op::Sub(Shape::Line { a: p, b: [p[0], 11.2], half_width: 1.2 }));
+                ops.push(Op::Sub(Shape::Line {
+                    a: p,
+                    b: [p[0], 11.2],
+                    half_width: 1.2,
+                }));
             }
-            ops.push(Op::Sub(Shape::Line { a: [11.3, 14.0], b: [11.3, 15.2], half_width: 1.2 }));
+            ops.push(Op::Sub(Shape::Line {
+                a: [11.3, 14.0],
+                b: [11.3, 15.2],
+                half_width: 1.2,
+            }));
             ops.push(Op::Add(round_rect([11.3, 12.7], [2.3, 1.5], 0.8)));
             for p in prongs {
                 ops.push(line(p, [p[0], 11.2], 0.55));

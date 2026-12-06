@@ -469,7 +469,10 @@ fn a_glass_that_reads_the_backdrop_is_never_dependent() {
     let mut above = g(2, 1);
     let items = [g(1, 0), above.clone()];
     for mode in [PlanMode::Composite, layer(true)] {
-        assert_eq!(plan(CANVAS, mode, &items).glass_plan(id(2)).unwrap().source, Source::Composite);
+        assert_eq!(
+            plan(CANVAS, mode, &items).glass_plan(id(2)).unwrap().source,
+            Source::Composite
+        );
     }
     above.glass.as_mut().unwrap().reads_backdrop = true;
     let items = [g(1, 0), above];

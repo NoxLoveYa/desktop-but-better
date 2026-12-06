@@ -60,7 +60,8 @@ fn main() -> std::process::ExitCode {
 
     // The hook sees the message a second launch posts (`single::WM_SHOW_PAGE`) before winit does. The proxy only exists
     // once the loop is built, so the hook gets it through a cell filled right after.
-    let proxy_cell: Rc<std::cell::OnceCell<winit::event_loop::EventLoopProxy<app::UserEvent>>> = Rc::default();
+    let proxy_cell: Rc<std::cell::OnceCell<winit::event_loop::EventLoopProxy<app::UserEvent>>> =
+        Rc::default();
     let hook_cell = proxy_cell.clone();
     let mut builder = EventLoop::<app::UserEvent>::with_user_event();
     builder.with_msg_hook(move |msg| {
@@ -86,7 +87,13 @@ fn main() -> std::process::ExitCode {
     let proxy = event_loop.create_proxy();
     let _ = proxy_cell.set(proxy.clone());
 
-    let mut app = app::App::new(parsed.page, parsed.secondary_monitor, parsed.scroll_to, parsed.open_dropdown.clone(), proxy);
+    let mut app = app::App::new(
+        parsed.page,
+        parsed.secondary_monitor,
+        parsed.scroll_to,
+        parsed.open_dropdown.clone(),
+        proxy,
+    );
     let result = event_loop.run_app(&mut app);
     if let Err(e) = &result {
         log::error!("event loop: {e}");
@@ -109,10 +116,18 @@ fn show_error(why: &str) {
         core::{w, PCWSTR},
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
     };
-    let text: Vec<u16> = format!("The settings window could not open.\n\n{why}").encode_utf16().chain(std::iter::once(0)).collect();
+    let text: Vec<u16> = format!("The settings window could not open.\n\n{why}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: `text` is NUL-terminated and outlives the call; the caption is a literal.
     unsafe {
-        MessageBoxW(None, PCWSTR(text.as_ptr()), w!("dbb Settings"), MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            w!("dbb Settings"),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 

@@ -64,7 +64,8 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
     let event = RESTORED_EVENT.load(Ordering::Acquire);
     if event != 0 {
         // SAFETY: the event handle lives for the process.
-        let _ = unsafe { WaitForSingleObject(HANDLE(event as *mut c_void), CONSOLE_RESTORE_WAIT_MS) };
+        let _ =
+            unsafe { WaitForSingleObject(HANDLE(event as *mut c_void), CONSOLE_RESTORE_WAIT_MS) };
     }
     true.into()
 }
@@ -111,17 +112,30 @@ fn run_end_session_worker(restore: bool, close_app: bool) {
     let outcome = rx.recv_timeout(Duration::from_millis(END_SESSION_WAIT_MS));
     match &outcome {
         Ok(Ok(EndSession::Restored(r))) if r.confirmed => {
-            log::info!("end session: restored auto-hide {}, state file deleted", on_off(r.target))
+            log::info!(
+                "end session: restored auto-hide {}, state file deleted",
+                on_off(r.target)
+            )
         }
         Ok(Ok(EndSession::RestoredFileKept(r))) if r.confirmed => {
-            log::info!("end session: restored auto-hide {}, state file kept (owner unknown)", on_off(r.target))
+            log::info!(
+                "end session: restored auto-hide {}, state file kept (owner unknown)",
+                on_off(r.target)
+            )
         }
         Ok(Ok(EndSession::Restored(r) | EndSession::RestoredFileKept(r))) => {
-            log::warn!("end session: auto-hide {} not confirmed; state file kept", on_off(r.target))
+            log::warn!(
+                "end session: auto-hide {} not confirmed; state file kept",
+                on_off(r.target)
+            )
         }
-        Ok(Ok(EndSession::Skipped(claim))) => log::info!("end session: the state file is {claim:?}; nothing to restore"),
+        Ok(Ok(EndSession::Skipped(claim))) => {
+            log::info!("end session: the state file is {claim:?}; nothing to restore")
+        }
         Ok(Err(e)) => log::warn!("end session: {e}"),
-        Err(_) => log::warn!("end session: no answer within {END_SESSION_WAIT_MS} ms; state file kept"),
+        Err(_) => {
+            log::warn!("end session: no answer within {END_SESSION_WAIT_MS} ms; state file kept")
+        }
     }
     // After a timeout the worker may still be inside a call: its claim stays, the main thread must not race it.
     let finished = outcome.as_ref().ok().map(|r| r.as_ref().ok());
@@ -145,7 +159,11 @@ fn gives_claim_back(close_app: bool, finished: Option<Option<&EndSession>>) -> b
 }
 
 fn on_off(v: bool) -> &'static str {
-    if v { "on" } else { "off" }
+    if v {
+        "on"
+    } else {
+        "off"
+    }
 }
 
 fn post_close() {
@@ -164,11 +182,15 @@ pub fn emergency_restore(why: &str) {
         log::error!("{why}: the watchdog is alive and restores when this process ends");
         return;
     }
-    let Some(restore) = SHARED.restore_autohide() else { return };
+    let Some(restore) = SHARED.restore_autohide() else {
+        return;
+    };
     if !SHARED.claim_restore() {
         return;
     }
-    let Some(store) = FileStore::default_location() else { return };
+    let Some(store) = FileStore::default_location() else {
+        return;
+    };
     log::error!("{why}: no watchdog; restoring in-process");
     let report = sweep::restore_taskbars(&mut WinShell::new(), Some(restore));
     if report.complete() {
@@ -179,30 +201,4 @@ pub fn emergency_restore(why: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sweep::{AppBarRestore, StateClaim};
-
-    fn done(confirmed: bool) -> EndSession {
-        EndSession::Restored(AppBarRestore { target: false, confirmed })
-    }
-
-    #[test]
-    fn a_restart_manager_close_gives_the_claim_back_unless_the_worker_confirmed_or_timed_out() {
-        // Failed (Ok(Err)) or never ran: the main thread's restore retries.
-        assert!(gives_claim_back(true, Some(None)));
-        // Returned, not confirmed.
-        assert!(gives_claim_back(true, Some(Some(&done(false)))));
-        let kept = EndSession::RestoredFileKept(AppBarRestore { target: false, confirmed: false });
-        assert!(gives_claim_back(true, Some(Some(&kept))));
-        // Confirmed, or skipped because the file is not ours: done.
-        assert!(!gives_claim_back(true, Some(Some(&done(true)))));
-        assert!(!gives_claim_back(true, Some(Some(&EndSession::Skipped(StateClaim::Gone)))));
-        assert!(!gives_claim_back(true, Some(Some(&EndSession::Skipped(StateClaim::Other)))));
-        // A timeout: the worker may still be inside SHAppBarMessage.
-        assert!(!gives_claim_back(true, None));
-        // A real logoff: the process ends, nothing to retry.
-        assert!(!gives_claim_back(false, Some(None)));
-        assert!(!gives_claim_back(false, Some(Some(&done(false)))));
-    }
-}
+mod tests;

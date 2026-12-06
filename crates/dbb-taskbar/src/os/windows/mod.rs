@@ -22,32 +22,38 @@ pub use wnd::explorer_primary_taskbar;
 use super::{MonitorInfo, Rect, Shell, Snapshot, Taskbar, WindowInfo, WindowsVersion};
 use crate::reveal::{pick_target, Point};
 use crate::{Error, Result};
+use ::windows::core::BOOL;
 use ::windows::core::{w, PCWSTR};
 use ::windows::Wdk::System::SystemServices::RtlGetVersion;
 use ::windows::Win32::Foundation::{
-    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, STILL_ACTIVE,
+    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT,
+    STILL_ACTIVE,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
-use ::windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_WRITE, OPEN_EXISTING};
+use ::windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use ::windows::Win32::System::Console::{
-    AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE,
+    AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 use ::windows::Win32::System::SystemInformation::{GetTickCount64, OSVERSIONINFOW};
 use ::windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, GetProcessTimes, OpenMutexW, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, GetProcessTimes, OpenMutexW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
 };
-use ::windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use ::windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use ::windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SetForegroundWindow, ShowWindowAsync, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
 };
-use ::windows::core::BOOL;
 use std::mem::size_of;
 
 /// Name of the single-instance mutex (decision D7). `instance_running` only probes it; `proc::acquire_instance` creates it.
@@ -64,7 +70,11 @@ pub struct WinShell {
 
 impl WinShell {
     pub fn new() -> Self {
-        Self { cache: Vec::new(), shell_pid: None, stale: true }
+        Self {
+            cache: Vec::new(),
+            shell_pid: None,
+            stale: true,
+        }
     }
 
     fn rebuild(&mut self) {
@@ -74,21 +84,29 @@ impl WinShell {
             .candidates
             .into_iter()
             .filter(|c| c.rejected.is_none())
-            .map(|c| Taskbar { hwnd: c.hwnd, is_primary: c.class == wnd::PRIMARY_CLASS })
+            .map(|c| Taskbar {
+                hwnd: c.hwnd,
+                is_primary: c.class == wnd::PRIMARY_CLASS,
+            })
             .collect();
         self.stale = false;
     }
 
     /// The shell process as of the last rebuild; `None` when there is no (valid) taskbar.
     pub fn shell_pid(&self) -> Option<u32> {
-        if self.cache.is_empty() { None } else { self.shell_pid }
+        if self.cache.is_empty() {
+            None
+        } else {
+            self.shell_pid
+        }
     }
 }
 
 impl Shell for WinShell {
     fn taskbars(&mut self) -> &[Taskbar] {
         // 5.1: rebuild when empty, flagged, or a cached window is gone.
-        if self.stale || self.cache.is_empty() || self.cache.iter().any(|t| !wnd::is_window(t.hwnd)) {
+        if self.stale || self.cache.is_empty() || self.cache.iter().any(|t| !wnd::is_window(t.hwnd))
+        {
             self.rebuild();
         }
         &self.cache
@@ -118,11 +136,10 @@ impl Shell for WinShell {
     /// returns TRUE, so its answer says nothing; the confirm check reads the state later. `Err` when the send itself failed
     /// (explorer did not answer in time), so the caller keeps the state file.
     fn set_autohide(&self, on: bool) -> Result<()> {
-        let primary = self
-            .cache
-            .iter()
-            .find(|t| t.is_primary)
-            .ok_or(Error::Os { code: 0, op: "ABM_SETSTATE (no primary taskbar)" })?;
+        let primary = self.cache.iter().find(|t| t.is_primary).ok_or(Error::Os {
+            code: 0,
+            op: "ABM_SETSTATE (no primary taskbar)",
+        })?;
         let flags = ABS_ALWAYSONTOP | if on { ABS_AUTOHIDE } else { 0 };
         let mut data = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
@@ -155,7 +172,10 @@ impl Shell for WinShell {
     fn move_focus_to_desktop(&self) -> Result<()> {
         let target = wnd::shell_window();
         if target == 0 {
-            return Err(Error::Os { code: 0, op: "SetForegroundWindow (no desktop window)" });
+            return Err(Error::Os {
+                code: 0,
+                op: "SetForegroundWindow (no desktop window)",
+            });
         }
         // The window that has the focus now is the taskbar (the caller checked `taskbar_is_foreground`).
         focus_window(target, "SetForegroundWindow (the focus did not move)")
@@ -172,13 +192,29 @@ impl Shell for WinShell {
             .cache
             .iter()
             // SAFETY: a plain call; a window that is gone gives the nearest monitor, never an error.
-            .map(|t| (t.hwnd, t.is_primary, unsafe { MonitorFromWindow(wnd::hwnd(t.hwnd), MONITOR_DEFAULTTONEAREST) }.0 as isize))
+            .map(|t| {
+                (
+                    t.hwnd,
+                    t.is_primary,
+                    unsafe { MonitorFromWindow(wnd::hwnd(t.hwnd), MONITOR_DEFAULTTONEAREST) }.0
+                        as isize,
+                )
+            })
             .collect();
-        let target = pick_target(&bars, wanted).ok_or(Error::Os { code: 0, op: "SetForegroundWindow (no taskbar)" })?;
+        let target = pick_target(&bars, wanted).ok_or(Error::Os {
+            code: 0,
+            op: "SetForegroundWindow (no taskbar)",
+        })?;
         if wnd::is_hung(target) {
-            return Err(Error::Os { code: 0, op: "SetForegroundWindow (the taskbar is hung; no focus request)" });
+            return Err(Error::Os {
+                code: 0,
+                op: "SetForegroundWindow (the taskbar is hung; no focus request)",
+            });
         }
-        focus_window(target, "SetForegroundWindow (the taskbar did not take the focus)")
+        focus_window(
+            target,
+            "SetForegroundWindow (the taskbar did not take the focus)",
+        )
     }
 
     fn foreground_surface(&self) -> crate::reveal::Surface {
@@ -212,7 +248,10 @@ fn focus_window(target: isize, failed: &'static str) -> Result<()> {
             }
         }
     }
-    Err(Error::Os { code: 0, op: failed })
+    Err(Error::Os {
+        code: 0,
+        op: failed,
+    })
 }
 
 /// `SetForegroundWindow(target)`, then trust only `GetForegroundWindow() == target` (the return value can mislead).
@@ -229,7 +268,10 @@ fn show_async_cmd(t: &Taskbar, cmd: SHOW_WINDOW_CMD, op: &'static str) -> Result
     if unsafe { ShowWindowAsync(wnd::hwnd(t.hwnd), cmd) }.as_bool() {
         Ok(())
     } else {
-        Err(Error::Os { code: ::windows::core::Error::from_thread().code().0, op })
+        Err(Error::Os {
+            code: ::windows::core::Error::from_thread().code().0,
+            op,
+        })
     }
 }
 
@@ -248,17 +290,26 @@ pub fn process_created(pid: u32) -> Option<u64> {
         let mut code = 0u32;
         let alive = GetExitCodeProcess(process, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
         let mut created = FILETIME::default();
-        let (mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let times = GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user).is_ok();
+        let (mut exit, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let times =
+            GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user).is_ok();
         let _ = CloseHandle(process);
-        (alive && times).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        (alive && times)
+            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 }
 
 /// Raw `ABM_GETSTATE` value. Needs only `cbSize` (3.2); since Windows 7 it never reports always-on-top. `None` when the
 /// send failed: a timeout is no state, and must not read as "auto-hide off".
 fn abm_state() -> Option<usize> {
-    let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
     app_bar_call(ABM_GETSTATE, &mut data)
 }
 
@@ -269,7 +320,10 @@ fn autohide_of(state: Option<usize>) -> Option<bool> {
 
 /// A send that got no answer is an error.
 fn sent_ok(answer: Option<usize>) -> Result<()> {
-    answer.map(|_| ()).ok_or(Error::Os { code: 0, op: "ABM_SETSTATE (explorer did not answer)" })
+    answer.map(|_| ()).ok_or(Error::Os {
+        code: 0,
+        op: "ABM_SETSTATE (explorer did not answer)",
+    })
 }
 
 /// An app bar message without shared data, sent straight to explorer's own taskbar window with a timeout
@@ -301,7 +355,10 @@ fn app_bar_route(explorer: Option<isize>) -> AppBarRoute {
 
 /// Windows version from `RtlGetVersion` (14): independent of the application manifest.
 pub fn version() -> Option<WindowsVersion> {
-    let mut info = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
     // SAFETY: `info` outlives the call and its size field is set.
     let status = unsafe { RtlGetVersion(&mut info) };
     status.is_ok().then_some(WindowsVersion {
@@ -311,15 +368,25 @@ pub fn version() -> Option<WindowsVersion> {
     })
 }
 
-unsafe extern "system" fn collect_monitor(h: HMONITOR, _dc: HDC, _rc: *mut RECT, data: LPARAM) -> BOOL {
+unsafe extern "system" fn collect_monitor(
+    h: HMONITOR,
+    _dc: HDC,
+    _rc: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
     // SAFETY: `data` is the `&mut Vec<MonitorInfo>` that `monitors` passed to `EnumDisplayMonitors`, alive for the call.
     let out = unsafe { &mut *(data.0 as *mut Vec<MonitorInfo>) };
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     // SAFETY: `info` is a MONITORINFOEXW with `cbSize` set; a pointer to its first field is a valid MONITORINFO.
-    if unsafe { GetMonitorInfoW(h, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+    if unsafe { GetMonitorInfoW(h, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool()
+    {
         let m = &info.monitorInfo;
-        let len = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
+        let len = info
+            .szDevice
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(info.szDevice.len());
         out.push(MonitorInfo {
             primary: m.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
             device: String::from_utf16_lossy(&info.szDevice[..len]),
@@ -331,13 +398,25 @@ unsafe extern "system" fn collect_monitor(h: HMONITOR, _dc: HDC, _rc: *mut RECT,
 }
 
 fn rect_of(r: &RECT) -> Rect {
-    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
 }
 
 fn monitors() -> Vec<MonitorInfo> {
     let mut out: Vec<MonitorInfo> = Vec::new();
     // SAFETY: the callback only runs during this call, and `out` outlives it.
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut out as *mut _ as isize)) };
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(&mut out as *mut _ as isize),
+        )
+    };
     out
 }
 
@@ -357,7 +436,12 @@ pub fn instance_running() -> bool {
 fn foreground() -> Option<WindowInfo> {
     // SAFETY: no arguments.
     let h = wnd::raw(unsafe { GetForegroundWindow() });
-    (h != 0).then(|| WindowInfo { hwnd: h, class: wnd::class_name(h), title: wnd::title(h), pid: wnd::pid_tid(h).0 })
+    (h != 0).then(|| WindowInfo {
+        hwnd: h,
+        class: wnd::class_name(h),
+        title: wnd::title(h),
+        pid: wnd::pid_tid(h).0,
+    })
 }
 
 pub fn snapshot() -> Result<Snapshot> {
@@ -418,42 +502,4 @@ unsafe fn has_handle(which: STD_HANDLE) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_send_that_got_no_answer_is_no_state_and_an_error() {
-        // The timeout of `SendMessageTimeoutW` reaches here as `None`; it must not read as "auto-hide off".
-        assert_eq!(autohide_of(None), None);
-        assert!(sent_ok(None).is_err());
-    }
-
-    #[test]
-    fn app_bar_messages_never_wait_on_a_host_without_a_limit() {
-        // Explorer has a taskbar window: always a direct send with a timeout, whoever else hosts a tray.
-        assert_eq!(app_bar_route(Some(1)), AppBarRoute::Direct(1));
-        // Explorer has none: no answer, never `SHAppBarMessage` (it waits on a host without limit, or returns a 0 that
-        // reads as "off" / "delivered").
-        assert_eq!(app_bar_route(None), AppBarRoute::NoAnswer);
-    }
-
-    #[test]
-    fn a_route_without_explorer_gives_no_answer_that_reads_as_no_state_and_a_failed_send() {
-        let route = app_bar_route(None);
-        let answer = match route {
-            AppBarRoute::NoAnswer => None,
-            AppBarRoute::Direct(_) => Some(0),
-        };
-        assert_eq!(autohide_of(answer), None);
-        assert!(sent_ok(answer).is_err());
-    }
-
-    #[test]
-    fn an_answer_gives_the_autohide_flag_and_a_successful_send() {
-        assert_eq!(autohide_of(Some(0)), Some(false));
-        assert_eq!(autohide_of(Some(ABS_AUTOHIDE as usize)), Some(true));
-        assert_eq!(autohide_of(Some((ABS_AUTOHIDE | ABS_ALWAYSONTOP) as usize)), Some(true));
-        // `ABM_SETSTATE` answers TRUE or 0; neither is a failure of the send.
-        assert!(sent_ok(Some(0)).is_ok() && sent_ok(Some(1)).is_ok());
-    }
-}
+mod tests;

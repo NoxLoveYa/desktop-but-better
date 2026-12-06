@@ -8,7 +8,10 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM},
         System::Threading::CreateMutexW,
-        UI::WindowsAndMessaging::{FindWindowW, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_APP},
+        UI::WindowsAndMessaging::{
+            FindWindowW, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            WM_APP,
+        },
     },
 };
 
@@ -22,7 +25,11 @@ pub const WM_SHOW_PAGE: u32 = WM_APP + 0x51;
 pub fn claim() -> bool {
     // SAFETY: plain calls; the handle is either closed here or kept (leaked) for the life of the process.
     unsafe {
-        match CreateMutexW(None, false, windows::core::w!("Local\\desktop-but-better.settings")) {
+        match CreateMutexW(
+            None,
+            false,
+            windows::core::w!("Local\\desktop-but-better.settings"),
+        ) {
             Ok(handle) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
                     let _ = CloseHandle(handle);
@@ -42,11 +49,16 @@ pub fn claim() -> bool {
 /// Brings the first instance's window to the front and, with `page`, on that page. False when no such window exists
 /// (the first instance is still starting up).
 pub fn activate_first(page: Option<Page>) -> bool {
-    let class: Vec<u16> = CLASS_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let class: Vec<u16> = CLASS_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     // SAFETY: `class` is NUL-terminated and outlives the call; the window belongs to another process and every call
     // below tolerates a window that has gone away.
     unsafe {
-        let Ok(hwnd) = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) else { return false };
+        let Ok(hwnd) = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) else {
+            return false;
+        };
         let word = page.map_or(0, |p| p.index() + 1);
         let _ = PostMessageW(Some(hwnd), WM_SHOW_PAGE, WPARAM(word), LPARAM(0));
         if IsIconic(hwnd).as_bool() {

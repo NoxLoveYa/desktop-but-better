@@ -92,28 +92,45 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let monitor = if a == "--monitor" {
-            Some(it.next().map(String::as_str).ok_or("--monitor needs a value (secondary)")?)
+            Some(
+                it.next()
+                    .map(String::as_str)
+                    .ok_or("--monitor needs a value (secondary)")?,
+            )
         } else {
             a.strip_prefix("--monitor=")
         };
         if let Some(m) = monitor {
             if m != "secondary" {
-                return Err(format!("unknown monitor: {m} (only \"secondary\" is known)"));
+                return Err(format!(
+                    "unknown monitor: {m} (only \"secondary\" is known)"
+                ));
             }
             out.secondary_monitor = true;
             continue;
         }
         let scroll = if a == "--scroll-to" {
-            Some(it.next().map(String::as_str).ok_or("--scroll-to needs a number of points")?)
+            Some(
+                it.next()
+                    .map(String::as_str)
+                    .ok_or("--scroll-to needs a number of points")?,
+            )
         } else {
             a.strip_prefix("--scroll-to=")
         };
         if let Some(v) = scroll {
-            out.scroll_to = Some(v.parse().map_err(|_| format!("--scroll-to needs a whole number of points, not \"{v}\""))?);
+            out.scroll_to =
+                Some(v.parse().map_err(|_| {
+                    format!("--scroll-to needs a whole number of points, not \"{v}\"")
+                })?);
             continue;
         }
         let dropdown = if a == "--open-dropdown" {
-            Some(it.next().map(String::as_str).ok_or("--open-dropdown needs a row key (for example dock.hover_effect)")?)
+            Some(
+                it.next()
+                    .map(String::as_str)
+                    .ok_or("--open-dropdown needs a row key (for example dock.hover_effect)")?,
+            )
         } else {
             a.strip_prefix("--open-dropdown=")
         };
@@ -122,7 +139,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             continue;
         }
         let value = if a == "--page" {
-            it.next().map(String::as_str).ok_or("--page needs a page name")?
+            it.next()
+                .map(String::as_str)
+                .ok_or("--page needs a page name")?
         } else if let Some(v) = a.strip_prefix("--page=") {
             v
         } else {
@@ -134,48 +153,4 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn every_page_round_trips_through_its_arg_and_its_index() {
-        for (i, p) in Page::ALL.into_iter().enumerate() {
-            assert_eq!(Page::from_arg(p.arg()), Some(p));
-            assert_eq!(p.index(), i);
-            assert_eq!(Page::from_index(i), Some(p));
-        }
-        assert_eq!(Page::from_index(Page::ALL.len()), None);
-    }
-
-    #[test]
-    fn page_names_ignore_case_and_accept_short_forms() {
-        assert_eq!(Page::from_arg("Top_Bar"), Some(Page::TopBar));
-        assert_eq!(Page::from_arg(" DOCK "), Some(Page::Dock));
-        assert_eq!(Page::from_arg("pins"), Some(Page::Pinned));
-        assert_eq!(Page::from_arg("nope"), None);
-    }
-
-    #[test]
-    fn page_argument_forms() {
-        assert_eq!(parse_args(&[]).unwrap(), Args::default());
-        assert_eq!(parse_args(&args(&["--open-dropdown", "dock.hover_effect"])).unwrap().open_dropdown.as_deref(), Some("dock.hover_effect"));
-        assert!(parse_args(&args(&["--open-dropdown"])).is_err());
-        assert_eq!(parse_args(&args(&["--scroll-to", "300"])).unwrap().scroll_to, Some(300));
-        assert_eq!(parse_args(&args(&["--scroll-to=0"])).unwrap().scroll_to, Some(0));
-        assert!(parse_args(&args(&["--scroll-to"])).is_err());
-        assert!(parse_args(&args(&["--scroll-to", "far"])).is_err());
-        let both = parse_args(&args(&["--monitor", "secondary", "--page=dock"])).unwrap();
-        assert_eq!((both.page, both.secondary_monitor), (Some(Page::Dock), true));
-        assert!(parse_args(&args(&["--monitor=primary"])).is_err());
-        assert!(parse_args(&args(&["--monitor"])).is_err());
-        assert_eq!(parse_args(&args(&["--page", "dock"])).unwrap().page, Some(Page::Dock));
-        assert_eq!(parse_args(&args(&["--page=about"])).unwrap().page, Some(Page::About));
-        assert!(parse_args(&args(&["--page"])).is_err());
-        assert!(parse_args(&args(&["--page", "x"])).is_err());
-        assert!(parse_args(&args(&["--wat"])).is_err());
-    }
-}
+mod tests;

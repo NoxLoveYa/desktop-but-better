@@ -273,7 +273,14 @@ pub struct ItemBackground {
 impl ItemBackground {
     /// At least one element has a plate.
     pub fn any(&self) -> bool {
-        self.windows || self.app || self.clock || self.tray || self.volume || self.network || self.battery || self.bell
+        self.windows
+            || self.app
+            || self.clock
+            || self.tray
+            || self.volume
+            || self.network
+            || self.battery
+            || self.bell
     }
 }
 
@@ -410,6 +417,9 @@ impl Default for Dock {
 
 impl Default for Clock {
     fn default() -> Self {
-        Self { format: "system".into(), seconds: false }
+        Self {
+            format: "system".into(),
+            seconds: false,
+        }
     }
 }

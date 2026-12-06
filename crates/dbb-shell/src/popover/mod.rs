@@ -140,7 +140,14 @@ pub fn submit(request: Request) {
     let app = msgs::app_hwnd();
     if app != 0 {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_POPOVER_OPEN, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(app as *mut _)),
+                WM_APP_POPOVER_OPEN,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
 }
 
@@ -150,7 +157,14 @@ pub fn post_time_changed() {
     let app = msgs::app_hwnd();
     if app != 0 && popup::any_open() {
         // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-        let _ = unsafe { PostMessageW(Some(HWND(app as *mut _)), WM_APP_POPOVER_TIME, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(app as *mut _)),
+                WM_APP_POPOVER_TIME,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
 }
 
@@ -185,7 +199,12 @@ fn toggles_pinned(id: &str, close: impl FnOnce(&str) -> bool, give_back: impl Fn
 
 /// Opens the popover pinned at once (`--pin-popover`). Nothing happens when its widget is pinned already. `fullscreen`: the
 /// devices with a fullscreen app; on one of them it starts hidden.
-pub fn open_pinned(ctx: &Context<'_>, request: Request, version: &str, fullscreen: &[String]) -> Result<(), String> {
+pub fn open_pinned(
+    ctx: &Context<'_>,
+    request: Request,
+    version: &str,
+    fullscreen: &[String],
+) -> Result<(), String> {
     open_as(ctx, request, version, true, fullscreen)
 }
 
@@ -195,7 +214,10 @@ pub fn open_pinned(ctx: &Context<'_>, request: Request, version: &str, fullscree
 /// monitor is gone.
 pub fn relayout_pinned(ctx: &Context<'_>, version: &str, fullscreen: &[String]) {
     for id in popup::pinned_ids() {
-        let Some(made) = LAST.with(|l| l.borrow().iter().find(|m| m.request.id() == id).copied()) else { continue };
+        let Some(made) = LAST.with(|l| l.borrow().iter().find(|m| m.request.id() == id).copied())
+        else {
+            continue;
+        };
         let (x, y) = screen::anchor_point(made.request.anchor());
         if !made.stale(screen::work_area_at(x, y), style::system_hc()) {
             continue;
@@ -226,7 +248,13 @@ impl Made {
     }
 }
 
-fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool, fullscreen: &[String]) -> Result<(), String> {
+fn open_as(
+    ctx: &Context<'_>,
+    request: Request,
+    version: &str,
+    pinned: bool,
+    fullscreen: &[String],
+) -> Result<(), String> {
     let anchor = request.anchor();
     let (x, y) = screen::anchor_point(anchor);
     let (work, mut dpi) = screen::work_area_at(x, y).ok_or("popover: no monitor at the anchor")?;
@@ -236,22 +264,50 @@ fn open_as(ctx: &Context<'_>, request: Request, version: &str, pinned: bool, ful
     LAST.with(|l| {
         let mut last = l.borrow_mut();
         last.retain(|m| m.request.id() != request.id());
-        last.push(Made { request, work, dpi, hc });
+        last.push(Made {
+            request,
+            work,
+            dpi,
+            hc,
+        });
     });
     let mut tries = 0;
     loop {
         let mut content: Box<dyn popup::Content> = match request {
-            Request::Calendar { .. } => Box::new(pin::Pin::new(calendar::Calendar::new(anchor, work, dpi), pinned)),
-            Request::About { .. } => Box::new(pin::Pin::new(about::About::new(anchor, work, dpi, version, credits.clone()), pinned)),
-            Request::Volume { .. } => Box::new(pin::Pin::new(volume::Volume::new(anchor, work, dpi), pinned)),
-            Request::Network { .. } => Box::new(pin::Pin::new(network::Network::new(anchor, work, dpi), pinned)),
-            Request::Battery { .. } => Box::new(pin::Pin::new(battery::Battery::new(anchor, work, dpi), pinned)),
-            Request::Tray { .. } => Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned)),
+            Request::Calendar { .. } => Box::new(pin::Pin::new(
+                calendar::Calendar::new(anchor, work, dpi),
+                pinned,
+            )),
+            Request::About { .. } => Box::new(pin::Pin::new(
+                about::About::new(anchor, work, dpi, version, credits.clone()),
+                pinned,
+            )),
+            Request::Volume { .. } => Box::new(pin::Pin::new(
+                volume::Volume::new(anchor, work, dpi),
+                pinned,
+            )),
+            Request::Network { .. } => Box::new(pin::Pin::new(
+                network::Network::new(anchor, work, dpi),
+                pinned,
+            )),
+            Request::Battery { .. } => Box::new(pin::Pin::new(
+                battery::Battery::new(anchor, work, dpi),
+                pinned,
+            )),
+            Request::Tray { .. } => {
+                Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned))
+            }
         };
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
-        let fit = content.plan().first().map_or(dpi, |p| fit_dpi(dpi, (p.glass.width(), p.glass.height()), work));
+        let fit = content.plan().first().map_or(dpi, |p| {
+            fit_dpi(dpi, (p.glass.width(), p.glass.height()), work)
+        });
         if fit >= dpi || tries == FIT_TRIES {
-            return if pinned { popup::open_pinned(ctx, content, fullscreen) } else { popup::open(ctx, content) };
+            return if pinned {
+                popup::open_pinned(ctx, content, fullscreen)
+            } else {
+                popup::open(ctx, content)
+            };
         }
         (dpi, tries) = (fit, tries + 1);
     }
@@ -276,7 +332,10 @@ pub fn fit_dpi(dpi: u32, size: (i32, i32), work: Rect) -> u32 {
 /// `CREDITS.md` next to the running exe, when the install has it and something opens `.md` files (else the link goes
 /// to the file in the repository, which every browser opens).
 fn installed_credits() -> Option<PathBuf> {
-    let file = std::env::current_exe().ok().map(|e| e.with_file_name("CREDITS.md")).filter(|p| p.is_file())?;
+    let file = std::env::current_exe()
+        .ok()
+        .map(|e| e.with_file_name("CREDITS.md"))
+        .filter(|p| p.is_file())?;
     crate::actions::has_association(".md").then_some(file)
 }
 
@@ -298,11 +357,19 @@ impl IRect {
 
     /// The same box moved into window pixels (`origin`: the glass's top-left in the window).
     pub fn shifted(&self, origin: [f32; 2]) -> RectF {
-        RectF { x: origin[0] + self.x as f32, y: origin[1] + self.y as f32, w: self.w as f32, h: self.h as f32 }
+        RectF {
+            x: origin[0] + self.x as f32,
+            y: origin[1] + self.y as f32,
+            w: self.w as f32,
+            h: self.h as f32,
+        }
     }
 
     pub fn centre(&self) -> [f32; 2] {
-        [self.x as f32 + self.w as f32 / 2.0, self.y as f32 + self.h as f32 / 2.0]
+        [
+            self.x as f32 + self.w as f32 / 2.0,
+            self.y as f32 + self.h as f32 / 2.0,
+        ]
     }
 }
 
@@ -314,26 +381,55 @@ pub type Measurer = fn(&str, &TextStyle) -> (i32, i32);
 pub fn measure(s: &str, style: &TextStyle) -> (i32, i32) {
     match text::measure(s, *style) {
         Ok(m) => (m.size[0] as i32, m.size[1] as i32),
-        Err(_) => (s.chars().count() as i32 * style.px as i32 / 2 + 4, style.px as i32 + 5),
+        Err(_) => (
+            s.chars().count() as i32 * style.px as i32 / 2 + 4,
+            style.px as i32 + 5,
+        ),
     }
 }
 
 /// Text slot `slot` with its image's top-left at `origin` (window pixels).
-pub fn put_text(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, origin: [f32; 2], colour: [f32; 4]) {
+pub fn put_text(
+    win: &mut GlassWindow,
+    slot: usize,
+    s: &str,
+    style: TextStyle,
+    origin: [f32; 2],
+    colour: [f32; 4],
+) {
     if s.is_empty() {
         win.clear_text(slot);
         return;
     }
-    let spec = TextSpec { text: s, style, origin, colour, z: Z_TEXT, opacity: 1.0, shadow_colour: [0.0; 4] };
+    let spec = TextSpec {
+        text: s,
+        style,
+        origin,
+        colour,
+        z: Z_TEXT,
+        opacity: 1.0,
+        shadow_colour: [0.0; 4],
+    };
     if win.set_text(slot, &spec).is_err() {
         win.clear_text(slot);
     }
 }
 
 /// Text slot `slot` centred on `centre` (window pixels); `size`: the measured size of `s` in `style`.
-pub fn put_text_centred(win: &mut GlassWindow, slot: usize, s: &str, style: TextStyle, size: (i32, i32), centre: [f32; 2], colour: [f32; 4]) {
+pub fn put_text_centred(
+    win: &mut GlassWindow,
+    slot: usize,
+    s: &str,
+    style: TextStyle,
+    size: (i32, i32),
+    centre: [f32; 2],
+    colour: [f32; 4],
+) {
     let (w, h) = size;
-    let origin = [(centre[0] - w as f32 / 2.0).round(), (centre[1] - h as f32 / 2.0).round()];
+    let origin = [
+        (centre[0] - w as f32 / 2.0).round(),
+        (centre[1] - h as f32 / 2.0).round(),
+    ];
     put_text(win, slot, s, style, origin, colour);
 }
 
@@ -354,7 +450,12 @@ pub(crate) const PIN_GAP: i32 = 4;
 /// The pin button at the right end of `row` (glass pixels), centred on the row's height.
 pub(crate) fn pin_box(row: IRect, dpi: u32) -> IRect {
     let side = style::px(PIN_BTN, dpi);
-    IRect { x: row.x + row.w - side, y: row.y + (row.h - side) / 2, w: side, h: side }
+    IRect {
+        x: row.x + row.w - side,
+        y: row.y + (row.h - side) / 2,
+        w: side,
+        h: side,
+    }
 }
 
 /// The width the first row of a layout leaves for the pin button: the button and its gap.
@@ -364,117 +465,12 @@ pub(crate) fn pin_room(dpi: u32) -> i32 {
 
 /// The plan of a popover's one window: `glass` with the menus' corner radius and film.
 pub fn plan(glass: Rect, dpi: u32) -> Plan {
-    Plan { glass, radius: style::px(style::RADIUS, dpi), margin: style::px(style::MARGIN, dpi) }
+    Plan {
+        glass,
+        radius: style::px(style::RADIUS, dpi),
+        margin: style::px(style::MARGIN, dpi),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_box_contains_its_top_left_and_not_its_far_edges() {
-        let r = IRect { x: 10, y: 20, w: 30, h: 40 };
-        assert!(r.contains(10, 20) && r.contains(39, 59));
-        assert!(!r.contains(40, 30) && !r.contains(20, 60) && !r.contains(9, 30));
-        assert_eq!(r.centre(), [25.0, 40.0]);
-        let s = r.shifted([12.0, 12.0]);
-        assert_eq!((s.x, s.y, s.w, s.h), (22.0, 32.0, 30.0, 40.0));
-    }
-
-    #[test]
-    fn a_popover_that_fits_keeps_its_scale_and_one_that_does_not_shrinks_to_the_work_area() {
-        let work = Rect { left: 0, top: 37, right: 1280, bottom: 720 - 85 };
-        assert_eq!(fit_dpi(96, (738, 450), work), 96, "fits");
-        assert_eq!(fit_dpi(96, (1280, 598), work), 96, "exactly the work area");
-        // 786 x 786 at 288 dpi in a 1280 x 598 work area: scaled by 598 / 786, a little under.
-        let fit = fit_dpi(288, (786, 786), work);
-        assert!(fit < 288 && fit >= (288.0 * 598.0 / 786.0 * 0.97) as u32, "{fit}");
-        // The width can be the one that does not fit.
-        let narrow = Rect { left: 0, top: 0, right: 400, bottom: 2000 };
-        assert!(fit_dpi(96, (800, 300), narrow) < 96);
-        // Never below the floor, never above the dpi it was asked for.
-        assert_eq!(fit_dpi(96, (100_000, 100_000), work), MIN_FIT_DPI);
-        assert_eq!(fit_dpi(16, (100_000, 100_000), work), 16);
-    }
-
-    #[test]
-    fn asking_for_a_pinned_widget_closes_it_and_gives_back_a_handed_over_foreground() {
-        let mut given_back = 0;
-        assert!(toggles_pinned("volume", |id| id == "volume", || given_back += 1));
-        assert_eq!(given_back, 1, "the menu's foreground has nobody to take it");
-        // Not pinned: it opens normally, which takes the handover itself.
-        assert!(!toggles_pinned("volume", |_| false, || given_back += 1));
-        assert_eq!(given_back, 1);
-    }
-
-    #[test]
-    fn a_pinned_popover_is_made_again_only_when_its_monitor_or_the_high_contrast_colours_changed() {
-        let work = Rect { left: 0, top: 37, right: 1920, bottom: 1000 };
-        let hc = Hc { text: [1.0; 4], highlight: [0.0, 1.0, 1.0, 1.0], highlight_text: [0.0; 4], gray: [0.5; 4] };
-        let made = Made { request: Request::Calendar { anchor: Anchor::Point { x: 1, y: 1 } }, work, dpi: 96, hc };
-        assert!(!made.stale(Some((work, 96)), hc), "nothing changed (a monitor change elsewhere)");
-        assert!(!made.stale(None, hc), "the monitor is unknown: nothing to compare");
-        assert!(made.stale(Some((work, 144)), hc), "scale");
-        assert!(made.stale(Some((Rect { bottom: 960, ..work }, 96)), hc), "work area (a bar was resized)");
-        let other = Hc { highlight: [1.0, 1.0, 0.0, 1.0], ..hc };
-        assert!(made.stale(Some((work, 96)), other), "high-contrast theme");
-    }
-
-    #[test]
-    fn a_request_hands_out_its_anchor() {
-        let a = Anchor::Below(Rect { left: 1, top: 2, right: 3, bottom: 4 });
-        assert_eq!(Request::Calendar { anchor: a }.anchor(), a);
-        assert_eq!(Request::About { anchor: a }.anchor(), a);
-        assert_eq!(Request::Volume { anchor: a }.anchor(), a);
-        assert_eq!(Request::Network { anchor: a }.anchor(), a);
-        assert_eq!(Request::Battery { anchor: a }.anchor(), a);
-        assert_eq!(Request::Tray { anchor: a }.anchor(), a);
-    }
-
-    #[test]
-    fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
-        let a = Anchor::Point { x: 1, y: 1 };
-        let ids = [
-            Request::Calendar { anchor: a }.id(),
-            Request::About { anchor: a }.id(),
-            Request::Volume { anchor: a }.id(),
-            Request::Network { anchor: a }.id(),
-            Request::Battery { anchor: a }.id(),
-            Request::Tray { anchor: a }.id(),
-        ];
-        assert_eq!(ids, ["calendar", "about", "volume", "network", "battery", "tray"]);
-        for id in ids {
-            assert!(crate::app::DevPopover::parse(id).is_some(), "--pin-popover {id}");
-        }
-    }
-
-    #[test]
-    fn the_pin_box_ends_a_row_centred_on_its_height_and_scales() {
-        let row = IRect { x: 6, y: 6, w: 268, h: 44 };
-        let pin = pin_box(row, 96);
-        assert_eq!(pin, IRect { x: 6 + 268 - 24, y: 6 + (44 - 24) / 2, w: 24, h: 24 });
-        assert_eq!(pin_room(96), 28);
-        let big = pin_box(row, 192);
-        assert_eq!((big.w, big.x + big.w), (48, row.x + row.w));
-        assert_eq!(pin_room(192), 56);
-    }
-
-    #[test]
-    fn the_latest_request_wins_and_is_taken_once() {
-        let a = Anchor::Point { x: 1, y: 1 };
-        let b = Anchor::Point { x: 2, y: 2 };
-        // No app window in a test: `submit` only keeps the request.
-        submit(Request::Calendar { anchor: a });
-        submit(Request::About { anchor: b });
-        assert_eq!(take_pending(), Some(Request::About { anchor: b }));
-        assert_eq!(take_pending(), None);
-    }
-
-    #[test]
-    fn today_takes_the_accent_and_high_contrast_the_system_highlight() {
-        let hc = Hc { text: [1.0; 4], highlight: [0.0, 1.0, 1.0, 1.0], highlight_text: [0.0, 0.0, 0.0, 1.0], gray: [0.5; 4] };
-        assert_eq!(accent(&Look::default(), &hc), (ACCENT, ON_ACCENT));
-        let look = Look { paint: Paint::HighContrast([0.0; 3]), ..Look::default() };
-        assert_eq!(accent(&look, &hc), (hc.highlight, hc.highlight_text));
-    }
-}
+mod tests;

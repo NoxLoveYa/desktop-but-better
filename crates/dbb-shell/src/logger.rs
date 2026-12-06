@@ -17,7 +17,10 @@ struct Logger {
     start: OnceLock<Instant>,
 }
 
-static LOGGER: Logger = Logger { out: Mutex::new(None), start: OnceLock::new() };
+static LOGGER: Logger = Logger {
+    out: Mutex::new(None),
+    start: OnceLock::new(),
+};
 
 fn open() -> Option<File> {
     let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
@@ -50,7 +53,13 @@ impl Log for Logger {
             return;
         }
         let t = self.start.get_or_init(Instant::now).elapsed();
-        let line = format!("+{:>4}.{:03} {:<5} {}\n", t.as_secs(), t.subsec_millis(), record.level(), record.args());
+        let line = format!(
+            "+{:>4}.{:03} {:<5} {}\n",
+            t.as_secs(),
+            t.subsec_millis(),
+            record.level(),
+            record.args()
+        );
         #[cfg(debug_assertions)]
         eprint!("{line}");
         if let Ok(mut guard) = self.out.lock() {
@@ -77,7 +86,10 @@ pub fn init() {
     if let Ok(mut guard) = LOGGER.out.lock() {
         *guard = open().map(BufWriter::new);
     }
-    let level = std::env::var("DBB_LOG").ok().and_then(|v| LevelFilter::from_str(v.trim()).ok()).unwrap_or(LevelFilter::Info);
+    let level = std::env::var("DBB_LOG")
+        .ok()
+        .and_then(|v| LevelFilter::from_str(v.trim()).ok())
+        .unwrap_or(LevelFilter::Info);
     if log::set_logger(&LOGGER).is_ok() {
         log::set_max_level(level);
     }
@@ -89,12 +101,4 @@ pub fn flush() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn info_and_above_are_flushed_debug_and_trace_are_not() {
-        assert!(flushes(log::Level::Error) && flushes(log::Level::Warn) && flushes(log::Level::Info));
-        assert!(!flushes(log::Level::Debug) && !flushes(log::Level::Trace));
-    }
-}
+mod tests;

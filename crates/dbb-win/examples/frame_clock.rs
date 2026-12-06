@@ -19,9 +19,9 @@ use windows::{
         Foundation::HWND,
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW,
-            TranslateMessage, HWND_MESSAGE, MSG, PM_REMOVE, QS_ALLINPUT, WINDOW_EX_STYLE, WM_APP,
-            WS_OVERLAPPED,
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjects,
+            PeekMessageW, TranslateMessage, HWND_MESSAGE, MSG, PM_REMOVE, QS_ALLINPUT,
+            WINDOW_EX_STYLE, WM_APP, WS_OVERLAPPED,
         },
     },
 };
@@ -87,13 +87,18 @@ fn main() {
     // Parked: nothing for 0.5 s.
     pump(hwnd, &clock, Duration::from_millis(500), |_, _| {});
     let parked_before = clock.stats();
-    println!("parked 0.5 s before start: wakeups {}, posted {}", parked_before.wakeups, parked_before.posted);
+    println!(
+        "parked 0.5 s before start: wakeups {}, posted {}",
+        parked_before.wakeups, parked_before.posted
+    );
 
     // Running for 2 s.
     let mut frames: Vec<(Frame, i64)> = Vec::new();
     let started = Instant::now();
     clock.acquire();
-    pump(hwnd, &clock, Duration::from_secs(2), |f, arrived| frames.push((f, arrived)));
+    pump(hwnd, &clock, Duration::from_secs(2), |f, arrived| {
+        frames.push((f, arrived))
+    });
     clock.release();
     let secs = started.elapsed().as_secs_f64();
     // Let a message that was already posted drain, then count from a settled state.
@@ -111,7 +116,11 @@ fn main() {
         stats.wakeups, stats.posted, stats.clock_ticks, stats.timeout_ticks, stats.skipped
     );
     if let Some((last, _)) = frames.last() {
-        println!("measured period: {:.3} ms ({:.1} Hz)", ms(last.period as f64), 1e7 / last.period as f64);
+        println!(
+            "measured period: {:.3} ms ({:.1} Hz)",
+            ms(last.period as f64),
+            1e7 / last.period as f64
+        );
     }
     let gaps: Vec<f64> = frames
         .windows(2)
@@ -129,7 +138,10 @@ fn main() {
             ms(max)
         );
     }
-    let mut late: Vec<f64> = frames.iter().map(|(f, arrived)| (arrived - f.target) as f64).collect();
+    let mut late: Vec<f64> = frames
+        .iter()
+        .map(|(f, arrived)| (arrived - f.target) as f64)
+        .collect();
     if !late.is_empty() {
         late.sort_by(|a, b| a.total_cmp(b));
         println!(
@@ -142,7 +154,9 @@ fn main() {
 
     // Parked again: 2 s with no wake-up.
     let before = clock.stats();
-    pump(hwnd, &clock, Duration::from_secs(2), |_, _| println!("unexpected frame message while parked"));
+    pump(hwnd, &clock, Duration::from_secs(2), |_, _| {
+        println!("unexpected frame message while parked")
+    });
     let after = clock.stats();
     let woke = after.wakeups - before.wakeups;
     let posted = after.posted - before.posted;

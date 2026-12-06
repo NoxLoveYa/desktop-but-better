@@ -7,15 +7,17 @@ use crate::events::WM_APP_UI_HANG_RESULT;
 use crate::supervise::{HANG_CHECK_TIMEOUT_MS, HOTKEY_ID, SHELL_EXE};
 use crate::Result;
 use ::windows::core::{w, BOOL};
-use ::windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Foundation::{
+    GetLastError, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+};
 use ::windows::Win32::System::Threading::WaitForSingleObject;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_F5,
 };
 use ::windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
-    WM_NULL,
+    EnumWindows, GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL,
 };
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
@@ -61,7 +63,11 @@ impl UiChild {
 
     /// The exit code once the process ended (`None` while it still runs).
     pub fn exit_code(&mut self) -> Option<u32> {
-        self.child.try_wait().ok().flatten().map(|s| s.code().map_or(1, |c| c as u32))
+        self.child
+            .try_wait()
+            .ok()
+            .flatten()
+            .map(|s| s.code().map_or(1, |c| c as u32))
     }
 
     /// `TerminateProcess` with exit code 1. The handle then signals and the crash path runs.
@@ -87,16 +93,24 @@ impl UiChild {
 /// runs on a worker; the caller waits at most 500 ms. `true` when the worker finished in time.
 pub fn remove_appbars(hwnds: Vec<isize>) -> bool {
     let (tx, rx) = mpsc::channel();
-    let spawned = std::thread::Builder::new().name("dbb-appbar-remove".into()).spawn(move || {
-        for h in hwnds {
-            let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: wnd::hwnd(h), ..Default::default() };
-            // SAFETY: `data` outlives the call and has `cbSize` and `hWnd` set as `ABM_REMOVE` requires.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
-        }
-        let _ = tx.send(());
-    });
+    let spawned = std::thread::Builder::new()
+        .name("dbb-appbar-remove".into())
+        .spawn(move || {
+            for h in hwnds {
+                let mut data = APPBARDATA {
+                    cbSize: size_of::<APPBARDATA>() as u32,
+                    hWnd: wnd::hwnd(h),
+                    ..Default::default()
+                };
+                // SAFETY: `data` outlives the call and has `cbSize` and `hWnd` set as `ABM_REMOVE` requires.
+                unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+            }
+            let _ = tx.send(());
+        });
     match spawned {
-        Ok(_) => rx.recv_timeout(Duration::from_millis(REMOVE_WAIT_MS)).is_ok(),
+        Ok(_) => rx
+            .recv_timeout(Duration::from_millis(REMOVE_WAIT_MS))
+            .is_ok(),
         Err(e) => {
             log::error!("cannot start the app-bar removal worker: {e}");
             false
@@ -123,11 +137,18 @@ pub fn start_hang_check(ui_hwnd: isize, pid: u32, guard_hwnd: isize) -> bool {
                     HANG_CHECK_TIMEOUT_MS,
                     Some(&mut result),
                 );
-                r.0 == 0 && IsWindow(Some(wnd::hwnd(ui_hwnd))).as_bool() && GetLastError() != ERROR_ACCESS_DENIED
+                r.0 == 0
+                    && IsWindow(Some(wnd::hwnd(ui_hwnd))).as_bool()
+                    && GetLastError() != ERROR_ACCESS_DENIED
             };
             // SAFETY: plain call; the guard window may be gone, then it fails harmlessly.
             let _ = unsafe {
-                PostMessageW(Some(wnd::hwnd(guard_hwnd)), WM_APP_UI_HANG_RESULT, WPARAM(pid as usize), LPARAM(isize::from(hung)))
+                PostMessageW(
+                    Some(wnd::hwnd(guard_hwnd)),
+                    WM_APP_UI_HANG_RESULT,
+                    WPARAM(pid as usize),
+                    LPARAM(isize::from(hung)),
+                )
             };
         })
         .is_ok()

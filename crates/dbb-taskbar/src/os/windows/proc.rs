@@ -5,14 +5,15 @@ use super::MUTEX_NAME;
 use crate::{Error, Result};
 use ::windows::core::{PCWSTR, PWSTR};
 use ::windows::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_HANDLE_OPTIONS, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, FILETIME,
-    HANDLE, WAIT_OBJECT_0,
+    CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_HANDLE_OPTIONS, ERROR_ACCESS_DENIED,
+    ERROR_ALREADY_EXISTS, FILETIME, HANDLE, WAIT_OBJECT_0,
 };
 use ::windows::Win32::System::Threading::{
-    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetProcessId, GetProcessTimes,
-    InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
-    CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT, IDLE_PRIORITY_CLASS, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW,
+    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetProcessId,
+    GetProcessTimes, InitializeProcThreadAttributeList, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT,
+    IDLE_PRIORITY_CLASS, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW,
     STARTUPINFOW,
 };
 use std::ffi::c_void;
@@ -49,13 +50,19 @@ pub fn acquire_instance() -> Result<Acquire> {
                 }
             }
             Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(Acquire::AlreadyRunning),
-            Err(e) => Err(Error::Os { code: e.code().0, op: "CreateMutexW" }),
+            Err(e) => Err(Error::Os {
+                code: e.code().0,
+                op: "CreateMutexW",
+            }),
         }
     }
 }
 
 fn os_err(op: &'static str) -> Error {
-    Error::Os { code: ::windows::core::Error::from_thread().code().0, op }
+    Error::Os {
+        code: ::windows::core::Error::from_thread().code().0,
+        op,
+    }
 }
 
 /// Starts `dbb.exe --watchdog <handle>` (6.4). The child inherits exactly one handle: a duplicate of this process's
@@ -77,7 +84,10 @@ pub fn spawn_watchdog() -> Result<HANDLE> {
             true,
             DUPLICATE_HANDLE_OPTIONS(0),
         )
-        .map_err(|e| Error::Os { code: e.code().0, op: "DuplicateHandle" })?;
+        .map_err(|e| Error::Os {
+            code: e.code().0,
+            op: "DuplicateHandle",
+        })?;
         let result = create_with_handle(&exe, dup);
         let _ = CloseHandle(dup); // the child holds its own inherited copy
         result
@@ -94,8 +104,12 @@ unsafe fn create_with_handle(exe: &std::path::Path, inherit: HANDLE) -> Result<H
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
         let mut storage = vec![0usize; size.div_ceil(size_of::<usize>()).max(1)];
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
-        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size)
-            .map_err(|e| Error::Os { code: e.code().0, op: "InitializeProcThreadAttributeList" })?;
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).map_err(|e| {
+            Error::Os {
+                code: e.code().0,
+                op: "InitializeProcThreadAttributeList",
+            }
+        })?;
         // PROC_THREAD_ATTRIBUTE_HANDLE_LIST (0x00020002): only the listed handle is inherited.
         let handles = [inherit];
         let updated = UpdateProcThreadAttribute(
@@ -109,7 +123,10 @@ unsafe fn create_with_handle(exe: &std::path::Path, inherit: HANDLE) -> Result<H
         );
         let out = match updated {
             Ok(()) => spawn(exe, inherit, list),
-            Err(e) => Err(Error::Os { code: e.code().0, op: "UpdateProcThreadAttribute" }),
+            Err(e) => Err(Error::Os {
+                code: e.code().0,
+                op: "UpdateProcThreadAttribute",
+            }),
         };
         DeleteProcThreadAttributeList(list);
         out
@@ -118,9 +135,16 @@ unsafe fn create_with_handle(exe: &std::path::Path, inherit: HANDLE) -> Result<H
 
 /// # Safety
 /// `list` is an initialised attribute list holding the handle list with `inherit`.
-unsafe fn spawn(exe: &std::path::Path, inherit: HANDLE, list: LPPROC_THREAD_ATTRIBUTE_LIST) -> Result<HANDLE> {
+unsafe fn spawn(
+    exe: &std::path::Path,
+    inherit: HANDLE,
+    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+) -> Result<HANDLE> {
     let mut si = STARTUPINFOEXW {
-        StartupInfo: STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, ..Default::default() },
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            ..Default::default()
+        },
         lpAttributeList: list,
     };
     let base = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS;
@@ -158,16 +182,28 @@ unsafe fn spawn(exe: &std::path::Path, inherit: HANDLE, list: LPPROC_THREAD_ATTR
                 return Ok(pi.hProcess);
             }
             Err(e) if breakaway && e.code() == ERROR_ACCESS_DENIED.to_hresult() => continue,
-            Err(e) => return Err(Error::Os { code: e.code().0, op: "CreateProcessW (watchdog)" }),
+            Err(e) => {
+                return Err(Error::Os {
+                    code: e.code().0,
+                    op: "CreateProcessW (watchdog)",
+                })
+            }
         }
     }
-    Err(Error::Os { code: 0, op: "CreateProcessW (watchdog)" })
+    Err(Error::Os {
+        code: 0,
+        op: "CreateProcessW (watchdog)",
+    })
 }
 
 /// Creation time of the process behind `h` (6.1); works after it exited.
 fn created_of(h: HANDLE) -> Option<u64> {
-    let (mut created, mut exit, mut kernel, mut user) =
-        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
     // SAFETY: the out-pointers outlive the call.
     unsafe { GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) }
         .is_ok()
@@ -179,7 +215,10 @@ fn created_of(h: HANDLE) -> Option<u64> {
 /// failed wait is an error and restores nothing: a hand-typed `dbb --watchdog 123` must not touch the desktop. `None`
 /// when the creation time cannot be read (the watchdog then restores nothing: nothing proves the file is the parent's).
 pub fn wait_for_parent(handle: &str) -> Result<Option<(u32, u64)>> {
-    let value: usize = handle.trim().parse().map_err(|_| Error::Incomplete("--watchdog needs a process handle value"))?;
+    let value: usize = handle
+        .trim()
+        .parse()
+        .map_err(|_| Error::Incomplete("--watchdog needs a process handle value"))?;
     let parent = HANDLE(value as *mut c_void);
     // SAFETY: plain calls; an invalid handle makes them fail, and nothing is dereferenced.
     let pid = unsafe { GetProcessId(parent) };
@@ -191,11 +230,16 @@ pub fn wait_for_parent(handle: &str) -> Result<Option<(u32, u64)>> {
     // SAFETY: a valid handle checked above.
     let r = unsafe { WaitForSingleObject(parent, INFINITE) };
     if r != WAIT_OBJECT_0 {
-        return Err(Error::Os { code: r.0 as i32, op: "WaitForSingleObject (watchdog)" });
+        return Err(Error::Os {
+            code: r.0 as i32,
+            op: "WaitForSingleObject (watchdog)",
+        });
     }
     log::info!("watchdog: pid {pid} ended");
     if created.is_none() {
-        log::error!("watchdog: GetProcessTimes failed; cannot match the state file to the dead process");
+        log::error!(
+            "watchdog: GetProcessTimes failed; cannot match the state file to the dead process"
+        );
     }
     Ok(created.map(|c| (pid, c)))
 }

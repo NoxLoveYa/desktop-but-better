@@ -14,8 +14,7 @@ use std::{
 use dbb_win::{
     backdrop::{
         BackdropSource, Decision, FrameCap, HideMode, MirrorOptions, Region as LiveRegion,
-        SourceContext,
-        ThumbnailMirror, Wake,
+        SourceContext, ThumbnailMirror, Wake,
     },
     clock::qpc_100ns,
     monitor::MonitorInfo,

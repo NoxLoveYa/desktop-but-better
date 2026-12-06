@@ -4,8 +4,8 @@
 //! cannot drift.
 
 use dbb_taskbar::supervise::{
-    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL, MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING,
-    MSG_UI_READY, REVEAL_ON_POINT,
+    pack_point, MSG_APPBAR_ADD, MSG_APPBAR_CHANGED, MSG_APPBAR_DEL, MSG_QUIT_ALL,
+    MSG_REVEAL_TASKBAR, MSG_TRAY_HOSTING, MSG_UI_READY, REVEAL_ON_POINT,
 };
 use std::sync::OnceLock;
 use windows::{
@@ -14,7 +14,8 @@ use windows::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
         System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE},
         UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW,
+            AllowSetForegroundWindow, GetWindowThreadProcessId, PostMessageW,
+            RegisterWindowMessageW,
         },
     },
 };
@@ -39,12 +40,21 @@ static CHANGED: OnceLock<(isize, u32)> = OnceLock::new();
 /// `ABM_REMOVE`). Explorer re-lays out and re-shows its taskbar meanwhile; the guard must not count that as a fight with
 /// explorer. Posted before the call, so it is in the guard's queue ahead of the show events. A no-op without a guard.
 pub fn appbar_changing(bar: isize) {
-    let Some(&(hwnd, msg)) = CHANGED.get() else { return };
+    let Some(&(hwnd, msg)) = CHANGED.get() else {
+        return;
+    };
     if msg == 0 {
         return;
     }
     // SAFETY: a plain call with values only; a dead guard window makes it fail harmlessly.
-    let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(bar as usize), LPARAM(0)) };
+    let _ = unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            msg,
+            WPARAM(bar as usize),
+            LPARAM(0),
+        )
+    };
 }
 
 /// The guard window and the id of `DBB_TRAY_HOSTING`, for [`tray_hosting_from_host`]: the tray host's thread tells the guard
@@ -54,12 +64,21 @@ static TRAY_HOSTING: OnceLock<(isize, u32)> = OnceLock::new();
 
 /// `DBB_TRAY_HOSTING` from the host's thread (idempotent with the UI's own post of the same value). A no-op without a guard.
 pub fn tray_hosting_from_host(on: bool) {
-    let Some(&(hwnd, msg)) = TRAY_HOSTING.get() else { return };
+    let Some(&(hwnd, msg)) = TRAY_HOSTING.get() else {
+        return;
+    };
     if msg == 0 {
         return;
     }
     // SAFETY: a plain call with values only; a dead guard window makes it fail harmlessly.
-    if let Err(e) = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(usize::from(on)), LPARAM(0)) } {
+    if let Err(e) = unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            msg,
+            WPARAM(usize::from(on)),
+            LPARAM(0),
+        )
+    } {
         log::debug!("guard post DBB_TRAY_HOSTING {on}: {e}");
     }
 }
@@ -201,15 +220,4 @@ impl Drop for GuardLink {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dbb_taskbar::supervise::unpack_point;
-
-    #[test]
-    fn a_reveal_request_names_the_monitor_or_the_primary() {
-        assert_eq!(reveal_args(None), (1, 0), "wParam 1 is the old message: the primary taskbar");
-        let (w, l) = reveal_args(Some((2_560, 40)));
-        assert_eq!(w, REVEAL_ON_POINT);
-        assert_eq!(unpack_point(l), (2_560, 40));
-    }
-}
+mod tests;

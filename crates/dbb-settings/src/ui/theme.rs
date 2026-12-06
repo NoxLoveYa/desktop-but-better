@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme, Visuals};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme,
+    Visuals,
+};
 
 /// The face of the whole window. One switch: change [`UI_FONT`] to move the window to the bars' font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +145,11 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 fn visuals(p: &Palette) -> Visuals {
-    let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if p.dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.panel_fill = Color32::TRANSPARENT;
     v.window_fill = p.popup;
     v.extreme_bg_color = p.control;
@@ -184,10 +191,16 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.combo_height = 360.0;
         // The page's scroll bar is our own (`ui::scrollbar`); egui's top and bottom fades would tint the glass.
         s.spacing.scroll.fade.strength = 0.0;
-        for (style, size) in [(TextStyle::Body, 13.0), (TextStyle::Button, 13.0), (TextStyle::Small, 11.5), (TextStyle::Heading, 20.0)] {
+        for (style, size) in [
+            (TextStyle::Body, 13.0),
+            (TextStyle::Button, 13.0),
+            (TextStyle::Small, 11.5),
+            (TextStyle::Heading, 20.0),
+        ] {
             s.text_styles.insert(style, regular(size));
         }
-        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(12.5));
     });
     ctx.set_fonts(fonts(UI_FONT));
 }
@@ -197,15 +210,19 @@ pub fn install(ctx: &egui::Context) {
 fn fonts(choice: UiFont) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let bundled = |defs: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
-        defs.font_data.insert(name.to_string(), Arc::new(FontData::from_static(bytes)));
+        defs.font_data
+            .insert(name.to_string(), Arc::new(FontData::from_static(bytes)));
         true
     };
-    let windir = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| "C:\\Windows".into());
+    let windir = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .unwrap_or_else(|| "C:\\Windows".into());
     let folder = std::path::Path::new(&windir).join("Fonts");
     let load = |defs: &mut FontDefinitions, name: &str, file: &str| -> bool {
         match std::fs::read(folder.join(file)) {
             Ok(bytes) => {
-                defs.font_data.insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
+                defs.font_data
+                    .insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
                 true
             }
             Err(e) => {
@@ -224,11 +241,19 @@ fn fonts(choice: UiFont) -> FontDefinitions {
         ],
         UiFont::JetBrainsMono => {
             let f = dbb_win::text::FONT_FILES;
-            [bundled(&mut defs, names[0], f[0]), bundled(&mut defs, names[1], f[1]), bundled(&mut defs, names[2], f[2])]
+            [
+                bundled(&mut defs, names[0], f[0]),
+                bundled(&mut defs, names[1], f[1]),
+                bundled(&mut defs, names[2], f[2]),
+            ]
         }
     };
     let symbols = load(&mut defs, "segoe-symbols", "seguisym.ttf");
-    let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let fallback = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     let with_fallback = |first: Option<&str>| {
         let mut list: Vec<String> = first.map(str::to_string).into_iter().collect();
         list.extend(fallback.iter().cloned());
@@ -239,8 +264,15 @@ fn fonts(choice: UiFont) -> FontDefinitions {
     };
     // A weight whose file is missing takes the regular one, else egui's own font.
     let regular_name = ok[0].then_some(names[0]);
-    defs.families.insert(FontFamily::Proportional, with_fallback(regular_name));
-    defs.families.insert(FontFamily::Name("ui-semibold".into()), with_fallback(if ok[1] { Some(names[1]) } else { regular_name }));
-    defs.families.insert(FontFamily::Name("ui-bold".into()), with_fallback(if ok[2] { Some(names[2]) } else { regular_name }));
+    defs.families
+        .insert(FontFamily::Proportional, with_fallback(regular_name));
+    defs.families.insert(
+        FontFamily::Name("ui-semibold".into()),
+        with_fallback(if ok[1] { Some(names[1]) } else { regular_name }),
+    );
+    defs.families.insert(
+        FontFamily::Name("ui-bold".into()),
+        with_fallback(if ok[2] { Some(names[2]) } else { regular_name }),
+    );
     defs
 }

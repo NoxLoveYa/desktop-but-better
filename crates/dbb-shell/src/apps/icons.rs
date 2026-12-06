@@ -27,12 +27,14 @@ use windows::{
     Win32::{
         Foundation::{E_FAIL, HWND, LPARAM, SIZE, WPARAM},
         Graphics::Gdi::{
-            DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HGDIOBJ,
+            DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
         },
         System::Com::{CoInitializeEx, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED},
         UI::{
-            Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+            Shell::{
+                IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+            },
             WindowsAndMessaging::PostMessageW,
         },
     },
@@ -60,7 +62,10 @@ impl IconKey {
     /// `None` for a target with neither an AUMID nor a path.
     pub fn new(target: &Target, px: u32) -> Option<Self> {
         let first = target.attempts().into_iter().next()?;
-        Some(Self { id: first.file.to_lowercase(), px })
+        Some(Self {
+            id: first.file.to_lowercase(),
+            px,
+        })
     }
 
     pub fn px(&self) -> u32 {
@@ -197,7 +202,11 @@ struct Worker {
 
 impl Worker {
     fn new(notify: Notify) -> Self {
-        Self { tx: None, outbox: Outbox::default(), notify }
+        Self {
+            tx: None,
+            outbox: Outbox::default(),
+            notify,
+        }
     }
 
     fn submit(&mut self, job: Job) {
@@ -207,14 +216,22 @@ impl Worker {
                 let (tx, rx) = mpsc::channel::<Job>();
                 let outbox = self.outbox.clone();
                 let notify = self.notify;
-                if let Err(e) = std::thread::Builder::new().name("dbb-icons".into()).spawn(move || run(rx, outbox, notify))
+                if let Err(e) = std::thread::Builder::new()
+                    .name("dbb-icons".into())
+                    .spawn(move || run(rx, outbox, notify))
                 {
                     log::error!("icon worker: {e}");
                     return;
                 }
                 self.tx = Some(tx);
             }
-            match self.tx.as_ref().map(|tx| tx.send(Job { key: job.key.clone(), names: job.names.clone(), retried: false })) {
+            match self.tx.as_ref().map(|tx| {
+                tx.send(Job {
+                    key: job.key.clone(),
+                    names: job.names.clone(),
+                    retried: false,
+                })
+            }) {
                 Some(Ok(())) => return,
                 _ => self.tx = None,
             }
@@ -248,7 +265,8 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
             }
         };
         let px = job.key.px;
-        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render(&job.names, px))).unwrap_or(None);
+        let image =
+            std::panic::catch_unwind(AssertUnwindSafe(|| render(&job.names, px))).unwrap_or(None);
         let done = match settle(job, image) {
             Settled::Retry(job) => {
                 // The other icons go on meanwhile; this one is asked again when its time is due.
@@ -266,7 +284,15 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
         crate::trace::count("icon-job", 0);
         if (first || unposted) && notify.hwnd != 0 {
             // SAFETY: a plain call; a window that is gone makes it fail, which is fine.
-            unposted = unsafe { PostMessageW(Some(HWND(notify.hwnd as *mut _)), notify.msg, WPARAM(0), LPARAM(0)) }.is_err();
+            unposted = unsafe {
+                PostMessageW(
+                    Some(HWND(notify.hwnd as *mut _)),
+                    notify.msg,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            }
+            .is_err();
         }
     }
     if com {
@@ -293,7 +319,10 @@ fn settle(mut job: Job, image: Option<IconImage>) -> Settled {
         job.retried = true;
         Settled::Retry(job)
     } else {
-        Settled::Done(Done { key: job.key, image })
+        Settled::Done(Done {
+            key: job.key,
+            image,
+        })
     }
 }
 
@@ -304,7 +333,9 @@ struct Deferred<T> {
 
 impl<T> Default for Deferred<T> {
     fn default() -> Self {
-        Self { items: VecDeque::new() }
+        Self {
+            items: VecDeque::new(),
+        }
     }
 }
 
@@ -325,7 +356,9 @@ impl<T> Deferred<T> {
 
     /// How long until the earliest item is due; `None` when nothing waits.
     fn wait(&self, now: Instant) -> Option<Duration> {
-        self.items.front().map(|(d, _)| d.saturating_duration_since(now))
+        self.items
+            .front()
+            .map(|(d, _)| d.saturating_duration_since(now))
     }
 }
 
@@ -342,7 +375,8 @@ fn render(names: &[String], px: u32) -> Option<IconImage> {
 fn render_one(name: &str, px: u32) -> windows::core::Result<IconImage> {
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
-    let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>) }?;
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>) }?;
     let factory: IShellItemImageFactory = item.cast()?;
     let side = px as i32;
     // SAFETY: a plain COM call. ICONONLY: the icon, never a thumbnail of the file's content.
@@ -357,7 +391,11 @@ fn read_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> windows::core::Re
     let mut bm = BITMAP::default();
     // SAFETY: `bm` is a BITMAP of the size passed.
     let got = unsafe {
-        GetObjectW(HGDIOBJ(hbm.0), std::mem::size_of::<BITMAP>() as i32, Some((&mut bm as *mut BITMAP).cast()))
+        GetObjectW(
+            HGDIOBJ(hbm.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&mut bm as *mut BITMAP).cast()),
+        )
     };
     if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
         return Err(E_FAIL.into());
@@ -379,7 +417,15 @@ fn read_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> windows::core::Re
     // SAFETY: the buffer holds `w * h` 32-bit pixels, as the header says; the screen DC is released right after.
     let lines = unsafe {
         let dc = GetDC(None);
-        let lines = GetDIBits(dc, hbm, 0, h, Some(rgba.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            dc,
+            hbm,
+            0,
+            h,
+            Some(rgba.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
         ReleaseDC(None, dc);
         lines
     };
@@ -398,7 +444,10 @@ pub struct IconCache {
 
 impl IconCache {
     pub fn new(notify: Notify) -> Self {
-        Self { cache: Cache::default(), worker: Worker::new(notify) }
+        Self {
+            cache: Cache::default(),
+            worker: Worker::new(notify),
+        }
     }
 
     /// The icon of `target` at `px`, or `None` while it is not ready (the first call starts the request; failed
@@ -410,7 +459,11 @@ impl IconCache {
             Lookup::Pending | Lookup::Failed => None,
             Lookup::Request => {
                 let names = target.attempts().into_iter().map(|a| a.file).collect();
-                self.worker.submit(Job { key, names, retried: false });
+                self.worker.submit(Job {
+                    key,
+                    names,
+                    retried: false,
+                });
                 None
             }
         }
@@ -423,7 +476,8 @@ impl IconCache {
 
     /// Moves the worker's results into the cache; call on the notify message. Returns the keys that became ready.
     pub fn pump(&mut self) -> Vec<IconKey> {
-        let done = std::mem::take(&mut *self.worker.outbox.lock().unwrap_or_else(|e| e.into_inner()));
+        let done =
+            std::mem::take(&mut *self.worker.outbox.lock().unwrap_or_else(|e| e.into_inner()));
         let mut ready = Vec::new();
         for d in done {
             let ok = d.image.is_some();
@@ -446,144 +500,4 @@ impl IconCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(path: &str, px: u32) -> IconKey {
-        IconKey::new(&Target::from_path(path), px).unwrap()
-    }
-
-    fn img(v: u8) -> IconImage {
-        IconImage { w: 1, h: 1, rgba: vec![v; 4] }
-    }
-
-    #[test]
-    fn keys_ignore_case_and_arguments_but_not_size() {
-        let a = Target { path: Some(r"C:\Apps\X.exe".into()), args: Some("--a".into()), ..Target::default() };
-        let b = Target::from_path(r"c:\apps\x.EXE");
-        assert_eq!(IconKey::new(&a, 56), IconKey::new(&b, 56));
-        assert_ne!(IconKey::new(&a, 56), IconKey::new(&a, 84));
-        assert_eq!(IconKey::new(&a, 84).unwrap().px(), 84);
-    }
-
-    #[test]
-    fn the_aumid_names_the_icon_when_both_are_set() {
-        let both = Target { aumid: Some("A!B".into()), path: Some("x.exe".into()), args: None };
-        assert_eq!(IconKey::new(&both, 56), IconKey::new(&Target::from_aumid("a!b"), 56));
-        assert!(IconKey::new(&Target::default(), 56).is_none());
-    }
-
-    #[test]
-    fn a_key_is_requested_once() {
-        let mut c = Cache::default();
-        let k = key("a.exe", 56);
-        assert!(matches!(c.lookup(&k), Lookup::Request));
-        assert!(matches!(c.lookup(&k), Lookup::Pending));
-        assert!(c.finish(&k, Some(img(1))));
-        assert!(matches!(c.lookup(&k), Lookup::Ready(_)));
-        assert!(c.ready(&k).is_some());
-        // A second result for a finished key is ignored.
-        assert!(!c.finish(&k, Some(img(2))));
-        assert_eq!(c.ready(&k).unwrap().rgba, vec![1; 4]);
-    }
-
-    #[test]
-    fn failures_stay_failed_until_retried() {
-        let mut c = Cache::default();
-        let k = key("gone.exe", 56);
-        c.lookup(&k);
-        assert!(c.finish(&k, None));
-        assert!(matches!(c.lookup(&k), Lookup::Failed));
-        assert_eq!(c.retry_failed(), 1);
-        assert!(matches!(c.lookup(&k), Lookup::Request));
-    }
-
-    fn job(retried: bool) -> Job {
-        Job { key: key("a.exe", 56), names: vec!["a.exe".into()], retried }
-    }
-
-    #[test]
-    fn a_failed_render_is_asked_for_once_more_and_then_it_is_final() {
-        // The first failure is put off, not reported; the second is final; a success is never asked twice.
-        let Settled::Retry(j) = settle(job(false), None) else { panic!("first failure: retry") };
-        assert!(j.retried);
-        let Settled::Done(d) = settle(j, None) else { panic!("second failure: final") };
-        assert!(d.image.is_none());
-        let Settled::Done(d) = settle(job(false), Some(img(7))) else { panic!("success: done") };
-        assert_eq!(d.image, Some(img(7)));
-        let Settled::Done(d) = settle(job(true), Some(img(8))) else { panic!("retry success: done") };
-        assert_eq!(d.image, Some(img(8)));
-    }
-
-    #[test]
-    fn a_retry_waits_for_its_time_and_holds_nobody_up() {
-        let t0 = Instant::now();
-        let at = |ms: u64| t0 + Duration::from_millis(ms);
-        let mut q: Deferred<&str> = Deferred::default();
-        assert_eq!((q.wait(at(0)), q.pop_due(at(0))), (None, None), "nothing waits: the worker parks on the channel");
-        q.push(at(500), "a");
-        q.push(at(700), "b");
-        // The worker would wait for a new job at most until the first retry is due.
-        assert_eq!(q.wait(at(100)), Some(Duration::from_millis(400)));
-        assert_eq!(q.pop_due(at(499)), None);
-        assert_eq!(q.pop_due(at(500)), Some("a"));
-        assert_eq!(q.wait(at(600)), Some(Duration::from_millis(100)));
-        // Late is not negative; due items come out in order.
-        assert_eq!(q.wait(at(900)), Some(Duration::ZERO));
-        q.push(at(600), "c");
-        assert_eq!((q.pop_due(at(900)), q.pop_due(at(900)), q.pop_due(at(900))), (Some("c"), Some("b"), None));
-    }
-
-    #[test]
-    fn a_result_for_a_dropped_key_is_ignored() {
-        let mut c = Cache::default();
-        let k = key("a.exe", 56);
-        c.lookup(&k);
-        c.retain_px(&[84]);
-        assert!(!c.finish(&k, Some(img(1))));
-        assert!(c.ready(&k).is_none());
-    }
-
-    #[test]
-    fn a_dpi_change_drops_the_old_sizes_only() {
-        let mut c = Cache::default();
-        let (old, new) = (key("a.exe", 56), key("a.exe", 84));
-        c.lookup(&old);
-        c.lookup(&new);
-        c.finish(&old, Some(img(1)));
-        c.finish(&new, Some(img(2)));
-        c.retain_px(&[84]);
-        assert!(c.ready(&old).is_none());
-        assert!(c.ready(&new).is_some());
-    }
-
-    #[test]
-    fn premultiplied_input_is_only_swizzled() {
-        // BGRA: half-transparent red, premultiplied (r = 100 <= a = 128).
-        let mut p = [0, 0, 100, 128];
-        bgra_to_premultiplied_rgba(&mut p);
-        assert_eq!(p, [100, 0, 0, 128]);
-    }
-
-    #[test]
-    fn straight_input_is_premultiplied() {
-        // A colour channel above alpha cannot be premultiplied data. The second pixel is the proof.
-        let mut p = [0, 0, 200, 128, 0, 0, 255, 255];
-        bgra_to_premultiplied_rgba(&mut p);
-        assert_eq!(p, [100, 0, 0, 128, 255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn a_bitmap_without_alpha_becomes_opaque() {
-        let mut p = [10, 20, 30, 0, 40, 50, 60, 0];
-        bgra_to_premultiplied_rgba(&mut p);
-        assert_eq!(p, [30, 20, 10, 255, 60, 50, 40, 255]);
-    }
-
-    #[test]
-    fn a_fully_transparent_bitmap_stays_transparent() {
-        let mut p = [0u8; 8];
-        bgra_to_premultiplied_rgba(&mut p);
-        assert_eq!(p, [0u8; 8]);
-    }
-}
+mod tests;
