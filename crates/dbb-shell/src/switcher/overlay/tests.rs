@@ -20,7 +20,10 @@ fn log() -> Vec<String> {
 
 fn hooks() -> Hooks {
     Hooks {
-        activate: |h, e| note(format!("activate {h} {e:?}")),
+        activate: |h, e| {
+            note(format!("activate {h} {e:?}"));
+            Way::Plain
+        },
         close: |h| note(format!("close {h}")),
         end: |id| note(format!("end {id}")),
         shift_down: || SHIFT.with(Cell::get),
@@ -58,6 +61,8 @@ fn overlay_with(list: Vec<SwitchEntry>, front: Hwnd, reverse: bool) -> Overlay {
             },
             dpi: 96,
             cursor: (-1, -1),
+            open_tick: 1000,
+            age_ms: 3,
         },
         icons,
         hooks(),

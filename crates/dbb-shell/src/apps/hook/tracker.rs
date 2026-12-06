@@ -142,6 +142,18 @@ impl Tracker {
         self.started.elapsed().as_millis() as Ms
     }
 
+    /// Takes the window in front now as the most recent one, when the model does not have it yet: the foreground event
+    /// of a switch (the switcher's own) may still be on its way, and the list of a quick second Alt+Tab must not be the
+    /// old order. The event, when it comes, finds the window first already and changes nothing.
+    pub fn sync_foreground(&mut self) -> Delta {
+        let front = super::super::focus::front_root();
+        if !self.model.lags_behind(front) {
+            return Delta::default();
+        }
+        let now = self.now();
+        self.activated(front, now)
+    }
+
     /// Takes what the hooks queued and updates the model. Call it on the notification message.
     pub fn process(&mut self) -> Delta {
         let (raws, overflow) = take_queue();

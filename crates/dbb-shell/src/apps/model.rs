@@ -229,6 +229,12 @@ impl Model {
         self.foreground
     }
 
+    /// `front` (the root owner of the system's foreground window, `0` for none) is a window we track that the model
+    /// does not have as the foreground yet: its activation event has not been taken.
+    pub fn lags_behind(&self, front: Hwnd) -> bool {
+        front != 0 && self.wins.contains_key(&front) && self.foreground != Some(front)
+    }
+
     #[cfg(test)]
     pub fn foreground_app(&self) -> Option<&AppId> {
         self.foreground.and_then(|h| self.app_of(h))
