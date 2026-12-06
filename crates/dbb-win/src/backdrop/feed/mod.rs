@@ -20,7 +20,11 @@
 //!   region that sticks out of the monitor, alpha is forced to 255 and the frame is parked in a
 //!   one-slot mailbox;
 //! * **GPU path**: the frame is copied into a slot of the shared ring
-//!   ([`SharedRing`]) by the copy plan, a fence is signalled and the UI thread takes the slot.
+//!   ([`SharedRing`]) by the copy plan, a fence is signalled and the UI thread takes the slot. A frame for which the
+//!   ring has no free slot (the glass holds one, fence B has not reached the reads of the others) is dropped and
+//!   counted, but kept ([`Blocked`](handler::Blocked)): fence B wakes the handler ([`PoolWait`]) once a slot can be
+//!   written, and the newest kept frame is written then, so the last frame of a change is never lost. A newer frame
+//!   replaces it.
 //!
 //! Either way a newer frame replaces an unread one, so `take` always returns the newest.
 //!
@@ -39,7 +43,7 @@ use super::{
     capture::{lock, CaptureSession, D3d},
     device_pool::{self, AdapterKey},
     frame::BackdropFrame,
-    gate::Event,
+    gate::{Event, PoolWait},
     geometry::Region,
     share::{GpuHandles, RingStats, SharedRing},
     source::Wake,
@@ -220,6 +224,9 @@ pub struct WindowFeed {
     /// The timer for the frame kept after a quiet check ([`Handler::hold_skipped`]); cancelled and waited for in
     /// [`stop`](Self::stop), before the handler goes.
     timer: Option<OneShot>,
+    /// The wait on fence B for the frame the ring had no slot for ([`Handler::keep_blocked`]); cancelled and waited for
+    /// in [`stop`](Self::stop), after the timer.
+    slot_wait: Option<PoolWait>,
 }
 
 impl WindowFeed {
@@ -308,6 +315,7 @@ impl WindowFeed {
         // No due time, and a callback that runs (it sees `stop` and leaves) has finished: no handler call starts after
         // this returns, from the timer either.
         self.timer = None;
+        self.slot_wait = None;
         if let Some((item, token)) = self.closed_hook.take() {
             let _ = item.RemoveClosed(token);
         }

@@ -4,7 +4,7 @@
 //! capture.
 
 use super::*;
-use crate::backdrop::share::slots::Phase;
+use crate::backdrop::{gate::PoolWait, share::slots::Phase};
 use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
 
 const W: u32 = 64;
@@ -45,6 +45,19 @@ impl Rig {
 
     /// The same into `ring`; `None` when the frame was dropped.
     fn try_write(&self, ring: &SharedRing, pixels: &[u8]) -> Option<(u64, usize)> {
+        match self.write_into(ring, pixels) {
+            Written::Slot { seq, slot } => Some((seq, slot)),
+            _ => None,
+        }
+    }
+
+    /// The same into `ring`, with what the ring said.
+    fn write_into(&self, ring: &SharedRing, pixels: &[u8]) -> Written {
+        self.write_at(ring, pixels, ring.epoch())
+    }
+
+    /// The same for a writer of `epoch`.
+    fn write_at(&self, ring: &SharedRing, pixels: &[u8], epoch: u64) -> Written {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: W,
             Height: H,
@@ -88,7 +101,7 @@ impl Rig {
             w: W,
             h: H,
         };
-        ring.write(&src, &[all], 0, region, ring.epoch())
+        ring.write(&src, &[all], 0, region, epoch)
     }
 
     /// What the glass does for a frame: the copy in its own command buffer, a draw in another, one submit.
@@ -209,13 +222,82 @@ fn a_slot_whose_read_has_not_run_is_not_rewritten_and_with_none_left_the_frame_i
         drop(rig.ring.take().expect("the frame"));
         lock(&rig.ring.state).slots[slot].read_done = never;
     }
-    assert!(rig.try_write(&rig.ring, &pattern(2)).is_none());
+    assert_eq!(
+        rig.write_into(&rig.ring, &pattern(2)),
+        Written::NoSlot { until: Some(never) },
+        "the frame says which fence value frees a slot"
+    );
     assert_eq!(rig.ring.stats().dropped, 1);
     assert!(!rig.ring.has_pending());
     // A later read completes (fence values only grow): the slots are free again.
     // SAFETY: a plain call on a live fence.
     unsafe { rig.ring.fence_b.Signal(never) }.expect("signal fence B from the CPU");
     assert!(rig.try_write(&rig.ring, &pattern(3)).is_some());
+}
+
+/// The frame that found no slot is the last of its change: the ring wakes its writer when fence B reaches the value
+/// the slots wait for, and the frame, written again, is published. Nothing runs before.
+#[test]
+fn fence_b_wakes_the_writer_of_a_frame_that_found_no_slot() {
+    let Some(rig) = rig() else { return };
+    let value = 1 << 40;
+    for _ in 0..SLOTS {
+        let (_, slot) = rig.write(&pattern(1));
+        drop(rig.ring.take().expect("the frame"));
+        lock(&rig.ring.state).slots[slot].read_done = value;
+    }
+    let Written::NoSlot { until: Some(until) } = rig.write_into(&rig.ring, &pattern(2)) else {
+        panic!("every slot waits for fence B");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wait = PoolWait::new(move || {
+        let _ = tx.send(());
+    })
+    .expect("wait");
+    let event = wait.handle().arm().expect("armed");
+    assert!(rig.ring.notify_slot_free(until, event));
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(80))
+            .is_err(),
+        "no slot is free yet: nothing runs"
+    );
+    // SAFETY: a plain call on a live fence.
+    unsafe { rig.ring.fence_b.Signal(until) }.expect("signal fence B from the CPU");
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .expect("fence B reached the value: the writer is woken");
+    assert!(
+        rig.try_write(&rig.ring, &pattern(2)).is_some(),
+        "the frame is published"
+    );
+    // A value fence B is already past signals at once.
+    wait.handle().arm();
+    assert!(rig.ring.notify_slot_free(0, wait.event()));
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .expect("at once");
+}
+
+/// A glass that holds every slot frees one only by its release: there is no fence value to wait for. A writer of an old
+/// epoch is refused for good.
+#[test]
+fn with_every_slot_held_there_is_nothing_to_wait_for_and_an_old_epoch_is_lost() {
+    let Some(rig) = rig() else { return };
+    let mut held = Vec::new();
+    for _ in 0..SLOTS {
+        rig.write(&pattern(1));
+        held.push(rig.ring.take().expect("the frame"));
+    }
+    assert_eq!(
+        rig.write_into(&rig.ring, &pattern(2)),
+        Written::NoSlot { until: None }
+    );
+    drop(held);
+    let old = rig.ring.epoch();
+    rig.ring.discard_pending();
+    assert_eq!(
+        rig.write_at(&rig.ring, &pattern(3), old),
+        Written::Lost,
+        "the session of that writer is over"
+    );
 }
 
 #[test]

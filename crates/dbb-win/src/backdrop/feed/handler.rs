@@ -10,9 +10,10 @@ use crate::{
         frame::BackdropFrame,
         gate::{
             gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen,
+            WaitHandle,
         },
         geometry::{valid_rect, Region},
-        share::{fill_off_monitor, plan_copies, CopyOp, SharedRing},
+        share::{fill_off_monitor, plan_copies, CopyOp, SharedRing, Written},
         source::{SourceCounters, Wake},
         tap::{FrameTap, TapFrame},
         timer::TimerHandle,
@@ -57,6 +58,10 @@ pub(super) struct Handler {
     pub(super) kept: Kept<RetainedFrame>,
     /// Arms the one-shot timer for `held`; `None` when no timer could be made (a frame is then never dropped unchecked).
     pub(super) timer: Option<TimerHandle>,
+    /// The newest frame the ring had no slot for, with what describes it ([`Blocked`]).
+    pub(super) blocked: Blocked<(RetainedFrame, Held)>,
+    /// Arms the wait on fence B for `blocked`; `None` when no wait could be made (such a frame is dropped).
+    pub(super) slot_wait: Option<WaitHandle>,
 }
 
 /// The newest of the things that were dropped unchecked: a newer one releases the older one at once, so a quiet spell
@@ -86,7 +91,64 @@ impl<T> Kept<T> {
     }
 }
 
-/// A frame that was dropped unchecked and is kept ([`Recheck`]): the pixels are in `Handler::kept`.
+/// The newest frame the ring had no slot for: kept, pinned in the capture pool, until fence B frees a slot. A newer frame
+/// replaces it and releases the older one at once, so the wait pins at most one buffer of the pool.
+///
+/// The ring never waits on the GPU: with the glass holding one slot and the others still waiting for its reads, a frame is
+/// dropped. When that frame was the last of a change, nothing would ever show it. So the feed keeps it and asks fence B
+/// to wake it ([`SharedRing::notify_slot_free`]) at the value the free slots wait for ([`Written::NoSlot`]); the wake
+/// writes the frame again. Pure: the feed does the fence and the pixels.
+pub(super) struct Blocked<T> {
+    frame: Option<T>,
+    /// A wait is armed (or its callback is on its way): it will find the newest kept frame.
+    armed: bool,
+}
+
+impl<T> Default for Blocked<T> {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            armed: false,
+        }
+    }
+}
+
+impl<T> Blocked<T> {
+    /// A frame found no slot: keep it (an older one is released). True when the caller arms the wait now; false when
+    /// one is armed already (its wake finds this frame).
+    pub(super) fn hold(&mut self, newest: T) -> bool {
+        self.frame = Some(newest);
+        !std::mem::replace(&mut self.armed, true)
+    }
+
+    /// The wait fired: the kept frame, to write now. `None` when a newer frame went through meanwhile.
+    pub(super) fn on_ready(&mut self) -> Option<T> {
+        self.armed = false;
+        self.frame.take()
+    }
+
+    /// A newer frame is handled on its own, or the feed restarts: the kept frame is stale. A wait that is armed fires
+    /// and finds nothing.
+    pub(super) fn clear(&mut self) {
+        self.frame = None;
+    }
+
+    /// The wait could not be armed: the frame is lost.
+    pub(super) fn unarmed(&mut self) {
+        self.frame = None;
+        self.armed = false;
+    }
+
+    /// A frame is kept.
+    #[cfg(test)]
+    pub(super) fn is_held(&self) -> bool {
+        self.frame.is_some()
+    }
+}
+
+/// A frame that was dropped unchecked and is kept ([`Recheck`]): the pixels are in `Handler::kept`. Also what a frame
+/// kept for a slot ([`Blocked`]) is described by.
+#[derive(Clone, Copy)]
 pub(super) struct Held {
     pub(super) time: i64,
     pub(super) region: Region,
@@ -215,7 +277,16 @@ impl Handler {
                 }
                 // This frame shows newer pixels than the one that was kept.
                 self.drop_held();
-                self.check_and_publish(d3d, frame, &ring, epoch, region, first);
+                if let Some(until) = self.check_and_publish(d3d, frame, &ring, epoch, region, first)
+                {
+                    let held = Held {
+                        time: frame.time,
+                        region,
+                        size: frame.size,
+                        epoch,
+                    };
+                    self.keep_blocked(frame.retain(), held, &ring, until);
+                }
             }
             // The ring's textures have the size of the region: a frame of another size cannot be
             // copied into them.
@@ -224,7 +295,8 @@ impl Handler {
         }
     }
 
-    /// The pixel check and, unless the frame shows the picture published last, the publish.
+    /// The pixel check and, unless the frame shows the picture published last, the publish. `Some(until)` when the frame
+    /// found no slot in the ring: it is to be written again once fence B has reached `until` ([`Written::NoSlot`]).
     fn check_and_publish(
         &mut self,
         d3d: &D3d,
@@ -233,7 +305,7 @@ impl Handler {
         epoch: u64,
         region: Region,
         first: bool,
-    ) {
+    ) -> Option<u64> {
         let seen = self.probe(d3d, frame, region);
         if gate_drops(
             seen.as_ref(),
@@ -245,16 +317,54 @@ impl Handler {
             self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
             self.quiet = Some((frame.time, region));
             self.recycle(seen);
-            return;
+            return None;
         }
         // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
         self.quiet = None;
         let before = self.published;
-        self.on_frame_gpu(d3d, frame, ring, epoch, region);
+        let blocked = self.on_frame_gpu(d3d, frame, ring, epoch, region);
         // Only a frame that was published is what the glass shows.
         let (keep, spare) = remember(self.published != before, seen, self.last_seen.take());
         self.last_seen = keep;
         self.recycle(spare);
+        blocked
+    }
+
+    /// Keeps the frame that found no slot and has fence B wake the handler at `until`. A frame that cannot be kept (a
+    /// view that is not a capture frame, no wait) is dropped.
+    fn keep_blocked(
+        &mut self,
+        retained: Option<RetainedFrame>,
+        held: Held,
+        ring: &SharedRing,
+        until: u64,
+    ) {
+        let (Some(wait), Some(retained)) = (self.slot_wait, retained) else {
+            return;
+        };
+        if !self.blocked.hold((retained, held)) {
+            return;
+        }
+        // Armed before the fence is asked: an event that is signalled at once still runs the callback.
+        let armed = wait
+            .arm()
+            .is_some_and(|event| ring.notify_slot_free(until, event));
+        if !armed {
+            wait.disarm();
+            self.blocked.unarmed();
+        }
+    }
+
+    /// Fence B reached the value a slot waited for (a pool thread): write the frame that found none, as if it had just
+    /// arrived, unless a newer frame went through meanwhile.
+    pub(super) fn on_slot_free(&mut self) {
+        if self.stop.is_set() {
+            return;
+        }
+        let Some((kept, held)) = self.blocked.on_ready() else {
+            return;
+        };
+        self.publish_kept(held, Some(kept));
     }
 
     /// Hands a picture that is not needed any more back to the gate, which reuses its texel buffer.
@@ -292,10 +402,11 @@ impl Handler {
         true
     }
 
-    /// The kept frame (if any) is stale: forget it and cancel the timer.
+    /// The kept frames (if any) are stale: forget them and cancel the timer.
     fn drop_held(&mut self) {
-        // Its buffer goes back to the pool.
+        // Their buffers go back to the pool.
         self.kept.release();
+        self.blocked.clear();
         if self.held.on_frame() {
             if let Some(timer) = self.timer {
                 timer.disarm();
@@ -321,6 +432,12 @@ impl Handler {
         };
         // The kept frame is checked (or found stale) below: held until the check is over, then its buffer goes back.
         let kept = self.kept.take();
+        self.publish_kept(held, kept);
+    }
+
+    /// Checks and publishes a frame that was kept (`kept`, described by `held`) like one that just arrived, unless it is
+    /// stale. When the ring has no slot for it, it is kept again for the wake of fence B.
+    fn publish_kept(&mut self, held: Held, kept: Option<RetainedFrame>) {
         let (ring, epoch, live) = {
             let t = lock(&self.shared.target);
             (t.ring.clone(), t.epoch, t.live)
@@ -343,7 +460,9 @@ impl Handler {
         }
         let d3d = self.d3d.clone();
         let first = self.published == 0;
-        self.check_and_publish(&d3d, &view, &ring, epoch, region, first);
+        if let Some(until) = self.check_and_publish(&d3d, &view, &ring, epoch, region, first) {
+            self.keep_blocked(Some(kept), held, &ring, until);
+        }
         // A check that said "same pixels" was made now on the newest frame the capture delivered: the next quiet spell
         // starts now, not at the time stamp of the kept frame.
         if self.quiet.is_some() {
@@ -359,6 +478,8 @@ impl Handler {
     /// One frame through the shared GPU ring. No pixel leaves the GPU: the per-frame work is the
     /// D3D11 copies of [`plan_copies`], one fence signal and the wake-up. A tap reads the slot back
     /// afterwards, once the frame is published.
+    ///
+    /// `Some(until)` when the ring had no slot: the frame is dropped, to be written again once fence B has reached `until`.
     fn on_frame_gpu(
         &mut self,
         d3d: &D3d,
@@ -366,15 +487,17 @@ impl Handler {
         ring: &Arc<SharedRing>,
         epoch: u64,
         region: Region,
-    ) {
+    ) -> Option<u64> {
         if !matches!(&self.plan, Some((r, _)) if *r == region) {
             let ops = valid_rect(region, &self.monitor)
                 .map_or_else(Vec::new, |v| plan_copies(region.w, region.h, v));
             self.plan = Some((region, ops));
         }
         let ops = self.plan.as_ref().map_or(&[][..], |(_, o)| o.as_slice());
-        let Some((_, slot)) = ring.write(&frame.texture, ops, frame.time, region, epoch) else {
-            return;
+        let slot = match ring.write(&frame.texture, ops, frame.time, region, epoch) {
+            Written::Slot { slot, .. } => slot,
+            Written::NoSlot { until } => return until,
+            Written::Lost => return None,
         };
         self.published += 1;
         self.counters.published.fetch_add(1, Ordering::Relaxed);
@@ -382,6 +505,7 @@ impl Handler {
         if self.tapping() {
             self.tap_gpu_slot(d3d, frame, ring, slot, region);
         }
+        None
     }
 
     /// Reads the slot a frame was just copied into and hands it to the tap.

@@ -110,6 +110,19 @@ pub struct RingStats {
     pub failed: u64,
 }
 
+/// What [`SharedRing::write`] did with a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// The frame is the newest one, in `slot`, numbered `seq`.
+    Slot { seq: u64, slot: usize },
+    /// No slot was free for it (the glass holds one, the others wait for its reads): dropped and counted. A slot can be
+    /// written once fence B has reached `until`, the lowest value the free slots wait for; `None` when no slot is free
+    /// at all (only the glass's release frees one: nothing to wait on).
+    NoSlot { until: Option<u64> },
+    /// Refused or failed: a D3D11 call failed, or the epoch of the writer is over. Retrying cannot help.
+    Lost,
+}
+
 /// Shared textures from the capture device into wgpu's D3D12 device, ordered by a shared fence (A) and a CPU-checked one (B).
 ///
 /// ```text
@@ -141,7 +154,9 @@ pub struct RingStats {
 /// that is never signalled (a read whose submit did not happen) would stall both queues for good. The writer looks at
 /// the value fence B has reached and skips a slot whose read is still to run; with no slot left the frame is dropped
 /// and counted. That lets every source share one capture device (`device_pool`). Fence B is not shared: only the
-/// glass's queue signals it.
+/// glass's queue signals it. The dropped frame is not lost for good: the feed keeps it and asks fence B for an event
+/// ([`notify_slot_free`](SharedRing::notify_slot_free)) at the value the free slots wait for, so the newest frame of a
+/// change reaches the glass once a slot frees, with no timer and no polling.
 pub struct SharedRing {
     // Field order is drop order. The raw D3D12 fences must be released before `slots`: the slots'
     // wgpu textures can hold the last reference to wgpu's state, whose drop unloads `d3d12.dll`
@@ -379,11 +394,13 @@ impl SharedRing {
         }
     }
 
-    /// Writer (pool thread): copies `src`, the captured frame, into a slot by `ops` and publishes
-    /// it as the newest frame. Returns the frame's sequence number and its slot, or `None` when
-    /// the frame was dropped (no slot whose last read is done, or a D3D11 call failed); it never waits for the GPU. `region` is what the frame
-    /// was captured for; the glass reads it back from [`GpuFrame::region`]. `epoch` is the one the writer was made
-    /// for ([`epoch`](Self::epoch), [`discard_pending`](Self::discard_pending)): a frame of an older epoch is dropped.
+    /// Writer (pool thread): copies `src`, the captured frame, into a slot by `ops` and publishes it as the newest
+    /// frame ([`Written::Slot`]: its sequence number and slot). The frame is dropped when no slot has its last read done
+    /// ([`Written::NoSlot`]: the caller may keep it and write it again, see [`notify_slot_free`](Self::notify_slot_free))
+    /// or when a D3D11 call failed or the epoch is not current ([`Written::Lost`]); it never waits for the GPU. `region`
+    /// is what the frame was captured for; the glass reads it back from [`GpuFrame::region`]. `epoch` is the one the
+    /// writer was made for ([`epoch`](Self::epoch), [`discard_pending`](Self::discard_pending)): a frame of an older
+    /// epoch is dropped.
     pub fn write(
         &self,
         src: &ID3D11Texture2D,
@@ -391,8 +408,11 @@ impl SharedRing {
         time: i64,
         region: Region,
         epoch: u64,
-    ) -> Option<(u64, usize)> {
-        let Grant { slot, replaced } = self.grant(epoch)?;
+    ) -> Written {
+        let Grant { slot, replaced } = match self.grant(epoch) {
+            Ok(grant) => grant,
+            Err(refused) => return refused,
+        };
         if replaced {
             self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         }
@@ -402,12 +422,12 @@ impl SharedRing {
         if !ok {
             table.abandon(slot);
             self.counters.failed.fetch_add(1, Ordering::Relaxed);
-            return None;
+            return Written::Lost;
         }
         if !table.is_current(epoch) {
             // The session this frame belongs to ended while it was copied: not published.
             table.abandon(slot);
-            return None;
+            return Written::Lost;
         }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         *lock(&self.tags[slot]) = region;
@@ -415,24 +435,33 @@ impl SharedRing {
             self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         }
         self.counters.written.fetch_add(1, Ordering::Relaxed);
-        Some((seq, slot))
+        Written::Slot { seq, slot }
+    }
+
+    /// Asks fence B to signal `event` once it has reached `value` (at once when it has): what a writer that was refused
+    /// for lack of a slot ([`Written::NoSlot`]) waits for. `false` when the fence refuses.
+    pub fn notify_slot_free(&self, value: u64, event: HANDLE) -> bool {
+        // SAFETY: a plain call on a live fence; `event` is a live event handle.
+        unsafe { self.fence_b.SetEventOnCompletion(value, event) }.is_ok()
     }
 
     /// A slot for a frame of `epoch`; the frame is counted as dropped when there is none.
-    fn grant(&self, epoch: u64) -> Option<Grant> {
+    fn grant(&self, epoch: u64) -> std::result::Result<Grant, Written> {
         let completed = self.completed_b();
         let mut table = lock(&self.state);
-        let granted = if table.is_current(epoch) {
-            table.acquire(completed)
+        let refused = if table.is_current(epoch) {
+            match table.acquire(completed) {
+                Some(grant) => return Ok(grant),
+                None => Written::NoSlot {
+                    until: table.next_free_at(),
+                },
+            }
         } else {
-            None
+            Written::Lost
         };
         drop(table);
-        let Some(grant) = granted else {
-            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
-        Some(grant)
+        self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+        Err(refused)
     }
 
     /// The value the glass queue has signalled on fence B so far: every read submitted up to it has run. Read before

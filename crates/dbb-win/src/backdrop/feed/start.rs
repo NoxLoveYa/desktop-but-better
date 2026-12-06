@@ -17,7 +17,7 @@ use crate::backdrop::{
     capture::{item_for_window, lock, CaptureSession, D3d, Reader, SessionOptions},
     device_pool,
     error::{win32, Result},
-    gate::{Event, Recheck},
+    gate::{Event, PoolWait, Recheck},
     geometry::Region,
     share::{GpuHandles, SharedRing},
     source::{SourceCounters, Wake},
@@ -65,6 +65,9 @@ impl WindowFeed {
         // dropped frame waits. Without a timer no frame is ever dropped unchecked.
         let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
         let timer = recheck_timer(&slot, gpu.is_some() && pixel_gate && recheck_100ns > 0);
+        // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
+        // GPU path feed. Without it such a frame is dropped.
+        let slot_wait = slot_wait(&slot, gpu.is_some());
         let handler = Handler {
             shared: shared.clone(),
             counters,
@@ -86,6 +89,8 @@ impl WindowFeed {
             held: Recheck::default(),
             kept: Default::default(),
             timer: timer.as_ref().map(OneShot::handle),
+            blocked: Default::default(),
+            slot_wait: slot_wait.as_ref().map(PoolWait::handle),
         };
         let handler = Arc::new(HandlerCell(Mutex::new(handler)));
         let _ = slot.set(Arc::downgrade(&handler));
@@ -97,6 +102,7 @@ impl WindowFeed {
         Ok(Self {
             shared,
             timer,
+            slot_wait,
             session: Some(session),
             ring,
             // The device and the ring belong to the feed from here on: they are parked with it.
@@ -189,6 +195,22 @@ fn recheck_timer(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Optio
         }
     })
     .map_err(|e| log::warn!("feed: no recheck timer, every frame is checked: {e}"))
+    .ok()
+}
+
+/// The wait on fence B for the frame that found no slot: it reaches the handler through `slot`. `None` when `wanted` is
+/// false or no wait could be made.
+fn slot_wait(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Option<PoolWait> {
+    if !wanted {
+        return None;
+    }
+    let slot = slot.clone();
+    PoolWait::new(move || {
+        if let Some(cell) = slot.get().and_then(Weak::upgrade) {
+            lock(&cell.0).on_slot_free();
+        }
+    })
+    .map_err(|e| log::warn!("feed: no slot wait, a frame that finds no slot is dropped: {e}"))
     .ok()
 }
 
