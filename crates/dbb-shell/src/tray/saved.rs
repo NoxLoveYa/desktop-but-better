@@ -94,6 +94,11 @@ pub(crate) fn can_restore(s: &SavedIcon) -> bool {
     lock(&MODEL).can_restore(s)
 }
 
+/// Whether the app deleted the icon `s` lately (what `can_restore` says no to, besides an icon held now).
+pub(crate) fn was_deleted(s: &SavedIcon) -> bool {
+    lock(&MODEL).was_deleted(s)
+}
+
 /// Puts the icon `s` back with its picture (the host's restore pass, after the checks).
 pub(crate) fn restore_icon(s: &SavedIcon, image: Option<Arc<Image>>) -> Applied {
     let (applied, order_dirty) = {

@@ -5,6 +5,7 @@ use dbb_win::tray::policy;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
+mod diag;
 mod forward;
 mod restore;
 mod settle;

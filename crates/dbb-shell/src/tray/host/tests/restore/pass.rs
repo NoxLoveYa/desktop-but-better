@@ -9,10 +9,10 @@ fn the_plan_of_a_pass_stops_probing_at_its_deadline() {
     let t0 = Instant::now();
     let icons = (1..=3).map(|u| saved(0x10, u)).collect();
     let mut p = Pass::new(SavedSet { icons }, t0, Duration::from_secs(3));
-    assert!(matches!(p.next(t0), Next::Probe(i, true) if i.uid == 1));
+    assert!(matches!(p.next(t0), Next::Look(i) if i.uid == 1));
     assert!(matches!(
         p.next(t0 + Duration::from_millis(2999)),
-        Next::Probe(i, true) if i.uid == 2
+        Next::Look(i) if i.uid == 2
     ));
     assert_eq!(p.next(t0 + Duration::from_secs(3)), Next::OutOfTime);
     assert_eq!(
@@ -29,25 +29,18 @@ fn the_plan_of_a_pass_stops_probing_at_its_deadline() {
 }
 
 #[test]
-fn a_slow_explorer_ends_the_pass_at_its_budget_and_the_rest_waits_for_the_next_start() {
+fn a_spent_budget_ends_the_pass_and_the_icons_not_looked_at_wait_for_the_next_start() {
     let _one = one_host();
-    let rig = rig("slow", None, |h| (1..=4).map(|u| saved(h, u)).collect());
-    fake_explorer::DELAY_MS.store(200, Ordering::SeqCst);
-    TEST_BUDGET_MS.store(300, Ordering::SeqCst);
-    let asked = fake_explorer::COPYDATA.load(Ordering::SeqCst);
+    let rig = rig("budget", None, |h| (1..=4).map(|u| saved(h, u)).collect());
+    TEST_BUDGET_MS.store(0, Ordering::SeqCst);
 
     rig.end_of_the_window();
 
-    assert_eq!(held_uids(), [1, 2], "two probes fit in the budget");
-    assert_eq!(
-        fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
-        2,
-        "the others were not asked at all"
-    );
+    assert_eq!(held_uids(), Vec::<u32>::new(), "no time to look at any");
     assert_eq!(
         saved_uids(),
         [1, 2, 3, 4],
-        "the two not looked at stay in the file for the next start"
+        "all four stay in the file for the next start"
     );
 }
 
@@ -55,23 +48,16 @@ fn a_slow_explorer_ends_the_pass_at_its_budget_and_the_rest_waits_for_the_next_s
 fn the_pass_looks_at_one_icon_per_step_and_the_timer_brings_the_rest() {
     let _one = one_host();
     let rig = rig("steps", None, |h| (1..=3).map(|u| saved(h, u)).collect());
-    let asked = fake_explorer::COPYDATA.load(Ordering::SeqCst);
 
     // SAFETY: a plain send to a window of another thread; it returns after the first step.
     unsafe { SendMessageW(rig.ours, WM_APP_TEST_RESTORE_FIRST, None, None) };
-    assert_eq!(
-        fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked,
-        1,
-        "one probe in the first step"
-    );
-    assert_eq!(held_uids(), [1]);
+    assert_eq!(held_uids(), [1], "one icon in the first step");
 
     let until = Instant::now() + Duration::from_secs(5);
     while held_uids().len() < 3 {
         assert!(Instant::now() < until, "the timer did not bring the rest");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(fake_explorer::COPYDATA.load(Ordering::SeqCst) - asked, 3);
     assert_eq!(saved_uids(), [1, 2, 3]);
 }
 

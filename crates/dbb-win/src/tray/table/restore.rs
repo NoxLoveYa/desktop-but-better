@@ -19,22 +19,26 @@ impl IconTable {
     /// did not delete it lately (a key in the deleted block, by its own key or by window and id).
     pub fn can_restore(&self, s: &SavedIcon) -> bool {
         let key = restore_key(s);
-        let by_id = IconKey::Id {
-            hwnd: s.hwnd,
-            uid: s.uid,
-        };
         !self.icons.contains_key(&key)
             && !self
                 .icons
                 .values()
                 .any(|i| i.hwnd == s.hwnd && i.uid == s.uid)
-            && !self.deleted.contains(&key)
-            && !self.deleted.contains(&by_id)
+            && !self.was_deleted(s)
+    }
+
+    /// Whether the app deleted `s` lately (its key, or its window and id, is in the deleted block).
+    pub fn was_deleted(&self, s: &SavedIcon) -> bool {
+        let by_id = IconKey::Id {
+            hwnd: s.hwnd,
+            uid: s.uid,
+        };
+        self.deleted.contains(&restore_key(s)) || self.deleted.contains(&by_id)
     }
 
     /// Puts the icon `s` back, as an add from its process `s.pid`: [`Outcome::Added`], at its saved version unless the same
     /// process set another one meanwhile (an earlier `NIM_SETVERSION` for an icon we did not hold). The caller made sure the
-    /// window, the process and the executable are the saved ones and that explorer holds the icon: the table cannot know.
+    /// window, the process and the executable are the saved ones: the table cannot know.
     /// [`Outcome::UnknownIcon`] (nothing changed) when [`can_restore`](Self::can_restore) says no.
     pub fn restore(&mut self, s: &SavedIcon) -> Outcome {
         if !self.can_restore(s) {
