@@ -205,18 +205,7 @@ impl Plan {
 /// See the module doc and `docs/glass-layers.md` for the step sequences.
 pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
     let n = items.len();
-    let dependent: Vec<bool> = items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            item.glass.is_some_and(|g| {
-                !g.reads_backdrop
-                    && items[..i]
-                        .iter()
-                        .any(|earlier| intersects(earlier.bounds, g.footprint))
-            })
-        })
-        .collect();
+    let dependent = dependent_flags(items);
     let dep_idx: Vec<usize> = (0..n).filter(|&i| dependent[i]).collect();
 
     let layer = matches!(mode, PlanMode::Layer { .. });
@@ -228,8 +217,43 @@ pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
         }
     );
 
-    // `D`: only Layer mode has a work texture.
-    let work_region = if layer {
+    let work_region = work_region_of(canvas, items, &dep_idx, layer);
+    let to_work = to_work_flags(items, &dep_idx, work_region);
+    let glass = glass_plans(items, &dependent, &to_work, clear_transparent);
+    let steps = plan_steps(items, &dependent, &dep_idx, &to_work, layer);
+
+    Plan {
+        glass,
+        work_region,
+        steps,
+    }
+}
+
+/// Per item: a glass whose footprint an earlier item's bounds overlap, and that does not read
+/// the plain backdrop by request.
+fn dependent_flags(items: &[PlanItem]) -> Vec<bool> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            item.glass.is_some_and(|g| {
+                !g.reads_backdrop
+                    && items[..i]
+                        .iter()
+                        .any(|earlier| intersects(earlier.bounds, g.footprint))
+            })
+        })
+        .collect()
+}
+
+/// `D`: only Layer mode has a work texture.
+fn work_region_of(
+    canvas: [u32; 2],
+    items: &[PlanItem],
+    dep_idx: &[usize],
+    layer: bool,
+) -> Option<Rect> {
+    if layer {
         dep_idx
             .iter()
             .filter_map(|&i| items[i].glass.map(|g| g.footprint))
@@ -237,16 +261,29 @@ pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
             .map(|d| clamp(d, canvas))
     } else {
         None
-    };
+    }
+}
+
+/// Per item: drawn into the work texture, because it is before the last dependent glass and
+/// touches `D`.
+fn to_work_flags(items: &[PlanItem], dep_idx: &[usize], work_region: Option<Rect>) -> Vec<bool> {
     let last_dep = dep_idx.last().copied();
-    let to_work: Vec<bool> = (0..n)
+    (0..items.len())
         .map(|i| match (work_region, last_dep) {
             (Some(d), Some(last)) => i < last && intersects(items[i].bounds, d),
             _ => false,
         })
-        .collect();
+        .collect()
+}
 
-    let glass = items
+/// One entry per glass item, in drawing order.
+fn glass_plans(
+    items: &[PlanItem],
+    dependent: &[bool],
+    to_work: &[bool],
+    clear_transparent: bool,
+) -> Vec<GlassPlan> {
+    items
         .iter()
         .enumerate()
         .filter(|(_, item)| item.glass.is_some())
@@ -263,8 +300,18 @@ pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
                     .iter()
                     .any(|earlier| intersects(earlier.bounds, item.bounds)),
         })
-        .collect();
+        .collect()
+}
 
+/// What a frame records, in order.
+fn plan_steps(
+    items: &[PlanItem],
+    dependent: &[bool],
+    dep_idx: &[usize],
+    to_work: &[bool],
+    layer: bool,
+) -> Vec<Step> {
+    let n = items.len();
     let ids = |range: std::ops::Range<usize>, only_work: bool| -> Vec<ItemId> {
         range
             .filter(|&i| !only_work || to_work[i])
@@ -327,11 +374,7 @@ pub fn plan(canvas: [u32; 2], mode: PlanMode, items: &[PlanItem]) -> Plan {
         }
     }
 
-    Plan {
-        glass,
-        work_region,
-        steps,
-    }
+    steps
 }
 
 #[cfg(test)]
