@@ -19,7 +19,8 @@ use windows::{
     },
 };
 
-use crate::uia::{cached_name, ctl_name, disown, Ctx};
+use crate::prop_handler;
+use crate::uia::{cached_name, ctl_name, Ctx};
 use crate::win::window_title;
 
 pub struct Ev {
@@ -99,29 +100,20 @@ impl IUIAutomationEventHandler_Impl for Sel_Impl {
     }
 }
 
-#[implement(IUIAutomationPropertyChangedEventHandler)]
-struct Prop(Arc<Log>);
-
-impl IUIAutomationPropertyChangedEventHandler_Impl for Prop_Impl {
-    fn HandlePropertyChangedEvent(
-        &self,
-        sender: Ref<'_, IUIAutomationElement>,
-        _id: UIA_PROPERTY_ID,
-        new: &windows::Win32::System::Variant::VARIANT,
-    ) -> Result<()> {
-        // The binding's shim frees `new` after this returns; UIA frees it too. See `uia::disown`.
-        disown(new);
-        self.0.push("uia-name", describe(&self.0, sender.as_ref()));
+/// The property-changed handler: a hand-written COM object (`prop_handler`) that never touches UIA's VARIANT.
+fn prop_events(log: &Arc<Log>) -> IUIAutomationPropertyChangedEventHandler {
+    let log = log.clone();
+    prop_handler::new(Box::new(move |sender, _id| {
+        log.push("uia-name", describe(&log, sender));
         // The document's Name is the active tab's title: follow it, so `same_as_selected` means "same as the title
         // before this change".
-        if let Some(e) = sender.as_ref() {
+        if let Some(e) = sender {
             // SAFETY: cached read.
             if unsafe { e.CachedControlType() } == Ok(UIA_DocumentControlTypeId) {
-                *self.0.selected.lock().unwrap() = cached_name(e);
+                *log.selected.lock().unwrap() = cached_name(e);
             }
         }
-        Ok(())
-    }
+    }))
 }
 
 #[implement(IUIAutomationFocusChangedEventHandler)]
@@ -181,7 +173,7 @@ pub fn subscribe(
             )?;
         }
         if which.contains(&"name") {
-            let h: IUIAutomationPropertyChangedEventHandler = Prop(log.clone()).into();
+            let h = prop_events(log);
             ctx.auto.AddPropertyChangedEventHandlerNativeArray(
                 root,
                 TreeScope_Subtree,

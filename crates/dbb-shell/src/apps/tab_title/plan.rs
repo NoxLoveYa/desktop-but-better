@@ -7,9 +7,14 @@ use crate::apps::Hwnd;
 /// After the first signal of a burst the worker waits this long before it reads (a tab switch raises several UIA events
 /// within a few milliseconds; one read follows the last of them).
 pub(super) const COALESCE: Duration = Duration::from_millis(60);
-/// Two reads are at least this far apart, so a page that changes names all the time costs at most one search (about
-/// 18 ms) per gap.
+/// Two reads are at least this far apart: a shell-layer signal that keeps coming (the handlers already drop page noise,
+/// see [`is_name_signal`]) costs at most one read per gap. A read is one cross-process search under the web contents host
+/// (the search from the window root measured about 18 ms; the narrower one is not measured separately).
 pub(super) const MIN_GAP: Duration = Duration::from_millis(200);
+/// UI Automation gives up connecting to a browser that does not answer after this long (a hung one).
+pub(super) const CONNECTION_TIMEOUT_MS: u32 = 1000;
+/// UI Automation gives up on one call to a browser after this long.
+pub(super) const TRANSACTION_TIMEOUT_MS: u32 = 2000;
 /// Longest title kept, in characters (the bar truncates with an ellipsis long before this).
 pub(super) const MAX_TITLE_CHARS: usize = 512;
 
@@ -49,6 +54,22 @@ pub(super) fn plan(
         (Some(t), Some(w)) if t == w => Step::Keep,
         (Some(t), _) => Step::Start(t),
     }
+}
+
+/// `StructureChangeType_ChildAdded` (UIA's value; the handler compares the raw number).
+pub(super) const CHILD_ADDED: i32 = 0;
+
+/// Whether a `Name` change raises the worker: only Arc's WinUI layer (`TextBlock`, `ScrollViewer`) changes names when
+/// the tab does. The page's own elements (a clock, a counter) change names all the time and must not cost a search.
+/// `class` is the cached `ClassName` of the event's sender.
+pub(super) fn is_name_signal(class: &str) -> bool {
+    matches!(class, "TextBlock" | "ScrollViewer")
+}
+
+/// Whether a structure change raises the worker: a tab switch adds the new tab's content under the web contents host
+/// (`ChildAdded` from `WindowlessContentsControlAutomationPeer`); removals, reorders and the page's own changes are noise.
+pub(super) fn is_structure_signal(change: i32, class: &str) -> bool {
+    change == CHILD_ADDED && class == "WindowlessContentsControlAutomationPeer"
 }
 
 /// The title the bar shows for a front window: the tab title when the watcher has one for it, else the window's own.

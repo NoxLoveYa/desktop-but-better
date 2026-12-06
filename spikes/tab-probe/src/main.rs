@@ -14,6 +14,7 @@
 
 mod docs;
 mod hooktest;
+mod prop_handler;
 mod report;
 mod sweep;
 mod sweep_log;

@@ -191,10 +191,11 @@ handler reads. Measured: the version before the fix died with 0xC0000374 in 4 of
 earlier 1-in-4 crash that was blamed on a `GetCachedPropertyValue(IsSelected)` read was this same bug: the run rate
 depends on the event count.)
 
-Fix used here (`uia::disown`): the first thing the handler does is overwrite the shim's copy with `VT_EMPTY` without
-clearing it, so the shim's drop frees nothing and UIA's original stays intact. The handler must not read the VARIANT
-after that. Whatever builds on this in the real shell has to do the same (or implement the COM vtable by hand with a
-`*const VARIANT` parameter). The structure, automation-event and focus shims take only borrowed or raw arguments
+Fix used here (`prop_handler.rs`): a hand-written COM object for that one interface, with a `ManuallyDrop<VARIANT>`
+parameter in its vtable (same ABI as the by-value one), so nothing drops or reads UIA's VARIANT. (The first workaround,
+`disown`, overwrote the shim's copy with `VT_EMPTY` through the shim's `&VARIANT`: it worked in 7 of 7 runs but is
+undefined behaviour, and a release build with fat LTO may optimise it away.) The real shell has the same object
+(`crates/dbb-shell/src/apps/tab_title/uia/prop_handler.rs`). The structure, automation-event and focus shims take only borrowed or raw arguments
 (`Ref<IUIAutomationElement>`, `*const SAFEARRAY`) and are not affected. Handlers still read only `CachedControlType`,
 `CachedClassName`, `CachedName`, `CachedAutomationId`, `CachedProcessId`. (`tree` and `find` do read IsSelected with live
 full-mode elements without a crash; not proven safe.)
