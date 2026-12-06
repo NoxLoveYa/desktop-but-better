@@ -196,18 +196,16 @@ pub fn broadcast_target(pid: u32, skip: &[u32]) -> bool {
     !skip.contains(&pid)
 }
 
-/// A window of process `pid` is told `TaskbarCreated` again by a **retry** (`held`: the process owns an icon we hold): a
-/// process that already put its icon with us would delete and add it again for nothing, and an add made in that churn may
-/// land on explorer's taskbar. Only the processes without an icon of ours are told.
-pub fn retry_target(pid: u32, skip: &[u32], held: bool) -> bool {
-    broadcast_target(pid, skip) && !held
+/// The windows of explorer's taskbar (the primary one and the secondary ones). Not told `TaskbarCreated`: answering it, the
+/// taskbar put itself above our window (explorer's other windows, which re-add the shell's own icons on it, are told).
+pub fn taskbar_class(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
-/// The processes a broadcast leaves out: `base` (ours, the guard's) and explorer's (`explorer_pid`, 0: none found).
-pub fn broadcast_skip(base: &[u32], explorer_pid: u32) -> Vec<u32> {
-    let mut skip = base.to_vec();
-    if explorer_pid != 0 && !skip.contains(&explorer_pid) {
-        skip.push(explorer_pid);
-    }
-    skip
+/// Whether the window of process `pid` with class `class` is posted `TaskbarCreated`: not a taskbar window, not of a process
+/// in `skip`, and, in a **retry** (`held`: the process owns an icon we hold), only a process that holds none: one that
+/// already put its icon with us would delete and add it again for nothing, and an add made in that churn may land on
+/// explorer's taskbar.
+pub fn window_target(pid: u32, class: &str, skip: &[u32], held: bool) -> bool {
+    !taskbar_class(class) && broadcast_target(pid, skip) && !held
 }

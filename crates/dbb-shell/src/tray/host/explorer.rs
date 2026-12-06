@@ -9,13 +9,14 @@ use windows::Win32::UI::Accessibility::{
     SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK, WINEVENTPROC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetDesktopWindow, PostMessageW, RegisterWindowMessageW, SetTimer,
-    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    EnumWindows, FindWindowW, GetClassNameW, GetDesktopWindow, PostMessageW,
+    RegisterWindowMessageW, SetTimer, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE,
 };
 
 use super::settle;
 use super::steps::{
-    broadcast_skip, check_when, needs_raise, raise_verdict, retry_target, CheckWhen,
+    broadcast_target, check_when, needs_raise, raise_verdict, window_target, CheckWhen,
     RebroadcastGate, Verdict,
 };
 use super::{
@@ -269,62 +270,76 @@ pub struct Posted {
     pub raises: u32,
 }
 
-/// Posts `TaskbarCreated` once to every top-level window except those of the processes in `skip` **and explorer's own**:
-/// explorer's windows get nothing (its taskbar answering the message by taking the top of the z-order put it above ours
-/// right after every broadcast, so the apps' re-adds went to it). Not `HWND_BROADCAST`. `ours` (0: none, the last broadcast
-/// after our window is gone): before each post the lookup is checked and our window raised when another taskbar is first.
-/// `retry`: a repeat of a broadcast, which leaves out the processes that own an icon we hold ([`retry_target`]).
-/// `None` when the message is not registered or the enumeration failed.
+/// Posts `TaskbarCreated` once to every top-level window except those of the processes in `skip` and **explorer's taskbar
+/// windows** ([`taskbar_class`]): the taskbar answering the message by taking the top of the z-order put it above ours right
+/// after every broadcast, so the apps' re-adds went to it. Explorer's other windows (the ones that add the shell's own icons)
+/// are told. Not `HWND_BROADCAST`. `ours` (0: none, the last broadcast after our window is gone): before each post the
+/// lookup is checked and our window raised when another taskbar is first. `retry`: a repeat of a broadcast, which leaves out
+/// the processes that own an icon we hold ([`window_target`]). `None` when the message is not registered or the enumeration
+/// failed.
 pub fn broadcast_taskbar_created(skip: &[u32], ours: isize, retry: bool) -> Option<Posted> {
     let msg = taskbar_created();
     if msg == 0 {
         return None;
     }
-    struct Args {
-        msg: u32,
-        skip: Vec<u32>,
-        ours: isize,
-        retry: bool,
-        /// Per process: does it own an icon we hold (asked once).
-        held: HashMap<u32, bool>,
-        posted: Posted,
-    }
-    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
-        // SAFETY: `lp` is the address of the `Args` the caller keeps alive during the synchronous enumeration; only this
-        // callback touches it meanwhile.
-        let args = unsafe { &mut *(lp.0 as *mut Args) };
-        let pid = pid_of(raw(h));
-        let held = args.retry
-            && *args
-                .held
-                .entry(pid)
-                .or_insert_with(|| crate::tray::holds_pid(pid));
-        if !retry_target(pid, &args.skip, held) {
-            return BOOL(1);
-        }
-        if args.ours != 0 && needs_raise(first_tray(), args.ours) {
-            raise_to_top(args.ours);
-            args.posted.raises += 1;
-        }
-        // SAFETY: a post of a registered message to a top-level window; a window that went away fails harmlessly.
-        if unsafe { PostMessageW(Some(h), args.msg, WPARAM(0), LPARAM(0)) }.is_ok() {
-            args.posted.windows += 1;
-        }
-        BOOL(1)
-    }
-    let explorer_pid = find_explorer_tray(ours).map_or(0, |(_, pid)| pid);
-    let mut args = Args {
+    let mut args = PostArgs {
         msg,
-        skip: broadcast_skip(skip, explorer_pid),
+        skip: skip.to_vec(),
         ours,
         retry,
         held: HashMap::new(),
         posted: Posted::default(),
     };
     // SAFETY: `args` outlives the call, which is synchronous; the callback is the only user of it meanwhile.
-    unsafe { EnumWindows(Some(each), LPARAM(&mut args as *mut Args as isize)) }
+    unsafe { EnumWindows(Some(post_to), LPARAM(&mut args as *mut PostArgs as isize)) }
         .is_ok()
         .then_some(args.posted)
+}
+
+struct PostArgs {
+    msg: u32,
+    skip: Vec<u32>,
+    ours: isize,
+    retry: bool,
+    /// Per process: does it own an icon we hold (asked once).
+    held: HashMap<u32, bool>,
+    posted: Posted,
+}
+
+fn class_of(h: HWND) -> String {
+    let mut class = [0u16; 64];
+    // SAFETY: `class` is a live buffer; any handle value is accepted.
+    let n = unsafe { GetClassNameW(h, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize])
+}
+
+/// One window of the enumeration: posted the message when [`window_target`] says so, after the check of the z-order.
+unsafe extern "system" fn post_to(h: HWND, lp: LPARAM) -> BOOL {
+    // SAFETY: `lp` is the address of the `PostArgs` the caller keeps alive during the synchronous enumeration; only this
+    // callback touches it meanwhile.
+    let args = unsafe { &mut *(lp.0 as *mut PostArgs) };
+    let pid = pid_of(raw(h));
+    // A process that is skipped is not asked about (nor is its class read).
+    if !broadcast_target(pid, &args.skip) {
+        return BOOL(1);
+    }
+    let held = args.retry
+        && *args
+            .held
+            .entry(pid)
+            .or_insert_with(|| crate::tray::holds_pid(pid));
+    if !window_target(pid, &class_of(h), &args.skip, held) {
+        return BOOL(1);
+    }
+    if args.ours != 0 && needs_raise(first_tray(), args.ours) {
+        raise_to_top(args.ours);
+        args.posted.raises += 1;
+    }
+    // SAFETY: a post of a registered message to a top-level window; a window that went away fails harmlessly.
+    if unsafe { PostMessageW(Some(h), args.msg, WPARAM(0), LPARAM(0)) }.is_ok() {
+        args.posted.windows += 1;
+    }
+    BOOL(1)
 }
 
 /// Explorer restarted (`TaskbarCreated` reached our window): its new taskbar may be above ours, so ours goes up at once;

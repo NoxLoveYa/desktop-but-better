@@ -5,7 +5,7 @@ use crate::tray::host::explorer::{
     arms_check, explorer_hook_pid, needs_rehook, EVENT_OBJECT_REORDER, EVENT_SYSTEM_FOREGROUND,
 };
 use crate::tray::host::steps::{
-    broadcast_skip, broadcast_target, needs_raise, retry_target, run_steps, RaiseLimiter,
+    broadcast_target, needs_raise, run_steps, taskbar_class, window_target, RaiseLimiter,
     RebroadcastGate, Steps,
 };
 
@@ -220,21 +220,32 @@ fn the_broadcast_leaves_out_this_process_and_the_guard() {
 #[test]
 fn a_retry_tells_only_the_processes_that_hold_no_icon_with_us() {
     let skip = [10];
-    assert!(retry_target(30, &skip, false), "may have added to explorer");
-    assert!(!retry_target(30, &skip, true), "already with us: no churn");
     assert!(
-        !retry_target(10, &skip, false),
+        window_target(30, "Hidden", &skip, false),
+        "may have added to explorer"
+    );
+    assert!(
+        !window_target(30, "Hidden", &skip, true),
+        "already with us: no churn"
+    );
+    assert!(
+        !window_target(10, "Hidden", &skip, false),
         "still not ours or the guard's"
     );
 }
 
 #[test]
-fn the_broadcast_also_leaves_out_explorer_once_and_only_when_it_is_known() {
-    // Explorer's taskbar took the top of the z-order on the message: its windows get none.
-    let skip = broadcast_skip(&[10, 20], 99);
-    assert!(!broadcast_target(99, &skip), "explorer's windows");
-    assert!(!broadcast_target(10, &skip) && !broadcast_target(20, &skip));
-    assert!(broadcast_target(30, &skip), "every app still gets it");
-    assert_eq!(broadcast_skip(&[10, 20], 0), [10, 20], "no explorer found");
-    assert_eq!(broadcast_skip(&[10, 99], 99), [10, 99], "not listed twice");
+fn the_broadcast_leaves_out_explorers_taskbar_windows_and_no_other_window() {
+    // The taskbar took the top of the z-order on the message: it gets none. The windows of the shell's own icons do.
+    assert!(taskbar_class("Shell_TrayWnd") && taskbar_class("Shell_SecondaryTrayWnd"));
+    assert!(!window_target(99, "Shell_TrayWnd", &[], false));
+    assert!(!window_target(99, "Shell_SecondaryTrayWnd", &[], false));
+    for class in [
+        "SystemTray_Main",
+        "BluetoothNotificationAreaIconWindowClass",
+        "ATL:00007FF90151A050",
+        "Chrome_WidgetWin_0",
+    ] {
+        assert!(window_target(99, class, &[10], false), "{class}");
+    }
 }
