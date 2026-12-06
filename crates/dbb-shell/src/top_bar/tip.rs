@@ -10,17 +10,19 @@ use std::cell::Cell;
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
-        Graphics::Gdi::{CreateFontIndirectW, DeleteObject, HGDIOBJ},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Graphics::Gdi::{
+            CreateFontIndirectW, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, HGDIOBJ,
+        },
         UI::{
             HiDpi::SystemParametersInfoForDpi,
             Controls::{
                 InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW,
-                TTM_GETBUBBLESIZE, TTM_SETMAXTIPWIDTH, TTM_SETTOOLINFOW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTS_ALWAYSTIP, TTS_NOPREFIX,
+                TTM_GETMARGIN, TTM_SETMAXTIPWIDTH, TTM_SETTOOLINFOW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTS_ALWAYSTIP, TTS_NOPREFIX,
                 TTTOOLINFOW,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, SendMessageW, CW_USEDEFAULT, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, WM_SETFONT, WS_EX_TOPMOST,
+                CreateWindowExW, DestroyWindow, SendMessageW, CW_USEDEFAULT, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, WM_GETFONT, WM_SETFONT, WS_EX_TOPMOST,
                 WS_POPUP,
             },
         },
@@ -152,6 +154,40 @@ fn scaled(px: i32, dpi: u32) -> i32 {
 const WINDOW_STYLE_TT: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
     windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
 
+/// The width of the label for `text` (a nul-ended UTF-16 string): the text as the control wraps it, plus its margins and
+/// borders. Measured here with GDI, not with `TTM_GETBUBBLESIZE`: version 5 of the control reads its *current* tool in that
+/// message and dereferences null while no tip is active (crash in `comctl32!TTGetTipSize`, dump of 2026-12-06 01:39).
+fn bubble_width(hwnd: HWND, text: &[u16], dpi: u32) -> i32 {
+    let mut margin = RECT::default();
+    let mut area = RECT { left: 0, top: 0, right: scaled(MAX_WIDTH, dpi), bottom: 0 };
+    // SAFETY: plain calls; the DC is released, the font is selected for the measure and put back, `margin`/`area` are live
+    // locals, and `wide` is a copy of the text without its nul.
+    unsafe {
+        SendMessageW(hwnd, TTM_GETMARGIN, None, Some(LPARAM(&mut margin as *mut _ as isize)));
+        let font = match LOOK.with(Cell::get).1 {
+            0 => SendMessageW(hwnd, WM_GETFONT, None, None).0,
+            made => made,
+        };
+        let dc = GetDC(Some(hwnd));
+        if dc.is_invalid() {
+            return scaled(MAX_WIDTH, dpi);
+        }
+        let old = (font != 0).then(|| SelectObject(dc, HGDIOBJ(font as *mut _)));
+        let mut wide = text.strip_suffix(&[0]).unwrap_or(text).to_vec();
+        DrawTextW(dc, &mut wide, &mut area, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        if let Some(old) = old {
+            SelectObject(dc, old);
+        }
+        ReleaseDC(Some(hwnd), dc);
+    }
+    width_of(area.right - area.left, margin.left + margin.right)
+}
+
+/// The label for text `text` wide with `margins` (left plus right) in all: the control adds a one pixel border each side.
+fn width_of(text: i32, margins: i32) -> i32 {
+    text.max(0) + margins.max(0) + 2
+}
+
 /// Shows `text` under the point `(cx, y)` (screen pixels), centred on `cx` and kept inside `[min_x, max_x]`; a tip that is
 /// shown already is replaced. `owner`: the app window; `dpi`: the bar's, for the font and the width.
 pub fn show(owner: HWND, text: &str, cx: i32, y: i32, min_x: i32, max_x: i32, dpi: u32) {
@@ -163,8 +199,7 @@ pub fn show(owner: HWND, text: &str, cx: i32, y: i32, min_x: i32, max_x: i32, dp
     // SAFETY: plain messages to our own control; `info` and `wide` outlive the calls, and the control copies the text.
     unsafe {
         SendMessageW(hwnd, TTM_SETTOOLINFOW, None, Some(LPARAM(at)));
-        let size = SendMessageW(hwnd, TTM_GETBUBBLESIZE, None, Some(LPARAM(at))).0 as u32;
-        let w = (size & 0xFFFF) as i32;
+        let w = bubble_width(hwnd, &wide, dpi);
         let x = left_of(cx, w, min_x, max_x);
         // `MAKELONG(x, y)`: two signed 16-bit words, negative on a monitor left of or above the primary.
         let pos = (i32::from(y as i16) << 16 | (x as i16 as u16 as i32)) as isize;
@@ -214,5 +249,12 @@ mod tests {
         assert_eq!(scaled(480, 96), 480);
         assert_eq!(scaled(480, 192), 960);
         assert_eq!(scaled(480, 0), 480, "no dpi: 96");
+    }
+
+    #[test]
+    fn the_label_is_the_text_plus_margins_and_borders() {
+        assert_eq!(width_of(100, 8), 110);
+        assert_eq!(width_of(0, 0), 2);
+        assert_eq!(width_of(-5, -3), 2, "a failed measure never makes it negative");
     }
 }
