@@ -159,6 +159,22 @@ pub fn label(e: &IUIAutomationElement) -> String {
     }
 }
 
+/// Make the VARIANT of a property-changed event harmless to drop.
+///
+/// `windows` 0.62's shim for `IUIAutomationPropertyChangedEventHandler` receives `newValue` **by value** as an owned
+/// `VARIANT` and drops it (`VariantClear`) after our handler returns, but the VARIANT is a shallow copy of UIA's own:
+/// the BSTR of a Name change, the SAFEARRAY of a BoundingRectangle or Selection change are then freed twice (heap
+/// corruption, 0xC0000374, within minutes on a busy tree). Overwriting the copy with VT_EMPTY, without clearing it,
+/// leaves UIA's original untouched and makes the shim's drop a no-op. The handler must not read it afterwards.
+///
+/// The write goes through a `&VARIANT` the shim built from its own mutable local (`transmute(&newvalue)`), which the
+/// lint rightly dislikes; the memory is the shim's and writable, and nothing reads it between the call and the drop.
+#[allow(invalid_reference_casting)]
+pub fn disown(v: &VARIANT) {
+    // SAFETY: `v` is the shim's by-value copy (nobody else reads it); writing without dropping is the point.
+    unsafe { std::ptr::write(v as *const VARIANT as *mut VARIANT, VARIANT::default()) }
+}
+
 pub fn is_selected(e: &IUIAutomationElement) -> bool {
     // SAFETY: cached read.
     unsafe {
@@ -173,6 +189,9 @@ pub fn cached_name(e: &IUIAutomationElement) -> String {
     // SAFETY: cached read.
     unsafe { e.CachedName().map(|b| b.to_string()).unwrap_or_default() }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 struct Stats {

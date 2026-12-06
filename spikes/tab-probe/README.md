@@ -15,7 +15,12 @@ tab-probe find  <exe>                                   cold / warm time to find
 tab-probe watch <exe> [baseline_s idle_s user_s]        events + idle cost; the last phase logs while you use the app
 tab-probe watch desktop 0 <secs>                        same handlers on the desktop root (proves the plumbing)
 tab-probe sweep <exe> <secs> [poll_s]                   every WinEvent + wide UIA subscription, correlated with real tab changes
+tab-probe report <log>                                  the sweep report from a log file (also for a run that crashed)
 ```
+
+`sweep` appends one flushed line per event and per real tab change to `spikes/tab-probe/out/sweep-<UTC time>.log`
+(git-ignored; timestamps, kinds and ids only, no names), so a crash keeps everything up to it. The path is printed at
+the start. A log without a final `Z` line is a run that died; `report` then takes the last record as its end.
 
 ### `sweep`: which signal does a tab switch emit?
 
@@ -169,13 +174,24 @@ open.
 
 ## Pitfall found in the binding
 
-Reading `GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId)` and converting with `bool::try_from` inside an
-event handler (elements from a cache request in `AutomationElementMode_None`) **corrupted the heap** (exit code
-0xC0000374), 1 run in 4, on the desktop-wide Name events; removing that one read gave 0 crashes in 10 runs. Probable
-cause: elements without the pattern return UIA's reserved "not supported" `VT_UNKNOWN` value, which the `windows`
-VARIANT drop then releases. Handlers in the real build should read only `CachedControlType`, `CachedClassName`,
-`CachedName`, `CachedAutomationId`, `CachedProcessId` and not use `VARIANT` pattern properties. (`tree` and `find`
-do read IsSelected with live full-mode elements without a crash; not proven safe.)
+**The property-changed handler of `windows` 0.62.2 frees UIA's VARIANT (heap corruption, exit code 0xC0000374).** The
+generated shim of `IUIAutomationPropertyChangedEventHandler` (`windows-0.62.2/src/Windows/Win32/UI/Accessibility/mod.rs`,
+`HandlePropertyChangedEvent`, line 14138) declares `newvalue` as an owned `VARIANT` by value and passes our handler
+`&newvalue`; when the handler returns, the shim drops it (`VariantClear`). That VARIANT is a shallow copy of UIA's own,
+so the BSTR (Name), SAFEARRAY (BoundingRectangle, Selection) or interface (Selection) it holds is freed twice. Any
+handler, even one that never touches the parameter, is affected: the crash comes from the binding, not from what the
+handler reads. Measured: the version before the fix died with 0xC0000374 in 4 of 4 parallel `watch desktop 0 20` runs
+(about 160 Name events each, nothing read from the VARIANT); with the fix, 4 of 4 and 3 of 3 runs finished. (The
+earlier 1-in-4 crash that was blamed on a `GetCachedPropertyValue(IsSelected)` read was this same bug: the run rate
+depends on the event count.)
+
+Fix used here (`uia::disown`): the first thing the handler does is overwrite the shim's copy with `VT_EMPTY` without
+clearing it, so the shim's drop frees nothing and UIA's original stays intact. The handler must not read the VARIANT
+after that. Whatever builds on this in the real shell has to do the same (or implement the COM vtable by hand with a
+`*const VARIANT` parameter). The structure, automation-event and focus shims take only borrowed or raw arguments
+(`Ref<IUIAutomationElement>`, `*const SAFEARRAY`) and are not affected. Handlers still read only `CachedControlType`,
+`CachedClassName`, `CachedName`, `CachedAutomationId`, `CachedProcessId`. (`tree` and `find` do read IsSelected with live
+full-mode elements without a crash; not proven safe.)
 
 `#[implement]` needs `windows-core` as a direct dependency; the property-changed handler also needs the `windows`
 feature `Win32_System_Ole` (added to the root `Cargo.toml`).

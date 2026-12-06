@@ -1,7 +1,11 @@
 //! `sweep` log and subscriptions: every WinEvent from the browser's processes, and a wide set of UIA handlers on the
 //! top-level window (subtree). Handlers read only cached ControlType, ClassName, AutomationId and ProcessId: never
-//! IsSelected or another VARIANT pattern value (README, "Pitfall found in the binding"), never a Name.
+//! IsSelected or another VARIANT pattern value, never a Name. The property handler also `disown`s the event's VARIANT
+//! (README, "Pitfall found in the binding"). Every event is appended to the log file as it happens (`sweep_log`).
 
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -21,12 +25,21 @@ use windows::{
     },
 };
 
-use crate::uia::{label, Ctx};
+use crate::sweep_log;
+use crate::sweep_run::Change;
+use crate::uia::{disown, label, Ctx};
 
 /// What happened, without a timestamp. The detail of a UIA event is `Type[class|automationId]`, no names.
 pub enum Key {
-    Win { event: u32, obj: i32, hwnd: isize },
-    Uia { fam: &'static str, detail: String },
+    Win {
+        event: u32,
+        obj: i32,
+        hwnd: isize,
+    },
+    Uia {
+        fam: Cow<'static, str>,
+        detail: String,
+    },
 }
 
 pub struct Ev {
@@ -38,17 +51,20 @@ pub struct Sweep {
     start: Instant,
     pub evs: Mutex<Vec<Ev>>,
     pub target_pid: u32,
-    /// Focus changes of other processes (the focus handler is global): counted, not stored.
+    /// Focus changes of other processes (the focus handler is global): counted, not stored in memory.
     pub focus_other: AtomicU64,
+    /// The log file: one flushed line per record, so a crash keeps everything up to it.
+    file: Option<Mutex<File>>,
 }
 
 impl Sweep {
-    pub fn new(target_pid: u32) -> Arc<Self> {
+    pub fn new(target_pid: u32, file: Option<File>) -> Arc<Self> {
         Arc::new(Sweep {
             start: Instant::now(),
             evs: Mutex::new(Vec::new()),
             target_pid,
             focus_other: AtomicU64::new(0),
+            file: file.map(Mutex::new),
         })
     }
 
@@ -56,17 +72,41 @@ impl Sweep {
         self.start.elapsed().as_secs_f64() * 1000.0
     }
 
+    /// Append one line (unbuffered `File`: each write reaches the OS at once). A failed write is reported once.
+    fn write_line(&self, line: &str) {
+        let Some(f) = &self.file else { return };
+        let mut f = f.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = f.write_all(line.as_bytes()) {
+            static WARNED: OnceLock<()> = OnceLock::new();
+            WARNED.get_or_init(|| eprintln!("log write failed: {e}"));
+        }
+    }
+
     fn push(&self, key: Key) {
-        let ev = Ev {
-            t_ms: self.now_ms(),
-            key,
-        };
-        self.evs.lock().unwrap().push(ev);
+        let t_ms = self.now_ms();
+        self.write_line(&sweep_log::event_line(t_ms, &key));
+        self.evs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Ev { t_ms, key });
+    }
+
+    pub fn record_change(&self, c: &Change) {
+        self.write_line(&sweep_log::change_line(c));
+    }
+
+    pub fn record_end(&self, run_ms: f64) {
+        self.write_line(&sweep_log::end_line(run_ms));
+    }
+
+    fn other_focus(&self) {
+        self.focus_other.fetch_add(1, Ordering::Relaxed);
+        self.write_line(&sweep_log::other_focus_line(self.now_ms()));
     }
 
     fn uia(&self, fam: &'static str, e: Option<&IUIAutomationElement>) {
         self.push(Key::Uia {
-            fam,
+            fam: fam.into(),
             detail: self.who(e),
         });
     }
@@ -156,8 +196,10 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Prop_Impl {
         &self,
         sender: Ref<'_, IUIAutomationElement>,
         id: UIA_PROPERTY_ID,
-        _new: &VARIANT,
+        new: &VARIANT,
     ) -> Result<()> {
+        // The binding's shim frees `new` after this returns; UIA frees it too. See `disown`.
+        disown(new);
         let fam = PROPS
             .iter()
             .find(|(p, _)| *p == id)
@@ -201,7 +243,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for Focus_Impl {
         if pid as u32 == self.0.target_pid {
             self.0.uia("uia-focus", sender.as_ref());
         } else {
-            self.0.focus_other.fetch_add(1, Ordering::Relaxed);
+            self.0.other_focus();
         }
         Ok(())
     }

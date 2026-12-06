@@ -19,7 +19,7 @@ use windows::{
     },
 };
 
-use crate::uia::{cached_name, ctl_name, Ctx};
+use crate::uia::{cached_name, ctl_name, disown, Ctx};
 use crate::win::window_title;
 
 pub struct Ev {
@@ -107,8 +107,10 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Prop_Impl {
         &self,
         sender: Ref<'_, IUIAutomationElement>,
         _id: UIA_PROPERTY_ID,
-        _new: &windows::Win32::System::Variant::VARIANT,
+        new: &windows::Win32::System::Variant::VARIANT,
     ) -> Result<()> {
+        // The binding's shim frees `new` after this returns; UIA frees it too. See `uia::disown`.
+        disown(new);
         self.0.push("uia-name", describe(&self.0, sender.as_ref()));
         // The document's Name is the active tab's title: follow it, so `same_as_selected` means "same as the title
         // before this change".

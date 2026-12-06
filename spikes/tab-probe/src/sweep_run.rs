@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 use windows::Win32::UI::Accessibility::{IUIAutomationElement, UIA_DocumentControlTypeId};
 
 use crate::sweep::{self, Sweep};
-use crate::sweep_report;
 use crate::uia::{cached_name, Ctx};
 use crate::watch::stop_winevents;
 use crate::win::{cpu_ms, own_cost, pids_named, top_windows};
+use crate::{sweep_log, sweep_report};
 
 /// Length and 4-char hash of a document name (the same title gives the same hash).
 #[derive(Clone, PartialEq)]
 pub struct Sig {
-    len: usize,
-    hash: u16,
+    pub(crate) len: usize,
+    pub(crate) hash: u16,
 }
 
 impl Sig {
@@ -108,13 +108,15 @@ impl<'a> Poller<'a> {
                 "[{:.1}s] document name changed: {before} -> {sig} (element replaced: {replaced})",
                 now / 1000.0
             );
-            self.changes.push(Change {
+            let c = Change {
                 t_prev: self.t_last,
                 t: now,
                 before,
                 after: sig.clone(),
                 replaced,
-            });
+            };
+            self.log.record_change(&c);
+            self.changes.push(c);
         }
         self.doc = Some(doc);
         self.sig = Some(sig);
@@ -136,7 +138,20 @@ pub fn run(exe: &str, secs: u64, poll_s: u64) -> Result<(), String> {
         pids.len()
     );
     let ctx = Ctx::new().map_err(|e| e.to_string())?;
-    let log = Sweep::new(top.pid);
+    let file = match sweep_log::create(exe, top.pid) {
+        Ok((f, path)) => {
+            println!(
+                "log (one flushed line per event; `tab-probe report <log>` rebuilds the report): {}",
+                path.display()
+            );
+            Some(f)
+        }
+        Err(e) => {
+            println!("no log file ({e}): a crash would lose the data");
+            None
+        }
+    };
+    let log = Sweep::new(top.pid, file);
     let root = ctx.root(top.hwnd).map_err(|e| e.to_string())?;
     let min = sweep::min_cache(&ctx).map_err(|e| e.to_string())?;
     let mut poller = Poller::new(&ctx, &root, &log);
@@ -155,6 +170,7 @@ pub fn run(exe: &str, secs: u64, poll_s: u64) -> Result<(), String> {
     // SAFETY: removes the registrations made above.
     unsafe { ctx.auto.RemoveAllEventHandlers() }.map_err(|e| e.to_string())?;
     stop_winevents(hook);
+    log.record_end(dur.as_secs_f64() * 1000.0);
     println!(
         "cost: {exe} CPU {} ms over {:.0} s; probe CPU {} ms, {} cycles (including the re-reads: {} lookups, {:.0} ms in them, {} without a Document, {} replaced elements)",
         c1 - c0,

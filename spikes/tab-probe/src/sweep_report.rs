@@ -96,7 +96,7 @@ fn window_tags(evs: &[Ev], top_pid: u32) -> HashMap<isize, String> {
     tags
 }
 
-fn family(k: &Key) -> &'static str {
+fn family(k: &Key) -> &str {
     match k {
         Key::Win { .. } => "winevent",
         Key::Uia { fam, .. } => fam,
