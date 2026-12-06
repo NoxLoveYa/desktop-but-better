@@ -527,5 +527,8 @@ pub fn wants_popup_events(version: u32, show_tip: bool) -> bool {
     version >= NOTIFYICON_VERSION_4 && !show_tip
 }
 
+mod restore;
+pub use restore::restore_key;
+
 #[cfg(test)]
 mod tests;

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use dbb_win::tray::saved::SavedSet;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -26,7 +27,7 @@ use super::settle;
 use super::steps::{OncePerPid, RaiseLimiter, RebroadcastGate, Steps};
 use super::{
     raw, wide, with_state, Options, Shared, State, CLASS, EV_READY, HOST_HWND, HOST_TID,
-    ORDER_ARMED, RAISE_ARMED, SHARED, STATE, TASKBAR_CREATED_MSG,
+    ORDER_ARMED, RAISE_ARMED, SHARED, SNAPSHOT_ARMED, STATE, TASKBAR_CREATED_MSG,
 };
 use crate::tray::icons::Cache;
 pub(super) struct Win32Steps {
@@ -37,6 +38,8 @@ pub(super) struct Win32Steps {
     skip: Vec<u32>,
     isolated: bool,
     forward_to: Option<isize>,
+    /// Tests: the icons an isolated host puts back (see `Options::restore`).
+    test_restore: Option<SavedSet>,
     shared: Arc<Shared>,
     gen: u64,
 }
@@ -53,9 +56,29 @@ impl Win32Steps {
             skip,
             isolated,
             forward_to: opts.forward_to,
+            test_restore: opts.restore,
             shared,
             gen,
         }
+    }
+
+    /// The icons the last run saved, to be put back when the start's re-add window is over: read now (the file is written again
+    /// from what is held, a moment after the first icon comes). None in an isolated host (a test one gets what it was given,
+    /// and only with a window to ask), and none while explorer has no tray window to ask (`restore::run_pending`).
+    fn pending_restore(&mut self, explorer: isize) -> Option<SavedSet> {
+        if self.isolated {
+            return self
+                .test_restore
+                .take()
+                .filter(|_| self.forward_to.is_some());
+        }
+        if explorer == 0 {
+            log::info!(
+                "tray host: no tray window of explorer's to ask; the saved icons are not put back"
+            );
+            return None;
+        }
+        Some(crate::tray::saved::load()).filter(|s| !s.icons.is_empty())
     }
 
     /// Registers the window class of the host.
@@ -139,6 +162,7 @@ impl Win32Steps {
         if reorder_hook.is_none() && !self.isolated {
             log::warn!("tray host: no z-order hook for explorer yet (pid {explorer_pid})");
         }
+        let restore = self.pending_restore(explorer);
         let state = State {
             ours: raw(hwnd),
             explorer,
@@ -153,6 +177,8 @@ impl Win32Steps {
             forward: !self.isolated || self.forward_to.is_some(),
             fixed_target: self.forward_to,
             real: !self.isolated,
+            announce: !self.isolated || restore.is_some(),
+            restore,
             skip: self.skip.clone(),
             ending: false,
             start: Instant::now(),
@@ -279,6 +305,8 @@ impl Steps for Win32Steps {
         // A new icon identity whose write is still waiting for its timer goes to the file now (the window and its timer are gone).
         ORDER_ARMED.store(false, Ordering::Release);
         crate::tray::save_order();
+        SNAPSHOT_ARMED.store(false, Ordering::Release);
+        crate::tray::saved::save_snapshot();
         // The icons are gone with the window: apps put them back in explorer's tray.
         crate::tray::clear_model();
         SHARED.with(|s| *s.borrow_mut() = None);

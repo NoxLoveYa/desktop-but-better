@@ -127,6 +127,11 @@ pub struct Model {
     /// The executable path of a process, for [`Identity::of`]; `None`: no icon without a GUID has an identity (the model
     /// alone touches no handle).
     exe_of: Option<fn(u32) -> Option<String>>,
+    /// What the saved set looked like when it last changed (`saved.rs`), whether it changed since it was taken, and the text of a
+    /// change that [`clear`](Self::clear) kept for the host's last write.
+    saved_sig: u64,
+    saved_dirty: bool,
+    parked: Option<String>,
 }
 
 impl Model {
@@ -269,6 +274,7 @@ impl Model {
             }
             _ => {}
         }
+        self.note_saved_change();
         let idle_pid = match outcome {
             Outcome::Added | Outcome::Modified | Outcome::Deleted => {
                 owner_before.filter(|o| !self.table.owned_by(*o))
@@ -350,8 +356,10 @@ impl Model {
     /// executables are found: it is what puts the icons back in place when they come again.
     pub fn clear(&mut self) {
         let exe_of = self.exe_of;
+        let parked = self.unsaved_text();
         *self = Self::with_order(std::mem::take(&mut self.order));
         self.exe_of = exe_of;
+        self.parked = parked;
     }
 
     /// The distinct processes of the icons.
@@ -373,10 +381,14 @@ impl Model {
         let table = &self.table;
         self.images.retain(|k, _| table.get(k).is_some());
         self.identities.retain(|k, _| table.get(k).is_some());
+        self.note_saved_change();
     }
 }
 
 #[cfg(test)]
 mod order_tests;
+mod saved;
+#[cfg(test)]
+mod saved_tests;
 #[cfg(test)]
 mod tests;

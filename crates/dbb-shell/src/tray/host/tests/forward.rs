@@ -82,7 +82,7 @@ fn the_depth_counts_the_forwards_in_progress_and_gives_them_back() {
 /// A message-only window of its own class on its own thread that stands in for explorer's taskbar: it records the
 /// messages it gets and, for the first `WM_COPYDATA`, sends one back to the host while the host waits for it (what
 /// explorer does when it talks to us in the middle of a call).
-mod fake_explorer {
+pub(super) mod fake_explorer {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use windows::core::{w, PCWSTR};

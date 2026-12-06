@@ -6,6 +6,7 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 mod forward;
+mod restore;
 mod settle;
 mod steps;
 mod taskbar_pos;

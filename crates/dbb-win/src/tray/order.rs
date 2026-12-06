@@ -65,7 +65,7 @@ impl Identity {
     }
 }
 
-fn parse_guid(hex: &str) -> Option<[u8; 16]> {
+pub(super) fn parse_guid(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 || !hex.is_ascii() {
         return None;
     }
