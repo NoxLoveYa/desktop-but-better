@@ -268,12 +268,13 @@ impl Content {
     /// Shows `t` in text slot `slot`: rasterised again only when the text or style changed; moving or recolouring it
     /// only moves the quad. An empty line clears the slot. Fails when GDI refuses (the slot is then cleared).
     pub fn set_text(&mut self, slot: usize, t: &TextSpec<'_>) -> Result<bool, TextError> {
-        let key = TextKey {
-            text: t.text.to_string(),
-            style: t.style,
-        };
         let mut changed = false;
-        let fresh = self.texts.get(&slot).is_none_or(|s| s.key != key)
+        // The same line again (every frame of the dock, every paint of a bar) allocates nothing: the key is made only
+        // when the slot is rasterised.
+        let fresh = self
+            .texts
+            .get(&slot)
+            .is_none_or(|s| s.key.text != t.text || s.key.style != t.style)
             || !self.images.contains_key(&Slot::Text(slot));
         if fresh {
             let image = match text::rasterize(t.text, t.style) {
@@ -304,6 +305,10 @@ impl Content {
                 }
                 None => changed |= self.drop_text_part(Slot::TextShadow(slot)),
             }
+            let key = TextKey {
+                text: t.text.to_string(),
+                style: t.style,
+            };
             self.texts.insert(slot, TextState { key, shadow_origin });
         }
         // Geometry and colour follow the call even when the pixels stay.
