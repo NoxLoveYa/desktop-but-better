@@ -543,4 +543,3 @@ fn slider(ui: &mut egui::Ui, f: &Field, s: &mut Settings, defaults: &Settings, o
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
-
