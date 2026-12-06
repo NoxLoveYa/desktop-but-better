@@ -22,8 +22,8 @@ use super::forward::{calls, forward, on_copydata, Payload};
 use super::settle;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
-    MAX_WATCHES, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_RAISE, TIMER_RESTART, TIMER_SETTLE,
-    WM_APP_PROCESS_EXIT,
+    MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER, TIMER_RAISE,
+    TIMER_RESTART, TIMER_SETTLE, WM_APP_PROCESS_EXIT,
 };
 // --- apps that end -------------------------------------------------------------------------------------------------------
 
@@ -221,6 +221,10 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 TIMER_SETTLE => settle::on_timer(),
                 TIMER_RESTART => on_restart_timer(),
+                TIMER_ORDER => {
+                    ORDER_ARMED.store(false, Ordering::Release);
+                    crate::tray::save_order();
+                }
                 _ => {}
             }
             LRESULT(0)

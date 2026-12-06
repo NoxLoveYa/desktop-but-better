@@ -3,7 +3,8 @@
 //! ```text
 //! host.rs    the Win32 side: a thread with a Shell_TrayWnd window, forwarding to explorer's, icons, process waits, z-order
 //! icons.rs   HICON to RGBA, and the picture cache
-//! model.rs   the icons as pure data (table of dbb_win::tray, pictures, processes)
+//! model.rs   the icons as pure data (table of dbb_win::tray, pictures, processes, the remembered order)
+//! order_file.rs  the file of that order (`tray-order.json`): read once, written when a new icon identity came
 //! deliver.rs what an app is told: the callback messages of a click, hover or key, and their delivery
 //! rects.rs   where the bars draw the icons, for `Shell_NotifyIconGetRect` (answered by the host)
 //! mod.rs     the API of the UI (sync, snapshot), the lifecycle of the host
@@ -24,13 +25,18 @@ mod deliver;
 pub mod host;
 mod icons;
 pub mod model;
+mod order_file;
 pub mod rects;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use dbb_win::tray::payload::Packet;
-use windows::Win32::Foundation::HWND;
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
 };
@@ -39,7 +45,9 @@ pub use deliver::{deliver, Delivery};
 pub use model::IconView;
 use model::{Applied, Image, Model};
 
-static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| Mutex::new(Model::default()));
+/// The icons held, starting with the order the last run saved (read once, here).
+static MODEL: LazyLock<Mutex<Model>> =
+    LazyLock::new(|| Mutex::new(Model::with_order(order_file::load())));
 static CTRL: Mutex<Controller> = Mutex::new(Controller {
     life: Lifecycle::new(),
     handle: None,
@@ -73,7 +81,29 @@ fn model() -> MutexGuard<'static, Model> {
     let mut m = lock(&MODEL);
     m.set_explorer_pid(shell_pid());
     m.set_shell_window_check(is_shell_icon_window);
+    m.set_exe_resolver(exe_of_pid);
     m
+}
+
+/// The path of the executable of process `pid` (a process that is gone or cannot be queried: `None`).
+fn exe_of_pid(pid: u32) -> Option<String> {
+    // SAFETY: a plain call; the handle is closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` and `len` are live locals and `len` is the buffer's size in characters.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .is_ok();
+    // SAFETY: opened above and not used again.
+    let _ = unsafe { CloseHandle(process) };
+    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// Whether window `h` is one of explorer's system-icon windows ([`model::is_explorer_icon_class`]): the second signal of
@@ -90,12 +120,42 @@ fn is_shell_icon_window(h: isize) -> bool {
 /// One parsed call, from a window of process `pid`. Another process than an icon's owner is asked about only when it calls
 /// (the owner may be gone: then it gives the icon up).
 pub(crate) fn apply(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    model().apply(p, image, pid, &host::process_alive)
+    let (applied, dirty) = {
+        let mut m = model();
+        (
+            m.apply(p, image, pid, &host::process_alive),
+            m.order_dirty(),
+        )
+    };
+    arm_order_save(dirty);
+    applied
 }
 
 /// The icon of an adoptable `NIM_MODIFY` that explorer holds, taken as an add (from a window of process `pid`).
 pub(crate) fn adopt(p: &Packet, image: Option<Arc<Image>>, pid: u32) -> Applied {
-    model().adopt(p, image, pid)
+    let (applied, dirty) = {
+        let mut m = model();
+        (m.adopt(p, image, pid), m.order_dirty())
+    };
+    arm_order_save(dirty);
+    applied
+}
+
+/// A new icon identity came: the order file is written a moment later (one timer of the host's thread, the changes of that
+/// moment go in one write).
+fn arm_order_save(dirty: bool) {
+    if dirty {
+        host::arm_order_save();
+    }
+}
+
+/// Writes the remembered order when it changed (the host's timer, and the end of the host). The write is made outside the
+/// model's lock.
+pub(crate) fn save_order() {
+    let text = lock(&MODEL).take_order_text();
+    if let Some(text) = text {
+        order_file::save(&text);
+    }
 }
 
 /// Whether process `pid` owns an icon the host holds (the rebroadcast leaves such a process alone).
@@ -126,7 +186,7 @@ pub fn visible_count() -> usize {
     model().visible_count(window_alive)
 }
 
-/// The visible icons, in the order apps added them, after the ones whose window is gone were removed (`IsWindow`).
+/// The visible icons, in the remembered order (new ones last, in the order apps added them), after the ones whose window is gone were removed (`IsWindow`).
 pub fn snapshot() -> Vec<IconView> {
     let mut m = model();
     if m.prune(window_alive) {

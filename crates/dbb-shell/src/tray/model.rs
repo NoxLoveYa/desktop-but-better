@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dbb_win::tray::{
+    order::{Identity, OrderBook},
     payload::{Packet, NIF_ICON},
     table::{Icon, IconKey, IconTable, Outcome},
 };
@@ -119,9 +120,63 @@ pub struct Model {
     shell_window: Option<fn(isize) -> bool>,
     /// The hidden volume icons already logged (one info line each).
     announced: std::sync::Mutex<std::collections::HashSet<IconKey>>,
+    /// The remembered order of the icons across restarts (`dbb_win::tray::order`); survives [`clear`](Self::clear).
+    order: OrderBook,
+    /// The identity of each icon held, decided when it was added (the executable is asked of the process once).
+    identities: HashMap<IconKey, Identity>,
+    /// The executable path of a process, for [`Identity::of`]; `None`: no icon without a GUID has an identity (the model
+    /// alone touches no handle).
+    exe_of: Option<fn(u32) -> Option<String>>,
 }
 
 impl Model {
+    /// A model that starts with the remembered order `order` (loaded once, at the start of the process).
+    pub fn with_order(order: OrderBook) -> Self {
+        Self {
+            order,
+            ..Self::default()
+        }
+    }
+
+    /// Sets how a process's executable path is found, for the identity of an icon that has no GUID.
+    pub fn set_exe_resolver(&mut self, exe_of: fn(u32) -> Option<String>) {
+        self.exe_of = Some(exe_of);
+    }
+
+    /// The order changed since it was last taken: there is something to save.
+    pub fn order_dirty(&self) -> bool {
+        self.order.is_dirty()
+    }
+
+    /// The text of the order file when the order changed (and the change is taken), else `None`.
+    pub fn take_order_text(&mut self) -> Option<String> {
+        self.order.take_dirty()
+    }
+
+    /// Decides the identity of the icon `key` that was just added and notes it: a known identity keeps its place, a new one
+    /// goes after the known ones.
+    fn identify(&mut self, key: &IconKey) {
+        self.identities.remove(key);
+        let Some(icon) = self.table.get(key) else {
+            return;
+        };
+        let exe = match (key, self.exe_of) {
+            (IconKey::Id { .. }, Some(f)) if icon.owner_pid != 0 => f(icon.owner_pid),
+            _ => None,
+        };
+        if let Some(id) = Identity::of(key, icon.uid, exe.as_deref()) {
+            self.order.note(id.clone());
+            self.identities.insert(key.clone(), id);
+        }
+    }
+
+    /// The place of `i` in the remembered order (`None`: its identity is not known).
+    fn rank(&self, i: &Icon) -> Option<usize> {
+        self.identities
+            .get(&i.key)
+            .and_then(|id| self.order.rank(id))
+    }
+
     /// Names the shell's process, whose volume icon is not listed ([`is_explorer_volume`]).
     pub fn set_explorer_pid(&mut self, pid: u32) {
         self.explorer_pid = pid;
@@ -194,6 +249,7 @@ impl Model {
                 // A replaced icon (its owner was gone) starts without the old picture.
                 if outcome == Outcome::Added {
                     self.images.remove(&key);
+                    self.identify(&key);
                 }
                 if p.nid.flags & NIF_ICON != 0 {
                     match image {
@@ -209,6 +265,7 @@ impl Model {
             }
             Outcome::Deleted => {
                 self.images.remove(&key);
+                self.identities.remove(&key);
             }
             _ => {}
         }
@@ -225,10 +282,10 @@ impl Model {
         }
     }
 
-    /// The visible icons in the order apps added them.
+    /// The visible icons in the remembered order; the ones without a remembered place after them, in the order apps added them.
     pub fn views(&self) -> Vec<IconView> {
         self.table
-            .visible()
+            .visible_by(|i| self.rank(i))
             .into_iter()
             .filter(|i| !self.hides(i))
             .map(|i| IconView {
@@ -289,9 +346,12 @@ impl Model {
         self.table.owned_by(pid)
     }
 
-    /// Forgets everything (the host stops: apps add their icons to explorer again).
+    /// Forgets every icon (the host stops: apps add their icons to explorer again). The remembered order stays, with how
+    /// executables are found: it is what puts the icons back in place when they come again.
     pub fn clear(&mut self) {
-        *self = Self::default();
+        let exe_of = self.exe_of;
+        *self = Self::with_order(std::mem::take(&mut self.order));
+        self.exe_of = exe_of;
     }
 
     /// The distinct processes of the icons.
@@ -312,8 +372,11 @@ impl Model {
     fn after_removal(&mut self) {
         let table = &self.table;
         self.images.retain(|k, _| table.get(k).is_some());
+        self.identities.retain(|k, _| table.get(k).is_some());
     }
 }
 
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod tests;

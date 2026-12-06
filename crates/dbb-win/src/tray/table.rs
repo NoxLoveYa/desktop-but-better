@@ -418,6 +418,24 @@ impl IconTable {
         v
     }
 
+    /// Icons by remembered rank (`rank`: the place of an icon in `tray::order`, `None` when it has none): ranked ones first in
+    /// rank order, the others after them in the order apps added them.
+    pub fn ordered_by(&self, rank: impl Fn(&Icon) -> Option<usize>) -> Vec<&Icon> {
+        let mut v: Vec<&Icon> = self.icons.values().collect();
+        v.sort_by_cached_key(|i| {
+            let r = rank(i);
+            (r.is_none(), r.unwrap_or(0), i.seq)
+        });
+        v
+    }
+
+    /// [`ordered_by`](Self::ordered_by) without `NIS_HIDDEN` icons.
+    pub fn visible_by(&self, rank: impl Fn(&Icon) -> Option<usize>) -> Vec<&Icon> {
+        let mut v = self.ordered_by(rank);
+        v.retain(|i| !i.hidden());
+        v
+    }
+
     /// The icons that are shown: [`ordered`](Self::ordered) without `NIS_HIDDEN` ones.
     pub fn visible(&self) -> Vec<&Icon> {
         let mut v = self.ordered();

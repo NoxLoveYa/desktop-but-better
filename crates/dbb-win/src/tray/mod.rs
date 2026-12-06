@@ -4,6 +4,7 @@
 //! * [`payload`]: the `WM_COPYDATA` payload of `Shell_NotifyIcon`, parsed from bytes (untrusted, any process may send it).
 //! * [`table`]: the icons, keyed by `(hWnd, uID)` or GUID; the documented `uCallbackMessage` encoding; which events a
 //!   click sends.
+//! * [`order`]: the remembered order of the icons across restarts (identity, rank, bounded list, its file text).
 //! * [`rect`]: `Shell_NotifyIconGetRect` (`dwData` 3): its request and the reply shell32 expects.
 //! * [`policy`]: which messages sent to our `Shell_TrayWnd` are handed on to explorer's.
 //! * [`trace`]: the text of a call for the log and the rate limit that keeps a chatty app out of it.
@@ -11,6 +12,7 @@
 //! Everything here is pure (no OS call); the window, the forwarding and the icon pictures are `dbb-shell`'s `tray`
 //! module (and the S3 spike `spikes/tray-host`, which shares this code).
 
+pub mod order;
 pub mod payload;
 pub mod policy;
 pub mod rect;
