@@ -35,9 +35,9 @@ pub mod volume;
 
 pub use dbb_win::media::{Command, Controls, Session, State, Status};
 pub use select::View;
-pub use source::{Open, RunningApp, Source};
+pub use source::{RunningApp, Source};
 
-use crate::apps::{AppId, Hwnd};
+use crate::apps::{AppId, AppInfo};
 use select::Chooser;
 use source::Sources;
 
@@ -167,22 +167,24 @@ pub fn source_of(aumid: &str) -> Source {
 }
 
 thread_local! {
-    /// The front window of each running app, for "Open <app>" (`source::open_way`). The window model lives in the app
-    /// (`apps::Tracker`), out of the popover's reach: the app copies it here whenever the model's dock view changes.
-    static FRONTS: RefCell<Vec<(AppId, Hwnd)>> = const { RefCell::new(Vec::new()) };
+    /// The apps of the window model with their windows, for "Open <app>": it decides as a dock click does
+    /// (`apps::click`). The model lives in the app (`apps::Tracker`), out of the popover's reach: the app copies it here
+    /// whenever the model's dock view changes.
+    static APPS: RefCell<Vec<AppInfo>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The app's copy of the window model as far as media needs it (the model changed): the running apps, for matching a
-/// session to its app (`source`), and the front window of each, for "Open <app>". The next [`update`] reports a change of
-/// the running apps.
-pub fn set_apps(running: Vec<RunningApp>, fronts: Vec<(AppId, Hwnd)>) {
+/// session to its app (`source`), and every app with its windows, for "Open <app>". The next [`update`] reports a change
+/// of the running apps.
+pub fn set_apps(running: Vec<RunningApp>, apps: Vec<AppInfo>) {
     MEDIA.with(|m| m.borrow_mut().set_apps(running));
-    FRONTS.with(|f| *f.borrow_mut() = fronts);
+    APPS.with(|a| *a.borrow_mut() = apps);
 }
 
-/// What "Open <app>" does for the source app `running` (`Source::running`).
-pub fn open_way(running: Option<&AppId>) -> Open {
-    FRONTS.with(|f| source::open_way(running, &f.borrow()))
+/// The model's view of the source app `running` (`Source::running`), for "Open <app>"; `None` when it is not there.
+pub fn app_of(running: Option<&AppId>) -> Option<AppInfo> {
+    let id = running?;
+    APPS.with(|a| a.borrow().iter().find(|app| &app.id == id).cloned())
 }
 
 /// The user picked player `id` in the popover: it is shown while the pick holds (`docs/media-player.md` 3). Posts the

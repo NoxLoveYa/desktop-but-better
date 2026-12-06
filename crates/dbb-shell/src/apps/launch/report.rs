@@ -18,6 +18,8 @@ pub enum Source {
     DockClick,
     /// A window row of one of our menus.
     Menu,
+    /// The "Open <app>" row of the media popover.
+    Media,
 }
 
 impl Source {
@@ -25,8 +27,14 @@ impl Source {
         match self {
             Source::DockClick => "dock click",
             Source::Menu => "menu",
+            Source::Media => "media",
         }
     }
+}
+
+/// `<source>: <what>`: the line of an action that touches no window (a launch, or nothing to do).
+pub fn noted(source: Source, what: &str) -> String {
+    format!("{}: {what}", source.label())
 }
 
 /// `<source>: activate 0x..: <way>; <n> ms after the click; call took <m> ms; <raise steps>`.

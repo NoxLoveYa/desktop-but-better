@@ -309,24 +309,22 @@ impl App {
     }
 
     /// The window model's apps changed: media keeps its own copy of what it reads of them, as the popover cannot reach the
-    /// tracker: the running apps, for matching a media session to its app (`media::source`), and the front window of each,
-    /// for "Open <app>" (`media::open_way`). Nothing while media is off.
+    /// tracker: the running apps, for matching a media session to its app (`media::source`), and every app with its
+    /// windows, for "Open <app>" (`media::app_of`). Nothing while media is off.
     pub(super) fn sync_media_fronts(&self) {
         if !crate::media::media_enabled(&self.settings) {
             return;
         }
-        let (mut running, mut fronts) = (Vec::new(), Vec::new());
-        if let Some(t) = self.apps.as_ref() {
-            for a in t.model().apps() {
-                if a.is_running() {
-                    running.push(crate::media::RunningApp { id: a.id.clone() });
-                }
-                if let Some(w) = a.windows.first() {
-                    fronts.push((a.id, w.hwnd));
-                }
-            }
-        }
-        crate::media::set_apps(running, fronts);
+        let apps = self
+            .apps
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.model().apps());
+        let running = apps
+            .iter()
+            .filter(|a| a.is_running())
+            .map(|a| crate::media::RunningApp { id: a.id.clone() })
+            .collect();
+        crate::media::set_apps(running, apps);
     }
 
     /// The tray host's thread reported a change (an icon came, went, changed, or its app died): the chevron on the bars and an

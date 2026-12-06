@@ -2,12 +2,12 @@
 //! in for the system (`Hooks`).
 
 use super::rules::Clock;
-use crate::apps::click::ClickAction;
-use crate::apps::focus::{self, Entitlement, Way};
-use crate::apps::launch::{self, Target as AppTarget};
-use crate::apps::AppId;
+use crate::apps::click::{self, Button, ClickAction, ClickInput};
+use crate::apps::launch::{self, Source as LaunchSource, Target as AppTarget};
+use crate::apps::{pending, AppId, AppInfo};
 use crate::media::volume::{self, Level, Target as VolumeTarget};
-use crate::media::{self, Command, Open, Session, Source, View};
+use crate::media::{self, Command, Session, Source, View};
+use dbb_config::MultiWindowClick;
 
 /// What the popover shows: the shown session, the app behind it, the other players, and the volume of the app (`None`:
 /// not read yet, or there is nothing to set).
@@ -58,7 +58,7 @@ pub enum Act {
     /// On another session (a row's play/pause), without picking it.
     CommandFor(u64, Command),
     Pick(u64),
-    /// "Open <app>": bring its window to the front when it runs (`running`: `Source::running`), else launch it.
+    /// "Open <app>": what a left click on the app's dock icon does (`running`: `Source::running`), minus the minimise.
     Open {
         target: AppTarget,
         running: Option<AppId>,
@@ -131,21 +131,52 @@ fn act_live(act: Act) {
     }
 }
 
-/// An app that runs comes to the front (the popup holds the foreground at the click, so the shell may give it away);
-/// otherwise (or when its window is gone) the dock's click on an app without windows: the shell starts the app, or hands
-/// the start to the instance that runs (packaged apps and single-instance apps raise their window), and its first new
-/// window comes to the front.
+/// "Open <app>" is a left click on the app's dock icon (`apps::click`), read now from the window model: a window behind
+/// comes to the front, a minimised one is restored, an app without a window (not running, or hidden in the tray) is
+/// started the way the dock starts it: the shell starts the app, or hands the start to the instance that runs (packaged
+/// apps and single-instance apps raise their window), and its first new window comes to the front.
 fn open_app(target: AppTarget, running: Option<&AppId>) {
-    if let Open::Focus(window) = media::open_way(running) {
-        if focus::bring_to_front(window, Entitlement::Foreground) != Way::Failed {
-            return;
+    let app = media::app_of(running);
+    let input = open_input(app.as_ref(), target.has_path());
+    match open_action(&input) {
+        ClickAction::Activate { hwnd, restore } => {
+            launch::activate(LaunchSource::Media, hwnd, restore)
         }
+        ClickAction::Launch => {
+            launch::note(LaunchSource::Media, &format!("open: launch {target:?}"));
+            let ids = target.app_ids();
+            launch::run(&ClickAction::Launch, &target, move |done| {
+                if let Err(e) = done {
+                    log::warn!("media: open the player: {e}");
+                    pending::cancel(&ids);
+                }
+            });
+        }
+        other => launch::note(
+            LaunchSource::Media,
+            &format!("open: nothing to do ({other:?})"),
+        ),
     }
-    launch::run(&ClickAction::Launch, &target, |done| {
-        if let Err(e) = done {
-            log::debug!("media popover: open the player: {e}");
-        }
-    });
+}
+
+/// What the dock reads at a plain left click on the app (`None`: no window of it is known).
+fn open_input(app: Option<&AppInfo>, has_path: bool) -> ClickInput {
+    ClickInput::read(
+        app,
+        Button::Left,
+        false,
+        false,
+        has_path,
+        MultiWindowClick::Recent,
+    )
+}
+
+/// The dock's decision for that click, except that nothing is minimised: an app whose window is in front stays as it is.
+pub(super) fn open_action(input: &ClickInput) -> ClickAction {
+    match click::decide(input) {
+        ClickAction::Minimize(_) | ClickAction::MinimizeAll(_) => ClickAction::Ignore,
+        action => action,
+    }
 }
 
 fn now_live() -> Clock {
