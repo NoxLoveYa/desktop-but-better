@@ -4,10 +4,15 @@
 //!   tab-probe tree  <exe>                      UIA structure (no names) and the names of the selected items
 //!   tab-probe find  <exe>                      cold and warm time to find the selected tab
 //!   tab-probe watch <exe> [baseline_s idle_s user_s]   event counts, idle cost, bursts while the owner uses it
+//!   tab-probe sweep <exe> <secs> [poll_s]      every WinEvent and a wide set of UIA events, correlated with real tab changes
 //!
-//! No input, no focus, no clicks, no window changes. Only reads and listens. Names printed: selected items only.
+//! No input, no focus, no clicks, no window changes. Only reads and listens. Names printed: selected items only
+//! (`sweep` prints only the length and a 4-char hash of a document name).
 
 mod report;
+mod sweep;
+mod sweep_report;
+mod sweep_run;
 mod uia;
 mod watch;
 mod win;
@@ -23,10 +28,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (Some(mode), Some(exe)) = (args.get(1), args.get(2)) else {
         eprintln!("usage: tab-probe title|tree|find|watch <exe stem> [baseline_s idle_s user_s]");
+        eprintln!("       tab-probe sweep <exe stem> <secs> [poll_s]");
         return;
     };
     let num = |i: usize, d: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let result = match mode.as_str() {
+        "sweep" => sweep_run::run(exe, num(3, 60), num(4, 2)),
         "title" => {
             title(exe);
             Ok(())

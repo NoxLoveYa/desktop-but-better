@@ -111,6 +111,19 @@ pub fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n])
 }
 
+/// Class name and owning process of a window; `None` when the window no longer exists.
+pub fn window_class_pid(hwnd: HWND) -> Option<(String, u32)> {
+    let mut buf = [0u16; 128];
+    // SAFETY: plain queries on a window handle (a stale handle makes them fail).
+    let (n, pid) = unsafe {
+        let n = GetClassNameW(hwnd, &mut buf) as usize;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (n, pid)
+    };
+    (n > 0).then(|| (String::from_utf16_lossy(&buf[..n]), pid))
+}
+
 fn ft_100ns(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }

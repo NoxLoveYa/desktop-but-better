@@ -14,7 +14,52 @@ tab-probe tree  <exe>                                   UIA structure; TREE_PRIN
 tab-probe find  <exe>                                   cold / warm time to find the active tab
 tab-probe watch <exe> [baseline_s idle_s user_s]        events + idle cost; the last phase logs while you use the app
 tab-probe watch desktop 0 <secs>                        same handlers on the desktop root (proves the plumbing)
+tab-probe sweep <exe> <secs> [poll_s]                   every WinEvent + wide UIA subscription, correlated with real tab changes
 ```
+
+### `sweep`: which signal does a tab switch emit?
+
+The first `watch` run (owner switching tabs for 150 s) saw 0 name, structure, selection or WinEvent events from Arc.
+That subscription was: UIA Name-changed, ElementSelected and StructureChanged on the **biggest top-level Arc window,
+`TreeScope_Subtree`**; UIA focus changed (global, filtered to Arc's pid in the handler); WinEvent hooks for
+`EVENT_OBJECT_NAMECHANGE` and `EVENT_OBJECT_SELECTION` only, on the pid of that window only (the other Arc processes
+were not hooked). So the UIA scope was not narrow; the event set and the pid filter were.
+
+`sweep` widens all of it, read-only (no input, no focus, no invoke):
+
+```
+cargo build -p tab-probe
+tab-probe sweep arc 120          120 s, document re-read every 2 s
+tab-probe sweep arc 120 1        re-read every 1 s (tighter timing of a change)
+```
+
+Start it, then switch tabs a few times (also a few quiet stretches without touching Arc, and some scrolling or
+navigation inside a tab, to see the noise). It records, with a timestamp each:
+
+1. **Every WinEvent** (`EVENT_MIN..=EVENT_MAX`, out of context, skip own process) from **every Arc process** (one hook
+   per pid, a superset of "Arc's pid", in case the web content's accessibility lives in another process than the
+   window). Location and value changes are kept and counted.
+2. **UIA handlers on the top-level window, `TreeScope_Subtree`:** StructureChanged; PropertyChanged for Name,
+   AutomationId, IsOffscreen, BoundingRectangle, ToggleState, IsSelected, Selection and Value; the
+   `Selection_Invalidated` and `LayoutInvalidated` automation events; focus changes (global handler, stored only for
+   Arc's pid). Cache request with ControlType, ClassName, AutomationId and ProcessId only, `AutomationElementMode_None`;
+   the handlers read those four cached values and never a VARIANT, so no `IsSelected` read.
+3. **Ground truth:** every `poll_s` seconds (default 2) it finds the active `Document` again (a held reference could
+   point to a hidden tab's document) and compares its Name. A change is printed live as length and 4-char hash
+   (`len=31 hash=a1b2`), never the text, and whether UIA `CompareElements` says the Document element was replaced.
+   This polling is for this spike only. The real change happened somewhere between the previous read and the one that
+   saw it, so each change gets a window of (previous read - 0.5 s, this read + 0.5 s).
+
+Output, in order: events per family; WinEvents by event id with their top object ids and window class (class
+`@pidN` = a window of another Arc process); the most frequent kinds (the noise); per change, the kinds inside its
+window, rarest first, with the offset of the first one from the read; a **candidates** table: kinds that appear
+in the most change windows, with their count inside and outside the windows and the outside rate per minute. A
+`*` marks a kind present in every window. A signal worth building on is `*` with an outside rate near 0. Last, the
+cost line, as in `watch`: Arc CPU, probe CPU and cycles for the whole run (this includes the re-reads: their count
+and the time spent in them are printed too).
+
+Details of a UIA event are `Type[class|automationId]` (AutomationId masked and cut to 24 chars); a name is never read
+or printed.
 
 To capture a tab switch, run `tab-probe watch arc 10 20 60` and switch tabs a few times (also navigate within a
 tab, and scroll a page) during the last phase. The output groups events into bursts (one burst is roughly one action)
