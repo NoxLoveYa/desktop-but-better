@@ -1,5 +1,6 @@
 use super::super::volume::{key_target, level_text, percent_of, thumb_x, volume_at};
 use super::*;
+use crate::media::volume::Target as VolumeTarget;
 use crate::popover::{
     VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
@@ -234,6 +235,45 @@ fn tab_reaches_the_speaker_then_the_slider_and_skips_them_without_a_level() {
     show(snap(session(1, Status::Playing), vec![]));
     m.external_changed();
     assert_eq!(m.focus, None, "the focus leaves a row that is gone");
+}
+
+fn watched() -> Vec<VolumeTarget> {
+    acts()
+        .into_iter()
+        .filter_map(|a| match a {
+            Act::Volume(Some(t)) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_watcher_follows_the_running_app_of_the_same_session() {
+    show(with_level(
+        snap(session(1, Status::Playing), vec![]),
+        level(0.5, false),
+    ));
+    let mut m = opened(96);
+    acts();
+    // The same session, but the window model now knows the app's process: the target changed, so it is watched again.
+    let mut s = with_level(snap(session(1, Status::Playing), vec![]), level(0.5, false));
+    s.source.running = Some(crate::apps::AppId::Process(77));
+    show(s.clone());
+    m.external_changed();
+    let t = watched();
+    assert_eq!(t.len(), 1);
+    assert_eq!((t[0].aumid.as_str(), t[0].pid), ("App1.exe", Some(77)));
+    // Only the level moved: the target is the same, the watcher is left alone.
+    s.volume = Some(level(0.2, false));
+    show(s.clone());
+    m.external_changed();
+    assert!(watched().is_empty());
+    // The app went away: back to the session's AUMID alone.
+    s.source.running = None;
+    show(s);
+    m.external_changed();
+    let t = watched();
+    assert_eq!((t.len(), t[0].pid), (1, None));
 }
 
 #[test]

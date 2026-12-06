@@ -44,8 +44,9 @@ enum Job {
     },
     /// A watched session or the master volume changed: read the level again.
     Changed,
-    SetVolume(f32),
-    SetMuted(bool),
+    /// `Scope`: the one the UI saw when it asked. The worker applies a job only to that target.
+    SetVolume(f32, Scope),
+    SetMuted(bool, Scope),
     Stop,
 }
 
@@ -156,13 +157,6 @@ pub fn start(target: Target, notify: impl Fn() + Send + 'static) -> Result<(), S
     Ok(())
 }
 
-/// The media session shown is another app: the worker watches its sessions instead. No effect while it does not run.
-pub fn retarget(target: Target) {
-    if let Some(s) = lock(&SERVICE).as_ref() {
-        let _ = s.jobs.send(Job::Target(target));
-    }
-}
-
 /// Stops the worker (it unregisters every callback on its own) and forgets the level. Does not wait; what the worker does
 /// after this call is not published. Harmless when it does not run.
 pub fn stop() {
@@ -174,12 +168,17 @@ pub fn stop() {
     *lock(&SHARED) = Shared::default();
 }
 
-/// Sends a set job and counts it as pending, both before the worker can see either.
-fn submit(job: Job, change: impl FnOnce(&mut Shared) -> bool) {
+/// Sends a set job aimed at the scope of the level the UI sees now, and counts it as pending, both before the worker can
+/// see either.
+fn submit(job: impl FnOnce(Scope) -> Job, change: impl FnOnce(&mut Shared) -> bool) {
     let service = lock(&SERVICE);
     let Some(s) = service.as_ref() else { return };
     let mut shared = lock(&SHARED);
-    if change(&mut shared) && s.jobs.send(job).is_err() {
+    if !change(&mut shared) {
+        return;
+    }
+    let Some(level) = shared.level else { return };
+    if s.jobs.send(job(level.scope)).is_err() {
         shared.applied(1);
     }
 }
@@ -191,12 +190,15 @@ pub fn set_volume(volume: f32) {
         return;
     }
     let volume = volume.clamp(0.0, 1.0);
-    submit(Job::SetVolume(volume), |s| s.volume_set(volume));
+    submit(
+        |scope| Job::SetVolume(volume, scope),
+        |s| s.volume_set(volume),
+    );
 }
 
 /// Mutes or unmutes the app's sessions (or the output device). No effect while the worker does not run.
 pub fn set_muted(muted: bool) {
-    submit(Job::SetMuted(muted), |s| s.muted_set(muted));
+    submit(|scope| Job::SetMuted(muted, scope), |s| s.muted_set(muted));
 }
 
 #[cfg(test)]

@@ -234,6 +234,7 @@ fn new_handler(
     let slot: Arc<OnceLock<Weak<HandlerCell>>> = Arc::new(OnceLock::new());
     let timer = recheck_timer(
         &slot,
+        shared.pace.clone(),
         parts.gpu && parts.pixel_gate && parts.recheck_100ns > 0,
     );
     // The wait that writes a frame again when the ring had no slot for it ([`Handler::keep_blocked`]), on every
@@ -270,13 +271,21 @@ fn new_handler(
 }
 
 /// The one-shot timer that checks the kept frame at the end of a quiet spell: it reaches the handler through `slot`.
-/// `None` when `wanted` is false or no timer could be made.
-fn recheck_timer(slot: &Arc<OnceLock<Weak<HandlerCell>>>, wanted: bool) -> Option<OneShot> {
+/// `None` when `wanted` is false or no timer could be made. It also wakes a pool thread for the fast interval that the UI
+/// thread asked for ([`WindowFeed::kick`]): `pace` is set before the handler's lock, which a frame may hold for a while.
+fn recheck_timer(
+    slot: &Arc<OnceLock<Weak<HandlerCell>>>,
+    pace: Option<Arc<IntervalSwitch>>,
+    wanted: bool,
+) -> Option<OneShot> {
     if !wanted {
         return None;
     }
     let slot = slot.clone();
     OneShot::new(move || {
+        if let Some(pace) = &pace {
+            pace.take_wanted();
+        }
         if let Some(cell) = slot.get().and_then(Weak::upgrade) {
             lock(&cell.0).on_deadline();
         }

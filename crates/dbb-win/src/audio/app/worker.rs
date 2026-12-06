@@ -30,7 +30,7 @@ use windows::{
 };
 
 use super::events::{Created, DeviceEvents, MasterEvents, SessionEvents};
-use super::pick::{level_of, matches, Level, Process, Reading, Target};
+use super::pick::{level_of, matches, Level, Process, Reading, Scope, Target};
 use super::{lock, Job, EVENT_CONTEXT, GENERATION, SHARED};
 use crate::audio::worker::device_id;
 
@@ -212,6 +212,33 @@ impl Core {
         level_of(&app, master)
     }
 
+    /// Who a set job would reach now: the watched sessions, else the output device.
+    fn scope(&self) -> Scope {
+        scope_of(self.watched.is_empty())
+    }
+
+    /// Applies a set job and returns how many queued jobs it stands for (for [`super::Shared::applied`]). A job aimed at
+    /// the other scope (a rescan moved the sessions in between) is dropped, not redirected: the read that follows shows
+    /// the real level.
+    fn apply_set(&mut self, job: Job, queue: &Receiver<Job>, next: &mut Option<Job>) -> u32 {
+        match job {
+            Job::SetVolume(v, scope) => {
+                let (v, n) = coalesce(queue, v, scope, next);
+                if scope == self.scope() {
+                    self.set_volume(v);
+                }
+                n
+            }
+            Job::SetMuted(m, scope) => {
+                if scope == self.scope() {
+                    self.set_muted(m);
+                }
+                1
+            }
+            _ => 0,
+        }
+    }
+
     fn set_volume(&mut self, volume: f32) {
         // SAFETY: plain COM calls; the event context marks them as ours.
         unsafe {
@@ -262,13 +289,27 @@ impl Drop for Core {
     }
 }
 
-/// The last of the set-volume jobs queued right behind `volume`, and how many jobs that stands for. The first job of
-/// another kind stays in `next`.
-fn coalesce(queue: &Receiver<Job>, mut volume: f32, next: &mut Option<Job>) -> (f32, u32) {
+/// The scope a set job reaches when the worker watches no session (`watched_empty`) or some.
+pub(super) fn scope_of(watched_empty: bool) -> Scope {
+    if watched_empty {
+        Scope::System
+    } else {
+        Scope::App
+    }
+}
+
+/// The last of the set-volume jobs of `scope` queued right behind `volume`, and how many jobs that stands for. The first
+/// job of another kind or scope stays in `next`.
+pub(super) fn coalesce(
+    queue: &Receiver<Job>,
+    mut volume: f32,
+    scope: Scope,
+    next: &mut Option<Job>,
+) -> (f32, u32) {
     let mut jobs = 1;
     loop {
         match queue.try_recv() {
-            Ok(Job::SetVolume(v)) => {
+            Ok(Job::SetVolume(v, s)) if s == scope => {
                 volume = v;
                 jobs += 1;
             }
@@ -324,14 +365,8 @@ pub(super) fn worker(
                         core.rescan();
                     }
                     Job::Changed => {}
-                    Job::SetVolume(v) => {
-                        let (v, n) = coalesce(&queue, v, &mut next);
-                        core.set_volume(v);
-                        applied(n);
-                    }
-                    Job::SetMuted(m) => {
-                        core.set_muted(m);
-                        applied(1);
+                    set @ (Job::SetVolume(..) | Job::SetMuted(..)) => {
+                        applied(core.apply_set(set, &queue, &mut next));
                     }
                 }
                 let read = core.read();
