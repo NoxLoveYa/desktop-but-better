@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{AppId, AppInfo, Delta, Front, Hwnd, Ms, WindowInfo, STARTING_MS};
+use super::{AppId, AppInfo, Delta, Front, Hwnd, Ms, SwitchEntry, WindowInfo, STARTING_MS};
 
 /// Classes of shell windows that are visible and unowned but never get a taskbar button. `Windows.UI.Core.CoreWindow`
 /// at top level is a shell host (Start, Search, ShellExperienceHost, TextInputHost, LockApp): a UWP app's CoreWindow is
@@ -117,6 +117,8 @@ struct Win {
     monitor: String,
     minimized: bool,
     attention: bool,
+    /// Sequence number of the first sight; kept across `Seen` updates.
+    opened: u64,
 }
 
 /// What consumers compare to know whether to redraw.
@@ -137,6 +139,8 @@ pub struct Model {
     /// App id -> the sequence number of when it first appeared; the dock order.
     order: HashMap<AppId, u64>,
     next_seq: u64,
+    /// The next `Win::opened`.
+    next_opened: u64,
     /// App id -> the time its `starting` state ends.
     starting: HashMap<AppId, Ms>,
 }
@@ -240,6 +244,7 @@ impl Model {
                     minimized: w.minimized,
                     attention: w.attention,
                     foreground: self.foreground == Some(*h),
+                    opened: w.opened,
                 });
             }
         }
@@ -289,6 +294,23 @@ impl Model {
                 self.wins
                     .get(h)
                     .is_some_and(|w| w.monitor == monitor && !w.minimized)
+            })
+            .collect()
+    }
+
+    /// Every tracked window, most recently active first, minimised ones in place (the switcher's list).
+    pub fn switch_list(&self) -> Vec<SwitchEntry> {
+        self.mru
+            .iter()
+            .filter_map(|h| {
+                let w = self.wins.get(h)?;
+                Some(SwitchEntry {
+                    hwnd: *h,
+                    app: w.id.clone(),
+                    title: w.title.clone(),
+                    monitor: w.monitor.clone(),
+                    minimized: w.minimized,
+                })
             })
             .collect()
     }
@@ -345,8 +367,10 @@ impl Model {
                         monitor: f.monitor.unwrap_or_default(),
                         minimized: f.minimized,
                         attention: false,
+                        opened: self.next_opened,
                     },
                 );
+                self.next_opened += 1;
                 // Not activated yet: behind every window that has been. The activation usually follows at once.
                 self.mru.push(hwnd);
             }

@@ -18,6 +18,7 @@ fn app(id: AppId, windows: usize, fg: bool, starting: bool) -> AppInfo {
         minimized: false,
         attention: false,
         foreground: fg,
+        opened: h as u64,
     };
     AppInfo {
         id,

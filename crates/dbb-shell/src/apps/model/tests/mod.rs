@@ -223,3 +223,4 @@ fn attention_of_a_second_window_survives_until_that_window_is_activated() {
 
 mod fronts;
 mod launches;
+mod switch;

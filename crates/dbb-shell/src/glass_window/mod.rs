@@ -68,7 +68,7 @@ pub use gpu::{
 };
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
-pub use popup::{raise_foreground, PopupSpec};
+pub use popup::{raise_foreground, PopupSpec, Way};
 
 use content::{Content, PieceData};
 use gpu::Render;

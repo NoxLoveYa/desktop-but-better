@@ -10,7 +10,10 @@ use super::shared::{launch_done, Drag, Label, Shared};
 use super::{anim_id, run_start, View, PRESS, SHIFT};
 use crate::actions::reorder_app;
 use crate::anim::{Anim, Curve, PRESS_DURATION, REORDER_DURATION};
-use crate::apps::launch::{self, AppWindow};
+use crate::apps::{
+    click::{self, Button, ClickInput},
+    launch,
+};
 use crate::bar::window::BarWindow;
 use crate::dock::items::{self, Slot};
 use crate::dock::layout::{self};
@@ -20,6 +23,7 @@ use crate::dock::reorder::{self, Strip};
 use crate::dock::start_gate::{self};
 use crate::dock::{input, wm};
 use crate::glass_window::GlassWindow;
+use dbb_config::MultiWindowClick;
 
 impl View {
     // --- mouse ---------------------------------------------------------------------------------------------------
@@ -328,19 +332,18 @@ impl View {
             run_start(action, self.monitor);
             return;
         }
-        let (windows, foreground, starting) = match &item.app {
-            Some(a) => (
-                a.windows
-                    .iter()
-                    .map(|w| AppWindow::probe(w.hwnd))
-                    .collect::<Vec<_>>(),
-                a.foreground,
-                a.starting,
-            ),
-            None => (Vec::new(), false, false),
-        };
-        let action = launch::click_action(&windows, foreground, starting);
         let target = item.target.clone().unwrap_or_default();
+        // Middle, Shift, Ctrl and the window list are wired by WS-G; until then a plain left click with the `recent`
+        // rules (docs/window-switching.md 2.3).
+        let input = ClickInput::read(
+            item.app.as_ref(),
+            Button::Left,
+            false,
+            false,
+            target.has_path(),
+            MultiWindowClick::Recent,
+        );
+        let action = click::decide(&input);
         let id = target.app_id();
         log::debug!("dock click on {}: {action:?}", item.name);
         launch::run(
