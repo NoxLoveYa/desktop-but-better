@@ -36,11 +36,13 @@ use super::rules::{
 };
 use super::{WM_APP_SWITCH, WM_APP_SWITCH_HOOK};
 
+mod decide;
 mod keyio;
 mod ui;
+use decide::settle;
 use keyio::{read_modifiers, send_mask_key};
-pub use ui::{ack, end};
-use ui::{ui_state, COUNTERS, LAST_SESSION};
+pub use ui::{ack, end, set_front_fullscreen};
+use ui::{front_fullscreen, ui_state, COUNTERS, LAST_SESSION};
 
 /// The thread has a message queue and runs.
 pub const EV_READY: u32 = 1;
@@ -416,27 +418,27 @@ fn on_key(lparam: LPARAM) -> bool {
     };
     let verdict = machine.step(key, ui_state());
     COUNTERS.events.fetch_add(1, Ordering::Relaxed);
-    let mut swallow = verdict.swallow;
-    if let Some(post) = verdict.post {
-        if send(app, post) {
-            if matches!(post.cmd, Cmd::Open { .. }) {
-                LAST_SESSION.store(post.session, Ordering::Release);
-            }
-        } else if matches!(post.cmd, Cmd::Open { .. }) {
-            // The UI cannot be told: let Windows have this Alt+Tab.
-            machine.reset();
-            swallow = false;
+    let post_ok = verdict.post.map(|post| {
+        let ok = send(app, post);
+        if ok && matches!(post.cmd, Cmd::Open { .. }) {
+            LAST_SESSION.store(post.session, Ordering::Release);
         }
+        ok
+    });
+    let out = settle(verdict, post_ok, front_fullscreen());
+    if out.reset {
+        // The UI cannot be told: let Windows have this Alt+Tab.
+        machine.reset();
     }
     MACHINE.set(machine);
-    if swallow {
+    if out.swallow {
         COUNTERS.swallowed.fetch_add(1, Ordering::Relaxed);
-        if verdict.mask {
+        if out.mask {
             // After the machine is stored: the two events this sends come back through this procedure (and are skipped).
             send_mask_key();
         }
     }
-    swallow
+    out.swallow
 }
 
 fn send(app: isize, post: Post) -> bool {

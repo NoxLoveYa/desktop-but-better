@@ -4,7 +4,10 @@
 //! origin: its menu opened at (0, 0) of the primary monitor for an icon on the monitor left of it, 2026-12-06). After a click
 //! we deliver, the app's process is watched for [`WATCH_MS`]: a small top-level window of it that is shown or moved onto
 //! another monitor than the icon's is put where our own menus go (centred on the anchor, at the bar's bottom edge, inside
-//! the work area). Every other menu is not touched: nothing is moved unless its monitor is the wrong one.
+//! the work area). Every other menu is not touched: nothing is moved unless its monitor is the wrong one. The watch starts
+//! for a right-click (`WM_RBUTTONUP`, `WM_CONTEXTMENU`) only, and moves a window only when it looks like a menu: the class
+//! `#32768`, or a popup without a caption ([`rule::looks_like_menu`]); an elevated app is left alone (UIPI), and the move is
+//! queued (`SWP_ASYNCWINDOWPOS`), so a hung app cannot stall the UI thread.
 //!
 //! The watch lives on the thread that delivers (the UI thread, which has a message loop): two `SetWinEventHook`s
 //! (`EVENT_OBJECT_SHOW`, `EVENT_OBJECT_LOCATIONCHANGE`) filtered to the app's process, out of context, and a thread timer
@@ -29,13 +32,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetDesktopWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, KillTimer, SetTimer, SetWindowPos, CHILDID_SELF, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_SHOW, GA_PARENT, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, WINEVENT_OUTOFCONTEXT,
+    EnumWindows, GetAncestor, GetDesktopWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindowVisible, KillTimer, SetTimer, SetWindowPos, CHILDID_SELF,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GA_PARENT, GWL_STYLE, OBJID_WINDOW,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    WINEVENT_OUTOFCONTEXT,
 };
 
-use rule::{decide, Rect, Screen, Seen, Verdict, MAX_MOVES};
+use dbb_win::backdrop::windows_set::class_name;
+use rule::{decide, looks_like_menu, Rect, Screen, Seen, Verdict, MAX_MOVES};
 
 /// How long after a click the app's windows are watched.
 const WATCH_MS: u32 = 1500;
@@ -133,6 +138,14 @@ fn visible_windows(pid: u32) -> HashMap<isize, Rect> {
 pub(super) fn start(pid: u32, anchor: (i32, i32)) -> bool {
     cancel();
     if pid == 0 || anchor == (0, 0) {
+        return false;
+    }
+    if super::is_elevated(pid) {
+        // UIPI refuses a move of its window, and the async move would not say so: one line, no watch.
+        log::warn!(
+            "tray menu of pid {pid} ({}) is elevated: its menu is not moved to the icon's monitor",
+            exe_name(pid)
+        );
         return false;
     }
     let Some(screen) = screen_at(POINT {
@@ -243,7 +256,10 @@ fn window_event(watch: &mut Watch, h: HWND) -> bool {
         return true;
     }
     let rect = rect_of(r);
+    // SAFETY: a plain read on a handle that may be stale (it then answers 0).
+    let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
     let seen = Seen {
+        menu_like: looks_like_menu(&class_name(key), style),
         rect,
         // SAFETY: a plain call with a handle by value.
         monitor: unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize,
@@ -253,7 +269,9 @@ fn window_event(watch: &mut Watch, h: HWND) -> bool {
     let Verdict::Move(x, y) = decide(&seen, watch.anchor, &watch.screen, watch.moves) else {
         return true;
     };
-    // SAFETY: a plain call on a window of another process; an elevated one refuses it (UIPI), and the error says so.
+    // SAFETY: a call on a window of another process, queued to its thread (`SWP_ASYNCWINDOWPOS`), so a hung app does not
+    // stall the UI thread that runs this. Only a queue that refuses (the window is gone) is an error here; an elevated
+    // app is skipped when the watch starts (UIPI), not found out here.
     let moved = unsafe {
         SetWindowPos(
             h,
@@ -262,15 +280,14 @@ fn window_event(watch: &mut Watch, h: HWND) -> bool {
             y,
             0,
             0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
         )
     };
     if let Err(e) = moved {
         log::warn!(
-            "tray menu of pid {} ({}) at {rect:?} is on another monitor and cannot be moved ({e}; app {}); not watching it any more",
+            "tray menu of pid {} ({}) at {rect:?} is on another monitor and cannot be moved ({e}); not watching it any more",
             watch.pid,
-            exe_name(watch.pid),
-            super::elevation(watch.pid)
+            exe_name(watch.pid)
         );
         return false;
     }

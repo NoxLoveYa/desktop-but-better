@@ -3,15 +3,17 @@
 //! there, and whatever has the keyboard (a fullscreen game on another monitor) keeps it. Nothing here can minimise or
 //! deactivate another window, because nothing here activates.
 //!
-//! The order of a refused activation: the plain raise, the attach to the target's thread (the foreground thread of a
-//! fullscreen app is never joined), the one retry ([`super::retry`]) where the caller asks for it, then this.
+//! The order of a refused activation: the plain raise, the attach to the target's thread (the thread of a fullscreen app
+//! is never joined, in front or as the target), the one retry ([`super::retry`]) where the caller asks for it, then this,
+//! which is skipped when it would cover a fullscreen app that is in front on the target's monitor ([`fallback`]).
 
 use windows::Win32::{
     Foundation::HWND,
+    Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
     UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-        SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
+        GetForegroundWindow, GetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE,
+        HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
     },
 };
 
@@ -97,10 +99,44 @@ impl Done {
     }
 }
 
+/// The last step of a refused activation: [`raise`] the window, unless that would cover a fullscreen app that is in front on
+/// the same monitor (a game keeps its screen; Windows is left to flash the button). `(Way::Raised, what was done)`, or
+/// `(Way::Failed, why nothing was)`.
+pub fn fallback(target: Hwnd, foreground_to: Hwnd, minimized: bool) -> (Way, String) {
+    if over_fullscreen_front(hwnd(target)) {
+        return (
+            Way::Failed,
+            "z-order raise skipped: it would cover the fullscreen app in front on this monitor"
+                .into(),
+        );
+    }
+    (
+        Way::Raised,
+        describe(&raise(target, foreground_to, minimized)),
+    )
+}
+
+/// A fullscreen app is the foreground window and `target` is on its monitor.
+fn over_fullscreen_front(target: HWND) -> bool {
+    // SAFETY: a plain call.
+    let front = unsafe { GetForegroundWindow() };
+    if front.0.is_null() || !crate::fullscreen::is_fullscreen_app(front.0 as isize) {
+        return false;
+    }
+    // SAFETY: plain calls; a stale handle answers the nearest monitor.
+    let (front_monitor, target_monitor) = unsafe {
+        (
+            MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST).0 as isize,
+            MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST).0 as isize,
+        )
+    };
+    crate::glass_window::covers_fullscreen_front(true, front_monitor, target_monitor)
+}
+
 /// Brings `windows` (the target, and its modal dialog when that is what gets the foreground) to the top of the z-order of
 /// their monitor, never activating one. `minimized`: the target is minimised, so it is restored first with
 /// `SW_SHOWNOACTIVATE`. Both calls are asynchronous: neither waits for a hung window.
-pub fn raise(target: Hwnd, foreground_to: Hwnd, minimized: bool) -> Vec<Done> {
+fn raise(target: Hwnd, foreground_to: Hwnd, minimized: bool) -> Vec<Done> {
     let mut windows = vec![target];
     if foreground_to != target {
         windows.push(foreground_to);

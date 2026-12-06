@@ -123,9 +123,11 @@ impl Target {
 /// retry of a refused raise ([`focus::retry`]), so Windows is not left to flash the app's taskbar button when a second
 /// try can land. Call it on the UI thread inside the input's handler (our input windows are `WS_EX_NOACTIVATE`, so the
 /// process is never the foreground one; the click is the last input, which is what Windows asks for). `restore` is the
-/// caller's view of the window and is not trusted: the window is probed now. One `info` line says how it went.
-pub fn activate(hwnd: super::Hwnd, _restore: bool) {
+/// caller's view of the window and is not trusted: the window is probed now. One `info` line, named by `source`, says how
+/// it went.
+pub fn activate(source: Source, hwnd: super::Hwnd, _restore: bool) {
     activate_with(
+        source,
         hwnd,
         focus::Entitlement::click_now(),
         focus::bring_to_front_with,
@@ -134,6 +136,7 @@ pub fn activate(hwnd: super::Hwnd, _restore: bool) {
 
 /// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry)`), for the tests.
 fn activate_with(
+    source: Source,
     hwnd: super::Hwnd,
     e: focus::Entitlement,
     raise: impl FnOnce(super::Hwnd, focus::Entitlement, bool) -> focus::Activated,
@@ -142,7 +145,7 @@ fn activate_with(
     let started = Instant::now();
     let done = raise(hwnd, e, true);
     let took = started.elapsed().as_millis() as u32;
-    log::info!("{}", report::activated(hwnd, &done, after, took));
+    log::info!("{}", report::activated(source, hwnd, &done, after, took));
     done
 }
 
@@ -216,7 +219,7 @@ pub fn run(
             launch_elevated(target.clone(), done);
         }
         ClickAction::Ignore | ClickAction::OpenList { .. } => {}
-        ClickAction::Activate { hwnd, restore } => activate(*hwnd, *restore),
+        ClickAction::Activate { hwnd, restore } => activate(Source::DockClick, *hwnd, *restore),
         ClickAction::Minimize(hwnd) => minimize_all(&[*hwnd]),
         ClickAction::MinimizeAll(hwnds) => minimize_all(hwnds),
     }
@@ -281,6 +284,7 @@ fn shell_execute(a: &Attempt, elevated: bool) -> windows::core::Result<()> {
 }
 
 mod report;
+pub use report::Source;
 
 #[cfg(test)]
 mod tests;

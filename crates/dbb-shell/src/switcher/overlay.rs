@@ -275,7 +275,11 @@ impl Overlay {
         let how = activation(hwnd, self.session.origin_front(), minimized, self.fg_taken);
         let activated = match how {
             Activation::Nothing => None,
-            Activation::Held => Some((self.hooks.activate)(hwnd, Entitlement::Foreground)),
+            Activation::Held => {
+                // Still set: `closed` takes it, after this switch. The retry measures the user's other input from it.
+                let commit = COMMIT_TICK.with(Cell::get);
+                Some((self.hooks.activate)(hwnd, Entitlement::Switch { commit }))
+            }
             Activation::Click => Some((self.hooks.activate)(hwnd, Entitlement::click_now())),
         };
         self.gives_foreground = activated.is_some();

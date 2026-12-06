@@ -10,6 +10,7 @@ const ANCHOR: (i32, i32) = (-281, 29);
 
 fn seen(rect: Rect, monitor: isize) -> Seen {
     Seen {
+        menu_like: true,
         rect,
         monitor,
         before: None,
@@ -21,6 +22,38 @@ fn seen(rect: Rect, monitor: isize) -> Seen {
 fn the_g_hub_menu_at_the_origin_goes_under_the_icon() {
     let verdict = decide(&seen((0, 0, 350, 253), 1), ANCHOR, &SECOND, 0);
     assert_eq!(verdict, Verdict::Move(-281 - 175, 29));
+}
+
+const POPUP: u32 = 0x8000_0000;
+const CAPTION: u32 = 0x00C0_0000;
+const OVERLAPPED: u32 = 0x00CF_0000;
+
+#[test]
+fn a_window_looks_like_a_menu_by_its_class_or_by_being_a_popup_without_a_caption() {
+    // The classic menu window.
+    assert!(looks_like_menu("#32768", 0));
+    // G HUB's menu: a WinUI desktop window that is a popup with no caption.
+    assert!(looks_like_menu("WinUIDesktopWin32WindowClass", POPUP));
+    assert!(
+        looks_like_menu("Anything", POPUP | 0x0080_0000),
+        "a thin border only"
+    );
+    // The app's own window: a caption, or not a popup.
+    assert!(!looks_like_menu("WinUIDesktopWin32WindowClass", OVERLAPPED));
+    assert!(!looks_like_menu("Anything", POPUP | CAPTION));
+    assert!(
+        !looks_like_menu("Anything", 0x1000_0000),
+        "a child-less, non-popup style"
+    );
+}
+
+#[test]
+fn a_window_that_is_not_a_menu_is_never_moved() {
+    let window = Seen {
+        menu_like: false,
+        ..seen((0, 0, 350, 253), 1)
+    };
+    assert_eq!(decide(&window, ANCHOR, &SECOND, 0), Verdict::Leave);
 }
 
 #[test]

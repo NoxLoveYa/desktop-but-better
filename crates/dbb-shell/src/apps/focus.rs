@@ -32,8 +32,11 @@ pub use crate::glass_window::Way;
 /// Why the caller may take the foreground now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entitlement {
-    /// A popup of ours holds the foreground (window list, switcher): Windows always lets the foreground process set it.
+    /// A popup of ours holds the foreground (window list): Windows always lets the foreground process set it.
     Foreground,
+    /// As [`Entitlement::Foreground`], for the Alt+Tab switcher's overlay; `commit` is the hook's tick of Alt's release
+    /// that chose the window (`None`: chosen with the mouse or Enter). The retry measures other input from there.
+    Switch { commit: Option<u32> },
     /// The user's click on one of our no-activate windows; `at` is `GetMessageTime()` of the click.
     Click { at: u32 },
 }
@@ -51,16 +54,18 @@ impl Entitlement {
     /// Milliseconds from the click to `now` (`GetTickCount`), for the log; `None` for a held foreground (no click).
     pub fn age_ms(self, now: u32) -> Option<u32> {
         match self {
-            Entitlement::Foreground => None,
+            Entitlement::Foreground | Entitlement::Switch { .. } => None,
             Entitlement::Click { at } => Some(now.wrapping_sub(at)),
         }
     }
 
-    /// The tick of the click, when the entitlement is one.
-    pub fn click_at(self) -> Option<u32> {
+    /// The tick the one retry measures the user's other input from: the click, Alt's release for the switcher, else `now`
+    /// (the refusal). Input within [`super::pending::INPUT_GRACE_MS`] of it is the same gesture (a key coming up).
+    pub fn anchor(self, now: u32) -> u32 {
         match self {
-            Entitlement::Foreground => None,
-            Entitlement::Click { at } => Some(at),
+            Entitlement::Click { at } => at,
+            Entitlement::Switch { commit: Some(at) } => at,
+            Entitlement::Foreground | Entitlement::Switch { commit: None } => now,
         }
     }
 
@@ -70,7 +75,7 @@ impl Entitlement {
     /// types in.
     pub fn is_last_input(self, last_input: Option<u32>) -> bool {
         match self {
-            Entitlement::Foreground => true,
+            Entitlement::Foreground | Entitlement::Switch { .. } => true,
             Entitlement::Click { at } => {
                 last_input.is_some_and(|last| !super::pending::input_after_click(last, at))
             }
@@ -336,9 +341,9 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
     if next == zorder::Next::ZOrder {
         // No retry for this caller: the raise without activation is all that is left. It restores a minimised window
         // itself, without activating it, so the `SW_RESTORE` below (which would activate) is not sent.
-        let done = zorder::raise(h, plan.foreground_to, facts.live.minimized);
-        detail.push_str(&format!("; {}", zorder::describe(&done)));
-        way = Way::Raised;
+        let (z_way, z_detail) = zorder::fallback(h, plan.foreground_to, facts.live.minimized);
+        detail.push_str(&format!("; {z_detail}"));
+        way = z_way;
     } else if plan.restore {
         // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window. After the
         // raise on purpose: the window's own activation then runs in a process that owns the foreground.
@@ -348,8 +353,7 @@ pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
         retry::schedule(retry::Pending {
             target: h,
             foreground_to: plan.foreground_to,
-            input: super::hook::last_input_tick(),
-            click: e.click_at(),
+            since: e.anchor(tick_now()),
         });
         detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
     }

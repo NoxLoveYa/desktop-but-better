@@ -56,7 +56,9 @@ pub fn perform(steps: &[Step], settings_file: Option<&Path>) {
                 }
             }
             // The user just clicked our menu: the click is the last input, so the raise (with its fallback) is allowed.
-            Step::Activate { hwnd: h, restore } => launch::activate(*h, *restore),
+            Step::Activate { hwnd: h, restore } => {
+                launch::activate(launch::Source::Menu, *h, *restore)
+            }
             Step::NewWindow {
                 aumid,
                 image_path,

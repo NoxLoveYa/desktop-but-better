@@ -1,7 +1,8 @@
 //! What an app is told: the callback messages of a click, hover or key, and their delivery to the icon's window.
 
 use dbb_win::tray::table::{
-    callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_MOUSEMOVE,
+    callback_params, event_name, NIN_POPUPCLOSE, NIN_POPUPOPEN, WM_CONTEXTMENU, WM_MOUSEMOVE,
+    WM_RBUTTONUP,
 };
 use std::ffi::c_void;
 
@@ -51,6 +52,16 @@ impl Delivery {
         self.events
             .iter()
             .any(|e| !matches!(*e, WM_MOUSEMOVE | NIN_POPUPOPEN | NIN_POPUPCLOSE))
+    }
+}
+
+impl Delivery {
+    /// The app is about to open its context menu: a right-click (`WM_RBUTTONUP`) or `WM_CONTEXTMENU`. Only then is the menu
+    /// watched for a move to the icon's monitor (`menu`); a left click or a key opens a window or nothing we should touch.
+    pub fn opens_menu(&self) -> bool {
+        self.events
+            .iter()
+            .any(|e| matches!(*e, WM_RBUTTONUP | WM_CONTEXTMENU))
     }
 }
 
@@ -110,7 +121,7 @@ pub fn deliver(d: &Delivery) -> usize {
     let hwnd = HWND(d.hwnd as *mut _);
     let (mut posted, mut grant, mut sent) = (0, String::from("none"), Vec::new());
     // Before the posts: the app may show its menu at once. A menu that opens on another monitor than the icon is moved.
-    let watching = d.wants_foreground() && menu::start(d.pid, d.anchor);
+    let watching = d.opens_menu() && menu::start(d.pid, d.anchor);
     for act in d.acts() {
         match act {
             Act::Allow(pid) => grant = allow(pid),
@@ -164,6 +175,14 @@ pub fn deliver(d: &Delivery) -> usize {
     posted
 }
 
+/// What [`elevation`] says of an elevated process.
+const ELEVATED: &str = "elevated";
+
+/// Whether process `pid` is known to run elevated (an app we cannot move a window of: UIPI).
+fn is_elevated(pid: u32) -> bool {
+    elevation(pid) == ELEVATED
+}
+
 /// Whether process `pid` runs elevated, as a word for the log: an elevated app takes no posted message from us (UIPI), and
 /// one that cannot be opened is shown as such (that is the same story, an elevated or protected process).
 fn elevation(pid: u32) -> &'static str {
@@ -188,7 +207,7 @@ fn elevation(pid: u32) -> &'static str {
             );
             let _ = CloseHandle(token);
             match read {
-                Ok(()) if elevation.TokenIsElevated != 0 => "elevated",
+                Ok(()) if elevation.TokenIsElevated != 0 => ELEVATED,
                 Ok(()) => "not elevated",
                 Err(_) => "elevation unknown",
             }

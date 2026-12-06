@@ -8,13 +8,16 @@
 //! 2. when it is refused, join the input state of another thread for the length of one call (`AttachThreadInput`): the
 //!    thread of the foreground window when another program is in front, then the thread of the **target** (the only
 //!    thread left to join when our own window is in front: its own thread is the one that is refused). The thread of a
-//!    **fullscreen app** is never joined (a kernel anti-cheat may read it as tampering): only the target's is;
+//!    **fullscreen app** is never joined (a kernel anti-cheat may read it as tampering), and neither is the thread of a
+//!    **fullscreen target** (restored frame for a minimised one); `BringWindowToTop` is skipped when it would put the
+//!    target over a fullscreen app in front on the same monitor;
 //! 3. every step is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
 //!
 //! Never `SwitchToThisWindow`, never synthetic input, never an attach to a hung thread.
 
 use windows::Win32::{
     Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR},
+    Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
     System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
     UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -58,6 +61,19 @@ pub struct Threads {
     /// The thread of the window to raise.
     pub target: u32,
     pub target_hung: bool,
+    /// The window to raise is a fullscreen app, or a minimised one whose restored frame covers its monitor
+    /// (`fullscreen::is_fullscreen_target`).
+    pub target_fullscreen: bool,
+}
+
+/// Whether bringing a window of monitor `target_monitor` to the top would cover the fullscreen app in front, which is on
+/// monitor `front_monitor` (`HMONITOR`s as numbers; 0: unknown, never equal).
+pub fn covers_fullscreen_front(
+    front_fullscreen: bool,
+    front_monitor: isize,
+    target_monitor: isize,
+) -> bool {
+    front_fullscreen && front_monitor != 0 && front_monitor == target_monitor
 }
 
 /// Whose input state a refused raise joins.
@@ -71,7 +87,8 @@ pub enum Join {
 
 /// What a refused plain raise tries next, in order, none when the target is hung (the raise would wait on its thread).
 /// Another program in front: its thread first, then the target's. Our own window (or none) in front: the target's thread.
-/// A fullscreen app in front is never joined, whoever calls: the target's thread is all that is left.
+/// A fullscreen app in front is never joined, whoever calls: the target's thread is all that is left, unless the target is
+/// a fullscreen app itself (a kernel anti-cheat may read the attach as tampering): then nothing is joined.
 pub fn attach_plan(t: &Threads) -> Vec<Join> {
     let mut plan = Vec::with_capacity(2);
     if t.target_hung {
@@ -82,7 +99,7 @@ pub fn attach_plan(t: &Threads) -> Vec<Join> {
     if front {
         plan.push(Join::Front(t.front));
     }
-    if t.target != 0 && t.target != t.ours && t.target != t.front {
+    if t.target != 0 && t.target != t.ours && t.target != t.front && !t.target_fullscreen {
         plan.push(Join::Target(t.target));
     }
     plan
@@ -196,6 +213,8 @@ pub struct Raise {
     pub attach_denied: bool,
     /// The foreground was a fullscreen app when the plain call was refused: its thread was not joined.
     pub front_fullscreen: bool,
+    /// The window to raise is a fullscreen app (or comes back as one): its thread was not joined.
+    pub target_fullscreen: bool,
     /// The foreground after the last call.
     pub after: Front,
 }
@@ -216,6 +235,9 @@ impl Raise {
         }
         if self.front_fullscreen {
             s.push_str("; front is a fullscreen app: its thread is not joined");
+        }
+        if self.target_fullscreen {
+            s.push_str("; target is a fullscreen app: its thread is not joined");
         }
         for (join, outcome) in &self.attempts {
             let what = match join {
@@ -262,15 +284,23 @@ fn thread_of(h: HWND) -> u32 {
     unsafe { GetWindowThreadProcessId(h, None) }
 }
 
+fn monitor_of(h: HWND) -> isize {
+    // SAFETY: a plain call; a stale handle answers the nearest monitor.
+    unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize
+}
+
 /// One attached `SetForegroundWindow`: our thread joins `other` for the call and leaves it again, whatever the result.
-fn attached_set(h: HWND, other: u32) -> Outcome {
+/// `to_top`: `BringWindowToTop` first (not over a fullscreen app on the same monitor).
+fn attached_set(h: HWND, other: u32, to_top: bool) -> Outcome {
     // SAFETY: plain calls; the attachment is undone before returning.
     unsafe {
         let ours = GetCurrentThreadId();
         if !AttachThreadInput(ours, other, true).as_bool() {
             return Outcome::NotAttached;
         }
-        let _ = BringWindowToTop(h);
+        if to_top {
+            let _ = BringWindowToTop(h);
+        }
         let (taken, error) = set_foreground(h);
         let _ = AttachThreadInput(ours, other, false);
         if taken {
@@ -293,6 +323,7 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
         attempts: Vec::new(),
         attach_denied: false,
         front_fullscreen: false,
+        target_fullscreen: false,
         after: before,
     };
     if taken {
@@ -309,6 +340,7 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
         let ours = unsafe { GetCurrentThreadId() };
         // Read only now that the plain call was refused: a raise that works pays nothing for it.
         raise.front_fullscreen = !before.ours && crate::fullscreen::is_fullscreen_app(before.hwnd);
+        raise.target_fullscreen = crate::fullscreen::is_fullscreen_target(h.0 as isize);
         let plan = attach_plan(&Threads {
             ours,
             front: before.thread,
@@ -316,12 +348,18 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
             front_fullscreen: raise.front_fullscreen,
             target: thread_of(h),
             target_hung: hung(h),
+            target_fullscreen: raise.target_fullscreen,
         });
+        let to_top = !covers_fullscreen_front(
+            raise.front_fullscreen,
+            monitor_of(HWND(before.hwnd as *mut _)),
+            monitor_of(h),
+        );
         for join in plan {
             let other = match join {
                 Join::Front(t) | Join::Target(t) => t,
             };
-            let outcome = attached_set(h, other);
+            let outcome = attached_set(h, other, to_top);
             raise.attempts.push((join, outcome));
             if outcome == Outcome::Taken {
                 raise.way = match join {

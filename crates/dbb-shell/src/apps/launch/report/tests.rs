@@ -7,7 +7,7 @@ fn the_activation_line_carries_the_window_the_way_the_delay_and_the_steps() {
         way: Way::AttachedTarget,
         detail: "front before 0x1 pid 4 (other); plain refused (error 5)".into(),
     };
-    let line = activated(0x2a, &a, Some(7), 3);
+    let line = activated(Source::DockClick, 0x2a, &a, Some(7), 3);
     assert_eq!(
         line,
         "dock click: activate 0x2a: AttachedTarget; 7 ms after the click; call took 3 ms; \
@@ -16,8 +16,15 @@ fn the_activation_line_carries_the_window_the_way_the_delay_and_the_steps() {
 }
 
 #[test]
+fn the_line_names_who_asked() {
+    let a = Activated::of(Way::Plain);
+    assert!(activated(Source::DockClick, 1, &a, None, 0).starts_with("dock click: activate "));
+    assert!(activated(Source::Menu, 1, &a, None, 0).starts_with("menu: activate "));
+}
+
+#[test]
 fn an_activation_that_called_nothing_says_so() {
-    let line = activated(0x2a, &Activated::of(Way::Plain), None, 0);
+    let line = activated(Source::DockClick, 0x2a, &Activated::of(Way::Plain), None, 0);
     assert!(line.contains("Plain; click time unknown; call took 0 ms; nothing called"));
 }
 
@@ -27,7 +34,7 @@ fn a_z_order_fallback_is_named_in_the_activation_line() {
         way: Way::Raised,
         detail: "plain refused (error 0); retry in 25 ms; z-order raise without activation (Top): queued".into(),
     };
-    let line = activated(0x2a, &a, Some(7), 3);
+    let line = activated(Source::DockClick, 0x2a, &a, Some(7), 3);
     assert!(line.starts_with("dock click: activate 0x2a: Raised; 7 ms after the click"));
     assert!(line.contains("z-order raise without activation (Top): queued"));
 }

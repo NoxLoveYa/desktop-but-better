@@ -15,8 +15,8 @@ use windows::Win32::{
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     System::Threading::GetCurrentProcessId,
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, GWL_EXSTYLE,
-        GWL_STYLE,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowThreadProcessId,
+        IsIconic, GWL_EXSTYLE, GWL_STYLE, WINDOWPLACEMENT,
     },
 };
 
@@ -253,6 +253,66 @@ pub fn is_fullscreen_app(h: isize) -> bool {
             },
             c.style,
             c.ex_style,
+        )
+}
+
+/// Would a minimised window with the restored frame `normal` (`GetWindowPlacement`, in workspace coordinates: only its size
+/// is read, put at the monitor's corner) be a fullscreen app on `monitor`? The rule of [`judge`], on the frame it comes
+/// back to, because a minimised window has no frame on the screen.
+pub fn restored_is_fullscreen(normal: Rect, monitor: Rect, style: u32, ex_style: u32) -> bool {
+    let at_corner = Rect {
+        left: monitor.left,
+        top: monitor.top,
+        right: monitor.left + (normal.right - normal.left),
+        bottom: monitor.top + (normal.bottom - normal.top),
+    };
+    fullscreen::is_fullscreen_window(at_corner, monitor, style, ex_style)
+}
+
+/// Is `h`, a window to raise, a fullscreen app (or, when minimised, one that comes back as one)? A raise never joins the
+/// thread of such a window (docs/window-switching.md 3.3). The monitor is the one the system puts the window on.
+pub fn is_fullscreen_target(h: isize) -> bool {
+    let hwnd = HWND(h as *mut _);
+    // SAFETY: a plain call on a handle that may be stale (false then).
+    if !unsafe { IsIconic(hwnd) }.as_bool() {
+        return is_fullscreen_app(h);
+    }
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain calls; `placement` and `info` are live locals with their sizes set.
+    let (known, style, ex_style) = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        (
+            GetWindowPlacement(hwnd, &mut placement).is_ok()
+                && !monitor.is_invalid()
+                && GetMonitorInfoW(monitor, &mut info).as_bool(),
+            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
+        )
+    };
+    let (n, m) = (placement.rcNormalPosition, info.rcMonitor);
+    known
+        && restored_is_fullscreen(
+            Rect {
+                left: n.left,
+                top: n.top,
+                right: n.right,
+                bottom: n.bottom,
+            },
+            Rect {
+                left: m.left,
+                top: m.top,
+                right: m.right,
+                bottom: m.bottom,
+            },
+            style,
+            ex_style,
         )
 }
 
