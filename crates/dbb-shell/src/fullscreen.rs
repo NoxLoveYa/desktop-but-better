@@ -57,9 +57,11 @@ pub struct FullscreenState {
 /// serves every monitor: it is armed for the earliest ([`FullscreenState::restore_deadline`]).
 pub fn next_restore_ms(deadlines: impl IntoIterator<Item = Instant>, now: Instant) -> Option<u32> {
     let first = deadlines.into_iter().min()?;
+    // Rounded up: a timer that fires a fraction of a millisecond early would find the delay not over and arm again.
     let ms = first
         .saturating_duration_since(now)
-        .as_millis()
+        .as_micros()
+        .div_ceil(1000)
         .min(u32::MAX as u128) as u32;
     Some(ms.max(1))
 }

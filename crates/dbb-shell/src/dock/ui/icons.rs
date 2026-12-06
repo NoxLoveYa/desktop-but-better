@@ -8,6 +8,7 @@ use dbb_win::glyph::{self, Glyph};
 use super::shared::{icon_request_px, Shared};
 use super::{anim_id, View, BOUNCE, PRESS, SCALE, SHIFT};
 use crate::anim::Anim;
+use crate::apps::icons::Asker;
 use crate::bar::window::BarWindow;
 use crate::dock::items::{self, Item, Slot};
 use crate::dock::render::{self};
@@ -159,7 +160,7 @@ impl View {
                 continue;
             }
             let Some(target) = &item.target else { continue };
-            let img = sh.icons.borrow_mut().get(target, px);
+            let img = sh.icons.borrow_mut().get_for(Asker::Dock, target, px);
             crate::trace::step("dock icons cache get");
             if let Some(img) = img {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {

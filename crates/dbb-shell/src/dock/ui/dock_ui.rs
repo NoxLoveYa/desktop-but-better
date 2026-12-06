@@ -264,7 +264,10 @@ impl DockUi {
             .filter(|px| !sizes.contains(px))
             .collect();
         if !gone.is_empty() {
-            self.shared.icons.borrow_mut().forget_px(&gone);
+            self.shared
+                .icons
+                .borrow_mut()
+                .forget_px(icons::Asker::Dock, &gone);
         }
         self.icon_sizes = sizes;
     }

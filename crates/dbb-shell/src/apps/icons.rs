@@ -15,7 +15,9 @@
 //! 2. `icons.borrow_mut().get(&target, px)` while laying out: `Some(image)` when ready, `None` while the first request
 //!    runs (the dock draws a placeholder); the request is made once per key.
 //! 3. On the message the app calls `pump()` and the users draw again, asking `get` once more.
-//! 4. On a DPI change ask for the new size and `icons.forget_px(&[old_px])`.
+//! 4. On a DPI change ask for the new size and `icons.forget_px(asker, &[old_px])`: only what `asker` alone asked for goes.
+//!
+//! The cache keeps at most [`PER_SIZE_CAP`] entries per pixel size; the one asked for longest ago goes first.
 
 use std::{
     cell::RefCell,
@@ -133,30 +135,91 @@ enum Lookup {
     Request,
 }
 
-/// The pure part of the cache: states per key, no threads.
+/// Who asks the shared cache. The dock drops the sizes it no longer draws ([`IconCache::forget_px`]); an entry that
+/// another user asked for stays, whatever its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    Dock,
+    /// The popovers, the Alt+Tab cards and the top bars.
+    Other,
+}
+
+impl Asker {
+    fn bit(self) -> u8 {
+        match self {
+            Self::Dock => 1,
+            Self::Other => 2,
+        }
+    }
+}
+
+/// Most entries of one pixel size: past it the one asked for longest ago goes (a list of windows or tray icons that
+/// came and went would otherwise stay for the whole run).
+const PER_SIZE_CAP: usize = 256;
+
+/// One key: its state, the askers (bits of [`Asker`]) and when it was last asked for (`Cache::tick`).
+#[derive(Debug)]
+struct Entry {
+    state: State,
+    askers: u8,
+    used: u64,
+}
+
+/// The pure part of the cache: entries per key, no threads.
 #[derive(Debug, Default)]
 struct Cache {
-    map: HashMap<IconKey, State>,
+    map: HashMap<IconKey, Entry>,
+    tick: u64,
 }
 
 impl Cache {
-    fn lookup(&mut self, key: &IconKey) -> Lookup {
-        match self.map.get(key) {
-            Some(State::Ready(i)) => Lookup::Ready(i.clone()),
-            Some(State::Pending) => Lookup::Pending,
-            Some(State::Failed) => Lookup::Failed,
-            None => {
-                self.map.insert(key.clone(), State::Pending);
-                Lookup::Request
-            }
+    fn lookup(&mut self, key: &IconKey, asker: Asker) -> Lookup {
+        self.tick += 1;
+        if let Some(e) = self.map.get_mut(key) {
+            e.askers |= asker.bit();
+            e.used = self.tick;
+            return match &e.state {
+                State::Ready(i) => Lookup::Ready(i.clone()),
+                State::Pending => Lookup::Pending,
+                State::Failed => Lookup::Failed,
+            };
+        }
+        self.make_room(key.px);
+        let entry = Entry {
+            state: State::Pending,
+            askers: asker.bit(),
+            used: self.tick,
+        };
+        self.map.insert(key.clone(), entry);
+        Lookup::Request
+    }
+
+    /// Before a new key of size `px` goes in: at the cap, the finished entry of that size asked for longest ago goes. A
+    /// pending one stays (its request is on its way).
+    fn make_room(&mut self, px: u32) {
+        let of_size = || self.map.iter().filter(|(k, _)| k.px == px);
+        if of_size().count() < PER_SIZE_CAP {
+            return;
+        }
+        let oldest = of_size()
+            .filter(|(_, e)| !matches!(e.state, State::Pending))
+            .min_by_key(|(_, e)| e.used)
+            .map(|(k, _)| k.clone());
+        if let Some(k) = oldest {
+            self.map.remove(&k);
         }
     }
 
     /// Stores a worker result. `false` when the key is not pending (dropped meanwhile): the result is ignored.
     fn finish(&mut self, key: &IconKey, image: Option<IconImage>) -> bool {
         match self.map.get_mut(key) {
-            Some(s @ State::Pending) => {
-                *s = image.map_or(State::Failed, |i| State::Ready(Arc::new(i)));
+            Some(
+                e @ Entry {
+                    state: State::Pending,
+                    ..
+                },
+            ) => {
+                e.state = image.map_or(State::Failed, |i| State::Ready(Arc::new(i)));
                 true
             }
             _ => false,
@@ -165,15 +228,22 @@ impl Cache {
 
     #[cfg(test)]
     fn ready(&self, key: &IconKey) -> Option<Arc<IconImage>> {
-        match self.map.get(key) {
+        match self.map.get(key).map(|e| &e.state) {
             Some(State::Ready(i)) => Some(i.clone()),
             _ => None,
         }
     }
 
-    /// Drops the listed pixel sizes (DPI change: the old sizes are dead weight).
-    fn forget_px(&mut self, gone: &[u32]) {
-        self.map.retain(|k, _| !gone.contains(&k.px));
+    /// `asker` no longer asks for the listed pixel sizes (DPI change: the old sizes are dead weight to it). An entry
+    /// goes when nobody else asked for it.
+    fn forget_px(&mut self, asker: Asker, gone: &[u32]) {
+        self.map.retain(|k, e| {
+            if !gone.contains(&k.px) {
+                return true;
+            }
+            e.askers &= !asker.bit();
+            e.askers != 0
+        });
     }
 }
 
@@ -453,8 +523,13 @@ impl IconCache {
     /// The icon of `target` at `px`, or `None` while it is not ready (the first call starts the request; failed
     /// keys stay `None`).
     pub fn get(&mut self, target: &Target, px: u32) -> Option<Arc<IconImage>> {
+        self.get_for(Asker::Other, target, px)
+    }
+
+    /// [`IconCache::get`] for a named asker.
+    pub fn get_for(&mut self, asker: Asker, target: &Target, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::new(target, px)?;
-        match self.cache.lookup(&key) {
+        match self.cache.lookup(&key, asker) {
             Lookup::Ready(i) => Some(i),
             Lookup::Pending | Lookup::Failed => None,
             Lookup::Request => {
@@ -483,10 +558,10 @@ impl IconCache {
         ready
     }
 
-    /// Drops these pixel sizes, results and failures (a DPI change: the dock no longer draws them). Sizes of other users
-    /// are not named, so they stay.
-    pub fn forget_px(&mut self, gone: &[u32]) {
-        self.cache.forget_px(gone);
+    /// `asker` no longer draws these pixel sizes (a DPI change): what only it asked for goes, results and failures. What
+    /// another user asked for too stays.
+    pub fn forget_px(&mut self, asker: Asker, gone: &[u32]) {
+        self.cache.forget_px(asker, gone);
     }
 }
 

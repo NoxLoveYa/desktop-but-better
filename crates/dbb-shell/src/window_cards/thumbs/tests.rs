@@ -142,8 +142,19 @@ fn placed(x: i32, minimized: bool) -> Placed {
             w: 200,
             h: 120,
         },
+        source: (1920, 1080),
         minimized,
     }
+}
+
+#[test]
+fn a_resized_window_is_placed_again_without_a_new_probe() {
+    let resized = Placed {
+        source: (800, 600),
+        ..placed(5, false)
+    };
+    assert_eq!(work(Some(placed(5, false)), resized), Work::Place);
+    assert_eq!(work(Some(resized), resized), Work::Nothing);
 }
 
 #[test]

@@ -281,6 +281,16 @@ fn each_monitor_has_its_own_restore_delay_and_one_timer_waits_for_the_earliest()
 }
 
 #[test]
+fn the_restore_timer_rounds_a_fraction_of_a_millisecond_up() {
+    let now = Instant::now();
+    let after = |us: u64| now + Duration::from_micros(us);
+    assert_eq!(next_restore_ms([after(1)], now), Some(1));
+    assert_eq!(next_restore_ms([after(1_000)], now), Some(1));
+    assert_eq!(next_restore_ms([after(1_001)], now), Some(2));
+    assert_eq!(next_restore_ms([after(299_999)], now), Some(300));
+}
+
+#[test]
 fn the_restore_timer_waits_at_least_a_millisecond_and_not_at_all_without_a_deadline() {
     let now = Instant::now();
     assert_eq!(next_restore_ms([], now), None);

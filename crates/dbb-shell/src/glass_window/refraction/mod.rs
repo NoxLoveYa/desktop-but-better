@@ -409,8 +409,9 @@ impl GlassWindow {
         }
         if let Some(mut source) = self.refraction.source.take() {
             // Never on the UI thread: the capture session and the tracker's hook thread end on a thread of their own
-            // (a bar's synchronous stop took 0.45 to 1.4 s at a monitor change and froze every animation).
-            source.stop_in_background();
+            // (a bar's synchronous stop took 0.45 to 1.4 s at a monitor change and froze every animation). The exit
+            // joins the thread (`join_source_stops`).
+            super::stop_threads::track(source.stop_in_background());
             self.refraction.stats.stopped += 1;
         }
         self.refraction.source_monitor = None;

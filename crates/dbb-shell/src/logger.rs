@@ -66,23 +66,39 @@ impl Sink {
     /// Writes a line; first moves the file aside when the line would take it over the limit (the old one is replaced).
     fn write(&mut self, line: &str, flush: bool) {
         if rotates(self.bytes, line.len()) {
-            let _ = self.out.flush();
-            let _ = fs::rename(&self.path, self.path.with_extension("log.old"));
-            // No new file (the folder is gone): the old writer goes on, and the count starts again.
-            if let Ok(file) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-            {
-                self.out = BufWriter::new(file);
-            }
-            self.bytes = 0;
+            self.rotate();
         }
         if self.out.write_all(line.as_bytes()).is_ok() {
             self.bytes += line.len() as u64;
         }
         if flush {
             let _ = self.out.flush();
+        }
+    }
+
+    /// Starts a new file: the full one is renamed to `dbb-shell.log.old`. When the rename fails (the `.old` file is open
+    /// in an editor, say) the log is emptied instead, with one line that says so: reopened in place it would grow without
+    /// limit, as the count starts again.
+    fn rotate(&mut self) {
+        let _ = self.out.flush();
+        let renamed = fs::rename(&self.path, self.path.with_extension("log.old"));
+        let mut open = OpenOptions::new();
+        open.create(true);
+        if renamed.is_ok() {
+            open.append(true);
+        } else {
+            open.write(true).truncate(true);
+        }
+        // No new file (the folder is gone): the old writer goes on, and the count starts again.
+        if let Ok(file) = open.open(&self.path) {
+            self.out = BufWriter::new(file);
+        }
+        self.bytes = 0;
+        if let Err(e) = renamed {
+            let note = format!("log: cannot move the full log aside ({e}); it was emptied\n");
+            if self.out.write_all(note.as_bytes()).is_ok() {
+                self.bytes += note.len() as u64;
+            }
         }
     }
 }
