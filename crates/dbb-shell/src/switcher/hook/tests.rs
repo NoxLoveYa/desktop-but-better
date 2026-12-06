@@ -135,7 +135,30 @@ fn opening_verdict() -> Verdict {
 
 #[test]
 fn the_first_alt_tab_is_swallowed_and_masked_when_no_fullscreen_app_is_in_front() {
-    let out = settle(opening_verdict(), Some(true), false);
+    for allowed in [false, true] {
+        let out = settle(opening_verdict(), Some(true), false, allowed);
+        assert_eq!(
+            out,
+            Outcome {
+                swallow: true,
+                reset: false,
+                mask: true
+            },
+            "the setting only matters over a fullscreen app"
+        );
+    }
+}
+
+#[test]
+fn a_fullscreen_app_in_front_gets_no_mask_key_but_the_tab_is_still_swallowed() {
+    let out = settle(opening_verdict(), Some(true), true, false);
+    assert!(out.swallow, "the switcher still opens");
+    assert!(!out.mask, "nothing is injected over a fullscreen app");
+}
+
+#[test]
+fn the_mask_key_goes_over_a_fullscreen_app_only_when_the_setting_allows_it() {
+    let out = settle(opening_verdict(), Some(true), true, true);
     assert_eq!(
         out,
         Outcome {
@@ -147,16 +170,9 @@ fn the_first_alt_tab_is_swallowed_and_masked_when_no_fullscreen_app_is_in_front(
 }
 
 #[test]
-fn a_fullscreen_app_in_front_gets_no_mask_key_but_the_tab_is_still_swallowed() {
-    let out = settle(opening_verdict(), Some(true), true);
-    assert!(out.swallow, "the switcher still opens");
-    assert!(!out.mask, "nothing is injected over a fullscreen app");
-}
-
-#[test]
 fn an_open_that_could_not_be_posted_is_not_swallowed_and_sends_no_mask() {
-    for fullscreen in [false, true] {
-        let out = settle(opening_verdict(), Some(false), fullscreen);
+    for (fullscreen, allowed) in [(false, false), (true, false), (true, true)] {
+        let out = settle(opening_verdict(), Some(false), fullscreen, allowed);
         assert_eq!(
             out,
             Outcome {
@@ -166,6 +182,15 @@ fn an_open_that_could_not_be_posted_is_not_swallowed_and_sends_no_mask() {
             }
         );
     }
+}
+
+#[test]
+fn the_session_of_a_mask_key_over_a_fullscreen_app_is_remembered() {
+    note_fullscreen_mask(41);
+    assert!(fullscreen_mask_in(41));
+    assert!(!fullscreen_mask_in(42), "another session");
+    assert!(!fullscreen_mask_in(0), "no session is never a match");
+    note_fullscreen_mask(0);
 }
 
 #[test]
@@ -179,7 +204,7 @@ fn a_failed_post_of_a_later_key_changes_nothing() {
         }),
         mask: false,
     };
-    let out = settle(next, Some(false), false);
+    let out = settle(next, Some(false), false, false);
     assert!(out.swallow && !out.reset && !out.mask);
 }
 
@@ -191,7 +216,7 @@ fn the_mask_key_follows_a_swallow_only() {
         post: None,
         mask: true,
     };
-    assert!(!settle(v, None, false).mask);
+    assert!(!settle(v, None, false, true).mask);
 }
 
 #[test]

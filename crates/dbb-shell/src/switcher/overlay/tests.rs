@@ -8,6 +8,13 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHIFT: Cell<bool> = const { Cell::new(false) };
     static NEW_LIST: RefCell<Option<Vec<SwitchEntry>>> = const { RefCell::new(None) };
+    /// `switcher.in_fullscreen`, whether the open's key is sent, what the commit's raise did with its key.
+    static ALLOWED: Cell<bool> = const { Cell::new(false) };
+    static OPEN_SENDS: Cell<bool> = const { Cell::new(true) };
+    static COMMIT_KEYS: Cell<u8> = const { Cell::new(0) };
+    static COMMIT_TAKEN: Cell<bool> = const { Cell::new(true) };
+    /// The pairs left the overlay offered to each activation.
+    static LEFT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 fn note(s: String) {
@@ -20,9 +27,20 @@ fn log() -> Vec<String> {
 
 fn hooks() -> Hooks {
     Hooks {
-        activate: |h, e| {
+        activate: |h, e, left| {
             note(format!("activate {h} {e:?}"));
-            Activated::of(Way::Plain)
+            LEFT.with(|l| l.borrow_mut().push(left));
+            Activated {
+                mask_keys: COMMIT_KEYS.with(Cell::get),
+                after_mask: (COMMIT_KEYS.with(Cell::get) > 0)
+                    .then_some(COMMIT_TAKEN.with(Cell::get)),
+                ..Activated::of(Way::Plain)
+            }
+        },
+        keys_allowed: || ALLOWED.with(Cell::get),
+        open_key: |left| {
+            note(format!("open key, {left} left"));
+            left > 0 && OPEN_SENDS.with(Cell::get)
         },
         close: |h| note(format!("close {h}")),
         end: |id| note(format!("end {id}")),
@@ -436,6 +454,78 @@ fn the_wheel_scrolls_whole_rows_when_the_cards_do_not_all_fit() {
             delta: -60
         })
         .redraw
+    );
+}
+
+fn left_offered() -> Vec<u8> {
+    LEFT.with(|l| l.borrow().clone())
+}
+
+#[test]
+fn with_the_setting_off_no_key_is_sent_at_open_or_offered_at_the_commit() {
+    let mut o = overlay(3);
+    assert!(!o.retry_foreground());
+    o.foreground_result(false);
+    assert!(o.event(Event::Key(KEY_COMMIT)).close);
+    assert_eq!(left_offered(), [0]);
+    assert!(
+        log().contains(&"open key, 0 left".to_string()),
+        "{:?}",
+        log()
+    );
+    assert_eq!(o.ui_keys, 0);
+}
+
+#[test]
+fn with_the_setting_on_the_open_sends_one_pair_and_the_commit_gets_the_other() {
+    ALLOWED.with(|a| a.set(true));
+    let mut o = overlay(3);
+    assert!(o.retry_foreground(), "the key went");
+    o.foreground_result(false);
+    COMMIT_KEYS.with(|k| k.set(1));
+    assert!(o.event(Event::Key(KEY_COMMIT)).close);
+    assert_eq!(left_offered(), [1], "one pair is spent");
+    assert_eq!(o.ui_keys, 2);
+    o.closed(CloseReason::Content);
+    assert_eq!(o.trace.masks.ui, 2);
+    assert_eq!(
+        o.trace.masks.after,
+        Some(true),
+        "the commit's answer is the last"
+    );
+}
+
+#[test]
+fn the_pairs_run_out_after_two_and_a_key_that_did_not_go_is_not_counted() {
+    ALLOWED.with(|a| a.set(true));
+    let mut o = overlay(3);
+    OPEN_SENDS.with(|s| s.set(false));
+    assert!(!o.retry_foreground());
+    assert_eq!(
+        o.ui_keys, 0,
+        "SendInput refused or no fullscreen app in front"
+    );
+    OPEN_SENDS.with(|s| s.set(true));
+    assert!(o.retry_foreground());
+    assert!(o.retry_foreground());
+    assert!(!o.retry_foreground(), "a third pair is never sent");
+    assert_eq!(o.ui_keys, 2);
+}
+
+#[test]
+fn a_key_at_open_that_lets_the_foreground_through_is_reported_taken() {
+    ALLOWED.with(|a| a.set(true));
+    let mut o = overlay(3);
+    assert!(o.retry_foreground());
+    o.foreground_result(true);
+    assert_eq!(o.after_mask, Some(true));
+    assert!(o.fg_taken);
+    // The overlay holds the foreground: the commit is a held switch, with the second pair offered.
+    assert!(o.event(Event::Key(KEY_COMMIT)).close);
+    assert_eq!(left_offered(), [1]);
+    assert_eq!(
+        log().last().map(String::as_str),
+        Some("activate 20 Switch { commit: None }")
     );
 }
 

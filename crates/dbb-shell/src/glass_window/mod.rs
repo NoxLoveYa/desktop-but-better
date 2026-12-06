@@ -69,7 +69,10 @@ pub use gpu::{
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
 pub use popup::PopupSpec;
-pub use raise::{covers_fullscreen_front, raise_foreground, Way};
+pub use raise::{
+    covers_fullscreen_front, foreground_other_fullscreen, raise_foreground, raise_foreground_keyed,
+    MaskKey, Way,
+};
 pub use stop_threads::{join_all as join_source_stops, EXIT_WAIT as SOURCE_STOP_WAIT};
 
 use content::{Content, PieceData};

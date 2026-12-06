@@ -6,6 +6,7 @@ fn the_activation_line_carries_the_window_the_way_the_delay_and_the_steps() {
     let a = Activated {
         way: Way::AttachedTarget,
         detail: "front before 0x1 pid 4 (other); plain refused (error 5)".into(),
+        ..Activated::of(Way::Plain)
     };
     let line = activated(Source::DockClick, 0x2a, &a, Some(7), 3);
     assert_eq!(
@@ -33,6 +34,7 @@ fn a_z_order_fallback_is_named_in_the_activation_line() {
     let a = Activated {
         way: Way::Raised,
         detail: "plain refused (error 0); retry in 25 ms; z-order raise without activation (Top): queued".into(),
+        ..Activated::of(Way::Plain)
     };
     let line = activated(Source::DockClick, 0x2a, &a, Some(7), 3);
     assert!(line.starts_with("dock click: activate 0x2a: Raised; 7 ms after the click"));

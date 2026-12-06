@@ -40,9 +40,12 @@ mod decide;
 mod keyio;
 mod ui;
 use decide::settle;
-use keyio::{read_modifiers, send_mask_key};
-pub use ui::{ack, end, set_front_fullscreen};
-use ui::{front_fullscreen, ui_state, COUNTERS, LAST_SESSION};
+use keyio::read_modifiers;
+pub use keyio::send_mask_key;
+pub use ui::{
+    ack, end, fullscreen_mask_in, keys_in_fullscreen, set_front_fullscreen, set_keys_in_fullscreen,
+};
+use ui::{front_fullscreen, note_fullscreen_mask, ui_state, COUNTERS, LAST_SESSION};
 
 /// The thread has a message queue and runs.
 pub const EV_READY: u32 = 1;
@@ -425,7 +428,8 @@ fn on_key(lparam: LPARAM) -> bool {
         }
         ok
     });
-    let out = settle(verdict, post_ok, front_fullscreen());
+    let over_fullscreen = front_fullscreen();
+    let out = settle(verdict, post_ok, over_fullscreen, keys_in_fullscreen());
     if out.reset {
         // The UI cannot be told: let Windows have this Alt+Tab.
         machine.reset();
@@ -434,6 +438,9 @@ fn on_key(lparam: LPARAM) -> bool {
     if out.swallow {
         COUNTERS.swallowed.fetch_add(1, Ordering::Relaxed);
         if out.mask {
+            if over_fullscreen {
+                note_fullscreen_mask(verdict.post.map_or(0, |p| p.session));
+            }
             // After the machine is stored: the two events this sends come back through this procedure (and are skipped).
             send_mask_key();
         }

@@ -27,10 +27,12 @@ thread_local! {
 
 fn hooks() -> Hooks {
     Hooks {
-        activate: |h, _| {
+        activate: |h, _, _| {
             ACTIVATED.with(|a| a.borrow_mut().push(h));
             Activated::of(Way::Plain)
         },
+        keys_allowed: || false,
+        open_key: |_| false,
         close: |_| {},
         end: |id| ENDED.with(|e| e.set(id)),
         shift_down: || false,

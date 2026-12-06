@@ -289,8 +289,15 @@ pub trait Content {
     fn wants_middle(&self) -> bool {
         false
     }
+    /// The first window was refused the foreground when it was shown: the content may do one thing that lets Windows
+    /// through (the Alt+Tab overlay sends one unassigned key over a fullscreen game, when the owner allowed it) and answer
+    /// `true`, and the host then asks for the foreground once more, once. `false` by default (nothing was done).
+    fn retry_foreground(&mut self) -> bool {
+        false
+    }
     /// The first window asked for the foreground and `taken` says whether it got it (`false`: the keyboard does not reach
-    /// the popup; the host logged it). Called when the first window is shown. Nothing by default.
+    /// the popup; the host logged it). Called when the first window is shown, after [`Content::retry_foreground`]'s
+    /// second try. Nothing by default.
     fn foreground_result(&mut self, taken: bool) {
         let _ = taken;
     }

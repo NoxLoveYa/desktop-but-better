@@ -15,10 +15,16 @@ pub(super) struct Outcome {
 }
 
 /// `post_ok`: whether the post `verdict` asked for went through (`None`: it asked for none). `front_fullscreen`: the front
-/// window is a fullscreen app, where nothing is injected at all (`docs/window-switching.md` 3.3, "Games and anti-cheat").
+/// window is a fullscreen app, where nothing is injected unless `keys_in_fullscreen` (`switcher.in_fullscreen`, the
+/// owner's opt-in: the game's anti-cheat then sees the key; `docs/window-switching.md` 3.3, "Games and anti-cheat").
 /// An `Open` that could not be posted is not swallowed, so Windows opens its own switcher, and gets no mask key; the
 /// mask key follows only a swallowed Tab.
-pub(super) fn settle(verdict: Verdict, post_ok: Option<bool>, front_fullscreen: bool) -> Outcome {
+pub(super) fn settle(
+    verdict: Verdict,
+    post_ok: Option<bool>,
+    front_fullscreen: bool,
+    keys_in_fullscreen: bool,
+) -> Outcome {
     let open_failed = post_ok == Some(false)
         && verdict
             .post
@@ -27,6 +33,6 @@ pub(super) fn settle(verdict: Verdict, post_ok: Option<bool>, front_fullscreen: 
     Outcome {
         swallow,
         reset: open_failed,
-        mask: swallow && verdict.mask && !front_fullscreen,
+        mask: swallow && verdict.mask && (!front_fullscreen || keys_in_fullscreen),
     }
 }

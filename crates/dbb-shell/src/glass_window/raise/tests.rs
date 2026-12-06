@@ -149,9 +149,21 @@ fn the_description_names_every_step() {
         attach_denied: false,
         front_fullscreen: true,
         target_fullscreen: true,
+        mask_keys: 1,
+        after_mask: Some(false),
         after: Front::default(),
     };
     let s = raise.describe();
+    assert!(s.contains("fg after mask: refused"), "{s}");
+    assert!(
+        !Raise {
+            after_mask: None,
+            ..raise.clone()
+        }
+        .describe()
+        .contains("mask"),
+        "no key, nothing to say"
+    );
     assert!(s.contains("front is a fullscreen app: its thread is not joined"));
     assert!(s.contains("target is a fullscreen app: its thread is not joined"));
     assert!(s.contains("0x10 pid 42 (ours)"), "{s}");
@@ -159,4 +171,43 @@ fn the_description_names_every_step() {
     assert!(s.contains("IN MENU MODE"), "{s}");
     assert!(s.contains("attach target thread 9: Taken"), "{s}");
     assert!(s.contains("front after none"), "{s}");
+}
+
+#[test]
+fn over_a_fullscreen_app_the_mask_key_comes_before_every_attach() {
+    let attach = vec![Join::Target(9)];
+    assert_eq!(
+        rungs(1, true, false, attach.clone()),
+        [Rung::MaskKey, Rung::Attach(Join::Target(9))]
+    );
+    // A fullscreen front is never joined, so the key and the target's thread are all there is.
+    let mut t = threads(3, 7, 9);
+    t.front_fullscreen = true;
+    assert_eq!(
+        rungs(2, true, false, attach_plan(&t)),
+        [Rung::MaskKey, Rung::Attach(Join::Target(9))]
+    );
+}
+
+#[test]
+fn no_key_without_a_pair_left_a_fullscreen_front_of_another_process_or_a_plain_front() {
+    let attach = vec![Join::Front(7), Join::Target(9)];
+    let joins = [Rung::Attach(Join::Front(7)), Rung::Attach(Join::Target(9))];
+    assert_eq!(
+        rungs(0, true, false, attach.clone()),
+        joins,
+        "the setting is off or both pairs are spent"
+    );
+    assert_eq!(
+        rungs(2, false, false, attach.clone()),
+        joins,
+        "no fullscreen app in front: the dock click's case too"
+    );
+    assert_eq!(
+        rungs(2, true, true, attach),
+        joins,
+        "our own window in front"
+    );
+    assert!(rungs(2, true, false, Vec::new()) == [Rung::MaskKey]);
+    assert!(rungs(0, true, false, Vec::new()).is_empty());
 }
