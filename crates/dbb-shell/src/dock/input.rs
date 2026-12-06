@@ -151,65 +151,12 @@ impl State {
     ) {
         // During a drag only the move, the release and the leave count; the rest waits for the drag to end.
         if let Some(item) = self.dragging {
-            match mouse.kind {
-                Kind::Move => {
-                    self.inside = true;
-                    out.push(Effect::DragMove);
-                    return;
-                }
-                Kind::LeftUp => {
-                    self.dragging = None;
-                    // The hover is found again by the next move, now that the icons have other places.
-                    self.hover = None;
-                    out.push(Effect::DragEnd { item, drop: true });
-                    return;
-                }
-                Kind::Leave => {
-                    self.dragging = None;
-                    out.push(Effect::DragEnd { item, drop: false });
-                }
-                Kind::LeftDown | Kind::RightDown | Kind::RightUp => return,
+            if self.during_drag(item, mouse, out) {
+                return;
             }
         }
         match mouse.kind {
-            Kind::Move => {
-                if !self.inside {
-                    self.inside = true;
-                    out.push(Effect::Enter);
-                }
-                if let Some(p) = self.pressed {
-                    if rule.drags(p)
-                        && (mouse.x.round() as i32 - self.press_x).abs() >= rule.threshold
-                    {
-                        self.pressed = None;
-                        self.dragging = Some(p);
-                        if self.hover.take().is_some() {
-                            out.push(Effect::Hover(None));
-                        }
-                        out.push(Effect::Press {
-                            item: p,
-                            down: false,
-                        });
-                        out.push(Effect::DragStart(p));
-                        out.push(Effect::DragMove);
-                        return;
-                    }
-                }
-                if self.hover != under {
-                    self.hover = under;
-                    out.push(Effect::Hover(under));
-                }
-                // Dragging off the pressed icon cancels the click.
-                if let Some(p) = self.pressed {
-                    if under != Some(p) {
-                        self.pressed = None;
-                        out.push(Effect::Press {
-                            item: p,
-                            down: false,
-                        });
-                    }
-                }
-            }
+            Kind::Move => self.moved(mouse, under, rule, out),
             Kind::LeftDown => {
                 self.enter(under, out);
                 if let Some(i) = under {
@@ -250,6 +197,70 @@ impl State {
                 if std::mem::take(&mut self.inside) {
                     out.push(Effect::Leave);
                 }
+            }
+        }
+    }
+
+    /// A message while `item` is dragged: `true` when it is dealt with, `false` when it goes on to the normal rules
+    /// (the leave).
+    fn during_drag(&mut self, item: usize, mouse: Mouse, out: &mut Vec<Effect>) -> bool {
+        match mouse.kind {
+            Kind::Move => {
+                self.inside = true;
+                out.push(Effect::DragMove);
+                true
+            }
+            Kind::LeftUp => {
+                self.dragging = None;
+                // The hover is found again by the next move, now that the icons have other places.
+                self.hover = None;
+                out.push(Effect::DragEnd { item, drop: true });
+                true
+            }
+            Kind::Leave => {
+                self.dragging = None;
+                out.push(Effect::DragEnd { item, drop: false });
+                false
+            }
+            Kind::LeftDown | Kind::RightDown | Kind::RightUp => true,
+        }
+    }
+
+    /// A move with no drag running: enter, hover, the press that turns into a drag, the click cancelled by leaving the
+    /// pressed icon.
+    fn moved(&mut self, mouse: Mouse, under: Option<usize>, rule: DragRule, out: &mut Vec<Effect>) {
+        if !self.inside {
+            self.inside = true;
+            out.push(Effect::Enter);
+        }
+        if let Some(p) = self.pressed {
+            if rule.drags(p) && (mouse.x.round() as i32 - self.press_x).abs() >= rule.threshold {
+                self.pressed = None;
+                self.dragging = Some(p);
+                if self.hover.take().is_some() {
+                    out.push(Effect::Hover(None));
+                }
+                out.push(Effect::Press {
+                    item: p,
+                    down: false,
+                });
+                out.push(Effect::DragStart(p));
+                out.push(Effect::DragMove);
+                return;
+            }
+        }
+        if self.hover != under {
+            self.hover = under;
+            out.push(Effect::Hover(under));
+        }
+        // Dragging off the pressed icon cancels the click.
+        if let Some(p) = self.pressed {
+            if under != Some(p) {
+                self.pressed = None;
+                out.push(Effect::Press {
+                    item: p,
+                    down: false,
+                });
             }
         }
     }

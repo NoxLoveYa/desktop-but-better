@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::glyph::{self, Glyph};
 
-use super::layout::{IRect, Lead, LevelLayout, RowKind, TextBox};
+use super::layout::{IRect, Lead, LevelLayout, RowBox, RowKind, TextBox};
 use super::model::Row;
 use super::style::{self, px, Palette};
 use crate::glass_window::{GlassWindow, QuadSpec, TextSpec};
@@ -81,24 +81,7 @@ impl Painter {
         let styles = style::styles(dpi);
         win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
 
-        // The hover plate.
-        match selected
-            .and_then(|s| layout.row(s))
-            .filter(|r| r.selectable)
-        {
-            Some(r) => win.set_quad(
-                0,
-                QuadSpec {
-                    z: Z_PLATE,
-                    rect: shifted(r.rect, origin),
-                    radius: px(style::ROW_RADIUS, dpi) as f32,
-                    fill: Fill::Solid(pal.plate_of(pressed)),
-                    image: None,
-                    opacity: 1.0,
-                },
-            ),
-            None => win.clear_quad(0),
-        }
+        plate(win, layout, selected, pressed, origin, pal, dpi);
 
         for rb in &layout.rows {
             let i = rb.row;
@@ -110,127 +93,126 @@ impl Painter {
                     shortcut,
                     enabled,
                     ..
-                } => {
-                    let ink = if !enabled {
-                        pal.disabled
-                    } else if lit {
-                        pal.plate_text
-                    } else {
-                        pal.text
-                    };
-                    let dim = if !enabled {
-                        pal.disabled
-                    } else if lit {
-                        pal.plate_text
-                    } else {
-                        pal.dim
-                    };
-                    // The leading icon.
-                    let lead_glyph = match rb.lead {
-                        Lead::None => None,
-                        Lead::Check => Some(Glyph::Check),
-                        Lead::Glyph(g) => Some(g),
-                    };
-                    match lead_glyph {
-                        Some(g) => {
-                            let size = rb.lead_rect.w;
-                            self.image(win, level, glyph_slot(g), g, size);
-                            win.set_quad(
-                                quad_slot(i, Part::Lead),
-                                icon_quad(shifted(rb.lead_rect, origin), glyph_slot(g), ink),
-                            );
-                        }
-                        None => win.clear_quad(quad_slot(i, Part::Lead)),
-                    }
-                    // The chevron.
-                    match rb.chevron {
-                        Some(c) => {
-                            self.image(win, level, CHEVRON_IMAGE, Glyph::ChevronRight, c.w);
-                            win.set_quad(
-                                quad_slot(i, Part::Chevron),
-                                icon_quad(shifted(c, origin), CHEVRON_IMAGE, dim),
-                            );
-                        }
-                        None => win.clear_quad(quad_slot(i, Part::Chevron)),
-                    }
-                    win.clear_quad(quad_slot(i, Part::Line));
-                    text(
-                        win,
-                        text_slot(i, false),
-                        label,
-                        styles.label,
-                        rb.label,
-                        origin,
-                        ink,
-                    );
-                    match (shortcut, rb.hint) {
-                        (Some(s), Some(b)) => text(
-                            win,
-                            text_slot(i, true),
-                            s,
-                            styles.hint,
-                            Some(b),
-                            origin,
-                            dim,
-                        ),
-                        _ => win.clear_text(text_slot(i, true)),
-                    }
-                }
-                Row::Header(t) => {
-                    win.clear_quad(quad_slot(i, Part::Lead));
-                    win.clear_quad(quad_slot(i, Part::Chevron));
-                    win.clear_quad(quad_slot(i, Part::Line));
-                    win.clear_text(text_slot(i, true));
-                    text(
-                        win,
-                        text_slot(i, false),
-                        t,
-                        styles.header,
-                        rb.label,
-                        origin,
-                        pal.dim,
-                    );
-                }
-                Row::Separator => {
-                    win.clear_quad(quad_slot(i, Part::Lead));
-                    win.clear_quad(quad_slot(i, Part::Chevron));
-                    win.clear_text(text_slot(i, false));
-                    win.clear_text(text_slot(i, true));
-                    debug_assert_eq!(rb.kind, RowKind::Separator);
-                    let inset = px(style::ROW_PAD_X, dpi);
-                    let line = IRect {
-                        x: rb.rect.x + inset,
-                        y: rb.rect.y + rb.rect.h / 2,
-                        w: rb.rect.w - 2 * inset,
-                        h: px(1, dpi).max(1),
-                    };
-                    win.set_quad(
-                        quad_slot(i, Part::Line),
-                        QuadSpec {
-                            z: Z_LINE,
-                            rect: shifted(line, origin),
-                            radius: 0.0,
-                            fill: Fill::Solid(pal.separator),
-                            image: None,
-                            opacity: 1.0,
-                        },
-                    );
-                }
+                } => self.item_row(
+                    win, level, rb, label, shortcut, *enabled, lit, origin, &styles, pal,
+                ),
+                Row::Header(t) => header_row(win, rb, t, origin, &styles, pal),
+                Row::Separator => separator_row(win, rb, origin, pal, dpi),
             }
         }
 
-        // Rows of an earlier, longer content of this window.
+        self.clear_stale(win, level, layout.rows.len());
+    }
+
+    /// The row of an item: leading icon, chevron, label and hint.
+    #[allow(clippy::too_many_arguments)]
+    fn item_row(
+        &mut self,
+        win: &mut GlassWindow,
+        level: usize,
+        rb: &RowBox,
+        label: &str,
+        shortcut: &Option<String>,
+        enabled: bool,
+        lit: bool,
+        origin: [f32; 2],
+        styles: &style::Styles,
+        pal: &Palette,
+    ) {
+        let i = rb.row;
+        let ink = if !enabled {
+            pal.disabled
+        } else if lit {
+            pal.plate_text
+        } else {
+            pal.text
+        };
+        let dim = if !enabled {
+            pal.disabled
+        } else if lit {
+            pal.plate_text
+        } else {
+            pal.dim
+        };
+        self.item_icons(win, level, rb, origin, ink, dim);
+        win.clear_quad(quad_slot(i, Part::Line));
+        text(
+            win,
+            text_slot(i, false),
+            label,
+            styles.label,
+            rb.label,
+            origin,
+            ink,
+        );
+        match (shortcut, rb.hint) {
+            (Some(s), Some(b)) => text(
+                win,
+                text_slot(i, true),
+                s,
+                styles.hint,
+                Some(b),
+                origin,
+                dim,
+            ),
+            _ => win.clear_text(text_slot(i, true)),
+        }
+    }
+
+    /// The leading icon (in `ink`) and the chevron (in `dim`) of an item row.
+    fn item_icons(
+        &mut self,
+        win: &mut GlassWindow,
+        level: usize,
+        rb: &RowBox,
+        origin: [f32; 2],
+        ink: [f32; 4],
+        dim: [f32; 4],
+    ) {
+        let i = rb.row;
+        // The leading icon.
+        let lead_glyph = match rb.lead {
+            Lead::None => None,
+            Lead::Check => Some(Glyph::Check),
+            Lead::Glyph(g) => Some(g),
+        };
+        match lead_glyph {
+            Some(g) => {
+                let size = rb.lead_rect.w;
+                self.image(win, level, glyph_slot(g), g, size);
+                win.set_quad(
+                    quad_slot(i, Part::Lead),
+                    icon_quad(shifted(rb.lead_rect, origin), glyph_slot(g), ink),
+                );
+            }
+            None => win.clear_quad(quad_slot(i, Part::Lead)),
+        }
+        // The chevron.
+        match rb.chevron {
+            Some(c) => {
+                self.image(win, level, CHEVRON_IMAGE, Glyph::ChevronRight, c.w);
+                win.set_quad(
+                    quad_slot(i, Part::Chevron),
+                    icon_quad(shifted(c, origin), CHEVRON_IMAGE, dim),
+                );
+            }
+            None => win.clear_quad(quad_slot(i, Part::Chevron)),
+        }
+    }
+
+    /// Rows of an earlier, longer content of this window: clears them, and keeps `count` as the rows painted.
+    fn clear_stale(&mut self, win: &mut GlassWindow, level: usize, count: usize) {
         if self.painted.len() <= level {
             self.painted.resize(level + 1, 0);
         }
-        for i in layout.rows.len()..self.painted[level] {
+        for i in count..self.painted[level] {
             for part in [Part::Lead, Part::Chevron, Part::Line] {
                 win.clear_quad(quad_slot(i, part));
             }
             win.clear_text(text_slot(i, false));
             win.clear_text(text_slot(i, true));
         }
-        self.painted[level] = layout.rows.len();
+        self.painted[level] = count;
     }
 
     /// Sets glyph `g` as image `slot` of level `level`'s window, once.
@@ -254,6 +236,88 @@ impl Painter {
             Err(e) => log::warn!("menu: glyph {g:?}: {e}"),
         }
     }
+}
+
+/// The hover plate: under the selected row when it can be selected, cleared otherwise.
+fn plate(
+    win: &mut GlassWindow,
+    layout: &LevelLayout,
+    selected: Option<usize>,
+    pressed: bool,
+    origin: [f32; 2],
+    pal: &Palette,
+    dpi: u32,
+) {
+    match selected
+        .and_then(|s| layout.row(s))
+        .filter(|r| r.selectable)
+    {
+        Some(r) => win.set_quad(
+            0,
+            QuadSpec {
+                z: Z_PLATE,
+                rect: shifted(r.rect, origin),
+                radius: px(style::ROW_RADIUS, dpi) as f32,
+                fill: Fill::Solid(pal.plate_of(pressed)),
+                image: None,
+                opacity: 1.0,
+            },
+        ),
+        None => win.clear_quad(0),
+    }
+}
+
+/// The row of a header: its text only.
+fn header_row(
+    win: &mut GlassWindow,
+    rb: &RowBox,
+    t: &str,
+    origin: [f32; 2],
+    styles: &style::Styles,
+    pal: &Palette,
+) {
+    let i = rb.row;
+    win.clear_quad(quad_slot(i, Part::Lead));
+    win.clear_quad(quad_slot(i, Part::Chevron));
+    win.clear_quad(quad_slot(i, Part::Line));
+    win.clear_text(text_slot(i, true));
+    text(
+        win,
+        text_slot(i, false),
+        t,
+        styles.header,
+        rb.label,
+        origin,
+        pal.dim,
+    );
+}
+
+/// The row of a separator: its line only.
+fn separator_row(win: &mut GlassWindow, rb: &RowBox, origin: [f32; 2], pal: &Palette, dpi: u32) {
+    let i = rb.row;
+    win.clear_quad(quad_slot(i, Part::Lead));
+    win.clear_quad(quad_slot(i, Part::Chevron));
+    win.clear_text(text_slot(i, false));
+    win.clear_text(text_slot(i, true));
+    debug_assert_eq!(rb.kind, RowKind::Separator);
+    let inset = px(style::ROW_PAD_X, dpi);
+    let line = IRect {
+        x: rb.rect.x + inset,
+        y: rb.rect.y + rb.rect.h / 2,
+        w: rb.rect.w - 2 * inset,
+        h: px(1, dpi).max(1),
+    };
+    win.set_quad(
+        quad_slot(i, Part::Line),
+        QuadSpec {
+            z: Z_LINE,
+            rect: shifted(line, origin),
+            radius: 0.0,
+            fill: Fill::Solid(pal.separator),
+            image: None,
+            opacity: 1.0,
+        },
+    );
 }
 
 fn icon_quad(rect: RectF, image_slot: usize, colour: [f32; 4]) -> QuadSpec {

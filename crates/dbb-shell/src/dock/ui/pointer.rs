@@ -1,0 +1,390 @@
+//! `impl View`: the mouse, the drag to reorder, the hover label, clicks and menus.
+
+use dbb_config::Pin;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE},
+};
+
+use super::shared::{launch_done, Drag, Label, Shared};
+use super::{anim_id, run_start, View, PRESS, SHIFT};
+use crate::actions::reorder_app;
+use crate::anim::{Anim, Curve, PRESS_DURATION, REORDER_DURATION};
+use crate::apps::launch::{self, AppWindow};
+use crate::bar::window::BarWindow;
+use crate::dock::items::{self, Slot};
+use crate::dock::layout::{self};
+use crate::dock::menus::{self, Anchor, Request};
+use crate::dock::render::{self, LABEL_SLOT};
+use crate::dock::reorder::{self, Strip};
+use crate::dock::start_gate::{self};
+use crate::dock::{input, wm};
+use crate::glass_window::GlassWindow;
+
+impl View {
+    // --- mouse ---------------------------------------------------------------------------------------------------
+
+    pub(super) fn on_mouse(&mut self, sh: &mut Shared, bar: &mut BarWindow, m: input::Mouse) {
+        let Some(g) = self.geom else { return };
+        if m.kind != input::Kind::Leave {
+            self.cursor_dx = m.x - g.metrics.window_w as f32 / 2.0;
+        }
+        let under = input::hit(&self.frame, &self.kinds, m.x);
+        let mut effects = std::mem::take(&mut self.effects);
+        effects.clear();
+        // With fewer than two pinned icons there is nothing to reorder: a press stays a click.
+        let pinned = self.pinned_count();
+        let rule = input::DragRule {
+            threshold: reorder::threshold(self.dpi),
+            first: items::lead(&self.slots),
+            pinned: if pinned >= 2 { pinned } else { 0 },
+        };
+        self.state.apply_with(m, under, rule, &mut effects);
+        for e in effects.drain(..) {
+            self.effect(sh, bar, e, m);
+        }
+        self.effects = effects;
+        self.retarget();
+        self.update_input(bar);
+        if !self.animator.is_animating() {
+            self.render(bar.glass());
+        }
+        // The cursor is on the dock or it left; a drag began or ended.
+        self.sync_over(bar);
+        self.sync_hold(bar);
+    }
+
+    pub(super) fn effect(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        e: input::Effect,
+        m: input::Mouse,
+    ) {
+        use input::Effect;
+        match e {
+            Effect::Enter => {}
+            Effect::Leave => {}
+            Effect::Hover(i) => self.set_hover(bar.glass(), i),
+            Effect::Press { item, down } => {
+                if let Some(it) = self.slots.get(item).and_then(Slot::item) {
+                    self.animator
+                        .start(anim_id(it.hash(), PRESS), Anim::press(down));
+                }
+            }
+            Effect::Click(i) => self.click(i),
+            Effect::Context(i) => self.context(bar, i, m),
+            Effect::DragStart(i) => self.drag_start(i),
+            Effect::DragMove => self.drag_move(m.x),
+            Effect::DragEnd { drop, .. } => {
+                // A new order is saved: the items change for every dock (the others follow in `DockUi`).
+                if let Some(pins) = self.end_drag(drop) {
+                    sh.set_pins(pins);
+                    self.sync_items(sh);
+                    self.ensure_images(sh, bar.glass());
+                }
+            }
+        }
+    }
+
+    // --- reordering ----------------------------------------------------------------------------------------------
+
+    /// The slots before the divider that are pinned items (the Start button in front of them is not one).
+    pub(super) fn pinned_count(&self) -> usize {
+        self.slots
+            .iter()
+            .skip(items::lead(&self.slots))
+            .take_while(|s| s.item().is_some_and(|i| i.pinned))
+            .count()
+    }
+
+    pub(super) fn pinned_keys(&self) -> Vec<String> {
+        self.slots
+            .iter()
+            .skip(items::lead(&self.slots))
+            .map_while(|s| s.item().filter(|i| i.pinned))
+            .map(|i| i.key.clone())
+            .collect()
+    }
+
+    /// The pinned icons at rest in window pixels.
+    pub(super) fn strip(&self) -> Option<Strip> {
+        let g = self.geom?;
+        let rest = layout::rest(&g.params, &self.kinds);
+        let origin = g.metrics.window_w as f32 / 2.0 - rest.total / 2.0;
+        Some(Strip {
+            first_left: origin
+                + rest
+                    .left
+                    .get(items::lead(&self.slots))
+                    .copied()
+                    .unwrap_or(0.0),
+            pitch: g.params.icon + g.params.gap,
+            icon: g.params.icon,
+            count: self.pinned_count(),
+        })
+    }
+
+    /// The press on slot `slot` (a pinned icon) became a drag: the icon lifts, the others stay put until it moves. The
+    /// drag counts pinned icons only: its `item` is the place among them, the Start button in front not counted.
+    pub(super) fn drag_start(&mut self, slot: usize) {
+        let Some(item) = slot.checked_sub(items::lead(&self.slots)) else {
+            return;
+        };
+        let keys = self.pinned_keys();
+        let Some(key) = keys.get(item) else { return };
+        // The pins of the settings must give these very items, or the drop could not write them back.
+        let saved: Vec<String> = items::pin_slots(&self.settings.pinned)
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
+        if saved != keys {
+            self.state.cancel_drag();
+            return;
+        }
+        self.animator.start(
+            anim_id(items::key_hash(key), PRESS),
+            Anim::tween_to(reorder::DRAG_SCALE, PRESS_DURATION, Curve::EaseOut),
+        );
+        self.drag = Some(Drag {
+            item,
+            to: item,
+            dx: 0.0,
+            targets: vec![0.0; keys.len()],
+            keys,
+        });
+        self.arm_escape(true);
+    }
+
+    /// The cursor moved to window x `x` during a drag: the icon follows it, and the others make room for the place it
+    /// would drop at.
+    fn drag_move(&mut self, x: f32) {
+        let Some(strip) = self.strip() else { return };
+        let press_x = self.state.press_x();
+        let Some(d) = self.drag.as_mut() else { return };
+        d.dx = strip.dragged_dx(d.item, press_x, x);
+        let to = strip.drop_index(d.item, d.dx);
+        if to == d.to {
+            return;
+        }
+        d.to = to;
+        let mut targets = Vec::with_capacity(strip.count);
+        strip.offsets(d.item, to, &mut targets);
+        let (item, old) = (d.item, std::mem::replace(&mut d.targets, targets.clone()));
+        let keys = d.keys.clone();
+        for (j, (key, target)) in keys.iter().zip(&targets).enumerate() {
+            if j == item || old.get(j) == Some(target) {
+                continue;
+            }
+            let id = anim_id(items::key_hash(key), SHIFT);
+            let from = self.animator.value(id).unwrap_or(0.0);
+            self.animator.start(
+                id,
+                Anim::Tween {
+                    from: Some(from),
+                    to: *target,
+                    duration: REORDER_DURATION,
+                    curve: Curve::EaseOut,
+                },
+            );
+        }
+    }
+
+    /// Ends the drag. With `drop` and a new place the order is written to `dock.pinned` (once, whatever the number of
+    /// docks) and returned: the caller rebuilds the items in it. Every pinned icon then slides from where it is to its
+    /// place (the new order's), and the dragged one settles. Without (Esc, the cursor left, the pins changed)
+    /// everything slides back.
+    pub(super) fn end_drag(&mut self, drop: bool) -> Option<Vec<Pin>> {
+        let d = self.drag.take()?;
+        self.arm_escape(false);
+        let moved = if drop && d.to != d.item {
+            self.strip()
+        } else {
+            None
+        };
+        let new_pins = moved.and_then(|_| self.save_order(&d));
+        let (offsets, shift) = match (moved, &new_pins) {
+            (Some(s), Some(_)) => {
+                let mut v = Vec::new();
+                s.offsets(d.item, d.to, &mut v);
+                (v, s.settled_shift(d.item, d.to))
+            }
+            _ => (Vec::new(), 0.0),
+        };
+        for (j, key) in d.keys.iter().enumerate() {
+            let id = anim_id(items::key_hash(key), SHIFT);
+            // Where the icon is now, relative to the place the new order gives it.
+            let (now, delta) = if j == d.item {
+                (d.dx, shift)
+            } else {
+                (
+                    self.animator.value(id).unwrap_or(0.0),
+                    offsets.get(j).copied().unwrap_or(0.0),
+                )
+            };
+            self.animator.start(
+                id,
+                Anim::Tween {
+                    from: Some(now - delta),
+                    to: 0.0,
+                    duration: REORDER_DURATION,
+                    curve: Curve::EaseOut,
+                },
+            );
+        }
+        if let Some(key) = d.keys.get(d.item) {
+            self.animator
+                .start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
+        }
+        new_pins
+    }
+
+    /// Writes the dropped order to `settings.json`; the pins as saved, or `None` when nothing was written.
+    fn save_order(&self, d: &Drag) -> Option<Vec<dbb_config::Pin>> {
+        let path = dbb_config::settings_path()?;
+        match reorder_app(&path, &d.keys, d.item, d.to) {
+            Ok(Some(pins)) => Some(pins),
+            Ok(None) => {
+                log::info!("dock: the pins changed during the drag; the order stays as it is");
+                None
+            }
+            Err(e) => {
+                log::warn!("dock: cannot save the new order of the pins: {e}");
+                None
+            }
+        }
+    }
+
+    /// Esc (the hot key that exists during a drag) or any other cancel from outside: the icon slides back.
+    pub(super) fn cancel_drag(&mut self, bar: &mut BarWindow) {
+        if self.state.cancel_drag().is_none() {
+            return;
+        }
+        self.end_drag(false);
+        self.retarget();
+        self.update_input(bar);
+        if !self.animator.is_animating() {
+            self.render(bar.glass());
+        }
+        self.sync_hold(bar);
+    }
+
+    /// Registers (or frees) Esc as a global hot key: a drag with the mouse never has the keyboard focus (the dock does
+    /// not take it), so this is how Esc reaches us. It exists only while an icon is dragged.
+    fn arm_escape(&self, on: bool) {
+        let hwnd = Some(HWND(self.app_hwnd as *mut _));
+        // SAFETY: plain calls with our own window and a fixed id; a failed registration (another program holds Esc)
+        // only means Esc does not cancel, and freeing a hot key that is not registered is an error value.
+        unsafe {
+            if on {
+                if let Err(e) =
+                    RegisterHotKey(hwnd, wm::HOTKEY_ESC, MOD_NOREPEAT, u32::from(VK_ESCAPE.0))
+                {
+                    log::debug!("dock: Esc hot key: {e}");
+                }
+            } else {
+                let _ = UnregisterHotKey(hwnd, wm::HOTKEY_ESC);
+            }
+        }
+    }
+
+    /// The label follows the hovered icon; its text is rasterised here, not in the frame tick.
+    pub(super) fn set_hover(&mut self, glass: &mut GlassWindow, hovered: Option<usize>) {
+        self.label = None;
+        render::clear_label(glass);
+        // No label while Start is open: it would be drawn behind it (docs/shell-design.md 6.4). `--show-label` is a dev aid and follows too.
+        if !start_gate::label_allowed(self.settings.label, start_gate::start_open()) {
+            return;
+        }
+        let Some(i) = hovered else { return };
+        let Some(Slot::Item(item)) = self.slots.get(i) else {
+            return;
+        };
+        let look = render::label_look(&self.settings, self.dpi);
+        let Some(size) = render::label_size(&item.name, look.style) else {
+            return;
+        };
+        self.label = Some(Label { slot: i, size });
+        // Rasterise now; `render` only moves it.
+        if let (Some(g), Some(rect)) = (self.geom, self.frame.rects.get(i)) {
+            let origin = render::label_origin(
+                *rect,
+                size,
+                &look,
+                g.metrics.window_w as f32,
+                g.metrics.margin as f32,
+            );
+            render::set_label(glass, &item.name, &look, origin, size, glass.look().scheme);
+        }
+        debug_assert_eq!(LABEL_SLOT, 0);
+    }
+
+    /// Left click: the rules of `apps::launch` (launch, activate, minimise all).
+    fn click(&mut self, i: usize) {
+        let Some(item) = self.slots.get(i).and_then(Slot::item) else {
+            return;
+        };
+        if let Some(action) = item.start_action(false) {
+            run_start(action, self.monitor);
+            return;
+        }
+        let (windows, foreground, starting) = match &item.app {
+            Some(a) => (
+                a.windows
+                    .iter()
+                    .map(|w| AppWindow::probe(w.hwnd))
+                    .collect::<Vec<_>>(),
+                a.foreground,
+                a.starting,
+            ),
+            None => (Vec::new(), false, false),
+        };
+        let action = launch::click_action(&windows, foreground, starting);
+        let target = item.target.clone().unwrap_or_default();
+        let id = target.app_id();
+        log::debug!("dock click on {}: {action:?}", item.name);
+        launch::run(
+            &action,
+            &target,
+            launch_done(id, self.app_hwnd, target.app_ids()),
+        );
+    }
+
+    /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
+    fn context(&mut self, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
+        // The Start button has no menu of ours: the real taskbar's right click is the power user menu.
+        if let Some(action) = i
+            .and_then(|i| self.slots.get(i))
+            .and_then(Slot::item)
+            .and_then(|it| it.start_action(true))
+        {
+            run_start(action, self.monitor);
+            return;
+        }
+        let window = bar.glass().rect();
+        let at = |x: f32, y: f32| Anchor {
+            x: window.left + x.round() as i32,
+            y: window.top + y.round() as i32,
+        };
+        let request = match i.and_then(|i| {
+            self.slots
+                .get(i)
+                .and_then(Slot::item)
+                .zip(self.frame.rects.get(i))
+        }) {
+            Some((item, r)) => Request::Item {
+                app: item.app.clone(),
+                pinned: item.pinned,
+                name: item.name.clone(),
+                target: item.target.clone(),
+                anchor: at(r.x + r.w / 2.0, r.y),
+            },
+            None => Request::Empty {
+                anchor: at(m.x, m.y),
+            },
+        };
+        // The menu holds an auto-hiding dock open until its popup closes (`wm::POPUP_CLOSED`).
+        self.menu_held = true;
+        menus::request(request, self.monitor);
+    }
+}
