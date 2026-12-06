@@ -1,0 +1,116 @@
+use super::*;
+
+/// Friday 4 December 2026, 21:42:07.
+fn friday() -> SYSTEMTIME {
+    SYSTEMTIME {
+        wYear: 2026,
+        wMonth: 12,
+        wDayOfWeek: 5,
+        wDay: 4,
+        wHour: 21,
+        wMinute: 42,
+        wSecond: 7,
+        wMilliseconds: 250,
+    }
+}
+
+fn cfg(format: &str, seconds: bool) -> Clock {
+    Clock {
+        format: format.into(),
+        seconds,
+    }
+}
+
+/// Windows may put a narrow no-break space before AM/PM.
+fn plain(s: String) -> String {
+    s.replace(['\u{202f}', '\u{a0}'], " ")
+}
+
+#[test]
+fn the_system_format_of_a_24_hour_locale_has_no_seconds() {
+    assert_eq!(
+        format_at(&friday(), &cfg("system", false), &Locale::fixed("en-GB")),
+        "Fri 4 Dec 21:42"
+    );
+}
+
+#[test]
+fn seconds_follow_the_key() {
+    assert_eq!(
+        format_at(&friday(), &cfg("system", true), &Locale::fixed("en-GB")),
+        "Fri 4 Dec 21:42:07"
+    );
+}
+
+#[test]
+fn a_12_hour_locale_shows_its_marker() {
+    let s = plain(format_at(
+        &friday(),
+        &cfg("system", false),
+        &Locale::fixed("en-US"),
+    ));
+    assert_eq!(s, "Fri 4 Dec 9:42 PM");
+}
+
+#[test]
+fn a_picture_replaces_the_system_time_format() {
+    assert_eq!(
+        format_at(&friday(), &cfg("HH:mm", false), &Locale::fixed("en-US")),
+        "Fri 4 Dec 21:42"
+    );
+    assert_eq!(
+        format_at(&friday(), &cfg("H.mm.ss", false), &Locale::fixed("en-GB")),
+        "Fri 4 Dec 21.42.07"
+    );
+}
+
+#[test]
+fn the_names_follow_the_locale() {
+    let s = format_at(&friday(), &cfg("system", false), &Locale::fixed("fr-FR"));
+    assert!(s.starts_with("ven. 4 déc"), "{s}");
+    assert!(s.ends_with("21:42"), "{s}");
+}
+
+#[test]
+fn quoted_text_in_a_picture_is_kept() {
+    assert_eq!(
+        format_at(&friday(), &cfg("HH'h'mm", false), &Locale::fixed("en-GB")),
+        "Fri 4 Dec 21h42"
+    );
+}
+
+#[test]
+fn seconds_in_a_picture_are_found_outside_quotes_only() {
+    assert!(picture_has_seconds("HH:mm:ss"));
+    assert!(picture_has_seconds("h:mm s"));
+    assert!(!picture_has_seconds("HH:mm"));
+    assert!(!picture_has_seconds("HH 'sharp' mm"));
+    assert!(!picture_has_seconds(""));
+    assert!(shows_seconds(&cfg("system", true)) && !shows_seconds(&cfg("system", false)));
+    assert!(shows_seconds(&cfg("HH:mm:ss", false)) && !shows_seconds(&cfg("HH:mm", true)));
+}
+
+#[test]
+fn the_timer_lands_just_after_the_next_boundary() {
+    // 07.250 into the minute: 52.750 s to go.
+    assert_eq!(ms_until_next_tick(7, 250, false), 52_750 + TICK_MARGIN_MS);
+    assert_eq!(ms_until_next_tick(7, 250, true), 750 + TICK_MARGIN_MS);
+    // Right on a boundary the next tick is a whole period away, never 0.
+    assert_eq!(ms_until_next_tick(0, 0, false), 60_000 + TICK_MARGIN_MS);
+    assert_eq!(ms_until_next_tick(59, 999, false), 1 + TICK_MARGIN_MS);
+    // Leap seconds and bad input stay in range.
+    assert_eq!(ms_until_next_tick(60, 1000, false), 1 + TICK_MARGIN_MS);
+    assert!((1..=60_010).contains(&ms_until_next_tick(30, 500, false)));
+}
+
+#[test]
+fn the_text_now_is_not_empty() {
+    assert!(!now_text(
+        &Clock {
+            format: "system".into(),
+            seconds: false
+        },
+        &Locale::user()
+    )
+    .is_empty());
+}
