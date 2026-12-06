@@ -13,13 +13,20 @@
 //!   leaves the registrations alone: [`AppBar::taskbar_created`] keeps them when explorer's window and process are the
 //!   ones the bar registered with, and only the committed strip is dropped so `SETPOS` is sent again.
 //! - Never `ABM_SETAUTOHIDEBAREX` here (S1b hazard).
-//! - All calls are synchronous calls into explorer: skipped while its `Shell_TrayWnd` is hung.
-//! - While the tray host runs in this process, the calls do not go through `SHAppBarMessage` ([`call`]): it looks the taskbar
-//!   up with `FindWindow`, which returns the host's window, and `QUERYPOS`/`SETPOS` hand the data over in shared memory made
-//!   for *that* window's process. Explorer cannot open that memory (for a call from this very process it is not even a
-//!   handle), answers TRUE and does nothing: no strip is reserved. The call is made to explorer's own window instead.
+//! - All calls are synchronous calls into explorer: skipped while its `Shell_TrayWnd` is hung, and bounded by
+//!   [`CALL_TIMEOUT_MS`] (`SHAppBarMessage` waits without limit).
+//! - The calls do not go through `SHAppBarMessage` ([`call`]) as long as explorer's window is found: the message is sent to
+//!   it directly with a timeout. While the tray host runs in this process that is a must, too: `SHAppBarMessage` looks the
+//!   taskbar up with `FindWindow`, which returns the host's window, and `QUERYPOS`/`SETPOS` hand the data over in shared
+//!   memory made for *that* window's process. Explorer cannot open that memory (for a call from this very process it is not
+//!   even a handle), answers TRUE and does nothing: no strip is reserved.
+//! - Explorer's window is looked up once ([`explorer_cache`]), not per call.
+//! - The bar window's own notifications ([`notice`]) go out only for registered bars, and `ABM_WINDOWPOSCHANGED` once after
+//!   the moves stop, not per `SetWindowPos`.
 
+mod explorer_cache;
 mod explorer_call;
+mod notice;
 mod relayout;
 mod work_area;
 
@@ -30,10 +37,7 @@ use dbb_taskbar::os::windows::appbar_wire::SEND_TIMEOUT_MS;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     UI::{
-        Shell::{
-            ABE_BOTTOM, ABE_TOP, ABM_ACTIVATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-            ABM_WINDOWPOSCHANGED, APPBARDATA,
-        },
+        Shell::{ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA},
         WindowsAndMessaging::IsHungAppWindow,
     },
 };
@@ -42,6 +46,7 @@ use crate::bar::{Edge, Rect};
 use crate::msgs::WM_APP_ABN;
 
 pub use explorer_call::call;
+pub use notice::{activate, pos_timer, window_pos_changed, TIMER_POS};
 pub use relayout::{probe_explorer, RelayoutBackoff, RelayoutStep, Stall};
 pub use work_area::check_work_area_reserved;
 
@@ -90,9 +95,14 @@ pub struct ExplorerId {
     pub pid: u32,
 }
 
-/// Explorer's identity now; `None` while it has no taskbar window.
+/// Explorer's identity from a new lookup (`TaskbarCreated`, the relayout ladder); `None` while it has no taskbar window.
 pub fn explorer_id() -> Option<ExplorerId> {
-    crate::tray::host::find_explorer_tray(0).map(|(hwnd, pid)| ExplorerId { hwnd, pid })
+    explorer_cache::refresh()
+}
+
+/// Explorer's identity for the calls of a layout pass: the one found before while its window stands, else a new lookup.
+pub fn cached_explorer_id() -> Option<ExplorerId> {
+    explorer_cache::cached()
 }
 
 /// What a bar does on `TaskbarCreated`.
@@ -169,8 +179,8 @@ pub fn strip_reserved(edge: Edge, strip: Rect, work: Rect) -> bool {
     }
 }
 
-/// How long a call waits for explorer (`SHAppBarMessage` waits without limit; `IsHungAppWindow` is checked before): the
-/// one budget the tray host and the guard use too.
+/// How long a call waits for explorer (`IsHungAppWindow` is checked before): the one budget the tray host and the guard use
+/// too.
 const CALL_TIMEOUT_MS: u32 = SEND_TIMEOUT_MS;
 
 /// Result of [`AppBar::place`].
@@ -242,10 +252,16 @@ fn data(hwnd: HWND, edge: Edge, rc: Rect) -> APPBARDATA {
 /// `IsHungAppWindow` of explorer's primary tray window (a missing window is not hung: explorer is down and the
 /// calls return at once).
 pub fn explorer_hung() -> bool {
+    hung_at(cached_explorer_id())
+}
+
+/// [`explorer_hung`] for the explorer a caller looked up already (one lookup per layout step).
+fn hung_at(explorer: Option<ExplorerId>) -> bool {
     // The window explorer owns, not the topmost of the class (ours, once the tray host runs).
     // SAFETY: `IsHungAppWindow` accepts any handle value and does not wait on the window.
-    dbb_taskbar::os::windows::explorer_primary_taskbar()
-        .is_some_and(|h| unsafe { IsHungAppWindow(HWND(h as *mut std::ffi::c_void)) }.as_bool())
+    explorer.is_some_and(|e| {
+        unsafe { IsHungAppWindow(HWND(e.hwnd as *mut std::ffi::c_void)) }.as_bool()
+    })
 }
 
 impl AppBar {
@@ -265,6 +281,7 @@ impl AppBar {
 
     /// Explorer restarted and forgot the bar: the next [`place`](Self::place) registers again.
     pub fn forget(&mut self) {
+        notice::set_registered(self.hwnd.0 as isize, false);
         self.registered = false;
         self.registered_with = None;
         self.committed = None;
@@ -282,8 +299,7 @@ impl AppBar {
 
     /// `ABM_NEW`. When explorer answers FALSE although its window is there, it may still hold an older registration of this
     /// window: `ABM_REMOVE`, then `ABM_NEW` once more. A refusal is never taken for "registered".
-    fn register(&mut self, monitor: Rect) -> Result<(), Placed> {
-        let explorer = explorer_id();
+    fn register(&mut self, monitor: Rect, explorer: Option<ExplorerId>) -> Result<(), Placed> {
         let mut d = data(self.hwnd, self.edge, monitor);
         let started = Instant::now();
         let mut answer = call(ABM_NEW, &mut d);
@@ -314,6 +330,7 @@ impl AppBar {
         self.registered = true;
         self.registered_with = explorer;
         self.committed = None;
+        notice::set_registered(self.hwnd.0 as isize, true);
         Ok(())
     }
 
@@ -321,12 +338,13 @@ impl AppBar {
     /// cuts, and sends `SETPOS` when the strip is not the committed one. The same call moves a registered bar to
     /// another monitor (S1b approach A).
     pub fn place(&mut self, monitor: Rect, thickness: i32) -> Placed {
-        if let Some(early) = gate(explorer_id().is_some(), explorer_hung()) {
+        let explorer = cached_explorer_id();
+        if let Some(early) = gate(explorer.is_some(), hung_at(explorer)) {
             return early;
         }
         if !self.registered {
             crate::guard::appbar_changing(self.hwnd.0 as isize);
-            if let Err(failed) = self.register(monitor) {
+            if let Err(failed) = self.register(monitor, explorer) {
                 return failed;
             }
         }
@@ -376,6 +394,7 @@ impl AppBar {
             );
             call(ABM_REMOVE, &mut d);
         }
+        notice::set_registered(self.hwnd.0 as isize, false);
         self.registered = false;
         self.committed = None;
     }
@@ -407,33 +426,6 @@ pub fn remove_all_bounded(hwnds: Vec<isize>, wait_ms: u64) -> bool {
         && rx
             .recv_timeout(std::time::Duration::from_millis(wait_ms))
             .is_ok()
-}
-
-/// `ABM_ACTIVATE`, for the bar's `WM_ACTIVATE`.
-pub fn activate(hwnd: HWND) {
-    notify(ABM_ACTIVATE, hwnd);
-}
-
-/// `ABM_WINDOWPOSCHANGED`, for the bar's `WM_WINDOWPOSCHANGED`.
-pub fn window_pos_changed(hwnd: HWND) {
-    notify(ABM_WINDOWPOSCHANGED, hwnd);
-}
-
-fn notify(message: u32, hwnd: HWND) {
-    if explorer_hung() {
-        return;
-    }
-    let mut d = data(
-        hwnd,
-        Edge::Top,
-        Rect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-    );
-    call(message, &mut d);
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 //! adds what only a bar has: the screen edge it reserves, the guard's knowledge of it, the monitor it belongs to.
 //!
 //! Window procedures here never touch the app state (see `msgs`): they forward to explorer (`ABM_ACTIVATE`,
-//! `ABM_WINDOWPOSCHANGED`) or post a message to the app window.
+//! `ABM_WINDOWPOSCHANGED`, both only for a registered bar, the second once after the moves stop; `appbar::notice`) or
+//! post a message to the app window.
 
 use dbb_win::{comp::CompHost, hit_test::Span};
 use windows::{
@@ -12,7 +13,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::WindowsAndMessaging::{
-            DefWindowProcW, WM_ACTIVATE, WM_DPICHANGED, WM_WINDOWPOSCHANGED,
+            DefWindowProcW, WM_ACTIVATE, WM_DPICHANGED, WM_TIMER, WM_WINDOWPOSCHANGED,
         },
     },
 };
@@ -74,10 +75,15 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // SAFETY: forwarding the message this procedure was called with.
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
+        // Arms the one delayed `ABM_WINDOWPOSCHANGED` of a registered bar (none for any other); never a call per move.
         WM_WINDOWPOSCHANGED => {
             appbar::window_pos_changed(hwnd);
             // SAFETY: as above.
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_TIMER if wp.0 == appbar::TIMER_POS => {
+            appbar::pos_timer(hwnd);
+            LRESULT(0)
         }
         // Never activates, paints nothing.
         // SAFETY: forwarding the message this procedure was called with.

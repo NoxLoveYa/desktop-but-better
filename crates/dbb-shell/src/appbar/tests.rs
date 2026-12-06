@@ -1,4 +1,6 @@
-use super::explorer_call::rc_from_words;
+use super::explorer_cache::IdCache;
+use super::explorer_call::{rc_from_words, route, Route};
+use super::notice::{is_registered, pos_notice, set_registered, PosNotice};
 use super::relayout::RELAYOUT_STEPS_MS;
 use super::work_area::WorkAreaCheck;
 use super::*;
@@ -371,6 +373,100 @@ fn a_bar_that_does_not_reserve_is_laid_out_even_when_the_pass_stalled() {
         false
     });
     assert_eq!((calls, free.stalled()), (2, false));
+}
+
+#[test]
+fn the_explorer_id_is_looked_up_once_while_its_window_stands() {
+    let mut cache = IdCache::new();
+    let mut lookups = 0;
+    let explorer = id(0x30a2c, 0x8ef8);
+    for _ in 0..5 {
+        let got = cache.get(
+            |_| true,
+            || {
+                lookups += 1;
+                explorer
+            },
+        );
+        assert_eq!(got, explorer);
+    }
+    assert_eq!(lookups, 1, "four of five calls come from the cache");
+}
+
+#[test]
+fn a_dead_or_replaced_explorer_window_is_looked_up_again() {
+    let old = id(0x30a2c, 0x8ef8);
+    let new = id(0x77, 0x1234);
+    let mut cache = IdCache::new();
+    cache.get(|_| true, || old);
+    // The cached window is gone (explorer restarted): the new lookup is kept.
+    assert_eq!(cache.get(|_| false, || new), new);
+    assert_eq!(
+        cache.get(|e| Some(e) == new, || panic!("the new window stands")),
+        new
+    );
+    // Explorer has no window now: nothing is cached, the next call looks again.
+    assert_eq!(cache.get(|_| false, || None), None);
+    assert_eq!(
+        cache.get(|_| panic!("nothing is cached to check"), || old),
+        old
+    );
+}
+
+#[test]
+fn taskbar_created_looks_explorer_up_again_even_when_the_cached_window_stands() {
+    let mut cache = IdCache::new();
+    cache.get(|_| true, || id(1, 2));
+    assert_eq!(cache.refresh(|| id(3, 4)), id(3, 4));
+    assert_eq!(cache.get(|_| true, || panic!("kept")), id(3, 4));
+}
+
+#[test]
+fn calls_go_straight_to_explorer_and_shapp_bar_message_is_only_the_fallback() {
+    let e = ExplorerId { hwnd: 5, pid: 6 };
+    assert_eq!(
+        route(Some(e), false),
+        Route::Direct(e),
+        "no host: bounded too"
+    );
+    assert_eq!(route(Some(e), true), Route::Direct(e));
+    assert_eq!(route(None, false), Route::Shell, "no window of explorer's");
+    assert_eq!(
+        route(None, true),
+        Route::None,
+        "SHAppBarMessage would find the tray host's window"
+    );
+}
+
+#[test]
+fn only_a_registered_bar_tells_explorer_where_it_moved() {
+    assert_eq!(pos_notice(false), PosNotice::Skip);
+    assert_eq!(pos_notice(true), PosNotice::Later);
+    // The registry follows the registration, by handle.
+    let (a, b) = (0x7a_0001, 0x7a_0002);
+    assert!(!is_registered(a));
+    set_registered(a, true);
+    set_registered(a, true);
+    set_registered(b, true);
+    assert!(is_registered(a) && is_registered(b));
+    set_registered(a, false);
+    assert!(!is_registered(a) && is_registered(b), "one entry per bar");
+    set_registered(a, false);
+    set_registered(b, false);
+    assert!(!is_registered(b));
+}
+
+#[test]
+fn a_bar_that_forgets_or_is_removed_no_longer_notifies() {
+    let hwnd = 0x7b_0001;
+    let mut bar = AppBar::new(HWND(hwnd as *mut _), Edge::Top);
+    set_registered(hwnd, true);
+    bar.registered = true;
+    bar.forget();
+    assert!(!is_registered(hwnd));
+    set_registered(hwnd, true);
+    bar.remove(); // registered is false: no call, the entry still goes
+    assert!(!is_registered(hwnd));
 }
 
 #[test]
