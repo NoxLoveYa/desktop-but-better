@@ -784,6 +784,8 @@ applies the difference. No polling.
 | `dock.unpinned` | `[]` | `[string]` keys of Windows pins the user removed from the dock (the sync does not re-add them) | no |
 | `top_bar.window_title`, `top_bar.notification_icon`, `top_bar.volume`, `top_bar.network`, `top_bar.battery` | true, true, true, true, true | bool | no |
 | `top_bar.tray`, `top_bar.tray_expanded` | false, false | bool (the tray host, 6.5; whether its icons are shown in the bar, toggled by the chevron) | Settings window, Top bar > Items ("Tray icons"); the second only from the chevron |
+| `top_bar.media`, `top_bar.media_artist`, `top_bar.media_cover` | true, true, true | bool (the media item and popover, its artist, its cover; planned, `media-player.md` §7) | Settings window, Top bar > Items ("Media", "Media: artist", "Media: cover") |
+| `top_bar.item_background.media` | false | bool (a glass plate behind the media item; planned) | Settings window, Top bar > Backgrounds ("Media") |
 | `top_bar.background` | false | bool | Settings window, Top bar > Background ("Glass background") |
 | `top_bar.background_opacity` | 70 | 0..100 (percent, whole) | Settings window, Top bar > Background ("Opacity"; usable only while the background is on) |
 | `clock.format`, `clock.seconds` | `"system"`, false | system \| a `GetTimeFormatEx` picture; bool | no |
