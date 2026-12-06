@@ -17,7 +17,10 @@ use windows::{
                 D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_RESOURCE_MISC_SHARED,
                 D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
             },
-            Direct3D12::{ID3D12Device, ID3D12Fence, ID3D12Resource, D3D12_FENCE_FLAG_SHARED},
+            Direct3D12::{
+                ID3D12Device, ID3D12Fence, ID3D12Resource, D3D12_FENCE_FLAG_NONE,
+                D3D12_FENCE_FLAG_SHARED,
+            },
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
@@ -83,7 +86,6 @@ struct Slot {
 struct Writer {
     ctx: ID3D11DeviceContext4,
     fence_a: ID3D11Fence,
-    fence_b: ID3D11Fence,
 }
 
 /// Counters of the ring.
@@ -108,7 +110,7 @@ pub struct RingStats {
     pub failed: u64,
 }
 
-/// Shared textures from the capture device into wgpu's D3D12 device, ordered by two shared fences.
+/// Shared textures from the capture device into wgpu's D3D12 device, ordered by a shared fence (A) and a CPU-checked one (B).
 ///
 /// ```text
 ///   WGC frame (D3D11, capture device)
@@ -123,7 +125,7 @@ pub struct RingStats {
 ///                                           copy_texture_to_texture(slot k -> glass backdrop texture)
 ///                                                                                |
 ///   fence B  <--- Queue::add_signal_fence(B, m): signalled after that submit's lists
-///     '--- ID3D11DeviceContext4::Wait(B, m) before the writer reuses slot k
+///     '--- the writer reads B's completed value on the CPU and reuses slot k only once B >= m
 /// ```
 ///
 /// Shared NT-handle textures and shared fences are the documented cross-API mechanism between
@@ -133,13 +135,20 @@ pub struct RingStats {
 /// of the next `queue.submit`, on the queue wgpu itself submits to). Four slots, not one: the writer
 /// never touches a slot the glass is reading (fence B), and a newer frame replaces an unread one, so
 /// the glass always gets the newest.
+///
+/// The capture device never waits on the GPU for fence B (no `ID3D11DeviceContext4::Wait`): a wait queued on the
+/// shared immediate context would stall every other ring's copies on that context behind the glass queue, and a value
+/// that is never signalled (a read whose submit did not happen) would stall both queues for good. The writer looks at
+/// the value fence B has reached and skips a slot whose read is still to run; with no slot left the frame is dropped
+/// and counted. That lets every source share one capture device (`device_pool`). Fence B is not shared: only the
+/// glass's queue signals it.
 pub struct SharedRing {
     // Field order is drop order. The raw D3D12 fences must be released before `slots`: the slots'
     // wgpu textures can hold the last reference to wgpu's state, whose drop unloads `d3d12.dll`
     // (a fence released after that crashes, e.g. a ring dropped late by a cancelled start worker).
     /// Fence A on the D3D12 side: signalled by D3D11, waited by the glass queue.
     fence_a: ID3D12Fence,
-    /// Fence B on the D3D12 side: signalled by the glass queue, waited by D3D11.
+    /// Fence B on the D3D12 side: signalled by the glass queue, read by the writer on the CPU.
     fence_b: ID3D12Fence,
     /// The size of every slot.
     size: (u32, u32),
@@ -298,7 +307,9 @@ impl SharedRing {
             .map(|i| make_slot(handles, &d3d12, d3d, size, i))
             .collect::<Result<Vec<_>>>()?;
         let (a12, a11) = shared_fence(&d3d12, d3d)?;
-        let (b12, b11) = shared_fence(&d3d12, d3d)?;
+        // SAFETY: a plain call on a live device.
+        let b12: ID3D12Fence =
+            unsafe { d3d12.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(win32("CreateFence"))?;
         let ctx: ID3D11DeviceContext4 = d3d.context.cast().map_err(win32(
             "cast to ID3D11DeviceContext4 (needs Windows 10 1703)",
         ))?;
@@ -306,11 +317,7 @@ impl SharedRing {
             size,
             slots,
             state: Mutex::new(SlotTable::new()),
-            writer: Writer {
-                ctx,
-                fence_a: a11,
-                fence_b: b11,
-            },
+            writer: Writer { ctx, fence_a: a11 },
             fence_a: a12,
             fence_b: b12,
             next_a: AtomicU64::new(0),
@@ -374,7 +381,7 @@ impl SharedRing {
 
     /// Writer (pool thread): copies `src`, the captured frame, into a slot by `ops` and publishes
     /// it as the newest frame. Returns the frame's sequence number and its slot, or `None` when
-    /// the frame was dropped (no free slot, or a D3D11 call failed). `region` is what the frame
+    /// the frame was dropped (no slot whose last read is done, or a D3D11 call failed); it never waits for the GPU. `region` is what the frame
     /// was captured for; the glass reads it back from [`GpuFrame::region`]. `epoch` is the one the writer was made
     /// for ([`epoch`](Self::epoch), [`discard_pending`](Self::discard_pending)): a frame of an older epoch is dropped.
     pub fn write(
@@ -385,16 +392,12 @@ impl SharedRing {
         region: Region,
         epoch: u64,
     ) -> Option<(u64, usize)> {
-        let Grant {
-            slot,
-            wait,
-            replaced,
-        } = self.grant(epoch)?;
+        let Grant { slot, replaced } = self.grant(epoch)?;
         if replaced {
             self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         }
         let ready = self.next_a.fetch_add(1, Ordering::Relaxed) + 1;
-        let ok = self.copy_into_slot(slot, wait, ready, src, ops);
+        let ok = self.copy_into_slot(slot, ready, src, ops);
         let mut table = lock(&self.state);
         if !ok {
             table.abandon(slot);
@@ -417,9 +420,10 @@ impl SharedRing {
 
     /// A slot for a frame of `epoch`; the frame is counted as dropped when there is none.
     fn grant(&self, epoch: u64) -> Option<Grant> {
+        let completed = self.completed_b();
         let mut table = lock(&self.state);
         let granted = if table.is_current(epoch) {
-            table.acquire()
+            table.acquire(completed)
         } else {
             None
         };
@@ -431,12 +435,17 @@ impl SharedRing {
         Some(grant)
     }
 
-    /// Copies `src` into `slot` by `ops` and signals fence A with `ready`, once fence B has reached `wait` (0: no
-    /// wait). False when a D3D11 call failed.
+    /// The value the glass queue has signalled on fence B so far: every read submitted up to it has run. Read before
+    /// the table's lock; the value only grows, so an older one only makes a slot look busy for longer.
+    fn completed_b(&self) -> u64 {
+        // SAFETY: a plain call on a live fence.
+        unsafe { self.fence_b.GetCompletedValue() }
+    }
+
+    /// Copies `src` into `slot` by `ops` and signals fence A with `ready`. False when a D3D11 call failed.
     fn copy_into_slot(
         &self,
         slot: usize,
-        wait: u64,
         ready: u64,
         src: &ID3D11Texture2D,
         ops: &[CopyOp],
@@ -448,27 +457,24 @@ impl SharedRing {
         // itself read a part already written by an earlier op of this same list, and never overlap
         // their destination.
         unsafe {
-            // Do not overwrite what the glass queue may still be reading.
-            let waited = wait == 0 || w.ctx.Wait(&w.fence_b, wait).is_ok();
-            if waited {
-                for op in ops {
-                    let b = D3D11_BOX {
-                        left: op.x0,
-                        top: op.y0,
-                        front: 0,
-                        right: op.x1,
-                        bottom: op.y1,
-                        back: 1,
-                    };
-                    let from: &ID3D11Texture2D = match op.from {
-                        CopySource::Frame => src,
-                        CopySource::Slot => dst,
-                    };
-                    w.ctx
-                        .CopySubresourceRegion(dst, 0, op.dx, op.dy, 0, from, 0, Some(&b));
-                }
+            // The slot is free and fence B has reached its last read (`grant`): nothing the glass reads is overwritten.
+            for op in ops {
+                let b = D3D11_BOX {
+                    left: op.x0,
+                    top: op.y0,
+                    front: 0,
+                    right: op.x1,
+                    bottom: op.y1,
+                    back: 1,
+                };
+                let from: &ID3D11Texture2D = match op.from {
+                    CopySource::Frame => src,
+                    CopySource::Slot => dst,
+                };
+                w.ctx
+                    .CopySubresourceRegion(dst, 0, op.dx, op.dy, 0, from, 0, Some(&b));
             }
-            let signalled = waited && w.ctx.Signal(&w.fence_a, ready).is_ok();
+            let signalled = w.ctx.Signal(&w.fence_a, ready).is_ok();
             // Hand the commands to the GPU now, not at the next implicit flush.
             w.ctx.Flush();
             signalled

@@ -2,15 +2,11 @@
 
 use std::sync::{atomic::Ordering, Arc, Mutex};
 
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Texture2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-};
-
 use super::{frame_fit, Fit, Shared};
 use crate::{
     backdrop::{
         anim::probe::LandingProbe,
-        capture::{lock, D3d, FrameView, LocalRect, Reader},
+        capture::{lock, D3d, FrameView, LocalRect, Reader, RetainedFrame},
         frame::BackdropFrame,
         gate::{
             gate_drops, gateable, remember, skips_probe, ChangeGate, Due, Event, Recheck, Seen,
@@ -57,13 +53,40 @@ pub(super) struct Handler {
     pub(super) d3d: D3d,
     /// What describes the frame kept in `kept_texture` (see [`Handler::hold_skipped`]).
     pub(super) held: Recheck<Held>,
-    /// The copy of the newest frame that was dropped unchecked.
-    pub(super) kept_texture: Option<((u32, u32), ID3D11Texture2D)>,
+    /// The newest frame that was dropped unchecked, still pinned in the capture pool.
+    pub(super) kept: Kept<RetainedFrame>,
     /// Arms the one-shot timer for `held`; `None` when no timer could be made (a frame is then never dropped unchecked).
     pub(super) timer: Option<TimerHandle>,
 }
 
-/// A frame that was dropped unchecked and is kept ([`Recheck`]): the pixels are in `Handler::kept_texture`.
+/// The newest of the things that were dropped unchecked: a newer one releases the older one at once, so a quiet spell
+/// pins at most one buffer of the capture pool.
+pub(super) struct Kept<T>(Option<T>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Kept<T> {
+    /// Keeps `newest`; the one kept before is released.
+    pub(super) fn hold(&mut self, newest: T) {
+        self.0 = Some(newest);
+    }
+
+    /// The kept one, for the check at the end of the quiet spell.
+    pub(super) fn take(&mut self) -> Option<T> {
+        self.0.take()
+    }
+
+    /// Releases the kept one.
+    pub(super) fn release(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// A frame that was dropped unchecked and is kept ([`Recheck`]): the pixels are in `Handler::kept`.
 pub(super) struct Held {
     pub(super) time: i64,
     pub(super) region: Region,
@@ -182,7 +205,7 @@ impl Handler {
                     first,
                     self.tapping(),
                     self.recheck_100ns,
-                ) && self.hold_skipped(d3d, frame, region, epoch)
+                ) && self.hold_skipped(frame, region, epoch)
                 {
                     self.counters.clean.fetch_add(1, Ordering::Relaxed);
                     self.counters
@@ -221,6 +244,7 @@ impl Handler {
             self.counters.clean.fetch_add(1, Ordering::Relaxed);
             self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
             self.quiet = Some((frame.time, region));
+            self.recycle(seen);
             return;
         }
         // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
@@ -228,41 +252,33 @@ impl Handler {
         let before = self.published;
         self.on_frame_gpu(d3d, frame, ring, epoch, region);
         // Only a frame that was published is what the glass shows.
-        self.last_seen = remember(self.published != before, seen, self.last_seen.take());
+        let (keep, spare) = remember(self.published != before, seen, self.last_seen.take());
+        self.last_seen = keep;
+        self.recycle(spare);
     }
 
-    /// Keeps a copy of a frame that is about to be dropped unchecked and arms the timer for the end of the quiet spell.
-    /// `false` when it could not (no timer, no texture): the frame must then be checked like any other.
+    /// Hands a picture that is not needed any more back to the gate, which reuses its texel buffer.
+    fn recycle(&self, seen: Option<Seen>) {
+        if let (Some(seen), Some(gate)) = (seen, &self.gate) {
+            gate.recycle(seen);
+        }
+    }
+
+    /// Keeps a frame that is about to be dropped unchecked and arms the timer for the end of the quiet spell. `false`
+    /// when it could not (no timer, the frame is gone): the frame must then be checked like any other.
     ///
-    /// The frame is copied (`CopyResource`, GPU only, region-sized) and not held: a held `FrameView` pins one of the
-    /// pool's three buffers for up to `recheck_100ns`, and a busy window could then starve the pool (DWM drops frames
-    /// when none is free, and nothing says it sends the latest one when one comes back). The copy costs a few
-    /// microseconds of GPU time per dropped frame and only happens inside a quiet spell.
-    fn hold_skipped(&mut self, d3d: &D3d, frame: &FrameView, region: Region, epoch: u64) -> bool {
+    /// The frame itself is kept ([`FrameView::retain`]), not a copy: a copy would cost a region-sized `CopyResource` for
+    /// every dropped frame (about nine in ten capture frames are). A newer dropped frame replaces it and releases the
+    /// older one at once, so the quiet spell pins at most one buffer of the pool (it has [`super::POOL_BUFFERS`]: one
+    /// more than the handler and DWM need), and the check at its end sees the newest frame's pixels.
+    fn hold_skipped(&mut self, frame: &FrameView, region: Region, epoch: u64) -> bool {
         let (Some(timer), Some((quiet_at, _))) = (self.timer, self.quiet) else {
             return false;
         };
-        if self.kept_texture.as_ref().map(|(size, _)| *size) != Some(frame.size) {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            // SAFETY: `desc` is a live local the call writes into.
-            unsafe { frame.texture.GetDesc(&mut desc) };
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = 0;
-            desc.MiscFlags = 0;
-            let mut texture = None;
-            // SAFETY: a valid description and a live out pointer.
-            if unsafe { d3d.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.is_err() {
-                return false;
-            }
-            let Some(texture) = texture else { return false };
-            self.kept_texture = Some((frame.size, texture));
-        }
-        let Some((_, kept)) = &self.kept_texture else {
+        let Some(retained) = frame.retain() else {
             return false;
         };
-        // SAFETY: both textures are live, on this device, of the same size and format.
-        unsafe { d3d.context.CopyResource(kept, &frame.texture) };
+        self.kept.hold(retained);
         let deadline = quiet_at.saturating_add(self.recheck_100ns);
         let held = Held {
             time: frame.time,
@@ -278,8 +294,8 @@ impl Handler {
 
     /// The kept frame (if any) is stale: forget it and cancel the timer.
     fn drop_held(&mut self) {
-        // The copy is of no use without the frame it belongs to: it does not stay in video memory.
-        self.kept_texture = None;
+        // Its buffer goes back to the pool.
+        self.kept.release();
         if self.held.on_frame() {
             if let Some(timer) = self.timer {
                 timer.disarm();
@@ -303,8 +319,8 @@ impl Handler {
             }
             Due::Check(held) => held,
         };
-        // The kept frame is checked (or found stale) below: either way the copy is not needed afterwards.
-        let kept = self.kept_texture.take();
+        // The kept frame is checked (or found stale) below: held until the check is over, then its buffer goes back.
+        let kept = self.kept.take();
         let (ring, epoch, live) = {
             let t = lock(&self.shared.target);
             (t.ring.clone(), t.epoch, t.live)
@@ -316,17 +332,10 @@ impl Handler {
         else {
             return;
         };
-        let Some((_, texture)) = kept.filter(|(size, _)| *size == held.size) else {
+        let Some(kept) = kept.filter(|k| k.size == held.size) else {
             return;
         };
-        let view = FrameView {
-            texture,
-            size: held.size,
-            content: held.size,
-            time: held.time,
-            dirty_count: None,
-            skipped_before: 0,
-        };
+        let view = FrameView::detached(kept.texture.clone(), held.size, held.time);
         self.quiet = None;
         // The owner dropped what it was shown: the kept frame is published whatever it looks like.
         if self.shared.forget.swap(false, Ordering::Acquire) {

@@ -23,7 +23,10 @@
 //! desktop texels that sit on a quantisation edge flipped by one level all the time and one frame in
 //! five still got through.)
 
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use windows::{
     core::Interface,
@@ -39,20 +42,31 @@ use windows::{
             },
             Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
         },
-        System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+        System::Threading::{
+            CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+        },
     },
 };
 
 use super::{capture::D3d, geometry::Region};
 
+mod recheck;
+
+pub use recheck::{skips_probe, Due, Recheck};
+
 /// The mip the frame is compared at: 1/8 of the region's size in each direction (an 822 x 111 region
 /// gives 103 x 14 texels).
 pub const MIP_LEVEL: u32 = 3;
 
-/// The largest frame (in pixels) that is gated: the gate copies the whole frame into its scratch texture, and a
-/// big glass would pay more for that than a published frame costs. Larger regions are published as the capture
-/// reports them.
-pub const MAX_PIXELS: u64 = 1_000_000;
+/// Frames of up to twice this many pixels are compared at [`MIP_LEVEL`]; a bigger one one level coarser for every factor
+/// of four in its area from there (see [`level_for`]). At 1/8 a pixel of full contrast that changes alone moves its
+/// texel by 4 levels, past the [`TOLERANCE`]; on a frame with many more pixels per window that detail is far finer than
+/// the eye or the glass's blur, and each level halves the texels that are read back and compared.
+pub const DETAIL_PIXELS: u64 = 1_000_000;
+
+/// The largest frame (in pixels) that is gated, a little over 8K UHD: the gate copies the whole frame into its scratch
+/// texture (and a mip chain of a third of that more). Larger regions are published as the capture reports them.
+pub const MAX_PIXELS: u64 = 40_000_000;
 
 /// The longest the capture thread waits for the GPU to finish the reduction of one frame. Past it the frame is
 /// published without the comparison.
@@ -79,6 +93,12 @@ impl Event {
         let _ = unsafe { SetEvent(self.0) };
     }
 
+    /// Clears the event.
+    pub fn reset(&self) {
+        // SAFETY: the handle is live until `Drop`.
+        let _ = unsafe { ResetEvent(self.0) };
+    }
+
     /// Whether the event is signalled now (a manual-reset event stays so).
     pub fn is_set(&self) -> bool {
         // SAFETY: as above; a zero timeout only looks.
@@ -99,11 +119,18 @@ impl Drop for Event {
 /// it is seen.
 pub const TOLERANCE: u8 = 3;
 
-/// The mip level used for a region of `w` x `h`: [`MIP_LEVEL`], fewer when the region is too small
-/// to have that many levels.
+/// The mip level used for a region of `w` x `h`: [`MIP_LEVEL`] up to twice [`DETAIL_PIXELS`], one more for every factor
+/// of four in the area past that (2M, 8M, 32M pixels), fewer when the region is too small to have that many levels.
 pub fn level_for(w: u32, h: u32) -> u32 {
     let smallest = w.min(h).max(1);
-    MIP_LEVEL.min(smallest.ilog2())
+    let area = u64::from(w) * u64::from(h);
+    let mut level = MIP_LEVEL;
+    let mut next = 2 * DETAIL_PIXELS;
+    while area >= next {
+        level += 1;
+        next *= 4;
+    }
+    level.min(smallest.ilog2())
 }
 
 /// Whether a frame of `w` x `h` is small enough for the gate ([`MAX_PIXELS`]).
@@ -130,112 +157,18 @@ pub fn gate_drops(seen: Option<&Seen>, last: Option<&Seen>, first: bool, tap: bo
     !first && !tap && matches!((seen, last), (Some(now), Some(then)) if now.same_picture(then))
 }
 
-/// Whether a frame is dropped without a pixel check: a check said "same pixels" at `quiet.0` (a frame timestamp, 100 ns
-/// units) for `quiet.1`, and `now` is less than `interval` after it. Never for the first frame, while a tap wants every
-/// frame, for another region than the one that was quiet, with no interval (`<= 0`), or when the clock went backwards
-/// (those frames are checked). The first frame at or past the interval is checked again.
-pub fn skips_probe(
-    quiet: Option<(i64, Region)>,
-    now: i64,
-    region: Region,
-    first: bool,
-    tap: bool,
-    interval: i64,
-) -> bool {
-    !first
-        && !tap
-        && interval > 0
-        && matches!(quiet, Some((at, quiet_region)) if quiet_region == region && now >= at && now - at < interval)
-}
-
-/// What to do when the timer of a [`Recheck`] fires.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Due<T> {
-    /// No frame waits (a frame was handled meanwhile, or the call is a stale one).
-    Nothing,
-    /// A frame waits but its time has not come: arm the timer again for this many 100 ns.
-    Wait(i64),
-    /// The frame to handle now, as if checked normally.
-    Check(T),
-}
-
-/// The newest frame that [`skips_probe`] dropped unchecked, kept until the recheck interval is over.
-///
-/// The capture sends frames only when the picture changes. A frame dropped unchecked that is not followed by another
-/// one would otherwise never reach the glass if its picture differs from the published one. So the feed keeps the
-/// newest dropped frame and arms a one-shot timer for the end of the interval ([`on_skip`](Self::on_skip)); when it
-/// fires ([`on_deadline`](Self::on_deadline)) the frame is checked and published like a frame that just arrived. Any
-/// frame that gets checked on its own ([`on_frame`](Self::on_frame)) shows newer pixels and replaces it. Pure: the
-/// feed does the timer and the pixels. `T` is whatever the feed needs to handle the frame later.
-#[derive(Debug)]
-pub struct Recheck<T> {
-    held: Option<(T, i64)>,
-    /// A timer is armed (or its callback is on its way).
-    armed: bool,
-}
-
-impl<T> Default for Recheck<T> {
-    fn default() -> Self {
-        Self {
-            held: None,
-            armed: false,
-        }
-    }
-}
-
-impl<T> Recheck<T> {
-    /// A frame was dropped unchecked at `now`: keep it (an older one is replaced) to be checked at `deadline` (the end
-    /// of the interval, same clock as `now`). Returns the delay in 100 ns to arm the timer for, when no timer is armed.
-    pub fn on_skip(&mut self, frame: T, deadline: i64, now: i64) -> Option<i64> {
-        self.held = Some((frame, deadline));
-        if self.armed {
-            None
-        } else {
-            self.armed = true;
-            Some((deadline - now).max(1))
-        }
-    }
-
-    /// The timer fired at `now`.
-    pub fn on_deadline(&mut self, now: i64) -> Due<T> {
-        match self.held.take() {
-            None => {
-                self.armed = false;
-                Due::Nothing
-            }
-            Some((frame, deadline)) if now >= deadline => {
-                self.armed = false;
-                Due::Check(frame)
-            }
-            Some(held) => {
-                // Fired early, or for a frame that is gone and replaced by a newer one: wait for the right time.
-                let wait = held.1 - now;
-                self.held = Some(held);
-                Due::Wait(wait)
-            }
-        }
-    }
-
-    /// A frame is checked on its own (or the feed restarts): the kept frame is stale. Returns whether a timer is armed
-    /// (the caller disarms it; a callback already on its way finds nothing).
-    pub fn on_frame(&mut self) -> bool {
-        self.held = None;
-        std::mem::take(&mut self.armed)
-    }
-
-    /// A frame is kept.
-    pub fn is_held(&self) -> bool {
-        self.held.is_some()
-    }
-}
-
 /// What the last published picture is after a frame was handled: the frame's own when it was published (what the
-/// glass shows now; unknown, `None`, when it was not reduced), the one before when it was not.
-pub fn remember(published: bool, seen: Option<Seen>, last: Option<Seen>) -> Option<Seen> {
+/// glass shows now; unknown, `None`, when it was not reduced), the one before when it was not. The second is the picture
+/// that is not needed any more, to hand back to the gate ([`ChangeGate::recycle`]).
+pub fn remember(
+    published: bool,
+    seen: Option<Seen>,
+    last: Option<Seen>,
+) -> (Option<Seen>, Option<Seen>) {
     if published {
-        seen
+        (seen, last)
     } else {
-        last
+        (last, seen)
     }
 }
 
@@ -280,13 +213,13 @@ fn probe_box(
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
-/// Packs `h` rows of `w` BGRA texels that are `pitch` bytes apart.
-fn pack(data: &[u8], pitch: usize, w: usize, h: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w * h * 4);
+/// Packs `h` rows of `w` BGRA texels that are `pitch` bytes apart into `out` (cleared first; its allocation is reused).
+fn pack_into(out: &mut Vec<u8>, data: &[u8], pitch: usize, w: usize, h: usize) {
+    out.clear();
+    out.reserve(w * h * 4);
     for row in data.chunks(pitch).take(h) {
         out.extend_from_slice(&row[..(w * 4).min(row.len())]);
     }
-    out
 }
 
 /// The GPU side: a scratch texture with mips, a staging texture for one of them, a fence that says when the
@@ -304,6 +237,9 @@ pub struct ChangeGate {
     done: Event,
     /// The last value signalled on `fence`.
     signalled: Cell<u64>,
+    /// The texel buffer of a [`Seen`] that is not needed any more ([`recycle`](Self::recycle)): the next probe fills it
+    /// instead of allocating one.
+    spare: Cell<Vec<u8>>,
 }
 
 impl ChangeGate {
@@ -380,7 +316,13 @@ impl ChangeGate {
             fence: fence?,
             done,
             signalled: Cell::new(0),
+            spare: Cell::new(Vec::new()),
         })
+    }
+
+    /// Takes back a picture that is not needed any more: its texel buffer serves the next probe.
+    pub fn recycle(&self, seen: Seen) {
+        self.spare.set(seen.texels);
     }
 
     /// The frame size the gate was made for.
@@ -408,6 +350,38 @@ impl ChangeGate {
             return None;
         }
         let (x0, y0, x1, y1) = probe_box(valid, self.size)?;
+        let value = self.submit(d3d, texture, (x0, y0, x1, y1))?;
+        if !self.wait_for(value, stop) {
+            return None;
+        }
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: `mapped` is a live local; the staging texture is unmapped before it is used again. The copy is
+        // complete: the map waits for nothing but the runtime's own bookkeeping of it (`DO_NOT_WAIT` is refused
+        // as "still drawing" for a moment after the fence completed, so it is not used).
+        unsafe {
+            d3d.context
+                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .ok()?;
+        }
+        let (w, h) = (self.mip.0 as usize, self.mip.1 as usize);
+        let pitch = mapped.RowPitch as usize;
+        // SAFETY: the mapped surface is `h` rows of `RowPitch` bytes, valid until `Unmap`.
+        let data = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h) };
+        let mut texels = self.spare.take();
+        pack_into(&mut texels, data, pitch, w, h);
+        // SAFETY: mapped above; `data` is no longer used.
+        unsafe { d3d.context.Unmap(&self.staging, 0) };
+        Some(Seen { region, texels })
+    }
+
+    /// Queues the reduction of the `part` (`x0, y0, x1, y1`) of `texture` and a fence signal behind it, and registers
+    /// the completion event for that value. The value; `None` when the device refuses.
+    fn submit(
+        &self,
+        d3d: &D3d,
+        texture: &ID3D11Texture2D,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+    ) -> Option<u64> {
         let part = D3D11_BOX {
             left: x0,
             top: y0,
@@ -436,33 +410,55 @@ impl ChangeGate {
             self.context.Signal(&self.fence, value).ok()?;
             self.signalled.set(value);
             d3d.context.Flush();
+            // The event is auto reset: one that an earlier value signalled after its probe gave up (a stall past
+            // `GPU_WAIT_MS`) would still be set and make the wait below return at once.
+            self.done.reset();
             self.fence.SetEventOnCompletion(value, self.done.0).ok()?;
         }
-        // The wait holds no lock of the context: the capture runtime and the shared ring use it meanwhile.
-        // SAFETY: both handles are live for the call.
-        let woken = unsafe { WaitForMultipleObjects(&[self.done.0, stop.0], false, GPU_WAIT_MS) };
-        // A stale signal of an earlier value that timed out is told apart by the fence's own count.
-        // SAFETY: a plain call on a live fence.
-        if woken != WAIT_OBJECT_0 || unsafe { self.fence.GetCompletedValue() } < value {
-            return None;
+        Some(value)
+    }
+
+    /// Waits until the GPU has reached `value` on the fence: for at most [`GPU_WAIT_MS`], and not past a set `stop`. The
+    /// wait holds no lock of the context: the capture runtime and the shared ring use it meanwhile.
+    fn wait_for(&self, value: u64, stop: &Event) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(GPU_WAIT_MS));
+        loop {
+            // SAFETY: a plain call on a live fence.
+            if unsafe { self.fence.GetCompletedValue() } >= value {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let ms = u32::try_from(left.as_millis().max(1)).unwrap_or(GPU_WAIT_MS);
+            // SAFETY: both handles are live for the call.
+            let woken = unsafe { WaitForMultipleObjects(&[self.done.0, stop.0], false, ms) };
+            if woken != WAIT_OBJECT_0 {
+                // The stop event, or the time is up.
+                return false;
+            }
+            // The event of this value, or a stale signal of an earlier one: the fence's own count tells.
         }
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: `mapped` is a live local; the staging texture is unmapped before it is used again. The copy is
-        // complete: the map waits for nothing but the runtime's own bookkeeping of it (`DO_NOT_WAIT` is refused
-        // as "still drawing" for a moment after the fence completed, so it is not used).
+    }
+}
+
+impl Drop for ChangeGate {
+    fn drop(&mut self) {
+        // The fence signals the event registered by the last `submit` when the GPU gets there, and the event closes with
+        // the gate: wait for it first (a probe that gave up on a stall or a stop leaves one outstanding), for at most
+        // `GPU_WAIT_MS`.
+        let value = self.signalled.get();
+        // SAFETY: plain calls on a live fence and event.
         unsafe {
-            d3d.context
-                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .ok()?;
+            if self.fence.GetCompletedValue() >= value {
+                return;
+            }
+            self.done.reset();
+            if self.fence.SetEventOnCompletion(value, self.done.0).is_ok() {
+                WaitForSingleObject(self.done.0, GPU_WAIT_MS);
+            }
         }
-        let (w, h) = (self.mip.0 as usize, self.mip.1 as usize);
-        let pitch = mapped.RowPitch as usize;
-        // SAFETY: the mapped surface is `h` rows of `RowPitch` bytes, valid until `Unmap`.
-        let data = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h) };
-        let texels = pack(data, pitch, w, h);
-        // SAFETY: mapped above; `data` is no longer used.
-        unsafe { d3d.context.Unmap(&self.staging, 0) };
-        Some(Seen { region, texels })
     }
 }
 

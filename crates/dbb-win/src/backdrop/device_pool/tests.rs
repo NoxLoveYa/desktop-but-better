@@ -158,3 +158,65 @@ fn the_release_thread_empties_the_pool_ends_and_may_start_again() {
         assert!(lock(&SHARED.state).pool.parked.is_empty());
     }
 }
+
+/// A handle to a fake device `id`.
+#[derive(Clone, Debug)]
+struct Dev {
+    id: u32,
+    removed: bool,
+}
+
+impl Handle for Dev {
+    fn same(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+    fn removed(&self) -> bool {
+        self.removed
+    }
+}
+
+fn dev(id: u32) -> Dev {
+    Dev { id, removed: false }
+}
+
+#[test]
+fn mirrors_of_one_adapter_share_one_device_and_the_last_to_let_go_parks_it() {
+    let mut reg = Registry::new();
+    assert!(reg.lend(A).is_none(), "nothing is made yet");
+    reg.adopt(A, &dev(1));
+    let second = reg.lend(A).expect("the device is lent");
+    let third = reg.lend(A).expect("again");
+    assert_eq!((second.id, third.id), (1, 1));
+    assert!(reg.lend(B).is_none(), "another adapter has its own");
+    assert!(!reg.give_back(&dev(1)), "two mirrors still hold it");
+    assert!(!reg.give_back(&dev(1)));
+    assert!(reg.give_back(&dev(1)), "the last holder parks it");
+    assert!(
+        reg.lend(A).is_none(),
+        "a parked device is not lent by the registry"
+    );
+}
+
+#[test]
+fn a_removed_device_is_not_lent_again_and_a_stranger_is_released() {
+    let mut reg = Registry::new();
+    reg.adopt(
+        A,
+        &Dev {
+            id: 1,
+            removed: true,
+        },
+    );
+    assert!(reg.lend(A).is_none());
+    // The mirror that made another device after the refusal shares that one.
+    reg.adopt(A, &dev(2));
+    assert_eq!(reg.lend(A).map(|d| d.id), Some(2));
+    assert!(
+        reg.give_back(&dev(1)),
+        "the removed device's only holder lets go"
+    );
+    assert!(
+        reg.give_back(&dev(99)),
+        "a device that was never registered is the caller's to park"
+    );
+}
