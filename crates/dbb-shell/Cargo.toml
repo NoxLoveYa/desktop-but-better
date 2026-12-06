@@ -18,3 +18,5 @@ dbb-taskbar = { workspace = true }
 dbb-win = { workspace = true }
 log = { workspace = true }
 windows = { workspace = true }
+# `#[implement]` (the UIA event handlers of `apps::tab_title`) names this crate in its output.
+windows-core = { workspace = true }

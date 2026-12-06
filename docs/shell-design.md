@@ -658,6 +658,40 @@ windows and states out; unit-tested with event scripts.
 | Tray | M3 | 6.5 |
 | Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
 
+#### Tab title of Arc and Dia (2026-12-06)
+
+Chrome, Edge and Firefox put the active tab in their window title; the window title path above shows it and is unchanged.
+Arc and Dia keep the window title at "Arc" / "Dia", so for them (a table by image name, `apps/tab_title/browsers.rs`) the bar
+shows the **active tab title** after the app name, read through UI Automation. Follows `top_bar.window_title`; no setting
+of its own. Spike: `spikes/tab-probe` (owner's PC, Arc, tab switches and navigation driven through Arc's extension).
+
+- **Where:** the `Name` of the shown `Document[RootWebArea]`, under `Pane[Chrome_RenderWidgetHostHWND]` below
+  `Group[webContentsHost]`. Arc marks no tab as selected: `TabItem`/`ListItem` `IsSelected` is never used (a page's own
+  `TabItem` matches). The one `Document` on screen is replaced on every tab switch and cross-site navigation; hidden tabs
+  keep documents in the tree, so the shown one is the not offscreen `Document` with the largest area inside the client rect
+  (`plan::shown_document`).
+- **Signal:** UIA `PropertyChanged(Name)` (Arc's WinUI `TextBlock`/`ScrollViewer`) and `StructureChanged` `ChildAdded`
+  (`WindowlessContentsControlAutomationPeer`) on the window, `TreeScope_Subtree`: both came in every change window and 0
+  times outside it over the idle minutes; idle cost about 0. The handlers only signal the worker.
+- **Thread and timing:** one worker thread (`dbb-tab-title`, COM MTA), started on the first need and parked on a channel; no
+  UIA call on the UI thread. The UI thread sends "watch hwnd" / "stop" (`TabTitles::sync`, on every front change and on a
+  `top_bar.window_title` change); the worker posts `WM_APP_TAB_TITLE` with the changed title (queue of owned strings). The
+  first signal of a burst opens a 60 ms window, then one read (`FindAll(Document)` with a cache request, about 18 ms; the
+  first call on a window about 10 ms); two reads are at least 200 ms apart (a page that renames things all the time costs at
+  most one search per gap). A title is posted only when it changed.
+- **When it runs:** only while a front window of such a browser is on a monitor (the foreground one first); it reads once at
+  the start and removes its handlers (`RemoveAllEventHandlers`) and drops the UIA object when that window loses the front,
+  the setting goes off or the app quits. One window is watched at a time: a second front Arc window on another monitor
+  shows its window title only.
+- **Failure:** no `Document` on screen or a UIA error: the bar shows the app name only, one debug line, no retry until the
+  next signal or front change. Titles are never logged (debug logs show a length).
+- **windows-rs bug:** `windows` 0.62.2's shim of `IUIAutomationPropertyChangedEventHandler`
+  (`Win32/UI/Accessibility/mod.rs`, `HandlePropertyChangedEvent`, about line 14138) takes `newvalue` by value and drops it
+  (`VariantClear`) on UIA's shallow copy: heap corruption (0xC0000374), 4 of 4 spike runs without the workaround.
+  `apps/tab_title/uia.rs` `disown` overwrites the copy with `VT_EMPTY` first; the handler never reads the VARIANT.
+- **Not confirmed live:** Dia's tree (not running in the spike); a front Arc window that is not the foreground one; Arc
+  updates that rename the shell layer.
+
 #### Start position and z-order (spike, 2026-12-05)
 
 Probe: `spikes/start-pos` (`start-pos open [--reserve PX] [--ztest] [--move DY] [--shot PREFIX]`). Windows 11 build 26300,
