@@ -15,6 +15,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, WPARAM},
         Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONULL},
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
@@ -227,8 +228,21 @@ pub fn finish_start() -> bool {
     true
 }
 
-/// Opens the notification centre; returns `true` when it asked for it with `ms-actioncenter:`.
-pub fn open_notification_centre() -> bool {
+/// Opens the notification centre with `ms-actioncenter:`, Win+N when that fails. `ShellExecuteW` can take a long time
+/// (protocol handler lookup, a cold shell), so it runs on a thread of its own, as the launches do (`apps::launch`): the
+/// click never holds the UI thread.
+pub fn open_notification_centre() {
+    let spawned = std::thread::Builder::new()
+        .name("dbb-action-centre".into())
+        .spawn(open_notification_centre_blocking);
+    if let Err(e) = spawned {
+        log::error!("notification centre thread: {e}");
+    }
+}
+
+fn open_notification_centre_blocking() {
+    // SAFETY: balanced with `CoUninitialize` below; an STA is what the shell's handlers expect.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     // SAFETY: plain call with literals.
     let result = unsafe {
         ShellExecuteW(
@@ -240,8 +254,12 @@ pub fn open_notification_centre() -> bool {
             SW_SHOWNORMAL,
         )
     };
+    if com {
+        // SAFETY: pairs with the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
+    }
     if launch_ok(result.0 as isize) {
-        return true;
+        return;
     }
     log::info!(
         "ms-actioncenter: failed ({}): sending Win+N",
@@ -253,7 +271,6 @@ pub fn open_notification_centre() -> bool {
         (VIRTUAL_KEY(b'N' as u16), true),
         (VK_LWIN, true),
     ]);
-    false
 }
 
 /// The keys of the "power user" menu: Win+X.

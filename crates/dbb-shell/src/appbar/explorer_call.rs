@@ -1,4 +1,4 @@
-//! The one explorer call of the app bar module: `SHAppBarMessage`, or the message sent to explorer's own window while the tray host runs here.
+//! The one explorer call of the app bar module: the message sent to explorer's own window with a timeout, `SHAppBarMessage` as the fallback.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -10,7 +10,7 @@ use windows::Win32::{
     },
 };
 
-use super::CALL_TIMEOUT_MS;
+use super::{cached_explorer_id, ExplorerId, CALL_TIMEOUT_MS};
 
 /// Calls that timed out while explorer might still hold their shared block (left alone on purpose).
 static LEAKED_BLOCKS: AtomicU32 = AtomicU32::new(0);
@@ -27,16 +27,38 @@ pub(super) fn rc_from_words(words: Option<&[u32]>) -> Option<RECT> {
     })
 }
 
-/// `SHAppBarMessage`, or, while the tray host runs in this process, the same message sent to explorer's own window (see the
-/// module docs). `0` when explorer has no window, did not answer, or (messages with shared data) the answer could not be
+/// Where a call goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// The message is sent to explorer's own window, bounded by [`CALL_TIMEOUT_MS`].
+    Direct(ExplorerId),
+    /// `SHAppBarMessage`: explorer has no window we know and no host of ours can be the one `FindWindow` finds.
+    Shell,
+    /// No call: explorer has no window, and `SHAppBarMessage` would find the tray host's own.
+    None,
+}
+
+/// The route of a call: direct whenever explorer's window is known; `SHAppBarMessage` only as the fallback when it is not,
+/// and never while the tray host runs (it would find the host's window).
+pub(super) fn route(explorer: Option<ExplorerId>, host_runs: bool) -> Route {
+    match explorer {
+        Some(id) => Route::Direct(id),
+        None if host_runs => Route::None,
+        None => Route::Shell,
+    }
+}
+
+/// The message sent to explorer's own window with a timeout (see the module docs), `SHAppBarMessage` only when explorer has no
+/// window we know. `0` when explorer has no window, did not answer, or (messages with shared data) the answer could not be
 /// read back.
 pub fn call(message: u32, d: &mut APPBARDATA) -> usize {
-    if !crate::tray::direct_app_bars() {
-        // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
-        return unsafe { SHAppBarMessage(message, d) };
-    }
-    let Some((explorer, pid)) = crate::tray::host::find_explorer_tray(0) else {
-        return 0;
+    let (explorer, pid) = match route(cached_explorer_id(), crate::tray::direct_app_bars()) {
+        Route::Direct(id) => (id.hwnd, id.pid),
+        Route::Shell => {
+            // SAFETY: `d` is a live local with `cbSize` and `hWnd` set, as the callers make it.
+            return unsafe { SHAppBarMessage(message, d) };
+        }
+        Route::None => return 0,
     };
     let mut shared = HANDLE::default();
     if has_shared_data(message) {
