@@ -51,10 +51,23 @@ fn each_built_in_lists_only_preset_keys_and_keeps_every_one_the_settings_know() 
 }
 
 #[test]
-fn default_is_empty_and_the_others_differ_from_it() {
+fn default_is_the_release_defaults_and_the_others_differ_from_the_code_defaults() {
     let defaults = leaves(&Settings::default());
+    let release = leaves(&crate::release_defaults());
     let default = &all()[0];
-    assert_eq!(leaves(default.settings()), defaults);
+    assert_eq!(default.name, "Default");
+    // Every preset key is the release value; every other key stays at the code default.
+    for (key, value) in leaves(default.settings()) {
+        let source = if is_preset_key(&key) {
+            &release
+        } else {
+            &defaults
+        };
+        let want = &source.iter().find(|(k, _)| *k == key).unwrap().1;
+        assert!(same(&value, want), "{key} is {value}, not {want}");
+    }
+    assert_ne!(leaves(default.settings()), defaults);
+    assert!(default.settings().dock.start_button && default.settings().top_bar.background);
     let minimal = &all()[2];
     assert_ne!(leaves(minimal.settings()), defaults);
     assert!(!minimal.settings().top_bar.window_title);

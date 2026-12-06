@@ -12,11 +12,13 @@ mod accent;
 mod choices;
 mod json;
 pub mod preset;
+mod release;
 mod store;
 
 pub use accent::AccentColor;
 pub use choices::*;
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
+pub use release::{load_or_seed, release_defaults, seed_first_run, RELEASE_DEFAULTS_JSON};
 pub use store::{
     atomic_write, load, reload, remove_stale_temp_files, settings_dir, settings_path, update,
     update_keys, Error,
@@ -137,7 +139,7 @@ pub struct TopBar {
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
     /// Shown only on a machine that has a battery.
     pub battery: bool,
-    /// dbb hosts the notification area (experimental, off by default): apps' tray icons sit in the right group behind a
+    /// dbb hosts the notification area (off in the code defaults, on in the release defaults): apps' tray icons sit in the right group behind a
     /// chevron (and in a glass popover when they do not all fit). Needs the shell process to own a window of class
     /// `Shell_TrayWnd` (`docs/shell-design.md` 6.5).
     pub tray: bool,

@@ -140,8 +140,10 @@ pub fn indicator_accent(
     (d.indicator_color == IndicatorColor::Accent && !hc).then_some(accent)
 }
 
-/// The Start item's Windows glyph is this percentage of the item's icon square, centred in it.
-const START_GLYPH_PCT: u32 = 80;
+/// The Start item's Windows glyph square is this percentage of the item's icon square, centred in it. The glyph's ink
+/// spans 3 to 21 of its 24-unit grid (75 %), so 116 % puts the ink at 87 % of the tile, the share a typical app icon
+/// fills with its own padding. The transparent margin of the square reaches past the tile; it draws nothing there.
+const START_GLYPH_PCT: u32 = 116;
 
 /// The square the Windows glyph of the Start item fills inside its icon-sized tile at `r`.
 pub fn start_glyph_rect(r: RectF) -> RectF {

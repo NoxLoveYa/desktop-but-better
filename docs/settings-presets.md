@@ -127,7 +127,7 @@ Rule by key prefix (the code uses an explicit list, see below):
 | Included | Excluded, and why |
 |---|---|
 | `glass.*` | `glass.mode`: depends on this PC's GPU and capture support; refraction costs GPU time |
-| `top_bar.*` | `top_bar.enabled` (a pasted preset could hide the bar that opens the settings), `top_bar.tray` (takes over the system tray; experimental), `top_bar.tray_expanded` (state set by the chevron) |
+| `top_bar.*` | `top_bar.enabled` (a pasted preset could hide the bar that opens the settings), `top_bar.tray` (takes over the system tray), `top_bar.tray_expanded` (state set by the chevron) |
 | `dock.*` | `dock.enabled` (as `top_bar.enabled`), `dock.monitor` (monitor setup), `dock.pinned` (paths and command lines of programs), `dock.pins_imported`, `dock.windows_pins`, `dock.unpinned` (records of this PC) |
 | `clock.*`, `motion.*`, `accent.*` | |
 | | `monitors` (monitor setup), `start_at_signin` (registry, owned by the guard), `version`, the legacy `ui.*`, and any key this version does not know |
@@ -244,7 +244,7 @@ They are read-only, always listed first, and defined in code as JSON in the form
 
 | Name | Settings (every other preset key at its default) |
 |---|---|
-| Default | none (resets the look) |
+| Default | the preset keys of the release defaults (`shell-design.md` 7.3; resets the look) |
 | Clear glass | `glass.appearance` 0, `glass.blur` 0.5, `glass.edge_dark` 0.35, `glass.refraction` 1.3, `top_bar.background` true, `top_bar.background_opacity` 40, `dock.indicator_style` `dot` |
 | Minimal | `glass.appearance` 0.75, `glass.edge_dark` 0.2, `top_bar.window_title` false, `clock.date_format` `none`, `dock.hover_effect` `none`, `dock.label` false, `dock.bounce` false, `dock.indicator_style` `dot` |
 

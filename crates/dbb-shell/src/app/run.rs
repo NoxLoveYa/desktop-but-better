@@ -204,6 +204,10 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     let host = make_host(hwnd)?;
     let guard = connect_guard(mode);
     let system = watch_system();
+    // The first start writes the default settings file; it comes first so the pin sync adds to it instead of making it.
+    if let Some(path) = dbb_config::settings_path() {
+        dbb_config::seed_first_run(&path);
+    }
     // Every start: `dock.pinned` is synced with the Windows taskbar pins (`actions::pin_sync`), before the settings load.
     let _ = crate::trace::timed("sync_pins", crate::actions::sync_pins);
     let run_secs = dev.run_secs;

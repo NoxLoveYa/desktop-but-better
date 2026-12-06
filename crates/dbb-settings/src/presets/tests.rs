@@ -134,7 +134,8 @@ fn summaries_count_the_changes_from_default() {
 #[test]
 fn in_use_follows_the_settings() {
     let scratch = Scratch::new();
-    let mut state = state_with_files(&scratch, &Settings::default());
+    let release = dbb_config::release_defaults();
+    let mut state = state_with_files(&scratch, &release);
     let in_use = |state: &PresetsState| -> Vec<String> {
         state
             .entries()
@@ -143,7 +144,16 @@ fn in_use_follows_the_settings() {
             .map(|e| e.name.clone())
             .collect()
     };
-    assert_eq!(in_use(&state), ["Default"]);
+    assert_eq!(
+        in_use(&state),
+        ["Default"],
+        "Default is the release defaults"
+    );
+    state.sync(&Settings::default());
+    assert!(
+        in_use(&state).is_empty(),
+        "the code defaults are not the Default preset"
+    );
     let now = preset::apply(&Settings::default(), &clear_glass());
     state.sync(&now);
     assert_eq!(in_use(&state), ["Clear glass"]);
