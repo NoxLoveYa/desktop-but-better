@@ -245,7 +245,20 @@ The order, and why:
    (unknown pid, `launch::allow_foreground`).
 4. **Foreground** `SetForegroundWindow(target)` from the UI thread, in the turn of the user's input, checked with
    `GetForegroundWindow` (equal to the target or its root). Refused and `attach` (the input is still the last one,
-   neither window hung): the existing `glass_window::raise_foreground` attach fallback, unchanged.
+   neither window hung): the `glass_window::raise_foreground` attach fallback: the thread of the foreground window
+   first, then the **target's**. When the foreground window is a **fullscreen app**
+   (`fullscreen::is_fullscreen_app`, the bars' rule), its thread is never joined: only the target's (§3.3, "Games and
+   anti-cheat"). Every caller gets this (dock click, window list, menu rows, switcher).
+4b. **Last resort, no foreground** (`apps::focus::zorder`, `Way::Raised`). The order is: the plain call, the attach
+   to the target's thread, the one retry (callers that ask for it: dock click, switcher), then, when all of them were
+   refused and the input that entitles us is still the last one, the window is brought to the top of the z-order
+   **without activating it**: a minimised window first gets `ShowWindowAsync(SW_SHOWNOACTIVATE)`, then
+   `SetWindowPos(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)`
+   (`HWND_TOPMOST` for a window that already is topmost, so a normal window never becomes topmost). It shows on its own
+   monitor above the other normal windows there, the keyboard stays where it was, and nothing in it can minimise or
+   deactivate the game. A caller without the retry gets it right after the refused attach; one with the retry gets it
+   from the retry. The `SW_RESTORE` of step 5 is not sent then (it activates) when the raise happens in the first
+   call. The log names it: `Raised` and `z-order raise without activation (...)`.
 5. **Restore** a minimised window with `ShowWindowAsync(root, SW_RESTORE)` **after** step 4. Its activation then runs in
    a thread that owns the foreground (or was granted it), so it completes in one step; `SW_RESTORE` puts a window that
    was maximised before it was minimised back to maximised. Never `SW_RESTORE` on a window that is not minimised (it
@@ -284,7 +297,7 @@ window [U], so the animation goes to the bottom edge roughly under the dock. Acc
 | UWP | The `ApplicationFrameWindow` is the tracked window; grant both processes (§2.5 step 3). A suspended app's frame that is cloaked is not tracked. |
 | Hung window | No attach (as today); the plain call and the async restore never wait. DWM's ghost window stands in. |
 | Elevated window | `SetForegroundWindow` works across integrity levels [U]; `ShowWindowAsync` and `WM_CLOSE` to it may be refused by UIPI [U]. A refused call is logged; nothing retries. |
-| Full screen game in front, click on another monitor's dock | Normal activation: the user asked for it (the game minimises if it is exclusive fullscreen, as with the taskbar). |
+| Full screen game in front, click on another monitor's dock | Plain `SetForegroundWindow` first: the user asked for it (an exclusive-fullscreen game may minimise, as with the taskbar). The game's thread is never joined (§3.3). When the foreground is still refused (the game holds it), the window comes to the top of its own monitor without activation (§2.5 step 4b): our code never minimises the game. A click on the game's own monitor's dock is a normal activation. |
 
 ### 2.7 Model change
 
@@ -432,7 +445,9 @@ in our thread. Push-to-talk and hot-key tools use the same mechanism, and we kno
 cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
 **uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, and
 Alt+Tab out of the game is Windows' own. Turning `in_fullscreen` on keeps the hook; the label says it is not
-recommended with anti-cheat games.
+recommended with anti-cheat games. Likewise the raise (§2.5) **never attaches to a fullscreen app's thread**
+(`AttachThreadInput` with the foreground thread): a kernel anti-cheat may read that as tampering. Joining the target's
+own thread stays allowed; when the foreground is refused, the window is only put on top without activation (§2.5 step 4b).
 
 ### 3.4 The overlay (`switcher::overlay`)
 

@@ -7,7 +7,8 @@
 //! 1. the plain `SetForegroundWindow`, made at once;
 //! 2. when it is refused, join the input state of another thread for the length of one call (`AttachThreadInput`): the
 //!    thread of the foreground window when another program is in front, then the thread of the **target** (the only
-//!    thread left to join when our own window is in front: its own thread is the one that is refused);
+//!    thread left to join when our own window is in front: its own thread is the one that is refused). The thread of a
+//!    **fullscreen app** is never joined (a kernel anti-cheat may read it as tampering): only the target's is;
 //! 3. every step is checked with `GetForegroundWindow`, because `SetForegroundWindow` reports success for some refusals.
 //!
 //! Never `SwitchToThisWindow`, never synthetic input, never an attach to a hung thread.
@@ -31,6 +32,10 @@ pub enum Way {
     Attached,
     /// It needed our thread to share the input state of the target's own thread (our window was in front).
     AttachedTarget,
+    /// The foreground was refused to the end, so the window was only brought to the top of the z-order without being
+    /// activated (`apps::focus::zorder`): it shows on its monitor, the keyboard stays where it was. Never set by
+    /// `acquire`.
+    Raised,
     /// Nothing worked: the keyboard will not reach the window.
     Failed,
 }
@@ -48,6 +53,8 @@ pub struct Threads {
     pub front: u32,
     /// `IsHungAppWindow` of the foreground window.
     pub front_hung: bool,
+    /// The foreground window is a fullscreen app (`fullscreen::is_fullscreen_app`).
+    pub front_fullscreen: bool,
     /// The thread of the window to raise.
     pub target: u32,
     pub target_hung: bool,
@@ -64,13 +71,14 @@ pub enum Join {
 
 /// What a refused plain raise tries next, in order, none when the target is hung (the raise would wait on its thread).
 /// Another program in front: its thread first, then the target's. Our own window (or none) in front: the target's thread.
+/// A fullscreen app in front is never joined, whoever calls: the target's thread is all that is left.
 pub fn attach_plan(t: &Threads) -> Vec<Join> {
     let mut plan = Vec::with_capacity(2);
     if t.target_hung {
         return plan;
     }
     // A hung foreground window never reads its input queue: attaching to its thread would stall ours with it.
-    let front = needs_attach(t.front, t.ours) && !t.front_hung;
+    let front = needs_attach(t.front, t.ours) && !t.front_hung && !t.front_fullscreen;
     if front {
         plan.push(Join::Front(t.front));
     }
@@ -186,6 +194,8 @@ pub struct Raise {
     pub attempts: Vec<(Join, Outcome)>,
     /// The attach fallback was not allowed (the input that entitles us is no longer the last one).
     pub attach_denied: bool,
+    /// The foreground was a fullscreen app when the plain call was refused: its thread was not joined.
+    pub front_fullscreen: bool,
     /// The foreground after the last call.
     pub after: Front,
 }
@@ -203,6 +213,9 @@ impl Raise {
         let mut s = format!("front before {}; {plain}", self.before.describe());
         if self.attach_denied {
             s.push_str("; attach not allowed (other input since)");
+        }
+        if self.front_fullscreen {
+            s.push_str("; front is a fullscreen app: its thread is not joined");
         }
         for (join, outcome) in &self.attempts {
             let what = match join {
@@ -279,6 +292,7 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
         menu: None,
         attempts: Vec::new(),
         attach_denied: false,
+        front_fullscreen: false,
         after: before,
     };
     if taken {
@@ -293,10 +307,13 @@ pub(super) fn acquire(h: HWND, attach: bool) -> Raise {
     } else {
         // SAFETY: a plain call.
         let ours = unsafe { GetCurrentThreadId() };
+        // Read only now that the plain call was refused: a raise that works pays nothing for it.
+        raise.front_fullscreen = !before.ours && crate::fullscreen::is_fullscreen_app(before.hwnd);
         let plan = attach_plan(&Threads {
             ours,
             front: before.thread,
             front_hung: hung(HWND(before.hwnd as *mut _)),
+            front_fullscreen: raise.front_fullscreen,
             target: thread_of(h),
             target_hung: hung(h),
         });

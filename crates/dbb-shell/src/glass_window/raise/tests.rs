@@ -5,6 +5,7 @@ fn threads(ours: u32, front: u32, target: u32) -> Threads {
         ours,
         front,
         front_hung: false,
+        front_fullscreen: false,
         target,
         target_hung: false,
     }
@@ -36,6 +37,32 @@ fn with_another_program_in_front_the_raise_joins_its_thread_first_then_the_targe
     );
     // The target's own thread is the one in front: one join covers both.
     assert_eq!(attach_plan(&threads(3, 9, 9)), [Join::Front(9)]);
+}
+
+#[test]
+fn a_fullscreen_app_in_front_is_never_joined_only_the_target() {
+    let mut t = threads(3, 7, 9);
+    t.front_fullscreen = true;
+    assert_eq!(attach_plan(&t), [Join::Target(9)]);
+    // The target is the fullscreen app itself: nothing to join at all.
+    let mut same = threads(3, 9, 9);
+    same.front_fullscreen = true;
+    assert!(attach_plan(&same).is_empty());
+    // Not fullscreen: the front thread is joined first, as before.
+    assert_eq!(
+        attach_plan(&threads(3, 7, 9)),
+        [Join::Front(7), Join::Target(9)]
+    );
+}
+
+#[test]
+fn a_fullscreen_app_in_front_never_gets_a_front_join_even_with_a_hung_or_our_own_target() {
+    let mut t = threads(3, 7, 3);
+    t.front_fullscreen = true;
+    assert!(attach_plan(&t).is_empty());
+    t.target = 9;
+    t.target_hung = true;
+    assert!(attach_plan(&t).is_empty());
 }
 
 #[test]
@@ -82,9 +109,11 @@ fn the_description_names_every_step() {
         }),
         attempts: vec![(Join::Target(9), Outcome::Taken)],
         attach_denied: false,
+        front_fullscreen: true,
         after: Front::default(),
     };
     let s = raise.describe();
+    assert!(s.contains("front is a fullscreen app: its thread is not joined"));
     assert!(s.contains("0x10 pid 42 (ours)"), "{s}");
     assert!(s.contains("plain refused (error 5"), "{s}");
     assert!(s.contains("IN MENU MODE"), "{s}");
