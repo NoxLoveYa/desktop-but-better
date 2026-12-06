@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,10 +23,13 @@ struct Sink {
 
 struct Logger {
     sink: Mutex<Option<Sink>>,
+    /// This process may rotate the file (see [`should_rotate`]).
+    rotates: AtomicBool,
 }
 
 static LOGGER: Logger = Logger {
     sink: Mutex::new(None),
+    rotates: AtomicBool::new(false),
 };
 
 /// `%LOCALAPPDATA%\desktop-but-better\logs\dbb.log`, or `None` when `LOCALAPPDATA` is not set.
@@ -61,6 +65,12 @@ fn rotate(sink: &mut Sink) -> std::io::Result<()> {
     fs::rename(&sink.path, old)?;
     *sink = open(&sink.path.clone())?;
     Ok(())
+}
+
+/// Only the guard process rotates: the short-lived `dbb --quit`, `--restore`, `--watchdog` and `--autostart` processes
+/// only append, or they would rename the file the guard still has open and the guard would go on writing to `dbb.log.old`.
+fn should_rotate(written: u64, rotates: bool) -> bool {
+    rotates && written >= MAX_BYTES
 }
 
 /// Level from the `DBB_LOG` value; unknown or missing means `info`.
@@ -113,7 +123,9 @@ impl Log for Logger {
         eprint!("{line}");
         let Some(mut guard) = self.lock() else { return };
         let Some(sink) = guard.as_mut() else { return };
-        if sink.written >= MAX_BYTES && rotate(sink).is_err() {
+        if should_rotate(sink.written, self.rotates.load(Ordering::Relaxed))
+            && rotate(sink).is_err()
+        {
             // Cannot rotate: keep appending rather than lose lines.
             sink.written = 0;
         }
@@ -147,8 +159,9 @@ impl Logger {
 }
 
 /// Install the logger. A log file that cannot be opened is not fatal: logging then goes to stderr in debug builds
-/// and nowhere in release builds.
-pub fn init() {
+/// and nowhere in release builds. `rotates`: this is the guard process, the only one that renames a full log.
+pub fn init(rotates: bool) {
+    LOGGER.rotates.store(rotates, Ordering::Relaxed);
     if let Some(path) = log_path() {
         if let Ok(sink) = open(&path) {
             if let Ok(mut guard) = LOGGER.sink.lock() {

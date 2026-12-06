@@ -55,15 +55,15 @@ fn a_retired_guard_retries_an_incomplete_restore_on_explorer_events_only() {
 }
 
 #[test]
-fn quit_on_a_retired_guard_checks_the_state_file_first() {
-    assert!(
-        restore_is_retry(true),
-        "dbb --quit after an incomplete restore must not overwrite a newer choice"
-    );
-    assert!(
-        !restore_is_retry(false),
-        "the first restore is unconditional"
-    );
+fn stop_asks_a_ui_that_is_not_leaving_and_waits_only_when_it_could_ask() {
+    // Already leaving (DBB_QUIT_ALL): its grace, no second request.
+    assert_eq!(stop_grace_ms(500, || panic!("no request")), 500);
+    // `dbb --quit`, Ctrl+C, logoff: asked, then the quit grace.
+    assert_eq!(stop_grace_ms(0, || true), QUIT_GRACE_MS);
+    // No window to ask (still starting): terminated at once.
+    assert_eq!(stop_grace_ms(0, || false), 0);
+    // The grace, the 1 s kill wait and the 0.5 s bar removal stay inside the console handler's wait.
+    const { assert!(QUIT_GRACE_MS + 1000 + 500 < crate::guarantees::CONSOLE_RESTORE_WAIT_MS) };
 }
 
 #[test]

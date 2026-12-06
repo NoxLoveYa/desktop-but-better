@@ -11,6 +11,7 @@ use crate::os::Shell;
 use crate::policy::{AutohideTracker, BackoffEntry, Policy, ReassertTimer};
 use crate::state::{self, StateFile};
 use crate::Result;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// Where the state file lives (6.1). A trait so tests can watch the order of writes against the shell calls.
@@ -65,9 +66,18 @@ impl StateStore for FileStore {
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, state::serialize(s))?;
-        // MoveFileExW with MOVEFILE_REPLACE_EXISTING on Windows (6.1).
-        std::fs::rename(&tmp, &self.path)?;
+        let written = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(state::serialize(s).as_bytes())?;
+            f.sync_all()?; // on disk before the rename: a crash never leaves a renamed empty file
+            drop(f);
+            // MoveFileExW with MOVEFILE_REPLACE_EXISTING on Windows (6.1).
+            std::fs::rename(&tmp, &self.path)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 

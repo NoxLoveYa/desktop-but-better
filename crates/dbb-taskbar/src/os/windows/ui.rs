@@ -4,7 +4,7 @@
 
 use super::wnd;
 use crate::events::WM_APP_UI_HANG_RESULT;
-use crate::supervise::{HANG_CHECK_TIMEOUT_MS, HOTKEY_ID, SHELL_EXE};
+use crate::supervise::{HANG_CHECK_TIMEOUT_MS, HOTKEY_ID, SHELL_EXE, SHELL_WINDOW_CLASS};
 use crate::Result;
 use ::windows::core::{w, BOOL};
 use ::windows::Win32::Foundation::{
@@ -17,7 +17,7 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
 use ::windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW,
-    SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL,
+    SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_CLOSE, WM_NULL,
 };
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
@@ -77,6 +77,12 @@ impl UiChild {
         }
     }
 
+    /// Asks the UI to leave on its own: `WM_CLOSE` to its hidden main window (the shell's quit path: bars take their
+    /// reservations back, the tray host is told, the process exits 0). `false` when no such window exists (yet).
+    pub fn request_close(&self) -> bool {
+        post_close_to_ui(self.pid())
+    }
+
     /// Waits up to `ms` for the process to end, polling nothing: one kernel wait on its handle.
     pub fn wait_exit(&mut self, ms: u32) -> bool {
         if ms == 0 {
@@ -86,6 +92,31 @@ impl UiChild {
         let r = unsafe { WaitForSingleObject(self.handle(), ms) };
         r == WAIT_OBJECT_0
     }
+}
+
+/// Posts `WM_CLOSE` to the top-level window of class [`SHELL_WINDOW_CLASS`] that belongs to process `pid`. Only that
+/// one window: the UI's other windows (the tray host forwards a `WM_CLOSE` to explorer) must never get it.
+fn post_close_to_ui(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        posted: bool,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the address of the `Search` the caller keeps alive during the synchronous enumeration.
+        let search = unsafe { &mut *(lp.0 as *mut Search) };
+        let raw = wnd::raw(h);
+        if wnd::pid_tid(raw).0 == search.pid && wnd::class_name(raw) == SHELL_WINDOW_CLASS {
+            // SAFETY: a post to a window that may vanish; that fails harmlessly.
+            search.posted =
+                unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search { pid, posted: false };
+    // SAFETY: `search` outlives the call, which is synchronous; the callback only touches it.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize)) };
+    search.posted
 }
 
 /// `ABM_REMOVE` for each HWND (3.4 step 1). Explorer accepts dead handles and removes the reservation of a live handle

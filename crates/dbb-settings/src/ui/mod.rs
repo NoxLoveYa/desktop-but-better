@@ -49,12 +49,14 @@ pub enum Action {
     ResizeWindow(Edge),
     Select(Page),
     /// A control changed a key. `urgent`: write at once (a toggle or a choice); otherwise a slider that is still
-    /// moving, written at most every few tens of milliseconds.
+    /// moving, written at most every 250 ms (and at once on [`Action::WriteNow`]).
     Change {
         key: &'static str,
         value: Value,
         urgent: bool,
     },
+    /// A slider was let go: write what is queued now.
+    WriteNow,
     /// The pinned apps as they should be now (removed, moved).
     SetPins(Vec<Pin>),
     AddPin,

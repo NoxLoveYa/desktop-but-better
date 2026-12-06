@@ -4,6 +4,9 @@ use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use winit::event_loop::EventLoopProxy;
+
+use crate::app::UserEvent;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -30,19 +33,75 @@ pub fn dbb_exe() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// Runs `dbb.exe` with `args`, without a console window, and waits for it. `Err` is a sentence for the status line.
-pub fn run_dbb(args: &[&str]) -> Result<(), String> {
-    let exe = dbb_exe().ok_or("dbb.exe was not found next to dbb-settings.exe")?;
-    let status = Command::new(&exe)
-        .args(args)
+/// Exit code of `dbb --restore` when a guard runs and owns the state (`EXIT_INSTANCE_RUNNING` in `crates/dbb`).
+const EXIT_INSTANCE_RUNNING: i32 = 3;
+
+/// A job for `dbb.exe`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbbJob {
+    /// `dbb --restore`: give the Windows taskbar back.
+    Restore,
+    /// `dbb --autostart on|off`.
+    Autostart(bool),
+}
+
+impl DbbJob {
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            DbbJob::Restore => &["--restore"],
+            DbbJob::Autostart(true) => &["--autostart", "on"],
+            DbbJob::Autostart(false) => &["--autostart", "off"],
+        }
+    }
+}
+
+/// How a run of `dbb.exe` ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DbbOutcome {
+    Done,
+    /// `--restore` found a running guard: it owns the taskbar, nothing was touched.
+    InstanceRunning,
+    /// A sentence for the status line.
+    Failed(String),
+}
+
+/// The outcome of a finished `dbb.exe`: its exit code (`None` when a signal ended it) read for `job`.
+fn outcome_of(job: DbbJob, code: Option<i32>) -> DbbOutcome {
+    match (job, code) {
+        (_, Some(0)) => DbbOutcome::Done,
+        (DbbJob::Restore, Some(EXIT_INSTANCE_RUNNING)) => DbbOutcome::InstanceRunning,
+        (job, code) => {
+            let code = code.map_or("no exit code".to_owned(), |c| format!("exit code {c}"));
+            DbbOutcome::Failed(format!("dbb {} failed ({code})", job.args().join(" ")))
+        }
+    }
+}
+
+/// Runs `dbb.exe` for `job`, without a console window, and waits for it. Blocks: call it from a worker.
+fn run_dbb(job: DbbJob) -> DbbOutcome {
+    let Some(exe) = dbb_exe() else {
+        return DbbOutcome::Failed("dbb.exe was not found next to dbb-settings.exe".into());
+    };
+    match Command::new(&exe)
+        .args(job.args())
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .map_err(|e| format!("could not start dbb.exe: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("dbb {} failed ({status})", args.join(" ")))
+    {
+        Ok(status) => outcome_of(job, status.code()),
+        Err(e) => DbbOutcome::Failed(format!("could not start dbb.exe: {e}")),
     }
+}
+
+/// Starts `dbb.exe` for `job` on a worker thread and sends [`UserEvent::Dbb`] when it ends: the window never waits for
+/// a process (`dbb --restore` may wait up to 30 s for explorer). `Err` when the thread could not start.
+pub fn spawn_dbb(job: DbbJob, proxy: EventLoopProxy<UserEvent>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("dbb-run".into())
+        .spawn(move || {
+            let outcome = run_dbb(job);
+            let _ = proxy.send_event(UserEvent::Dbb(job, outcome));
+        })
+        .map(|_| ())
 }
 
 /// Opens a file in its default program or a folder in Explorer.
@@ -112,3 +171,6 @@ pub fn find_credits() -> Option<PathBuf> {
         .map(|d| d.join("CREDITS.md"))
         .find(|p| p.is_file())
 }
+
+#[cfg(test)]
+mod tests;

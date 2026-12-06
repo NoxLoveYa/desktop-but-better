@@ -31,7 +31,11 @@ impl Running {
         secondary: bool,
     ) -> Result<Self, String> {
         let path = dbb_config::settings_path();
-        let (settings, status) = load_settings(path.as_deref());
+        if let Some(path) = &path {
+            // Temp files of writes a crash cut short (a live one is younger than a minute).
+            dbb_config::remove_stale_temp_files(path, Duration::from_secs(60));
+        }
+        let (settings, warnings, status) = load_settings(path.as_deref());
         let (system, sys) = watch_system(proxy);
 
         let dark = is_dark(settings.glass.scheme, sys.dark_theme);
@@ -63,7 +67,7 @@ impl Running {
             renderer,
             proxy: proxy.clone(),
             path,
-            model: Model::new(settings),
+            model: Model::with_warnings(settings, &warnings),
             ui: UiState::new(page),
             status,
             env,
@@ -80,6 +84,7 @@ impl Running {
             write_due: None,
             reload_due: None,
             repaint_at: None,
+            dbb_busy: false,
         };
         if page == Page::Appearance {
             me.wanted.request();
@@ -184,6 +189,10 @@ impl Running {
                 if let Some(path) = picked {
                     self.pin_program(&path);
                 }
+                self.window.request_redraw();
+            }
+            UserEvent::Dbb(job, outcome) => {
+                self.dbb_done(job, outcome);
                 self.window.request_redraw();
             }
             UserEvent::DesktopChanged => {
@@ -328,14 +337,14 @@ impl Running {
     }
 }
 
-/// Reads `settings.json`; what could not be read becomes a status line and the defaults.
-fn load_settings(path: Option<&std::path::Path>) -> (Settings, Option<Status>) {
+/// Reads `settings.json` (`dbb_config::load` logs the warnings); what could not be read becomes a status line and the
+/// defaults. The warnings come back too: they name the keys the file holds with a bad value.
+fn load_settings(path: Option<&std::path::Path>) -> (Settings, Vec<String>, Option<Status>) {
     let mut status = None;
+    let mut warnings = Vec::new();
     let settings = match path.map(dbb_config::load) {
         Some(Ok(parsed)) => {
-            for w in &parsed.warnings {
-                log::warn!("settings: {w}");
-            }
+            warnings = parsed.warnings;
             parsed.settings
         }
         Some(Err(e)) => {
@@ -354,7 +363,7 @@ fn load_settings(path: Option<&std::path::Path>) -> (Settings, Option<Status>) {
             Settings::default()
         }
     };
-    (settings, status)
+    (settings, warnings, status)
 }
 
 /// Watches the Windows theme and transparency settings; their state now.

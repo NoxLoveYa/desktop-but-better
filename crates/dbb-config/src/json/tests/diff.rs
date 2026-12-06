@@ -26,7 +26,7 @@ fn apply_changes_writes_the_difference_and_keeps_everything_else() {
     let Value::Object(e) = &mut existing else {
         panic!()
     };
-    apply_changes(e, &old, &new);
+    apply_changes(e, &old, &new, &[]);
     assert_eq!(
         *e,
         serde_json::from_str::<Obj>(
@@ -36,6 +36,6 @@ fn apply_changes_writes_the_difference_and_keeps_everything_else() {
     );
     // Nothing changed: nothing written.
     let mut empty = Obj::new();
-    apply_changes(&mut empty, &old, &old);
+    apply_changes(&mut empty, &old, &old, &[]);
     assert!(empty.is_empty());
 }

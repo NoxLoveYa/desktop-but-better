@@ -102,12 +102,6 @@ fn retries_restore(ev: Event) -> bool {
     )
 }
 
-/// Does a restore run from the guard's shutdown (`Event::Close`, `dbb --quit`) check the state file first? Yes once the
-/// guard is retired: an earlier attempt was made, and the file may be gone or another process's by now.
-fn restore_is_retry(retired: bool) -> bool {
-    retired
-}
-
 /// The `start_unanswered` flag after a start attempt: set by a start that got no answer, cleared by every other answer, and
 /// kept by an error (the attempt said nothing about explorer, so the settings/resume retry must not be lost).
 fn unanswered_after(was: bool, outcome: &Result<StartResult>) -> bool {
@@ -202,6 +196,18 @@ struct Ctx {
 
 /// After `DBB_QUIT_ALL` the UI is on its way out: give it this long before it is terminated.
 const QUIT_GRACE_MS: u32 = 500;
+
+/// How long `stop_ui` waits for the UI before it is terminated. `leaving_ms`: the grace of a UI that already announced
+/// its exit (0 otherwise). Otherwise the UI is asked to close (`ask`); a UI with no window to ask is not waited for.
+fn stop_grace_ms(leaving_ms: u32, ask: impl FnOnce() -> bool) -> u32 {
+    if leaving_ms > 0 {
+        leaving_ms
+    } else if ask() {
+        QUIT_GRACE_MS
+    } else {
+        0
+    }
+}
 
 fn set_exit_error(e: Error) {
     EXIT_ERROR.with(|x| *x.borrow_mut() = Some(e));

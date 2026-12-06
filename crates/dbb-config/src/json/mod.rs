@@ -62,9 +62,6 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         monitors,
         start_at_signin,
     };
-    for line in &w {
-        log::warn!("settings.json: {line}");
-    }
     Ok(Parsed {
         settings,
         warnings: w,

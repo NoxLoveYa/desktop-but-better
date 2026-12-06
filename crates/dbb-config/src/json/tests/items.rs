@@ -128,7 +128,7 @@ fn the_tray_state_is_kept_per_monitor_and_a_device_name_with_dots_survives_the_f
         ["top_bar.tray_expanded"]
     );
     let mut root = Obj::new();
-    apply_changes(&mut root, &Settings::default(), &one.settings);
+    apply_changes(&mut root, &Settings::default(), &one.settings, &[]);
     assert_eq!(
         root["top_bar"]["tray_expanded"][D1],
         Value::Bool(true),

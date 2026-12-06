@@ -28,6 +28,8 @@ pub const MSG_TRAY_HOSTING: &str = "DBB_TRAY_HOSTING";
 
 /// File name of the UI, looked up next to `dbb.exe`.
 pub const SHELL_EXE: &str = "dbb-shell.exe";
+/// Class of the UI's hidden main window (`dbb-shell`, `app/mod.rs`): `WM_CLOSE` to it is the UI's clean quit.
+pub const SHELL_WINDOW_CLASS: &str = "DesktopButBetter.Shell";
 
 /// The UI's exit code for "restart dbb": respawn at once, not a crash (W1).
 pub const EXIT_RESTART: u32 = 3;

@@ -80,7 +80,19 @@ pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(
     shell: &mut S,
     store: &T,
 ) -> Result<RestoreOutcome> {
-    let (restore, had_file) = match store.read()? {
+    let text = store.read()?;
+    restore_with_text(shell, store, text, None)
+}
+
+/// [`restore_from_store`] with the file text already read. `owner`: when set, the file is deleted only if it still names
+/// that process at the moment of the delete (the watchdog: a new guard may have written its own file meanwhile).
+fn restore_with_text<S: Shell + ?Sized, T: StateStore + ?Sized>(
+    shell: &mut S,
+    store: &T,
+    text: Option<String>,
+    owner: Option<Identity>,
+) -> Result<RestoreOutcome> {
+    let (restore, had_file) = match text {
         None => (None, false),
         Some(text) => match state::parse(&text) {
             Ok(s) => (Some(s.restore_autohide), true),
@@ -113,7 +125,15 @@ pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(
         ));
     }
     if had_file {
-        store.delete()?;
+        let still_ours = match owner {
+            None => true,
+            Some(me) => state_claim(store.read()?.as_deref(), me) == StateClaim::Ours,
+        };
+        if still_ours {
+            store.delete()?;
+        } else {
+            log::warn!("restore: the state file changed owner during the restore; left alone");
+        }
     }
     Ok(match (restore, report.shown) {
         (Some(_), shown) => RestoreOutcome::Restored {
@@ -130,34 +150,47 @@ pub fn restore_from_store<S: Shell + ?Sized, T: StateStore + ?Sized>(
 /// have appeared (`true`) or the time ran out (`false`), and the taskbar list is read fresh after each return. Without a
 /// state file nothing is waited for: no taskbar means nothing hidden to show (6.6 step 3).
 ///
+/// The caller must own the state file for the whole call (`--restore` holds the instance mutex): the file is read again
+/// after the wait and deleted without an owner check.
+///
 /// `now`: monotonic milliseconds.
 pub fn restore_with_wait<S: Shell + ?Sized, T: StateStore + ?Sized>(
     shell: &mut S,
     store: &T,
     timeout_ms: u64,
-    mut now: impl FnMut() -> u64,
-    mut wait_for_taskbar: impl FnMut(u64) -> bool,
+    now: impl FnMut() -> u64,
+    wait_for_taskbar: impl FnMut(u64) -> bool,
 ) -> Result<RestoreOutcome> {
     if store.read()?.is_some() {
-        let deadline = now().saturating_add(timeout_ms);
-        loop {
-            shell.invalidate();
-            if !shell.taskbars().is_empty() {
-                break;
-            }
-            let left = deadline.saturating_sub(now());
-            if left == 0 {
-                log::error!("restore: no taskbar after {timeout_ms} ms; state file kept");
-                break;
-            }
-            log::info!("restore: explorer has no taskbar yet; waiting up to {left} ms");
-            if !wait_for_taskbar(left) {
-                log::error!("restore: no taskbar appeared; state file kept");
-                break;
-            }
-        }
+        wait_for_taskbars(shell, timeout_ms, now, wait_for_taskbar);
     }
     restore_from_store(shell, store)
+}
+
+/// Waits (event wait, never a poll) until the shell has a taskbar, at most `timeout_ms`.
+fn wait_for_taskbars<S: Shell + ?Sized>(
+    shell: &mut S,
+    timeout_ms: u64,
+    mut now: impl FnMut() -> u64,
+    mut wait_for_taskbar: impl FnMut(u64) -> bool,
+) {
+    let deadline = now().saturating_add(timeout_ms);
+    loop {
+        shell.invalidate();
+        if !shell.taskbars().is_empty() {
+            break;
+        }
+        let left = deadline.saturating_sub(now());
+        if left == 0 {
+            log::error!("restore: no taskbar after {timeout_ms} ms; state file kept");
+            break;
+        }
+        log::info!("restore: explorer has no taskbar yet; waiting up to {left} ms");
+        if !wait_for_taskbar(left) {
+            log::error!("restore: no taskbar appeared; state file kept");
+            break;
+        }
+    }
 }
 
 /// What the watchdog did once its parent was gone (6.4).
@@ -182,18 +215,34 @@ pub fn watchdog_restore<S: Shell + ?Sized, T: StateStore + ?Sized>(
     wait_for_taskbar: impl FnMut(u64) -> bool,
 ) -> Result<WatchdogOutcome> {
     let text = store.read()?;
+    if let Some(done) = watchdog_verdict(&text, parent) {
+        return Ok(done);
+    }
+    // A new guard may start while this one waits for explorer: the file is read and judged again after the wait, and
+    // deleted only if it still names the dead process.
+    wait_for_taskbars(shell, timeout_ms, now, wait_for_taskbar);
+    let text = store.read()?;
+    if let Some(done) = watchdog_verdict(&text, parent) {
+        return Ok(done);
+    }
+    let owner = match watchdog_action(text.as_deref(), parent) {
+        WatchdogAction::Restore => parent.map(|(pid, created)| Identity { pid, created }),
+        _ => None, // junk: nobody to check against
+    };
+    restore_with_text(shell, store, text, owner).map(WatchdogOutcome::Restored)
+}
+
+/// `Some` when the watchdog has nothing to restore for this file text.
+fn watchdog_verdict(text: &Option<String>, parent: Option<(u32, u64)>) -> Option<WatchdogOutcome> {
     match watchdog_action(text.as_deref(), parent) {
-        WatchdogAction::Exit => Ok(WatchdogOutcome::NoStateFile),
+        WatchdogAction::Exit => Some(WatchdogOutcome::NoStateFile),
         WatchdogAction::NotOurs => {
             log::warn!(
                 "watchdog: the state file is not the dead process's ({parent:?}); leaving it alone"
             );
-            Ok(WatchdogOutcome::NotOurs)
+            Some(WatchdogOutcome::NotOurs)
         }
-        WatchdogAction::Restore | WatchdogAction::Corrupt => {
-            restore_with_wait(shell, store, timeout_ms, now, wait_for_taskbar)
-                .map(WatchdogOutcome::Restored)
-        }
+        WatchdogAction::Restore | WatchdogAction::Corrupt => None,
     }
 }
 

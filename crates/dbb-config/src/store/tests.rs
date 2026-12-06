@@ -141,7 +141,7 @@ fn update_writes_only_the_changed_keys() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}})
+        serde_json::json!({"version": 1, "dock": {"pinned": [{"path": "a.exe"}]}})
     );
 
     // A second key joins; the first stays; the sections the program never touched do not appear.
@@ -149,7 +149,7 @@ fn update_writes_only_the_changed_keys() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"dock": {"pinned": [{"path": "a.exe"}]}, "top_bar": {"scale": 0.9}})
+        serde_json::json!({"version": 1, "dock": {"pinned": [{"path": "a.exe"}]}, "top_bar": {"scale": 0.9}})
     );
 
     // A key the file holds at its default stays; a key that goes back to its default is written, not removed.
@@ -158,14 +158,99 @@ fn update_writes_only_the_changed_keys() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"dock": {"icon_px": 56, "label": false}})
+        serde_json::json!({"version": 1, "dock": {"icon_px": 56, "label": false}})
     );
     update(&path, |c| c.dock.label = true).unwrap();
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"dock": {"icon_px": 56, "label": true}})
+        serde_json::json!({"version": 1, "dock": {"icon_px": 56, "label": true}})
     );
+}
+
+#[test]
+fn a_write_stamps_the_version_but_a_no_op_does_not() {
+    let s = Scratch::new();
+    let path = s.file();
+    let plain = "{\n  \"dock\": {\n    \"label\": false\n  }\n}\n";
+    atomic_write(&path, plain).unwrap();
+    update(&path, |_| {}).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        plain,
+        "nothing to say: the file is untouched"
+    );
+    update(&path, |c| c.dock.bounce = false).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["version"], 1);
+    // A version the file has (a newer program's) is left as it is.
+    atomic_write(&path, r#"{"version": 7}"#).unwrap();
+    update(&path, |c| c.dock.bounce = false).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["version"], 7);
+}
+
+#[test]
+fn a_forced_key_rewrites_a_bad_value_that_reads_as_the_same_setting() {
+    let s = Scratch::new();
+    let path = s.file();
+    // 5000 reads as the maximum, 112; the user picks 112.
+    atomic_write(&path, r#"{"dock": {"icon_px": 5000}}"#).unwrap();
+    assert_eq!(load(&path).unwrap().settings.dock.icon_px, 112);
+    update(&path, |c| c.dock.icon_px = 112).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["dock"]["icon_px"], 5000, "no key forced: unchanged");
+    update_keys(&path, &["dock.icon_px"], |c| c.dock.icon_px = 112).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["dock"]["icon_px"], 112);
+    assert!(load(&path).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn threads_updating_at_once_never_corrupt_the_file() {
+    let s = Scratch::new();
+    let path = s.file();
+    let jobs: [fn(&mut Settings); 2] = [|c| c.dock.label = false, |c| c.dock.bounce = false];
+    let threads: Vec<_> = (0..16)
+        .map(|n| {
+            let path = path.clone();
+            let job = jobs[n % 2];
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    update(&path, job).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let loaded = load(&path).unwrap().settings;
+    assert!(!loaded.dock.label && !loaded.dock.bounce, "both changes");
+    assert_eq!(names(path.parent().unwrap()), ["settings.json"]);
+}
+
+#[test]
+fn temp_names_differ_per_write_and_stale_ones_are_cleaned() {
+    assert_ne!(temp_name("settings.json"), temp_name("settings.json"));
+    let s = Scratch::new();
+    let path = s.file();
+    atomic_write(&path, "{}").unwrap();
+    let dir = path.parent().unwrap();
+    std::fs::write(dir.join("settings.json.123.4.5.tmp"), "x").unwrap();
+    std::fs::write(dir.join("settings.json.bak"), "x").unwrap();
+    remove_stale_temp_files(&path, Duration::from_secs(3600));
+    assert_eq!(
+        names(dir),
+        [
+            "settings.json",
+            "settings.json.123.4.5.tmp",
+            "settings.json.bak"
+        ],
+        "a young temp file may be a live write"
+    );
+    remove_stale_temp_files(&path, Duration::ZERO);
+    assert_eq!(names(dir), ["settings.json", "settings.json.bak"]);
 }
 
 #[test]
@@ -177,7 +262,7 @@ fn update_replaces_a_section_that_is_not_an_object() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"dock": {"label": false}, "extra": true})
+        serde_json::json!({"version": 1, "dock": {"label": false}, "extra": true})
     );
 }
 
@@ -192,7 +277,7 @@ fn update_keeps_the_legacy_ui_scale_in_the_file() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"ui": {"scale": 1.0}, "dock": {"label": false}})
+        serde_json::json!({"version": 1, "ui": {"scale": 1.0}, "dock": {"label": false}})
     );
 }
 

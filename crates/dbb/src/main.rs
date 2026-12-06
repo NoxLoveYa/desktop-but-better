@@ -10,7 +10,7 @@ mod watchdog;
 
 #[cfg(debug_assertions)]
 use dbb_taskbar::DebugFault;
-use dbb_taskbar::{Config, Error};
+use dbb_taskbar::{Config, Error, RestoreOutcome};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: dbb [--no-shell | --quit | --restore | --diag | --autostart on|off]";
@@ -61,40 +61,70 @@ fn parse(args: &[String]) -> Command {
     }
 }
 
-fn dispatch(cmd: Command) -> Result<(), Error> {
+/// Exit code of `dbb --restore` when a guard runs: it owns the state, nothing was touched (the settings window shows
+/// "dbb is running; quit it first" for it; the number is repeated in `dbb-settings/src/os.rs`).
+const EXIT_INSTANCE_RUNNING: u8 = 3;
+
+/// Runs the command and returns its exit code (0 unless the command says more than "worked").
+fn dispatch(cmd: Command) -> Result<u8, Error> {
     match cmd {
         Command::Run { no_shell } => dbb_taskbar::run_on_current_thread(Config {
             no_shell,
             ..Config::default()
-        }),
+        })
+        .map(|()| 0),
         Command::Autostart(on) => dbb_taskbar::set_autostart(on).map(|()| {
             log::info!("autostart {}", if on { "on" } else { "off" });
             // Release builds have no console of their own: print into the one that started us.
             dbb_taskbar::os::attach_parent_console();
             println!("autostart: {}", if on { "on" } else { "off" });
+            0
         }),
-        Command::Quit => dbb_taskbar::request_quit().map(|()| log::info!("quit requested")),
+        Command::Quit => dbb_taskbar::request_quit().map(|()| {
+            log::info!("quit requested");
+            0
+        }),
         Command::Restore => {
             // Release builds have no console of their own: print into the one that started us.
             dbb_taskbar::os::attach_parent_console();
             dbb_taskbar::restore_from_state_file().map(|outcome| {
                 log::info!("restore: {outcome:?}");
                 println!("restore: {outcome:?}");
+                restore_exit_code(outcome)
             })
         }
-        Command::Diag => diag::run(),
-        Command::Watchdog(handle) => watchdog::run(&handle),
+        Command::Diag => diag::run().map(|()| 0),
+        Command::Watchdog(handle) => watchdog::run(&handle).map(|()| 0),
         #[cfg(debug_assertions)]
         Command::DebugPanic => dbb_taskbar::run_on_current_thread(Config {
             debug_fault: Some(DebugFault::Panic),
             ..Config::default()
-        }),
+        })
+        .map(|()| 0),
         #[cfg(debug_assertions)]
         Command::DebugCrash => dbb_taskbar::run_on_current_thread(Config {
             debug_fault: Some(DebugFault::Crash),
             ..Config::default()
-        }),
+        })
+        .map(|()| 0),
         Command::Help | Command::Usage(_) => unreachable!("handled in main"),
+    }
+}
+
+fn restore_exit_code(outcome: RestoreOutcome) -> u8 {
+    match outcome {
+        RestoreOutcome::InstanceRunning => EXIT_INSTANCE_RUNNING,
+        _ => 0,
+    }
+}
+
+/// Only the guard (a plain run) rotates `dbb.log`.
+fn is_guard(cmd: &Command) -> bool {
+    match cmd {
+        Command::Run { .. } => true,
+        #[cfg(debug_assertions)]
+        Command::DebugPanic | Command::DebugCrash => true,
+        _ => false,
     }
 }
 
@@ -114,21 +144,24 @@ fn main() -> ExitCode {
     let cmd = parse(&args);
     match &cmd {
         Command::Help => {
+            // Release builds have no console of their own: print into the one that started us.
+            dbb_taskbar::os::attach_parent_console();
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
         Command::Usage(msg) => {
+            dbb_taskbar::os::attach_parent_console();
             eprintln!("{msg}\n{USAGE}");
             return ExitCode::from(1);
         }
         _ => {}
     }
-    logger::init();
+    logger::init(is_guard(&cmd));
     install_panic_hook();
     log::info!("dbb {} start: {cmd:?}", env!("CARGO_PKG_VERSION"));
     let result = dispatch(cmd);
     let code = match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
             log::error!("{e}");
             // Release builds have no console of their own: print into the one that started us.

@@ -1,7 +1,7 @@
 //! `impl Ctx` for the way out: quiesce, shutdown and the taskbar restore (docs/taskbar-hide-restore.md 5.8, 9.3).
 
 use super::super::session;
-use super::{kill_timer, restore_is_retry, set_exit_error, Ctx, EXIT_ERROR, KNOWN, MAX_KNOWN};
+use super::{kill_timer, set_exit_error, Ctx, EXIT_ERROR, KNOWN, MAX_KNOWN};
 use crate::guarantees::SHARED;
 use crate::sweep::RetryOutcome;
 use ::windows::Win32::Foundation::CloseHandle;
@@ -25,7 +25,7 @@ impl Ctx {
     /// A retired guard already tried (and gave its claim back): this one is a retry too, so `dbb --quit` on it checks the
     /// state file first and never overwrites a newer choice or a new instance's file.
     fn restore_taskbar(&mut self) {
-        self.run_restore(restore_is_retry(self.retired));
+        self.run_restore(self.retired);
     }
 
     /// A retired guard retries an incomplete restore: only while the state file still names this process (`--restore`

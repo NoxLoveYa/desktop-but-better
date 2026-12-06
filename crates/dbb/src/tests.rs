@@ -35,6 +35,35 @@ fn every_command_of_section_10() {
     assert_eq!(p(&["--help"]), Command::Help);
 }
 
+#[test]
+fn restore_with_a_running_guard_has_its_own_exit_code() {
+    assert_eq!(restore_exit_code(RestoreOutcome::InstanceRunning), 3);
+    for done in [
+        RestoreOutcome::NothingToRestore,
+        RestoreOutcome::ShownOnly { shown: 1 },
+        RestoreOutcome::Restored {
+            autohide: false,
+            shown: 0,
+        },
+    ] {
+        assert_eq!(restore_exit_code(done), 0);
+    }
+}
+
+#[test]
+fn only_a_plain_run_rotates_the_log() {
+    assert!(is_guard(&p(&[])));
+    assert!(is_guard(&p(&["--no-shell"])));
+    for other in [
+        &["--quit"][..],
+        &["--restore"],
+        &["--watchdog", "1"],
+        &["--diag"],
+    ] {
+        assert!(!is_guard(&p(other)), "{other:?}");
+    }
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn debug_fault_flags() {
