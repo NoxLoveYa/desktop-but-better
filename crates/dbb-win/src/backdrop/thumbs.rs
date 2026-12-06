@@ -12,7 +12,7 @@
 //! DWM is told something only when the layout it results in changed: an unchanged update would
 //! still make DWM produce a mirror frame.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use windows::Win32::{
     Foundation::RECT,
@@ -28,6 +28,10 @@ use super::{
     geometry::{layout_thumbnail, shadow_margin, Margin, Rect, Region},
     windows_set::{window_dpi, window_margin, WinEntry},
 };
+
+mod gauge;
+
+pub use gauge::{readings, set_enabled, ThumbReading};
 
 const DWM_TNP_RECTDESTINATION: u32 = 0x1;
 const DWM_TNP_RECTSOURCE: u32 = 0x2;
@@ -124,6 +128,8 @@ pub struct ThumbSet {
     placeholders: HashSet<isize>,
     /// Registrations DWM refused (the window cannot be thumbnailed).
     pub refused: u64,
+    /// The numbers of this set for the trace ([`readings`]).
+    gauge: Arc<gauge::Gauge>,
 }
 
 fn rect_of(r: Rect) -> RECT {
@@ -199,7 +205,26 @@ impl ThumbSet {
             thumbs: Vec::new(),
             placeholders: HashSet::new(),
             refused: 0,
+            gauge: gauge::Gauge::register(dest),
         }
+    }
+
+    /// Tells the trace what DWM composes for this set now: the thumbnails it was last told to show. Nothing without
+    /// `DBB_TRACE`.
+    fn publish(&self) {
+        if !gauge::enabled() {
+            return;
+        }
+        let area = |r: Rect| {
+            u64::try_from(r.width()).unwrap_or(0) * u64::try_from(r.height()).unwrap_or(0)
+        };
+        self.gauge.set(
+            self.thumbs.len(),
+            self.thumbs.iter().filter_map(|t| match t.applied {
+                Applied::Shown { source, dest, .. } => Some((area(source), area(dest))),
+                _ => None,
+            }),
+        );
     }
 
     /// The region the set lays out for.
@@ -386,6 +411,7 @@ impl ThumbSet {
         // Windows that left the list are forgotten (their handle may be reused).
         self.placeholders
             .retain(|h| entries.iter().any(|e| e.hwnd == *h));
+        self.publish();
         registered
     }
 
@@ -401,6 +427,9 @@ impl ThumbSet {
                 changed += 1;
             }
         }
+        if changed > 0 {
+            self.publish();
+        }
         changed
     }
 
@@ -414,6 +443,7 @@ impl ThumbSet {
         // SAFETY: the handle was registered by this set and is unregistered once.
         let _ = unsafe { DwmUnregisterThumbnail(t.handle) };
         self.placeholders.remove(&src);
+        self.publish();
         true
     }
 
@@ -431,6 +461,7 @@ impl ThumbSet {
             self.placeholders.remove(&src);
             self.thumbs[i].placeholder = false;
             self.lay_out(i);
+            self.publish();
         }
     }
 
@@ -443,6 +474,7 @@ impl ThumbSet {
         if self.thumbs[i].rect != rect {
             self.thumbs[i].rect = rect;
             self.lay_out(i);
+            self.publish();
         }
         true
     }
@@ -453,6 +485,7 @@ impl ThumbSet {
             // SAFETY: the handle was registered by this set and is unregistered once.
             let _ = unsafe { DwmUnregisterThumbnail(t.handle) };
         }
+        self.publish();
     }
 }
 

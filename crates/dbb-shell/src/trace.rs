@@ -8,6 +8,8 @@
 //! Also under `DBB_TRACE`: the steps of the start-up with their times ([`mark`], [`timed`]) and the memory breakdown of
 //! `memtrace` (docs/qa/memory-startup.md).
 
+pub mod gpu;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -184,6 +186,7 @@ pub fn init() {
         return;
     }
     ENABLED.store(true, Ordering::Relaxed);
+    dbb_win::backdrop::thumbs::set_enabled(true);
     let started = std::thread::Builder::new()
         .name("dbb-trace".into())
         .spawn(|| {
@@ -229,6 +232,9 @@ pub fn init() {
                     cpu - first_cpu
                 );
                 last_cpu = cpu;
+                for line in gpu::report(seconds) {
+                    log::info!("trace t={seconds}s {line}");
+                }
                 for (key, n) in snapshot {
                     *total.entry(key).or_insert(0) += n;
                 }

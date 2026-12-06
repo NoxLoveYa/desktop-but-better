@@ -125,7 +125,10 @@ impl GlassWindow {
                     None => Err("no overlay target".to_string()),
                 };
                 match made {
-                    Ok(r) => self.render = Some(r),
+                    Ok(mut r) => {
+                        r.set_trace_window(self.hwnd());
+                        self.render = Some(r);
+                    }
                     Err(e) => {
                         self.render_failed = true;
                         self.report(format!(
