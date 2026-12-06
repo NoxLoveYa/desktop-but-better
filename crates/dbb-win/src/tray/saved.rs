@@ -14,6 +14,7 @@ use super::payload::{
     synth::{build, Spec},
     NIF_GUID, NIM_MODIFY,
 };
+use super::policy::WM_USER;
 use serde_json::{json, Map, Value};
 
 /// Icons kept at most (the same bound as the order list).
@@ -21,7 +22,7 @@ pub const MAX_ICONS: usize = super::order::MAX_ENTRIES;
 /// A picture is at most this many pixels a side.
 pub const MAX_PICTURE_SIDE: u32 = 32;
 /// A file larger than this is not read (a full list of 128 pictures is about 0.7 MB).
-const MAX_FILE_BYTES: usize = 8 << 20;
+pub const MAX_FILE_BYTES: u64 = 8 << 20;
 /// Format of the file, written as `"version"`. Reading ignores it for now.
 const FILE_VERSION: u64 = 1;
 
@@ -124,15 +125,17 @@ impl SavedIcon {
         Value::Object(m)
     }
 
-    /// An entry of the file; `None` for one that cannot be put back (no window, no process, no executable or no callback).
+    /// An entry of the file; `None` for one that cannot be put back (no window, no process, no executable, or no callback
+    /// message: a callback below `WM_USER` is a system message, never an app's own). A version other than 0, 3 or 4 is 0.
     fn from_entry(e: &Map<String, Value>) -> Option<Self> {
         let u32_of = |k: &str| e.get(k)?.as_u64().and_then(|v| u32::try_from(v).ok());
         let hwnd = isize::try_from(e.get("hwnd")?.as_i64()?).ok()?;
         let (pid, callback_msg) = (u32_of("pid")?, u32_of("callback")?);
         let exe = e.get("exe")?.as_str()?.to_owned();
-        if hwnd == 0 || pid == 0 || callback_msg == 0 || exe.is_empty() {
+        if hwnd == 0 || pid == 0 || callback_msg < WM_USER || exe.is_empty() {
             return None;
         }
+        let version = u32_of("ver").filter(|v| matches!(v, 3 | 4)).unwrap_or(0);
         let guid = match e.get("guid") {
             None => None,
             Some(g) => Some(parse_guid(g.as_str()?)?),
@@ -144,7 +147,7 @@ impl SavedIcon {
             exe,
             guid,
             callback_msg,
-            version: u32_of("ver").unwrap_or(0),
+            version,
             state: u32_of("state").unwrap_or(0),
             show_tip: e.get("show_tip").and_then(Value::as_bool).unwrap_or(false),
             tip: e
@@ -183,7 +186,7 @@ impl SavedSet {
     /// Reads the file's text. Not a JSON object with an `icons` array (or a text past [`MAX_FILE_BYTES`]) is an `Err`; an entry
     /// that cannot be put back is skipped, a picture that does not fit is left out, and the list stops at [`MAX_ICONS`].
     pub fn from_json(text: &str) -> Result<Self, String> {
-        if text.len() > MAX_FILE_BYTES {
+        if text.len() as u64 > MAX_FILE_BYTES {
             return Err(format!("{} bytes: too large", text.len()));
         }
         let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;

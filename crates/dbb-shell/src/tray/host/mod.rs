@@ -123,6 +123,8 @@ const TIMER_RESTART: usize = 4;
 const TIMER_ORDER: usize = 8;
 /// The write of the held icons (`tray::saved::save_snapshot`), one shot.
 const TIMER_SNAPSHOT: usize = 16;
+/// The next step of the restore pass (`restore::on_timer`), one shot: one saved icon is looked at per step.
+const TIMER_RESTORE: usize = 32;
 /// A new icon identity is written this long after the first of a burst: the apps that add together (after a restart of the
 /// host, all of them) go in one write.
 const ORDER_SAVE_DELAY_MS: u32 = 2000;
@@ -167,7 +169,10 @@ fn arm_once(armed: &AtomicBool, timer: usize, delay_ms: u32) {
     let ours = HOST_HWND.load(Ordering::Acquire);
     if ours != 0 && !armed.swap(true, Ordering::AcqRel) {
         // SAFETY: a timer of our own window, set on the thread that owns it.
-        unsafe { SetTimer(Some(hwnd_of(ours)), timer, delay_ms, None) };
+        if unsafe { SetTimer(Some(hwnd_of(ours)), timer, delay_ms, None) } == 0 {
+            // No timer was made, so none will fire to clear the flag: the next change may try again.
+            armed.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -422,6 +427,9 @@ struct State {
     /// `None` once done, after an explorer restart (every app adds its icon again by itself then), and in a host that has
     /// nothing to ask.
     restore: Option<dbb_win::tray::saved::SavedSet>,
+    /// The restore pass that is running: one saved icon per step (`restore::on_timer`), so the messages posted to the window
+    /// (a process that ended, a stop) are handled between two probes.
+    restore_pass: Option<restore::Pass>,
     /// The host tells apps `TaskbarCreated` for an icon it took without their add (`forward::tell_once`): the real host, and
     /// a test host that restores.
     announce: bool,

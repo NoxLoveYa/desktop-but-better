@@ -19,12 +19,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::explorer::{on_restart_timer, on_taskbar_created, raise_if_needed};
 use super::forward::{calls, forward, on_copydata, Payload};
-use super::settle;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
     MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, SNAPSHOT_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER,
-    TIMER_RAISE, TIMER_RESTART, TIMER_SETTLE, TIMER_SNAPSHOT, WM_APP_PROCESS_EXIT,
+    TIMER_RAISE, TIMER_RESTART, TIMER_RESTORE, TIMER_SETTLE, TIMER_SNAPSHOT, WM_APP_PROCESS_EXIT,
 };
+use super::{restore, settle};
 // --- apps that end -------------------------------------------------------------------------------------------------------
 
 /// Waits on `pid` (once): when it ends, `WM_APP_PROCESS_EXIT` comes to our window and its icons go. A process that cannot
@@ -195,9 +195,15 @@ pub fn set_window_rect(r: WindowRect) -> bool {
 #[cfg(test)]
 pub(super) const WM_APP_TEST_PANIC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 99;
 
-/// Tests: the end of the start's re-add window, which an isolated host has no broadcast to reach (`restore::run_pending`).
+/// Tests: the end of the start's re-add window, which an isolated host has no broadcast to reach, and the whole pass at once
+/// (`restore::run_all`).
 #[cfg(test)]
 pub(super) const WM_APP_TEST_RESTORE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 98;
+
+/// Tests: the same, but only the first step runs; the others come by the pass's own timer (`restore::run_first`).
+#[cfg(test)]
+pub(super) const WM_APP_TEST_RESTORE_FIRST: u32 =
+    windows::Win32::UI::WindowsAndMessaging::WM_APP + 97;
 
 pub(super) unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // A panic must not unwind out of a window procedure. The message gets 0 and the host ends (`guarded`).
@@ -212,7 +218,12 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_APP_TEST_PANIC => panic!("a test panic in the window procedure"),
         #[cfg(test)]
         WM_APP_TEST_RESTORE => {
-            super::restore::run_pending();
+            restore::run_all();
+            LRESULT(0)
+        }
+        #[cfg(test)]
+        WM_APP_TEST_RESTORE_FIRST => {
+            restore::run_first();
             LRESULT(0)
         }
         policy::WM_COPYDATA => on_copydata(wp, lp),
@@ -236,8 +247,9 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 TIMER_SNAPSHOT => {
                     SNAPSHOT_ARMED.store(false, Ordering::Release);
-                    crate::tray::saved::save_snapshot();
+                    crate::tray::saved::save_snapshot(false);
                 }
+                TIMER_RESTORE => restore::on_timer(),
                 _ => {}
             }
             LRESULT(0)

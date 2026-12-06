@@ -163,6 +163,10 @@ impl Win32Steps {
             log::warn!("tray host: no z-order hook for explorer yet (pid {explorer_pid})");
         }
         let restore = self.pending_restore(explorer);
+        // Until the pass decides an entry it stays in what is written: a host that ends first keeps them for the next start.
+        if let Some(set) = &restore {
+            crate::tray::saved::carry_pending(&set.icons);
+        }
         let state = State {
             ours: raw(hwnd),
             explorer,
@@ -179,6 +183,7 @@ impl Win32Steps {
             real: !self.isolated,
             announce: !self.isolated || restore.is_some(),
             restore,
+            restore_pass: None,
             skip: self.skip.clone(),
             ending: false,
             start: Instant::now(),
@@ -306,7 +311,7 @@ impl Steps for Win32Steps {
         ORDER_ARMED.store(false, Ordering::Release);
         crate::tray::save_order();
         SNAPSHOT_ARMED.store(false, Ordering::Release);
-        crate::tray::saved::save_snapshot();
+        crate::tray::saved::save_snapshot(true);
         // The icons are gone with the window: apps put them back in explorer's tray.
         crate::tray::clear_model();
         SHARED.with(|s| *s.borrow_mut() = None);

@@ -29,6 +29,20 @@ fn a_missing_file_and_a_broken_one_give_an_empty_list() {
 }
 
 #[test]
+fn a_file_past_the_size_bound_is_not_read() {
+    let d = dir("big");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join(FILE_NAME);
+    let one = r#"{"icons": [{"exe": "c:\\a.exe", "uid": 1}], "pad": ""#;
+    let pad = "x".repeat(MAX_FILE_BYTES as usize);
+    std::fs::write(&path, format!("{one}{pad}\"}}")).unwrap();
+    assert!(load_from(&path).is_empty(), "valid JSON, but too large");
+    std::fs::write(&path, format!("{one}\"}}")).unwrap();
+    assert_eq!(load_from(&path).len(), 1, "the same list, small");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn what_is_saved_is_loaded_in_the_same_order_and_leaves_no_temp_file() {
     let d = dir("roundtrip");
     let path = d.join(FILE_NAME);

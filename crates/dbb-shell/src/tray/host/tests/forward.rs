@@ -101,6 +101,8 @@ pub(super) mod fake_explorer {
     pub static RE_ENTER: AtomicBool = AtomicBool::new(false);
     /// Answer every `WM_COPYDATA` with `FALSE` (0).
     pub static FALSE_ANSWER: AtomicBool = AtomicBool::new(false);
+    /// Wait this many milliseconds before every answer to a `WM_COPYDATA` (a slow explorer).
+    pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     pub const ANSWER: isize = 42;
     pub const NESTED_ANSWER: isize = 7;
@@ -109,6 +111,10 @@ pub(super) mod fake_explorer {
         match msg {
             policy::WM_COPYDATA => {
                 let n = COPYDATA.fetch_add(1, Ordering::SeqCst);
+                let delay = DELAY_MS.load(Ordering::SeqCst);
+                if delay > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
                 if FALSE_ANSWER.load(Ordering::SeqCst) {
                     // Explorer does not hold what the call names.
                     LRESULT(0)

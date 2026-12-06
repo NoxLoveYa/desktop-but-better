@@ -4,7 +4,7 @@ use dbb_win::tray::payload::{
     synth::{build, Spec},
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
 };
-use dbb_win::tray::saved::SavedSet;
+use dbb_win::tray::saved::{SavedIcon, SavedSet, MAX_ICONS};
 
 fn packet(message: u32, f: impl FnOnce(&mut Spec)) -> Packet {
     let mut s = Spec {
@@ -65,7 +65,7 @@ fn the_saved_set_lists_what_can_be_put_back_with_its_picture_and_state() {
             i.version,
             i.tip.as_str()
         ),
-        (0x40, 1, 100, "C:\\Apps\\App100.exe", 4, "tip")
+        (0x40, 1, 100, "c:\\apps\\app100.exe", 4, "tip")
     );
     assert_eq!(i.callback_msg, Spec::default().callback_msg);
     assert_eq!(i.picture.as_ref().map(|p| (p.w, p.h)), Some((2, 1)));
@@ -101,7 +101,15 @@ fn a_change_the_restore_needs_is_dirty_and_a_new_tip_is_not() {
         "the same picture again (G HUB, every second)"
     );
     m.apply(&same, Some(img(9)), 100, &|_| true);
-    assert!(m.take_saved_text().is_some(), "another picture");
+    assert!(
+        !m.saved_dirty(),
+        "another picture alone (an animated icon) is no write"
+    );
+    let no_picture = packet(NIM_MODIFY, |s| s.flags = NIF_ICON);
+    m.apply(&no_picture, None, 100, &|_| true);
+    assert!(m.take_saved_text().is_some(), "the picture went");
+    m.apply(&same, Some(img(1)), 100, &|_| true);
+    assert!(m.take_saved_text().is_some(), "a picture came");
     m.apply(
         &packet(NIM_SETVERSION, |s| s.version_or_timeout = 3),
         None,
@@ -121,10 +129,102 @@ fn a_change_the_restore_needs_is_dirty_and_a_new_tip_is_not() {
     );
     m.apply(&packet(NIM_DELETE, |_| {}), None, 100, &|_| true);
     assert!(m.take_saved_text().is_some(), "the icon went");
-    m.mark_saved_dirty();
+}
+
+#[test]
+fn a_picture_that_changed_is_written_when_the_host_ends_and_only_then() {
+    let mut m = model();
+    add(&mut m, 0x40, 1, 100);
+    assert!(m.take_saved(false).is_some());
     assert!(
-        m.take_saved_text().is_some(),
-        "the restore pass asks for a rewrite"
+        m.take_saved(true).is_none(),
+        "nothing changed since the write: the end writes nothing"
+    );
+    let same = packet(NIM_MODIFY, |s| s.flags = NIF_ICON);
+    for v in [2, 3, 4] {
+        m.apply(&same, Some(img(v)), 100, &|_| true);
+        assert!(m.take_saved(false).is_none(), "the host runs: no write");
+    }
+    let set = m.take_saved(true).expect("a picture changed").finish();
+    assert_eq!(set.icons[0].picture.as_ref().unwrap().rgba[0], 4);
+    assert!(m.take_saved(true).is_none(), "taken once");
+    // A host that is cleared first (the setting went off) keeps the stale picture for its last write.
+    m.apply(&same, Some(img(7)), 100, &|_| true);
+    m.clear();
+    let set = m.take_saved(false).expect("kept by the clear").finish();
+    assert_eq!(set.icons[0].picture.as_ref().unwrap().rgba[0], 7);
+}
+
+fn pending(uid: u32, pid: u32) -> SavedIcon {
+    let mut m = model();
+    add(&mut m, 0x90 + uid as isize, uid, pid);
+    m.saved_set().icons.remove(0)
+}
+
+fn uids(set: &SavedSet) -> Vec<u32> {
+    set.icons.iter().map(|i| i.uid).collect()
+}
+
+#[test]
+fn entries_the_pass_has_not_decided_stay_in_what_is_written_until_it_decides() {
+    let mut m = model();
+    let (a, b) = (pending(1, 100), pending(2, 100));
+    m.carry(&[a.clone(), b.clone()]);
+    assert!(!m.saved_dirty(), "the file has them already");
+    // The first icon comes: the file is written with it and with the entries not decided.
+    add(&mut m, 0x40, 9, 100);
+    assert_eq!(uids(&m.saved_set()), [9, 1, 2]);
+    let text = m.take_saved_text().expect("an icon came");
+    assert_eq!(uids(&SavedSet::from_json(&text).unwrap()), [9, 1, 2]);
+    // The host ends before the pass: the last write keeps them too.
+    m.clear();
+    assert!(m.take_saved(true).is_none(), "nothing unwritten");
+
+    let mut m = model();
+    m.carry(&[a.clone(), b.clone()]);
+    add(&mut m, 0x40, 9, 100);
+    m.clear();
+    let text = m.take_saved_text().expect("parked by the clear");
+    assert_eq!(uids(&SavedSet::from_json(&text).unwrap()), [9, 1, 2]);
+
+    // The pass decides `a`: it leaves, and the file is written again.
+    let mut m = model();
+    m.carry(&[a.clone(), b.clone()]);
+    m.forget_carried(&a);
+    assert!(m.saved_dirty());
+    assert_eq!(uids(&m.saved_set()), [2]);
+    m.take_saved_text();
+    m.forget_carried(&a);
+    assert!(!m.saved_dirty(), "not carried: nothing changed");
+    // An entry that is held now is not listed twice.
+    m.restore(&b, None);
+    assert_eq!(uids(&m.saved_set()), [2]);
+    assert!(m.saved_dirty());
+}
+
+#[test]
+fn carried_entries_never_push_the_list_past_the_bound() {
+    let mut m = model();
+    let many: Vec<SavedIcon> = (0..MAX_ICONS as u32 + 5).map(|u| pending(u, 100)).collect();
+    m.carry(&many);
+    add(&mut m, 0x40, 999, 100);
+    let set = m.saved_set();
+    assert_eq!(set.icons.len(), MAX_ICONS);
+    assert_eq!(set.icons[0].uid, 999, "what is held comes first");
+}
+
+#[test]
+fn the_draft_is_plain_data_that_finishes_without_the_model() {
+    let mut m = model();
+    add(&mut m, 0x40, 1, 100);
+    let draft = m.saved_draft();
+    drop(m);
+    let set = draft.finish();
+    assert_eq!(set.icons.len(), 1);
+    assert_eq!(set.icons[0].exe, "c:\\apps\\app100.exe");
+    assert_eq!(
+        set.icons[0].picture.as_ref().map(|p| (p.w, p.h)),
+        Some((2, 1))
     );
 }
 

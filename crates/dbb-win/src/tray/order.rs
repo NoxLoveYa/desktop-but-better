@@ -9,11 +9,17 @@
 //! the app gave one, else the path of the owner process's executable (compared without case) and the `uID`. An icon
 //! whose executable is unknown has no identity and is not remembered.
 
+use std::collections::HashSet;
+
 use super::table::IconKey;
 use serde_json::{json, Map, Value};
 
 /// Entries kept at most; past it the one seen least recently is dropped.
 pub const MAX_ENTRIES: usize = 128;
+/// Entries of a file looked at most (a file of junk is not parsed to its end); a valid list is never this long.
+const MAX_PARSED: usize = 4 * MAX_ENTRIES;
+/// A file larger than this is not read (128 entries are a few tens of kilobytes).
+pub const MAX_FILE_BYTES: u64 = 1 << 20;
 /// Format of the file, written as `"version"`. Reading ignores it for now.
 const FILE_VERSION: u64 = 1;
 
@@ -154,7 +160,8 @@ impl OrderBook {
     }
 
     /// Reads the file's text. Not a JSON object with an `icons` array is an `Err`; an entry that is not an identity is
-    /// skipped, a repeated one is dropped, and a list past [`MAX_ENTRIES`] loses its least recently seen. The result is clean.
+    /// skipped, a repeated one is dropped, a list past [`MAX_ENTRIES`] loses its least recently seen, and only the first
+    /// `4 * MAX_ENTRIES` entries are looked at. The result is clean.
     pub fn from_json(text: &str) -> Result<Self, String> {
         let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let icons = root
@@ -162,11 +169,12 @@ impl OrderBook {
             .and_then(Value::as_array)
             .ok_or("expected an object with an \"icons\" array")?;
         let mut book = Self::default();
-        for e in icons.iter().filter_map(Value::as_object) {
+        let mut known = HashSet::new();
+        for e in icons.iter().take(MAX_PARSED).filter_map(Value::as_object) {
             let Some(id) = Identity::from_entry(e) else {
                 continue;
             };
-            if book.rank(&id).is_some() {
+            if !known.insert(id.clone()) {
                 continue;
             }
             let seen = e.get("seen").and_then(Value::as_u64).unwrap_or(0);

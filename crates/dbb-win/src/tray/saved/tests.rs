@@ -105,9 +105,47 @@ fn the_list_is_bounded_when_written_and_when_read() {
     assert_eq!(SavedSet::from_json(&text).unwrap().icons.len(), MAX_ICONS);
     let huge = format!(
         "{{\"icons\": [], \"pad\": \"{}\"}}",
-        "x".repeat(MAX_FILE_BYTES)
+        "x".repeat(MAX_FILE_BYTES as usize)
     );
     assert!(SavedSet::from_json(&huge).is_err());
+}
+
+#[test]
+fn a_callback_below_wm_user_drops_the_entry_and_an_odd_version_is_read_as_zero() {
+    let doc = |patch: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(
+            &SavedSet {
+                icons: vec![icon(1)],
+            }
+            .to_json(),
+        )
+        .unwrap();
+        patch(&mut v["icons"][0]);
+        v.to_string()
+    };
+    for bad in [0u32, 1, 0x1c, 0x3ff] {
+        let set = SavedSet::from_json(&doc(&|e| e["callback"] = bad.into())).unwrap();
+        assert!(set.icons.is_empty(), "callback {bad:#x}");
+    }
+    let set = SavedSet::from_json(&doc(&|e| e["callback"] = 0x400.into())).unwrap();
+    assert_eq!(
+        set.icons[0].callback_msg, 0x400,
+        "WM_USER itself is an app's"
+    );
+    for (ver, want) in [
+        (0u32, 0u32),
+        (3, 3),
+        (4, 4),
+        (1, 0),
+        (2, 0),
+        (5, 0),
+        (9999, 0),
+    ] {
+        let set = SavedSet::from_json(&doc(&|e| e["ver"] = ver.into())).unwrap();
+        assert_eq!(set.icons[0].version, want, "ver {ver}");
+    }
+    let set = SavedSet::from_json(&doc(&|e| e["ver"] = "x".into())).unwrap();
+    assert_eq!(set.icons[0].version, 0, "not a number");
 }
 
 #[test]

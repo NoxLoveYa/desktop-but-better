@@ -127,11 +127,16 @@ pub struct Model {
     /// The executable path of a process, for [`Identity::of`]; `None`: no icon without a GUID has an identity (the model
     /// alone touches no handle).
     exe_of: Option<fn(u32) -> Option<String>>,
-    /// What the saved set looked like when it last changed (`saved.rs`), whether it changed since it was taken, and the text of a
+    /// What the saved set looked like when it last changed (`saved.rs`), whether it changed since it was taken, and the draft of a
     /// change that [`clear`](Self::clear) kept for the host's last write.
     saved_sig: u64,
     saved_dirty: bool,
-    parked: Option<String>,
+    parked: Option<SavedDraft>,
+    /// What the pictures looked like now and when the set was last taken (they alone never make a write, but the last one does).
+    pic_sig: u64,
+    pic_taken: u64,
+    /// The entries of the last run's file the restore pass has not decided yet: they stay in what is written.
+    carried: Vec<dbb_win::tray::saved::SavedIcon>,
 }
 
 impl Model {
@@ -356,7 +361,7 @@ impl Model {
     /// executables are found: it is what puts the icons back in place when they come again.
     pub fn clear(&mut self) {
         let exe_of = self.exe_of;
-        let parked = self.unsaved_text();
+        let parked = self.unsaved_draft();
         *self = Self::with_order(std::mem::take(&mut self.order));
         self.exe_of = exe_of;
         self.parked = parked;
@@ -388,6 +393,7 @@ impl Model {
 #[cfg(test)]
 mod order_tests;
 mod saved;
+pub use saved::SavedDraft;
 #[cfg(test)]
 mod saved_tests;
 #[cfg(test)]
