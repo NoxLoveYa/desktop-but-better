@@ -8,7 +8,7 @@
 //! (`diagnose::flat_composite`) next to the GPU values; a cell off by more than 1.5 levels fails.
 
 use super::diagnose;
-use dbb_glass::{GlassParams, Gpu};
+use dbb_glass::{GlassParams, Gpu, Rect};
 
 use crate::render::composite;
 
@@ -34,6 +34,75 @@ impl Row {
     }
 }
 
+/// The rendered glass on the flat backdrop and where its edges are, in pixels of the image.
+struct Frame {
+    image: Vec<u8>,
+    width: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    cx: i32,
+    cy: i32,
+    radius: f32,
+}
+
+/// The green level of pixel (`x`, `y`) of an RGBA image `width` wide.
+fn green(img: &[u8], width: u32, x: i32, y: i32) -> f32 {
+    f32::from(img[((y as u32 * width + x as u32) * 4 + 1) as usize])
+}
+
+/// The top-left arc at 45 degrees, same walk as `print_edge_profiles`.
+const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+impl Frame {
+    fn new(image: Vec<u8>, rect: Rect, width: u32, params: &GlassParams) -> Self {
+        let margin = params.resolve().margin as i32;
+        let (x0, y0) = (rect.x + margin, rect.y + margin);
+        let (gw, gh) = (params.size_px[0] as i32, params.size_px[1] as i32);
+        Self {
+            image,
+            width,
+            x0,
+            y0,
+            x1: x0 + gw - 1,
+            y1: y0 + gh - 1,
+            cx: x0 + gw / 2,
+            cy: y0 + gh / 2,
+            radius: params.corner_radius_px,
+        }
+    }
+
+    fn at(&self, x: i32, y: i32) -> f32 {
+        green(&self.image, self.width, x, y)
+    }
+
+    // k >= 0: pixels inside the edge (k = 0 is the first inside pixel); k < 0 outside.
+    fn top(&self, k: i32) -> f32 {
+        self.at(self.cx, self.y0 + k)
+    }
+
+    fn bottom(&self, k: i32) -> f32 {
+        self.at(self.cx, self.y1 - k)
+    }
+
+    fn left(&self, k: i32) -> f32 {
+        self.at(self.x0 + k, self.cy)
+    }
+
+    fn right(&self, k: i32) -> f32 {
+        self.at(self.x1 - k, self.cy)
+    }
+
+    fn arc(&self, k: i32) -> f32 {
+        let r = self.radius - k as f32 - 0.5;
+        self.at(
+            (self.x0 as f32 + self.radius - r * DIAG) as i32,
+            (self.y0 as f32 + self.radius - r * DIAG) as i32,
+        )
+    }
+}
+
 /// Renders the default glass on `backdrop` (flat) and prints the table. Returns the number of
 /// failed rows.
 pub fn run(
@@ -45,35 +114,18 @@ pub fn run(
 ) -> usize {
     let params = GlassParams::default();
     let (image, rect) = composite(gpu, texture, centre, &params, None);
-    let margin = params.resolve().margin as i32;
-    let (x0, y0) = (rect.x + margin, rect.y + margin);
-    let (gw, gh) = (params.size_px[0] as i32, params.size_px[1] as i32);
-    let (x1, y1) = (x0 + gw - 1, y0 + gh - 1);
-    let (cx, cy) = (x0 + gw / 2, y0 + gh / 2);
+    let frame = Frame::new(image, rect, width, &params);
+    let base = green(backdrop, width, frame.cx, frame.cy);
+    let body = frame.at(frame.cx, frame.cy);
 
-    let green = |img: &[u8], x: i32, y: i32| {
-        f32::from(img[((y as u32 * width + x as u32) * 4 + 1) as usize])
-    };
-    let at = |x: i32, y: i32| green(&image, x, y);
-    let base = green(backdrop, cx, cy);
-    let body = at(cx, cy);
+    let rows = band_rows(&frame, base, body);
+    let mut failures = print_bands(&rows, &frame, base, body);
+    failures += print_replica(&frame, &params, base);
+    failures
+}
 
-    // k >= 0: pixels inside the edge (k = 0 is the first inside pixel); k < 0 outside.
-    let top = |k: i32| at(cx, y0 + k);
-    let bottom = |k: i32| at(cx, y1 - k);
-    let left = |k: i32| at(x0 + k, cy);
-    let right = |k: i32| at(x1 - k, cy);
-    // The top-left arc at 45 degrees, same walk as `print_edge_profiles`.
-    let radius = params.corner_radius_px;
-    let diag = std::f32::consts::FRAC_1_SQRT_2;
-    let arc = |k: i32| {
-        let r = radius - k as f32 - 0.5;
-        at(
-            (x0 as f32 + radius - r * diag) as i32,
-            (y0 as f32 + radius - r * diag) as i32,
-        )
-    };
-
+/// The measured rows of the bands: hairlines and glow, dark line, arc, shadow.
+fn band_rows(frame: &Frame, base: f32, body: f32) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let mut add = |place, k: i32, measured, lo, hi, unit| {
         rows.push(Row {
@@ -97,33 +149,40 @@ pub fn run(
         (4, 2.0, 12.0),
         (15, -2.0, 3.0),
     ] {
-        add("top middle", k, top(k) - body, lo, hi, LEVELS);
+        add("top middle", k, frame.top(k) - body, lo, hi, LEVELS);
     }
     for (k, lo, hi) in [(0, 55.0, 95.0), (1, 25.0, 55.0)] {
-        add("bottom middle", k, bottom(k) - body, lo, hi, LEVELS);
+        add("bottom middle", k, frame.bottom(k) - body, lo, hi, LEVELS);
     }
     for k in 3..=6 {
-        add("bottom middle", k, bottom(k) - body, 4.0, 16.0, LEVELS);
+        add(
+            "bottom middle",
+            k,
+            frame.bottom(k) - body,
+            4.0,
+            16.0,
+            LEVELS,
+        );
     }
     // Dark line on the sides.
     for (k, lo, hi) in [(0, 0.40, 0.85), (1, 0.75, 1.0), (2, 0.95, 1.02)] {
-        add("left middle", k, left(k) / body, lo, hi, OF_CENTRE);
-        add("right middle", k, right(k) / body, lo, hi, OF_CENTRE);
+        add("left middle", k, frame.left(k) / body, lo, hi, OF_CENTRE);
+        add("right middle", k, frame.right(k) / body, lo, hi, OF_CENTRE);
     }
     // Arc at 45 degrees: between the side and the top.
     add(
         "top-left arc 45 deg",
         0,
-        arc(0),
-        left(0),
-        top(0),
+        frame.arc(0),
+        frame.left(0),
+        frame.top(0),
         "levels (absolute)",
     );
     // Outside: dark line and shadow.
     add(
         "sides, outside",
         -1,
-        left(-1) / base,
+        frame.left(-1) / base,
         0.70,
         0.95,
         OF_BACKDROP,
@@ -131,25 +190,43 @@ pub fn run(
     add(
         "sides, outside",
         -1,
-        right(-1) / base,
+        frame.right(-1) / base,
         0.70,
         0.95,
         OF_BACKDROP,
     );
     for (k, lo, hi) in [(-3, 0.90, 0.98), (-8, 0.94, 0.995), (-16, 0.985, 1.0)] {
-        add("below, outside", k, bottom(k) / base, lo, hi, OF_BACKDROP);
+        add(
+            "below, outside",
+            k,
+            frame.bottom(k) / base,
+            lo,
+            hi,
+            OF_BACKDROP,
+        );
     }
     for (k, lo, hi) in [(-3, 0.94, 1.0), (-12, 0.985, 1.0)] {
-        add("above, outside", k, top(k) / base, lo, hi, OF_BACKDROP);
+        add(
+            "above, outside",
+            k,
+            frame.top(k) / base,
+            lo,
+            hi,
+            OF_BACKDROP,
+        );
     }
+    rows
+}
 
+/// Prints the band table and the bottom-vs-top rows. Returns the number of failed rows.
+fn print_bands(rows: &[Row], frame: &Frame, base: f32, body: f32) -> usize {
     let mut failures = 0;
     println!(
         "\n## Check A: edge profile on the flat backdrop, default look (centre level G {body}, backdrop G {base})\n"
     );
     println!("| where | k | measured | band | unit | result |");
     println!("|---|---|---|---|---|---|");
-    for row in &rows {
+    for row in rows {
         let verdict = if row.pass() { "PASS" } else { "FAIL" };
         failures += usize::from(!row.pass());
         println!(
@@ -159,7 +236,7 @@ pub fn run(
     }
     // Bottom glow at least the top glow at the same k.
     for k in 3..=6 {
-        let (b, t) = (bottom(k) - body, top(k) - body);
+        let (b, t) = (frame.bottom(k) - body, frame.top(k) - body);
         let verdict = if b >= t { "PASS" } else { "FAIL" };
         failures += usize::from(b < t);
         println!(
@@ -171,16 +248,23 @@ pub fn run(
         rows.len() + 4 - failures,
         rows.len() + 4
     );
+    failures
+}
 
+/// Prints the CPU replica next to the GPU values. Returns the number of cells off by more than
+/// `REPLICA_TOLERANCE`.
+fn print_replica(frame: &Frame, params: &GlassParams, base: f32) -> usize {
+    let (x0, y0, y1, cx, cy) = (frame.x0, frame.y0, frame.y1, frame.cx, frame.cy);
+    let (radius, diag) = (frame.radius, DIAG);
     // The same profile from the CPU replica of the fragment (checks/diagnose.rs), in levels over the
     // backdrop, next to the GPU: a difference beyond 8-bit rounding means the shader no longer
     // computes the documented formulas.
-    let (gcx, gcy) = ((x0 + gw / 2) as f32, (y0 + gh / 2) as f32);
+    let (gcx, gcy) = (cx as f32, cy as f32);
     let level = base / 255.0;
     let cell = |x: i32, y: i32| {
         let pos = [x as f32 + 0.5 - gcx, y as f32 + 0.5 - gcy];
         (
-            at(x, y),
+            frame.at(x, y),
             255.0 * diagnose::flat_composite(&params, level, pos),
         )
     };
@@ -224,10 +308,9 @@ pub fn run(
         }
         println!("{line}");
     }
-    failures += off;
     println!(
         "Check A, CPU replica vs GPU: {} of {cells} cells within {REPLICA_TOLERANCE} levels, largest difference {worst:.2} levels",
         cells - off
     );
-    failures
+    off
 }
