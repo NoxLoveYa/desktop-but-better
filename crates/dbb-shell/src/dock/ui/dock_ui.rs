@@ -60,7 +60,6 @@ impl DockUi {
             timer_at: None,
             icon_sizes: Vec::new(),
             preview_timer_at: None,
-            esc_armed: false,
         }
     }
 
@@ -230,6 +229,8 @@ impl DockUi {
             v.sync_hold(b);
         });
         self.sync_timer();
+        // A grace that the leave above started (the preview stayed open under the menu) needs its timer.
+        self.run_preview(bars);
     }
 
     /// The Start menu opened or closed (`was_open` to `open`): it is drawn above the dock's label, so a shown label goes
@@ -395,7 +396,7 @@ impl DockUi {
                 Delta::default()
             }
             wm::PREVIEW => {
-                self.on_preview_signal(bars, wparam);
+                self.on_preview_signal(bars, wparam, lparam as u64);
                 Delta::default()
             }
             wm::PREVIEW_TIMER => {

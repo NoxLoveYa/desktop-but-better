@@ -175,7 +175,8 @@ fn load_task(data: &[u8]) -> Option<Task> {
 
         let title = property_string(&store, &PKEY_Title).unwrap_or_default();
         Some(Task {
-            title: resolve_title(title, load_indirect),
+            // As stored: the indirect ones are resolved only for the tasks of the app that asks (`pick`).
+            title,
             path: non_empty(units_to_string(&path))
                 .map(|p| expand_env(&p, crate::actions::process_env)),
             args: non_empty(units_to_string(&args)),

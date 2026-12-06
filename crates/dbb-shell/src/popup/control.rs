@@ -8,7 +8,7 @@ use super::{
         any_open, dispatch, foreground_now, held, is_open, pinned_previous, restore_foreground,
         take_handover,
     },
-    pin::Mode,
+    pin::{self, Fate, Mode},
     window::wake_parked,
     CloseReason, Content, Context, Event, Host, Raw, FACTS, HOSTS, POOL,
 };
@@ -170,13 +170,15 @@ pub fn sync_pinned(present: &[String], fullscreen: &[String]) {
                 let mut i = 0;
                 while i < hosts.pinned.len() {
                     // No device: the popup is on no monitor at all (its monitor was removed).
-                    match hosts.pinned[i].device() {
-                        Some(device) if present.contains(&device) => {
-                            let hide = fullscreen.contains(&device);
-                            hosts.pinned[i].set_hidden(hide);
+                    let host = &mut hosts.pinned[i];
+                    let device = host.device();
+                    let closes_hidden = host.content.closes_when_hidden();
+                    match pin::fate(device.as_deref(), present, fullscreen, closes_hidden) {
+                        Fate::Keep { hidden } => {
+                            host.set_hidden(hidden);
                             i += 1;
                         }
-                        _ => gone.push(hosts.pinned.remove(i)),
+                        Fate::Close => gone.push(hosts.pinned.remove(i)),
                     }
                 }
                 gone

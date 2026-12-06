@@ -20,6 +20,23 @@ fn the_pointer_tracker_reports_only_changes() {
 }
 
 #[test]
+fn the_dock_drops_the_signals_of_a_preview_that_was_replaced() {
+    set_current(7);
+    assert!(is_latest(7));
+    // The preview that replaced it is made: the old one's entered, left and closed are not the state's.
+    set_current(8);
+    assert!(!is_latest(7), "replaced");
+    assert!(is_latest(8));
+    // Its own close is still its own while the message is on the way.
+    assert!(take_current(8));
+    assert!(
+        is_latest(8),
+        "the posted Closed of the latest preview counts"
+    );
+    assert!(!is_latest(0), "no number is no preview");
+}
+
+#[test]
 fn only_the_current_preview_reports_its_close() {
     set_current(7);
     // A preview that was replaced (its number is not the current one) says nothing.

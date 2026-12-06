@@ -58,7 +58,7 @@ impl WindowList {
                 && y >= self.glass.top
                 && y < self.glass.bottom;
             if let Some(signal) = self.inside.moved(on_glass) {
-                super::preview::post(signal);
+                super::preview::post(signal, self.open);
             }
         }
         let before = (self.hover, self.hover_close, self.list.selected());

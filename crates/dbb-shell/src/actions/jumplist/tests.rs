@@ -18,7 +18,7 @@ use windows::{
     },
 };
 
-use super::pick::pick_new_window;
+use super::pick;
 use super::read::{
     is_indirect, load_indirect, parse_container, read_capped, resolve_title, tasks_in,
     MAX_FILE_BYTES, SHELL_LINK_CLSID,
@@ -124,6 +124,15 @@ fn firefox_tasks() -> Vec<Spec<'static>> {
             ..Spec::default()
         },
     ]
+}
+
+/// `pick::pick_new_window` with no indirect title to resolve.
+fn pick_new_window<'a>(
+    tasks: &'a [Task],
+    aumid: Option<&str>,
+    image: Option<&str>,
+) -> Option<&'a Task> {
+    pick::pick_new_window(tasks, aumid, image, |_| None)
 }
 
 fn task(title: &str, path: Option<&str>, args: Option<&str>, aumid: Option<&str>) -> Task {
@@ -306,10 +315,122 @@ fn an_indirect_title_is_resolved_and_kept_when_it_cannot_be() {
     // The real resolver gives nothing for a file that does not exist.
     assert_eq!(load_indirect(r"@C:\dbb-no-such-dir\none.dll,-1"), None);
 
-    // And a title that was resolved is what the pick sees.
-    let title = resolve_title("ms-resource:NewWindow".into(), resolve);
-    let tasks = [task(&title, None, Some("--x"), Some(ARC))];
-    assert!(pick_new_window(&tasks, Some(ARC), None).is_some());
+    // The pick resolves the title of a task of the app, and sees the text.
+    let tasks = [task("ms-resource:NewWindow", None, Some("--x"), Some(ARC))];
+    assert!(pick::pick_new_window(&tasks, Some(ARC), None, resolve).is_some());
+}
+
+#[test]
+fn an_indirect_title_is_resolved_only_for_the_tasks_of_the_app() {
+    let tasks = [
+        task(
+            "@{Other?ms-resource://Other/New}",
+            None,
+            None,
+            Some("Other!App"),
+        ),
+        task("@shell32.dll,-1", Some(r"C:\z\z.exe"), None, None),
+        task("@{Arc?ms-resource://Arc/NewWindow}", None, None, Some(ARC)),
+        task("Plain", None, Some("--arc-new-tab"), Some(ARC)),
+    ];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let resolve = |s: &str| {
+        asked.borrow_mut().push(s.to_string());
+        Some("New window".to_string())
+    };
+    let picked = pick::pick_new_window(&tasks, Some(ARC), None, resolve).unwrap();
+    assert_eq!(picked.title, "@{Arc?ms-resource://Arc/NewWindow}");
+    assert_eq!(
+        *asked.borrow(),
+        ["@{Arc?ms-resource://Arc/NewWindow}"],
+        "no task of another app is resolved, and a plain title never is"
+    );
+}
+
+const PWA: &str = "Chrome.PWA.mail";
+const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+#[test]
+fn a_task_with_the_aumid_but_a_foreign_path_is_rejected() {
+    // The same AUMID, but it starts another program: never run for this app.
+    let tasks = [task(
+        "New window",
+        Some(r"C:\evil\other.exe"),
+        Some("--new-window"),
+        Some(ARC),
+    )];
+    assert_eq!(pick_new_window(&tasks, Some(ARC), None), None);
+    assert_eq!(pick_new_window(&tasks, Some(ARC), Some(CHROME)), None);
+    // With no path, it is the app's.
+    let no_path = [task("New window", None, None, Some(ARC))];
+    assert!(pick_new_window(&no_path, Some(ARC), Some(CHROME)).is_some());
+    assert!(pick_new_window(&no_path, Some(ARC), None).is_some());
+    // With the app's own image (any case, either slash), it is too.
+    let own_path = [task(
+        "New window",
+        Some(&CHROME.to_uppercase()),
+        None,
+        Some(ARC),
+    )];
+    let slashes = CHROME.replace('\\', "/");
+    assert!(pick_new_window(&own_path, Some(ARC), Some(&slashes)).is_some());
+    // The app's image is not known: a task with a path is not proved to be the app's.
+    assert_eq!(pick_new_window(&own_path, Some(ARC), None), None);
+}
+
+#[test]
+fn a_web_app_with_its_own_aumid_does_not_get_the_browsers_task() {
+    // The browser's task starts the same image the web app runs from, but carries the browser's AUMID.
+    let tasks = [task(
+        "New window",
+        Some(CHROME),
+        Some("--new-window"),
+        Some("Chrome"),
+    )];
+    assert_eq!(pick_new_window(&tasks, Some(PWA), Some(CHROME)), None);
+    // The browser itself, with its AUMID, has it; so does a browser whose tasks have no AUMID.
+    assert!(pick_new_window(&tasks, Some("Chrome"), Some(CHROME)).is_some());
+    let no_aumid = [task("New window", Some(CHROME), Some("--new-window"), None)];
+    assert!(pick_new_window(&no_aumid, Some("Chrome"), Some(CHROME)).is_some());
+    // An app without an AUMID cannot say that a task with one is its own.
+    assert_eq!(pick_new_window(&tasks, None, Some(CHROME)), None);
+}
+
+#[test]
+fn a_new_window_task_that_is_private_by_its_arguments_or_its_title_is_never_picked() {
+    let by_aumid = [
+        task("New window", None, Some("--incognito"), Some(ARC)),
+        task(
+            "New window",
+            None,
+            Some("--inprivate --new-window"),
+            Some(ARC),
+        ),
+        task("New private window", None, Some("--new-window"), Some(ARC)),
+    ];
+    assert_eq!(pick_new_window(&by_aumid, Some(ARC), None), None);
+    let by_image = [
+        task("New window", Some(FIREFOX), Some("-private-window"), None),
+        task(
+            "Open a new window",
+            Some(FIREFOX),
+            Some("--incognito"),
+            None,
+        ),
+        task("Window", Some(FIREFOX), Some("--new-window"), None),
+    ];
+    // The last one is not private; the first two are out although their titles say "new window".
+    assert_eq!(
+        pick_new_window(&by_image, None, Some(FIREFOX))
+            .unwrap()
+            .title,
+        "Window"
+    );
+    assert_eq!(pick_new_window(&by_image[..2], None, Some(FIREFOX)), None);
+    // An indirect title is judged by its text.
+    let indirect = [task("ms-resource:Private", None, Some("--x"), Some(ARC))];
+    let private = |_: &str| Some("New private window".to_string());
+    assert!(pick::pick_new_window(&indirect, Some(ARC), None, private).is_none());
 }
 
 #[test]

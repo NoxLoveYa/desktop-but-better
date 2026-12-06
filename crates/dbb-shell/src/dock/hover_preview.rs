@@ -3,8 +3,8 @@
 //! The pointer resting on the icon of a running app opens the app's window cards above it after [`OPEN_MS`]. With a
 //! preview open (or one that closed less than [`SWITCH_MS`] ago) the next running app's icon opens its preview at once.
 //! The preview closes [`GRACE_MS`] after the pointer left both the icon and the preview; the grace is what lets the
-//! pointer cross the gap between them. A click, a menu, a drag, the dock going away, Esc and a display change close it
-//! at once.
+//! pointer cross the gap between them. A click, a menu, a drag, the dock going away and a display change close it at
+//! once.
 //!
 //! The machine holds no clock and no window: every call takes `now`, and the answer is what the caller does
 //! ([`Action`]). It wants **one** timer, at [`Machine::deadline`], and none at rest (nothing pending, nothing open, or an
@@ -132,7 +132,7 @@ impl Machine {
         self.set_over(now, None, Some(false));
     }
 
-    /// A click, a menu, a drag, the dock hiding, Esc or a display change: everything is over at once. `Close` when a
+    /// A click, a menu, a drag, the dock hiding or a display change: everything is over at once. `Close` when a
     /// preview was open (or asked for).
     pub fn close(&mut self, now: Instant) -> Option<Action> {
         let was_open = matches!(self.state, State::Open { .. });
@@ -195,17 +195,6 @@ impl Machine {
             State::Open { icon, .. } => Some(icon),
             _ => None,
         }
-    }
-
-    /// Esc is wanted as a hot key: only while the pointer is on the open preview, which never has the keyboard.
-    pub fn wants_esc(&self) -> bool {
-        matches!(
-            self.state,
-            State::Open {
-                over_preview: true,
-                ..
-            }
-        )
     }
 
     fn recently_closed(&self, now: Instant) -> bool {

@@ -111,8 +111,6 @@ pub struct DockUi {
     icon_sizes: Vec<u32>,
     /// When the one timer of the hover preview is set to fire (`sync_preview_timer`), `None` when it is not set.
     preview_timer_at: Option<Instant>,
-    /// Esc is registered as a hot key (the pointer is on the open hover preview).
-    esc_armed: bool,
 }
 
 /// Does what a click on the Start button asks: the top bar's own paths (the post of `SC_TASKLIST` with the Win key as

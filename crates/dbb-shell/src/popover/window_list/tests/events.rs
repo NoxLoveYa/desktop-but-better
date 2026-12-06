@@ -243,3 +243,14 @@ fn keys_do_nothing_on_an_empty_list_but_escape() {
     assert_eq!(l.event(Event::Key(VK_DELETE)), Reply::IDLE);
     assert!(l.event(Event::Key(VK_ESCAPE)).close);
 }
+
+#[test]
+fn only_the_hover_preview_closes_without_telling_the_dock_a_menu_closed() {
+    use crate::popup::Content;
+    // A right click on an icon closes the preview first and then opens the menu that holds the dock: the preview's close
+    // must not post `POPUP_CLOSED`, which would drop that hold.
+    let mut l = list(2, None);
+    assert!(l.announces_close(), "the list is a popup like a menu");
+    l.preview = true;
+    assert!(!l.announces_close());
+}

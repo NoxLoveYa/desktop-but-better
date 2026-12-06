@@ -81,8 +81,6 @@ pub mod wm {
     pub const TIMER_PREVIEW: usize = 0x42;
     /// Id of the Esc hot key that exists only while a pinned icon is being dragged (`WM_HOTKEY`, routed by `app.rs`).
     pub const HOTKEY_ESC: i32 = 0x40;
-    /// Id of the Esc hot key that exists only while the pointer is on an open hover preview (it never has the keyboard).
-    pub const HOTKEY_ESC_PREVIEW: i32 = 0x41;
 
     /// A message the dock handles through `DockUi::on_message`. [`INPUT`] is not one of them: `app.rs` resolves it
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`. Nor is the icon

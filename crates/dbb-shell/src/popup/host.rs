@@ -5,10 +5,7 @@ use std::time::Instant;
 use dbb_win::backdrop::Rect;
 use windows::Win32::{
     Foundation::HWND,
-    UI::{
-        Input::KeyboardAndMouse::{SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
-        WindowsAndMessaging::GetForegroundWindow,
-    },
+    UI::{Input::KeyboardAndMouse::SetCapture, WindowsAndMessaging::GetForegroundWindow},
 };
 
 use super::{
@@ -21,9 +18,11 @@ use super::{
         feed, input_proc, park_windows, rounded_spans, set_glass_visible, store_closed,
         take_parked, Gone,
     },
-    CloseReason, Content, Context, Event, Host, Plan, Timer, TimerRequest, CLASS_INPUT, HANDOVER,
+    CloseReason, Content, Context, Host, Plan, Timer, TimerRequest, CLASS_INPUT, HANDOVER,
 };
 use crate::glass_window::{GlassWindow, PopupSpec};
+
+mod pinning;
 
 /// The windows of a popup and the size each keeps (`Host::make_windows`).
 type Made = (Vec<GlassWindow>, Vec<(i32, i32)>);
@@ -222,92 +221,6 @@ impl Host {
         }
     }
 
-    /// The active popup becomes pinned: the mouse and the foreground go back, nothing is held.
-    pub(super) fn pin(&mut self) {
-        stop_alt_keys(self.windows[0].input_hwnd());
-        self.release();
-        self.windows[0].set_activatable(false);
-        // SAFETY: a plain call.
-        let nobody_in_front = unsafe { GetForegroundWindow() }.0.is_null();
-        if pin::should_restore(
-            self.previous,
-            false,
-            false,
-            self.foreground_is_ours(),
-            nobody_in_front,
-        ) {
-            restore_foreground(self.previous);
-        }
-        self.previous = 0;
-        self.mode = self.mode.pin();
-    }
-
-    /// The pinned popup becomes the active one: it takes the foreground and the mouse like a popup just opened.
-    /// `user_window`: the window the user had (`Hosts::user_window`), 0 when unknown.
-    pub(super) fn unpin(&mut self, user_window: isize) {
-        self.mode = self.mode.unpin();
-        self.windows[0].set_activatable(true);
-        if !self.foreground_is_ours() {
-            if user_window != 0 {
-                self.previous = user_window;
-            }
-            if !self.windows[0].activate() {
-                log::warn!("popup: the foreground was not given to the unpinned popup; keyboard input will not reach it");
-            }
-        }
-        self.release();
-        self.capture();
-    }
-
-    /// A press on a pinned popup: it takes the foreground so the keyboard reaches it, remembering the window it took it
-    /// from (`user_window`, see `Hosts::user_window`: never another pinned popup). It lets go when the user goes elsewhere
-    /// (`disengage`).
-    fn engage(&mut self, user_window: isize) {
-        if !self.foreground_is_ours() && user_window != 0 {
-            self.previous = user_window;
-        }
-        self.windows[0].set_activatable(true);
-        if !self.windows[0].activate() {
-            log::warn!("popup: the foreground was not given to the pinned popup; keyboard input will not reach it");
-        }
-        self.mode = Mode::Pinned { engaged: true };
-    }
-
-    pub(super) fn disengage(&mut self) {
-        // The foreground went elsewhere (to the user's program, or to another pinned popup that took the window over):
-        // nothing is left to give back.
-        self.previous = 0;
-        self.windows[0].set_activatable(false);
-        self.mode = Mode::Pinned { engaged: false };
-    }
-
-    /// What a pinned popup does with the pointer: it learns that the pointer left, and a press holds the capture until the
-    /// button goes up (a slider drag goes on outside the popup).
-    pub(super) fn pinned_pointer(&mut self, event: Event, user_window: isize) {
-        match event {
-            Event::MouseMove { .. } if !self.tracking => {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd(self.windows[0].input_hwnd()),
-                    dwHoverTime: 0,
-                };
-                // SAFETY: a live local and our window; the message `WM_MOUSELEAVE` comes once.
-                self.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok();
-            }
-            event if event.is_press() => {
-                if self.mode.press_engages() && self.content.engages() {
-                    self.engage(user_window);
-                }
-                if !self.captured || !self.has_capture() {
-                    self.capture();
-                }
-            }
-            event if event.is_release() => self.release(),
-            _ => {}
-        }
-    }
-
     /// Puts the windows where `plans` says, paints them and shows the ones that are new. Hides the ones past the end.
     pub(super) fn sync(&mut self, plans: Vec<Plan>) {
         if self.hidden {
@@ -482,6 +395,7 @@ impl Host {
         // A pick that hands the foreground to an app (its tray menu) is not given back: the app takes it itself, and a
         // restore here would run between its grant and its `SetForegroundWindow`, or after it.
         let to_app = reason == CloseReason::Content && self.content.gives_foreground();
+        let announce = self.content.announces_close();
         if pin::should_restore(
             self.previous,
             handed_over,
@@ -521,6 +435,8 @@ impl Host {
             // The app sets its one deadline timer again: a parked window is released after `pool::KEEP`.
             crate::msgs::post_backdrop();
         }
-        crate::msgs::post_popup_closed();
+        if announce {
+            crate::msgs::post_popup_closed();
+        }
     }
 }

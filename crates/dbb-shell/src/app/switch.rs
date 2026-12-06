@@ -8,17 +8,14 @@
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowPlacement, IsIconic, WINDOWPLACEMENT,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 use super::App;
 use crate::apps::icons;
 use crate::apps::{focus, Delta, SwitchEntry};
-use crate::bar::Rect;
 use crate::monitors::MonitorDesc;
 use crate::popup;
 use crate::switcher::monitor;
@@ -185,50 +182,17 @@ fn open_monitor() -> (isize, (i32, i32)) {
     (monitor.0 as isize, at)
 }
 
-/// The work area's corner minus the monitor's corner on the primary monitor: workspace coordinates (those of
-/// `GetWindowPlacement`) start at the corner of the work area [U: the primary monitor's, as for a single monitor].
-fn workspace_offset() -> (i32, i32) {
-    // SAFETY: a plain call.
-    let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-    monitor_info(primary).map_or((0, 0), |i| {
-        (
-            i.rcWork.left - i.rcMonitor.left,
-            i.rcWork.top - i.rcMonitor.top,
-        )
-    })
-}
-
-/// The monitor a window of the list is on: for a minimised one, where its restore rectangle is (where it comes back).
-fn home_of(e: &SwitchEntry, offset: (i32, i32)) -> Option<isize> {
-    let h = HWND(e.hwnd as *mut _);
-    // SAFETY: plain calls with a handle by value and live locals; a stale handle fails or answers the nearest monitor.
-    unsafe {
-        if e.minimized || IsIconic(h).as_bool() {
-            let mut wp = WINDOWPLACEMENT {
-                length: size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            if GetWindowPlacement(h, &mut wp).is_ok() {
-                let r = wp.rcNormalPosition;
-                let rect = Rect {
-                    left: r.left,
-                    top: r.top,
-                    right: r.right,
-                    bottom: r.bottom,
-                };
-                let (x, y) = monitor::restore_point(rect, offset);
-                return Some(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize);
-            }
-        }
-        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-        (!m.0.is_null()).then_some(m.0 as isize)
-    }
+/// The monitor a window of the list is on. `MonitorFromWindow` answers for a minimised window the one its rectangle from
+/// before it was minimised is on, so it is listed where it comes back; `None` for a handle that gives no monitor.
+fn home_of(e: &SwitchEntry) -> Option<isize> {
+    // SAFETY: a plain call with a handle by value; a stale handle answers the nearest monitor.
+    let m = unsafe { MonitorFromWindow(HWND(e.hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
+    (!m.0.is_null()).then_some(m.0 as isize)
 }
 
 /// The windows of `list` that are on `monitor`.
 fn on_monitor(list: Vec<SwitchEntry>, monitor: isize) -> Vec<SwitchEntry> {
-    let offset = workspace_offset();
-    monitor::keep_on(list, monitor, |e| home_of(e, offset))
+    monitor::keep_on(list, monitor, home_of)
 }
 
 /// The cursor position, `(i32::MIN, i32::MIN)` when it cannot be read (no move then equals it).
@@ -330,6 +294,8 @@ impl App {
             return;
         }
         self.switch.monitor = Some(monitor);
+        // A dock preview left open would stay over the overlay's monitor with nothing to end it.
+        self.dock_ui.hover_close(&mut self.docks);
         if let Err(e) = self.open_overlay(post, age, reverse, entries, point) {
             log::warn!("switcher: session {}: {e}", post.session);
             crate::switcher::end(post.session);

@@ -288,10 +288,6 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
             a.dock_ui.cancel_drag(&mut a.docks);
             a.sync_follow_after_slide();
         }),
-        // Esc while the pointer is on the dock's hover preview (the hot key exists only then).
-        WM_HOTKEY if wp.0 as i32 == dock_wm::HOTKEY_ESC_PREVIEW => with_app(tag, |a| {
-            a.dock_ui.hover_close(&mut a.docks);
-        }),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
         crate::menu::WM_APP_MENU => with_app(tag, move |a| a.on_menu_pick(wp.0 as u32)),
