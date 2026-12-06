@@ -1,4 +1,6 @@
 use super::*;
+use crate::bar::Rect;
+use crate::guard::EXIT_RESTART;
 
 #[test]
 fn the_taskbar_goes_only_when_a_bar_is_visible_or_there_is_none_to_wait_for() {
