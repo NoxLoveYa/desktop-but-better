@@ -60,7 +60,11 @@ pub(super) fn plate_quad(rect: Rect, pressed: bool, ink: Ink) -> QuadSpec {
         z: Z_PLATE,
         rect: rect_f(rect),
         radius: rect.height() as f32 / 2.0,
-        fill: Fill::Solid(style::plate_rgba(ink, pressed)),
+        fill: Fill::Solid(style::plate_rgba_with(
+            ink,
+            pressed,
+            crate::accent::highlight(),
+        )),
         image: None,
         opacity: 1.0,
     }

@@ -33,6 +33,27 @@ impl Apply {
     }
 }
 
+/// What a set of changed keys asks of the live state that is not a layout or a look (docs/settings-presets.md 1.2, the
+/// "hook" column): `plan` has nothing for these keys, `App::apply_settings` runs the hooks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hooks {
+    /// `accent.*`: the accent colour and the highlights are resolved again and the users draw again.
+    pub accent: bool,
+    /// `motion.*`: the dock and the tray rows take the animations switch and the speed.
+    pub motion: bool,
+    /// `dock.bounce`: the docks take it for the next app that starts.
+    pub bounce: bool,
+}
+
+/// The [`Hooks`] for `keys` (dotted keys of `dbb_config::changed_keys`).
+pub fn hooks(keys: &[String]) -> Hooks {
+    Hooks {
+        accent: keys.iter().any(|k| k.starts_with("accent.")),
+        motion: keys.iter().any(|k| k.starts_with("motion.")),
+        bounce: keys.iter().any(|k| k == "dock.bounce"),
+    }
+}
+
 /// Keys of `dbb_config::changed_keys` (dotted, `dock.icon_px`) to what to redo. Keys that nothing in the skeleton
 /// reads (clock, pins, hover effect, labels) change nothing yet; W6 to W7 add theirs here.
 pub fn plan(keys: &[String]) -> Apply {

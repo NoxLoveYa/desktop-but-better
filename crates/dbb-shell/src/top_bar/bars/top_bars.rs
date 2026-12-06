@@ -61,6 +61,7 @@ impl TopBars {
             .entry(bar.device.clone())
             .or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
         st.motion.attach(clock, motion_on);
+        st.motion.set_speed(settings.motion.speed);
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {

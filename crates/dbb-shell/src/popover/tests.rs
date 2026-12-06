@@ -79,11 +79,14 @@ fn a_pinned_popover_is_made_again_only_when_its_monitor_or_the_high_contrast_col
         work,
         dpi: 96,
         hc,
+        accent: crate::accent::DEFAULT,
     };
     assert!(
         !made.stale(Some((work, 96)), hc),
         "nothing changed (a monitor change elsewhere)"
     );
+    assert!(!made.accent_stale(crate::accent::DEFAULT));
+    assert!(made.accent_stale([1.0, 0.5, 0.0]), "another accent colour");
     assert!(
         !made.stale(None, hc),
         "the monitor is unknown: nothing to compare"
@@ -193,10 +196,39 @@ fn today_takes_the_accent_and_high_contrast_the_system_highlight() {
         highlight_text: [0.0, 0.0, 0.0, 1.0],
         gray: [0.5; 4],
     };
-    assert_eq!(accent(&Look::default(), &hc), (ACCENT, ON_ACCENT));
+    // The dbb blue and white ink until `accent.color` says otherwise.
+    let blue = [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0, 1.0];
+    assert_eq!(accent(&Look::default(), &hc), (blue, [1.0; 4]));
     let look = Look {
         paint: Paint::HighContrast([0.0; 3]),
         ..Look::default()
     };
     assert_eq!(accent(&look, &hc), (hc.highlight, hc.highlight_text));
+}
+
+#[test]
+fn today_follows_the_resolved_accent_with_the_ink_for_its_luma_but_not_in_high_contrast() {
+    let hc = Hc {
+        text: [1.0; 4],
+        highlight: [0.0, 1.0, 1.0, 1.0],
+        highlight_text: [0.0, 0.0, 0.0, 1.0],
+        gray: [0.5; 4],
+    };
+    crate::accent::set([1.0, 0.9, 0.0], false);
+    let (fill, ink) = accent(&Look::default(), &hc);
+    assert_eq!(fill, [1.0, 0.9, 0.0, 1.0]);
+    assert_eq!(
+        ink[..3],
+        crate::top_bar::style::DARK_TEXT,
+        "yellow takes dark ink"
+    );
+    let look = Look {
+        paint: Paint::HighContrast([0.0; 3]),
+        ..Look::default()
+    };
+    assert_eq!(
+        accent(&look, &hc),
+        (hc.highlight, hc.highlight_text),
+        "high contrast keeps the system highlight"
+    );
 }

@@ -139,6 +139,8 @@ enum Run {
     Bounce {
         hops: Option<u32>,
         start: Option<i64>,
+        /// `motion.speed` when it started: the hop lasts `BOUNCE_HOP / speed`.
+        speed: f32,
     },
 }
 
@@ -157,6 +159,8 @@ pub struct Animator<C: ClockControl> {
     /// This animator holds the clock.
     held: bool,
     enabled: bool,
+    /// `motion.speed`, read by `start`: 1 is the timing of the curves.
+    speed: f32,
 }
 
 impl<C: ClockControl> Animator<C> {
@@ -167,7 +171,21 @@ impl<C: ClockControl> Animator<C> {
             running: 0,
             held: false,
             enabled: true,
+            speed: 1.0,
         }
+    }
+
+    /// `motion.speed` (`k`): animations started from now on play `k` times as fast (a tween lasts `duration / k`, a
+    /// spring gets `stiffness * k * k` so it settles `k` times faster, a bounce hop lasts `BOUNCE_HOP / k`). Running
+    /// ones keep their timing. A value that is not positive and finite is ignored.
+    pub fn set_speed(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.speed = k;
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
     }
 
     pub fn clock(&self) -> &C {
@@ -225,7 +243,7 @@ impl<C: ClockControl> Animator<C> {
                 curve,
             } => {
                 let from = from.or(current).unwrap_or(to);
-                let duration = units(duration);
+                let duration = (units(duration) as f64 / f64::from(self.speed)).round() as i64;
                 if duration <= 0 || (from - to).abs() < 1e-6 {
                     self.finish(id, to);
                     return false;
@@ -254,7 +272,7 @@ impl<C: ClockControl> Animator<C> {
                     value: from,
                     velocity,
                     target: to,
-                    stiffness,
+                    stiffness: stiffness * self.speed * self.speed,
                     damping_ratio,
                 };
                 if spring.is_settled() {
@@ -268,7 +286,11 @@ impl<C: ClockControl> Animator<C> {
                     self.finish(id, 0.0);
                     return false;
                 }
-                Run::Bounce { hops, start: None }
+                Run::Bounce {
+                    hops,
+                    start: None,
+                    speed: self.speed,
+                }
             }
         };
         if !self.enabled {
@@ -411,10 +433,10 @@ fn advance(run: &mut Run, now: i64) -> (f32, bool) {
                 (spring.value, false)
             }
         }
-        Run::Bounce { hops, start } => {
+        Run::Bounce { hops, start, speed } => {
             let start = *start.get_or_insert(now);
             let elapsed = ((now - start).max(0) as f64 / UNITS_PER_SECOND) as f32;
-            bounce_height(elapsed, *hops)
+            bounce_height(elapsed * *speed, *hops)
         }
     }
 }

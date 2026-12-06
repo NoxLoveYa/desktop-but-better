@@ -309,6 +309,93 @@ fn a_counted_bounce_ends_on_the_ground() {
     assert_synced(&a);
 }
 
+/// Frames (at 60 per second) a spring from 1 to 1.6 needs to settle, at `speed`.
+fn spring_frames(speed: f32) -> u32 {
+    let mut a = animator();
+    a.set_speed(speed);
+    a.start(
+        A,
+        Anim::Spring {
+            from: Some(1.0),
+            to: 1.6,
+            stiffness: 900.0,
+            damping_ratio: 0.85,
+        },
+    );
+    let (mut now, mut frames) = (0, 0);
+    a.on_frame(now);
+    while a.on_frame(now) {
+        now += FRAME;
+        frames += 1;
+        assert!(frames < 600, "settles");
+    }
+    assert_eq!(a.value(A), Some(1.6));
+    frames
+}
+
+#[test]
+fn at_speed_2_a_200_ms_tween_ends_at_100_ms_and_at_half_speed_at_400() {
+    let mut a = animator();
+    a.set_speed(2.0);
+    assert!(a.start(A, tween(0.0, 10.0, 200)));
+    a.on_frame(0);
+    assert!(a.on_frame(99 * MS));
+    assert!((a.value(A).unwrap() - 9.9).abs() < 1e-3, "99 of 100 ms");
+    assert!(!a.on_frame(100 * MS));
+    assert_eq!(a.value(A), Some(10.0));
+    assert_synced(&a);
+    // Slow: a 200 ms tween takes 400.
+    a.set_speed(0.5);
+    assert!(a.start(B, tween(0.0, 10.0, 200)));
+    a.on_frame(1_000 * MS);
+    assert!(a.on_frame(1_399 * MS));
+    assert!(!a.on_frame(1_400 * MS));
+}
+
+#[test]
+fn at_speed_2_a_spring_settles_in_about_half_the_frames() {
+    let (one, two) = (spring_frames(1.0), spring_frames(2.0));
+    assert!(one > 10, "{one}");
+    let ratio = f64::from(two) / f64::from(one);
+    assert!((0.4..=0.6).contains(&ratio), "{two} frames against {one}");
+}
+
+#[test]
+fn at_speed_2_a_bounce_hop_lasts_400_ms() {
+    let mut a = animator();
+    a.set_speed(2.0);
+    a.start(A, Anim::Bounce { hops: Some(1) });
+    a.on_frame(0);
+    assert!(a.on_frame(399 * MS));
+    // The top of the hop is half way: 200 ms.
+    a.on_frame(200 * MS);
+    assert!(a.value(A).unwrap() > 0.99);
+    assert!(!a.on_frame(400 * MS));
+    assert_eq!(a.value(A), Some(0.0));
+    // At the default speed the same hop takes 800 ms.
+    let mut b = animator();
+    b.start(A, Anim::Bounce { hops: Some(1) });
+    b.on_frame(0);
+    assert!(b.on_frame(400 * MS));
+    assert!(!b.on_frame(800 * MS));
+}
+
+#[test]
+fn a_new_speed_changes_only_what_starts_later_and_a_bad_one_is_ignored() {
+    let mut a = animator();
+    a.start(A, tween(0.0, 10.0, 200));
+    a.on_frame(0);
+    a.set_speed(2.0);
+    assert!(a.on_frame(199 * MS), "the running tween keeps its 200 ms");
+    assert!(!a.on_frame(200 * MS));
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        a.set_speed(bad);
+        assert_eq!(a.speed(), 2.0, "{bad}");
+    }
+    // The default is the timing of the curves.
+    assert_eq!(animator().speed(), 1.0);
+}
+
 #[test]
 fn a_frame_time_that_goes_back_changes_nothing() {
     let mut a = animator();

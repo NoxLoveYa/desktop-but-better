@@ -256,21 +256,10 @@ fn the_accent_is_used_only_when_asked_and_never_in_high_contrast() {
 }
 
 #[test]
-fn the_accent_resolves_default_and_rgb_and_system_is_the_default_for_now() {
-    use dbb_config::AccentColor;
-    let acc = |color| Accent {
-        color,
-        ..Accent::default()
-    };
-    assert_eq!(accent_rgb(&Accent::default()), DEFAULT_ACCENT);
+fn the_dock_starts_with_the_dbb_blue() {
     assert_eq!(
         DEFAULT_ACCENT,
         [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0]
-    );
-    assert_eq!(accent_rgb(&acc(AccentColor::System)), DEFAULT_ACCENT);
-    assert_eq!(
-        accent_rgb(&acc(AccentColor::Rgb([255, 136, 0]))),
-        [1.0, 136.0 / 255.0, 0.0]
     );
 }
 

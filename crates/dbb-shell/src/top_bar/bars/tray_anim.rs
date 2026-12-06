@@ -113,6 +113,13 @@ impl<C: ClockControl> BarMotion<C> {
         self.set_enabled(on)
     }
 
+    /// `motion.speed`: the runs started from now on play `k` times as fast (`Animator::set_speed`).
+    pub(super) fn set_speed(&mut self, k: f32) {
+        if let Some(a) = &mut self.animator {
+            a.set_speed(k);
+        }
+    }
+
     /// Motion on or off. Off ends a run at once (the row is drawn as it ends); `true` when one ended.
     pub(super) fn set_enabled(&mut self, on: bool) -> bool {
         let ended = self.animator.as_mut().is_some_and(|a| a.set_enabled(on));
@@ -218,13 +225,15 @@ impl TopBars {
         !self.animations_off && self.motion_clock().is_live()
     }
 
-    /// `UISettings.AnimationsEnabled`, with the dock's (`app.sync_animations`). Off: runs that are on end where they were
-    /// going and the rows change at once from then on; the bars that were mid-run are drawn again.
+    /// `UISettings.AnimationsEnabled` and `motion.animations` (`on` is both), with the dock's (`app.sync_animations`). Off:
+    /// runs that are on end where they were going and the rows change at once from then on; the bars that were mid-run
+    /// are drawn again. `motion.speed` is read from `settings` for the runs that start from now on.
     pub fn set_animations(&mut self, bars: &mut [BarWindow], settings: &Settings, on: bool) {
         self.animations_off = !on;
         let live = self.motion_clock.as_ref().is_some_and(TrayClock::is_live);
         let mut ended = Vec::new();
         for (device, st) in self.states.iter_mut() {
+            st.motion.set_speed(settings.motion.speed);
             if st.motion.set_enabled(on && live) {
                 ended.push(device.clone());
             }

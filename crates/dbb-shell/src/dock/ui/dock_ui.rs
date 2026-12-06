@@ -56,6 +56,7 @@ impl DockUi {
             },
             views: Vec::new(),
             animations: true,
+            speed: 1.0,
             dev_label: None,
             timer_at: None,
         }
@@ -66,9 +67,29 @@ impl DockUi {
         self.dev_label = item;
     }
 
-    /// The accent colour the docks take for `dock.indicator_color = accent`; seen from the next layout.
-    pub fn set_accent(&mut self, rgb: [f32; 3]) {
+    /// The accent colour the docks take for `dock.indicator_color = accent`; drawn from the next frame (`on_look` draws
+    /// at once). `true` when it differs from the one the docks had.
+    pub fn set_accent(&mut self, rgb: [f32; 3]) -> bool {
+        let changed = self.shared.accent != rgb;
         self.shared.accent = rgb;
+        for v in &mut self.views {
+            v.accent = rgb;
+        }
+        changed
+    }
+
+    /// `motion.speed`: animations of the docks started from now on play `k` times as fast (`Animator::set_speed`); the
+    /// views made later take it too.
+    pub fn set_speed(&mut self, k: f32) {
+        self.speed = k;
+        for v in &mut self.views {
+            v.animator.set_speed(k);
+        }
+    }
+
+    /// `dock.bounce`: whether an app that starts bounces. A bounce that runs is left to end with the app's start.
+    pub fn set_bounce(&mut self, on: bool) {
+        self.shared.settings.bounce = on;
     }
 
     /// Before the docks are laid out (once per pass, whatever their number): the settings and the apps the items come
@@ -94,7 +115,9 @@ impl DockUi {
                     self.animations,
                     bar,
                 ));
-                self.views.last_mut().expect("just pushed").dev_label = self.dev_label;
+                let view = self.views.last_mut().expect("just pushed");
+                view.dev_label = self.dev_label;
+                view.animator.set_speed(self.speed);
                 self.views.len() - 1
             }
         };

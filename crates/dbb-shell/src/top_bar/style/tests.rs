@@ -184,6 +184,23 @@ fn the_strip_outline_is_light_on_dark_glass_dark_on_light_and_fades_with_the_gla
 }
 
 #[test]
+fn highlights_put_the_accent_under_the_item_and_off_leaves_the_veil() {
+    for ink in [Ink::Light, Ink::Dark] {
+        for pressed in [false, true] {
+            assert_eq!(
+                plate_rgba_with(ink, pressed, None),
+                plate_rgba(ink, pressed),
+                "{ink:?}"
+            );
+        }
+        // The same accent under either ink: hover 0.30, pressed 0.48.
+        let accent = Some([0.2, 0.4, 1.0]);
+        assert_eq!(plate_rgba_with(ink, false, accent), [0.2, 0.4, 1.0, 0.30]);
+        assert_eq!(plate_rgba_with(ink, true, accent), [0.2, 0.4, 1.0, 0.48]);
+    }
+}
+
+#[test]
 fn a_pressed_plate_is_stronger_than_a_hovered_one() {
     for ink in [Ink::Light, Ink::Dark] {
         let (hover, down) = (plate_rgba(ink, false), plate_rgba(ink, true));

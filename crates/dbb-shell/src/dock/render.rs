@@ -7,9 +7,7 @@
 //! The dock's strip is glass piece 0; the label's pill is glass piece `LABEL_PIECE` (its own DWM sprite and overlay, in
 //! the same window and the same `draw`), present only while a pill label shows.
 
-use dbb_config::{
-    Accent, AccentColor, Dock, IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight,
-};
+use dbb_config::{Dock, IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight};
 use dbb_glass::{Fill, RectF};
 use dbb_win::text::{self, Shadow, TextStyle, Weight};
 
@@ -128,17 +126,8 @@ pub fn indicator_fill_with(
     }
 }
 
-/// The accent colour today's popovers use (#3D7BFF).
-pub const DEFAULT_ACCENT: [f32; 3] = [0x3d as f32 / 255.0, 0x7b as f32 / 255.0, 1.0];
-
-/// `accent.color` as straight RGB. `default` and `#rrggbb` only.
-// TODO(P3b): `system` is the Windows accent colour (`SystemSnapshot::accent`) once `accent.rs` resolves it.
-pub fn accent_rgb(a: &Accent) -> [f32; 3] {
-    match a.color {
-        AccentColor::Rgb(c) => c.map(|v| v as f32 / 255.0),
-        AccentColor::Default | AccentColor::System => DEFAULT_ACCENT,
-    }
-}
+/// The accent colour before `accent.color` is read (#3D7BFF; `accent::resolve` gives the one in use).
+pub const DEFAULT_ACCENT: [f32; 3] = crate::accent::DEFAULT;
 
 /// The colour of the indicators for `dock.indicator_color`: `Some(accent)` when it is `accent`, `None` for the ink.
 /// High contrast keeps the ink (the accent may not read against the system colours).

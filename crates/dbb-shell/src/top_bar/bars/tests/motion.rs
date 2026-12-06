@@ -140,6 +140,34 @@ fn a_run_holds_the_clock_exactly_while_it_moves_and_lasts_its_duration() {
 }
 
 #[test]
+fn motion_speed_scales_the_runs_that_start_after_it() {
+    let clock = Clock::default();
+    let mut m = bar(&clock, row(2));
+    // A run that is on keeps its 180 ms ...
+    m.retarget(row(3), true);
+    m.set_speed(2.0);
+    assert_eq!(m.tick(0), Tick::Moving);
+    assert_eq!(m.tick(89 * MS), Tick::Moving);
+    assert_eq!(m.tick(100 * MS), Tick::Moving, "not shortened");
+    assert_eq!(m.tick(180 * MS), Tick::Done);
+    // ... the next one lasts half: the list's 180 ms at speed 2 is 90 ms, the toggle's 200 ms is 100 ms.
+    m.retarget(row(2), true);
+    assert_eq!(m.tick(0), Tick::Moving);
+    assert_eq!(m.tick(89 * MS), Tick::Moving);
+    assert_eq!(m.tick(90 * MS), Tick::Done);
+    m.retarget(shut(), true);
+    assert_eq!(m.tick(0), Tick::Moving);
+    assert_eq!(m.tick(99 * MS), Tick::Moving);
+    assert_eq!(m.tick(100 * MS), Tick::Done);
+    // Slow: the toggle's 200 ms takes 400.
+    m.set_speed(0.5);
+    m.retarget(row(2), true);
+    assert_eq!(m.tick(0), Tick::Moving);
+    assert_eq!(m.tick(399 * MS), Tick::Moving);
+    assert_eq!(m.tick(400 * MS), Tick::Done);
+}
+
+#[test]
 fn frames_move_a_run_on_at_the_pace_of_the_clock() {
     let clock = Clock::default();
     let mut m = bar(&clock, row(2));

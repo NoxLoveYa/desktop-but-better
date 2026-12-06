@@ -82,6 +82,39 @@ fn the_plate_is_the_top_bars_plate_hovered_and_pressed() {
 }
 
 #[test]
+fn accent_highlights_fill_the_lit_row_and_give_it_the_ink_for_the_accent() {
+    let look = Look::default();
+    // Off: the palette as it is.
+    assert_eq!(menu_palette(&look, &hc(), None), palette(&look, &hc()));
+    let base = palette(&look, &hc());
+    // Dark blue: opaque plate, white ink; the other colours stay.
+    let blue = [0.2, 0.4, 1.0];
+    let p = menu_palette(&look, &hc(), Some(blue));
+    assert_eq!(p.plate_of(false), [0.2, 0.4, 1.0, 1.0]);
+    assert_eq!(p.plate_of(true), [0.2, 0.4, 1.0, 1.0]);
+    assert_eq!(p.plate_text, [1.0; 4]);
+    assert_eq!(
+        (p.text, p.dim, p.disabled, p.separator),
+        (base.text, base.dim, base.disabled, base.separator)
+    );
+    // Yellow: near-black ink.
+    let p = menu_palette(&look, &hc(), Some([1.0, 0.9, 0.0]));
+    assert_eq!(p.plate_text[..3], crate::top_bar::style::DARK_TEXT);
+}
+
+#[test]
+fn accent_highlights_leave_high_contrast_alone() {
+    let look = Look {
+        paint: Paint::HighContrast([0.0; 3]),
+        ..Look::default()
+    };
+    assert_eq!(
+        menu_palette(&look, &hc(), Some([0.2, 0.4, 1.0])),
+        palette(&look, &hc())
+    );
+}
+
+#[test]
 fn high_contrast_uses_the_system_colours() {
     let look = Look {
         paint: Paint::HighContrast([0.0, 0.0, 0.0]),

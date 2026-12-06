@@ -13,7 +13,7 @@ use crate::glass_window::{Look, Paint};
 /// The window title is drawn at about this opacity (`visual-design.md` §2).
 pub const TITLE_OPACITY: f32 = 0.70;
 
-const DARK_TEXT: [f32; 3] = [0.07, 0.07, 0.09];
+pub(crate) const DARK_TEXT: [f32; 3] = [0.07, 0.07, 0.09];
 const LIGHT_TEXT: [f32; 3] = [0.97, 0.97, 0.98];
 
 /// Above this mean luma (gamma-encoded, 0 to 1) a wallpaper takes dark text, below it light text. About where the
@@ -117,6 +117,15 @@ pub fn plate_rgba(ink: Ink, pressed: bool) -> [f32; 4] {
     match ink {
         Ink::Light => [1.0, 1.0, 1.0, 0.17 * strength],
         Ink::Dark => [0.0, 0.0, 0.0, 0.11 * strength],
+    }
+}
+
+/// [`plate_rgba`] with `accent.highlights` (`highlight` is `accent::highlight`): the plate takes the accent at alpha 0.30
+/// hovered and 0.48 pressed instead of the veil; the ink is not changed (a translucent plate keeps the bar's contrast).
+pub fn plate_rgba_with(ink: Ink, pressed: bool, highlight: Option<[f32; 3]>) -> [f32; 4] {
+    match highlight {
+        Some([r, g, b]) => [r, g, b, if pressed { 0.48 } else { 0.30 }],
+        None => plate_rgba(ink, pressed),
     }
 }
 

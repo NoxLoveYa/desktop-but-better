@@ -14,6 +14,11 @@ use crate::msgs::{self, *};
 
 use super::{arm_relayout, App, Boot};
 
+/// Animations play when Windows' "Animation effects" is on and `motion.animations` is on: Windows' off always wins.
+pub(super) fn motion_on(windows: bool, motion: &dbb_config::Motion) -> bool {
+    windows && motion.animations
+}
+
 impl App {
     /// The dock's messages (`dock::wm`), its timer and `TaskbarCreated`. Returns what the window tracker changed:
     /// the top bar follows `front` from here (W7b).
@@ -53,12 +58,15 @@ impl App {
         }
     }
 
-    /// `UISettings.AnimationsEnabled` for the dock's animations.
+    /// `UISettings.AnimationsEnabled` and `motion.animations` for the animations of the dock and the tray rows, and
+    /// `motion.speed` for the ones that start from now on.
     pub(super) fn sync_animations(&mut self) {
-        let on = self
+        let windows = self
             ._system
             .as_ref()
             .is_none_or(|s| s.snapshot().animations);
+        let on = motion_on(windows, &self.settings.motion);
+        self.dock_ui.set_speed(self.settings.motion.speed);
         self.dock_ui
             .set_animations(&mut self.docks, &self.monitors, on);
         // The top bars' tray rows follow the same setting.
@@ -92,6 +100,7 @@ impl App {
                 None
             }
         };
+        self.take_accent();
         self.sync_animations();
         self.monitors = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         log::info!(
@@ -306,9 +315,8 @@ impl App {
 
     /// The items and settings are made once; every dock lays itself out from them.
     pub(super) fn prepare_docks(&mut self) {
-        // TODO(P3b): the accent comes from `accent::resolve` and `App::sync_accent`.
-        self.dock_ui
-            .set_accent(crate::dock::render::accent_rgb(&self.settings.accent));
+        // The accent as `App::sync_accent` resolved it (a dock made later starts with it).
+        self.dock_ui.set_accent(crate::accent::rgb());
         self.dock_ui
             .prepare(&self.settings.dock, self.apps.as_ref().map(Tracker::model));
     }

@@ -1,7 +1,8 @@
 //! The clock text of the top bar (docs/shell-design.md 6.4, `visual-design.md` §2): "Fri 4 Dec 21:42".
 //!
-//! The date is `GetDateFormatEx` with the picture `ddd d MMM` (short day name, day, short month name, all in the user's
-//! locale); the time is `GetTimeFormatEx` in the user's locale: the system format without seconds unless `clock.seconds`,
+//! The date is `GetDateFormatEx` with the picture of `clock.date_format`, by default `ddd d MMM` (short day name, day,
+//! short month name, all in the user's locale); `none` shows no date, a picture the system refuses falls back to the
+//! default one; the time is `GetTimeFormatEx` in the user's locale: the system format without seconds unless `clock.seconds`,
 //! or the picture of `clock.format` when it is not `"system"`. The window title and menus follow the same locale.
 //!
 //! The redraw is one-shot timer driven: [`ms_until_next_tick`] aligns it to the minute (or the second when the text
@@ -71,7 +72,7 @@ pub fn local_time() -> SYSTEMTIME {
 
 /// The clock text for `t`. A time picture the system refuses falls back to the system format.
 pub fn format_at(t: &SYSTEMTIME, cfg: &Clock, locale: &Locale) -> String {
-    let date = date_text(t, locale);
+    let date = date_text(t, &cfg.date_format, locale);
     let time = match cfg.format.as_str() {
         "system" | "" => system_time_text(t, cfg.seconds, locale),
         picture => time_text(t, Some(picture), 0, locale)
@@ -89,8 +90,16 @@ pub fn now_text(cfg: &Clock, locale: &Locale) -> String {
     format_at(&local_time(), cfg, locale)
 }
 
-fn date_text(t: &SYSTEMTIME, locale: &Locale) -> Option<String> {
-    let picture = wide(DATE_PICTURE);
+/// The date of `clock.date_format`: `none` gives no date, a picture the system refuses gives the default one.
+fn date_text(t: &SYSTEMTIME, picture: &str, locale: &Locale) -> Option<String> {
+    if picture.trim().eq_ignore_ascii_case("none") {
+        return None;
+    }
+    date_picture_text(t, picture, locale).or_else(|| date_picture_text(t, DATE_PICTURE, locale))
+}
+
+fn date_picture_text(t: &SYSTEMTIME, picture: &str, locale: &Locale) -> Option<String> {
+    let picture = wide(picture);
     let mut buf = [0u16; 64];
     // SAFETY: `t`, `picture`, the locale name and `buf` are live for the call; the call writes at most `buf.len()` units.
     // With a picture the flags must be 0 (`LOCALE_NOUSEROVERRIDE` is refused: "Invalid flags"); the picture is ours, so

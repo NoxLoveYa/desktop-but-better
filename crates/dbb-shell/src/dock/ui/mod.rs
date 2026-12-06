@@ -100,6 +100,8 @@ pub struct DockUi {
     views: Vec<View>,
     /// `UISettings.AnimationsEnabled` (the views made later start with it).
     animations: bool,
+    /// `motion.speed` (the views made later start with it).
+    speed: f32,
     /// `--show-label`: the item whose label every dock shows without a hover.
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
