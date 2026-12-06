@@ -212,8 +212,9 @@ pub struct TopBar {
     /// `Shell_TrayWnd` (`docs/shell-design.md` 6.5).
     pub tray: bool,
     /// The tray icons are shown in the bar itself (the chevron points right, "hide"); off: only the chevron (it points
-    /// left, "show"). Toggled by a click on the chevron, so it is stored here, not offered in the settings window.
-    pub tray_expanded: bool,
+    /// left, "show"). Per monitor ([`TrayExpanded`]). Toggled by a click on the chevron, so it is stored here, not offered in
+    /// the settings window.
+    pub tray_expanded: TrayExpanded,
     /// A full-width glass strip behind the bar's content, in the current `glass.mode` (window glass or refraction). Off:
     /// the content sits on the wallpaper.
     pub background: bool,
@@ -221,6 +222,34 @@ pub struct TopBar {
     pub background_opacity: u32,
     /// A glass plate behind each element of the bar on its own, whatever `background` says (`top_bar.item_background.*`).
     pub item_background: ItemBackground,
+}
+
+/// `top_bar.tray_expanded`: whether each monitor's bar shows the tray icons, keyed by the monitor's device name
+/// (`\\.\DISPLAY1`, as every per-monitor value of the shell). In the file it is an object (`"\\\\.\\DISPLAY1": true`, and
+/// `"*"` for the default of the monitors that are not listed), or the single bool of an older file, which is the default
+/// of every monitor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayExpanded {
+    /// The value of a monitor that has no entry of its own (false unless a file from before the per-monitor state said true).
+    pub default: bool,
+    pub monitors: std::collections::BTreeMap<String, bool>,
+}
+
+impl TrayExpanded {
+    /// Whether the bar of `device` shows its icons.
+    pub fn get(&self, device: &str) -> bool {
+        self.monitors.get(device).copied().unwrap_or(self.default)
+    }
+
+    /// Sets `device`'s own entry. An entry that says what the default already says is dropped, so the file stays as small as
+    /// the choices are.
+    pub fn set(&mut self, device: &str, value: bool) {
+        if value == self.default {
+            self.monitors.remove(device);
+        } else {
+            self.monitors.insert(device.to_string(), value);
+        }
+    }
 }
 
 /// `top_bar.item_background.*`: which elements of the top bar get their own rounded glass plate (all off by default). The
@@ -341,7 +370,7 @@ impl Default for TopBar {
             network: true,
             battery: true,
             tray: false,
-            tray_expanded: false,
+            tray_expanded: TrayExpanded::default(),
             background: false,
             background_opacity: range::TOP_BAR_BACKGROUND_OPACITY.default as u32,
             item_background: ItemBackground::default(),

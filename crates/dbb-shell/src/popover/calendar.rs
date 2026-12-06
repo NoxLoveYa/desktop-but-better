@@ -24,8 +24,10 @@ use crate::menu::style::{self, px, Hc};
 use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 
 // Sizes at 100 % scale, in device pixels [U: taste]; the glass, its radius and its film are the menus'.
-/// Space between the glass edge and the content.
+/// Space between the glass edge and the content, above and below.
 const PAD: i32 = 12;
+/// Space between the glass edge and the content, left and right: more than above and below, so the grid breathes.
+const PAD_X: i32 = 22;
 /// The header row (title and the two buttons), and the square buttons in it.
 const HEADER_H: i32 = 32;
 const BUTTON: i32 = 28;
@@ -229,7 +231,8 @@ pub struct Layout {
     pub w: i32,
     pub h: i32,
     col_w: i32,
-    pad: i32,
+    /// The left edge of the content (the right edge is as far from `w`).
+    pad_x: i32,
     weekday_y: i32,
     weekday_h: i32,
     grid_y: i32,
@@ -245,23 +248,23 @@ pub struct Layout {
 impl Layout {
     /// `text_w`: the widest of a day number and a weekday name, in device pixels.
     pub fn new(dpi: u32, text_w: i32) -> Self {
-        let pad = px(PAD, dpi);
+        let (pad, pad_x) = (px(PAD, dpi), px(PAD_X, dpi));
         let col_min = px(COL_MIN, dpi);
         let col_w = col_min.max(text_w + px(COL_PAD, dpi)).min(col_min * COL_MAX_FACTOR);
-        let w = 2 * pad + COLS as i32 * col_w;
+        let w = 2 * pad_x + COLS as i32 * col_w;
         let button = px(BUTTON, dpi);
         let header_h = px(HEADER_H, dpi);
         let button_y = pad + (header_h - button) / 2;
-        let pin = pin_box(IRect { x: pad, y: pad, w: w - 2 * pad, h: header_h }, dpi);
+        let pin = pin_box(IRect { x: pad_x, y: pad, w: w - 2 * pad_x, h: header_h }, dpi);
         let next = IRect { x: pin.x - px(BUTTON_GAP, dpi) - button, y: button_y, w: button, h: button };
         let prev = IRect { x: next.x - px(BUTTON_GAP, dpi) - button, ..next };
-        let title = IRect { x: pad, y: button_y, w: (prev.x - px(TITLE_GAP, dpi) - pad).max(0), h: button };
+        let title = IRect { x: pad_x, y: button_y, w: (prev.x - px(TITLE_GAP, dpi) - pad_x).max(0), h: button };
         let weekday_y = pad + header_h + px(HEADER_GAP, dpi);
         let weekday_h = px(WEEKDAY_H, dpi);
         let row_h = px(DAY_H, dpi);
         let grid_y = weekday_y + weekday_h;
         let plate_inset = px(DAY_PLATE_INSET, dpi);
-        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad, weekday_y, weekday_h, grid_y, row_h, plate_inset, prev, next, title, pin }
+        Self { w, h: grid_y + ROWS as i32 * row_h + pad, col_w, pad_x, weekday_y, weekday_h, grid_y, row_h, plate_inset, prev, next, title, pin }
     }
 
     /// The box of a target (a day's plate sits `plate_inset` inside its cell, so neighbouring plates do not touch).
@@ -278,11 +281,11 @@ impl Layout {
     }
 
     pub fn weekday(&self, col: usize) -> IRect {
-        IRect { x: self.pad + col as i32 * self.col_w, y: self.weekday_y, w: self.col_w, h: self.weekday_h }
+        IRect { x: self.pad_x + col as i32 * self.col_w, y: self.weekday_y, w: self.col_w, h: self.weekday_h }
     }
 
     pub fn cell(&self, row: usize, col: usize) -> IRect {
-        IRect { x: self.pad + col as i32 * self.col_w, y: self.grid_y + row as i32 * self.row_h, w: self.col_w, h: self.row_h }
+        IRect { x: self.pad_x + col as i32 * self.col_w, y: self.grid_y + row as i32 * self.row_h, w: self.col_w, h: self.row_h }
     }
 
     /// The button, the title or the day cell at a point of the glass.
@@ -290,7 +293,7 @@ impl Layout {
         if let Some(t) = [Target::Prev, Target::Next, Target::Title].into_iter().find(|t| self.rect(*t).contains(x, y)) {
             return Some(t);
         }
-        let (dx, dy) = (x - self.pad, y - self.grid_y);
+        let (dx, dy) = (x - self.pad_x, y - self.grid_y);
         if dx < 0 || dy < 0 || self.col_w <= 0 || self.row_h <= 0 {
             return None;
         }
@@ -937,17 +940,18 @@ mod tests {
     #[test]
     fn the_layout_has_seven_columns_six_rows_and_the_buttons_at_the_right() {
         let l = Layout::new(96, 20);
-        assert_eq!((l.w, l.h), (2 * 12 + 7 * 34, 12 + 32 + 4 + 22 + 6 * 30 + 12));
-        assert_eq!(l.cell(0, 0).x, 12);
-        assert_eq!(l.cell(5, 6), IRect { x: 12 + 6 * 34, y: 12 + 32 + 4 + 22 + 5 * 30, w: 34, h: 30 });
-        assert_eq!(l.cell(5, 6).x + l.cell(5, 6).w, l.w - 12);
+        // 22 left and right (more room for the grid to breathe), 12 above and below.
+        assert_eq!((l.w, l.h), (2 * 22 + 7 * 34, 12 + 32 + 4 + 22 + 6 * 30 + 12));
+        assert_eq!(l.cell(0, 0).x, 22);
+        assert_eq!(l.cell(5, 6), IRect { x: 22 + 6 * 34, y: 12 + 32 + 4 + 22 + 5 * 30, w: 34, h: 30 });
+        assert_eq!(l.cell(5, 6).x + l.cell(5, 6).w, l.w - 22);
         assert_eq!(l.cell(5, 6).y + l.cell(5, 6).h, l.h - 12);
         // The pin is flush right, next left of it, prev left of that, the title takes the rest.
         let (p, n, t) = (l.rect(Target::Prev), l.rect(Target::Next), l.rect(Target::Title));
-        assert_eq!(l.pin.x + l.pin.w, l.w - 12);
+        assert_eq!(l.pin.x + l.pin.w, l.w - 22);
         assert_eq!(n.x + n.w + 2, l.pin.x);
         assert_eq!(p.x + p.w + 2, n.x);
-        assert_eq!((t.x, t.x + t.w + 8), (12, p.x));
+        assert_eq!((t.x, t.x + t.w + 8), (22, p.x));
         assert_eq!(l.weekday(3).x, l.cell(0, 3).x);
     }
 
@@ -985,7 +989,7 @@ mod tests {
     fn a_very_wide_text_stops_widening_the_columns_at_three_times_the_minimum() {
         let l = Layout::new(96, 5000);
         assert_eq!(l.cell(0, 1).x - l.cell(0, 0).x, 3 * 34);
-        assert_eq!(l.w, 2 * 12 + 7 * 3 * 34);
+        assert_eq!(l.w, 2 * 22 + 7 * 3 * 34);
         let big = Layout::new(192, 5000);
         assert_eq!(big.w, 2 * l.w, "the cap scales with the dpi");
     }
@@ -1224,10 +1228,10 @@ mod tests {
         }
         // Around the grid there is no day.
         let l = c.layout;
-        assert_eq!(l.target_at(l.pad - 1, l.grid_y + 5), None, "left of the grid");
-        assert_eq!(l.target_at(l.w - l.pad, l.grid_y + 5), None, "right of the grid");
-        assert_eq!(l.target_at(l.pad + 5, l.grid_y - 1), None, "the weekday names are no target");
-        assert_eq!(l.target_at(l.pad + 5, l.grid_y + ROWS as i32 * l.row_h), None, "below the grid");
+        assert_eq!(l.target_at(l.pad_x - 1, l.grid_y + 5), None, "left of the grid");
+        assert_eq!(l.target_at(l.w - l.pad_x, l.grid_y + 5), None, "right of the grid");
+        assert_eq!(l.target_at(l.pad_x + 5, l.grid_y - 1), None, "the weekday names are no target");
+        assert_eq!(l.target_at(l.pad_x + 5, l.grid_y + ROWS as i32 * l.row_h), None, "below the grid");
         // Hover, press, release: lights and stays the hover plate (a day does nothing, so it never goes "pressed"); the
         // month does not move.
         let (x, y) = {

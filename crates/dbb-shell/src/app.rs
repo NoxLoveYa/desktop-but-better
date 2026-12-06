@@ -1077,13 +1077,23 @@ impl App {
 
     fn on_fullscreen(&mut self) {
         msgs::take_fullscreen();
-        let ours = self.our_windows();
-        let mut start_timer = false;
-        for m in &self.monitors {
-            let now = fullscreen::is_fullscreen_now(m, &ours);
+        self.judge_fullscreen();
+        self.apply_z_order();
+        self.update_follow();
+    }
+
+    /// Judges every monitor again by its front window (`fullscreen::evaluate`) and moves its state. `true`: a monitor got a
+    /// fullscreen app (its bars must drop out of topmost; a monitor that lost one waits for the restore timer).
+    fn judge_fullscreen(&mut self) -> bool {
+        let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        let (mut start_timer, mut hide) = (false, false);
+        for (m, now) in self.monitors.iter().zip(now) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
             match state.observe(now) {
-                Step::Hide => log::info!("fullscreen app on {}: bars drop out of topmost", m.device),
+                Step::Hide => {
+                    log::info!("fullscreen app on {}: bars drop out of topmost", m.device);
+                    hide = true;
+                }
                 Step::StartRestore => start_timer = true,
                 _ => {}
             }
@@ -1092,14 +1102,20 @@ impl App {
             // SAFETY: our own window and timer id.
             unsafe { SetTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE, RESTORE_DELAY_MS, None) };
         }
-        self.apply_z_order();
-        self.update_follow();
+        hide
     }
 
-    /// The foreground window changed, moved, hid or showed (the fullscreen watcher's hooks), or the docks or monitors
-    /// changed: the auto-hiding docks judge whether the foreground window covers them (`dock::dodge`).
+    /// The foreground window changed, moved, hid or showed (the fullscreen watcher's hooks), the window model changed (a
+    /// window came, went, was minimised or moved to another monitor), or the docks or monitors changed: the auto-hiding
+    /// docks judge whether the front window of their monitor covers them (`dock::dodge`), and every monitor is judged for a
+    /// fullscreen app again by its own front window (`fullscreen::judge`): a game that was behind the focus when it ended or
+    /// was minimised is noticed here, the foreground hooks never hear of it.
     fn on_foreground(&mut self) {
         msgs::take_foreground();
+        if self.judge_fullscreen() {
+            self.apply_z_order();
+            self.update_follow();
+        }
         self.sync_start_open();
         self.read_foreground();
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
@@ -1148,9 +1164,8 @@ impl App {
     fn on_restore_timer(&mut self) {
         // SAFETY: our own window and timer id.
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE) };
-        let ours = self.our_windows();
-        for m in &self.monitors {
-            let now = fullscreen::is_fullscreen_now(m, &ours);
+        let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        for (m, now) in self.monitors.iter().zip(now) {
             if let Some(state) = self.fullscreen.get_mut(&m.device) {
                 if state.restore_due(now) == Step::Restore {
                     log::info!("fullscreen app left {}: bars topmost again", m.device);

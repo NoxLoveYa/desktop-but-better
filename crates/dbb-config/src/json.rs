@@ -6,11 +6,14 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    range, Choice, Clock, Dock, Glass, ItemBackground, Num, Pin, Settings, TopBar, FILE_VERSION,
+    range, Choice, Clock, Dock, Glass, ItemBackground, Num, Pin, Settings, TopBar, TrayExpanded, FILE_VERSION,
 };
 use crate::store::Error;
 
 type Obj = Map<String, Value>;
+
+/// The key of a per-monitor object that holds the value of the monitors without an entry.
+const ALL_MONITORS: &str = "*";
 
 /// The result of reading a file: the settings, plus one line per value that was replaced or clamped.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +71,37 @@ impl<'a> Reader<'a> {
             Some(_) => {
                 self.bad(key, "true or false");
                 default
+            }
+        }
+    }
+
+    /// A bool (the default of every monitor, the form of a file from before the per-monitor state) or an object of flags
+    /// keyed by device name, with `"*"` for the monitors that are not listed. An entry of another kind is dropped.
+    fn per_monitor(&mut self, key: &str) -> TrayExpanded {
+        match self.get(key) {
+            None => TrayExpanded::default(),
+            Some(Value::Bool(b)) => TrayExpanded { default: *b, ..TrayExpanded::default() },
+            Some(Value::Object(m)) => {
+                let mut out = TrayExpanded::default();
+                for (device, v) in m {
+                    match (device.as_str(), v) {
+                        (ALL_MONITORS, Value::Bool(b)) => out.default = *b,
+                        (_, Value::Bool(b)) => {
+                            out.monitors.insert(device.clone(), *b);
+                        }
+                        _ => {
+                            let name = format!("{}.{device}", self.full(key));
+                            self.warnings.push(format!("{name}: expected true or false, entry dropped"));
+                        }
+                    }
+                }
+                // An entry that repeats the default says nothing.
+                out.monitors.retain(|_, v| *v != out.default);
+                out
+            }
+            Some(_) => {
+                self.bad(key, "true, false or an object of flags per monitor");
+                TrayExpanded::default()
             }
         }
     }
@@ -227,7 +261,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
         tray: r.flag("tray", d.tray),
-        tray_expanded: r.flag("tray_expanded", d.tray_expanded),
+        tray_expanded: r.per_monitor("tray_expanded"),
         background: r.flag("background", d.background),
         background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
         item_background: ItemBackground::default(),
@@ -293,6 +327,22 @@ fn pin_value(p: &Pin) -> Value {
     Value::Object(m)
 }
 
+/// `top_bar.tray_expanded` as the file shows it: one bool while no monitor has an entry of its own (the form that older
+/// versions read and write), else an object.
+fn tray_expanded_value(t: &TrayExpanded) -> Value {
+    if t.monitors.is_empty() {
+        return Value::Bool(t.default);
+    }
+    let mut m = Obj::new();
+    if t.default {
+        m.insert(ALL_MONITORS.into(), Value::Bool(true));
+    }
+    for (device, on) in &t.monitors {
+        m.insert(device.clone(), Value::Bool(*on));
+    }
+    Value::Object(m)
+}
+
 /// The whole settings as a nested JSON object, every key present, in table order.
 pub fn to_value(s: &Settings) -> Value {
     json!({
@@ -314,7 +364,7 @@ pub fn to_value(s: &Settings) -> Value {
             "network": s.top_bar.network,
             "battery": s.top_bar.battery,
             "tray": s.top_bar.tray,
-            "tray_expanded": s.top_bar.tray_expanded,
+            "tray_expanded": tray_expanded_value(&s.top_bar.tray_expanded),
             "background": s.top_bar.background,
             "background_opacity": s.top_bar.background_opacity,
             "item_background": {
@@ -392,9 +442,12 @@ pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings) {
     }
 }
 
+/// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys.
+const LEAF_OBJECTS: [&str; 1] = ["top_bar.tray_expanded"];
+
 fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
     match v {
-        Value::Object(m) => {
+        Value::Object(m) if !LEAF_OBJECTS.contains(&prefix) => {
             for (k, v) in m {
                 let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
                 flatten(&key, v, out);
@@ -485,16 +538,51 @@ mod tests {
 
     #[test]
     fn the_tray_icons_start_collapsed_and_the_state_the_chevron_sets_round_trips() {
-        assert!(!Settings::default().top_bar.tray_expanded);
+        const D1: &str = r"\\.\DISPLAY1";
+        const D2: &str = r"\\.\DISPLAY2";
+        assert!(!Settings::default().top_bar.tray_expanded.get(D1));
         let old = parse(r#"{"top_bar": {"tray": true}}"#).unwrap();
-        assert!(!old.settings.top_bar.tray_expanded && old.warnings.is_empty(), "a file from before the inline icons: collapsed");
+        assert!(!old.settings.top_bar.tray_expanded.get(D1) && old.warnings.is_empty(), "a file from before the inline icons: collapsed");
+        // The single bool of a file from before the per-monitor state is the default of every monitor.
         let open = parse(r#"{"top_bar": {"tray": true, "tray_expanded": true}}"#).unwrap();
-        assert!(open.settings.top_bar.tray_expanded && open.warnings.is_empty());
+        assert!(open.settings.top_bar.tray_expanded.get(D1) && open.settings.top_bar.tray_expanded.get(D2) && open.warnings.is_empty());
         assert_eq!(parse(&to_json(&open.settings)).unwrap().settings, open.settings, "round trip");
-        assert!(to_json(&open.settings).contains("\"tray_expanded\": true"));
+        assert!(to_json(&open.settings).contains("\"tray_expanded\": true"), "no entry of its own: the old form");
         assert_eq!(changed_keys(&old.settings, &open.settings), ["top_bar.tray_expanded"]);
         let bad = parse(r#"{"top_bar": {"tray_expanded": "yes"}}"#).unwrap();
-        assert!(!bad.settings.top_bar.tray_expanded && !bad.warnings.is_empty(), "a wrong kind keeps the default and warns");
+        assert!(!bad.settings.top_bar.tray_expanded.get(D1) && !bad.warnings.is_empty(), "a wrong kind keeps the default and warns");
+    }
+
+    #[test]
+    fn the_tray_state_is_kept_per_monitor_and_a_device_name_with_dots_survives_the_file() {
+        const D1: &str = r"\\.\DISPLAY1";
+        const D2: &str = r"\\.\DISPLAY2";
+        let one = parse(r#"{"top_bar": {"tray_expanded": {"\\\\.\\DISPLAY1": true}}}"#).unwrap();
+        assert!(one.warnings.is_empty(), "{:?}", one.warnings);
+        let t = &one.settings.top_bar.tray_expanded;
+        assert!(t.get(D1) && !t.get(D2), "only the monitor that has the entry shows its icons");
+        assert_eq!(parse(&to_json(&one.settings)).unwrap().settings, one.settings, "round trip");
+        assert!(to_json(&one.settings).contains(r#""\\\\.\\DISPLAY1": true"#), "{}", to_json(&one.settings));
+        // The default of the old bool and an entry of one monitor that differs from it.
+        let mut s = parse(r#"{"top_bar": {"tray_expanded": true}}"#).unwrap().settings;
+        s.top_bar.tray_expanded.set(D2, false);
+        assert!(s.top_bar.tray_expanded.get(D1) && !s.top_bar.tray_expanded.get(D2));
+        assert!(to_json(&s).contains(r#""*": true"#));
+        assert_eq!(parse(&to_json(&s)).unwrap().settings, s, "round trip with a default and an entry");
+        // The entries are one key for the change report, and a write replaces the whole value (the dots of the device name
+        // are never taken for a section).
+        assert_eq!(changed_keys(&Settings::default(), &one.settings), ["top_bar.tray_expanded"]);
+        let mut root = Obj::new();
+        apply_changes(&mut root, &Settings::default(), &one.settings);
+        assert_eq!(root["top_bar"]["tray_expanded"][D1], Value::Bool(true), "{root:?}");
+        // Setting a monitor back to the default drops its entry.
+        let mut t = one.settings.top_bar.tray_expanded.clone();
+        t.set(D1, false);
+        assert_eq!(t, TrayExpanded::default());
+        // A value that is not a flag is dropped with a warning; the others stay.
+        let mixed = parse(r#"{"top_bar": {"tray_expanded": {"\\\\.\\DISPLAY1": 1, "\\\\.\\DISPLAY2": true}}}"#).unwrap();
+        assert!(mixed.settings.top_bar.tray_expanded.get(D2) && !mixed.settings.top_bar.tray_expanded.get(D1));
+        assert_eq!(mixed.warnings.len(), 1);
     }
 
     #[test]
@@ -572,7 +660,10 @@ mod tests {
             network: false,
             battery: false,
             tray: true,
-            tray_expanded: true,
+            tray_expanded: TrayExpanded {
+                default: true,
+                monitors: [(r"\\.\DISPLAY2".to_string(), false)].into_iter().collect(),
+            },
             background: true,
             background_opacity: 35,
             item_background: ItemBackground {
