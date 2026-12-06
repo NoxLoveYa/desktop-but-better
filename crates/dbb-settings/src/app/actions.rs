@@ -1,0 +1,234 @@
+//! What the UI asked for, carried out: pages, status, setting changes, the file, the pins.
+
+use std::time::{Duration, Instant};
+
+use dbb_settings::{
+    model::{is_dark, reset},
+    page::Page,
+    pins,
+    rows::Value,
+};
+use dbb_win::window::hwnd_of;
+use winit::window::{ResizeDirection, Theme};
+
+use crate::gfx::glass_look;
+use crate::os;
+use crate::ui::{Action, Edge, Status};
+
+use super::{Running, UserEvent, RELOAD_DELAY, WRITE_DELAY};
+
+impl Running {
+    pub(super) fn select(&mut self, page: Page) {
+        if self.ui.page != page {
+            self.ui.page = page;
+            self.ui.confirm_reset = false;
+            self.status = self.status.take().filter(|s| s.error);
+            if page == Page::Appearance {
+                // Opening the page takes a fresh snapshot (an animated wallpaper has moved on).
+                self.wanted.request();
+                self.start_wallpaper();
+            }
+        }
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        if error {
+            log::warn!("{text}");
+        }
+        self.status = Some(Status { text, error });
+    }
+
+    pub(super) fn perform(&mut self, action: Action) {
+        match action {
+            Action::Close => self.quit = true,
+            Action::Minimise => self.window.set_minimized(true),
+            Action::DragWindow => {
+                let _ = self.window.drag_window();
+            }
+            Action::ResizeWindow(edge) => {
+                let _ = self.window.drag_resize_window(match edge {
+                    Edge::North => ResizeDirection::North,
+                    Edge::South => ResizeDirection::South,
+                    Edge::East => ResizeDirection::East,
+                    Edge::West => ResizeDirection::West,
+                    Edge::NorthEast => ResizeDirection::NorthEast,
+                    Edge::NorthWest => ResizeDirection::NorthWest,
+                    Edge::SouthEast => ResizeDirection::SouthEast,
+                    Edge::SouthWest => ResizeDirection::SouthWest,
+                });
+            }
+            Action::Select(page) => self.select(page),
+            Action::Change { key, value, urgent } => self.change(key, value, urgent),
+            Action::SetPins(list) => self.change("dock.pinned", Value::Pins(list), true),
+            Action::AddPin => self.pick_program(),
+            Action::OpenLogs => {
+                if let Some(dir) = self.env.logs_dir.clone() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Err(e) = os::open_path(&dir) {
+                        self.set_status(e, true);
+                    }
+                }
+            }
+            Action::OpenSettingsFile => self.open_settings_file(),
+            Action::OpenCredits => {
+                if let Some(Err(e)) = self.env.credits.as_deref().map(os::open_path) {
+                    self.set_status(e, true);
+                }
+            }
+            Action::RestoreTaskbar => match os::run_dbb(&["--restore"]) {
+                Ok(()) => self.set_status("Asked dbb to restore the Windows taskbar.", false),
+                Err(e) => self.set_status(format!("Could not restore the taskbar: {e}"), true),
+            },
+            Action::ResetSettings => self.reset(),
+        }
+    }
+
+    /// A control changed a key: the window shows it at once and the file follows (at once, or within `WRITE_DELAY` while
+    /// a slider keeps moving).
+    fn change(&mut self, key: &'static str, value: Value, urgent: bool) {
+        if key == "start_at_signin" {
+            // The Run entry is the guard's: dbb.exe writes it. The file only mirrors it, so it changes only when that worked.
+            let Value::Bool(on) = value else { return };
+            if let Err(e) = os::run_dbb(&["--autostart", if on { "on" } else { "off" }]) {
+                self.set_status(format!("Could not change start at sign-in: {e}"), true);
+                return;
+            }
+        }
+        if !self.model.change(key, value) {
+            return;
+        }
+        let due = Instant::now() + if urgent { Duration::ZERO } else { WRITE_DELAY };
+        self.write_due = Some(self.write_due.map_or(due, |d| d.min(due)));
+        if key.starts_with("glass.") {
+            self.apply_look();
+        }
+    }
+
+    /// Writes the queued edits to `settings.json`.
+    pub(super) fn flush(&mut self) {
+        self.write_due = None;
+        if self.model.queue.is_empty() {
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        match self.model.flush(&path) {
+            Ok(()) => {
+                if self.status.as_ref().is_some_and(|s| s.error) {
+                    self.status = None;
+                }
+            }
+            Err(e) => self.set_status(format!("Could not save: {e}"), true),
+        }
+        self.apply_look();
+    }
+
+    /// The file changed under us (the shell wrote a key, or somebody edited it): show it.
+    pub(super) fn reload(&mut self) {
+        self.reload_due = None;
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if !self.model.queue.is_empty() {
+            self.reload_due = Some(Instant::now() + RELOAD_DELAY);
+            return;
+        }
+        match self.model.reload(&path) {
+            Ok(changed) => {
+                if self.status.as_ref().is_some_and(|s| s.error) {
+                    self.status = None;
+                    self.window.request_redraw();
+                }
+                if changed {
+                    self.apply_look();
+                    self.window.request_redraw();
+                }
+            }
+            Err(e) => log::warn!("settings not read: {e}"),
+        }
+    }
+
+    /// The window's own glass follows `glass.scheme` and `glass.appearance` (opacity is left out: a window at 0 cannot be
+    /// used to put it back).
+    pub(super) fn apply_look(&mut self) {
+        let dark = is_dark(self.model.settings.glass.scheme, self.sys.dark_theme);
+        let appearance = self.model.settings.glass.appearance;
+        if (dark, appearance) == self.applied {
+            return;
+        }
+        self.applied = (dark, appearance);
+        self.gfx.set_look(&glass_look(appearance, !dark), dark);
+        self.window
+            .set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+        self.ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        self.window.request_redraw();
+    }
+
+    fn open_settings_file(&mut self) {
+        self.flush();
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        // A first start has no file yet: write an empty object so there is something to open (the defaults need no keys).
+        if !path.exists() {
+            if let Err(e) = dbb_config::atomic_write(&path, "{}\n") {
+                self.set_status(format!("Could not prepare settings.json: {e}"), true);
+            }
+        }
+        if path.is_file() {
+            if let Err(e) = os::open_path(&path) {
+                self.set_status(e, true);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.flush();
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+        match dbb_config::update(&path, reset) {
+            Ok(settings) => {
+                self.model.settings = settings;
+                self.apply_look();
+                self.set_status("Settings are back to their defaults.", false);
+            }
+            Err(e) => self.set_status(format!("Could not reset: {e}"), true),
+        }
+    }
+
+    fn pick_program(&mut self) {
+        if self.env.picking {
+            return;
+        }
+        let owner = hwnd_of(&*self.window).map_or(0, |h| h.0 as isize);
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("file-picker".into())
+            .spawn(move || {
+                let picked = os::pick_program(owner);
+                let _ = proxy.send_event(UserEvent::Picked(picked));
+            });
+        match spawned {
+            Ok(_) => self.env.picking = true,
+            Err(e) => self.set_status(format!("Could not open the file picker: {e}"), true),
+        }
+    }
+
+    pub(super) fn pin_program(&mut self, path: &std::path::Path) {
+        let pin = pins::pin_from_path(&path.to_string_lossy());
+        let mut list = self.model.settings.dock.pinned.clone();
+        if pins::add(&mut list, pin) {
+            self.change("dock.pinned", Value::Pins(list), true);
+        } else {
+            self.set_status("That app is already pinned.", false);
+        }
+    }
+}
