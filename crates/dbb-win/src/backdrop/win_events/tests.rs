@@ -87,6 +87,182 @@ fn a_foreground_scoped_watcher_starts_takes_a_command_and_stops() {
     watcher.stop();
 }
 
+/// The cycles the thread `thread_id` has used so far.
+fn cycles_of(thread_id: u32) -> u64 {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION},
+            WindowsProgramming::QueryThreadCycleTime,
+        },
+    };
+    let mut cycles = 0u64;
+    // SAFETY: plain calls; the handle is closed again, the out pointer is a live local.
+    unsafe {
+        if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, thread_id) {
+            let _ = QueryThreadCycleTime(h, &mut cycles);
+            let _ = CloseHandle(h);
+        }
+    }
+    cycles
+}
+
+/// A window of ours that moves `rate` times a second (see `DBB_SYNTH_EVENTS` in the test), with child-window noise
+/// when `noise` asks for more ticks than that; it runs until `stop` is set.
+fn spawn_synth_window(
+    rate: u64,
+    noise: Option<u64>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    let tick_rate = noise.unwrap_or(rate).max(rate).max(1);
+    std::thread::spawn(move || {
+        use windows::{
+            core::w,
+            Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
+                SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WS_CHILD,
+                WS_VISIBLE,
+            },
+        };
+        let region = crate::backdrop::geometry::Region {
+            x: 0,
+            y: 0,
+            w: 64,
+            h: 32,
+        };
+        let window =
+            crate::backdrop::mirror_window::create_hidden_window(region).expect("a window");
+        // SAFETY: a plain call; the parent is the window made above.
+        let child = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                8,
+                8,
+                Some(window),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a child window");
+        let every = (tick_rate / rate.max(1)).max(1);
+        let mut n = 0u64;
+        while !stop.load(Ordering::Relaxed) {
+            // SAFETY: plain calls on the windows made above, on this thread.
+            unsafe {
+                if n.is_multiple_of(every) {
+                    let _ = SetWindowPos(
+                        window,
+                        None,
+                        -30000 + (n % 50) as i32,
+                        -30000,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    if (n / every) % 10 == 9 {
+                        let _ = ShowWindow(window, SW_HIDE);
+                        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                    }
+                } else {
+                    let _ = SetWindowPos(
+                        child,
+                        None,
+                        (n % 20) as i32,
+                        0,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            n += 1;
+            std::thread::sleep(std::time::Duration::from_micros(1_000_000 / tick_rate));
+        }
+        // SAFETY: made above on this thread.
+        let _ = unsafe { DestroyWindow(window) };
+    })
+}
+
+/// One run of the idle measurement: `count` sources, each on its own hook thread (`shared` false) or on the hub's,
+/// read for `seconds`; prints one line per thread and the total.
+fn measure_idle_run(shared: bool, count: usize, seconds: u64) {
+    use std::sync::atomic::AtomicU64;
+    // A private hub per run, so that its thread is the only one and is counted.
+    let hub = shared.then(|| EventHub::start().expect("hub"));
+    let scope = if shared {
+        Scope::Shared { skip_process: None }
+    } else {
+        Scope::All
+    };
+    let counters: Vec<Arc<AtomicU64>> = (0..count).map(|_| Arc::new(AtomicU64::new(0))).collect();
+    let mut watchers = Vec::new();
+    for c in &counters {
+        let c = c.clone();
+        watchers.push(
+            WinEventWatcher::start_in(scope, hub.clone(), move || {
+                Ok(move |event: Event| {
+                    if matches!(event, Event::Window { .. }) {
+                        c.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .expect("hook thread"),
+        );
+    }
+    let mut threads: Vec<u32> = watchers.iter().map(|w| w.thread_id).collect();
+    threads.extend(hub.as_ref().map(|h| h.thread_id()));
+    // Let the hooks settle (the first thread of a process loads the accessibility DLLs), then read.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let before: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
+    let events_before: Vec<u64> = counters.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+    let callbacks_before: Vec<u64> = watchers
+        .iter()
+        .map(|w| w.stats.callbacks.load(Ordering::Relaxed))
+        .collect();
+    let all_callbacks = || callback_counts().iter().map(|c| c.1).sum::<u64>();
+    let all_before = all_callbacks();
+    std::thread::sleep(std::time::Duration::from_secs(seconds));
+    let after: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
+    let per_second = |n: u64| n as f64 / seconds as f64;
+    let mut total = 0.0;
+    for (i, &thread) in threads.iter().enumerate() {
+        let mcycles = (after[i] - before[i]) as f64 / 1e6 / seconds as f64;
+        total += mcycles;
+        let name = if i < count {
+            format!("source {i}")
+        } else {
+            "hub".into()
+        };
+        let (events, callbacks) = match counters.get(i) {
+            Some(c) => (
+                per_second(c.load(Ordering::Relaxed) - events_before[i]),
+                per_second(
+                    watchers[i].stats.callbacks.load(Ordering::Relaxed) - callbacks_before[i],
+                ),
+            ),
+            // The hub's callbacks are the process's (nothing else has hooks in this run).
+            None => (0.0, per_second(all_callbacks() - all_before)),
+        };
+        eprintln!(
+            "  {} {count}: {name} (thread {thread}): {callbacks:.0} wake-ups/s, {events:.1} window events/s, {mcycles:.2} Mcycles/s",
+            if shared { "shared hub," } else { "own hooks," }
+        );
+    }
+    eprintln!(
+        "{} x{count}: total {total:.2} Mcycles/s",
+        if shared { "shared hub" } else { "own hooks" }
+    );
+    for w in &mut watchers {
+        w.stop();
+    }
+}
+
 /// `cargo test -p dbb-win --lib -- --ignored --nocapture what_idle_hook_threads_cost`: what the WinEvent threads of
 /// N sources cost while nothing of ours happens, N = 1, 2, 3, 8 s each, with a handler that only counts. Two
 /// designs, one after the other: a hook thread of its own per source (`Scope::All`, the design before the hub) and
@@ -98,25 +274,6 @@ fn a_foreground_scoped_watcher_starts_takes_a_command_and_stops() {
 #[test]
 #[ignore = "measurement; reads the window events of the desktop it runs on for about a minute"]
 fn what_idle_hook_threads_cost() {
-    use std::sync::atomic::AtomicU64;
-    use windows::Win32::{
-        Foundation::CloseHandle,
-        System::{
-            Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION},
-            WindowsProgramming::QueryThreadCycleTime,
-        },
-    };
-    let cycles_of = |thread_id: u32| -> u64 {
-        let mut cycles = 0u64;
-        // SAFETY: plain calls; the handle is closed again, the out pointer is a live local.
-        unsafe {
-            if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, thread_id) {
-                let _ = QueryThreadCycleTime(h, &mut cycles);
-                let _ = CloseHandle(h);
-            }
-        }
-        cycles
-    };
     let seconds = std::env::var("DBB_IDLE_SECONDS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -134,155 +291,10 @@ fn what_idle_hook_threads_cost() {
         .ok()
         .and_then(|s| s.parse::<u64>().ok());
     let stop_synth = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let synth_thread = synth.map(|rate| {
-        let stop = stop_synth.clone();
-        let tick_rate = noise.unwrap_or(rate).max(rate).max(1);
-        std::thread::spawn(move || {
-            use windows::{
-                core::w,
-                Win32::UI::WindowsAndMessaging::{
-                    CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
-                    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
-                    WS_CHILD, WS_VISIBLE,
-                },
-            };
-            let region = crate::backdrop::geometry::Region {
-                x: 0,
-                y: 0,
-                w: 64,
-                h: 32,
-            };
-            let window =
-                crate::backdrop::mirror_window::create_hidden_window(region).expect("a window");
-            // SAFETY: a plain call; the parent is the window made above.
-            let child = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
-                    w!(""),
-                    WS_CHILD | WS_VISIBLE,
-                    0,
-                    0,
-                    8,
-                    8,
-                    Some(window),
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .expect("a child window");
-            let every = (tick_rate / rate.max(1)).max(1);
-            let mut n = 0u64;
-            while !stop.load(Ordering::Relaxed) {
-                // SAFETY: plain calls on the windows made above, on this thread.
-                unsafe {
-                    if n.is_multiple_of(every) {
-                        let _ = SetWindowPos(
-                            window,
-                            None,
-                            -30000 + (n % 50) as i32,
-                            -30000,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                        if (n / every) % 10 == 9 {
-                            let _ = ShowWindow(window, SW_HIDE);
-                            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-                        }
-                    } else {
-                        let _ = SetWindowPos(
-                            child,
-                            None,
-                            (n % 20) as i32,
-                            0,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
-                }
-                n += 1;
-                std::thread::sleep(std::time::Duration::from_micros(1_000_000 / tick_rate));
-            }
-            // SAFETY: made above on this thread.
-            let _ = unsafe { DestroyWindow(window) };
-        })
-    });
+    let synth_thread = synth.map(|rate| spawn_synth_window(rate, noise, stop_synth.clone()));
     for shared in [false, true] {
         for count in [1usize, 2, 3] {
-            // A private hub per run, so that its thread is the only one and is counted.
-            let hub = shared.then(|| EventHub::start().expect("hub"));
-            let scope = if shared {
-                Scope::Shared { skip_process: None }
-            } else {
-                Scope::All
-            };
-            let counters: Vec<Arc<AtomicU64>> =
-                (0..count).map(|_| Arc::new(AtomicU64::new(0))).collect();
-            let mut watchers = Vec::new();
-            for c in &counters {
-                let c = c.clone();
-                watchers.push(
-                    WinEventWatcher::start_in(scope, hub.clone(), move || {
-                        Ok(move |event: Event| {
-                            if matches!(event, Event::Window { .. }) {
-                                c.fetch_add(1, Ordering::Relaxed);
-                            }
-                        })
-                    })
-                    .expect("hook thread"),
-                );
-            }
-            let mut threads: Vec<u32> = watchers.iter().map(|w| w.thread_id).collect();
-            threads.extend(hub.as_ref().map(|h| h.thread_id()));
-            // Let the hooks settle (the first thread of a process loads the accessibility DLLs), then read.
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let before: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
-            let events_before: Vec<u64> =
-                counters.iter().map(|c| c.load(Ordering::Relaxed)).collect();
-            let callbacks_before: Vec<u64> = watchers
-                .iter()
-                .map(|w| w.stats.callbacks.load(Ordering::Relaxed))
-                .collect();
-            let all_callbacks = || callback_counts().iter().map(|c| c.1).sum::<u64>();
-            let all_before = all_callbacks();
-            std::thread::sleep(std::time::Duration::from_secs(seconds));
-            let after: Vec<u64> = threads.iter().map(|&t| cycles_of(t)).collect();
-            let per_second = |n: u64| n as f64 / seconds as f64;
-            let mut total = 0.0;
-            for (i, &thread) in threads.iter().enumerate() {
-                let mcycles = (after[i] - before[i]) as f64 / 1e6 / seconds as f64;
-                total += mcycles;
-                let name = if i < count {
-                    format!("source {i}")
-                } else {
-                    "hub".into()
-                };
-                let (events, callbacks) = match counters.get(i) {
-                    Some(c) => (
-                        per_second(c.load(Ordering::Relaxed) - events_before[i]),
-                        per_second(
-                            watchers[i].stats.callbacks.load(Ordering::Relaxed)
-                                - callbacks_before[i],
-                        ),
-                    ),
-                    // The hub's callbacks are the process's (nothing else has hooks in this run).
-                    None => (0.0, per_second(all_callbacks() - all_before)),
-                };
-                eprintln!(
-                    "  {} {count}: {name} (thread {thread}): {callbacks:.0} wake-ups/s, {events:.1} window events/s, {mcycles:.2} Mcycles/s",
-                    if shared { "shared hub," } else { "own hooks," }
-                );
-            }
-            eprintln!(
-                "{} x{count}: total {total:.2} Mcycles/s",
-                if shared { "shared hub" } else { "own hooks" }
-            );
-            for w in &mut watchers {
-                w.stop();
-            }
+            measure_idle_run(shared, count, seconds);
         }
     }
     stop_synth.store(true, Ordering::Relaxed);
