@@ -32,6 +32,21 @@ pub struct Look {
     pub refracting: bool,
 }
 
+impl Look {
+    /// The look of the working copy's `glass.*` keys; `dark` is the resolved scheme of the window.
+    pub fn of(g: &dbb_config::Glass, dark: bool) -> Self {
+        Self {
+            appearance: g.appearance,
+            opacity: g.opacity,
+            edge_dark: g.edge_dark,
+            blur: g.blur,
+            refraction: g.refraction,
+            light: !dark,
+            refracting: g.mode == dbb_config::GlassMode::Refraction,
+        }
+    }
+}
+
 /// A wallpaper crop: straight RGBA8, rows from the top.
 #[derive(Clone, Debug)]
 pub struct Picture {

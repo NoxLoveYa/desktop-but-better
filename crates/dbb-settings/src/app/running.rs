@@ -7,7 +7,7 @@ use crate::{
     model::{is_dark, Model},
     page::Page,
 };
-use dbb_config::{GlassMode, Settings};
+use dbb_config::Settings;
 use dbb_win::comp::{SystemEvent, SystemSnapshot, SystemWatch};
 use winit::{
     dpi::PhysicalPosition,
@@ -219,16 +219,7 @@ impl Running {
         if self.ui.page != Page::Appearance {
             return None;
         }
-        let g = &self.model.settings.glass;
-        let look = preview::Look {
-            appearance: g.appearance,
-            opacity: g.opacity,
-            edge_dark: g.edge_dark,
-            blur: g.blur,
-            refraction: g.refraction,
-            light: !self.applied.0,
-            refracting: g.mode == GlassMode::Refraction,
-        };
+        let look = preview::Look::of(&self.model.settings.glass, self.applied.0);
         let ppp = self.window.scale_factor() as f32;
         let logical = ui::preview_size(window_px[0] as f32 / ppp);
         let picture = &self.picture;
