@@ -244,6 +244,7 @@ impl Handler {
             self.counters.clean.fetch_add(1, Ordering::Relaxed);
             self.counters.unchanged.fetch_add(1, Ordering::Relaxed);
             self.quiet = Some((frame.time, region));
+            self.recycle(seen);
             return;
         }
         // Changed, not reduced, or the first frame: every frame is checked until the next "same pixels".
@@ -251,7 +252,16 @@ impl Handler {
         let before = self.published;
         self.on_frame_gpu(d3d, frame, ring, epoch, region);
         // Only a frame that was published is what the glass shows.
-        self.last_seen = remember(self.published != before, seen, self.last_seen.take());
+        let (keep, spare) = remember(self.published != before, seen, self.last_seen.take());
+        self.last_seen = keep;
+        self.recycle(spare);
+    }
+
+    /// Hands a picture that is not needed any more back to the gate, which reuses its texel buffer.
+    fn recycle(&self, seen: Option<Seen>) {
+        if let (Some(seen), Some(gate)) = (seen, &self.gate) {
+            gate.recycle(seen);
+        }
     }
 
     /// Keeps a frame that is about to be dropped unchecked and arms the timer for the end of the quiet spell. `false`

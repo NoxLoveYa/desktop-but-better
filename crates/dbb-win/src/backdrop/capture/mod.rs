@@ -313,6 +313,9 @@ type Handler = Box<dyn FnMut(&D3d, &FrameView)>;
 struct State {
     d3d: D3d,
     handler: Handler,
+    /// The frames of one `FrameArrived`: empty between calls, its allocation kept (an event comes up to a few hundred
+    /// times a second).
+    frames: Vec<Direct3D11CaptureFrame>,
     /// The session was dropped: no frame is handled any more.
     stopped: bool,
 }
@@ -371,6 +374,7 @@ impl CaptureSession {
         let state = Arc::new(StateCell(Mutex::new(State {
             d3d,
             handler: Box::new(handler),
+            frames: Vec::with_capacity(options.buffers.max(1) as usize),
             stopped: false,
         })));
         let handler_state = state.clone();
@@ -435,7 +439,17 @@ fn on_frames(
     dirty_report: bool,
 ) {
     name_pool_thread();
-    let mut frames: Vec<Direct3D11CaptureFrame> = Vec::new();
+    let mut st = lock(&state.0);
+    if st.stopped {
+        // An event that was already on its way when the session was dropped.
+        return;
+    }
+    let State {
+        d3d,
+        handler,
+        frames,
+        ..
+    } = &mut *st;
     let mut skipped = 0u32;
     while let Ok(frame) = pool.TryGetNextFrame() {
         if !every_frame {
@@ -446,16 +460,7 @@ fn on_frames(
         }
         frames.push(frame);
     }
-    if frames.is_empty() {
-        return;
-    }
-    let mut st = lock(&state.0);
-    if st.stopped {
-        // An event that was already on its way when the session was dropped.
-        return;
-    }
-    let State { d3d, handler, .. } = &mut *st;
-    for frame in frames {
+    for frame in frames.drain(..) {
         let time = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
         if let Ok(texture) = frame_texture(&frame) {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
