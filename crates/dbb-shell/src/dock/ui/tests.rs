@@ -1,6 +1,16 @@
+use super::shared::{
+    icon_request_px, launch_done, slide_end, take_launched, SlideCheck, SlideEnd, SlidePhase,
+};
 use super::*;
+use crate::apps::icons::{IconCache, Notify};
 use crate::apps::AppId;
+use crate::dock::autohide;
+use crate::dock::dodge;
+use crate::dock::geometry;
+use crate::dock::reorder::Strip;
+use crate::monitors::MonitorDesc;
 use dbb_config::DockSpace;
+use dbb_config::{DockMonitor, HoverEffect, Pin};
 
 fn icons(n: usize) -> Vec<Kind> {
     vec![Kind::Icon; n]
