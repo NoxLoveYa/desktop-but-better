@@ -8,9 +8,10 @@
 //! window's thread (a fullscreen game's too), the injected Alt tap (Alt, an unassigned key, tagged for dbb-shell's hook) with
 //! a plain call after it, and, when all of that failed, the z-order raise without activation. With `escalate` off (the user
 //! gave other input since the click; dbb-shell re-checks it right before the call) only a restore without activation
-//! (`SW_SHOWNOACTIVATE`) is made: `SW_RESTORE` would activate, and a refusal flashes the taskbar button. The restore, the
-//! minimise and the raise only queue (`ShowWindowAsync`, `SetWindowPos` with `SWP_ASYNCWINDOWPOS`), so a hung window
-//! cannot stall the helper, and a hung thread is never joined.
+//! (`SW_SHOWNOACTIVATE`) is made: `SW_RESTORE` would activate, and a refusal flashes the taskbar button. With `restored`
+//! (dbb-shell already queued the restore) none is made, since a second `SW_RESTORE` would un-maximise the window. The
+//! restore, the minimise and the raise only queue (`ShowWindowAsync`, `SetWindowPos` with `SWP_ASYNCWINDOWPOS`), so a hung
+//! window cannot stall the helper, and a hung thread is never joined.
 
 use windows::Win32::{
     Foundation::HWND,
@@ -70,10 +71,11 @@ pub fn status_of(way: Way) -> Status {
 
 /// The ladder's request for an activation of `hwnd` whose foreground window is `target`: no plain call (see the module
 /// doc), the z-order raise as the last resort, and the steps beyond the restore (and the activating `SW_RESTORE` itself) only
-/// with `escalate`. Pure.
-pub fn request(hwnd: i64, target: i64, escalate: bool) -> Req {
+/// with `escalate`. `restored`: dbb-shell already queued the restore, so the ladder restores nothing. Pure.
+pub fn request(hwnd: i64, target: i64, escalate: bool, restored: bool) -> Req {
     Req {
         hwnd: hwnd as isize,
+        restore: !restored,
         foreground_to: target as isize,
         plain: false,
         entitled: escalate,
@@ -87,13 +89,16 @@ pub fn reply_of(report: &Report) -> Reply {
     Reply::new(status_of(report.way), report.describe())
 }
 
-fn activate(hwnd: i64, escalate: bool) -> Reply {
+fn activate(hwnd: i64, escalate: bool, restored: bool) -> Reply {
     let w = window(hwnd);
     if !usable(w) {
         return Reply::new(Status::NotUsable, "not a visible top-level window");
     }
     let target = foreground_target(w).0 as isize as i64;
-    let report = ladder::run(&mut WinOs::new(), &request(hwnd, target, escalate));
+    let report = ladder::run(
+        &mut WinOs::new(),
+        &request(hwnd, target, escalate, restored),
+    );
     reply_of(&report)
 }
 
@@ -113,7 +118,11 @@ fn minimize(hwnd: i64) -> Reply {
 impl Handler for Ops {
     fn handle(&mut self, command: Command) -> Reply {
         match command {
-            Command::Activate { hwnd, escalate } => activate(hwnd, escalate),
+            Command::Activate {
+                hwnd,
+                escalate,
+                restored,
+            } => activate(hwnd, escalate, restored),
             Command::Minimize { hwnd } => minimize(hwnd),
         }
     }

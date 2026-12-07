@@ -38,15 +38,17 @@ use crate::apps::focus;
 /// Windows only lets a process take the foreground when it received the last input event (the user's click on one
 /// of our bars is that event), or when it already is the foreground process; any other call is turned into a flashing
 /// taskbar button. The steps are those of the activation ladder (`dbb-activate`, docs/window-switching.md 2.5): the
-/// plain call, made at once, then the attach to the foreground thread (not when that window does not answer a probe
-/// message: the UI thread would stall with it), then the injected Alt tap. This runs on the UI thread (the popup needs the
-/// answer and the keyboard focus now), so it waits for nothing: each step is checked once, without the pauses of the
-/// activations of other apps' windows. The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
+/// plain call, made at once, then the injected Alt tap. This runs on the UI thread (the popup needs the answer and the
+/// keyboard focus now), so it waits for nothing: each step is checked once, without the pauses of the activations of
+/// other apps' windows, and it never attaches to the foreground window's thread (a front window stuck in a call would
+/// stall the UI thread, and the attach cannot be bounded; the ladder joins only the target's own thread here, when no
+/// other program is in front). The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
 /// reports success for some refusals. Like every activation it stops beyond the plain call when the user typed since it
 /// began, or a newer activation took over.
 pub fn take_foreground(h: HWND) -> Way {
     let req = Req {
         hwnd: h.0 as isize,
+        restore: true,
         foreground_to: h.0 as isize,
         plain: true,
         entitled: true,

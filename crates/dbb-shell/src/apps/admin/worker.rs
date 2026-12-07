@@ -24,7 +24,10 @@ use super::{
     route::{may_start, should_rerun_task},
     state, HelperState,
 };
-use crate::apps::{focus::entitled_since, hook::last_input_tick};
+use crate::apps::{
+    focus::{entitled_since, latest_activation},
+    hook::last_input_tick,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -56,8 +59,12 @@ pub enum Job {
     Activate {
         hwnd: i64,
         escalate: bool,
+        /// The shell already queued the restore: the helper makes none.
+        restored: bool,
         /// The tick the user's other input is measured from; `escalate` is checked against it again at the call.
         anchor: u32,
+        /// The activation's number (`Some` when entitled): checked at the call, a newer activation drops the job.
+        number: Option<u64>,
     },
     Minimize {
         hwnd: i64,
@@ -253,14 +260,29 @@ pub(super) fn escalation(escalate: bool, anchor: u32, last_input: Option<u32>) -
     escalate && entitled_since(anchor, last_input)
 }
 
+/// Whether a newer activation has started since the job's (`latest` is the newest number now): the job waited for the
+/// worker and the pipe, and the helper must not pull its window up behind the newer one. A job without a number (not
+/// entitled) is never stale: it only shows the window without activation. Pure.
+pub(super) fn stale(number: Option<u64>, latest: u64) -> bool {
+    number.is_some_and(|mine| mine != latest)
+}
+
 /// Makes the calls of a job in order. `Err`: the connection is no good any more.
 fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
     match job {
         Job::Activate {
             hwnd,
             escalate,
+            restored,
             anchor,
+            number,
         } => {
+            if stale(number, latest_activation()) {
+                log::debug!(
+                    "admin helper: a newer activation has started: activate {hwnd:#x} dropped"
+                );
+                return Ok(());
+            }
             let now = escalation(escalate, anchor, last_input_tick());
             if escalate && !now {
                 log::debug!("admin helper: other input since the click: activate {hwnd:#x} without the steps beyond the restore");
@@ -270,6 +292,7 @@ fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
                 Cmd::Activate {
                     hwnd,
                     escalate: now,
+                    restored,
                 },
             )?;
         }

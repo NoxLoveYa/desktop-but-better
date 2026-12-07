@@ -34,10 +34,16 @@ pub struct Activation {
     pub grant: bool,
     /// The helper may go beyond the restore (the attach, the keys, the z-order raise: the same rule as the normal ladder).
     pub escalate: bool,
+    /// The shell already queued the restore of `hwnd` (its first half ran before the hand-over): the helper restores
+    /// nothing, since a second `SW_RESTORE` would un-maximise the window.
+    pub restored: bool,
     /// The tick the user's other input is measured from ([`super::focus::Entitlement::anchor`]). The worker asks again
     /// right before the call to the helper, which may be a while after the click, and clears `escalate` when the user
     /// typed or clicked since.
     pub anchor: u32,
+    /// The activation's number (`Some` when entitled): the worker drops the job when a newer activation has started
+    /// since, so the helper never pulls a window up behind the newer one.
+    pub number: Option<u64>,
 }
 
 /// Whether `h` belongs to a process above our integrity level, and which process.
@@ -82,6 +88,17 @@ pub fn party_of(h: Hwnd) -> Option<Elevated> {
     )
 }
 
+/// The worker's job for an activation. Pure.
+fn job_of(a: &Activation) -> Job {
+    Job::Activate {
+        hwnd: a.hwnd as i64,
+        escalate: a.escalate,
+        restored: a.restored,
+        anchor: a.anchor,
+        number: a.number,
+    }
+}
+
 /// Hands an activation to the helper. `Some(detail)` when it was queued (the helper's answer is logged when it comes);
 /// `None` when the helper cannot take it (the caller runs the ladder itself, as far as Windows allows; the elevated party
 /// then gets one `info` line). The caller asks for a hand-over only when it is needed: at once for an elevated target, and
@@ -100,12 +117,7 @@ pub fn hand_over(a: &Activation, party: Elevated) -> Option<String> {
     if a.grant {
         allow_helper();
     }
-    let job = Job::Activate {
-        hwnd: a.hwnd as i64,
-        escalate: a.escalate,
-        anchor: a.anchor,
-    };
-    if !post(job) {
+    if !post(job_of(a)) {
         note_refused("activate", a.hwnd, who, pid);
         return None;
     }

@@ -266,7 +266,8 @@ trusted, and it reports success for some refusals):
    (the input that entitles us is still the last one; in the helper, `escalate`): `SW_RESTORE`, which puts a window that was
    maximised before it was minimised back to maximised and activates it. **Not entitled**: `SW_SHOWNOACTIVATE` (the window shows
    in its last size and position, nothing is activated), because a refused `SW_RESTORE` flashes the taskbar button, which can bring
-   up the hidden Windows taskbar. Neither is sent to a window that is not minimised (it would un-maximise it). The grant of step 1
+   up the hidden Windows taskbar. Neither is sent to a window that is not minimised (it would un-maximise it), nor when the caller
+   already queued the restore (`Req::restore` off: the admin helper after the shell's first half, §2.8). The grant of step 1
    is made before it, so the app's own activation code succeeds.
 1. **Plain** `SetForegroundWindow(target)`, checked at once. The target is the window's last active popup when it is visible and
    enabled (a modal dialog), else the window. Not made by the admin helper (§2.8).
@@ -274,17 +275,23 @@ trusted, and it reports success for some refusals):
    game's: no fullscreen rule), `BringWindowToTop` and `SetForegroundWindow` while attached, then the detach, then the wait. With no
    other program in front (none, or any window of **our own process**, whatever its thread: the ladder's thread is not the UI
    thread) the target's thread is joined instead. A hung thread is never joined (the call would wait on it): the step is skipped
-   with `no attach: front thread hung | target hung | no thread to join`. **On a thread that must not wait** (`waits` = 0, the UI
-   thread) the front window is first probed with `SendMessageTimeoutW(front, WM_NULL, SMTO_ABORTIFHUNG, 50 ms)`: a window stuck
-   in a call that `IsHungAppWindow` does not flag yet (a game loading) would stall the attach, so it is skipped with
-   `no attach: front window does not answer` and the keys go instead. **The detach happens on every path** out of the step (a
+   with `no attach: front thread hung | target hung | no thread to join`. **The UI thread never attaches to the front thread**
+   (`waits` = 0): a front window stuck in a call that `IsHungAppWindow` does not flag yet (a game loading) would stall the
+   attach, and nothing bounds it, so the step is skipped with `no attach: the UI thread does not join the front thread` and the
+   keys go straight on (without an attach the deactivation is posted to the game, not sent). **On an activation thread**
+   (`waits` > 0) the front window is first probed with `SendMessageTimeoutW(front, WM_NULL, SMTO_ABORTIFHUNG, 50 ms)`; one that
+   does not answer is skipped with `no attach: front window does not answer` and the keys go instead. The probe bounds only
+   itself: the attach after it is not bounded. The target's own thread (no other program in front) is joined on either kind of
+   thread, with no probe. **The detach happens on every path** out of the step (a
    guard that also runs on a panic; tested with a fake that counts attaches and detaches over every outcome); a refused detach
    is tried once more, and `(detach failed)` is logged only when both were refused.
 3. **Keys.** One `SendInput` of **Alt down, VK 0xE8 down, VK 0xE8 up, Alt up**, every event tagged `dwExtraInfo` =
    `dbb_activate::LADDER_TAG` ("DBLD"). The Alt makes Windows count the process as the one that received the last input; the
    unassigned key 0xE8 between Alt's two events keeps the app in front from opening its menu (a lone Alt tap does; Alt down, Alt
    up and then another key would not stop that, and Ctrl, which games use for crouch, is not used). Then a plain
-   `SetForegroundWindow` again, then the wait. Never while an attach is held (the step runs after the detach). **Held
+   `SetForegroundWindow` again; when that is refused and the thread may wait, **one more plain call after the first pause** (the
+   system handles the keys a moment after `SendInput` returns; the pause counts as the first of the wait), then the rest of the
+   wait. Never while an attach is held (the step runs after the detach). **Held
    modifiers**, read with `GetAsyncKeyState` right before: Alt already held, only the 0xE8 down and up are sent; Shift, Ctrl or
    Win held, no key is sent (`no keys: Shift held`, then the z-order raise), so the tap never makes a shortcut with the user's. A
    `SendInput` that took only part of the sequence is followed by the key-ups of every key that went down. `SendInput` reports
@@ -304,9 +311,14 @@ that input is still the last one (`Plan::grant`: `Entitlement::is_last_input`, w
 the keys to settle after the gesture). It is read at the call and again, from the ladder's thread, before step 2 and before the
 keys of step 3 (`Os::entitled`: `GetLastInputInfo` against the click, Alt's release for the switcher, else the call). With other
 input since, Windows is left to flash the button after the plain call (`other input since: nothing beyond the plain call`). The
-check also fails for a thread of an **older activation** once a newer one has started (a global activation number,
-`focus::activation_guard`): the old one must not pull its window up behind the new one. The popups that take their own
-foreground use the same check, anchored at their call.
+check also fails for a thread of an **older activation** once a newer one has started (a global activation number): the old one
+must not pull its window up behind the new one. The number is taken **once per activation, in `focus::start`, before the plan
+and only when the activation is entitled** (`Facts::click_is_last_input`), so an activation that finds nothing to do (its window
+is already in front) and one handed to the admin helper (an elevated target) are counted, and an activation that may do no more
+than the plain call is not: it never cancels the thread of a newer entitled one. The guard of the ladder is built from that
+number when entitled; otherwise it always says no. The number goes with the hand-over to the helper (`Job::Activate`), and the
+worker drops the job at the call when a newer activation has started meanwhile. The popups that take their own foreground use
+the same check (`focus::activation_guard`: a number of their own), anchored at their call.
 
 **Threads (R5).** The first half (`ladder::first`: the restore and the plain call) runs on the UI thread, in the handler of the
 input: the plain call is the one that works when the process was entitled (the held overlay, a Start that closed), and the
@@ -316,8 +328,9 @@ never holds the next one); the UI thread's call returns `Way::Queued`, and that 
 done. A window of an elevated program (or an elevated or protected foreground window) goes to the admin helper instead (`Way::Delegated`, §2.8).
 The popups taking their own foreground (the overlay at open, the window list, menus) need the answer and the keyboard focus at
 once, so they run the whole ladder on the UI thread with **no pause** (`Req::waits` = 0: each step is checked once, which is
-enough because `SetForegroundWindow` and the attached call change the foreground before they return); `SendInput` and
-`AttachThreadInput` are the calls that can take time there (a hung front thread is never joined). Measured on this PC
+enough because `SetForegroundWindow` and the attached call change the foreground before they return). The UI thread **never
+attaches to the front thread** (step 2): `SendInput` is the one call that can take time there, and a hung front thread is never
+joined. Measured on this PC
 (2026-12-07, `cargo test` timing of the same calls, no activation): a `dbb-activate` thread starts in 16 to 450 µs (one
 12.8 ms outlier on a cold, loaded run); one 1 ms pause lasts 1.0 ms at best, 3.2 ms on average and 20 ms at worst (timer
 granularity and load); ten pauses 14 ms best, 31 ms on average, 63 ms worst. Worst case of the ladder's own waits: two
@@ -386,7 +399,7 @@ opened by the agent; the live check is step 6 of the owner's list below.
 
 **The helper.** `dbb-admin-helper.exe` (crate `crates/dbb-admin-helper`, depends on `windows` and `dbb-activate` only) runs
 elevated and makes the calls from a high-integrity process, which UIPI lets through. It accepts **two commands, each on one
-window handle**: Activate (one flag, `escalate`) and Minimise, plus the handshake Hello (its version). It starts nothing,
+window handle**: Activate (two flags, `escalate` and `restored`) and Minimise, plus the handshake Hello (its version). It starts nothing,
 takes no path and runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
 `GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise.
 
@@ -398,7 +411,10 @@ and, when all of that failed, the z-order raise without activation. **One deviat
 (owner's report 2026-12-07: the helper is not the foreground process and holds no right, so Windows refused every plain call
 and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in dbb-shell's path the same refused plain
 call is followed at once by a successful attach, whose activation clears the flash). With `escalate` off (the user gave other
-input since the click) only the restore is made, as `SW_SHOWNOACTIVATE` (no activation, so a refusal cannot flash the button). dbb-shell
+input since the click) only the restore is made, as `SW_SHOWNOACTIVATE` (no activation, so a refusal cannot flash the button).
+With `restored` (dbb-shell's own first half already queued the restore before it handed an elevated front window over) the helper
+makes **no** restore, also not in its last resort (`Req::restore` off): a second `SW_RESTORE` would un-maximise the window the
+first one brought back. dbb-shell
 checks the input again **right before the pipe call** (`apps::admin::worker::escalation`: the activation's anchor tick against
 `GetLastInputInfo`, because the job waited for the worker and the pipe) and clears `escalate` when the user typed or clicked since,
 so the helper never acts on an old click; the helper itself holds no click tick. The reply is `Ok` when the window is in front and `Refused` otherwise (also
@@ -428,8 +444,10 @@ is unchanged: pipe ACL, client check, one registered `dbb-shell.exe`, no command
    10 s; the setting, a display change and a session change start it at once.
 3. *Elevated window only in front.* A normal target with an elevated window in front runs the shell's own first half (the
    restore and the plain call) **first**: the process got the user's input, so the plain call usually works, and then nothing goes to the
-   helper and no line about the elevated window is written. Only a refused plain call is handed over (the attach and the keys cannot reach
-   an elevated thread). An elevated target goes to the helper at once.
+   helper and no line about the elevated window is written. Only a refused plain call is handed over, and only for an entitled
+   activation (`Plan::grant`; without it nothing beyond the plain call is allowed, the helper's steps included). The hand-over says
+   whether the shell queued the restore (`restored`), so the helper does not restore again. The attach and the keys of the shell cannot reach
+   an elevated thread. An elevated target goes to the helper at once (nothing restored yet, `restored` off).
 4. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
    queues. The reply (`admin helper: activate 0x..: Ok: front before 0x..; restore queued; attach front thread N: taken; front
    after 0x..`) is logged when it comes; the activation's `Way` is `Delegated`. Each call times out after 1.5 s, which drops the
@@ -536,10 +554,10 @@ Switching the setting off drops the connection, which ends the helper. The helpe
   `Rejected` reply with the reason ("switch the setting off and on to register it again"), is disconnected, and the helper
   waits for the next. A dbb-shell that moved (a rebuild elsewhere) is therefore refused until the setting is switched off and
   on, and the log says so.
-- The protocol is a fixed 20-byte request (magic, version, operation, flags, reserved zero bytes, handle; **version 3**) with
+- The protocol is a fixed 20-byte request (magic, version, operation, flags, reserved zero bytes, handle; **version 4**) with
   strict decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved bytes or a handle that is
   not one (zero, or outside the 32 significant bits) is refused, never guessed. The version is read before the length, so a
-  client of version 1 or 2 (20 or 28 bytes) still learns that it is out of date. Version mismatch: the helper replies `Version`
+  client of version 1, 2 or 3 (20 or 28 bytes) still learns that it is out of date. Version mismatch: the helper replies `Version`
   with its own, dbb-shell falls back to its own ladder and marks the helper out of date (the settings window says "out of date";
   switching the setting off and on installs the matching copy). **The handshake** is the first message on the pipe: `Hello`,
   answered with the helper's version; dbb-shell sends no command before it matched (`client::connect`).- What a stolen or rogue client could do is what the helper does: bring a visible top-level window to the front (with the ladder of §2.5), or minimise it. The
@@ -564,7 +582,9 @@ Switching the setting off drops the connection, which ends the helper. The helpe
   the elevated token's user), because the task is registered for the account that asked.
 - Not done: closing an elevated window (`WM_CLOSE`, the window list's close glyph) is not in the helper (two commands).
   Version 3 added to the activation, over version 2, the injected keys, the attach to a game's thread and the z-order raise over
-  a fullscreen app, and took away the fullscreen flags and the Restore command (owner decision 2026-12-07).
+  a fullscreen app, and took away the fullscreen flags and the Restore command (owner decision 2026-12-07). Version 4 added the
+  `restored` flag: the shell's own first half already queued the restore when it hands an elevated front window over, and a
+  second `SW_RESTORE` would un-maximise the window.
 
 **Owner's live test, steps and log lines:** §6, check 11.
 

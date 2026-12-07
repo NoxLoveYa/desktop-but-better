@@ -30,12 +30,13 @@ fn a_refused_plain_call_attaches_to_the_foreground_thread_even_a_games() {
         os.calls,
         [
             "set_foreground",
+            "probe",
             "attach 7",
             "to_top",
             "set_foreground",
             "detach 7"
         ],
-        "the plain call, then attach, raise, call, detach, in that order"
+        "the plain call, then probe, attach, raise, call, detach, in that order"
     );
 }
 
@@ -75,7 +76,13 @@ fn when_the_attach_fails_the_key_sequence_and_a_plain_call_follow() {
     );
     assert_eq!(
         os.calls,
-        ["set_foreground", "attach 7", "inject", "set_foreground"]
+        [
+            "set_foreground",
+            "probe",
+            "attach 7",
+            "inject",
+            "set_foreground"
+        ]
     );
 }
 
@@ -218,8 +225,37 @@ fn the_helper_starts_at_the_attach() {
     let done = run(&mut os, &r);
     assert_eq!(done.way, Way::Attached);
     assert_eq!(
-        os.calls[0], "attach 7",
+        os.calls[..2],
+        ["probe", "attach 7"],
         "no plain call before it: {:?}",
         os.calls
     );
+}
+
+#[test]
+fn a_window_the_shell_already_restored_is_not_restored_again_by_the_helper() {
+    // The shell queued the restore (`SW_RESTORE`) before it handed the activation over: the helper asks for none, and
+    // even its last resort shows nothing, though the async restore may not have been handled yet (still minimised).
+    let mut os = Fake::new();
+    os.minimized = true;
+    os.attach_works = true;
+    os.attached_takes = true;
+    let mut r = req();
+    r.plain = false;
+    r.restore = false;
+    let done = run(&mut os, &r);
+    assert_eq!(done.way, Way::Attached);
+    assert!(!done.steps.iter().any(|s| matches!(s, Step::Restore { .. })));
+    assert!(!os.calls.iter().any(|c| c.contains("restore")));
+    assert!(!os.calls.contains(&"show_noactivate".to_string()));
+    let mut os = Fake::new();
+    os.minimized = true;
+    let done = run(&mut os, &r);
+    assert_eq!(done.way, Way::Raised);
+    assert!(
+        !os.calls.contains(&"show_noactivate".to_string()),
+        "{:?}",
+        os.calls
+    );
+    assert!(!os.calls.contains(&"restore".to_string()));
 }

@@ -30,6 +30,8 @@ struct Fake {
     attach_works: bool,
     attached_takes: bool,
     inject_takes: bool,
+    /// After the keys only the second plain call takes the foreground (the system handled the keys a moment later).
+    inject_takes_second: bool,
     /// The restore brings the window forward by itself.
     restore_takes: bool,
     /// The foreground changes only after this many pauses (once the step that gives it ran).
@@ -38,6 +40,8 @@ struct Fake {
     // State.
     attached: Vec<u32>,
     injected: bool,
+    /// Plain calls made since the keys.
+    calls_after_keys: u32,
     pending: Option<(Hwnd, u32)>,
     // Record.
     calls: Vec<String>,
@@ -110,7 +114,8 @@ impl Os for Fake {
         let works = if !self.attached.is_empty() {
             self.attached_takes
         } else if self.injected {
-            self.inject_takes
+            self.calls_after_keys += 1;
+            self.inject_takes || (self.inject_takes_second && self.calls_after_keys >= 2)
         } else {
             self.plain_works
         };
@@ -187,6 +192,7 @@ impl Os for Fake {
 fn req() -> Req {
     Req {
         hwnd: TARGET,
+        restore: true,
         foreground_to: TARGET,
         plain: true,
         entitled: true,

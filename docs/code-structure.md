@@ -1585,7 +1585,7 @@ opt-in elevated helper of `window-switching.md` §2.8. `dbb-shell` and `dbb-sett
 crates/dbb-admin-helper/
   src/
     lib.rs            crate docs and the module list
-    protocol.rs       the wire format, version 3: Request (Hello | Command), Command (Activate { escalate }, Minimize), Reply,
+    protocol.rs       the wire format, version 4: Request (Hello | Command), Command (Activate { escalate, restored }, Minimize), Reply,
                       Status; 20-byte requests, strict encode and decode                       (pure)
     policy.rs         who may connect: Client, Expected, check (same session, the registered dbb-shell.exe)  (pure)
     registration.rs   admin-helper.cfg text: client path and SID                                (pure)
@@ -1626,7 +1626,8 @@ crates/dbb-activate/
   src/
     lib.rs            crate docs and exports
     ladder.rs         the ladder over the trait Os: first (restore, plain call), finish (attach, keys, z-order raise),
-                      run; Req, Step, Report, join_choice; the attach guard                    (pure)
+                      run; Req, join_choice; the attach guard                                  (pure)
+    ladder/report.rs  Join, Joined, Skip, Step, Report: the steps of an activation and their log text (pure)
     inject.rs         the Alt tap sequences, LADDER_TAG (the tag a keyboard hook skips them by), the held-modifier rule (pure)
     os.rs             WinOs: the Windows calls of the trait                                      (Windows)
 ```

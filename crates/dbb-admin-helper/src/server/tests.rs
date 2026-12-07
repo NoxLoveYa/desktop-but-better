@@ -87,6 +87,7 @@ fn a_registered_client_shakes_hands_and_its_commands_reach_the_handler() {
     let activate = Command::Activate {
         hwnd: 0x1234,
         escalate: true,
+        restored: true,
     };
     for command in [activate, Command::Minimize { hwnd: 0x1234 }] {
         let reply = c.call(&Request::Command(command), 2000).unwrap();
@@ -118,21 +119,27 @@ fn a_client_that_is_not_the_registered_program_is_refused_with_the_reason() {
 }
 
 #[test]
-fn a_version_2_client_is_told_the_helper_speaks_3_and_its_command_never_reaches_the_handler() {
+fn a_version_2_or_3_client_is_told_the_helper_speaks_4_and_its_command_never_reaches_the_handler() {
     let opts = options("v2", this_exe(), FOREVER);
     let rec = Recorder::default();
     let server = start(&opts, &rec);
     let mut c = connect_when_up(&opts).expect("connect");
-    // A version 2 activation: 28 bytes, join flags, a front window (what the shell sent before the bump).
-    let mut old = [0u8; 28];
-    old[0..4].copy_from_slice(b"DBBA");
-    old[4..8].copy_from_slice(&2u32.to_le_bytes());
-    old[8] = 1;
-    old[9] = 3;
-    old[12..20].copy_from_slice(&0x1234i64.to_le_bytes());
-    old[20..28].copy_from_slice(&0x2345i64.to_le_bytes());
-    let reply = c.call_raw(&old, 2000).unwrap();
-    assert_eq!((reply.status, reply.version), (Status::Version, 3));
+    // A version 2 activation (28 bytes, join flags, a front window) and a version 3 one (20 bytes, the escalate flag): what
+    // the shell sent before the bumps.
+    for (version, len, flags) in [(2u32, 28usize, 3u8), (3, 20, 1)] {
+        let mut old = vec![0u8; len];
+        old[0..4].copy_from_slice(b"DBBA");
+        old[4..8].copy_from_slice(&version.to_le_bytes());
+        old[8] = 1;
+        old[9] = flags;
+        old[12..20].copy_from_slice(&0x1234i64.to_le_bytes());
+        let reply = c.call_raw(&old, 2000).unwrap();
+        assert_eq!(
+            (reply.status, reply.version),
+            (Status::Version, 4),
+            "version {version}"
+        );
+    }
     assert!(rec.0.lock().unwrap().is_empty());
     drop(c);
     assert_eq!(server.join().unwrap(), Ok(Exit::PipeBroken));

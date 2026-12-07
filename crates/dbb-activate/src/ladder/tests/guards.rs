@@ -264,15 +264,13 @@ fn a_window_of_our_own_process_in_front_is_not_joined_from_another_thread() {
 }
 
 #[test]
-fn a_front_window_that_does_not_answer_is_not_joined_on_a_thread_that_must_not_wait() {
+fn a_front_window_that_does_not_answer_is_not_joined_by_an_activation_thread() {
     let mut os = Fake::new();
     os.front_silent = true;
     os.attach_works = true;
     os.attached_takes = true;
     os.inject_takes = true;
-    let mut r = req();
-    r.waits = 0;
-    let done = run(&mut os, &r);
+    let done = run(&mut os, &req());
     assert_eq!(done.steps[1], Step::NoJoin(Skip::FrontSilent));
     assert_eq!(os.attach_calls, 0, "never joined: {:?}", os.calls);
     assert_eq!(done.way, Way::Injected, "the keys go instead");
@@ -283,31 +281,76 @@ fn a_front_window_that_does_not_answer_is_not_joined_on_a_thread_that_must_not_w
 }
 
 #[test]
-fn the_front_window_is_probed_only_before_a_front_join_on_the_ui_path() {
-    // A thread that may wait does not probe: the attach itself can wait.
+fn the_ui_thread_never_attaches_to_the_front_thread_and_goes_straight_to_the_keys() {
+    // Without an attach the deactivation is posted to the game, not sent: the front thread is not joined, answering or
+    // not, and nothing is probed (the probe would only delay the keys).
+    for front_silent in [false, true] {
+        let mut os = Fake::new();
+        os.front_silent = front_silent;
+        os.attach_works = true;
+        os.attached_takes = true;
+        os.inject_takes = true;
+        let mut r = req();
+        r.waits = 0;
+        let done = run(&mut os, &r);
+        assert_eq!(
+            done.steps[1],
+            Step::NoJoin(Skip::UiThread),
+            "{front_silent}"
+        );
+        assert_eq!(os.attach_calls, 0, "never joined: {:?}", os.calls);
+        assert_eq!(done.way, Way::Injected);
+        assert_eq!(os.calls, ["set_foreground", "inject", "set_foreground"]);
+    }
+}
+
+#[test]
+fn the_front_window_is_probed_only_before_a_front_join_on_an_activation_thread() {
+    // A front window that answers is probed, then joined.
     let mut os = Fake::new();
-    os.front_silent = true;
     os.attach_works = true;
     os.attached_takes = true;
+    assert_eq!(run(&mut os, &req()).way, Way::Attached);
+    assert_eq!(os.calls[1], "probe", "before the attach: {:?}", os.calls);
+    // No other program in front: the target's thread is joined, nothing is probed, on either kind of thread.
+    for waits in [0, WAIT_TICKS] {
+        let mut os = Fake::new();
+        os.front_thread = 0;
+        os.front_silent = true;
+        os.attach_works = true;
+        os.attached_takes = true;
+        let mut r = req();
+        r.waits = waits;
+        assert_eq!(run(&mut os, &r).way, Way::AttachedTarget, "{waits}");
+        assert!(!os.calls.contains(&"probe".to_string()), "{waits}");
+    }
+}
+
+#[test]
+fn one_more_plain_call_follows_the_first_pause_after_the_keys() {
+    // The system handled the keys a moment after `SendInput` returned: the second call takes, after one pause only.
+    let mut os = Fake::new();
+    os.inject_takes_second = true;
     let done = run(&mut os, &req());
-    assert_eq!(done.way, Way::Attached);
-    assert!(!os.calls.contains(&"probe".to_string()));
-    // The UI path joins a front window that answers.
+    assert_eq!(done.way, Way::Injected);
+    assert_eq!(os.pauses, 1);
+    assert_eq!(
+        os.calls[os.calls.len() - 3..],
+        ["inject", "set_foreground", "set_foreground"]
+    );
+    // On the UI thread nothing pauses, so no second call: the single check stands.
     let mut os = Fake::new();
-    os.attach_works = true;
-    os.attached_takes = true;
+    os.inject_takes_second = true;
     let mut r = req();
     r.waits = 0;
-    assert_eq!(run(&mut os, &r).way, Way::Attached);
-    assert_eq!(os.calls[1], "probe", "before the attach: {:?}", os.calls);
-    // No other program in front: the target's thread is joined, nothing is probed.
-    let mut os = Fake::new();
-    os.front_thread = 0;
-    os.front_silent = true;
-    os.attach_works = true;
-    os.attached_takes = true;
-    assert_eq!(run(&mut os, &r).way, Way::AttachedTarget);
-    assert!(!os.calls.contains(&"probe".to_string()));
+    assert_eq!(run(&mut os, &r).way, Way::Raised);
+    assert_eq!(os.pauses, 0);
+    assert_eq!(
+        os.calls.iter().filter(|c| *c == "set_foreground").count(),
+        2,
+        "the plain call and the one after the keys: {:?}",
+        os.calls
+    );
 }
 
 #[test]

@@ -38,7 +38,7 @@ mod line;
 mod start;
 
 pub use line::after_click;
-pub use start::{activation_guard, entitled_since};
+pub use start::{activation_guard, entitled_since, latest_activation};
 
 /// How an activation went, in the words of the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

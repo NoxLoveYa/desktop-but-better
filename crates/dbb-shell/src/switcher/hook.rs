@@ -1,4 +1,4 @@
-﻿//! The hook thread (`docs/window-switching.md` 3.3): a thread of its own that installs the `WH_KEYBOARD_LL` hook and
+//! The hook thread (`docs/window-switching.md` 3.3): a thread of its own that installs the `WH_KEYBOARD_LL` hook and
 //! runs a message loop, because Windows calls the hook by sending a message to the thread that installed it.
 //!
 //! The hook procedure only reads the event, runs the pure machine ([`keys::Machine`]), and posts at most one message to

@@ -11,10 +11,13 @@
 //! activation ladder of `dbb-activate` (it restores a minimised window itself, so there is no Restore command), and the
 //! fullscreen rules are gone, so the join flags and the front window of version 2 went with them. The one flag says
 //! whether the steps beyond the first may run. A client of another version is told so and falls back to its own ladder.
+//!
+//! Version 4 adds a second flag to an activation, `restored`: dbb-shell already queued the restore of the window before it
+//! handed the activation over (an elevated window only in front), so the helper must not restore it a second time.
 
 /// The protocol version. A client and a helper that disagree do not talk (dbb-shell falls back to its own path and the
 /// settings window says "out of date").
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Length of a request message.
 pub const REQUEST_LEN: usize = 20;
@@ -33,17 +36,25 @@ const OP_HELLO: u8 = 0;
 const OP_ACTIVATE: u8 = 1;
 const OP_MINIMIZE: u8 = 2;
 
-/// The flag of an activation: the steps beyond the first (the attach, the key sequence, the z-order raise) may run. dbb-shell
+/// A flag of an activation: the steps beyond the first (the attach, the key sequence, the z-order raise) may run. dbb-shell
 /// leaves it off when the user gave other input since the click (docs/window-switching.md 2.5).
 const FLAG_ESCALATE: u8 = 1;
+
+/// The flag of an activation whose restore dbb-shell already queued: the helper restores nothing (a second `SW_RESTORE`
+/// would un-maximise the window the first one brought back).
+const FLAG_RESTORED: u8 = 2;
 
 /// The two things the helper does. `hwnd` is a window handle as a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Bring the window to the foreground: restore it when it is minimised, then the ladder of `dbb-activate` without its
-    /// plain call (this process holds no right to the foreground, and a refused call flashes the taskbar button). With
-    /// `escalate` off only the restore is made.
-    Activate { hwnd: i64, escalate: bool },
+    /// Bring the window to the foreground: restore it when it is minimised (unless `restored`: dbb-shell did), then the
+    /// ladder of `dbb-activate` without its plain call (this process holds no right to the foreground, and a refused call
+    /// flashes the taskbar button). With `escalate` off only the restore is made.
+    Activate {
+        hwnd: i64,
+        escalate: bool,
+        restored: bool,
+    },
     /// Minimise the window (asynchronously).
     Minimize { hwnd: i64 },
 }
@@ -126,8 +137,13 @@ fn encode_op(op: u8, flags: u8, hwnd: i64) -> [u8; REQUEST_LEN] {
 pub fn encode_request(r: &Request) -> [u8; REQUEST_LEN] {
     match *r {
         Request::Hello => encode_op(OP_HELLO, 0, 0),
-        Request::Command(Command::Activate { hwnd, escalate }) => {
-            encode_op(OP_ACTIVATE, u8::from(escalate) * FLAG_ESCALATE, hwnd)
+        Request::Command(Command::Activate {
+            hwnd,
+            escalate,
+            restored,
+        }) => {
+            let flags = (u8::from(escalate) * FLAG_ESCALATE) | (u8::from(restored) * FLAG_RESTORED);
+            encode_op(OP_ACTIVATE, flags, hwnd)
         }
         Request::Command(Command::Minimize { hwnd }) => encode_op(OP_MINIMIZE, 0, hwnd),
     }
@@ -167,10 +183,13 @@ pub fn decode_request(m: &[u8]) -> Result<Request, DecodeError> {
         };
     }
     let command = match op {
-        OP_ACTIVATE if flags & !FLAG_ESCALATE != 0 => return Err(DecodeError::Flags(flags)),
+        OP_ACTIVATE if flags & !(FLAG_ESCALATE | FLAG_RESTORED) != 0 => {
+            return Err(DecodeError::Flags(flags))
+        }
         OP_ACTIVATE => Command::Activate {
             hwnd,
             escalate: flags & FLAG_ESCALATE != 0,
+            restored: flags & FLAG_RESTORED != 0,
         },
         OP_MINIMIZE if flags != 0 => return Err(DecodeError::Flags(flags)),
         OP_MINIMIZE => Command::Minimize { hwnd },

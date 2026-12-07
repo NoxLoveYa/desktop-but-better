@@ -8,10 +8,12 @@ fn a_handle_that_is_no_window_is_not_usable_and_no_command_touches_it() {
         Command::Activate {
             hwnd: 0x7ffffff0,
             escalate: true,
+            restored: false,
         },
         Command::Activate {
             hwnd: 0x7ffffff0,
             escalate: false,
+            restored: true,
         },
         Command::Minimize { hwnd: 0x7ffffff0 },
     ] {
@@ -22,7 +24,7 @@ fn a_handle_that_is_no_window_is_not_usable_and_no_command_touches_it() {
 #[test]
 fn the_helper_never_makes_the_plain_call() {
     // This process holds no right to the foreground: a refused plain call would flash the taskbar button.
-    let req = request(0x10, 0x11, true);
+    let req = request(0x10, 0x11, true, false);
     assert!(!req.plain);
     assert_eq!((req.hwnd, req.foreground_to), (0x10, 0x11));
     assert_eq!(
@@ -34,13 +36,20 @@ fn the_helper_never_makes_the_plain_call() {
 
 #[test]
 fn without_escalate_only_the_restore_may_run() {
-    let off = request(0x10, 0x10, false);
+    let off = request(0x10, 0x10, false, false);
     assert!(!off.entitled && !off.z_order);
-    let on = request(0x10, 0x10, true);
+    let on = request(0x10, 0x10, true, false);
     assert!(
         on.entitled && on.z_order,
         "the last resort is part of the ladder"
     );
+}
+
+#[test]
+fn the_helper_restores_unless_the_shell_already_did() {
+    assert!(request(0x10, 0x10, true, false).restore);
+    assert!(!request(0x10, 0x10, true, true).restore);
+    assert!(!request(0x10, 0x10, false, true).restore);
 }
 
 /// A system where nothing works and the target is minimised; every call that changes anything is recorded.
@@ -112,21 +121,35 @@ impl dbb_activate::Os for Refusing {
 fn with_escalate_off_the_window_is_shown_without_activation_and_nothing_else_is_called() {
     // The user typed since the click: no SW_RESTORE (a refusal flashes the taskbar button), no attach, no keys, no raise.
     let mut os = Refusing::default();
-    let report = ladder::run(&mut os, &request(0x10, 0x10, false));
+    let report = ladder::run(&mut os, &request(0x10, 0x10, false, false));
     assert_eq!(os.calls, ["show_noactivate"]);
     assert_eq!(report.way, Way::Failed);
     assert_eq!(status_of(report.way), Status::Refused);
 }
 
 #[test]
+fn a_window_the_shell_restored_gets_no_second_restore_not_even_from_the_last_resort() {
+    let mut os = Refusing::default();
+    let report = ladder::run(&mut os, &request(0x10, 0x10, true, true));
+    assert!(
+        !os.calls
+            .iter()
+            .any(|c| c.contains("restore") || c == "show_noactivate"),
+        "{:?}",
+        os.calls
+    );
+    assert_eq!(report.way, Way::Raised);
+}
+
+#[test]
 fn with_escalate_on_the_ladder_restores_goes_up_the_rungs_and_ends_with_the_raise() {
     let mut os = Refusing::default();
-    let report = ladder::run(&mut os, &request(0x10, 0x10, true));
+    let report = ladder::run(&mut os, &request(0x10, 0x10, true, false));
     assert_eq!(os.calls[0], "restore", "SW_RESTORE: the click is current");
     assert_eq!(
         os.calls.iter().filter(|c| *c == "set_foreground").count(),
-        1,
-        "no plain call before the attach: only the one after the keys"
+        2,
+        "no plain call before the attach: only the two after the keys (right away, and after the first pause)"
     );
     assert!(os.calls.contains(&"inject".to_string()));
     assert_eq!(os.calls.last().map(String::as_str), Some("raise 0x10"));

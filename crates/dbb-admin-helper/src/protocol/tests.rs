@@ -6,14 +6,22 @@ fn every_request() -> Vec<Request> {
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
             escalate: false,
+            restored: false,
         }),
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
             escalate: true,
+            restored: false,
+        }),
+        Request::Command(Command::Activate {
+            hwnd: 0x164c0f7a,
+            escalate: false,
+            restored: true,
         }),
         Request::Command(Command::Activate {
             hwnd: -0x1000,
             escalate: true,
+            restored: true,
         }),
         Request::Command(Command::Minimize { hwnd: 7 }),
         Request::Command(Command::Minimize {
@@ -23,9 +31,10 @@ fn every_request() -> Vec<Request> {
 }
 
 #[test]
-fn the_version_is_three_and_a_request_is_twenty_bytes() {
-    // Version 2 (28 bytes, join flags, a front window) and version 1 are out of date: the client says so and falls back.
-    assert_eq!(VERSION, 3);
+fn the_version_is_four_and_a_request_is_twenty_bytes() {
+    // Versions 3 (no `restored` flag), 2 (28 bytes, join flags, a front window) and 1 are out of date: the client says so
+    // and falls back.
+    assert_eq!(VERSION, 4);
     assert_eq!(REQUEST_LEN, 20);
 }
 
@@ -82,8 +91,9 @@ fn another_version_is_reported_as_such_before_anything_else() {
 
 #[test]
 fn another_version_is_reported_whatever_the_length() {
-    // A version 2 client sends 28 bytes, a version 1 client 20 (the length of this version): both learn they are out of date.
-    for version in [1u32, 2] {
+    // A version 2 client sends 28 bytes, a version 1 or 3 client 20 (the length of this version): all learn they are out of
+    // date.
+    for version in [1u32, 2, 3] {
         for len in [20usize, 28, 40] {
             let mut m = vec![0u8; len];
             m[0..4].copy_from_slice(b"DBBA");
@@ -121,19 +131,29 @@ fn undefined_flags_are_refused_and_only_activate_takes_one() {
     let mut m = encode_request(&Request::Command(Command::Activate {
         hwnd: 5,
         escalate: false,
+        restored: false,
     }));
-    for bad in [2u8, 3, 4, 0x80] {
+    for bad in [4u8, 5, 8, 0x80] {
         m[9] = bad;
         assert_eq!(decode_request(&m), Err(DecodeError::Flags(bad)));
     }
-    m[9] = 1;
-    assert_eq!(
-        decode_request(&m),
-        Ok(Request::Command(Command::Activate {
-            hwnd: 5,
-            escalate: true
-        }))
-    );
+    for (flags, escalate, restored) in [
+        (1u8, true, false),
+        (2, false, true),
+        (3, true, true),
+        (0, false, false),
+    ] {
+        m[9] = flags;
+        assert_eq!(
+            decode_request(&m),
+            Ok(Request::Command(Command::Activate {
+                hwnd: 5,
+                escalate,
+                restored
+            })),
+            "{flags}"
+        );
+    }
     for r in [
         Request::Hello,
         Request::Command(Command::Minimize { hwnd: 5 }),
@@ -150,6 +170,7 @@ fn a_command_needs_a_window_handle_and_hello_takes_none() {
         Command::Activate {
             hwnd: 0,
             escalate: true,
+            restored: false,
         },
         Command::Minimize { hwnd: 0 },
     ] {
@@ -166,6 +187,7 @@ fn a_handle_outside_the_32_significant_bits_is_refused() {
             Command::Activate {
                 hwnd: h,
                 escalate: true,
+                restored: true,
             },
         ] {
             let m = encode_request(&Request::Command(command));
@@ -190,6 +212,7 @@ fn the_command_names_the_window_and_itself() {
     let c = Command::Activate {
         hwnd: 3,
         escalate: false,
+        restored: false,
     };
     assert_eq!((c.hwnd(), c.name()), (3, "activate"));
     assert_eq!(Command::Minimize { hwnd: 4 }.name(), "minimize");
