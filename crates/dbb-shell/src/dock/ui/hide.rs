@@ -2,14 +2,15 @@
 
 use std::time::{Duration, Instant};
 
+use super::shared::Shared;
 use super::{View, HIDE};
 use crate::anim::Anim;
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
-use crate::dock::autohide::{self, notes, Machine};
+use crate::dock::autohide::{self, notes, Machine, Phase};
 use crate::dock::dodge;
+use crate::dock::input::{Kind, Mouse};
 use crate::dock::trigger::Trigger;
-use crate::dock::window_rect;
 
 impl View {
     /// The rule of a dock switched into the mode: new (no window placed yet) it starts hidden; one on the screen is shown
@@ -95,15 +96,29 @@ impl View {
         }
     }
 
+    /// The shape of the trigger window now: the band along the bottom edge across the dock's span
+    /// ([`autohide::zone`]), whole until the dock is settled shown. `None` before the dock is placed.
+    pub(super) fn trigger_zone(&self) -> Option<autohide::Zone> {
+        let (glass, g) = (self.rest_glass()?, self.geom?);
+        let settled = self.ah.is_some_and(|m| m.is_settled_shown());
+        let place = autohide::Place {
+            glass,
+            widest: g.bound_w,
+            monitor: self.monitor,
+            dpi: self.mon_dpi,
+            zone_px: self.settings.reveal_zone_px,
+        };
+        Some(autohide::zone(&place, settled))
+    }
+
     /// The trigger window along the bottom edge of the monitor, or hidden (a fullscreen app runs there).
     ///
-    /// As wide as the glass at rest. With another monitor under that span the bottom row is a pass-through edge: the
-    /// reveal waits for a dwell there (`autohide::monitor_below`).
+    /// Follows the dock's width, monitor and DPI: called with every layout. With another monitor under its span the bottom
+    /// row is a pass-through edge: the reveal waits for a dwell there (`autohide::monitor_below`).
     pub(super) fn sync_trigger(&mut self, monitors: &[Rect]) {
-        let (Some(strip), Some(g)) = (self.strip, self.geom) else {
+        let Some(zone) = self.trigger_zone() else {
             return;
         };
-        let monitor = self.monitor;
         let fullscreen = self.fullscreen;
         let Some(t) = self.trigger.as_mut() else {
             return;
@@ -111,10 +126,22 @@ impl View {
         if fullscreen {
             t.hide();
         } else {
-            let rect =
-                autohide::trigger_rect(window_rect(strip, &g.metrics), g.metrics.glass_w, monitor);
-            t.set_dwell(autohide::monitor_below(rect, monitors));
-            t.place(rect);
+            t.set_dwell(autohide::monitor_below(zone.bounds, monitors));
+            t.place(zone);
+        }
+    }
+
+    /// The dock changed phase: the trigger gives the glass rows back once the dock is settled shown, and takes them again
+    /// when it starts down. Nothing else about it changes (the dwell stays as `sync_trigger` set it).
+    fn reshape_trigger(&mut self) {
+        if self.fullscreen {
+            return;
+        }
+        let Some(zone) = self.trigger_zone() else {
+            return;
+        };
+        if let Some(t) = self.trigger.as_mut() {
+            t.place(zone);
         }
     }
 
@@ -137,6 +164,7 @@ impl View {
                 self.hide_f = to;
                 self.finish_hide(bar);
             }
+            self.reshape_trigger();
         }
     }
 
@@ -153,6 +181,48 @@ impl View {
         }
         // Hidden: no input. Shown: the glass.
         self.update_input(bar);
+        self.reshape_trigger();
+    }
+
+    /// The dock is on its way up or down (a frame of the slide is due).
+    pub(super) fn is_sliding(&self) -> bool {
+        self.ah
+            .is_some_and(|m| matches!(m.phase(), Phase::Revealing | Phase::Hiding))
+    }
+
+    /// The cursor is in what takes input of the dock (window pixels `x`, `y`): the raised icons too while it is on the dock.
+    pub(super) fn input_holds(&self, x: i32, y: i32) -> bool {
+        let Some(g) = self.geom else { return false };
+        let (l, t, r, b) = self.hover_bounds.unwrap_or_else(|| {
+            let p = crate::dock::piece(&g.metrics).rect;
+            (p.left, p.top, p.right, p.bottom)
+        });
+        (l..r).contains(&x) && (t..b).contains(&y)
+    }
+
+    /// The hover follows the window while it slides. A cursor at rest under a window that moves gets no message from
+    /// Windows, and the trigger, topmost, takes what lies over the rising glass: so the cursor is read from the system
+    /// once per frame of the slide, once more when the trigger reports (enter or leave), and the dock is told what the
+    /// messages would have told it: the cursor entered or left what takes input. Nothing runs while the dock rests.
+    ///
+    /// The magnification that starts here is eased in by the slide (`magnify::reveal_strength`), so a hover that begins
+    /// on a rising dock grows with it instead of snapping on at full size.
+    pub(super) fn sync_cursor(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+        if self.ah.is_none() || self.is_hidden() || self.drag.is_some() {
+            return;
+        }
+        let Some((x, y)) = dbb_win::input::cursor_pos() else {
+            return;
+        };
+        let w = bar.glass().rect();
+        let (x, y) = (x - w.left, y - w.top);
+        let on = self.input_holds(x, y);
+        if on == self.state.inside {
+            return;
+        }
+        let kind = if on { Kind::Move } else { Kind::Leave };
+        let (mx, my) = if on { (x as f32, y as f32) } else { (0.0, 0.0) };
+        self.on_mouse(sh, bar, Mouse::new(kind, mx, my));
     }
 
     /// After a frame: the window follows the animated value; when the slide ended the rule is told.

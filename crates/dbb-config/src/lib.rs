@@ -70,6 +70,9 @@ pub mod range {
     pub const DOCK_PADDING_PX: Num = Num::new(0.0, 48.0, 18.0);
     /// Distance from the dock glass to the bottom edge of the monitor (6.1: 6 px).
     pub const DOCK_BOTTOM_GAP_PX: Num = Num::new(0.0, 48.0, 6.0);
+    /// Height of the band along the bottom edge where the cursor brings an auto-hiding dock up
+    /// (`dock.reveal_zone_px`, logical pixels at the monitor's DPI).
+    pub const DOCK_REVEAL_ZONE_PX: Num = Num::new(1.0, 40.0, 8.0);
     /// Text size of the dock's name label, before `dock.scale`.
     pub const DOCK_LABEL_PX: Num = Num::new(9.0, 24.0, 13.0);
     /// Gap between the name label and the icon under it, before `dock.scale`.
@@ -242,6 +245,8 @@ pub struct Dock {
     pub gap_px: u32,
     pub padding_px: u32,
     pub bottom_gap_px: u32,
+    /// `dock.space = autohide`: how tall the band is in which the cursor brings the dock up (`range::DOCK_REVEAL_ZONE_PX`).
+    pub reveal_zone_px: u32,
     /// Corner radius as a fraction of the glass height (`range::DOCK_CORNER_RADIUS`).
     pub corner_radius: f32,
     pub space: DockSpace,
@@ -394,6 +399,7 @@ impl Default for Dock {
             gap_px: range::DOCK_GAP_PX.default as u32,
             padding_px: range::DOCK_PADDING_PX.default as u32,
             bottom_gap_px: range::DOCK_BOTTOM_GAP_PX.default as u32,
+            reveal_zone_px: range::DOCK_REVEAL_ZONE_PX.default as u32,
             corner_radius: range::DOCK_CORNER_RADIUS.default as f32,
             space: DockSpace::default(),
             monitor: DockMonitor::default(),

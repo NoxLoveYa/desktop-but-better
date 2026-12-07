@@ -30,6 +30,7 @@ fn sizes_relayout_and_glass_keys_restyle() {
         "dock.padding_px",
         "dock.bottom_gap_px",
         "dock.space",
+        "dock.reveal_zone_px",
     ] {
         assert_eq!(
             plan(&keys(&[k])),

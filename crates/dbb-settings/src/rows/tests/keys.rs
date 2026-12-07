@@ -5,7 +5,7 @@ use dbb_config::{changed_keys, AccentColor};
 use super::*;
 
 /// Every new row: key, page, card, label.
-const NEW_ROWS: [(&str, Page, &str, &str); 25] = [
+const NEW_ROWS: [(&str, Page, &str, &str); 26] = [
     (
         "apps.admin_windows",
         Page::General,
@@ -70,6 +70,7 @@ const NEW_ROWS: [(&str, Page, &str, &str); 25] = [
         "Dock",
         "Distance from the edge",
     ),
+    ("dock.reveal_zone_px", Page::Dock, "Dock", "Reveal zone"),
     (
         "dock.magnify_spread",
         Page::Dock,
@@ -122,6 +123,7 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("dock.gap_px", Value::Num(12.0)),
         ("dock.padding_px", Value::Num(20.0)),
         ("dock.bottom_gap_px", Value::Num(10.0)),
+        ("dock.reveal_zone_px", Value::Num(16.0)),
         ("clock.date_format", name("d MMM")),
         ("motion.animations", Value::Bool(false)),
         ("motion.speed", Value::Num(1.5)),
@@ -166,6 +168,7 @@ fn the_defaults_of_the_new_keys_are_todays_behaviour() {
         ("dock.gap_px", Some(Value::Num(8.0))),
         ("dock.padding_px", Some(Value::Num(18.0))),
         ("dock.bottom_gap_px", Some(Value::Num(6.0))),
+        ("dock.reveal_zone_px", Some(Value::Num(8.0))),
         ("clock.date_format", name("ddd d MMM")),
         ("motion.animations", Some(Value::Bool(true))),
         ("motion.speed", Some(Value::Num(1.0))),
@@ -234,6 +237,14 @@ fn the_new_sliders_hold_the_config_ranges_and_clamp() {
         (
             "dock.bottom_gap_px",
             range::DOCK_BOTTOM_GAP_PX,
+            0,
+            " px",
+            None,
+            true,
+        ),
+        (
+            "dock.reveal_zone_px",
+            range::DOCK_REVEAL_ZONE_PX,
             0,
             " px",
             None,
@@ -321,6 +332,11 @@ fn rows_wait_for_the_switch_they_depend_on() {
             "dock.magnify_spread",
             "dock.hover_effect",
             Value::Name("lift".into()),
+        ),
+        (
+            "dock.reveal_zone_px",
+            "dock.space",
+            Value::Name("autohide".into()),
         ),
     ];
     for (key, switch, flipped) in gated {

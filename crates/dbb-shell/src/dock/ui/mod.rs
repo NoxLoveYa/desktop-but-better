@@ -150,6 +150,8 @@ struct View {
     kinds: Vec<Kind>,
     geom: Option<Geometry>,
     dpi: u32,
+    /// The DPI of the monitor itself, without `dock.scale` (the reveal zone is logical pixels of the screen).
+    mon_dpi: u32,
     /// The strip the window sits in (monitor width, `strip_thickness` tall), once placed.
     strip: Option<Rect>,
     /// The bar window the content was set up for; a new one starts from scratch.

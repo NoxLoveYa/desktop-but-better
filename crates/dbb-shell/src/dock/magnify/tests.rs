@@ -191,3 +191,138 @@ fn a_narrow_monitor_lowers_the_magnification_until_it_fits() {
     // No room even for the lowest setting: no magnification.
     assert_eq!(limit_scale(&p, &k, 1.6, 470.0), 1.0);
 }
+
+// --- the hover effect rides the slide of an auto-hiding dock (docs/visual-design.md 4) -----------------------------
+
+use crate::anim::{ease_out, Curve};
+
+/// The frame of seven icons with the cursor on the middle one, every icon's value `eased` by the reveal at slide value `hide`.
+fn frame_at(hide: f32) -> layout::Frame {
+    let p = params();
+    let k = icons(7);
+    let mut target = Vec::new();
+    target_scales(&p, &k, &mg(&p), 0.0, &mut target);
+    let strength = reveal_strength(hide);
+    let poses: Vec<Pose> = target
+        .iter()
+        .map(|a| pose(HoverEffect::Magnify, eased(*a, strength), 0.0))
+        .collect();
+    let mut f = layout::Frame::default();
+    layout::frame_into(&mut f, &p, &k, &poses, 400.0, 20.0);
+    f
+}
+
+/// The slide value of the reveal at step `i` of `n`: the curve of the slide (ease out), 1 hidden to 0 shown.
+fn slide_value(i: usize, n: usize) -> f32 {
+    1.0 - Curve::EaseOut.at(i as f32 / n as f32)
+}
+
+#[test]
+fn the_effect_is_off_when_hidden_and_whole_when_shown() {
+    assert_eq!(reveal_strength(1.0), 0.0);
+    assert_eq!(reveal_strength(0.0), 1.0);
+    assert!((reveal_strength(0.25) - 0.75).abs() < 1e-6);
+    // A value outside the slide's range or not a number never gives more or less than the ends.
+    assert_eq!(reveal_strength(1.7), 0.0);
+    assert_eq!(reveal_strength(-0.3), 1.0);
+    assert_eq!(reveal_strength(f32::NAN), 1.0);
+    for a in [0.8, 1.0, 1.35, 1.6, 1.72] {
+        assert_eq!(eased(a, 0.0), AT_REST, "{a}");
+        assert_eq!(eased(a, 1.0), a, "{a}: bit for bit at the end, no snap");
+        assert_eq!(eased(a, 7.0), a);
+        assert_eq!(eased(a, -1.0), AT_REST);
+    }
+    assert!((eased(1.6, 0.5) - 1.3).abs() < 1e-6);
+}
+
+#[test]
+fn a_hidden_dock_is_at_rest_and_a_shown_one_is_fully_magnified() {
+    let (rest, full) = (frame_at(1.0), frame_at(0.0));
+    assert!(rest
+        .rects
+        .iter()
+        .all(|r| (r.h - params().icon).abs() < 1e-4));
+    assert!(full.glass.w > rest.glass.w);
+    assert!(full.rects[3].h > rest.rects[3].h * 1.5);
+    // The end of the slide is the whole effect: the frame is the one of a dock that never hid.
+    let never_hid = {
+        let p = params();
+        let k = icons(7);
+        let mut target = Vec::new();
+        target_scales(&p, &k, &mg(&p), 0.0, &mut target);
+        let poses: Vec<Pose> = target
+            .iter()
+            .map(|a| pose(HoverEffect::Magnify, *a, 0.0))
+            .collect();
+        let mut f = layout::Frame::default();
+        layout::frame_into(&mut f, &p, &k, &poses, 400.0, 20.0);
+        f
+    };
+    assert_eq!(full, never_hid, "no jump when the slide ends");
+}
+
+#[test]
+fn the_effect_grows_with_the_slide_without_a_jump_at_either_end() {
+    let n = 200;
+    let frames: Vec<_> = (0..=n).map(|i| frame_at(slide_value(i, n))).collect();
+    let (rest, full) = (&frames[0], &frames[n]);
+    let span = full.glass.w - rest.glass.w;
+    let rise = rest.rects[3].h;
+    let mut last_w = rest.glass.w;
+    for (i, f) in frames.iter().enumerate() {
+        // Never backwards, never past the full effect.
+        assert!(f.glass.w >= last_w - 1.0, "step {i}");
+        assert!(f.glass.w <= full.glass.w + 1e-3, "step {i}");
+        last_w = f.glass.w;
+    }
+    // The biggest step of the glass and of the middle icon is small next to the whole effect, first and last included:
+    // nothing snaps in at the start and nothing is left to snap at the end.
+    for pair in frames.windows(2) {
+        let dw = (pair[1].glass.w - pair[0].glass.w).abs();
+        let dh = (pair[1].rects[3].h - pair[0].rects[3].h).abs();
+        assert!(dw <= span * 0.04, "glass jumps by {dw} of {span}");
+        assert!(dh <= (full.rects[3].h - rise) * 0.04, "icon jumps by {dh}");
+    }
+    // The ends of the run are the ends of the effect, not a step short of them.
+    assert_eq!(frames[0], frame_at(1.0));
+    assert_eq!(frames[n], frame_at(0.0));
+}
+
+#[test]
+fn hiding_plays_the_same_frames_backwards_so_nothing_resets() {
+    let n = 100;
+    // The hide runs the slide value 0 to 1 along the same curve. The frame is a function of that value alone: a value
+    // the reveal passed gives the same frame on the way down (no state is kept, so nothing can reset or lag).
+    let down: Vec<f32> = (0..=n)
+        .map(|i| Curve::EaseOut.at(i as f32 / n as f32))
+        .collect();
+    let mut last = frame_at(down[0]).glass.w;
+    for hide in &down {
+        let w = frame_at(*hide).glass.w;
+        assert!(
+            w <= last + 1e-3,
+            "the glass only gets narrower as the dock goes down"
+        );
+        assert_eq!(frame_at(*hide), frame_at(*hide), "a pure function");
+        last = w;
+    }
+    // Hidden, nothing of the effect is left: the next reveal starts from rest.
+    assert_eq!(frame_at(ease_out(1.0)), frame_at(1.0));
+    assert!(frame_at(1.0)
+        .rects
+        .iter()
+        .all(|r| r.h <= params().icon + 1e-4));
+}
+
+#[test]
+fn the_effect_is_in_step_with_the_slide_not_with_the_cursor() {
+    // Whatever the springs of the icons are doing, half way up is half of their value on the screen.
+    for a in [1.2, 1.6, 1.9] {
+        let half = eased(a, reveal_strength(0.5));
+        assert!((half - (1.0 + (a - 1.0) * 0.5)).abs() < 1e-6);
+    }
+    // A hover effect other than magnification rides the same value: grow and lift go from rest as well.
+    assert_eq!(pose(HoverEffect::Grow, eased(1.08, 0.0), 3.0), Pose::REST);
+    assert_eq!(pose(HoverEffect::Lift, eased(2.0, 0.0), 3.0), Pose::REST);
+    assert_eq!(pose(HoverEffect::Lift, eased(2.0, 1.0), 3.0).lift, 3.0);
+}

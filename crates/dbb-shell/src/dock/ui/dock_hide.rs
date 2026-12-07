@@ -46,6 +46,7 @@ impl DockUi {
     /// in the log, with every input of the rule.
     pub(super) fn on_trigger(&mut self, bars: &mut [BarWindow], window: usize, over: bool) {
         let mut owned = false;
+        let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
             if v.trigger
                 .as_ref()
@@ -54,6 +55,9 @@ impl DockUi {
                 owned = true;
                 v.trigger_over = over;
                 v.sync_over(b);
+                // The cursor passed between the trigger and the dock: the dock hears it from the system, not from a
+                // message of its own window (see `View::sync_cursor`).
+                v.sync_cursor(sh, b);
                 if let (true, Some(m)) = (over, v.ah.filter(autohide::Machine::is_hidden)) {
                     autohide::notes::refused(
                         &b.device,

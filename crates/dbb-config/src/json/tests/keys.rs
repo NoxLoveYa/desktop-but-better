@@ -20,6 +20,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("dock.indicator_style", json!("bar")),
         ("dock.indicator_color", json!("ink")),
         ("dock.magnify_spread", json!(2.5)),
+        ("dock.reveal_zone_px", json!(8)),
         ("dock.bounce", json!(true)),
         ("dock.multi_window_click", json!("list")),
         ("dock.hover_previews", json!(true)),
@@ -65,6 +66,7 @@ fn a_file_without_the_new_keys_reads_as_before() {
     assert_eq!((s.glass.blur, s.glass.refraction), (1.0, 1.0));
     assert_eq!(s.dock.corner_radius, 0.375);
     assert_eq!(s.dock.magnify_spread, 2.5);
+    assert_eq!(s.dock.reveal_zone_px, 8);
     assert!(s.dock.bounce);
     assert_eq!(s.dock.indicator_style, IndicatorStyle::Bar);
     assert_eq!(s.dock.indicator_color, IndicatorColor::Ink);
@@ -114,6 +116,21 @@ fn the_new_numbers_are_clamped_with_a_warning() {
 }
 
 #[test]
+fn the_reveal_zone_is_a_whole_number_of_pixels_clamped_to_its_range() {
+    for (raw, want, warned) in [
+        ("1", 1, false),
+        ("8", 8, false),
+        ("40", 40, false),
+        ("0", 1, true),
+        ("120", 40, true),
+    ] {
+        let p = read("dock", "reveal_zone_px", raw);
+        assert_eq!(p.settings.dock.reveal_zone_px, want, "{raw}");
+        assert_eq!(!p.warnings.is_empty(), warned, "{raw}: {:?}", p.warnings);
+    }
+}
+
+#[test]
 fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
     let p = parse(
         r#"{
@@ -121,7 +138,7 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
                         "media_volume": "loud", "item_background": {"media": "on"}},
             "glass": {"blur": "soft", "refraction": true},
             "dock": {"corner_radius": [], "indicator_style": "star", "indicator_color": 3,
-                     "magnify_spread": "wide", "bounce": "no", "multi_window_click": "cycle",
+                     "magnify_spread": "wide", "reveal_zone_px": "big", "bounce": "no", "multi_window_click": "cycle",
                      "hover_previews": "yes"},
             "clock": {"date_format": 5},
             "motion": {"animations": 1, "speed": "fast"},
@@ -275,6 +292,10 @@ fn changed_keys_report_each_new_key() {
     assert_eq!(
         change(|s| s.dock.magnify_spread = 3.0),
         ["dock.magnify_spread"]
+    );
+    assert_eq!(
+        change(|s| s.dock.reveal_zone_px = 20),
+        ["dock.reveal_zone_px"]
     );
     assert_eq!(change(|s| s.dock.bounce = false), ["dock.bounce"]);
     assert_eq!(

@@ -54,6 +54,7 @@ impl View {
             kinds: Vec::new(),
             geom: None,
             dpi: 96,
+            mon_dpi: 96,
             strip: None,
             bar,
             input_hwnd,
@@ -132,6 +133,7 @@ impl View {
             self.cut_slide(sh, &to, why);
         }
         self.monitor = monitor.rect;
+        self.mon_dpi = monitor.dpi;
         self.dpi = crate::bar::ui_dpi(monitor.dpi, self.settings.scale);
         self.sync_items(sh);
         self.update_geometry(monitor.rect.width());
@@ -300,6 +302,8 @@ impl View {
     fn compute_frame(&mut self) {
         let Some(g) = self.geom else { return };
         let lead = items::lead(&self.slots);
+        // The hover effect shows as much as the dock is up: one value (the slide's) drives both (docs/visual-design.md 4).
+        let strength = magnify::reveal_strength(self.hide_f);
         self.poses.clear();
         for (i, slot) in self.slots.iter().enumerate() {
             self.poses.push(match slot {
@@ -307,7 +311,8 @@ impl View {
                 Slot::Item(it) => {
                     let h = it.hash();
                     let value = |kind, rest| self.animator.value(anim_id(h, kind)).unwrap_or(rest);
-                    let mut pose = magnify::pose(g.effect, value(SCALE, 1.0), g.params.lift);
+                    let a = magnify::eased(value(SCALE, 1.0), strength);
+                    let mut pose = magnify::pose(g.effect, a, g.params.lift);
                     pose.visual *= value(PRESS, 1.0);
                     pose.lift += value(BOUNCE, 0.0) * g.params.bounce();
                     pose.dx = value(SHIFT, 0.0);
@@ -384,9 +389,14 @@ impl View {
         monitors: &[MonitorDesc],
         target: i64,
     ) {
+        let sliding = self.is_sliding();
         let running = self.animator.on_frame(target);
         self.step_slide(sh, bar, monitors);
         self.step_hide(bar);
+        // The window moved under a cursor that may be still: the hover follows it, in the same turn as the slide.
+        if sliding {
+            self.sync_cursor(sh, bar);
+        }
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
         bar.glass().set_animating(running || self.slide.is_some());
         self.render(bar.glass());

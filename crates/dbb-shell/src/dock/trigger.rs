@@ -1,6 +1,7 @@
-//! The reveal trigger of an auto-hiding dock (docs/shell-design.md 4): a 1 px topmost window along the bottom edge of
-//! the dock's monitor. Layered with a window alpha of 1 (practically invisible, yet it takes the mouse: only per-pixel
-//! alpha 0 is click-through) and never activated.
+//! The reveal trigger of an auto-hiding dock (docs/shell-design.md 4): a topmost window along the bottom edge of the
+//! dock's monitor, `dock.reveal_zone_px` tall across the dock's span ([`autohide::zone`](super::autohide::zone)). Layered
+//! with a window alpha of 1 (practically invisible, yet it takes the mouse: only per-pixel alpha 0 is click-through) and
+//! never activated. Its shape is the zone's: a settled dock takes its glass rows out of it with a window region.
 //!
 //! The procedure never touches the app state (see `msgs`): the first `WM_MOUSEMOVE` of an entry arms
 //! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = 1); the `WM_MOUSELEAVE`
@@ -17,6 +18,7 @@ use windows::{
         Foundation::{
             GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
         },
+        Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
@@ -34,8 +36,8 @@ use windows::{
     },
 };
 
+use super::autohide::Zone;
 use super::wm;
-use crate::bar::Rect;
 
 const CLASS: PCWSTR = w!("DesktopButBetter.DockTrigger");
 /// `WM_MOUSELEAVE` (in `Win32::UI::Controls`, which the crate does not enable).
@@ -104,7 +106,7 @@ fn post(hwnd: HWND, over: isize) {
 /// The trigger window of one dock. Hidden until [`Trigger::place`].
 pub struct Trigger {
     hwnd: HWND,
-    at: Option<Rect>,
+    at: Option<Zone>,
 }
 
 impl Trigger {
@@ -150,11 +152,12 @@ impl Trigger {
         self.hwnd.0 as isize
     }
 
-    /// Shows the window at `rect` (screen pixels), topmost, without activating it. Only a change is applied.
-    pub fn place(&mut self, rect: Rect) {
-        if self.at == Some(rect) {
+    /// Shows the window as `zone` says (screen pixels), topmost, without activating it. Only a change is applied.
+    pub fn place(&mut self, zone: Zone) {
+        if self.at == Some(zone) {
             return;
         }
+        let rect = zone.bounds;
         // SAFETY: plain calls on our own window.
         unsafe {
             let _ = SetWindowPos(
@@ -166,11 +169,40 @@ impl Trigger {
                 rect.height().max(1),
                 SWP_NOACTIVATE,
             );
+            self.shape(&zone);
             if self.at.is_none() {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
-        self.at = Some(rect);
+        self.at = Some(zone);
+    }
+
+    /// The window region: the whole window, or the window without the zone's hole. The system owns a region once it is
+    /// set; one it refuses is deleted here.
+    ///
+    /// # Safety
+    /// Plain GDI and window calls on our own window; the regions are made and handed on or deleted here.
+    unsafe fn shape(&self, zone: &Zone) {
+        let (b, Some(hole)) = (zone.bounds, zone.cutout) else {
+            // SAFETY: the caller's.
+            unsafe { SetWindowRgn(self.hwnd, None, false) };
+            return;
+        };
+        // SAFETY: the caller's; both regions belong to this call (the hole is deleted, the rest handed on).
+        unsafe {
+            let whole = CreateRectRgn(0, 0, b.width(), b.height());
+            let gone = CreateRectRgn(
+                hole.left - b.left,
+                hole.top - b.top,
+                hole.right - b.left,
+                hole.bottom - b.top,
+            );
+            let made = CombineRgn(Some(whole), Some(whole), Some(gone), RGN_DIFF).0 != 0;
+            let _ = DeleteObject(gone.into());
+            if !made || SetWindowRgn(self.hwnd, Some(whole), false) == 0 {
+                let _ = DeleteObject(whole.into());
+            }
+        }
     }
 
     /// Puts the window on top of the topmost windows again (a window that went topmost after it covers it), without
@@ -192,13 +224,14 @@ impl Trigger {
         }
     }
 
-    /// The window the cursor would find at the middle of the trigger when it is not the trigger (something topmost lies over
-    /// it); `None` when the trigger is what is there, or it is hidden.
+    /// The window the cursor would find on the bottom row, in the middle of the trigger, when it is not the trigger
+    /// (something topmost lies over it); `None` when the trigger is what is there, or it is hidden. A hole in the zone
+    /// is never on that row of a hidden dock's whole band.
     pub fn covered_by(&self) -> Option<isize> {
-        let at = self.at?;
+        let at = self.at?.bounds;
         let point = POINT {
             x: (at.left + at.right) / 2,
-            y: at.top,
+            y: at.bottom - 1,
         };
         // SAFETY: a plain call; it does not send messages to other threads' windows.
         let under = unsafe { WindowFromPoint(point) }.0 as isize;

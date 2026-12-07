@@ -8,8 +8,8 @@
 //!   comes back [`REVEAL_MS`] after the cover ends (a cover that returns within it, as when apps are switched, changes
 //!   nothing);
 //! - hidden, it is slid below the monitor's bottom edge ([`placement::slid`](super::placement::slid), the slide of
-//!   W13) and takes no input; a 1 px topmost [`trigger`](super::trigger) window along the bottom edge of the monitor
-//!   is the only window of ours there;
+//!   W13) and takes no input; a topmost [`trigger`](super::trigger) window along the bottom edge of the monitor
+//!   (`dock.reveal_zone_px` tall across the dock's span, see [`zone`]) is the only window of ours there;
 //! - the cursor entering the trigger (`WM_MOUSEMOVE`, once per entry) reveals it even under a cover; the trigger and
 //!   the dock both count as "over";
 //! - Start (or search) open on its monitor reveals it, and it stays up while Start is open; when Start closes the rule
@@ -30,6 +30,9 @@ use dbb_config::DockSpace;
 use crate::bar::Rect;
 
 pub mod notes;
+pub mod zone;
+
+pub use zone::{zone, Place, Zone};
 
 /// The cursor left the trigger and the dock: the dock hides this long after (docs/shell-design.md 4).
 pub const LEAVE_MS: u32 = 400;
@@ -286,19 +289,6 @@ impl Machine {
 /// closed)? Only that monitor's dock reveals; a dock moved by `follow` is judged where it stands.
 pub fn start_on_monitor(start_device: Option<&str>, dock_device: &str) -> bool {
     start_device == Some(dock_device)
-}
-
-/// The trigger: 1 px high along the bottom edge of `monitor`, as wide as the glass at rest (`glass_w`) and centred on
-/// the dock window `window` (at rest; the window is wider: magnification headroom and film), clamped to the monitor.
-/// The bottom row under the glass takes no clicks of the windows below it.
-pub fn trigger_rect(window: Rect, glass_w: i32, monitor: Rect) -> Rect {
-    let left = (window.left + window.right - glass_w).div_euclid(2);
-    Rect {
-        left: left.max(monitor.left),
-        top: monitor.bottom - 1,
-        right: (left + glass_w).min(monitor.right),
-        bottom: monitor.bottom,
-    }
 }
 
 /// The cursor must rest this long on a trigger that has a monitor below it ([`monitor_below`]) before the dock reveals.
