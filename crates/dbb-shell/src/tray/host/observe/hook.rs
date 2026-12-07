@@ -12,7 +12,7 @@ use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVAT
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_CALLWNDPROC,
+    GetWindowThreadProcessId, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_CALLWNDPROCRET,
 };
 
 type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
@@ -25,7 +25,8 @@ pub struct HookLib {
 }
 
 impl HookLib {
-    /// Loads the DLL at `path` (the cached copy) and finds `dbb_tray_hook`.
+    /// Loads the DLL at `path` (the cached copy, which the caller keeps open without write or delete sharing until this
+    /// returns) and finds `dbb_tray_hook`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: a NUL-terminated absolute path. The DLL has no `DllMain` work of its own.
@@ -42,7 +43,7 @@ impl HookLib {
                 dbb_trayhook::HOOK_EXPORT
             ));
         };
-        // SAFETY: the export is `dbb_tray_hook`, a `WH_CALLWNDPROC` procedure of exactly this signature (`dbb-trayhook`).
+        // SAFETY: the export is `dbb_tray_hook`, a `WH_CALLWNDPROCRET` procedure of exactly this signature (`dbb-trayhook`).
         let proc =
             unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, HookProc>(found) };
         Ok(Self { module, proc })
@@ -53,7 +54,7 @@ impl HookLib {
         // SAFETY: `proc` lives in the module we hold loaded for as long as this value lives; the thread id is any value.
         unsafe {
             SetWindowsHookExW(
-                WH_CALLWNDPROC,
+                WH_CALLWNDPROCRET,
                 Some(self.proc),
                 Some(HINSTANCE(self.module.0)),
                 tid,

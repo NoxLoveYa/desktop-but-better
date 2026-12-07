@@ -168,8 +168,9 @@ pub(super) fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Opt
         }
     });
     let _depth = DepthGuard::enter();
-    // Explorer's hook reports this very call to the observer while we wait: it knows it by these bytes (`observe::own`).
-    let _own = (payload == Payload::Tray && msg == policy::WM_COPYDATA)
+    // Explorer's hook reports this very call to the observer, while we wait or (a send that timed out) later: it knows it by
+    // these bytes (`observe::own`).
+    let own = (payload == Payload::Tray && msg == policy::WM_COPYDATA)
         .then(|| observe::push_forward(lp))
         .flatten();
     let flags = if mode.block {
@@ -191,6 +192,9 @@ pub(super) fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Opt
             Some(&mut result),
         )
     };
+    if let Some(own) = own {
+        own.settle(r.0 != 0);
+    }
     (r.0 != 0).then_some(LRESULT(result as isize))
 }
 

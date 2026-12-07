@@ -19,7 +19,7 @@ use crate::tray::host::messages::WM_APP_TEST_RESTORE;
 const DEAD: isize = 0x7FFF_FFF0;
 
 /// A window of this process that counts the `TaskbarCreated` it is posted.
-mod app {
+pub(super) mod app {
     use super::*;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::LRESULT;
@@ -153,14 +153,18 @@ fn saved(hwnd: isize, uid: u32) -> SavedIcon {
 }
 
 /// A host that holds `icons` to put back, the fake explorer it asks and the app's window.
-struct Rig {
-    host: HostHandle,
-    ours: HWND,
-    app: app::App,
+pub(super) struct Rig {
+    pub(super) host: HostHandle,
+    pub(super) ours: HWND,
+    pub(super) app: app::App,
     _fake: Fake,
 }
 
-fn rig(tag: &str, forward_to: Option<isize>, icons: impl FnOnce(isize) -> Vec<SavedIcon>) -> Rig {
+pub(super) fn rig(
+    tag: &str,
+    forward_to: Option<isize>,
+    icons: impl FnOnce(isize) -> Vec<SavedIcon>,
+) -> Rig {
     fake_explorer::FALSE_ANSWER.store(false, Ordering::SeqCst);
     fake_explorer::RE_ENTER.store(false, Ordering::SeqCst);
     fake_explorer::DELAY_MS.store(0, Ordering::SeqCst);
@@ -198,7 +202,7 @@ impl Rig {
     }
 
     /// A call of the app's, as `Shell_NotifyIcon` sends it; the host's answer.
-    fn call(&self, message: u32, uid: u32, tip: &str) -> isize {
+    pub(super) fn call(&self, message: u32, uid: u32, tip: &str) -> isize {
         // SAFETY: a stock icon handle needs no cleanup.
         let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }
             .expect("a stock icon")
@@ -222,7 +226,7 @@ impl Drop for Rig {
     }
 }
 
-fn held_uids() -> Vec<u32> {
+pub(super) fn held_uids() -> Vec<u32> {
     let mut v: Vec<u32> = crate::tray::snapshot().iter().map(|i| i.uid).collect();
     v.sort_unstable();
     v

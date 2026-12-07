@@ -159,39 +159,43 @@ fn violations(imports: &[String], known: &HashSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// The built DLL, next to the test's `deps` folder; built now when it is not there (or is older than the sources: a
-/// `cargo build` is a no-op when it is current).
-fn built_dll() -> PathBuf {
-    static DLL: OnceLock<PathBuf> = OnceLock::new();
-    DLL.get_or_init(|| {
-        // The test exe sits somewhere below `target\<profile>` (`deps`, or `build\<package>\<hash>\out`).
-        let exe = std::env::current_exe().expect("the test exe");
-        let profile = exe
-            .ancestors()
-            .find(|p| {
-                p.file_name()
-                    .is_some_and(|n| n == "debug" || n == "release")
-            })
-            .expect("the profile folder above the test exe");
-        let mut build =
-            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-        build.args(["build", "-p", "dbb-trayhook", "-j", "2"]);
-        if profile.file_name().is_some_and(|n| n == "release") {
-            build.arg("--release");
-        }
-        let status = build.status().expect("cargo build -p dbb-trayhook");
-        assert!(status.success(), "cargo build -p dbb-trayhook failed");
-        let dll = profile.join("dbb_trayhook.dll");
-        assert!(dll.is_file(), "{} was not built", dll.display());
-        dll
-    })
-    .clone()
+/// The built DLL of the debug or the release profile, in `target\<profile>`; built now when it is not there (or is older than
+/// the sources: a `cargo build` is a no-op when it is current). Both are checked whatever profile the test run uses: the
+/// release DLL is the one that ships.
+fn built_dll(release: bool) -> PathBuf {
+    static DLLS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+    DLLS[usize::from(release)]
+        .get_or_init(|| {
+            // The test exe sits somewhere below `target\<profile>` (`deps`, or `build\<package>\<hash>\out`).
+            let exe = std::env::current_exe().expect("the test exe");
+            let profile = exe
+                .ancestors()
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n == "debug" || n == "release")
+                })
+                .expect("the profile folder above the test exe");
+            let target = profile.parent().expect("the target folder");
+            let mut build = std::process::Command::new(
+                std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+            );
+            build.args(["build", "-p", "dbb-trayhook", "-j", "2"]);
+            if release {
+                build.arg("--release");
+            }
+            let status = build.status().expect("cargo build -p dbb-trayhook");
+            assert!(status.success(), "cargo build -p dbb-trayhook failed");
+            let dll = target
+                .join(if release { "release" } else { "debug" })
+                .join("dbb_trayhook.dll");
+            assert!(dll.is_file(), "{} was not built", dll.display());
+            dll
+        })
+        .clone()
 }
 
-#[test]
-fn the_built_dll_imports_known_dlls_only() {
-    let dll = built_dll();
-    let imports = imported_dlls(&std::fs::read(&dll).expect("the built DLL"));
+fn check_imports(dll: &std::path::Path) {
+    let imports = imported_dlls(&std::fs::read(dll).expect("the built DLL"));
     // Shown with `--nocapture`: the list the rule is checked against.
     eprintln!("{} imports: {imports:?}", dll.display());
     assert!(
@@ -211,6 +215,51 @@ fn the_built_dll_imports_known_dlls_only() {
         "{} imports DLLs that are not KnownDLLs: {bad:?} (all imports: {imports:?})",
         dll.display()
     );
+}
+
+#[test]
+fn the_built_dll_imports_known_dlls_only() {
+    check_imports(&built_dll(false));
+}
+
+#[test]
+fn the_release_dll_imports_known_dlls_only() {
+    check_imports(&built_dll(true));
+}
+
+/// Texts of Rust's panic machinery. The release profile aborts on a panic, which would end explorer; the hook has no
+/// panicking path, so none of these may be in the DLL (they are only linked when some code can reach a panic).
+const PANIC_TEXTS: [&str; 5] = [
+    "panicked at",
+    "called `Result::unwrap()`",
+    "called `Option::unwrap()`",
+    "index out of bounds",
+    "attempt to ",
+];
+
+#[test]
+fn the_release_dll_has_no_panic_machinery() {
+    let dll = built_dll(true);
+    let bytes = std::fs::read(&dll).expect("the release DLL");
+    let found: Vec<&str> = PANIC_TEXTS
+        .iter()
+        .copied()
+        .filter(|text| bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "{} contains panic texts {found:?}: some code in the hook can panic",
+        dll.display()
+    );
+}
+
+#[test]
+fn the_panic_scan_finds_a_panic_text() {
+    let mut bytes = vec![0u8; 64];
+    bytes.extend_from_slice(b"thread 'x' panicked at src/lib.rs:1:1");
+    assert!(PANIC_TEXTS
+        .iter()
+        .any(|text| bytes.windows(text.len()).any(|w| w == text.as_bytes())));
 }
 
 #[test]
@@ -243,7 +292,7 @@ fn a_planted_runtime_or_psapi_would_be_caught() {
 /// there under the name `dbb-shell` asks for.
 #[test]
 fn the_built_dll_exports_the_hook_procedure_by_name() {
-    let dll = built_dll();
+    let dll = built_dll(false);
     let wide: Vec<u16> = dll
         .as_os_str()
         .to_string_lossy()

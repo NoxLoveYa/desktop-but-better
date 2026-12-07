@@ -206,6 +206,11 @@ pub(super) const WM_APP_TEST_RESTORE: u32 = windows::Win32::UI::WindowsAndMessag
 pub(super) const WM_APP_TEST_RESTORE_FIRST: u32 =
     windows::Win32::UI::WindowsAndMessaging::WM_APP + 97;
 
+/// Tests: the host takes the receiver in `observe::TEST_RX` as the queue the observer fills.
+#[cfg(test)]
+pub(super) const WM_APP_TEST_OBSERVED_RX: u32 =
+    windows::Win32::UI::WindowsAndMessaging::WM_APP + 96;
+
 pub(super) unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // A panic must not unwind out of a window procedure. The message gets 0 and the host ends (`guarded`).
     guarded("the window procedure", LRESULT(0), || {
@@ -220,6 +225,11 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         #[cfg(test)]
         WM_APP_TEST_RESTORE => {
             restore::run_all();
+            LRESULT(0)
+        }
+        #[cfg(test)]
+        WM_APP_TEST_OBSERVED_RX => {
+            observe::take_test_rx();
             LRESULT(0)
         }
         #[cfg(test)]

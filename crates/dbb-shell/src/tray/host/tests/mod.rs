@@ -7,6 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 mod diag;
 mod forward;
+mod observed;
 mod refusals;
 mod restore;
 mod settle;

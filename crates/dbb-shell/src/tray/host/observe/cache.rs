@@ -4,9 +4,16 @@
 //! mapped file cannot be replaced or deleted. So the DLL is never loaded from where it ships (the install folder, `target\`):
 //! it is copied to `<settings dir>\hook\dbb_trayhook-<first 16 hex of its SHA-256>.dll` when no identical copy exists, and
 //! that copy is the one loaded. A new build has another name; the copies of other builds are deleted best effort (one that
-//! explorer still maps fails and is tried again at the next start). Credit: `CREDITS.md`.
+//! explorer still maps fails and is tried again at the next start). Between the hash check and the load the copy is held
+//! open without write or delete sharing ([`Verified`]), so what is loaded is what was checked. Credit: `CREDITS.md`.
 
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use super::sha256::sha256;
 
@@ -42,40 +49,101 @@ pub fn default_dir() -> Option<PathBuf> {
     dbb_config::settings_dir().map(|d| d.join("hook"))
 }
 
-fn read_dll(path: &Path) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.len() == 0 || meta.len() > MAX_DLL_BYTES {
-        return Err(format!(
-            "{}: {} bytes is not our DLL",
-            path.display(),
-            meta.len()
-        ));
+/// Opens `path` for reading, **sharing it for reading only**: while the handle lives nobody can write to the file, replace it
+/// or delete it (the loader may still map it: that needs read sharing only).
+fn open_held(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The bytes of an open DLL (bounded: [`MAX_DLL_BYTES`]).
+fn read_held(file: &mut File, path: &Path) -> Result<Vec<u8>, String> {
+    let len = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if len == 0 || len > MAX_DLL_BYTES {
+        return Err(format!("{}: {len} bytes is not our DLL", path.display()));
     }
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_DLL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes)
+}
+
+fn read_dll(path: &Path) -> Result<Vec<u8>, String> {
+    read_held(&mut open_held(path)?, path)
+}
+
+/// A copy of the DLL whose content was compared with its name and which **cannot change until this is dropped**: the file
+/// is held open without write or delete sharing, so what [`HookLib::load`] maps is what was hashed (no other process of the
+/// user can swap the file between the check and the load).
+///
+/// [`HookLib::load`]: super::hook::HookLib::load
+pub struct Verified {
+    pub path: PathBuf,
+    _held: File,
+}
+
+/// The temporary name of a write: unique per process, and per write in it (a leftover of a dead process never collides).
+pub fn temp_name(digest: &[u8; 32]) -> String {
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{}.tmp{}-{}-{nanos:x}",
+        file_name(digest),
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Opens the copy at `target` and keeps it when its content hashes to `digest`; `None` when there is none or it is not.
+fn open_matching(target: &Path, digest: &[u8; 32]) -> Option<File> {
+    let mut file = open_held(target).ok()?;
+    let bytes = read_held(&mut file, target).ok()?;
+    (sha256(&bytes) == *digest).then_some(file)
 }
 
 /// The copy of `src` in `dir`, made when there is none that holds the same bytes. The returned file is the one to load: its
-/// name is the content's hash and its content was just compared with the hash. A copy of another content under the same name
-/// (a damaged file, a planted one) is replaced; when it cannot be, that is an error, never a load of it.
-pub fn ensure(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+/// name is the content's hash, its content was just compared with the hash, and it is held ([`Verified`]). A copy of another
+/// content under the same name (a damaged file, a planted one) is replaced; when it cannot be, that is an error, never a load
+/// of it.
+pub fn ensure(src: &Path, dir: &Path) -> Result<Verified, String> {
     let bytes = read_dll(src)?;
     let digest = sha256(&bytes);
     let target = dir.join(file_name(&digest));
-    let current = read_dll(&target)
-        .ok()
-        .is_some_and(|existing| sha256(&existing) == digest);
-    if !current {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        // Written beside the target and renamed over it: a reader never sees half a file.
-        let temp = dir.join(format!("{}.tmp{}", file_name(&digest), std::process::id()));
-        std::fs::write(&temp, &bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
-        if let Err(e) = std::fs::rename(&temp, &target) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("{}: {e}", target.display()));
+    let held = match open_matching(&target, &digest) {
+        Some(file) => file,
+        None => {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            // Written beside the target and renamed over it: a reader never sees half a file.
+            let temp = dir.join(temp_name(&digest));
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|e| format!("{}: {e}", temp.display()))?;
+            let written = out.write_all(&bytes).and_then(|()| out.flush());
+            drop(out);
+            if let Err(e) = written.and_then(|()| std::fs::rename(&temp, &target)) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!("{}: {e}", target.display()));
+            }
+            open_matching(&target, &digest)
+                .ok_or_else(|| format!("{}: changed after it was written", target.display()))?
         }
-    }
+    };
     remove_other_copies(dir, &target);
-    Ok(target)
+    Ok(Verified {
+        path: target,
+        _held: held,
+    })
 }
 
 /// Deletes the copies of other builds in `dir` (and leftovers of a write that died); a file explorer still maps stays.

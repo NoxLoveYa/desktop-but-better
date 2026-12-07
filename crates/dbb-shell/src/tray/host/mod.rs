@@ -35,7 +35,7 @@
 //!   re-added their icons to explorer's new taskbar first), with our window first and the same watch. It cannot loop: the
 //!   broadcast skips this process and the guard, and a gate allows one start every [`RebroadcastGate::MIN_GAP_MS`].
 //! * **Restore on every way out** ([`run_steps`]): the window is destroyed, the class unregistered and `TaskbarCreated` is
-//!   posted to the other programs' windows (apps then add their icons to explorer again) when the loop ends, on a panic
+//!   sent to the other programs' windows (apps then add their icons to explorer again) when the loop ends, on a panic
 //!   that unwinds, and on `WM_ENDSESSION`. A process that dies outright is covered by the guard (`DBB_TRAY_HOSTING`).
 //! * **The broadcast skips this process and the guard**: the UI would register its app bars again, and the guard would
 //!   take it for a new explorer and sweep. (`HWND_BROADCAST` reaches both.) It is made with `SendNotifyMessageW`, per

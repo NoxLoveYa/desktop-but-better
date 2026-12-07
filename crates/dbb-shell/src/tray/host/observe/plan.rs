@@ -10,8 +10,6 @@ pub enum Skip {
     Elevated,
     /// A test host without a thread to hook.
     Isolated,
-    /// Explorer has no tray window to hook (starting, restarting): `TaskbarCreated` follows later.
-    NoExplorerTray,
 }
 
 impl fmt::Display for Skip {
@@ -19,7 +17,6 @@ impl fmt::Display for Skip {
         f.write_str(match self {
             Self::Elevated => "dbb runs elevated: explorer could not report to its window",
             Self::Isolated => "an isolated host",
-            Self::NoExplorerTray => "explorer has no tray window yet",
         })
     }
 }
@@ -27,26 +24,33 @@ impl fmt::Display for Skip {
 /// What the `hook` step does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
-    Install { tid: u32 },
+    Install {
+        tid: u32,
+    },
+    /// Explorer has no tray window to hook (starting, restarting): the observer starts anyway, without a hook, and the
+    /// `TaskbarCreated` that follows makes it hook the tray thread then (`follow`).
+    WaitForTray,
     Skip(Skip),
 }
 
 /// Decides the start. `elevated`: our token is. `isolated`: a test host, which hooks only the thread a test names
-/// (`test_thread`). `tray_tid`: the thread of explorer's `Shell_TrayWnd` (0: none).
+/// (`test_thread`; 0: none yet, it names one later). `tray_tid`: the thread of explorer's `Shell_TrayWnd` (0: none).
 pub fn plan(elevated: bool, isolated: bool, test_thread: Option<u32>, tray_tid: u32) -> Plan {
     if elevated {
         return Plan::Skip(Skip::Elevated);
     }
-    if isolated {
-        return match test_thread.filter(|t| *t != 0) {
-            Some(tid) => Plan::Install { tid },
-            None => Plan::Skip(Skip::Isolated),
-        };
-    }
-    if tray_tid == 0 {
-        Plan::Skip(Skip::NoExplorerTray)
+    let tid = if isolated {
+        match test_thread {
+            Some(tid) => tid,
+            None => return Plan::Skip(Skip::Isolated),
+        }
     } else {
-        Plan::Install { tid: tray_tid }
+        tray_tid
+    };
+    if tid == 0 {
+        Plan::WaitForTray
+    } else {
+        Plan::Install { tid }
     }
 }
 

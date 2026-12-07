@@ -56,3 +56,46 @@ fn only_explorers_primary_taskbar_class_matches() {
 fn the_class_buffer_holds_the_class_and_more() {
     assert!(CLASS_BUF > TRAY_CLASS.len());
 }
+
+#[test]
+fn any_class_name_is_matched_whole() {
+    let name = "DesktopButBetter.TrayObserver";
+    let mut buf = [0u16; CLASS_BUF];
+    let class = units(name);
+    buf[..class.len()].copy_from_slice(&class);
+    assert!(class_is(&buf, class.len() as i32, name));
+    assert!(!class_is(&buf, class.len() as i32, TRAY_CLASS));
+    assert!(!class_is(&buf, class.len() as i32 - 1, name));
+    assert!(!class_is(&buf, 0, name));
+}
+
+#[test]
+fn after_a_failed_send_the_hook_sits_out_five_seconds_and_then_sends_again() {
+    let failed_at = 1_000_000;
+    let until = pause_until(failed_at);
+    assert_eq!(until, failed_at + BREAKER_MS);
+    assert!(paused(failed_at, until), "the failing call's own tick");
+    assert!(paused(failed_at + 1, until));
+    assert!(paused(until - 1, until), "the last paused millisecond");
+    assert!(!paused(until, until), "the deadline itself is over");
+    assert!(!paused(until + 60_000, until));
+    assert!(!paused(0, 0), "never failed: never paused");
+    assert!(!paused(1, 0));
+    assert_eq!(
+        pause_until(u64::MAX - 1),
+        u64::MAX,
+        "a tick counter at its end saturates, no overflow"
+    );
+}
+
+#[test]
+fn a_window_of_a_lower_integrity_level_than_explorers_is_not_the_observer() {
+    const MEDIUM: u32 = 0x2000;
+    const HIGH: u32 = 0x3000;
+    const LOW: u32 = 0x1000;
+    assert!(rid_trusted(MEDIUM, MEDIUM), "same level: dbb's normal case");
+    assert!(rid_trusted(HIGH, MEDIUM));
+    assert!(!rid_trusted(LOW, MEDIUM), "a sandboxed squatter");
+    assert!(!rid_trusted(0, MEDIUM));
+    assert!(rid_trusted(MEDIUM, LOW));
+}

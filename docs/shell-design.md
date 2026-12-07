@@ -993,10 +993,39 @@ these points only:
   `api-ms-win-core-synch-l1-2-0`, `ntdll` (`tests/imports.rs` checks them against the KnownDLLs list).
 - The observer is `host/observe/` (`mod.rs` the handle and the `hook`/`unhook` steps, `thread.rs` the thread, window and
   report, `hook.rs` the Win32 calls, `cache.rs` + `sha256.rs` the copy by content hash (SHA-256 written here: no dependency),
-  `own.rs` the forward stack, `stamps.rs` the order of the two inputs, `plan.rs` when to install or follow, `apply.rs` the
-  host side). `steps::Steps` gained `hook` (after `raise`, before the first `broadcast`) and `unhook` (first in the drop
-  guard, before `destroy` and the last `broadcast`). `observe::start` waits for the thread (3 s at most) so the hook is in
-  before the broadcast. A reason not to observe (dbb elevated, no DLL, no hook) is one log line and the host runs as before.
+  `own.rs` the ring of recent forwards, `stamps.rs` the order of the two inputs, `plan.rs` when to install or follow,
+  `apply.rs` the host side). `steps::Steps` gained `hook` (after `raise`, before the first `broadcast`) and `unhook` (first in
+  the drop guard, before `destroy` and the last `broadcast`). `observe::start` waits for the thread (3 s at most) so the hook
+  is in before the broadcast; a thread that is not up by then is **given up** (a shared cancel flag: it ends before it installs
+  a hook, or removes the one it installed, and drops its window), so no hook is left that nobody holds. A reason not to observe
+  (dbb elevated, no DLL, no hook) is one log line and the host runs as before. **Explorer with no tray window at the start does
+  not stop the observer**: the thread runs without a hook (`Plan::WaitForTray`) and `follow` (at `TaskbarCreated`) installs it
+  when a tray thread exists.
+- **Audit fixes (2026-12-07), over the spec below.** (1) The hook is `WH_CALLWNDPROCRET`: it runs after explorer handled the call
+  and sends explorer's answer (`CWPRETSTRUCT.lResult`) in the `wParam` of the report; the app that made the call is still
+  blocked in `Shell_NotifyIcon` until the hook returns, so its `HICON` is valid. An unknown icon is adopted from a reported
+  `NIM_MODIFY` only when explorer's answer was non-zero, exactly as for a forwarded call (`adopt_after_forward`); a reported
+  call explorer answered 0 for is applied as the table sees it (an update of an unknown icon: refused, no ghost). (2) **Circuit
+  breaker:** when `SendMessageTimeoutW` returns 0 the hook stores `GetTickCount64() + 5000` in a static and sends nothing until
+  then (one load and one compare per tray call), so a stuck dbb costs explorer's tray thread one wait per five seconds, not one
+  per call. The wait is 50 ms. Measured (in process, 300 hooked calls, debug build): median 0.14 ms, slowest 0.6 ms at normal
+  priority; at idle priority, which starves the observer's thread, a tail of 20 to 26 ms; 25 ms was too close to that, 50 ms is
+  not. (3) **Who owns the observer window.** On a cache hit the hook checks the class again with `GetClassNameW` (a raw import:
+  the `windows` crate's wrapper unwraps, a panic path in explorer) and the cached handle is dropped when it no longer matches; a
+  freshly found window is accepted only when its process's integrity level (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`,
+  `OpenProcessToken`, `GetTokenInformation(TokenIntegrityLevel)`; `advapi32` is a KnownDLL) is at least explorer's own, checked
+  once per new handle; a window of the class that fails it is walked past (`FindWindowExW` with `hwndChildAfter`, 8 candidates
+  at most). (4) The hook checks the class of the target window **before** it reads `lParam` as a `COPYDATASTRUCT`. (5) **Own
+  forwards** are a ring of the last 8 payloads, each consumed by the report that equals it (`own::Ring`): a forward that timed
+  out (explorer still handles it) leaves its entry, so its late report is dropped as ours; a forward that was answered is
+  forgotten at once (its report always comes before its answer); an entry also goes after 10 s. (6) The cached DLL copy is held
+  open without write or delete sharing from the hash check until `LoadLibrary` returned (`cache::Verified`), and the temporary
+  name of a write is unique (process id, a counter, the time). (7) A report lost because the observer's state was borrowed (a
+  message sent to its window inside `follow`) is counted in `observed_lost`.
+- **Every message sent on explorer's tray thread passes through the hook** once it exists: the procedure is entered for all of
+  them (one compare each; `GetClassNameW` only for a `WM_COPYDATA`). The owner's before and after idle measurement should include
+  a message-heavy action on the taskbar (opening the notification overflow, hovering icons, a burst of `Shell_NotifyIcon`
+  calls from a chatty app), not only a quiet desktop.
 - **Explorer restart**: `WM_APP_FOLLOW` (no payload) to the observer's window at `TaskbarCreated` and again at the 400 ms timer;
   the observer looks explorer's tray window up itself and hooks its new thread when the window or thread changed
   (`plan::follow`). It takes nothing from the message: anyone can post it.
@@ -1009,9 +1038,12 @@ these points only:
   (exe): … -> outcome` per call (same rate limits as `tray call`), `tray observer: no hook (reason)` and `not started (reason)`.
   Counters at debug when the host stops: `observed`, `own_dropped`, `stale_dropped`, `observed_lost`, `hook_installs`,
   `uipi_refused`.
-- Tests: `cargo test -p dbb-shell observe` (own forwards, `Stamps`, `plan`, SHA-256 vectors, the cached copy), the `Refusals`
-  tests, the steps order, `cargo test -p dbb-trayhook` (filter, hook procedure never faults, import table, export). The in-process
-  test is `observe::tests::live` (`#[ignore]`, run once after `cargo build -p dbb-trayhook`, with no dbb-shell running).
+- Tests: `cargo test -p dbb-shell observe` (own-forward ring, `Stamps`, `plan`, SHA-256 vectors, the cached copy and its hold,
+  the observer window procedure `observe::thread::tests`, the spawn timeout and the no-tray start `observe::tests::start`, the
+  host side `host::tests::observed`), the `Refusals` tests, the steps order, `cargo test -p dbb-trayhook` (filter, breaker,
+  owner check, hook procedure, import table of the debug **and** the release DLL, no panic text in the release DLL, export).
+  The in-process tests are `observe::tests::live` and `live_start` (`#[ignore]`, run once after `cargo build -p dbb-trayhook`,
+  with no dbb-shell running; `live` prints the measured round trip with `--nocapture`).
 
 **Problem.** The NVIDIA icon and Riot Vanguard's icon never show in our tray. Seelen UI shows them.
 
@@ -1039,7 +1071,7 @@ calls that reach our window**:
 
 **How Seelen UI gets them (its technique, in our words).** Seelen UI does not compete with explorer for `FindWindow`. It keeps
 explorer as the only tray and **watches explorer's tray from inside**: it loads a small DLL of its own and installs a
-`WH_CALLWNDPROC` hook limited to **the thread that owns explorer's `Shell_TrayWnd`** (`SetWindowsHookEx` with that thread id), so
+`WH_CALLWNDPROC` hook (ours is `WH_CALLWNDPROCRET`, see below) limited to **the thread that owns explorer's `Shell_TrayWnd`** (`SetWindowsHookEx` with that thread id), so
 the system maps the DLL into explorer and calls the hook before explorer's window procedure handles each sent message. The hook
 ignores everything except `WM_COPYDATA` with `dwData` 1 sent to a window of class `Shell_TrayWnd`, checks the size, reads the
 notify-icon data and passes add, modify, set-version and delete to the main process over IPC. When the hook is in place it
@@ -1064,13 +1096,15 @@ z-order race, and calls from elevated and SYSTEM processes reach explorer like a
 
 *Parts.*
 
-- **`dbb-trayhook`** (new cdylib crate, x64): one exported hook procedure. For each call: if `code < 0` or the message is not
-  `WM_COPYDATA`, call `CallNextHookEx` at once (one compare on the hot path). Else, if the target window's class is
-  `Shell_TrayWnd`, `dwData` is 1 and `1 <= cbData <= dbb_win::tray::payload::MAX_PAYLOAD` with a non-null `lpData`, find the
-  observer window (`FindWindowExW(HWND_MESSAGE, None, "DesktopButBetter.TrayObserver", None)`; cache the handle, re-check it with
-  `IsWindow`) and send it a `WM_COPYDATA` whose `dwData` is a private 64-bit magic (`OBSERVED_TRAY_CALL`) and whose bytes are
-  explorer's received bytes unchanged, with `SendMessageTimeoutW(SMTO_ABORTIFHUNG | SMTO_BLOCK, 100 ms)`. Then call
-  `CallNextHookEx`. Nothing else: no allocation, no logging, no file or registry access, no parsing (parsing stays in dbb with the
+- **`dbb-trayhook`** (new cdylib crate, x64): one exported hook procedure (`WH_CALLWNDPROCRET`, see "Audit fixes" above). For
+  each call: if `code < 0` or the message is not `WM_COPYDATA`, call `CallNextHookEx` at once (one compare on the hot path).
+  Else, if the target window's class is `Shell_TrayWnd` (checked before `lParam` is read), `dwData` is 1 and
+  `1 <= cbData <= dbb_win::tray::payload::MAX_PAYLOAD` with a non-null `lpData`, and the circuit breaker is not open, find the
+  observer window (`FindWindowExW(HWND_MESSAGE, hwndChildAfter, "DesktopButBetter.TrayObserver", None)`, accepted only when its
+  process's integrity level is at least explorer's; cache the handle, re-check its class with `GetClassNameW`) and send it a
+  `WM_COPYDATA` whose `dwData` is a private 64-bit magic (`OBSERVED_TRAY_CALL`), whose `wParam` is explorer's answer to the
+  call and whose bytes are explorer's received bytes unchanged, with `SendMessageTimeoutW(SMTO_ABORTIFHUNG | SMTO_BLOCK,
+  50 ms)`; a send that returns 0 opens the breaker for 5 s. Then call `CallNextHookEx`. Nothing else: no allocation, no logging, no file or registry access, no parsing (parsing stays in dbb with the
   tested `payload::parse`). **It must not panic**: the release profile aborts on panic, which would end explorer. Lints
   `deny(clippy::unwrap_used, expect_used, indexing_slicing, arithmetic_side_effects, panic)` on the crate; raw pointers only after
   null and size checks; no `DllMain` work.
@@ -1082,14 +1116,21 @@ z-order race, and calls from elevated and SYSTEM processes reach explorer like a
   Nothing it does sends a message to explorer, so the hook's wait cannot deadlock.
 - **Host side**: on `WM_APP_OBSERVED` drain the channel and apply each observed call through the same path as a direct call
   (`handle_packet`, watch the process, arm the order and snapshot saves, wake the UI), but **without a forward and without a reply**.
-  A `NIM_MODIFY` or `NIM_SETVERSION` for an unknown icon is taken as an add (explorer is handling that very call, so it holds the
-  icon); the deleted-keys block (32) still prevents ghosts; the adopted icon gets the same one `TaskbarCreated` per process
-  (`tell_once`). Log line: `tray observed from pid N (exe): NIM_* … -> outcome` (same rate limits as `tray call`).
+  A `NIM_MODIFY` for an unknown icon that carries a callback and a picture is taken as an add **only when explorer answered the
+  call non-zero** (the report carries the answer; explorer handled the call before the hook ran, so an icon it holds answers
+  `TRUE`, as for the forwarded call in `adopt_after_forward`); one explorer answered 0 for is not adopted. The deleted-keys block
+  (32) still prevents ghosts; the adopted icon gets the same one `TaskbarCreated` per process (`tell_once`). A reported
+  `NIM_SETVERSION` for an unknown icon is remembered and given to the icon when its `NIM_MODIFY` is adopted (it carries no
+  callback or picture, so it never makes an icon). Log line: `tray observed from pid N (exe): NIM_* … -> outcome` (same rate
+  limits as `tray call`).
 
-*Own forwards.* Explorer's hook also sees every call our host forwards. Before `forward()` sends a tray payload it pushes the
-bytes on a small shared stack (`Mutex<Vec<Vec<u8>>>`, depth at most `MAX_FORWARD_DEPTH`) and pops them after
-`SendMessageTimeoutW` returns. The observer runs while that send is in progress, so a report equal to a stacked payload is ours and
-is dropped (counted). Pure function `is_own_forward(stack, bytes)`.
+*Own forwards.* Explorer's hook also sees every call our host forwards, **including one whose send timed out** (explorer may
+handle it later: its report then comes after the host stopped waiting, and a stack of forwards in progress would not know it).
+Before `forward()` sends a tray payload it puts the bytes in a ring of the last 8 forwards (`Ring`, with the time); a report equal
+to an entry is ours, is dropped (counted) and **consumes the entry**; when the send is answered the entry is removed at once
+(the hook reports a call before the sender gets its answer, so no report is still to come), when it timed out the entry stays
+until its report, 10 s, or the ring is full. Sequence tested: ADD forwarded and timed out, the app's DELETE reaches us, the late
+ADD is reported: dropped as ours, the icon stays deleted. Pure: `Ring::push`, `take_match`, `settle`.
 
 *Order of the two inputs.* A direct call is a sent message (handled at once on the host thread); an observed call reaches the host
 as a posted wake, so it can be handled after a newer direct call of the same app. Example: an app answers `TaskbarCreated` with
@@ -1108,7 +1149,7 @@ adds `k refused by UIPI (pid exe, … at most 8)`. Pure: a `Refusals` collector 
 
 - Install when the host's window exists and **before the first broadcast** (so re-adds that land on explorer are seen), on the
   observer thread: `LoadLibraryExW` of the cached copy, `GetProcAddress`, `GetWindowThreadProcessId(explorer's Shell_TrayWnd)` from
-  `find_explorer_tray`, `SetWindowsHookExW(WH_CALLWNDPROC, proc, module, that thread)`. One info line with explorer's pid and
+  `find_explorer_tray`, `SetWindowsHookExW(WH_CALLWNDPROCRET, proc, module, that thread)`. One info line with explorer's pid and
   thread. A failure is one warning; the host runs as today.
 - **DLL file**: never loaded from `target/` or the install folder directly. Copy `dbb_trayhook.dll` (next to `dbb-shell.exe`) to
   `%LOCALAPPDATA%\desktop-but-better\hook\dbb_trayhook-<sha256 first 16 hex>.dll` when no identical copy exists (atomic write),
@@ -1117,6 +1158,11 @@ adds `k refused by UIPI (pid exe, … at most 8)`. Pure: a `Refusals` collector 
   output and the installed file.
 - **Explorer restart** (`explorer::on_taskbar_created` with `is_restart`): the old hook died with explorer's thread; call
   `UnhookWindowsHookEx` on the old handle (a failure is fine) and install on the new tray thread before the 400 ms rebroadcast.
+- **No tray window at the start** (explorer starting): the thread runs without a hook; the `TaskbarCreated` that follows makes
+  `follow` look explorer's tray window up and install the hook then.
+- **A start that is too slow** (the thread is not ready after 3 s): the starter sets a cancel flag and goes on without an
+  observer; the thread checks it before it installs a hook and again after it says it is ready, and ends (removing the hook,
+  destroying its window) when it is set. Nothing stays hooked that no handle holds.
 - **Stop** (setting off, quit, end of session): `UnhookWindowsHookEx` before the window is destroyed and before the final
   `TaskbarCreated`; then end the observer thread. A dbb crash: the system removes a thread's hooks when the thread ends
   **[U: observed behaviour; check live once]**; a hook left behind finds no observer window and returns at once.
@@ -1135,8 +1181,9 @@ adds `k refused by UIPI (pid exe, … at most 8)`. Pure: a `Refusals` collector 
 | Elevated or SYSTEM app | Its calls to explorer are observed (higher to lower integrity is allowed). `TaskbarCreated` and click callbacks to it still need its own `ChangeWindowMessageFilterEx`; refusals are now logged. |
 | Message-only icon window (NVIDIA) | No broadcast reaches it (by design of Windows); the app decides from its other windows. Observation does not depend on it. |
 | Explorer hung | The hook is not called; nothing waits on our side. |
-| dbb hung | The hook's send ends after 100 ms or at once (`SMTO_ABORTIFHUNG`); explorer's tray thread waits at most that per call. |
+| dbb hung or slow | The hook's send ends after 50 ms or at once (`SMTO_ABORTIFHUNG`); the first failure opens the breaker and the hook sends nothing for 5 s, so explorer's tray thread waits at most 50 ms per 5 s. |
 | A report spoofed by another program | Same trust as the host window: any same-user program can call `Shell_NotifyIcon` anyway. The bytes go through `payload::parse`. |
+| A program that squats on the observer's class (the other direction: it receives explorer's tray calls, and can stall explorer's tray thread) | The hook sends only to a window whose process has an integrity level at least explorer's (a sandboxed or low-integrity process is refused), walks past an impostor to the next window of the class, and re-checks the class of its cached handle. A same-user medium-integrity program can still create such a window before dbb does: it then sees the tray calls (its own `Shell_NotifyIcon` is the same data, but also other apps' tooltips and callbacks) and the breaker bounds the stall it can cause to 50 ms per 5 s. Not prevented, bounded. |
 
 **Safety.** The DLL runs inside explorer: a fault there ends explorer, which AGENTS.md forbids us to cause. Hence the minimal,
 no-panic hook above, reviewed line by line, and the in-process test below before any live run. We never unload anything from
@@ -1148,7 +1195,8 @@ explorer is common (Seelen UI does it) but **[U]** whether any anti-cheat flags 
 **Performance.** Event-driven: the hook costs one compare per message on explorer's tray thread and real work only for tray
 `WM_COPYDATA` (a few per second at most); the observer thread blocks in `GetMessage`; no timers, no polling. Counters (logged at
 debug when the host stops): observed calls, own forwards dropped, stale dropped, hook installs, UIPI refusals. One before/after
-idle measurement by the owner (same command as the hook counters run).
+idle measurement by the owner (same command as the hook counters run), **including a message-heavy action on explorer's taskbar**:
+once the hook exists, every message sent on explorer's tray thread passes through it (see the status block above).
 
 **Tests.**
 

@@ -3,13 +3,16 @@
 //! Our window sees only the calls that reach it. An app that added its icon to explorer before our window existed, or whose
 //! re-add landed on explorer's taskbar in a z-order gap, is invisible to it. The observer watches explorer's tray from
 //! inside: `dbb_trayhook.dll` (crate `dbb-trayhook`) is hooked (`WH_CALLWNDPROC`) onto the thread of explorer's
-//! `Shell_TrayWnd`, copies every tray `WM_COPYDATA` explorer receives to a message-only window of ours, and each report is
-//! applied to the model like a call that reached us (without a forward and without a reply).
+//! `Shell_TrayWnd` (`WH_CALLWNDPROCRET`: after explorer handled the call, with its answer), copies every tray `WM_COPYDATA`
+//! explorer receives, and the answer, to a message-only window of ours, and each report is applied to the model like a call
+//! that reached us (without a forward and without a reply). An icon we do not hold is adopted only when explorer answered
+//! non-zero.
 //!
 //! * `thread`: the observer's thread, its window and the hook; the report is parsed and its picture read there, while the
 //!   sender waits. `hook`: the Win32 calls. `cache`: the DLL is loaded from a copy named by its content hash (`sha256`).
-//! * `own` and `stamps`: our own forwards are dropped (explorer's hook sees them too) and the two inputs are ordered by one
-//!   counter. `plan`: when to install, follow explorer to a new thread, or not hook at all. All three are pure and tested.
+//! * `own` and `stamps`: our own forwards are dropped (explorer's hook sees them too, also one that timed out; a small ring
+//!   of recent payloads, each consumed by the report that matches) and the two inputs are ordered by one counter. `plan`:
+//!   when to install, follow explorer to a new thread, wait for a tray, or not hook at all. All three are pure and tested.
 //! * `apply`: the host side, on `WM_APP_OBSERVED`.
 //!
 //! The hook is installed after the host's window exists and before the first `TaskbarCreated` (the `hook` step of
@@ -26,7 +29,7 @@ mod stamps;
 mod thread;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +37,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostThreadMessageW, WM_APP, WM_QUIT};
 
+#[cfg(test)]
+pub(super) use apply::take_batch;
 pub(super) use apply::{on_observed, Observed};
 pub(super) use own::push_forward;
 pub(super) use stamps::{next_stamp, Stamps};
@@ -104,7 +109,11 @@ impl Drop for EndedOnDrop {
 }
 
 impl Observer {
-    fn spawn(args: ThreadArgs) -> Result<Self, String> {
+    /// Starts the thread and waits for it, `wait` at most. A thread that is not up by then is **given up**: `args.cancel` is
+    /// set, so it ends by itself (before it installs a hook, or removing the one it did install) and nothing is left running
+    /// that nobody holds.
+    fn spawn(args: ThreadArgs, wait: Duration) -> Result<Self, String> {
+        let cancel = args.cancel.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Ready>();
         let (ended_tx, ended_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
@@ -114,7 +123,7 @@ impl Observer {
                 thread::run(args, ready_tx);
             })
             .map_err(|e| format!("thread: {e}"))?;
-        match ready_rx.recv_timeout(WAIT) {
+        match ready_rx.recv_timeout(wait) {
             Ok(Ok((window, tid))) => Ok(Self {
                 window,
                 tid,
@@ -125,7 +134,16 @@ impl Observer {
                 let _ = thread.join();
                 Err(e)
             }
-            Err(_) => Err("the thread did not start in time".to_owned()),
+            Err(_) => {
+                // Set before the last look at the channel: a report of "up" sent after the timeout but before this is seen
+                // here and ended; one sent after this finds `cancel` set (the thread checks it after it sends).
+                cancel.store(true, Ordering::SeqCst);
+                if let Ok(Ok((_, tid))) = ready_rx.try_recv() {
+                    // SAFETY: a plain post to a thread id; a thread that is gone fails harmlessly.
+                    let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+                }
+                Err("the thread did not start in time; it is told to end".to_owned())
+            }
         }
     }
 
@@ -177,8 +195,11 @@ pub(super) fn start(cfg: &Config, shared: &Arc<Shared>) {
             );
             return;
         }
-        plan::Plan::Install { tid } if cfg.isolated => Target::Thread(tid),
-        plan::Plan::Install { .. } => Target::Explorer,
+        plan::Plan::Install { tid } if cfg.isolated => {
+            Target::Thread(Arc::new(AtomicU32::new(tid)))
+        }
+        plan::Plan::WaitForTray if cfg.isolated => Target::Thread(Arc::new(AtomicU32::new(0))),
+        plan::Plan::Install { .. } | plan::Plan::WaitForTray => Target::Explorer,
     };
     let (tx, rx) = mpsc::sync_channel::<Observed>(QUEUE);
     disarm_wake();
@@ -188,8 +209,11 @@ pub(super) fn start(cfg: &Config, shared: &Arc<Shared>) {
         cache: cfg.cache.clone(),
         tx,
         shared: shared.clone(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        #[cfg(test)]
+        gates: Default::default(),
     };
-    match Observer::spawn(args) {
+    match Observer::spawn(args, WAIT) {
         Ok(observer) => {
             with_state(|s| {
                 s.observer = Some(observer);
@@ -200,6 +224,18 @@ pub(super) fn start(cfg: &Config, shared: &Arc<Shared>) {
             log::warn!("tray observer: not started ({e}); the host runs without it, as before")
         }
     }
+}
+
+/// Tests: the receiver the next `WM_APP_TEST_OBSERVED_RX` hands to the host (a test sends to its sender, as the observer does).
+#[cfg(test)]
+pub(super) static TEST_RX: std::sync::Mutex<Option<mpsc::Receiver<Observed>>> =
+    std::sync::Mutex::new(None);
+
+/// Tests: the host's queue is the receiver in [`TEST_RX`].
+#[cfg(test)]
+pub(super) fn take_test_rx() {
+    let rx = TEST_RX.lock().unwrap_or_else(|p| p.into_inner()).take();
+    with_state(|s| s.observed_rx = rx);
 }
 
 /// The `unhook` step: the hook is removed and the observer's thread ended. Before the window is destroyed and before the last

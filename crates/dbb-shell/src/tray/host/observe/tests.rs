@@ -5,12 +5,14 @@ use dbb_win::tray::payload::{self, Nid, NIF_GUID, NIF_ICON, NIF_MESSAGE};
 use dbb_win::tray::table::{key_of, IconKey};
 
 use super::cache::{self, ensure, file_name, is_copy_name};
-use super::own::{is_own_forward, push_bounded};
 use super::plan::{follow, plan, Follow, Plan, Skip};
 use super::sha256::sha256;
 use super::stamps::{next_stamp, Stamps, MAX_KEYS};
 
 mod live;
+mod live_start;
+mod own;
+mod start;
 
 fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
@@ -44,69 +46,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-// --- our own forwards ---------------------------------------------------------------------------------------------------
-
-#[test]
-fn a_report_equal_to_a_forward_in_progress_is_ours_and_any_other_is_not() {
-    let stack = vec![vec![1u8, 2, 3], vec![9u8; 40]];
-    assert!(is_own_forward(&stack, &[1, 2, 3]));
-    assert!(is_own_forward(&stack, &[9u8; 40]), "the nested one too");
-    assert!(!is_own_forward(&stack, &[1, 2]), "a prefix is another call");
-    assert!(!is_own_forward(&stack, &[1, 2, 3, 4]));
-    assert!(!is_own_forward(&stack, &[]));
-    assert!(
-        !is_own_forward(&[], &[1, 2, 3]),
-        "no forward in flight: nothing is ours"
-    );
-}
-
-#[test]
-fn the_stack_of_forwards_is_as_deep_as_the_host_can_nest_and_no_deeper() {
-    let mut stack = Vec::new();
-    for i in 0..super::super::forward::MAX_FORWARD_DEPTH {
-        assert!(push_bounded(&mut stack, vec![i as u8]), "forward {i}");
-    }
-    assert!(
-        !push_bounded(&mut stack, vec![99]),
-        "a third would never be sent"
-    );
-    assert_eq!(
-        stack.len(),
-        super::super::forward::MAX_FORWARD_DEPTH as usize
-    );
-}
-
-#[test]
-fn a_forward_is_on_the_stack_until_its_guard_is_dropped_and_only_for_a_tray_call() {
-    use windows::Win32::Foundation::LPARAM;
-    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-    // Bytes no other test sends (the stack is shared by every host of the process).
-    let bytes = [0xD0u8, 0x0D, 0xF0, 0x0D, 0x42, 0x17];
-    let cds = |dw: usize, data: &[u8]| COPYDATASTRUCT {
-        dwData: dw,
-        cbData: data.len() as u32,
-        lpData: data.as_ptr() as *mut _,
-    };
-    let call = cds(1, &bytes);
-    let guard = super::push_forward(LPARAM(&call as *const _ as isize));
-    assert!(guard.is_some());
-    assert!(super::own::reported_is_ours(&bytes));
-    drop(guard);
-    assert!(
-        !super::own::reported_is_ours(&bytes),
-        "popped when the send returned"
-    );
-    for refused in [cds(0, &bytes), cds(3, &bytes), cds(1, &[])] {
-        assert!(
-            super::push_forward(LPARAM(&refused as *const _ as isize)).is_none(),
-            "dwData {} size {}",
-            refused.dwData,
-            refused.cbData
-        );
-    }
-    assert!(super::push_forward(LPARAM(0)).is_none());
 }
 
 // --- the order of the two inputs ----------------------------------------------------------------------------------------
@@ -195,7 +134,8 @@ fn the_hook_is_put_on_explorers_tray_thread_unless_dbb_runs_elevated_or_there_is
     assert_eq!(plan(true, false, None, 1234), Plan::Skip(Skip::Elevated));
     assert_eq!(
         plan(false, false, None, 0),
-        Plan::Skip(Skip::NoExplorerTray)
+        Plan::WaitForTray,
+        "no tray window yet: the observer starts without a hook"
     );
     assert_eq!(
         plan(true, false, None, 0),
@@ -207,7 +147,7 @@ fn the_hook_is_put_on_explorers_tray_thread_unless_dbb_runs_elevated_or_there_is
 #[test]
 fn an_isolated_host_hooks_only_the_thread_a_test_names() {
     assert_eq!(plan(false, true, None, 1234), Plan::Skip(Skip::Isolated));
-    assert_eq!(plan(false, true, Some(0), 1234), Plan::Skip(Skip::Isolated));
+    assert_eq!(plan(false, true, Some(0), 1234), Plan::WaitForTray);
     assert_eq!(plan(false, true, Some(77), 0), Plan::Install { tid: 77 });
     assert_eq!(
         plan(true, true, Some(77), 0),
@@ -245,7 +185,7 @@ fn the_hook_follows_explorer_to_a_new_tray_thread_and_keeps_what_it_has_when_the
 #[test]
 fn the_skip_reasons_read_as_sentences_for_the_log() {
     assert!(Skip::Elevated.to_string().contains("elevated"));
-    assert!(Skip::NoExplorerTray.to_string().contains("no tray window"));
+    assert!(Skip::Isolated.to_string().contains("isolated"));
 }
 
 // --- the DLL's copy -----------------------------------------------------------------------------------------------------
@@ -297,11 +237,11 @@ fn the_dll_is_copied_once_under_its_hash_and_older_copies_go() {
     let src = tmp.0.join("src.dll");
     let dir = tmp.0.join("hook");
     std::fs::write(&src, b"first build of the hook").unwrap();
-    let first = ensure(&src, &dir).unwrap();
+    let first = ensure(&src, &dir).unwrap().path;
     assert_eq!(first.parent().unwrap(), dir);
     assert_eq!(std::fs::read(&first).unwrap(), b"first build of the hook");
     assert_eq!(
-        ensure(&src, &dir).unwrap(),
+        ensure(&src, &dir).unwrap().path,
         first,
         "the same content: the same copy"
     );
@@ -310,7 +250,7 @@ fn the_dll_is_copied_once_under_its_hash_and_older_copies_go() {
     std::fs::write(dir.join("dbb_trayhook-0123456789abcdef.dll.tmp77"), b"x").unwrap();
     std::fs::write(dir.join("unrelated.txt"), b"mine").unwrap();
     std::fs::write(&src, b"second build of the hook").unwrap();
-    let second = ensure(&src, &dir).unwrap();
+    let second = ensure(&src, &dir).unwrap().path;
     assert_ne!(second, first);
     assert!(!first.exists(), "the old copy is gone");
     assert!(!dir.join("dbb_trayhook-0123456789abcdef.dll.tmp77").exists());
@@ -326,11 +266,45 @@ fn a_damaged_copy_under_the_right_name_is_replaced_not_loaded() {
     let src = tmp.0.join("src.dll");
     let dir = tmp.0.join("hook");
     std::fs::write(&src, b"the real hook").unwrap();
-    let copy = ensure(&src, &dir).unwrap();
+    let copy = ensure(&src, &dir).unwrap().path;
     std::fs::write(&copy, b"planted").unwrap();
-    let again = ensure(&src, &dir).unwrap();
+    let again = ensure(&src, &dir).unwrap().path;
     assert_eq!(again, copy);
     assert_eq!(std::fs::read(&copy).unwrap(), b"the real hook");
+}
+
+#[test]
+fn the_verified_copy_is_held_against_writes_and_deletes_until_it_is_dropped() {
+    let tmp = Scratch::new("held");
+    let src = tmp.0.join("src.dll");
+    let dir = tmp.0.join("hook");
+    std::fs::write(&src, b"the hook that is loaded").unwrap();
+    let held = ensure(&src, &dir).unwrap();
+    // Between the hash check and the load nobody can swap the file; reading (what the loader does) is allowed.
+    assert!(std::fs::write(&held.path, b"swapped").is_err());
+    assert!(std::fs::remove_file(&held.path).is_err());
+    assert!(std::fs::rename(&held.path, dir.join("elsewhere.dll")).is_err());
+    assert_eq!(
+        std::fs::read(&held.path).unwrap(),
+        b"the hook that is loaded"
+    );
+    // A second start (another dbb) can still verify the same copy.
+    assert!(ensure(&src, &dir).is_ok());
+    let path = held.path.clone();
+    drop(held);
+    std::fs::write(&path, b"now it can").unwrap();
+}
+
+#[test]
+fn every_temporary_name_is_unique_and_never_taken_for_a_copy() {
+    let digest = sha256(b"abc");
+    let (a, b) = (cache::temp_name(&digest), cache::temp_name(&digest));
+    assert_ne!(a, b, "two writes of one process do not share a name");
+    for name in [&a, &b] {
+        assert!(name.starts_with(&file_name(&digest)));
+        assert!(!is_copy_name(name));
+        assert!(name.contains(&format!(".tmp{}-", std::process::id())));
+    }
 }
 
 #[test]

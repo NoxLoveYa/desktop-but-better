@@ -4,10 +4,12 @@
 //! exists before the hook does. A report is answered while explorer's tray thread waits (the app that made the call waits too),
 //! so the window procedure does what has to be done while the sender is blocked (its `HICON` is valid) and nothing that waits:
 //! it never sends a message to explorer.
+//!
+//! The thread starts even when explorer has no tray window yet: it hooks the tray thread when `follow` finds one.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::Arc;
 
@@ -33,12 +35,22 @@ use crate::tray::host::forward::{read_picture, wants_icon};
 use crate::tray::host::{guarded, pid_of, wide, Shared, HOST_HWND};
 
 /// What the hook is put on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Target {
     /// The thread of explorer's `Shell_TrayWnd`, looked up (again, after a restart) by process.
     Explorer,
-    /// Tests: this thread.
-    Thread(u32),
+    /// Tests: the thread whose id is in the cell (0: none yet).
+    Thread(Arc<AtomicU32>),
+}
+
+/// Tests: points where the thread waits for the test, to make a start as slow as the test wants.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Gates {
+    /// After the window exists, before the thread looks at `cancel` (a slow start before any hook).
+    pub early: Option<std::sync::mpsc::Receiver<()>>,
+    /// After the hook is installed, before the thread says it is ready (a slow start that got as far as the hook).
+    pub late: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 /// What the thread is started with.
@@ -49,6 +61,11 @@ pub struct ThreadArgs {
     pub cache: Option<PathBuf>,
     pub tx: SyncSender<Observed>,
     pub shared: Arc<Shared>,
+    /// Set by the starter when it stops waiting for the thread: a thread that is not up yet ends without a hook, one that is
+    /// removes its hook and ends. Nothing is left running that nobody holds.
+    pub cancel: Arc<AtomicBool>,
+    #[cfg(test)]
+    pub gates: Gates,
 }
 
 /// The state of the thread, reached by its window procedure.
@@ -56,9 +73,12 @@ struct ThreadState {
     tx: SyncSender<Observed>,
     shared: Arc<Shared>,
     target: Target,
+    dll: Option<PathBuf>,
+    cache: Option<PathBuf>,
     hook: Option<HHOOK>,
     hooked: Tray,
-    lib: HookLib,
+    /// Loaded when the first hook is installed (not at the start of a thread that has no tray window to hook yet).
+    lib: Option<HookLib>,
 }
 
 impl Drop for ThreadState {
@@ -67,17 +87,32 @@ impl Drop for ThreadState {
         if let Some(h) = self.hook.take() {
             hook::remove(h);
         }
+        flush_lost(&self.shared);
     }
 }
 
 thread_local! {
     static STATE: RefCell<Option<ThreadState>> = const { RefCell::new(None) };
+    /// Reports that arrived while `STATE` was borrowed (a message sent to the window inside `follow`): counted here, added to
+    /// the host's counter by the next report that finds the state free.
+    static LOST_BUSY: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Adds the reports lost to a borrowed state to the counter of lost reports.
+fn flush_lost(shared: &Shared) {
+    let n = LOST_BUSY.with(Cell::take);
+    if n != 0 {
+        shared
+            .counters
+            .observed_lost
+            .fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 /// The tray window and thread the hook should be on now (`(0, 0)`: none).
-fn current_tray(target: Target) -> Tray {
+fn current_tray(target: &Target) -> Tray {
     match target {
-        Target::Thread(tid) => (0, tid),
+        Target::Thread(tid) => (0, tid.load(Ordering::SeqCst)),
         Target::Explorer => {
             let ours = HOST_HWND.load(Ordering::Acquire);
             find_explorer_tray(ours).map_or((0, 0), |(h, _)| (h, hook::thread_of(h)))
@@ -86,6 +121,27 @@ fn current_tray(target: Target) -> Tray {
 }
 
 impl ThreadState {
+    /// Loads the DLL's copy once (a copy of the DLL named by its content, held open while it is loaded).
+    fn load_lib(&mut self) -> Result<(), String> {
+        if self.lib.is_some() {
+            return Ok(());
+        }
+        let src = self
+            .dll
+            .clone()
+            .or_else(super::cache::shipped_dll)
+            .ok_or("no path for the hook DLL")?;
+        let dir = self
+            .cache
+            .clone()
+            .or_else(super::cache::default_dir)
+            .ok_or("no folder for the hook DLL's copy")?;
+        let copy = super::cache::ensure(&src, &dir)?;
+        // `copy` holds the file without write or delete sharing until the library is loaded.
+        self.lib = Some(HookLib::load(&copy.path)?);
+        Ok(())
+    }
+
     /// Puts the hook on `now`'s thread (the old one is removed first: it died with explorer's old thread, or it is the same).
     fn install(&mut self, now: Tray) -> Result<(), String> {
         if let Some(old) = self.hook.take() {
@@ -95,7 +151,9 @@ impl ThreadState {
             }
         }
         self.hooked = (0, 0);
-        let hook = self.lib.install(now.1)?;
+        self.load_lib()?;
+        let lib = self.lib.as_ref().ok_or("the hook DLL is not loaded")?;
+        let hook = lib.install(now.1)?;
         self.hook = Some(hook);
         self.hooked = now;
         self.shared
@@ -111,12 +169,13 @@ impl ThreadState {
         Ok(())
     }
 
-    /// Explorer may have restarted: hook its new tray thread when it is not the one hooked.
+    /// Explorer may have restarted (or has its tray window now, for a start that found none): hook its tray thread when it
+    /// is not the one hooked.
     fn follow(&mut self) {
-        let now = current_tray(self.target);
+        let now = current_tray(&self.target);
         if let Follow::Install { tid } = plan::follow(self.hooked, now) {
             if let Err(e) = self.install(now) {
-                log::warn!("tray observer: no hook on explorer's new tray thread {tid}: {e}");
+                log::warn!("tray observer: no hook on explorer's tray thread {tid}: {e}");
             }
         }
     }
@@ -190,52 +249,69 @@ fn make_window() -> Result<Window, String> {
 /// What the thread tells its starter: the window and the thread, or why it cannot observe.
 pub type Ready = Result<(isize, u32), String>;
 
-/// The thread's body: the window, the DLL's copy, the hook, then the loop until `WM_QUIT`.
-pub fn run(args: ThreadArgs, ready: Sender<Ready>) {
-    let up = (|| -> Result<Window, String> {
-        let window = make_window()?;
-        let src = args
-            .dll
-            .clone()
-            .or_else(super::cache::shipped_dll)
-            .ok_or("no path for the hook DLL")?;
-        let dir = args
-            .cache
-            .clone()
-            .or_else(super::cache::default_dir)
-            .ok_or("no folder for the hook DLL's copy")?;
-        let copy = super::cache::ensure(&src, &dir)?;
-        let lib = HookLib::load(&copy)?;
-        // Stored before the hook exists: a report that comes at once finds the state.
-        STATE.with(|s| {
-            *s.borrow_mut() = Some(ThreadState {
-                tx: args.tx.clone(),
-                shared: args.shared.clone(),
-                target: args.target,
-                hook: None,
-                hooked: (0, 0),
-                lib,
-            });
+/// Waits for a test's go (a gate; no-op when there is none).
+#[cfg(test)]
+fn pass(gate: &Option<std::sync::mpsc::Receiver<()>>) {
+    if let Some(g) = gate {
+        let _ = g.recv();
+    }
+}
+
+/// The window, the state and, when explorer has a tray thread, the hook. A thread that cannot do all of it undoes what it
+/// made (the window goes when this returns an error).
+fn start_up(args: &ThreadArgs) -> Result<Window, String> {
+    let window = make_window()?;
+    #[cfg(test)]
+    pass(&args.gates.early);
+    if args.cancel.load(Ordering::SeqCst) {
+        return Err("the start was given up".to_owned());
+    }
+    // Stored before the hook exists: a report that comes at once finds the state.
+    STATE.with(|s| {
+        *s.borrow_mut() = Some(ThreadState {
+            tx: args.tx.clone(),
+            shared: args.shared.clone(),
+            target: args.target.clone(),
+            dll: args.dll.clone(),
+            cache: args.cache.clone(),
+            hook: None,
+            hooked: (0, 0),
+            lib: None,
         });
-        let now = current_tray(args.target);
-        if now.1 == 0 {
-            return Err("explorer has no tray window to hook".to_owned());
-        }
-        STATE
-            .with(|s| s.borrow_mut().as_mut().map(|st| st.install(now)))
-            .unwrap_or_else(|| Err("no state".to_owned()))?;
-        Ok(window)
-    })();
-    let window = match up {
+    });
+    let now = current_tray(&args.target);
+    if now.1 == 0 {
+        log::info!("tray observer: explorer has no tray window yet; the hook follows when it has");
+        return Ok(window);
+    }
+    STATE
+        .with(|s| s.borrow_mut().as_mut().map(|st| st.install(now)))
+        .unwrap_or_else(|| Err("no state".to_owned()))?;
+    Ok(window)
+}
+
+/// The thread's body: the window, the hook when there is a tray to hook, then the loop until `WM_QUIT`.
+pub fn run(args: ThreadArgs, ready: Sender<Ready>) {
+    let window = match start_up(&args) {
         Ok(w) => w,
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
         }
     };
+    #[cfg(test)]
+    pass(&args.gates.late);
     // SAFETY: no arguments.
     let tid = unsafe { GetCurrentThreadId() };
-    let _ = ready.send(Ok((window.hwnd.0 as isize, tid)));
+    let told = ready.send(Ok((window.hwnd.0 as isize, tid)));
+    // The starter gave up (it set `cancel` before it dropped its end, and again looks at what we sent): nobody holds this
+    // observer, so it ends here, hook and window included. Checked after the send, so a start that came up just as the starter
+    // gave up is ended by one side or the other, never left running.
+    if told.is_err() || args.cancel.load(Ordering::SeqCst) {
+        log::info!("tray observer: the start was given up; the thread ends");
+        drop(window);
+        return;
+    }
     let mut msg = MSG::default();
     // SAFETY: the standard message loop of the window's thread; it ends on the `WM_QUIT` the handle posts.
     unsafe {
@@ -253,7 +329,7 @@ unsafe extern "system" fn observer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARA
         "the observer's window procedure",
         LRESULT(0),
         || match msg {
-            WM_COPYDATA => on_report(lp),
+            WM_COPYDATA => on_report(wp, lp),
             WM_APP_FOLLOW => {
                 STATE.with(|s| {
                     if let Ok(mut g) = s.try_borrow_mut() {
@@ -270,21 +346,32 @@ unsafe extern "system" fn observer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARA
     )
 }
 
-/// One report of the hook: the bytes of a call explorer received. Its sender is blocked until this returns: copy the bytes,
-/// stamp the call, drop it when it is one of our own forwards, parse it, read the picture it carries, hand it to the host.
-fn on_report(lp: LPARAM) -> LRESULT {
+/// The bytes of a report, copied out; `None` when it is not one of the hook's (the magic) or is of a size we do not take.
+///
+/// # Safety
+/// `lp` is the `lParam` of a `WM_COPYDATA` the system passed to a window procedure: null, or a valid `COPYDATASTRUCT` whose
+/// `lpData` addresses `cbData` readable bytes for the duration of the call.
+unsafe fn report_bytes(lp: LPARAM) -> Option<Vec<u8>> {
     let cds = lp.0 as *const COPYDATASTRUCT;
-    // SAFETY: for `WM_COPYDATA` the system passes a valid `COPYDATASTRUCT` whose `lpData` addresses `cbData` readable bytes
-    // for the duration of this call. The magic and the size are checked before the slice is made.
-    let bytes = unsafe {
-        let Some(c) = cds.as_ref() else {
-            return LRESULT(0);
-        };
+    // SAFETY: as above. The magic and the size are checked before the slice is made.
+    unsafe {
+        let c = cds.as_ref()?;
         let size = c.cbData as usize;
         if c.dwData != OBSERVED_TRAY_CALL || size == 0 || size > MAX_PAYLOAD || c.lpData.is_null() {
-            return LRESULT(0);
+            return None;
         }
-        std::slice::from_raw_parts(c.lpData as *const u8, size).to_vec()
+        Some(std::slice::from_raw_parts(c.lpData as *const u8, size).to_vec())
+    }
+}
+
+/// One report of the hook: the bytes of a call explorer received, and in `wp` explorer's answer to it. Its sender is blocked
+/// until this returns (the hook runs after explorer's window procedure and before the sender gets its answer): copy the
+/// bytes, stamp the call, drop it when it is one of our own forwards, parse it, read the picture it carries, hand it to the
+/// host. Answers 1 for a report it took (or dropped as ours), 0 for what is not one.
+fn on_report(wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: `lp` is the `lParam` of the `WM_COPYDATA` this window procedure got.
+    let Some(bytes) = (unsafe { report_bytes(lp) }) else {
+        return LRESULT(0);
     };
     let stamp = stamps::next_stamp();
     let Some((tx, shared)) = STATE.with(|s| {
@@ -292,13 +379,17 @@ fn on_report(lp: LPARAM) -> LRESULT {
             .ok()
             .and_then(|g| g.as_ref().map(|st| (st.tx.clone(), st.shared.clone())))
     }) else {
+        // The state is borrowed (a message sent to us inside `follow`) or gone (the thread is ending): this call is lost.
+        LOST_BUSY.with(|c| c.set(c.get().saturating_add(1)));
         return LRESULT(0);
     };
+    flush_lost(&shared);
     let counters = &shared.counters;
     if own::reported_is_ours(&bytes) {
         counters.own_dropped.fetch_add(1, Ordering::Relaxed);
         return LRESULT(1);
     }
+    let explorer_held = wp.0 != 0;
     let sent = match payload::parse(&bytes) {
         Ok(p) => {
             let image = wants_icon(&p).then(|| read_picture(&p)).flatten();
@@ -306,6 +397,7 @@ fn on_report(lp: LPARAM) -> LRESULT {
                 stamp,
                 packet: Box::new(p),
                 image,
+                explorer_held,
             })
         }
         Err(e) => tx.try_send(Observed::Bad {
@@ -321,3 +413,6 @@ fn on_report(lp: LPARAM) -> LRESULT {
     }
     LRESULT(1)
 }
+
+#[cfg(test)]
+mod tests;
