@@ -60,8 +60,8 @@ pub mod wm {
     pub const TIMER: u32 = WM_APP + 0x45;
     /// Not a posted message: `TaskbarCreated`, routed with this number.
     pub const TASKBAR: u32 = WM_APP + 0x46;
-    /// The cursor entered (`lParam` 1) or left (0) the reveal trigger of an auto-hiding dock (`wParam`: the trigger's
-    /// window, `dock::trigger`).
+    /// The cursor entered (`lParam` 1), left (0) or moved on (2, only while the dock is up) the reveal trigger of an
+    /// auto-hiding dock (`wParam`: the trigger's window, `trigger::Event`).
     pub const TRIGGER: u32 = WM_APP + 0x47;
     /// Not a posted message: `WM_TIMER` of [`TIMER_AUTOHIDE`], routed with this number.
     pub const AUTOHIDE: u32 = WM_APP + 0x48;

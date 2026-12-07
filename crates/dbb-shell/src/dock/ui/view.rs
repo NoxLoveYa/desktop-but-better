@@ -373,7 +373,7 @@ impl View {
         self.step_hide(bar);
         // The window moved under a cursor that may be still: the hover follows it, in the same turn as the slide.
         if sliding {
-            self.sync_cursor(sh, bar);
+            self.sync_cursor(sh, bar, false);
         }
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
         bar.glass().set_animating(running || self.slide.is_some());
@@ -490,16 +490,24 @@ impl View {
         layout::hover_bounds(&f)
     }
 
-    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock. Cut to
-    /// what shows on the monitor, as the visible window is (`View::apply_slide`): a dock that slides down takes no mouse
-    /// of the monitor below.
+    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock; and the rows
+    /// of the window under them (the strip: [`View::hover_holds`]). Cut to what shows on the monitor, as the visible window
+    /// is (`View::apply_slide`): a dock that slides down takes no mouse of the monitor below.
     pub(super) fn update_input(&mut self, bar: &mut BarWindow) {
         let Some(g) = self.geom else { return };
-        let spans = match self.hover_bounds {
+        let piece = crate::dock::piece(&g.metrics);
+        let mut spans = match self.hover_bounds {
             _ if self.is_hidden() => Vec::new(),
             Some(b) => vec![b],
-            None => crate::bar::input_spans(&[crate::dock::piece(&g.metrics)]),
+            None => crate::bar::input_spans(&[piece]),
         };
+        if !self.is_hidden() {
+            let p = piece.rect;
+            let base = self
+                .hover_bounds
+                .unwrap_or((p.left, p.top, p.right, p.bottom));
+            spans.extend(Self::strip_span(base, bar.glass().rect().height()));
+        }
         let clip = placement::clip(bar.glass().rect(), self.monitor);
         let spans = placement::clip_spans(spans, clip);
         if let Err(e) = bar.glass().set_input(&spans) {

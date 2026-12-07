@@ -19,6 +19,7 @@ mod cursor;
 mod echo;
 mod reveal;
 mod start;
+mod strip;
 
 fn icons(n: usize) -> Vec<Kind> {
     vec![Kind::Icon; n]

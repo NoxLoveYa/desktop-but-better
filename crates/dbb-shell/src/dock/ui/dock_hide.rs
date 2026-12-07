@@ -6,6 +6,7 @@ use crate::bar::window::BarWindow;
 use crate::dock::autohide;
 use crate::dock::dodge;
 use crate::dock::input;
+use crate::dock::trigger::Event;
 
 impl DockUi {
     /// A front window changed, moved, hid, showed or went away (`dodge::read`): every auto-hiding dock judges whether
@@ -43,36 +44,39 @@ impl DockUi {
         self.sync_timer();
     }
 
-    /// The cursor entered (`over`) or left the reveal trigger window `window`. A reveal that leaves the dock down is said
-    /// in the log, with every input of the rule.
-    pub(super) fn on_trigger(&mut self, bars: &mut [BarWindow], window: usize, over: bool) {
+    /// The cursor entered or left the reveal trigger window `window`, or moved on it while the dock is up (`event`). A
+    /// reveal that leaves the dock down is said in the log, with every input of the rule. A move only brings the dock up to
+    /// date with the cursor: the strip under the glass is part of the dock's hover area (`View::hover_holds`).
+    pub(super) fn on_trigger(&mut self, bars: &mut [BarWindow], window: usize, event: Event) {
         let mut owned = false;
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
-            if v.trigger
-                .as_ref()
-                .is_some_and(|t| t.hwnd() == window as isize)
-            {
-                owned = true;
-                v.trigger_over = over;
-                // The cursor passed between the trigger and the dock: the dock hears it from the system, not from a
-                // message of its own window (see `View::sync_cursor`). Before `sync_over`, so the rule sees both at once.
-                v.sync_cursor(sh, b);
-                v.sync_over(b);
-                if let (true, Some(m)) = (over, v.ah.filter(autohide::Machine::is_hidden)) {
-                    autohide::notes::refused(
-                        &b.device,
-                        "the cursor entered the trigger",
-                        &m,
-                        v.fullscreen,
-                    );
-                }
+            let Some(t) = v.trigger.as_ref().filter(|t| t.hwnd() == window as isize) else {
+                return;
+            };
+            owned = true;
+            if event == Event::Move {
+                t.take_move();
+            } else {
+                v.trigger_over = event == Event::Enter;
+            }
+            // The cursor passed between the trigger and the dock: the dock hears it from the system, not from a
+            // message of its own window (see `View::sync_cursor`). Before `sync_over`, so the rule sees both at once.
+            v.sync_cursor(sh, b, event == Event::Move);
+            v.sync_over(b);
+            if let (Event::Enter, Some(m)) = (event, v.ah.filter(autohide::Machine::is_hidden)) {
+                autohide::notes::refused(
+                    &b.device,
+                    "the cursor entered the trigger",
+                    &m,
+                    v.fullscreen,
+                );
             }
         });
-        if over && !owned {
+        if event == Event::Enter && !owned {
             autohide::notes::stray_trigger(window);
         }
-        self.sync_timer();
+        self.after_mouse(bars);
     }
 
     /// `dock.reveal_zone_px` changed: only the height of the trigger's band is another, so the docks reshape it and do
