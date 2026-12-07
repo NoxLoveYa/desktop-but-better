@@ -266,6 +266,15 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
             ..Hooks::default()
         }
     );
+    // The reveal zone only changes the height of the trigger's band: no layout, its own hook.
+    assert!(!plan(&keys(&["dock.reveal_zone_px"])).any());
+    assert_eq!(
+        hooks(&keys(&["dock.reveal_zone_px"])),
+        Hooks {
+            reveal_zone: true,
+            ..Hooks::default()
+        }
+    );
     // The keys of the other plans run no hook.
     assert_eq!(
         hooks(&keys(&[

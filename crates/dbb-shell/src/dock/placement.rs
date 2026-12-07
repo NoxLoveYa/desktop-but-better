@@ -12,6 +12,7 @@ use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{Piece, Rect};
 use crate::monitors::MonitorDesc;
+use dbb_win::hit_test::Span;
 
 /// Whether the dock of this mode is an app bar (docs/shell-design.md 4 table): only `reserve`. `overlay` floats over
 /// maximised windows and `autohide` is `overlay` plus our own reveal (`ABM_SETAUTOHIDEBAREX` is never called): in both
@@ -89,6 +90,20 @@ pub fn clip(window: Rect, monitor: Rect) -> Option<Rect> {
         right: window.width(),
         bottom: (monitor.bottom - window.top).max(0),
     })
+}
+
+/// The input `spans` (window pixels) cut to `clip` (what [`clip`] says shows of the window): the window takes the mouse
+/// only where it is seen. The part of a sliding dock below its monitor's bottom edge would otherwise take the cursor
+/// of the monitor that lies there.
+pub fn clip_spans(spans: Vec<Span>, clip: Option<Rect>) -> Vec<Span> {
+    let Some(c) = clip else { return spans };
+    spans
+        .into_iter()
+        .filter_map(|(l, t, r, b)| {
+            let s = (l.max(c.left), t.max(c.top), r.min(c.right), b.min(c.bottom));
+            (s.0 < s.2 && s.1 < s.3).then_some(s)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -446,6 +446,10 @@ impl App {
             self.dock_ui
                 .set_hover_previews(&mut self.docks, self.settings.dock.hover_previews);
         }
+        if hooks.reveal_zone {
+            self.dock_ui
+                .set_reveal_zone(self.settings.dock.reveal_zone_px);
+        }
         if hooks.motion {
             self.sync_animations();
         }

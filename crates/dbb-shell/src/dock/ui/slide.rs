@@ -140,5 +140,7 @@ impl View {
         if let Err(e) = bar.glass().move_to(at) {
             log::warn!("dock slide: {e}");
         }
+        // The input window is cut like the visible one (only a clipped frame changes it).
+        self.update_input(bar);
     }
 }

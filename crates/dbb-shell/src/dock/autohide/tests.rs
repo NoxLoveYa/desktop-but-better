@@ -163,21 +163,6 @@ fn only_autohide_hides() {
 }
 
 #[test]
-fn the_trigger_is_one_pixel_along_the_monitor_bottom_as_wide_as_the_glass_at_rest() {
-    let monitor = r(-2560, 0, 0, 1440);
-    // The window (600 wide) is wider than the glass (400): the trigger is the glass, centred.
-    assert_eq!(
-        trigger_rect(r(-1500, 1300, -900, 1440), 400, monitor),
-        r(-1400, 1439, -1000, 1440)
-    );
-    // A glass wider than the monitor is clamped to it.
-    assert_eq!(
-        trigger_rect(r(-3000, 1300, 100, 1440), 3000, monitor),
-        r(-2560, 1439, 0, 1440)
-    );
-}
-
-#[test]
 fn a_monitor_under_the_trigger_makes_the_reveal_wait_for_a_dwell() {
     let own = r(0, 0, 2560, 1440);
     let trigger = r(1000, 1439, 1400, 1440);

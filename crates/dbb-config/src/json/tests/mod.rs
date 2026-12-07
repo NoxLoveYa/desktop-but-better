@@ -120,6 +120,7 @@ fn every_key_survives_a_round_trip() {
         gap_px: 10,
         padding_px: 14,
         bottom_gap_px: 8,
+        reveal_zone_px: 12,
         corner_radius: 0.5,
         space: DockSpace::Autohide,
         monitor: DockMonitor::Follow,

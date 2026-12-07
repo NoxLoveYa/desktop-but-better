@@ -233,7 +233,7 @@ Only one autohide app bar per edge.
 | Top bar | `ABE_TOP` | full monitor width × 37 px (scaled) | the strip + film margin below (overlaps windows, click-through) |
 | Dock, M1 mode `reserve` | `ABE_BOTTOM` of the dock's current monitor only | full width × (79 + bottom gap 6) px (scaled) [U: gap is a starting value] | centred, as wide as its content at full magnification, + margin; as tall as the strip + magnification headroom + label (the part above the strip overlaps windows, click-through at rest) |
 | Dock, mode `overlay` (M3) | none (not an app bar) | — | floats over maximised windows |
-| Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own rule instead | — | hides **only while the foreground window covers the dock's glass on the same monitor** (below); while hidden, revealed by a 1 px topmost trigger window's `WM_MOUSEMOVE` (event-driven), hidden again on `WM_MOUSELEAVE` + 400 ms if the rule still says hide |
+| Dock, mode `autohide` (M3) | **Not `ABM_SETAUTOHIDEBAREX`** (S1b: explorer's auto-hide taskbar owns the bottom slot on each monitor, so the call fails while the guard runs; never call it on an edge we don't own). `overlay` + our own rule instead | — | hides **only while the foreground window covers the dock's glass on the same monitor** (below); while hidden, revealed by the `WM_MOUSEMOVE` of a topmost trigger window along the bottom edge (`dock.reveal_zone_px` tall, event-driven), hidden again on `WM_MOUSELEAVE` + 400 ms if the rule still says hide |
 
 - `autohide` rule (as built, `dock/dodge.rs`, `dock/autohide.rs`): each dock is judged against the **front window of its
   own monitor**, and hides only while that window overlaps its glass at rest (shown position, not magnified). The front
@@ -269,10 +269,47 @@ Only one autohide app bar per edge.
   (`autohide::REVEAL_MS`, one-shot through the dock's timer, cancelled when a cover returns): switching between two
   maximised apps, or minimising one with another maximised behind it, does not bounce the dock.
 
-- `autohide` trigger (as built, `dock/autohide.rs`, `dock/trigger.rs`): the trigger is as wide as the glass at rest
-  (`metrics.glass_w`, centred), not the window (magnification headroom). The bottom pixel row of the monitor under
-  that span takes no clicks of the windows below it (scrollbars, status bars, resize borders of maximised windows).
-  When another monitor lies right under the span (`autohide::monitor_below`) the row is an edge the cursor passes
+- `autohide` trigger (as built, `dock/autohide/zone.rs`, `dock/trigger.rs`): a band along the bottom edge of the
+  monitor, `dock.reveal_zone_px` tall (1 to 40, default 8; logical pixels of the monitor's DPI, not scaled by
+  `dock.scale`), across the glass at rest (`metrics.glass_w`, centred) plus 16 logical px on each side; the cursor does
+  not have to touch the edge. One window, so a visit is still two messages. The band takes no clicks of the windows
+  below it, but only where the dock stands once it is up (scrollbars, status bars, resize borders of maximised windows
+  elsewhere are as before). The glass stands `bottom_gap` above the edge and the band reaches into its lower rows: the
+  band is whole while the dock is hidden or on its way (the cursor stays on it while the glass rises under it), and
+  once the dock is settled shown the window gets a region without the rows of the glass at rest (`zone`'s `cutout`,
+  the glass's own width, not the room the magnified glass grows into), so the dock takes the cursor and its clicks
+  there. The gap rows under the glass and the 16 px margins stay the trigger's **while the dock is shown too**, so the
+  cursor just under the dock still holds it up; they also lie under the grown icons of a magnified dock, so the trigger
+  posts its button presses and releases (`wm::TRIGGER_BUTTON`) and the dock takes the ones that land on what takes its
+  input (`View::route_click`, via `input_holds`): a click on a magnified icon works during the 200 ms reveal (the
+  eased rectangle of the frame on the screen) and while the dock is hovered (the raised icons are in its input region).
+  A button release is the dock's only when the dock holds the matching press (`State::holds`; a press that began on the
+  dock and ends in the gap rows is settled, a release whose press was the band's opens no menu). A click that lands
+  elsewhere in the band, the margins beside the glass included, is eaten, as the band always did. The trigger never activates. The band
+  follows the dock's width, monitor and DPI with the layout (`View::sync_trigger`, which raises it over the topmost
+  windows) and changes shape with the phase (`reshape_trigger`, `SWP_NOZORDER`: no raise per slide); `check_trigger`
+  raises it when a hidden dock's trigger is covered. A topmost window that sits on the same edge, the touch keyboard
+  for one, can therefore overlap the band after the layout raised it: it takes the cursor over its own pixels, and the
+  next layout or a covered hidden trigger puts the band on top again. Nothing polls. `dock.reveal_zone_px` alone
+  changes only the band (`DockUi::set_reveal_zone`, a hook), no layout. `REVEAL_MS` is not a
+  reveal delay of the cursor: the cursor reveals at once (first move, or the dwell below); `REVEAL_MS` only holds the
+  dock down for a cover that ends (150 ms, unchanged). The slide is 200 ms ease-out, and the hover effect of the icons
+  rides the same value (visual-design.md 1, "Auto-hide reveal"). `View::sync_cursor` reads the cursor once per frame of
+  the slide and when the trigger reports; Windows may post a synthetic move to the window that ends up under a cursor at
+  rest, but not reliably (regions, layered windows), so the dock does not wait for it. The reading says "entered" or
+  "left" by `input_holds`, which is false off the dock's monitor (the sliding window reaches below its bottom edge,
+  over a monitor stacked there; the input region is cut to the monitor like the visible window's clip). **While the dock
+  hides it only hears leaves**: an enter from the glass sliding down over a cursor at rest would turn the hide into a
+  reveal and the glass would rise, pass the cursor, and go down again, for as long as the cursor stays (a lower
+  monitor, or `reveal_zone_px` under the scaled `bottom_gap`). The same holds for the system's own echo: every
+  `SetWindowPos` of the slide makes Windows post a move to the window under a cursor at rest, and the input window
+  forwards it; the dock remembers where the cursor was when the hide began (`View::hide_cursor`) and drops a forwarded
+  move to exactly that point while it hides (`View::is_echo`). A move to another point still brings it back. When the
+  dock settles shown with the hover on, the input window's `TME_LEAVE` is armed (`GlassWindow::arm_leave`), because
+  that window never saw the cursor move, but only when `WindowFromPoint` finds that input window under the cursor:
+  armed from anywhere else (the gap rows, the click-through margin) Windows posts the leave at once, and the next move
+  of the cursor arms it by itself.
+  When another monitor lies right under the span (`autohide::monitor_below`) the band is an edge the cursor passes
   through on its way there: the reveal then waits for the cursor to rest `DWELL_MS` (150 ms, `TME_HOVER`,
   event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden
   dock that follows the cursor to another monitor jumps (no slide) and is not drawn while hidden; the reveal draws it
@@ -1016,6 +1053,7 @@ applies the difference. No polling.
 | `top_bar.enabled`, `top_bar.height_px` | true, 37 | 24..64 | no |
 | `dock.enabled`, `dock.height_px`, `dock.icon_px` | true, 79, 56 | 40..128, 24..112 | no |
 | `dock.space` | `"reserve"` | reserve \| overlay \| autohide (M3) | no |
+| `dock.reveal_zone_px` | 8 | 1..40 px (logical, the monitor's DPI) | Settings window, Dock > Dock (only with `dock.space = autohide`); in presets |
 | `dock.monitor` | `"primary"` (M1), `"follow"` (from M1.5) | primary \| follow \| all (a dock on every monitor) | no |
 | `dock.hover_effect` | `"magnify"` | magnify \| lift \| grow \| none | Magnification on/off (magnify ↔ none) |
 | `dock.magnification` | 1.6 [U: tune] | 1.1..2.0 (max scale) | no |

@@ -5,6 +5,7 @@ use super::{each, DockUi};
 use crate::bar::window::BarWindow;
 use crate::dock::autohide;
 use crate::dock::dodge;
+use crate::dock::input;
 
 impl DockUi {
     /// A front window changed, moved, hid, showed or went away (`dodge::read`): every auto-hiding dock judges whether
@@ -46,6 +47,7 @@ impl DockUi {
     /// in the log, with every input of the rule.
     pub(super) fn on_trigger(&mut self, bars: &mut [BarWindow], window: usize, over: bool) {
         let mut owned = false;
+        let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
             if v.trigger
                 .as_ref()
@@ -53,6 +55,9 @@ impl DockUi {
             {
                 owned = true;
                 v.trigger_over = over;
+                // The cursor passed between the trigger and the dock: the dock hears it from the system, not from a
+                // message of its own window (see `View::sync_cursor`). Before `sync_over`, so the rule sees both at once.
+                v.sync_cursor(sh, b);
                 v.sync_over(b);
                 if let (true, Some(m)) = (over, v.ah.filter(autohide::Machine::is_hidden)) {
                     autohide::notes::refused(
@@ -68,6 +73,46 @@ impl DockUi {
             autohide::notes::stray_trigger(window);
         }
         self.sync_timer();
+    }
+
+    /// `dock.reveal_zone_px` changed: only the height of the trigger's band is another, so the docks reshape it and do
+    /// not lay out.
+    pub fn set_reveal_zone(&mut self, px: u32) {
+        self.shared.settings.reveal_zone_px = px;
+        let monitors = &self.shared.monitors;
+        for v in &mut self.views {
+            v.settings.reveal_zone_px = px;
+            v.sync_trigger(monitors);
+        }
+    }
+
+    /// A mouse button went down or up on a trigger window (`window`, `msg`: `glass_window::unpack_input` of the message's
+    /// `wParam`; `lparam` as [`input::decode`] reads it, in the trigger's pixels). The band takes the click, but a press
+    /// that landed on the dock (a magnified icon during the 200 ms reveal or while hovered) and the release of a press the
+    /// dock holds are the dock's: it hears them as if its own window had (`View::route_click`). Nothing is activated.
+    pub(super) fn on_trigger_button(
+        &mut self,
+        bars: &mut [BarWindow],
+        window: u32,
+        msg: u32,
+        lparam: isize,
+    ) {
+        let Some(m) = input::decode(msg, lparam) else {
+            return;
+        };
+        let sh = &mut self.shared;
+        each(&mut self.views, bars, |v, b| {
+            let Some(trigger) = v.trigger.as_ref().filter(|t| t.hwnd() as u32 == window) else {
+                return;
+            };
+            let Some(bounds) = trigger.bounds() else {
+                return;
+            };
+            if let Some(routed) = v.route_click(b.glass().rect(), bounds, m) {
+                v.on_mouse(sh, b, routed);
+            }
+        });
+        self.after_mouse(bars);
     }
 
     /// Start (or search) is open on the monitor `device` (`None`: it is not open). The auto-hiding dock on that monitor

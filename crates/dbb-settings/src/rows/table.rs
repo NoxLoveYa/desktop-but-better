@@ -256,6 +256,18 @@ pub const ROWS: &[Row] = &[
     row(Page::Dock, "Dock", "dock.height_px", "Height", "", px(range::DOCK_HEIGHT_PX)),
     row(Page::Dock, "Dock", "dock.icon_px", "Icon size", "", px(range::DOCK_ICON_PX)),
     row(Page::Dock, "Dock", "dock.space", "Screen space", "What the dock does to the room windows get.", Control::Choice(SPACES)),
+    when(
+        "dock.space",
+        "autohide",
+        row(
+            Page::Dock,
+            "Dock",
+            "dock.reveal_zone_px",
+            "Reveal zone",
+            "How tall the band along the bottom edge is where the cursor brings a hidden dock up. Used by Auto-hide.",
+            px(range::DOCK_REVEAL_ZONE_PX),
+        ),
+    ),
     row(Page::Dock, "Dock", "dock.monitor", "Show the dock on", "", Control::Choice(DOCK_MONITORS)),
     row(
         Page::Dock,

@@ -32,6 +32,24 @@ pub fn target(effect: HoverEffect, hovered: bool, magnified: f32) -> f32 {
     }
 }
 
+/// How much of the hover effect an auto-hiding dock shows while it slides (docs/visual-design.md 4): the value `hide` of
+/// its slide (`autohide::HIDDEN` = 1 down below the edge, `SHOWN` = 0 up) turned around: 0 hidden, 1 shown. The slide
+/// and the effect run on the one value, so they cannot drift apart; the ends are exact.
+pub fn reveal_strength(hide: f32) -> f32 {
+    if hide.is_finite() {
+        (1.0 - hide).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// The animated value `a` of an icon as the dock shows it at `strength` ([`reveal_strength`]): [`AT_REST`] at 0, `a` at 1,
+/// in a straight line between. What the spring of an icon does is kept whole (its velocity is never touched), only what
+/// of it is on the screen is scaled.
+pub fn eased(a: f32, strength: f32) -> f32 {
+    AT_REST + (a - AT_REST) * strength.clamp(0.0, 1.0)
+}
+
 /// The pose for the animated value `a`.
 pub fn pose(effect: HoverEffect, a: f32, lift_px: f32) -> Pose {
     match effect {

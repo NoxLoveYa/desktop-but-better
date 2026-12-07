@@ -42,6 +42,31 @@ fn a_window_that_is_already_below_the_edge_does_not_move() {
 }
 
 #[test]
+fn the_input_spans_are_cut_to_what_shows_on_the_monitor() {
+    let mon = r(0, 0, 2560, 1440);
+    let spans = vec![(0, 10, 600, 40), (10, 40, 590, 70), (20, 70, 580, 100)];
+    assert_eq!(clip_spans(spans.clone(), None), spans, "no clip: all of it");
+    // The window is half down: its top 70 rows show.
+    let half = clip(slid(r(100, 1300, 700, 1440), 1440, 0.5), mon);
+    assert_eq!(
+        clip_spans(spans.clone(), half),
+        [(0, 10, 600, 40), (10, 40, 590, 70)],
+        "the rows below the edge take nothing"
+    );
+    // A span the edge cuts is shortened.
+    let low = r(0, 0, 600, 55);
+    assert_eq!(
+        clip_spans(spans.clone(), Some(low)),
+        [(0, 10, 600, 40), (10, 40, 590, 55)]
+    );
+    let gone = clip(slid(r(100, 1300, 700, 1440), 1440, 1.0), mon);
+    assert!(
+        clip_spans(spans, gone).is_empty(),
+        "nothing shows: no input"
+    );
+}
+
+#[test]
 fn the_clip_shows_what_is_still_above_the_monitor_bottom() {
     let mon = r(-2560, 0, 0, 1440);
     let at_rest = r(-1500, 1300, -900, 1440);

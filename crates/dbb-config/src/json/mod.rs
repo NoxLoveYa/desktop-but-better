@@ -140,6 +140,7 @@ fn read_dock(root: &Obj, w: &mut Vec<String>) -> Dock {
         gap_px: r.px("gap_px", &range::DOCK_GAP_PX),
         padding_px: r.px("padding_px", &range::DOCK_PADDING_PX),
         bottom_gap_px: r.px("bottom_gap_px", &range::DOCK_BOTTOM_GAP_PX),
+        reveal_zone_px: r.px("reveal_zone_px", &range::DOCK_REVEAL_ZONE_PX),
         corner_radius: r.float("corner_radius", &range::DOCK_CORNER_RADIUS),
         space: r.choice("space"),
         monitor: r.choice("monitor"),

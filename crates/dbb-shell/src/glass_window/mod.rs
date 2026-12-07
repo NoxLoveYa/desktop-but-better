@@ -69,7 +69,7 @@ pub use gpu::{
     WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};
-pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};
+pub use native::{default_proc, set_input_message, take_move, unpack_input, with_keys, Spec};
 pub use popup::PopupSpec;
 pub use raise::{
     covers_fullscreen_front, foreground_other_fullscreen, raise_foreground_keyed, MaskKey, Way,
@@ -276,6 +276,12 @@ impl GlassWindow {
         apply_region(self.pair.input, spans, (0, 0))?;
         self.input = Some((spans.to_vec(), key));
         Ok(())
+    }
+
+    /// Tracks the leave of the input window, as its first mouse move would. For a cursor that is on the window but never
+    /// moved over it (the window came up under it): without this, its leave would never be posted.
+    pub fn arm_leave(&self) {
+        native::arm_leave(self.pair.input);
     }
 
     // --- model ------------------------------------------------------------------------------------------------

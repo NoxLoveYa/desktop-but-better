@@ -72,6 +72,9 @@ pub mod wm {
     pub const PREVIEW: u32 = WM_APP + 0x4A;
     /// Not a posted message: `WM_TIMER` of [`TIMER_PREVIEW`], routed with this number.
     pub const PREVIEW_TIMER: u32 = WM_APP + 0x4B;
+    /// A mouse button went down or up on the reveal trigger (`wParam` and `lParam` as the input windows pack theirs:
+    /// `glass_window::unpack_input`, `with_keys`; the position is in the trigger's pixels).
+    pub const TRIGGER_BUTTON: u32 = WM_APP + 0x4C;
     /// The one-shot timer for the end of an app's `starting` state.
     pub const TIMER_STARTING: usize = 0x40;
     /// The one-shot leave timer of the auto-hiding docks (`autohide::LEAVE_MS`): one for all docks, set for the earliest.
@@ -86,7 +89,7 @@ pub mod wm {
     /// (the top bars look first) and hands the dock the mouse message through `DockUi::on_forwarded`. Nor is the icon
     /// worker's `apps::icons::WM_APP_ICONS`: the app pumps the shared cache and tells every user (`App::on_icons`).
     pub fn owns(msg: u32) -> bool {
-        (FRAME..=PREVIEW_TIMER).contains(&msg)
+        (FRAME..=TRIGGER_BUTTON).contains(&msg)
             && msg != INPUT
             && msg != crate::apps::icons::WM_APP_ICONS
     }

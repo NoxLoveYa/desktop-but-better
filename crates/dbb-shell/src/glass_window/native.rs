@@ -90,7 +90,9 @@ fn post_input(wparam: usize, lparam: isize) {
     }
 }
 
-fn arm_leave(hwnd: HWND) {
+/// Tracks the leave of `hwnd` (once: nothing when it is tracked already). Windows posts `WM_MOUSELEAVE` at once when the
+/// cursor is not on the window.
+pub(crate) fn arm_leave(hwnd: HWND) {
     let key = hwnd.0 as isize;
     let fresh = TRACKED.with(|t| {
         let mut t = t.borrow_mut();

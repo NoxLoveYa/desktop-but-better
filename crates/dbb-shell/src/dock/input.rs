@@ -154,6 +154,8 @@ pub struct State {
     pressed: Option<usize>,
     /// The icon the middle button went down on (it never drags).
     middle: Option<usize>,
+    /// The right button went down (on an icon or not) and has not come up.
+    right: bool,
     /// Window x where the left button went down.
     press_x: i32,
     dragging: Option<usize>,
@@ -175,6 +177,17 @@ impl State {
     /// Window x where the button went down (the start of the drag).
     pub fn press_x(&self) -> f32 {
         self.press_x as f32
+    }
+
+    /// The dock holds the press that the button release `kind` ends (a left press that may become a click or is a drag,
+    /// a middle or right one). `false` for every other message.
+    pub fn holds(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::LeftUp => self.pressed.is_some() || self.dragging.is_some(),
+            Kind::MiddleUp => self.middle.is_some(),
+            Kind::RightUp => self.right,
+            _ => false,
+        }
     }
 
     /// Ends a drag without a drop (Esc, the items changed under it). `Some(icon)` when one was running.
@@ -230,13 +243,18 @@ impl State {
                     out.push(click(p, Button::Middle, mouse));
                 }
             }
-            Kind::RightDown => self.enter(under, out),
+            Kind::RightDown => {
+                self.enter(under, out);
+                self.right = true;
+            }
             Kind::RightUp => {
                 self.enter(under, out);
+                self.right = false;
                 out.push(Effect::Context(under));
             }
             Kind::Leave => {
                 self.middle = None;
+                self.right = false;
                 if let Some(p) = self.pressed.take() {
                     out.push(Effect::Press {
                         item: p,

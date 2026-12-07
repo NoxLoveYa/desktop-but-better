@@ -98,6 +98,7 @@ fn dock_value(s: &Settings) -> Value {
         "gap_px": s.dock.gap_px,
         "padding_px": s.dock.padding_px,
         "bottom_gap_px": s.dock.bottom_gap_px,
+        "reveal_zone_px": s.dock.reveal_zone_px,
         "corner_radius": float(s.dock.corner_radius),
         "space": s.dock.space.name(),
         "monitor": s.dock.monitor.name(),

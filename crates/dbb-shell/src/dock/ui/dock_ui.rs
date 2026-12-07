@@ -262,7 +262,7 @@ impl DockUi {
     }
 
     /// Every dock but the one that changed the items takes them (a reorder shows on all docks).
-    fn sync_views(&mut self, bars: &mut [BarWindow]) {
+    pub(super) fn sync_views(&mut self, bars: &mut [BarWindow]) {
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| v.apps_changed(sh, b));
         self.retain_icons();
@@ -333,11 +333,16 @@ impl DockUi {
         };
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
-            if v.input_hwnd == window {
+            if v.input_hwnd == window && !v.is_echo(dbb_win::input::cursor_pos(), m) {
                 v.on_mouse(sh, b, m);
             }
         });
-        // The drop of a drag changed the items (and `dock.pinned`): the other docks follow.
+        self.after_mouse(bars);
+    }
+
+    /// What follows a mouse message the docks took: the drop of a drag changed the items (and `dock.pinned`), so the other
+    /// docks follow; the hover preview and the leave timer are brought up to date.
+    pub(super) fn after_mouse(&mut self, bars: &mut [BarWindow]) {
         if std::mem::take(&mut self.shared.reordered) {
             self.sync_views(bars);
         }
@@ -373,6 +378,11 @@ impl DockUi {
             }
             wm::TRIGGER => {
                 self.on_trigger(bars, wparam, lparam == 1);
+                Delta::default()
+            }
+            wm::TRIGGER_BUTTON => {
+                let (window, msg) = crate::glass_window::unpack_input(wparam);
+                self.on_trigger_button(bars, window, msg, lparam);
                 Delta::default()
             }
             wm::AUTOHIDE => {

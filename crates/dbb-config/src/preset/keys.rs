@@ -41,6 +41,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "dock.bottom_gap_px",
     "dock.corner_radius",
     "dock.space",
+    "dock.reveal_zone_px",
     "dock.hover_effect",
     "dock.magnification",
     "dock.magnify_spread",

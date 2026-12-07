@@ -11,8 +11,6 @@ use crate::anim::{Anim, Animator, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
-use crate::dock::autohide::{self};
-use crate::dock::dodge;
 use crate::dock::items::{self, Slot};
 use crate::dock::layout::{self, Frame, Pose};
 use crate::dock::render::{self, Drawing};
@@ -54,6 +52,7 @@ impl View {
             kinds: Vec::new(),
             geom: None,
             dpi: 96,
+            mon_dpi: 96,
             strip: None,
             bar,
             input_hwnd,
@@ -84,6 +83,7 @@ impl View {
             dev_label: None,
             ah: None,
             hide_f: 0.0,
+            hide_cursor: None,
             trigger: None,
             trigger_over: false,
             menu_held: false,
@@ -132,6 +132,7 @@ impl View {
             self.cut_slide(sh, &to, why);
         }
         self.monitor = monitor.rect;
+        self.mon_dpi = monitor.dpi;
         self.dpi = crate::bar::ui_dpi(monitor.dpi, self.settings.scale);
         self.sync_items(sh);
         self.update_geometry(monitor.rect.width());
@@ -187,27 +188,6 @@ impl View {
             right: w.left + p.right,
             bottom: w.top + p.bottom,
         })
-    }
-
-    /// Does the front window of this dock's monitor, as `front` says, cover it? `None` when the reading says nothing or
-    /// the dock is not placed.
-    pub(super) fn covered_by(&self, front: &dodge::Fronts) -> Option<bool> {
-        self.rest_glass()
-            .and_then(|glass| dodge::judge(front, glass, self.monitor))
-    }
-
-    /// The fronts are `front` (or this dock's glass is somewhere else): tells the rule whether its monitor's front window
-    /// covers it.
-    pub(super) fn sync_cover(&mut self, bar: &mut BarWindow, front: &dodge::Fronts) {
-        if let Some(out) = self.cover_out(front) {
-            self.apply_out(bar, out);
-        }
-    }
-
-    /// The rule's answer to `front`: `None` when the dock is not in the mode, is not placed or the reading says nothing.
-    pub(super) fn cover_out(&mut self, front: &dodge::Fronts) -> Option<autohide::Out> {
-        let cover = self.covered_by(front)?;
-        self.ah.as_mut().map(|m| m.cover(cover))
     }
 
     pub(super) fn update_geometry(&mut self, monitor_w: i32) {
@@ -300,6 +280,8 @@ impl View {
     fn compute_frame(&mut self) {
         let Some(g) = self.geom else { return };
         let lead = items::lead(&self.slots);
+        // The hover effect shows as much as the dock is up: one value (the slide's) drives both (docs/visual-design.md 4).
+        let strength = magnify::reveal_strength(self.hide_f);
         self.poses.clear();
         for (i, slot) in self.slots.iter().enumerate() {
             self.poses.push(match slot {
@@ -307,7 +289,8 @@ impl View {
                 Slot::Item(it) => {
                     let h = it.hash();
                     let value = |kind, rest| self.animator.value(anim_id(h, kind)).unwrap_or(rest);
-                    let mut pose = magnify::pose(g.effect, value(SCALE, 1.0), g.params.lift);
+                    let a = magnify::eased(value(SCALE, 1.0), strength);
+                    let mut pose = magnify::pose(g.effect, a, g.params.lift);
                     pose.visual *= value(PRESS, 1.0);
                     pose.lift += value(BOUNCE, 0.0) * g.params.bounce();
                     pose.dx = value(SHIFT, 0.0);
@@ -384,9 +367,14 @@ impl View {
         monitors: &[MonitorDesc],
         target: i64,
     ) {
+        let sliding = self.is_sliding();
         let running = self.animator.on_frame(target);
         self.step_slide(sh, bar, monitors);
         self.step_hide(bar);
+        // The window moved under a cursor that may be still: the hover follows it, in the same turn as the slide.
+        if sliding {
+            self.sync_cursor(sh, bar);
+        }
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
         bar.glass().set_animating(running || self.slide.is_some());
         self.render(bar.glass());
@@ -502,7 +490,9 @@ impl View {
         layout::hover_bounds(&f)
     }
 
-    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock.
+    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock. Cut to
+    /// what shows on the monitor, as the visible window is (`View::apply_slide`): a dock that slides down takes no mouse
+    /// of the monitor below.
     pub(super) fn update_input(&mut self, bar: &mut BarWindow) {
         let Some(g) = self.geom else { return };
         let spans = match self.hover_bounds {
@@ -510,6 +500,8 @@ impl View {
             Some(b) => vec![b],
             None => crate::bar::input_spans(&[crate::dock::piece(&g.metrics)]),
         };
+        let clip = placement::clip(bar.glass().rect(), self.monitor);
+        let spans = placement::clip_spans(spans, clip);
         if let Err(e) = bar.glass().set_input(&spans) {
             log::warn!("dock input region: {e}");
         }
