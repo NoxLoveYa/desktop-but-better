@@ -20,6 +20,46 @@ tab-probe docs <exe>                                    every Document and webCo
 tab-probe hooktest <exe|all> [secs]                     count WinEvents the sweep's hook thread receives (no input)
 ```
 
+```
+tab-probe winui <exe> [--title-hash <hex>|--title <text>]   native (WinUI) layer only; never enters the web contents
+tab-probe winui-watch <exe> <secs> [--title-hash <hex>]     Name + structure events on the sidebar and toolbar scopes only
+```
+
+### `winui` and `winui-watch`: reading the title without touching the web contents (2026-12-07)
+
+**Why.** The shell's tab-title watcher reads `Document[RootWebArea].Name` under `Chrome_RenderWidgetHostHWND` and
+subscribes (Name, StructureChanged, `TreeScope_Subtree`) on the whole Arc window, web contents included. On 2026-12-07
+Arc crashed when the owner selected a YouTube tab while another YouTube video was playing; with dbb closed it did not.
+The watcher is off since 2882d0f.
+
+**Hypothesis.** Any UIA client that reads or subscribes inside the web contents makes Chromium switch on full renderer
+accessibility, which is known to be crash-prone on media pages. Arc's own UI is WinUI in the browser process and is
+reachable without that: in the first spike, tab switches and navigations raised Name changes on `Text[TextBlock]` and
+`Pane[ScrollViewer]` there, with no noise at idle. So some native element may carry the active title (a toolbar or
+title text, or a sidebar item marked by a state other than `IsSelected`). These two modes look for it.
+
+- `winui <exe>`: a control-view `TreeWalker` (no `FindAll`) that **stops at any element whose AutomationId is
+  `webContentsHost` or whose ClassName is `Chrome_RenderWidgetHostHWND`**. It navigates with a cache request of type,
+  class and id only and fetches the rest after the stop check, so a stop element is printed and nothing else of it is
+  read. Per element: depth, ControlType, ClassName, AutomationId, Name (length + 4-hex hash, `31#a1b2`, `-` when empty),
+  IsOffscreen, HasKeyboardFocus, IsKeyboardFocusable, IsEnabled, ItemStatus and HelpText (hash), LegacyIAccessible state
+  and role, SelectionItem (`IsSelected`, read through the typed `IUIAutomationSelectionItemPattern` getter) and Toggle
+  (typed getter) support, BoundingRectangle. No VARIANT is read or dropped anywhere in the mode; no event subscription.
+  Then a summary: counts per ControlType, ClassName and depth, the `winui-watch` scopes, and the 20 elements most likely to
+  hold a title (score: name, ItemStatus or HelpText hash equals the title hash +100; text-like, visible, ItemStatus or
+  HelpText set, keyboard focus, `IsSelected`, toggled, **odd one out**: the only element of its parent's same-type,
+  same-class siblings, at least 3, with its combination of states).
+- `--title-hash <hex>` marks every element whose Name, ItemStatus or HelpText has that hash. The hash is the one `sweep` and
+  `docs` print (`hash=a1b2`): Rust's `DefaultHasher` over the string, cut to 16 bits, so it is not reproducible outside
+  this tool. `--title <text>` hashes `text` the same way, for a title read elsewhere.
+- `winui-watch <exe> <secs>`: Name (the shell's hand-written `prop_handler`, never the generated shim) and
+  StructureChanged, `TreeScope_Subtree`, **only on the scopes `winui` lists as watch targets**: the lowest common ancestor
+  of the `sidebarAllTabList` elements' parents, and the toolbar's (`contentToolbar*` ids and ToolBar controls). If such a
+  common ancestor would contain `webContentsHost` (here it does: the toolbar row shares a parent with it), the scopes are
+  that parent's clean children instead. A scope that contains a stop is never subscribed (the run refuses). Never the
+  window. Per event: seconds since start, kind, sender `Type[class|id]`, name length and hash, `<== TITLE HASH` on a match;
+  counts per kind and sender at the end. No input is sent.
+
 The "shown tab" in `sweep` and `watch` is the `Document` that is not offscreen with the largest area inside the window's
 client rect (`docs.rs`), not `FindFirst(Document)`. On the owner's Arc (2026-12-06) there is exactly one Document, under
 `Custom > Pane[Chrome_RenderWidgetHostHWND] ` (no parent in the control view; the raw view reaches the hosting `Custom`).
