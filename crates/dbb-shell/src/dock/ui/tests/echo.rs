@@ -50,8 +50,9 @@ fn hide_forwarding(
         v.hide_f = frame as f32 / 10.0;
         v.ah = Some(m);
         let (w, p) = (window_of(v), at(frame));
-        let fwd = Mouse::new(Btn::Move, (p.0 - w.left) as f32, (p.1 - w.top) as f32);
-        if !v.is_echo(w, fwd) {
+        // The forwarded point may be a frame behind the window (relative to where it was): only the cursor counts.
+        let fwd = Mouse::new(Btn::Move, (p.0 - w.left) as f32, (p.1 - w.top - 7) as f32);
+        if !v.is_echo(Some(p), fwd) {
             v.state.inside = true;
             reveals += usize::from(m.over(true).slide == Some(autohide::SHOWN));
         }
@@ -86,11 +87,15 @@ fn a_move_to_another_point_while_hiding_is_the_users_and_reveals() {
         (cursor.0 - w.left) as f32,
         (cursor.1 - w.top) as f32,
     );
-    assert!(!v.is_echo(w, fwd), "a dock that is not hiding hears it");
+    assert!(
+        !v.is_echo(Some(cursor), fwd),
+        "a dock that is not hiding hears it"
+    );
     v.ah = Some(hiding());
-    assert!(v.is_echo(w, fwd));
+    assert!(v.is_echo(Some(cursor), fwd));
+    assert!(!v.is_echo(None, fwd), "an unknown cursor is never an echo");
     let press = Mouse::new(Btn::LeftDown, fwd.x, fwd.y);
-    assert!(!v.is_echo(w, press), "only a move is an echo");
+    assert!(!v.is_echo(Some(cursor), press), "only a move is an echo");
 }
 
 // --- the clicks the trigger hands on --------------------------------------------------------------------------

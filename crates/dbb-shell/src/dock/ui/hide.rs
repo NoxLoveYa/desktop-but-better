@@ -311,15 +311,17 @@ impl View {
         }
     }
 
-    /// The move `m` of the dock's input window (`window`: its screen rectangle now) is the system's echo of the window
-    /// sliding down under a cursor at rest: the dock is hiding and the point is where the cursor was when the hide
-    /// started. Windows posts it for every `SetWindowPos` of the slide; heard as a real move it would turn the hide into a
-    /// reveal (the cursor rests in the gap between the glass and the band, when `reveal_zone_px` is under the scaled
-    /// `bottom_gap`). A move to another point is the user's.
-    pub(super) fn is_echo(&self, window: Rect, m: Mouse) -> bool {
+    /// The move `m` of the dock's input window is the system's echo of the window sliding down under a cursor at rest:
+    /// the dock is hiding and the cursor (`cursor`: its screen point now) is still where it was when the hide started.
+    /// Windows posts it for every `SetWindowPos` of the slide; heard as a real move it would turn the hide into a reveal
+    /// (the cursor rests in the gap between the glass and the band, when `reveal_zone_px` is under the scaled
+    /// `bottom_gap`). The move's own point is not used: it is relative to where the window was when Windows made it,
+    /// which may be a frame behind. A cursor that moved is the user's.
+    pub(super) fn is_echo(&self, cursor: Option<(i32, i32)>, m: Mouse) -> bool {
         m.kind == Kind::Move
             && self.ah.is_some_and(|a| a.phase() == Phase::Hiding)
-            && self.hide_cursor == Some((window.left + m.x as i32, window.top + m.y as i32))
+            && self.hide_cursor.is_some()
+            && self.hide_cursor == cursor
     }
 
     /// A button message of the trigger window (`trigger`: its rectangle; `m` in its pixels): what the dock must hear of it,

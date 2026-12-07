@@ -333,7 +333,7 @@ impl DockUi {
         };
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
-            if v.input_hwnd == window && !v.is_echo(b.glass().rect(), m) {
+            if v.input_hwnd == window && !v.is_echo(dbb_win::input::cursor_pos(), m) {
                 v.on_mouse(sh, b, m);
             }
         });
