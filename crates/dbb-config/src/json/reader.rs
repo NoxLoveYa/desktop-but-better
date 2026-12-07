@@ -3,10 +3,7 @@
 use serde_json::Value;
 
 use super::{Obj, ALL_MONITORS};
-use crate::{
-    check_date_format, clamp_ratio, range, AccentColor, Choice, FpsRatio, ItemBackground, Num, Pin,
-    TrayExpanded,
-};
+use crate::{check_date_format, AccentColor, Choice, ItemBackground, Num, Pin, TrayExpanded};
 
 /// Reads one JSON object (the root or one section) and collects the warnings.
 pub(super) struct Reader<'a> {
@@ -107,65 +104,6 @@ impl<'a> Reader<'a> {
                 TrayExpanded::default()
             }
         }
-    }
-
-    /// A number (the ratio of every monitor) or an object of numbers keyed by device name, with `"*"` for the monitors that
-    /// are not listed. A number outside the range is clamped; an entry of another kind is dropped. Each adds a warning.
-    pub(super) fn ratios(&mut self, key: &str) -> FpsRatio {
-        let r = range::MOTION_FPS_RATIO;
-        match self.get(key) {
-            None => FpsRatio::default(),
-            Some(Value::Object(m)) => {
-                let mut out = FpsRatio::default();
-                for (device, v) in m {
-                    let Some(n) = v.as_f64().filter(|n| n.is_finite()) else {
-                        let name = self.full(key);
-                        self.warnings.push(format!(
-                            "{name}: {device}: expected a number, entry dropped"
-                        ));
-                        continue;
-                    };
-                    let c = self.clamped_ratio(key, device, n);
-                    match device.as_str() {
-                        ALL_MONITORS => out.default = c as f32,
-                        _ => {
-                            out.monitors.insert(device.clone(), c as f32);
-                        }
-                    }
-                }
-                // An entry that repeats the default says nothing.
-                out.monitors.retain(|_, v| *v != out.default);
-                out
-            }
-            Some(v) => match v.as_f64().filter(|n| n.is_finite()) {
-                Some(n) => FpsRatio {
-                    default: self.clamped_ratio(key, ALL_MONITORS, n) as f32,
-                    ..FpsRatio::default()
-                },
-                None => {
-                    let expected = format!(
-                        "a number {}..{} or an object of numbers per monitor",
-                        r.min, r.max
-                    );
-                    self.bad(key, &expected);
-                    FpsRatio::default()
-                }
-            },
-        }
-    }
-
-    /// `n` clamped to the ratio range; a warning names the entry when it was outside.
-    fn clamped_ratio(&mut self, key: &str, device: &str, n: f64) -> f64 {
-        let c = clamp_ratio(n);
-        if c != n {
-            let name = self.full(key);
-            let r = range::MOTION_FPS_RATIO;
-            self.warnings.push(format!(
-                "{name}: {device}: {n} is outside {}..{}, clamped to {c}",
-                r.min, r.max
-            ));
-        }
-        c
     }
 
     fn num(&mut self, key: &str, r: &Num) -> f64 {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{to_value, Obj};
-use crate::{Settings, LEAF_OBJECTS};
+use crate::Settings;
 
 /// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
 /// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default
@@ -35,6 +35,9 @@ pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forc
         at.insert(leaf.to_string(), value);
     }
 }
+
+/// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys.
+const LEAF_OBJECTS: [&str; 1] = ["top_bar.tray_expanded"];
 
 fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
     match v {

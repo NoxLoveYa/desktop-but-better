@@ -146,24 +146,10 @@ fn every_page_draws_and_an_idle_frame_asks_for_nothing() {
             let mut lift = busy_settings();
             lift.dock.hover_effect = HoverEffect::Lift;
             lift.clock.format = "ddd HH:mm".into();
-            // A ratio that is not on a step of the frame-rate slider: drawing it must not "correct" it.
-            lift.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.33);
             variants.push(lift);
             for settings in &variants {
                 let env = Env {
                     glass,
-                    monitors: vec![
-                        crate::fps::Display {
-                            device: "\\\\.\\DISPLAY1".into(),
-                            refresh_hz: 279,
-                            primary: true,
-                        },
-                        crate::fps::Display {
-                            device: "\\\\.\\DISPLAY2".into(),
-                            refresh_hz: 0,
-                            primary: false,
-                        },
-                    ],
                     ..Env::default()
                 };
                 let status = Status {

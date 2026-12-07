@@ -129,7 +129,7 @@ Rule by key prefix (the code uses an explicit list, see below):
 | `glass.*` | `glass.mode`: depends on this PC's GPU and capture support; refraction costs GPU time |
 | `top_bar.*` | `top_bar.enabled` (a pasted preset could hide the bar that opens the settings), `top_bar.tray` (takes over the system tray), `top_bar.tray_expanded` (state set by the chevron) |
 | `dock.*` | `dock.enabled` (as `top_bar.enabled`), `dock.monitor` (monitor setup), `dock.pinned` (paths and command lines of programs), `dock.pins_imported`, `dock.windows_pins`, `dock.unpinned` (records of this PC) |
-| `clock.*`, `motion.*`, `accent.*` | `motion.fps_ratio` (the frame-rate limit per monitor: its keys are this PC's device names and its numbers depend on this PC's refresh rates and GPU, so a pasted preset must not set it) |
+| `clock.*`, `motion.*`, `accent.*` | |
 | | `monitors` (monitor setup), `start_at_signin` (registry, owned by the guard), `version`, the legacy `ui.*`, and any key this version does not know |
 
 The item backgrounds (`top_bar.item_background.*`) and the planned media keys of `media-player.md` §7 are included.
@@ -414,10 +414,6 @@ secondary monitor. That look covers Clear glass and Minimal applied, Undo, and o
 - **`motion.speed`** covers the animator (dock magnify spring, press, bounce, slide, reorder, autohide slide). The
   refraction scheme cross-fade (`glass_window/refraction.rs`, 250 ms) and DWM's own popup transitions are not scaled.
   They are short and not ours to time.
-- **`motion.fps_ratio`** (the frame-rate limit per monitor, 2026-12-07) is a local key, in `LOCAL_KEYS`, and an object
-  of device names, so `preset::tree` and the settings diff treat `motion.fps_ratio` as one leaf (as
-  `top_bar.tray_expanded`). It is not in the release defaults either. It is not in the row table: Appearance > Motion
-  draws the "Animation frame rate" card from the connected monitors.
 - **System accent read** through `UISettings::GetColorValue(UIColorType::Accent)` is untested here [U]. If it fails, the
   default is used and a warning is logged once.
 - **Highlights contrast**: the alpha values 0.30 and 0.48 are a taste guess [U: tune on the desktop look]. The ink is

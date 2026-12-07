@@ -53,7 +53,6 @@ use super::input::{self, Button};
 use super::style::Ink;
 use super::tray_motion::live;
 use super::tray_row::{Gestures, MAX_INLINE};
-use crate::anim::FrameLimit;
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::tray::IconView;
@@ -415,10 +414,6 @@ struct BarState {
     /// How this bar's tray row moves when an icon comes or goes or the row is shown or hidden (its own run: a change on
     /// another monitor does not touch it).
     motion: BarMotion,
-    /// The frame-rate limit of this bar's tray-row run (`motion.fps_ratio` of its monitor).
-    limit: FrameLimit,
-    /// The refresh rate of this bar's monitor as of its last layout (a display change lays the bars out again); 0: not known.
-    refresh_hz: u32,
 }
 
 impl BarState {
@@ -437,8 +432,6 @@ impl BarState {
             tray_shown: tray_expanded,
             tray_seen: tray_expanded,
             motion: BarMotion::default(),
-            limit: FrameLimit::default(),
-            refresh_hz: 0,
         }
     }
 

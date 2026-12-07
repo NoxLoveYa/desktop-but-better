@@ -80,8 +80,8 @@ impl App {
         }
     }
 
-    /// `UISettings.AnimationsEnabled` and `motion.animations` for the animations of the dock and the tray rows,
-    /// `motion.speed` for the ones that start from now on, and `motion.fps_ratio` (the top bars read it from the settings).
+    /// `UISettings.AnimationsEnabled` and `motion.animations` for the animations of the dock and the tray rows, and
+    /// `motion.speed` for the ones that start from now on.
     pub(super) fn sync_animations(&mut self) {
         let windows = self
             ._system
@@ -89,7 +89,6 @@ impl App {
             .is_none_or(|s| s.snapshot().animations);
         let on = motion_on(windows, &self.settings.motion);
         self.dock_ui.set_speed(self.settings.motion.speed);
-        self.dock_ui.set_fps_ratio(&self.settings.motion.fps_ratio);
         self.dock_ui
             .set_animations(&mut self.docks, &self.monitors, on);
         // The top bars' tray rows follow the same setting.

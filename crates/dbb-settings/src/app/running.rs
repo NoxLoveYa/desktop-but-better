@@ -55,7 +55,6 @@ impl Running {
             credits: os::find_credits(),
             glass: gfx.is_glass(),
             picking: false,
-            monitors: crate::displays::connected(),
         };
         watch::spawn(proxy.clone());
         let desktop_watch = watch_desktop(proxy);
@@ -199,12 +198,6 @@ impl Running {
             UserEvent::DesktopChanged => {
                 self.wanted.changed(Instant::now());
                 self.start_wallpaper();
-                // A display change may add, remove or re-rate a monitor: the frame-rate card lists them again.
-                let monitors = crate::displays::connected();
-                if monitors != self.env.monitors {
-                    self.env.monitors = monitors;
-                    self.window.request_redraw();
-                }
             }
             UserEvent::Wallpaper(picture) => {
                 self.wanted.finished();

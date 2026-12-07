@@ -61,9 +61,6 @@ impl TopBars {
             .or_insert_with(|| BarState::new(settings.top_bar.tray_expanded.get(&bar.device)));
         st.motion.attach(clock, motion_on);
         st.motion.set_speed(settings.motion.speed);
-        // The monitor's refresh rate is read at the layout (a display change lays the bars out again).
-        st.refresh_hz = monitor.refresh_hz;
-        st.sync_limit(&bar.device, &settings.motion.fps_ratio);
         // A bar that was made again (monitor unplugged and back) has new windows: its old hover state means nothing.
         let input_hwnd = bar.hwnds()[1];
         if st.input != input_hwnd {

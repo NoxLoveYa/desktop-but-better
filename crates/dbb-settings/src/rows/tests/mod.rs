@@ -4,7 +4,6 @@ use dbb_config::{
     IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
 };
 
-mod fps;
 mod keys;
 
 /// True when the dotted key (`dock.icon_px`) is in the settings JSON.

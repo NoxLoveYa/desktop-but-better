@@ -10,7 +10,7 @@ use egui::{Align2, CornerRadius, Sense, Ui};
 
 use super::theme;
 use super::widgets::{
-    action_button, card, fps_card, pill_button, row_frame, table_card, value_text, RowSpec,
+    action_button, card, pill_button, row_frame, table_card, value_text, RowSpec,
 };
 use super::{Action, UiState, View, PREVIEW_H, PREVIEW_PAD};
 
@@ -48,11 +48,6 @@ fn rows_page(ui: &mut Ui, state: &mut UiState, view: &View, page: Page, out: &mu
             out,
         );
         start = end;
-    }
-    // The frame rate of the animations, one slider per monitor, follows the Motion card (not a row of the table: the key
-    // holds an object per monitor).
-    if page == Page::Appearance {
-        fps_card(ui, &view.pal, view.settings, &view.env.monitors, out);
     }
 }
 

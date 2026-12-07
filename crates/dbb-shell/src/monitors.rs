@@ -59,9 +59,15 @@ impl MonitorDesc {
     }
 }
 
-/// The refresh rate, or the one assumed when the system does not say (0): the settings app assumes the same.
+/// The refresh rate assumed when the system does not say (0).
+const DEFAULT_REFRESH_HZ: u32 = 60;
+
 fn refresh_or_default(hz: u32) -> u32 {
-    dbb_config::refresh_or_assumed(hz)
+    if hz == 0 {
+        DEFAULT_REFRESH_HZ
+    } else {
+        hz
+    }
 }
 
 /// One difference between two enumerations.
