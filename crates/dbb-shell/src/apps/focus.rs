@@ -13,7 +13,7 @@
 
 use std::time::Instant;
 
-use dbb_activate::{ladder, Report, Req, WinOs};
+use dbb_activate::ladder;
 use windows::{
     core::w,
     Win32::{
@@ -35,8 +35,10 @@ use windows::{
 use super::Hwnd;
 
 mod line;
+mod start;
 
 pub use line::after_click;
+pub use start::{activation_guard, entitled_since};
 
 /// How an activation went, in the words of the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +49,7 @@ pub enum Way {
     Attached,
     /// The attach to the target's own thread was needed (no other program in front).
     AttachedTarget,
-    /// The injected Alt and Ctrl keys were needed.
+    /// The injected Alt tap was needed.
     Injected,
     /// The foreground was refused to the end: the window only came to the top of the z-order, without activation.
     Raised,
@@ -353,7 +355,7 @@ pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
 pub fn bring_to_front_as(h: Hwnd, e: Entitlement, who: &'static str) -> Activated {
     let started = Instant::now();
     let after = e.age_ms(tick_now());
-    let done = start(h, e, who, after, started);
+    let done = start::start(h, e, who, after, started);
     if done.way != Way::Queued {
         let ui_ms = started.elapsed().as_millis() as u32;
         log::info!("{}", line::activated(who, h, &done, after, ui_ms, None));
@@ -361,137 +363,6 @@ pub fn bring_to_front_as(h: Hwnd, e: Entitlement, who: &'static str) -> Activate
     done
 }
 
-/// What the thread of a queued activation needs.
-struct Handoff {
-    who: &'static str,
-    hwnd: Hwnd,
-    after_click: Option<u32>,
-    ui_ms: u32,
-    os: WinOs,
-    req: Req,
-    first: Report,
-}
-
-impl Handoff {
-    /// The rest of the ladder, then the activation's line.
-    fn run(mut self) {
-        let began = Instant::now();
-        let report = ladder::finish(&mut self.os, &self.req, self.first);
-        let done = Activated {
-            way: report.way.into(),
-            detail: report.describe(),
-        };
-        let ladder_ms = began.elapsed().as_millis() as u32;
-        log::info!(
-            "{}",
-            line::activated(
-                self.who,
-                self.hwnd,
-                &done,
-                self.after_click,
-                self.ui_ms,
-                Some(ladder_ms)
-            )
-        );
-    }
-}
-
-/// Asks the system whether the entitling input is still the last one, from any thread (`GetLastInputInfo`).
-fn still_entitled(e: Entitlement) -> impl Fn() -> bool + Send + 'static {
-    let anchor = e.anchor(tick_now());
-    move || Entitlement::Click { at: anchor }.is_last_input(super::hook::last_input_tick())
-}
-
-fn start(
-    h: Hwnd,
-    e: Entitlement,
-    who: &'static str,
-    after_click: Option<u32>,
-    started: Instant,
-) -> Activated {
-    let facts = read_facts(h, e);
-    let Some(plan) = plan(&facts) else {
-        let way = if facts.live.usable() {
-            Way::Plain
-        } else {
-            Way::Failed
-        };
-        log::debug!("activate {h:#x}: nothing to do ({:?}): {way:?}", facts.live);
-        return Activated::of(way);
-    };
-    // A window of an elevated program (Task Manager): Windows refuses every call of ours on it (UIPI), so the admin helper
-    // makes them (docs/window-switching.md 2.8). Every other window, and every case where the helper cannot take it, goes on.
-    let delegated = super::admin::activate(&super::admin::Activation {
-        hwnd: h,
-        grant: plan.grant,
-        escalate: plan.grant,
-    });
-    if let Some(detail) = delegated {
-        log::debug!("activate {h:#x}: {detail} ({plan:?}, {e:?})");
-        return Activated {
-            detail,
-            ..Activated::of(Way::Delegated)
-        };
-    }
-    if plan.grant {
-        grant(plan.foreground_to);
-        if plan.foreground_to != h {
-            grant(h);
-        }
-    }
-    let req = Req {
-        hwnd: h,
-        foreground_to: plan.foreground_to,
-        plain: true,
-        entitled: plan.grant,
-        z_order: plan.grant,
-        waits: 0,
-    };
-    let mut os = WinOs::entitled_while(still_entitled(e));
-    let first = ladder::first(&mut os, &req);
-    if first.way.took_foreground() || !plan.grant {
-        // Done, or nothing beyond the plain call is allowed: no wait, no thread.
-        let report = ladder::finish(&mut os, &req, first);
-        return Activated {
-            way: report.way.into(),
-            detail: report.describe(),
-        };
-    }
-    let detail = format!("{}; the rest runs on its thread", first.describe());
-    let handoff = Handoff {
-        who,
-        hwnd: h,
-        after_click,
-        ui_ms: started.elapsed().as_millis() as u32,
-        os,
-        req: Req {
-            waits: ladder::WAIT_TICKS,
-            ..req
-        },
-        first,
-    };
-    queue(handoff, detail)
-}
-
-/// Runs the rest of the ladder on a thread of its own; `detail` is what the UI thread knows so far.
-fn queue(handoff: Handoff, detail: String) -> Activated {
-    match std::thread::Builder::new()
-        .name("dbb-activate".into())
-        .spawn(move || handoff.run())
-    {
-        Ok(_) => Activated {
-            way: Way::Queued,
-            detail,
-        },
-        Err(err) => {
-            log::error!("activation thread: {err}");
-            Activated {
-                way: Way::Failed,
-                detail: format!("{detail}; the thread could not start: {err}"),
-            }
-        }
-    }
-}
 /// Minimises a window, asynchronously (DWM animates it when the user's setting says so).
 pub fn minimize(h: Hwnd) {
     try_minimize(h);

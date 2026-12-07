@@ -2,29 +2,52 @@
 //! `ShowWindowAsync` and `SetWindowPos(SWP_ASYNCWINDOWPOS)` only queue, so a hung window cannot stall the caller.
 
 use windows::Win32::{
-    Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR},
+    Foundation::{GetLastError, SetLastError, HWND, LPARAM, WIN32_ERROR, WPARAM},
     System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
     UI::{
         Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-            KEYEVENTF_KEYUP, VIRTUAL_KEY,
+            GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+            VK_SHIFT,
         },
         WindowsAndMessaging::{
             BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-            IsHungAppWindow, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-            GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOOWNERZORDER, SWP_NOSIZE, SW_RESTORE, WS_EX_TOPMOST,
+            IsHungAppWindow, IsIconic, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+            ShowWindowAsync, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, SMTO_ABORTIFHUNG,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+            SW_RESTORE, SW_SHOWNOACTIVATE, WM_NULL, WS_EX_TOPMOST,
         },
     },
 };
 
 use crate::{
-    inject::{InjectGuard, SEQUENCE},
+    inject::{self, unreleased, Held, LADDER_TAG},
     ladder::{Hwnd, Os},
 };
 
+/// How long the probe of the front window waits for its answer.
+const PROBE_MS: u32 = 50;
+
 fn hwnd(h: Hwnd) -> HWND {
     HWND(h as *mut _)
+}
+
+/// The process of a window, 0 for none.
+fn process_of(w: Hwnd) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a live local the call writes through; a stale handle leaves it 0.
+    unsafe { GetWindowThreadProcessId(hwnd(w), Some(&mut pid)) };
+    pid
+}
+
+/// `GetAsyncKeyState` says the key is down (the high bit, a negative `i16`).
+fn is_down(state: i16) -> bool {
+    state < 0
+}
+
+fn key_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: a plain read of the key state.
+    is_down(unsafe { GetAsyncKeyState(i32::from(vk.0)) })
 }
 
 /// The ladder on the real system.
@@ -71,11 +94,18 @@ fn key(vk: u16, up: bool) -> INPUT {
                     KEYBD_EVENT_FLAGS(0)
                 },
                 time: 0,
-                // Untagged on purpose: it looks like a typed Alt and Ctrl tap.
-                dwExtraInfo: 0,
+                // The tag a keyboard hook of this process (and of the same program's helper) skips these keys by.
+                dwExtraInfo: LADDER_TAG,
             },
         },
     }
+}
+
+/// One `SendInput` of `keys`; how many events Windows took.
+fn send(keys: &[(u16, bool)]) -> usize {
+    let inputs: Vec<INPUT> = keys.iter().map(|&(vk, up)| key(vk, up)).collect();
+    // SAFETY: `inputs` is a live slice and the size is that of one `INPUT`.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
 }
 
 impl Os for WinOs {
@@ -88,12 +118,31 @@ impl Os for WinOs {
         if w == 0 {
             return "none".into();
         }
-        let mut pid = 0u32;
-        // SAFETY: `pid` is a live local the call writes through; a stale handle leaves it 0.
-        unsafe { GetWindowThreadProcessId(hwnd(w), Some(&mut pid)) };
-        // SAFETY: a plain call.
-        let ours = pid == unsafe { GetCurrentProcessId() };
+        let pid = process_of(w);
+        let ours = self.own(w);
         format!("{w:#x} pid {pid} ({})", if ours { "ours" } else { "other" })
+    }
+
+    fn own(&mut self, w: Hwnd) -> bool {
+        // SAFETY: a plain call.
+        w != 0 && process_of(w) == unsafe { GetCurrentProcessId() }
+    }
+
+    fn responds(&mut self, w: Hwnd) -> bool {
+        // SAFETY: a call with a handle by value and no result pointer; it returns after `PROBE_MS` at most, and at once for
+        // a hung window (`SMTO_ABORTIFHUNG`). Zero: no answer in time, or the window refused the message (UIPI).
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd(w),
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                PROBE_MS,
+                None,
+            )
+        }
+        .0 != 0
     }
 
     fn current_thread(&mut self) -> u32 {
@@ -119,9 +168,14 @@ impl Os for WinOs {
         unsafe { IsIconic(hwnd(w)) }.as_bool()
     }
 
-    fn restore(&mut self, w: Hwnd) -> bool {
+    fn restore(&mut self, w: Hwnd, activate: bool) -> bool {
+        let cmd = if activate {
+            SW_RESTORE
+        } else {
+            SW_SHOWNOACTIVATE
+        };
         // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window.
-        unsafe { ShowWindowAsync(hwnd(w), SW_RESTORE) }.as_bool()
+        unsafe { ShowWindowAsync(hwnd(w), cmd) }.as_bool()
     }
 
     fn set_foreground(&mut self, w: Hwnd) -> Result<(), u32> {
@@ -154,13 +208,23 @@ impl Os for WinOs {
         let _ = unsafe { BringWindowToTop(hwnd(w)) };
     }
 
-    fn inject(&mut self) -> bool {
-        let inputs = SEQUENCE.map(|(vk, up)| key(vk, up));
-        // Marks the events as ours for a keyboard hook of this process while `SendInput` runs them through it.
-        let _own = InjectGuard::new();
-        // SAFETY: `inputs` is a live array and the size is that of one `INPUT`.
-        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        sent as usize == inputs.len()
+    fn modifiers(&mut self) -> Held {
+        Held {
+            shift: key_down(VK_SHIFT),
+            ctrl: key_down(VK_CONTROL),
+            alt: key_down(VK_MENU),
+            win: key_down(VK_LWIN) || key_down(VK_RWIN),
+        }
+    }
+
+    fn inject(&mut self, alt_held: bool) -> bool {
+        let seq = inject::sequence(alt_held);
+        let sent = send(seq);
+        if sent > 0 && sent < seq.len() {
+            // Part of it went in: no key may stay down.
+            send(&unreleased(seq, sent));
+        }
+        sent == seq.len()
     }
 
     fn raise_top(&mut self, w: Hwnd) -> bool {

@@ -20,6 +20,7 @@ mod worker;
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetForegroundWindow};
 
 use super::Hwnd;
+pub use route::Elevated;
 pub use state::HelperState;
 pub use worker::{environment_changed, sync};
 use worker::{post, restart_on_demand, Job};
@@ -33,6 +34,10 @@ pub struct Activation {
     pub grant: bool,
     /// The helper may go beyond the restore (the attach, the keys, the z-order raise: the same rule as the normal ladder).
     pub escalate: bool,
+    /// The tick the user's other input is measured from ([`super::focus::Entitlement::anchor`]). The worker asks again
+    /// right before the call to the helper, which may be a while after the click, and clears `escalate` when the user
+    /// typed or clicked since.
+    pub anchor: u32,
 }
 
 /// Whether `h` belongs to a process above our integrity level, and which process.
@@ -66,19 +71,26 @@ fn foreground() -> Hwnd {
     unsafe { GetForegroundWindow() }.0 as isize
 }
 
-/// Hands an activation to the helper when the target or the foreground window is elevated (a protected game, whose process
-/// cannot even be opened for a read, counts as elevated). `Some(detail)` when it was queued (the helper's answer is logged
-/// when it comes); `None` for an activation of normal windows, or when the helper cannot take it (the caller runs the ladder
-/// itself, as far as Windows allows; an elevated party then gets one `info` line).
-pub fn activate(a: &Activation) -> Option<String> {
+/// The elevated party of an activation of `h`: the window itself, else the foreground window (a protected game, whose
+/// process cannot even be opened for a read, counts as elevated). `None` for an activation of normal windows, which never
+/// goes near the helper.
+pub fn party_of(h: Hwnd) -> Option<Elevated> {
     let front = foreground();
-    let party = route::elevated_party(
-        elevated_pid(a.hwnd),
+    route::elevated_party(
+        elevated_pid(h),
         (front != 0).then(|| elevated_pid(front)).flatten(),
-    )?;
+    )
+}
+
+/// Hands an activation to the helper. `Some(detail)` when it was queued (the helper's answer is logged when it comes);
+/// `None` when the helper cannot take it (the caller runs the ladder itself, as far as Windows allows; the elevated party
+/// then gets one `info` line). The caller asks for a hand-over only when it is needed: at once for an elevated target, and
+/// for an elevated window only in front after the shell's own plain call was refused, so nothing is logged when that call
+/// worked.
+pub fn hand_over(a: &Activation, party: Elevated) -> Option<String> {
     let (who, pid) = match party {
-        route::Elevated::Target(pid) => ("window", pid),
-        route::Elevated::Front(pid) => ("foreground window", pid),
+        Elevated::Target(pid) => ("window", pid),
+        Elevated::Front(pid) => ("foreground window", pid),
     };
     if route::route(true, state::state()) == route::Route::Normal {
         note_refused("activate", a.hwnd, who, pid);
@@ -91,6 +103,7 @@ pub fn activate(a: &Activation) -> Option<String> {
     let job = Job::Activate {
         hwnd: a.hwnd as i64,
         escalate: a.escalate,
+        anchor: a.anchor,
     };
     if !post(job) {
         note_refused("activate", a.hwnd, who, pid);

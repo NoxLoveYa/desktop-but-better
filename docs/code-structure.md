@@ -1627,7 +1627,7 @@ crates/dbb-activate/
     lib.rs            crate docs and exports
     ladder.rs         the ladder over the trait Os: first (restore, plain call), finish (attach, keys, z-order raise),
                       run; Req, Step, Report, join_choice; the attach guard                    (pure)
-    inject.rs         the Alt and Ctrl sequence, InjectGuard and injecting(): the flag a keyboard hook reads (pure)
+    inject.rs         the Alt tap sequences, LADDER_TAG (the tag a keyboard hook skips them by), the held-modifier rule (pure)
     os.rs             WinOs: the Windows calls of the trait                                      (Windows)
 ```
 

@@ -31,16 +31,19 @@ use super::{
     native::{self, default_proc, Pair, WndProc},
     GlassWindow,
 };
+use crate::apps::focus;
 
 /// Makes `h` (one of our visible, activatable windows) the foreground window and gives it the keyboard focus.
 ///
 /// Windows only lets a process take the foreground when it received the last input event (the user's click on one
 /// of our bars is that event), or when it already is the foreground process; any other call is turned into a flashing
 /// taskbar button. The steps are those of the activation ladder (`dbb-activate`, docs/window-switching.md 2.5): the
-/// plain call, made at once, then the attach to the foreground thread, then the injected Alt and Ctrl keys. This runs on
-/// the UI thread (the popup needs the answer and the keyboard focus now), so it waits for nothing: each step is checked
-/// once, without the pauses of the activations of other apps' windows. The result is checked with `GetForegroundWindow`,
-/// because `SetForegroundWindow` reports success for some refusals.
+/// plain call, made at once, then the attach to the foreground thread (not when that window does not answer a probe
+/// message: the UI thread would stall with it), then the injected Alt tap. This runs on the UI thread (the popup needs the
+/// answer and the keyboard focus now), so it waits for nothing: each step is checked once, without the pauses of the
+/// activations of other apps' windows. The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
+/// reports success for some refusals. Like every activation it stops beyond the plain call when the user typed since it
+/// began, or a newer activation took over.
 pub fn take_foreground(h: HWND) -> Way {
     let req = Req {
         hwnd: h.0 as isize,
@@ -50,7 +53,8 @@ pub fn take_foreground(h: HWND) -> Way {
         z_order: false,
         waits: 0,
     };
-    let report = ladder::run(&mut WinOs::new(), &req);
+    let guard = focus::activation_guard(focus::tick_now());
+    let report = ladder::run(&mut WinOs::entitled_while(guard), &req);
     if report.way.took_foreground() {
         // SAFETY: a plain call on our own window, which is now the active one.
         unsafe {

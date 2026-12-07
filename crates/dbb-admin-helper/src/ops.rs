@@ -5,10 +5,12 @@
 //! `dbb-activate` (docs/window-switching.md 2.5), the same code dbb-shell runs, without its plain call: this process is not
 //! the foreground process and holds no right, so Windows would refuse the call and flash the target's taskbar button, which
 //! reveals the hidden Windows taskbar. So the order here is the restore of a minimised window, the attach to the foreground
-//! window's thread (a fullscreen game's too), the injected Alt and Ctrl keys with a plain call after them, and, when all of
-//! that failed, the z-order raise without activation. With `escalate` off (the user gave other input since the click) only the
-//! restore is made. The restore, the minimise and the raise only queue (`ShowWindowAsync`, `SetWindowPos` with
-//! `SWP_ASYNCWINDOWPOS`), so a hung window cannot stall the helper, and a hung thread is never joined.
+//! window's thread (a fullscreen game's too), the injected Alt tap (Alt, an unassigned key, tagged for dbb-shell's hook) with
+//! a plain call after it, and, when all of that failed, the z-order raise without activation. With `escalate` off (the user
+//! gave other input since the click; dbb-shell re-checks it right before the call) only a restore without activation
+//! (`SW_SHOWNOACTIVATE`) is made: `SW_RESTORE` would activate, and a refusal flashes the taskbar button. The restore, the
+//! minimise and the raise only queue (`ShowWindowAsync`, `SetWindowPos` with `SWP_ASYNCWINDOWPOS`), so a hung window
+//! cannot stall the helper, and a hung thread is never joined.
 
 use windows::Win32::{
     Foundation::HWND,
@@ -67,7 +69,8 @@ pub fn status_of(way: Way) -> Status {
 }
 
 /// The ladder's request for an activation of `hwnd` whose foreground window is `target`: no plain call (see the module
-/// doc), the z-order raise as the last resort, and the steps beyond the restore only with `escalate`. Pure.
+/// doc), the z-order raise as the last resort, and the steps beyond the restore (and the activating `SW_RESTORE` itself) only
+/// with `escalate`. Pure.
 pub fn request(hwnd: i64, target: i64, escalate: bool) -> Req {
     Req {
         hwnd: hwnd as isize,

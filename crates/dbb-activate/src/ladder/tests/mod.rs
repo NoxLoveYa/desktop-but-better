@@ -13,8 +13,18 @@ struct Fake {
     fg: Hwnd,
     front_thread: u32,
     front_hung: bool,
+    /// The front window is a window of this process.
+    own_front: bool,
+    /// The front window does not answer the probe message.
+    front_silent: bool,
     target_hung: bool,
     minimized: bool,
+    /// What `GetAsyncKeyState` says.
+    held: Held,
+    /// `ShowWindowAsync` refuses.
+    restore_refused: bool,
+    /// The next this many detaches fail.
+    detach_fails: u32,
     /// Which steps work.
     plain_works: bool,
     attach_works: bool,
@@ -71,15 +81,29 @@ impl Os for Fake {
     fn hung(&mut self, w: Hwnd) -> bool {
         (w == FRONT && self.front_hung) || (w != FRONT && self.target_hung)
     }
+    fn own(&mut self, w: Hwnd) -> bool {
+        w == FRONT && self.own_front
+    }
+    fn responds(&mut self, _: Hwnd) -> bool {
+        self.calls.push("probe".into());
+        !self.front_silent
+    }
     fn minimized(&mut self, _: Hwnd) -> bool {
         self.minimized
     }
-    fn restore(&mut self, w: Hwnd) -> bool {
-        self.calls.push("restore".into());
-        if self.restore_takes {
+    fn restore(&mut self, w: Hwnd, activate: bool) -> bool {
+        self.calls.push(
+            if activate {
+                "restore"
+            } else {
+                "show_noactivate"
+            }
+            .into(),
+        );
+        if self.restore_takes && activate {
             self.fg = w;
         }
-        true
+        !self.restore_refused
     }
     fn set_foreground(&mut self, w: Hwnd) -> Result<(), u32> {
         self.calls.push("set_foreground".into());
@@ -111,14 +135,28 @@ impl Os for Fake {
     fn detach(&mut self, other: u32) -> bool {
         self.detach_calls += 1;
         self.calls.push(format!("detach {other}"));
+        if self.detach_fails > 0 {
+            self.detach_fails -= 1;
+            return false;
+        }
         self.attached.retain(|t| *t != other);
         true
     }
     fn to_top(&mut self, _: Hwnd) {
         self.calls.push("to_top".into());
     }
-    fn inject(&mut self) -> bool {
-        self.calls.push("inject".into());
+    fn modifiers(&mut self) -> Held {
+        self.held
+    }
+    fn inject(&mut self, alt_held: bool) -> bool {
+        self.calls.push(
+            if alt_held {
+                "inject alt_held"
+            } else {
+                "inject"
+            }
+            .into(),
+        );
         self.injected = true;
         true
     }

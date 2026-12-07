@@ -43,6 +43,96 @@ fn without_escalate_only_the_restore_may_run() {
     );
 }
 
+/// A system where nothing works and the target is minimised; every call that changes anything is recorded.
+#[derive(Default)]
+struct Refusing {
+    calls: Vec<String>,
+}
+
+impl dbb_activate::Os for Refusing {
+    fn foreground(&mut self) -> dbb_activate::Hwnd {
+        0x99
+    }
+    fn current_thread(&mut self) -> u32 {
+        1
+    }
+    fn thread_of(&mut self, _: dbb_activate::Hwnd) -> u32 {
+        7
+    }
+    fn hung(&mut self, _: dbb_activate::Hwnd) -> bool {
+        false
+    }
+    fn own(&mut self, _: dbb_activate::Hwnd) -> bool {
+        false
+    }
+    fn minimized(&mut self, _: dbb_activate::Hwnd) -> bool {
+        true
+    }
+    fn restore(&mut self, _: dbb_activate::Hwnd, activate: bool) -> bool {
+        self.calls.push(
+            if activate {
+                "restore"
+            } else {
+                "show_noactivate"
+            }
+            .into(),
+        );
+        true
+    }
+    fn set_foreground(&mut self, _: dbb_activate::Hwnd) -> Result<(), u32> {
+        self.calls.push("set_foreground".into());
+        Err(5)
+    }
+    fn attach(&mut self, _: u32) -> bool {
+        self.calls.push("attach".into());
+        false
+    }
+    fn detach(&mut self, _: u32) -> bool {
+        self.calls.push("detach".into());
+        true
+    }
+    fn to_top(&mut self, _: dbb_activate::Hwnd) {
+        self.calls.push("to_top".into());
+    }
+    fn inject(&mut self, _: bool) -> bool {
+        self.calls.push("inject".into());
+        true
+    }
+    fn raise_top(&mut self, w: dbb_activate::Hwnd) -> bool {
+        self.calls.push(format!("raise {w:#x}"));
+        true
+    }
+    fn entitled(&mut self) -> bool {
+        true
+    }
+    fn pause(&mut self) {}
+}
+
+#[test]
+fn with_escalate_off_the_window_is_shown_without_activation_and_nothing_else_is_called() {
+    // The user typed since the click: no SW_RESTORE (a refusal flashes the taskbar button), no attach, no keys, no raise.
+    let mut os = Refusing::default();
+    let report = ladder::run(&mut os, &request(0x10, 0x10, false));
+    assert_eq!(os.calls, ["show_noactivate"]);
+    assert_eq!(report.way, Way::Failed);
+    assert_eq!(status_of(report.way), Status::Refused);
+}
+
+#[test]
+fn with_escalate_on_the_ladder_restores_goes_up_the_rungs_and_ends_with_the_raise() {
+    let mut os = Refusing::default();
+    let report = ladder::run(&mut os, &request(0x10, 0x10, true));
+    assert_eq!(os.calls[0], "restore", "SW_RESTORE: the click is current");
+    assert_eq!(
+        os.calls.iter().filter(|c| *c == "set_foreground").count(),
+        1,
+        "no plain call before the attach: only the one after the keys"
+    );
+    assert!(os.calls.contains(&"inject".to_string()));
+    assert_eq!(os.calls.last().map(String::as_str), Some("raise 0x10"));
+    assert_eq!(report.way, Way::Raised);
+}
+
 #[test]
 fn the_status_follows_whether_the_window_is_in_front() {
     for way in [
@@ -72,6 +162,7 @@ fn the_reply_carries_the_steps_and_fits_the_wire() {
                 detach_failed: false,
             },
             dbb_activate::Step::Inject {
+                alt_held: false,
                 sent: true,
                 taken: true,
             },
@@ -80,6 +171,6 @@ fn the_reply_carries_the_steps_and_fits_the_wire() {
     let reply = reply_of(&report);
     assert_eq!(reply.status, Status::Ok);
     assert!(reply.detail.contains("attach front thread 7: not attached"));
-    assert!(reply.detail.contains("inject Alt+Ctrl: sent, plain taken"));
+    assert!(reply.detail.contains("inject Alt tap: sent, plain taken"));
     assert!(reply.detail.len() <= dbb_admin_helper::protocol::MAX_DETAIL);
 }

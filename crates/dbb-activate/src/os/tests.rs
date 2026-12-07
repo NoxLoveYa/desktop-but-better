@@ -7,16 +7,31 @@ fn a_topmost_window_stays_topmost_and_a_normal_one_stays_normal() {
 }
 
 #[test]
-fn the_keys_are_untagged_key_events_in_the_sequence_order() {
-    let inputs = SEQUENCE.map(|(vk, up)| key(vk, up));
-    for (input, (vk, up)) in inputs.iter().zip(SEQUENCE) {
-        // SAFETY: `key` fills the keyboard member of the union.
-        let ki = unsafe { input.Anonymous.ki };
-        assert_eq!(input.r#type, INPUT_KEYBOARD);
-        assert_eq!(ki.wVk, VIRTUAL_KEY(vk));
-        assert_eq!(ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0, up);
-        assert_eq!(ki.dwExtraInfo, 0, "no tag: it looks like a typed key");
+fn the_keys_carry_the_ladders_tag_and_follow_the_sequence_order() {
+    for alt_held in [false, true] {
+        let seq = inject::sequence(alt_held);
+        for &(vk, up) in seq {
+            let input = key(vk, up);
+            // SAFETY: `key` fills the keyboard member of the union.
+            let ki = unsafe { input.Anonymous.ki };
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            assert_eq!(ki.wVk, VIRTUAL_KEY(vk));
+            assert_eq!(ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0, up);
+            assert_eq!(
+                ki.dwExtraInfo, LADDER_TAG,
+                "the hook skips these by the tag"
+            );
+        }
     }
+}
+
+#[test]
+fn a_key_state_is_down_when_its_high_bit_is_set() {
+    assert!(is_down(i16::MIN));
+    assert!(is_down(-1));
+    // Only the "pressed since the last call" bit: not down.
+    assert!(!is_down(1));
+    assert!(!is_down(0));
 }
 
 #[test]

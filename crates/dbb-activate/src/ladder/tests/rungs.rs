@@ -67,6 +67,7 @@ fn when_the_attach_fails_the_key_sequence_and_a_plain_call_follow() {
             Step::Plain { error: Some(5) },
             joined(Join::Front, FRONT_THREAD, Joined::NotAttached),
             Step::Inject {
+                alt_held: false,
                 sent: true,
                 taken: true
             }
@@ -126,8 +127,69 @@ fn a_minimised_target_is_restored_before_anything_else() {
     os.plain_works = true;
     let r = run(&mut os, &req());
     assert_eq!(r.way, Way::Plain);
-    assert_eq!(r.steps[0], Step::Restore { queued: true });
+    assert_eq!(
+        r.steps[0],
+        Step::Restore {
+            queued: true,
+            activate: true
+        }
+    );
     assert_eq!(os.calls, ["restore", "set_foreground"]);
+}
+
+#[test]
+fn a_target_that_is_not_entitled_is_shown_without_activation() {
+    // Other input since the click: a refused SW_RESTORE would flash the taskbar button.
+    let mut os = Fake::new();
+    os.minimized = true;
+    let mut r = req();
+    r.entitled = false;
+    let done = run(&mut os, &r);
+    assert_eq!(
+        done.steps[0],
+        Step::Restore {
+            queued: true,
+            activate: false
+        }
+    );
+    assert_eq!(os.calls, ["show_noactivate", "set_foreground"]);
+    assert!(!os.calls.contains(&"restore".to_string()));
+}
+
+#[test]
+fn the_helper_without_escalate_only_shows_the_window_without_activation() {
+    let mut os = Fake::new();
+    os.minimized = true;
+    os.restore_takes = true;
+    let mut r = req();
+    r.plain = false;
+    r.entitled = false;
+    r.z_order = false;
+    let done = run(&mut os, &r);
+    assert_eq!(os.calls, ["show_noactivate"]);
+    assert_eq!(done.way, Way::Failed);
+}
+
+#[test]
+fn the_last_resort_shows_a_minimised_target_nobody_restored_without_activation() {
+    // The restore was refused: the raise shows the window the other way, never with SW_RESTORE.
+    let mut os = Fake::new();
+    os.minimized = true;
+    os.restore_refused = true;
+    let done = run(&mut os, &req());
+    assert_eq!(done.way, Way::Raised);
+    assert_eq!(done.steps.last(), Some(&Step::Raise { queued: false }));
+    assert_eq!(
+        os.calls.iter().filter(|c| *c == "show_noactivate").count(),
+        1
+    );
+    // A restore that was queued is not followed by a second one (it would un-maximise the restored window).
+    let mut os = Fake::new();
+    os.minimized = true;
+    let done = run(&mut os, &req());
+    assert_eq!(done.way, Way::Raised);
+    assert!(!os.calls.contains(&"show_noactivate".to_string()));
+    assert_eq!(os.calls.iter().filter(|c| *c == "restore").count(), 1);
 }
 
 #[test]

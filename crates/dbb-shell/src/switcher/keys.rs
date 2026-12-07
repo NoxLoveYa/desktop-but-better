@@ -51,8 +51,8 @@ pub struct Key {
     pub win: bool,
     /// `GetTickCount` of the event's moment.
     pub now: u32,
-    /// One of our own injected keys (the hook's mask key, [`MASK_VK`], or the Alt and Ctrl tap of the activation ladder, sent
-    /// while `dbb_activate::injecting()`): the machine never sees it. Keys other programs inject (a macro tool, a mouse
+    /// One of our own injected keys (the hook's mask key, [`MASK_VK`], or the Alt tap of the activation ladder, which
+    /// carries `dbb_activate::LADDER_TAG`): the machine never sees it. Keys other programs inject (a macro tool, a mouse
     /// button mapped to Alt+Tab) are not this: they are handled like typed ones.
     pub injected: bool,
 }

@@ -1,4 +1,4 @@
-﻿//! Launching and activating apps (docs/shell-design.md 6.1, W6a). What a click does is decided by [`super::click`]; this
+//! Launching and activating apps (docs/shell-design.md 6.1, W6a). What a click does is decided by [`super::click`]; this
 //! module performs it. The calls into other processes are asynchronous: `ShellExecuteExW` runs on a short-lived thread
 //! of its own (a slow shortcut or a network share never stalls the UI), windows are restored and minimised with
 //! `ShowWindowAsync`, and `SetForegroundWindow` does not wait for the target ([`super::focus`]).

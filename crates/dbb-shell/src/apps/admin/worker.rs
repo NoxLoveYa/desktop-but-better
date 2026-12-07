@@ -24,6 +24,7 @@ use super::{
     route::{may_start, should_rerun_task},
     state, HelperState,
 };
+use crate::apps::{focus::entitled_since, hook::last_input_tick};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -55,6 +56,8 @@ pub enum Job {
     Activate {
         hwnd: i64,
         escalate: bool,
+        /// The tick the user's other input is measured from; `escalate` is checked against it again at the call.
+        anchor: u32,
     },
     Minimize {
         hwnd: i64,
@@ -243,13 +246,32 @@ fn call(c: &mut Connection, command: Cmd) -> Result<Reply, CallError> {
     Ok(reply)
 }
 
+/// Whether the helper may go beyond the restore: it was allowed at the click, and the user gave no other input since
+/// (`anchor` is the click's tick, `last_input` the system's last input now). The job waited for the worker and the pipe, so
+/// the helper must not act on an old click. Pure.
+pub(super) fn escalation(escalate: bool, anchor: u32, last_input: Option<u32>) -> bool {
+    escalate && entitled_since(anchor, last_input)
+}
+
 /// Makes the calls of a job in order. `Err`: the connection is no good any more.
 fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
     match job {
-        Job::Activate { hwnd, escalate } => {
-            // The helper's keys pass through our own keyboard hook too: it must not read them as the user's Alt.
-            let _own_keys = dbb_activate::InjectGuard::new();
-            call(c, Cmd::Activate { hwnd, escalate })?;
+        Job::Activate {
+            hwnd,
+            escalate,
+            anchor,
+        } => {
+            let now = escalation(escalate, anchor, last_input_tick());
+            if escalate && !now {
+                log::debug!("admin helper: other input since the click: activate {hwnd:#x} without the steps beyond the restore");
+            }
+            call(
+                c,
+                Cmd::Activate {
+                    hwnd,
+                    escalate: now,
+                },
+            )?;
         }
         Job::Minimize { hwnd } => {
             call(c, Cmd::Minimize { hwnd })?;

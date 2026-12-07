@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use crate::inject::Held;
+
 /// A window handle as a number.
 pub type Hwnd = isize;
 
@@ -57,8 +59,18 @@ pub trait Os {
     fn hung(&mut self, w: Hwnd) -> bool;
     /// `IsIconic`.
     fn minimized(&mut self, w: Hwnd) -> bool;
-    /// `ShowWindowAsync(SW_RESTORE)`: whether it was queued.
-    fn restore(&mut self, w: Hwnd) -> bool;
+    /// `w` belongs to this process.
+    fn own(&mut self, w: Hwnd) -> bool;
+    /// The window answers a message within a short time (`SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG)`): it is not
+    /// stuck in a call. Asked only on a thread that must not wait, before joining the front thread. Windows that are
+    /// never asked (the helper's fakes) answer.
+    fn responds(&mut self, _w: Hwnd) -> bool {
+        true
+    }
+    /// `ShowWindowAsync` on a minimised window: `SW_RESTORE` when `activate` (the activation is entitled: the window
+    /// comes back to maximised if it was, and takes the foreground), else `SW_SHOWNOACTIVATE`, so a refused foreground
+    /// does not flash the taskbar button. Whether it was queued.
+    fn restore(&mut self, w: Hwnd, activate: bool) -> bool;
     /// `SetForegroundWindow`, then whether `w` is the foreground window: `Err` with the last error when it is not.
     fn set_foreground(&mut self, w: Hwnd) -> Result<(), u32>;
     /// `AttachThreadInput(current, other, true)`.
@@ -67,9 +79,14 @@ pub trait Os {
     fn detach(&mut self, other: u32) -> bool;
     /// `BringWindowToTop`.
     fn to_top(&mut self, w: Hwnd);
-    /// The key sequence of the last step ([`crate::inject::SEQUENCE`]); whether Windows took all of it. A refusal by
-    /// User Interface Privilege Isolation is not reported by `SendInput`, so `true` is not proof.
-    fn inject(&mut self) -> bool;
+    /// The modifier keys the user holds down now (`GetAsyncKeyState`). Nothing by default (the fakes).
+    fn modifiers(&mut self) -> Held {
+        Held::default()
+    }
+    /// The key sequence of the last step ([`crate::inject::sequence`]: without Alt's own events when `alt_held`); whether
+    /// Windows took all of it (keys that went down on a partial send are released). A refusal by User Interface
+    /// Privilege Isolation is not reported by `SendInput`, so `true` is not proof.
+    fn inject(&mut self, alt_held: bool) -> bool;
     /// Puts a window on top of the z-order without activating it; whether the request was queued.
     fn raise_top(&mut self, w: Hwnd) -> bool;
     /// The input that entitles the activation is still the last one (the user typed nothing since). Asked again before
@@ -89,7 +106,8 @@ pub struct Req {
     /// Make the plain call first. Not in the admin helper (it holds no right to the foreground, and a refused call flashes
     /// the target's taskbar button, which can bring up the hidden Windows taskbar).
     pub plain: bool,
-    /// The steps beyond the plain call are allowed: the input that entitles us is still the last one (docs 2.5).
+    /// The steps beyond the plain call are allowed: the input that entitles us is still the last one (docs 2.5). Without
+    /// it a minimised target is only shown without activation (`SW_SHOWNOACTIVATE`), not restored with `SW_RESTORE`.
     pub entitled: bool,
     /// When every step failed, put the window on top of the z-order without activation.
     pub z_order: bool,
@@ -121,6 +139,8 @@ pub enum Joined {
 pub enum Skip {
     /// The foreground window's thread does not answer: joining it would stall ours.
     FrontHung,
+    /// The foreground window does not answer a message in time (asked on a thread that must not wait).
+    FrontSilent,
     /// The target's thread does not answer.
     TargetHung,
     /// No thread to join (none in front, and the target is on ours).
@@ -132,6 +152,8 @@ pub enum Skip {
 pub enum Step {
     Restore {
         queued: bool,
+        /// `SW_RESTORE` (entitled) rather than `SW_SHOWNOACTIVATE`.
+        activate: bool,
     },
     /// `None`: it took the foreground; else the last error.
     Plain {
@@ -146,7 +168,11 @@ pub enum Step {
         outcome: Joined,
         detach_failed: bool,
     },
+    /// A held Shift, Ctrl or Win: no keys, so no shortcut is made with the user's.
+    KeysHeld(Held),
     Inject {
+        /// Alt was already held: only the unassigned key was tapped.
+        alt_held: bool,
         sent: bool,
         taken: bool,
     },
@@ -158,9 +184,12 @@ pub enum Step {
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Step::Restore { queued } => {
-                write!(f, "restore {}", if *queued { "queued" } else { "refused" })
-            }
+            Step::Restore { queued, activate } => write!(
+                f,
+                "restore{} {}",
+                if *activate { "" } else { " without activation" },
+                if *queued { "queued" } else { "refused" }
+            ),
             Step::Plain { error: None } => f.write_str("plain ok"),
             Step::Plain { error: Some(e) } => write!(f, "plain refused (error {e})"),
             Step::NotEntitled => f.write_str("other input since: nothing beyond the plain call"),
@@ -169,6 +198,7 @@ impl fmt::Display for Step {
                 "no attach: {}",
                 match why {
                     Skip::FrontHung => "front thread hung",
+                    Skip::FrontSilent => "front window does not answer",
                     Skip::TargetHung => "target hung",
                     Skip::NoThread => "no thread to join",
                 }
@@ -195,9 +225,15 @@ impl fmt::Display for Step {
                 };
                 write!(f, "attach {what} thread {thread}: {result}{left}")
             }
-            Step::Inject { sent, taken } => write!(
+            Step::KeysHeld(held) => write!(f, "no keys: {held} held"),
+            Step::Inject {
+                alt_held,
+                sent,
+                taken,
+            } => write!(
                 f,
-                "inject Alt+Ctrl: {}, plain {}",
+                "inject {}: {}, plain {}",
+                if *alt_held { "key tap" } else { "Alt tap" },
                 if *sent { "sent" } else { "not sent" },
                 if *taken { "taken" } else { "refused" }
             ),
@@ -282,10 +318,10 @@ impl<'a, O: Os> Attached<'a, O> {
         }
     }
 
-    /// Detaches; whether Windows took it.
+    /// Detaches, once more when Windows refused the first time; whether it took one.
     fn leave(mut self) -> bool {
         self.left = true;
-        self.os.detach(self.other)
+        self.os.detach(self.other) || self.os.detach(self.other)
     }
 }
 
@@ -297,17 +333,17 @@ impl<O: Os> Drop for Attached<'_, O> {
     }
 }
 
+/// One window of the join choice: `(thread, hung, belongs to this process)`.
+pub type Party = (u32, bool, bool);
+
 /// The thread step 2 joins, or why none. Pure. A hung thread is never joined (the call would wait on it). With another
-/// program in front its thread is joined, a game's included; with none (or our own window) in front, the target's.
-pub fn join_choice(
-    ours: u32,
-    front: (u32, bool),
-    target: (u32, bool),
-) -> Result<(Join, u32), Skip> {
+/// program in front its thread is joined, a game's included; with none (or a window of this process, whatever thread it
+/// is on: the UI thread is not the one that runs a queued ladder) in front, the target's.
+pub fn join_choice(ours: u32, front: Party, target: Party) -> Result<(Join, u32), Skip> {
     if target.1 {
         return Err(Skip::TargetHung);
     }
-    if front.0 != 0 && front.0 != ours {
+    if front.0 != 0 && front.0 != ours && !front.2 {
         return if front.1 {
             Err(Skip::FrontHung)
         } else {
@@ -325,8 +361,16 @@ pub fn join_choice(
 fn attach_step<O: Os>(os: &mut O, req: &Req, r: &mut Report) -> bool {
     let front = os.foreground();
     let ours = os.current_thread();
-    let front_info = (os.thread_of(front), front != 0 && os.hung(front));
-    let target_info = (os.thread_of(req.foreground_to), os.hung(req.foreground_to));
+    let front_info = (
+        os.thread_of(front),
+        front != 0 && os.hung(front),
+        front != 0 && os.own(front),
+    );
+    let target_info = (
+        os.thread_of(req.foreground_to),
+        os.hung(req.foreground_to),
+        false,
+    );
     let (join, thread) = match join_choice(ours, front_info, target_info) {
         Ok(choice) => choice,
         Err(why) => {
@@ -334,6 +378,12 @@ fn attach_step<O: Os>(os: &mut O, req: &Req, r: &mut Report) -> bool {
             return false;
         }
     };
+    // On the UI thread (no waits) a front window stuck in a call that is not flagged hung yet would stall the attach: the
+    // keys go instead.
+    if join == Join::Front && req.waits == 0 && !os.responds(front) {
+        r.steps.push(Step::NoJoin(Skip::FrontSilent));
+        return false;
+    }
     let to = req.foreground_to;
     let (mut outcome, detach_failed) = match Attached::new(os, thread) {
         Err(_) => (Joined::NotAttached, false),
@@ -356,23 +406,57 @@ fn attach_step<O: Os>(os: &mut O, req: &Req, r: &mut Report) -> bool {
     outcome == Joined::Taken
 }
 
-/// Step 3: the key sequence, then the plain call. Whether it took the foreground.
+/// Step 3: the key sequence, then the plain call. Whether it took the foreground. With a Shift, Ctrl or Win held down
+/// no key is sent (it would make a shortcut with the user's), and the step ends there; with Alt held the Alt events are
+/// left out.
 fn inject_step<O: Os>(os: &mut O, req: &Req, r: &mut Report) -> bool {
-    let sent = os.inject();
+    let held = os.modifiers();
+    if held.blocks_keys() {
+        r.steps.push(Step::KeysHeld(held));
+        return false;
+    }
+    let sent = os.inject(held.alt);
     let mut taken = os.set_foreground(req.foreground_to).is_ok();
     taken = taken || settle(os, req.foreground_to, req.waits);
-    r.steps.push(Step::Inject { sent, taken });
+    r.steps.push(Step::Inject {
+        alt_held: held.alt,
+        sent,
+        taken,
+    });
     taken
 }
 
+/// The last resort: the window (and its dialog) on top of the z-order, without activation. A target that is still
+/// minimised with no restore queued before (the user minimised it meanwhile) is shown without activation too; never a
+/// second `SW_RESTORE` after a queued one, which would un-maximise the window it has just restored.
+fn raise_step<O: Os>(os: &mut O, req: &Req, r: &mut Report) {
+    let restored = r
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::Restore { queued: true, .. }));
+    let mut queued = os.raise_top(req.hwnd);
+    if req.foreground_to != req.hwnd {
+        queued &= os.raise_top(req.foreground_to);
+    }
+    if !restored && os.minimized(req.hwnd) {
+        queued &= os.restore(req.hwnd, false);
+    }
+    r.steps.push(Step::Raise { queued });
+}
+
 /// The restore and the plain call. The report's way is [`Way::Plain`] when that was enough, else [`Way::Failed`] for
-/// [`finish`] to go on from. No pause and one check: callable from a thread that must not wait.
+/// [`finish`] to go on from. No pause and one check: callable from a thread that must not wait. The restore activates
+/// (`SW_RESTORE`) only for an entitled activation: a refused activation flashes the taskbar button, which can bring up
+/// the hidden Windows taskbar, so otherwise the window is shown without activation.
 pub fn first<O: Os>(os: &mut O, req: &Req) -> Report {
     let front = os.foreground();
     let mut r = Report::new(os.describe(front));
     if os.minimized(req.hwnd) {
-        let queued = os.restore(req.hwnd);
-        r.steps.push(Step::Restore { queued });
+        let queued = os.restore(req.hwnd, req.entitled);
+        r.steps.push(Step::Restore {
+            queued,
+            activate: req.entitled,
+        });
     }
     if req.plain {
         let set = os.set_foreground(req.foreground_to);
@@ -415,11 +499,7 @@ pub fn finish<O: Os>(os: &mut O, req: &Req, mut r: Report) -> Report {
         return r.close(os, Way::Injected);
     }
     if req.z_order {
-        let mut queued = os.raise_top(req.hwnd);
-        if req.foreground_to != req.hwnd {
-            queued &= os.raise_top(req.foreground_to);
-        }
-        r.steps.push(Step::Raise { queued });
+        raise_step(os, req, &mut r);
         return r.close(os, Way::Raised);
     }
     r.close(os, Way::Failed)

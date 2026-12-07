@@ -390,7 +390,7 @@ fn the_admin_windows_row_is_a_toggle_that_says_why_and_what_the_helper_does() {
         "administrator",
         "approval",
         "only brings those windows to the front",
-        "a short Alt and Ctrl key tap",
+        "a short Alt key tap",
         "minimises and restores them",
         "ends when dbb ends",
     ] {

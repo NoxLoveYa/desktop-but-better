@@ -415,7 +415,7 @@ fn on_key(lparam: LPARAM) -> bool {
     };
     let mut machine = MACHINE.get();
     let key = Key {
-        injected: is_own_key(flags, kb.dwExtraInfo, dbb_activate::injecting()),
+        injected: is_own_key(flags, kb.dwExtraInfo),
         ..key_of(kb.vkCode, flags, kb.time, mods)
     };
     let verdict = machine.step(key, ui_state());

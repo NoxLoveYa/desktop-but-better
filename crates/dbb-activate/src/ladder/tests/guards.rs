@@ -93,8 +93,11 @@ fn a_detach_is_made_even_when_a_call_panics_between() {
         fn minimized(&mut self, w: Hwnd) -> bool {
             self.0.minimized(w)
         }
-        fn restore(&mut self, w: Hwnd) -> bool {
-            self.0.restore(w)
+        fn own(&mut self, w: Hwnd) -> bool {
+            self.0.own(w)
+        }
+        fn restore(&mut self, w: Hwnd, activate: bool) -> bool {
+            self.0.restore(w, activate)
         }
         fn set_foreground(&mut self, w: Hwnd) -> Result<(), u32> {
             if self.0.attached.is_empty() {
@@ -112,8 +115,8 @@ fn a_detach_is_made_even_when_a_call_panics_between() {
         fn to_top(&mut self, w: Hwnd) {
             self.0.to_top(w)
         }
-        fn inject(&mut self) -> bool {
-            self.0.inject()
+        fn inject(&mut self, alt_held: bool) -> bool {
+            self.0.inject(alt_held)
         }
         fn raise_top(&mut self, w: Hwnd) -> bool {
             self.0.raise_top(w)
@@ -204,24 +207,194 @@ fn the_two_halves_make_the_whole() {
 #[test]
 fn join_choice_follows_who_is_in_front() {
     // Another program in front, a game included: its thread.
-    assert_eq!(join_choice(3, (7, false), (9, false)), Ok((Join::Front, 7)));
+    assert_eq!(
+        join_choice(3, (7, false, false), (9, false, false)),
+        Ok((Join::Front, 7))
+    );
     // The target's own thread in front: one join covers both.
-    assert_eq!(join_choice(3, (9, false), (9, false)), Ok((Join::Front, 9)));
+    assert_eq!(
+        join_choice(3, (9, false, false), (9, false, false)),
+        Ok((Join::Front, 9))
+    );
     // Nobody, or ourselves: the target's.
     assert_eq!(
-        join_choice(3, (0, false), (9, false)),
+        join_choice(3, (0, false, false), (9, false, false)),
         Ok((Join::Target, 9))
     );
     assert_eq!(
-        join_choice(3, (3, false), (9, false)),
+        join_choice(3, (3, false, false), (9, false, false)),
+        Ok((Join::Target, 9))
+    );
+    // A window of this process in front, on another thread than the one that runs the ladder (the UI thread's overlay,
+    // seen from the ladder's own thread): not another program.
+    assert_eq!(
+        join_choice(3, (5, false, true), (9, false, false)),
         Ok((Join::Target, 9))
     );
     // Nothing to join.
-    assert_eq!(join_choice(3, (3, false), (3, false)), Err(Skip::NoThread));
-    assert_eq!(join_choice(3, (0, false), (0, false)), Err(Skip::NoThread));
+    assert_eq!(
+        join_choice(3, (3, false, false), (3, false, false)),
+        Err(Skip::NoThread)
+    );
+    assert_eq!(
+        join_choice(3, (0, false, false), (0, false, false)),
+        Err(Skip::NoThread)
+    );
     // Hung threads.
-    assert_eq!(join_choice(3, (7, true), (9, false)), Err(Skip::FrontHung));
-    assert_eq!(join_choice(3, (7, false), (9, true)), Err(Skip::TargetHung));
+    assert_eq!(
+        join_choice(3, (7, true, false), (9, false, false)),
+        Err(Skip::FrontHung)
+    );
+    assert_eq!(
+        join_choice(3, (7, false, false), (9, true, false)),
+        Err(Skip::TargetHung)
+    );
+}
+
+#[test]
+fn a_window_of_our_own_process_in_front_is_not_joined_from_another_thread() {
+    let mut os = Fake::new();
+    os.own_front = true;
+    os.attach_works = true;
+    os.attached_takes = true;
+    let done = run(&mut os, &req());
+    assert_eq!(done.way, Way::AttachedTarget);
+    assert!(os.calls.contains(&format!("attach {TARGET_THREAD}")));
+    assert!(!os.calls.contains(&format!("attach {FRONT_THREAD}")));
+}
+
+#[test]
+fn a_front_window_that_does_not_answer_is_not_joined_on_a_thread_that_must_not_wait() {
+    let mut os = Fake::new();
+    os.front_silent = true;
+    os.attach_works = true;
+    os.attached_takes = true;
+    os.inject_takes = true;
+    let mut r = req();
+    r.waits = 0;
+    let done = run(&mut os, &r);
+    assert_eq!(done.steps[1], Step::NoJoin(Skip::FrontSilent));
+    assert_eq!(os.attach_calls, 0, "never joined: {:?}", os.calls);
+    assert_eq!(done.way, Way::Injected, "the keys go instead");
+    assert_eq!(
+        os.calls,
+        ["set_foreground", "probe", "inject", "set_foreground"]
+    );
+}
+
+#[test]
+fn the_front_window_is_probed_only_before_a_front_join_on_the_ui_path() {
+    // A thread that may wait does not probe: the attach itself can wait.
+    let mut os = Fake::new();
+    os.front_silent = true;
+    os.attach_works = true;
+    os.attached_takes = true;
+    let done = run(&mut os, &req());
+    assert_eq!(done.way, Way::Attached);
+    assert!(!os.calls.contains(&"probe".to_string()));
+    // The UI path joins a front window that answers.
+    let mut os = Fake::new();
+    os.attach_works = true;
+    os.attached_takes = true;
+    let mut r = req();
+    r.waits = 0;
+    assert_eq!(run(&mut os, &r).way, Way::Attached);
+    assert_eq!(os.calls[1], "probe", "before the attach: {:?}", os.calls);
+    // No other program in front: the target's thread is joined, nothing is probed.
+    let mut os = Fake::new();
+    os.front_thread = 0;
+    os.front_silent = true;
+    os.attach_works = true;
+    os.attached_takes = true;
+    assert_eq!(run(&mut os, &r).way, Way::AttachedTarget);
+    assert!(!os.calls.contains(&"probe".to_string()));
+}
+
+#[test]
+fn a_refused_detach_is_tried_once_more() {
+    for (fails, calls, failed) in [(0, 1, false), (1, 2, false), (2, 2, true)] {
+        let mut os = Fake::new();
+        os.attach_works = true;
+        os.attached_takes = true;
+        os.detach_fails = fails;
+        let done = run(&mut os, &req());
+        assert_eq!(os.detach_calls, calls, "{fails} refusals");
+        assert_eq!(
+            done.steps[1],
+            Step::Join {
+                join: Join::Front,
+                thread: FRONT_THREAD,
+                outcome: Joined::Taken,
+                detach_failed: failed,
+            },
+            "{fails} refusals"
+        );
+    }
+}
+
+#[test]
+fn a_held_shift_ctrl_or_win_stops_the_keys_and_the_reason_is_logged() {
+    for held in [
+        Held {
+            shift: true,
+            ..Held::default()
+        },
+        Held {
+            ctrl: true,
+            ..Held::default()
+        },
+        Held {
+            win: true,
+            alt: true,
+            ..Held::default()
+        },
+    ] {
+        let mut os = Fake::new();
+        os.held = held;
+        os.inject_takes = true;
+        let done = run(&mut os, &req());
+        assert!(
+            !os.calls.iter().any(|c| c.starts_with("inject")),
+            "{held:?}"
+        );
+        assert!(done.steps.contains(&Step::KeysHeld(held)), "{held:?}");
+        assert_eq!(done.way, Way::Raised, "straight on to the last resort");
+    }
+    assert_eq!(
+        Step::KeysHeld(Held {
+            shift: true,
+            alt: true,
+            ..Held::default()
+        })
+        .to_string(),
+        "no keys: Shift+Alt held"
+    );
+}
+
+#[test]
+fn with_alt_already_held_only_the_key_tap_is_sent() {
+    let mut os = Fake::new();
+    os.held = Held {
+        alt: true,
+        ..Held::default()
+    };
+    os.inject_takes = true;
+    let done = run(&mut os, &req());
+    assert_eq!(done.way, Way::Injected);
+    assert!(os.calls.contains(&"inject alt_held".to_string()));
+    assert_eq!(
+        done.steps.last(),
+        Some(&Step::Inject {
+            alt_held: true,
+            sent: true,
+            taken: true
+        })
+    );
+    // Nothing held: the whole sequence.
+    let mut os = Fake::new();
+    os.inject_takes = true;
+    run(&mut os, &req());
+    assert!(os.calls.contains(&"inject".to_string()));
 }
 
 #[test]
@@ -231,7 +404,10 @@ fn the_report_names_every_step_in_order() {
         before: "0x10 pid 4 (other)".into(),
         after: "0x30 pid 8 (other)".into(),
         steps: vec![
-            Step::Restore { queued: true },
+            Step::Restore {
+                queued: true,
+                activate: true,
+            },
             Step::Plain { error: Some(0) },
             Step::Join {
                 join: Join::Front,
@@ -240,6 +416,7 @@ fn the_report_names_every_step_in_order() {
                 detach_failed: true,
             },
             Step::Inject {
+                alt_held: false,
                 sent: true,
                 taken: true,
             },
@@ -248,10 +425,29 @@ fn the_report_names_every_step_in_order() {
     assert_eq!(
         r.describe(),
         "front before 0x10 pid 4 (other); restore queued; plain refused (error 0); \
-         attach front thread 7: refused (error 5) (detach failed); inject Alt+Ctrl: sent, plain taken; \
+         attach front thread 7: refused (error 5) (detach failed); inject Alt tap: sent, plain taken; \
          front after 0x30 pid 8 (other)"
     );
     let skipped = [
+        (
+            Step::Restore {
+                queued: false,
+                activate: false,
+            },
+            "restore without activation refused",
+        ),
+        (
+            Step::NoJoin(Skip::FrontSilent),
+            "no attach: front window does not answer",
+        ),
+        (
+            Step::Inject {
+                alt_held: true,
+                sent: false,
+                taken: false,
+            },
+            "inject key tap: not sent, plain refused",
+        ),
         (
             Step::NoJoin(Skip::FrontHung),
             "no attach: front thread hung",
