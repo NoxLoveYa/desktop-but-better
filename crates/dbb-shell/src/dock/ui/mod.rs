@@ -191,6 +191,9 @@ struct View {
     ah: Option<Machine>,
     /// How far down the dock is for the hiding (1 hidden, 0 shown); the slide between monitors has its own `slide_f`.
     hide_f: f32,
+    /// Where the cursor was (screen pixels) when the slide to hidden started: a move of the input window to this very
+    /// point while it hides is the system's (the window moved under a cursor at rest), not the user's.
+    hide_cursor: Option<(i32, i32)>,
     /// The 1 px window that reveals the dock; exists whenever `ah` does.
     trigger: Option<Trigger>,
     /// The cursor is on the trigger window.

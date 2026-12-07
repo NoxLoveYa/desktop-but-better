@@ -10,6 +10,7 @@ use crate::bar::Rect;
 use crate::dock::autohide::{self, notes, Machine, Phase};
 use crate::dock::dodge;
 use crate::dock::input::{Kind, Mouse};
+use crate::dock::layout;
 use crate::dock::trigger::Trigger;
 
 impl View {
@@ -171,6 +172,12 @@ impl View {
         self.leave_at = self.leave_after(out.timer);
         if let Some(to) = out.slide {
             self.slide_changed = true;
+            // Where the cursor rests as the hide starts: see `View::is_echo`.
+            self.hide_cursor = if to == autohide::HIDDEN {
+                dbb_win::input::cursor_pos()
+            } else {
+                None
+            };
             if let Some(m) = &self.ah {
                 notes::moving(&bar.device, to == autohide::SHOWN, m);
             }
@@ -209,8 +216,16 @@ impl View {
 
     /// The cursor is known to be on the settled dock, but the dock's window never saw it move there (the enter was
     /// faked by [`View::sync_cursor`]): the leave is tracked from here, or the dock would never hear the cursor go.
+    /// Only when the input window is what the system finds under the cursor: tracked from anywhere else (the gap rows
+    /// are the trigger's, the margin of the glass is click-through) the leave would be posted at once, and the dock
+    /// would drop its hover under a cursor that did not move. The next move of the window arms it by itself.
     fn arm_leave_if_inside(&self, bar: &mut BarWindow) {
-        if self.needs_leave_tracking() {
+        if !self.needs_leave_tracking() {
+            return;
+        }
+        let under = dbb_win::input::cursor_pos()
+            .and_then(|(x, y)| dbb_win::window::window_from_point(x, y));
+        if under.is_some_and(|h| h as u32 == self.input_hwnd) {
             bar.glass().arm_leave();
         }
     }
@@ -237,7 +252,14 @@ impl View {
         }
         let Some(g) = self.geom else { return false };
         let (x, y) = (sx - window.left, sy - window.top);
-        let (l, t, r, b) = self.hover_bounds.unwrap_or_else(|| {
+        // The icons grow with the rise (`magnify::reveal_strength`): while it goes on, the rectangle is the eased one
+        // of the frame on the screen, not the one the hover aims at.
+        let rising = self.ah.is_some_and(|m| m.phase() == Phase::Revealing);
+        let hover = match self.hover_bounds {
+            Some(_) if rising => Some(layout::hover_bounds(&self.frame)),
+            b => b,
+        };
+        let (l, t, r, b) = hover.unwrap_or_else(|| {
             let p = crate::dock::piece(&g.metrics).rect;
             (p.left, p.top, p.right, p.bottom)
         });
@@ -249,7 +271,8 @@ impl View {
     ///
     /// A dock that is on its way down only ever hears leaves: the glass slides over a cursor that does not move, and an
     /// enter then would turn the hide into a reveal, the glass would rise past the cursor, hear the leave, and go down
-    /// again, for as long as the cursor stays. A real move over the glass still brings it back (the input window gets it).
+    /// again, for as long as the cursor stays. The input window's own move messages are held to the same rule
+    /// ([`View::is_echo`]); a move to another point still brings the dock back.
     pub(super) fn cursor_event(&self, window: Rect, cursor: (i32, i32)) -> Option<Mouse> {
         let on = self.input_holds(window, cursor.0, cursor.1);
         if on == self.state.inside {
@@ -288,12 +311,31 @@ impl View {
         }
     }
 
+    /// The move `m` of the dock's input window (`window`: its screen rectangle now) is the system's echo of the window
+    /// sliding down under a cursor at rest: the dock is hiding and the point is where the cursor was when the hide
+    /// started. Windows posts it for every `SetWindowPos` of the slide; heard as a real move it would turn the hide into a
+    /// reveal (the cursor rests in the gap between the glass and the band, when `reveal_zone_px` is under the scaled
+    /// `bottom_gap`). A move to another point is the user's.
+    pub(super) fn is_echo(&self, window: Rect, m: Mouse) -> bool {
+        m.kind == Kind::Move
+            && self.ah.is_some_and(|a| a.phase() == Phase::Hiding)
+            && self.hide_cursor == Some((window.left + m.x as i32, window.top + m.y as i32))
+    }
+
     /// A button message of the trigger window (`trigger`: its rectangle; `m` in its pixels): what the dock must hear of it,
-    /// in the dock's window pixels, when it landed on the dock (a click on a magnified icon during the reveal, or on the
-    /// margin the band keeps beside the glass), else `None` (the click was meant for the band: it is eaten as before).
+    /// in the dock's window pixels, else `None` (the click was meant for the band: it is eaten as before). A press is the
+    /// dock's when it landed on what takes its input (a click on a magnified icon during the reveal); a release only when
+    /// the dock holds the matching press (`State::holds`), wherever it lands, so a press that ended in the gap is
+    /// settled, and a release without one (the press was the band's) opens no menu.
     pub(super) fn route_click(&self, window: Rect, trigger: Rect, m: Mouse) -> Option<Mouse> {
         let (sx, sy) = (trigger.left + m.x as i32, trigger.top + m.y as i32);
-        (!self.is_hidden() && self.input_holds(window, sx, sy)).then(|| Mouse {
+        let release = matches!(m.kind, Kind::LeftUp | Kind::MiddleUp | Kind::RightUp);
+        let wanted = if release {
+            self.state.holds(m.kind)
+        } else {
+            self.input_holds(window, sx, sy)
+        };
+        (!self.is_hidden() && wanted).then(|| Mouse {
             x: (sx - window.left) as f32,
             y: (sy - window.top) as f32,
             ..m

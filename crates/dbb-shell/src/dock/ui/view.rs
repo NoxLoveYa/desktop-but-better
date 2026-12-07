@@ -83,6 +83,7 @@ impl View {
             dev_label: None,
             ah: None,
             hide_f: 0.0,
+            hide_cursor: None,
             trigger: None,
             trigger_over: false,
             menu_held: false,

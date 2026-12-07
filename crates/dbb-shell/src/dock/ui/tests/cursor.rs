@@ -257,12 +257,21 @@ fn a_click_on_a_magnified_icon_in_the_margin_reaches_the_dock_while_it_is_hovere
     };
     assert_eq!(at(&v), None);
     // Hovered: the raised and grown icons are in the input region, and the click is theirs.
-    v.hover_bounds = Some((
+    let b = (
         p.left - 40,
         p.top - 40,
         p.right + 40,
         window_of(&v).height(),
-    ));
+    );
+    v.hover_bounds = Some(b);
+    // While it rises the icons are as grown as the frame on the screen says, not as the hover aims: still not theirs.
+    assert_eq!(at(&v), None);
+    v.frame.glass = dbb_glass::RectF {
+        x: b.0 as f32,
+        y: b.1 as f32,
+        w: (b.2 - b.0) as f32,
+        h: (b.3 - b.1) as f32,
+    };
     v.hide_f = 0.0;
     let w = window_of(&v);
     let m = at(&v).expect("a grown icon");

@@ -333,11 +333,16 @@ impl DockUi {
         };
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
-            if v.input_hwnd == window {
+            if v.input_hwnd == window && !v.is_echo(b.glass().rect(), m) {
                 v.on_mouse(sh, b, m);
             }
         });
-        // The drop of a drag changed the items (and `dock.pinned`): the other docks follow.
+        self.after_mouse(bars);
+    }
+
+    /// What follows a mouse message the docks took: the drop of a drag changed the items (and `dock.pinned`), so the other
+    /// docks follow; the hover preview and the leave timer are brought up to date.
+    pub(super) fn after_mouse(&mut self, bars: &mut [BarWindow]) {
         if std::mem::take(&mut self.shared.reordered) {
             self.sync_views(bars);
         }

@@ -87,9 +87,9 @@ impl DockUi {
     }
 
     /// A mouse button went down or up on a trigger window (`window`, `msg`: `glass_window::unpack_input` of the message's
-    /// `wParam`; `lparam` as [`input::decode`] reads it, in the trigger's pixels). The band takes the click, but a click
-    /// that landed on the dock (a magnified icon during the 200 ms reveal, the margins and the gap rows) is the dock's:
-    /// it hears it as if its own window had. Nothing is activated.
+    /// `wParam`; `lparam` as [`input::decode`] reads it, in the trigger's pixels). The band takes the click, but a press
+    /// that landed on the dock (a magnified icon during the 200 ms reveal or while hovered) and the release of a press the
+    /// dock holds are the dock's: it hears them as if its own window had (`View::route_click`). Nothing is activated.
     pub(super) fn on_trigger_button(
         &mut self,
         bars: &mut [BarWindow],
@@ -112,11 +112,7 @@ impl DockUi {
                 v.on_mouse(sh, b, routed);
             }
         });
-        if std::mem::take(&mut self.shared.reordered) {
-            self.sync_views(bars);
-        }
-        self.run_preview(bars);
-        self.sync_timer();
+        self.after_mouse(bars);
     }
 
     /// Start (or search) is open on the monitor `device` (`None`: it is not open). The auto-hiding dock on that monitor

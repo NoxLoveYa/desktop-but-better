@@ -281,8 +281,11 @@ Only one autohide app bar per edge.
   there. The gap rows under the glass and the 16 px margins stay the trigger's **while the dock is shown too**, so the
   cursor just under the dock still holds it up; they also lie under the grown icons of a magnified dock, so the trigger
   posts its button presses and releases (`wm::TRIGGER_BUTTON`) and the dock takes the ones that land on what takes its
-  input (`View::route_click`, via `input_holds`): a click on a magnified icon works during the 200 ms reveal and after.
-  A click that lands elsewhere in the band is eaten, as the band always did. The trigger never activates. The band
+  input (`View::route_click`, via `input_holds`): a click on a magnified icon works during the 200 ms reveal (the
+  eased rectangle of the frame on the screen) and while the dock is hovered (the raised icons are in its input region).
+  A button release is the dock's only when the dock holds the matching press (`State::holds`; a press that began on the
+  dock and ends in the gap rows is settled, a release whose press was the band's opens no menu). A click that lands
+  elsewhere in the band, the margins beside the glass included, is eaten, as the band always did. The trigger never activates. The band
   follows the dock's width, monitor and DPI with the layout (`View::sync_trigger`, which raises it over the topmost
   windows) and changes shape with the phase (`reshape_trigger`, `SWP_NOZORDER`: no raise per slide); `check_trigger`
   raises it when a hidden dock's trigger is covered. A topmost window that sits on the same edge, the touch keyboard
@@ -298,9 +301,14 @@ Only one autohide app bar per edge.
   over a monitor stacked there; the input region is cut to the monitor like the visible window's clip). **While the dock
   hides it only hears leaves**: an enter from the glass sliding down over a cursor at rest would turn the hide into a
   reveal and the glass would rise, pass the cursor, and go down again, for as long as the cursor stays (a lower
-  monitor, or `reveal_zone_px` under the scaled `bottom_gap`). A real move over the glass still brings it back. When the
+  monitor, or `reveal_zone_px` under the scaled `bottom_gap`). The same holds for the system's own echo: every
+  `SetWindowPos` of the slide makes Windows post a move to the window under a cursor at rest, and the input window
+  forwards it; the dock remembers where the cursor was when the hide began (`View::hide_cursor`) and drops a forwarded
+  move to exactly that point while it hides (`View::is_echo`). A move to another point still brings it back. When the
   dock settles shown with the hover on, the input window's `TME_LEAVE` is armed (`GlassWindow::arm_leave`), because
-  that window never saw the cursor move.
+  that window never saw the cursor move, but only when `WindowFromPoint` finds that input window under the cursor:
+  armed from anywhere else (the gap rows, the click-through margin) Windows posts the leave at once, and the next move
+  of the cursor arms it by itself.
   When another monitor lies right under the span (`autohide::monitor_below`) the band is an edge the cursor passes
   through on its way there: the reveal then waits for the cursor to rest `DWELL_MS` (150 ms, `TME_HOVER`,
   event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden
