@@ -1,8 +1,8 @@
 //! The "Animation frame rate" card of Appearance > Motion (`motion.fps_ratio`): one slider per connected monitor, set as a
 //! share of that monitor's refresh rate. Pure: the monitor list comes from `displays.rs`, the card is drawn by
-//! `ui/widgets/monitors.rs`.
+//! `ui/widgets/frame_rate.rs`.
 
-use dbb_config::{range, target_fps, FpsRatio};
+use dbb_config::{range, refresh_or_assumed, target_fps, FpsRatio};
 
 /// One connected monitor, as the card lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,14 +74,14 @@ pub fn ratio_of_percent(percent: f64) -> f32 {
     (percent / 100.0) as f32
 }
 
-/// The value next to the slider: `50 % · 140 fps of 279 Hz`.
+/// The value next to the slider: `50 % · 140 fps of 279 Hz`. A display that does not report its rate is taken as 60 Hz,
+/// as the shell does: `50 % · 30 fps of 60 Hz (assumed)`.
 pub fn value_text(ratio: f32, refresh_hz: u32) -> String {
     let pct = percent(ratio);
-    match (target_fps(ratio, refresh_hz), refresh_hz) {
-        (_, 0) => format!("{pct} % \u{b7} refresh rate unknown"),
-        (Some(fps), hz) => format!("{pct} % \u{b7} {} fps of {hz} Hz", fps.round()),
-        (None, hz) => format!("{pct} % \u{b7} {hz} fps of {hz} Hz"),
-    }
+    let hz = refresh_or_assumed(refresh_hz);
+    let assumed = if refresh_hz == 0 { " (assumed)" } else { "" };
+    let fps = target_fps(ratio, hz).map_or(f64::from(hz), f64::round);
+    format!("{pct} % \u{b7} {fps} fps of {hz} Hz{assumed}")
 }
 
 /// `ratios` with `device` set to the slider's `percent` (the other monitors, connected or not, keep what they have).

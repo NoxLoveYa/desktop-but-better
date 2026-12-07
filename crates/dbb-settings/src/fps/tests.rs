@@ -22,9 +22,10 @@ fn the_value_text_shows_the_resulting_frames_per_second() {
     assert_eq!(value_text(1.0, 279), "100 % \u{b7} 279 fps of 279 Hz");
     assert_eq!(
         value_text(0.5, 0),
-        "50 % \u{b7} refresh rate unknown",
-        "no rate: no fps to show"
+        "50 % \u{b7} 30 fps of 60 Hz (assumed)",
+        "no rate: 60 Hz, as the shell assumes"
     );
+    assert_eq!(value_text(1.0, 0), "100 % \u{b7} 60 fps of 60 Hz (assumed)");
 }
 
 #[test]

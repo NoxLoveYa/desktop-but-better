@@ -113,7 +113,7 @@ fn the_info_for_a_source_always_has_a_refresh_rate_and_asks_the_system_for_nothi
     desc.refresh_hz = 144;
     assert_eq!(desc.info().refresh_hz, 144);
     // Never 0 (a 0 makes a compositor frame 1000 ms).
-    assert_eq!(refresh_or_default(0), DEFAULT_REFRESH_HZ);
+    assert_eq!(refresh_or_default(0), dbb_config::ASSUMED_REFRESH_HZ);
     assert_eq!(refresh_or_default(144), 144);
     // A real monitor reports its own rate once, at enumeration.
     for desc in enumerate() {

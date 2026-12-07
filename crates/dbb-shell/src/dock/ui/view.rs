@@ -390,6 +390,9 @@ impl View {
     ) {
         let running = self.animator.on_frame(frame.target);
         if !self.limit.should_draw(frame.target, frame.period, running) {
+            // Not drawn, but the animation is on: the refraction keeps deferring its backdrop frames to the next draw
+            // (below 20 fps the grace period would otherwise run out between two draws and they would present alone).
+            bar.glass().set_animating(true);
             return;
         }
         self.step_slide(sh, bar, monitors);

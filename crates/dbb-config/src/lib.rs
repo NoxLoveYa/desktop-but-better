@@ -18,7 +18,11 @@ mod store;
 
 pub use accent::AccentColor;
 pub use choices::*;
-pub use fps_ratio::{clamp_ratio, target_fps, FpsRatio};
+pub use fps_ratio::{clamp_ratio, refresh_or_assumed, target_fps, FpsRatio, ASSUMED_REFRESH_HZ};
+
+/// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys. Walks
+/// that flatten the settings into dotted leaves (`json::diff`, `preset::tree`) stop at these.
+pub(crate) const LEAF_OBJECTS: [&str; 2] = ["top_bar.tray_expanded", "motion.fps_ratio"];
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
 pub use release::{load_or_seed, release_defaults, seed_first_run, RELEASE_DEFAULTS_JSON};
 pub use store::{

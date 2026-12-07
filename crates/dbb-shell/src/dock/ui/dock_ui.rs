@@ -437,11 +437,12 @@ impl DockUi {
         each(&mut self.views, bars, |v, b| {
             if v.animator.is_animating() {
                 // Each dock's own monitor: its ratio and its refresh rate (both known at the tick, nothing is polled).
+                // A monitor that is gone (0) keeps no limit.
                 let hz = monitors
                     .iter()
                     .find(|m| m.device == b.device)
                     .map_or(0, |m| m.refresh_hz);
-                v.limit.set_fps(ratio.limit(&b.device, hz));
+                v.limit.set(ratio.get(&b.device), hz);
                 v.on_frame(sh, b, monitors, frame);
             }
         });

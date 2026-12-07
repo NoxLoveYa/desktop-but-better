@@ -35,8 +35,21 @@ pub fn clamp_ratio(ratio: f64) -> f64 {
     }
 }
 
+/// The refresh rate assumed when the system does not say (0): the shell and the settings app both use it.
+pub const ASSUMED_REFRESH_HZ: u32 = 60;
+
+/// `hz`, or [`ASSUMED_REFRESH_HZ`] when it is 0 (not known).
+pub fn refresh_or_assumed(hz: u32) -> u32 {
+    if hz == 0 {
+        ASSUMED_REFRESH_HZ
+    } else {
+        hz
+    }
+}
+
 /// The frames per second a ratio allows on a display of `refresh_hz`: `None` for no limit (ratio 1 or more, or a refresh
-/// rate that is not known).
+/// rate of 0, a monitor that is gone). A caller whose display does not report its rate passes
+/// [`refresh_or_assumed`] first, so the limit is the same everywhere.
 pub fn target_fps(ratio: f32, refresh_hz: u32) -> Option<f64> {
     (ratio < 1.0 && refresh_hz > 0).then(|| f64::from(ratio) * f64::from(refresh_hz))
 }
@@ -56,11 +69,6 @@ impl FpsRatio {
         } else {
             self.monitors.insert(device.to_string(), ratio);
         }
-    }
-
-    /// The frames per second `device` may draw on a display of `refresh_hz` (see [`target_fps`]).
-    pub fn limit(&self, device: &str, refresh_hz: u32) -> Option<f64> {
-        target_fps(self.get(device), refresh_hz)
     }
 }
 

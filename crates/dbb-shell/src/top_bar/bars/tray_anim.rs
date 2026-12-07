@@ -218,7 +218,7 @@ impl<C: ClockControl> BarMotion<C> {
 impl BarState {
     /// `motion.fps_ratio` of `device`, this bar's monitor, on the refresh rate that monitor had at the last layout.
     pub(super) fn sync_limit(&mut self, device: &str, ratio: &FpsRatio) {
-        self.limit.set_fps(ratio.limit(device, self.refresh_hz));
+        self.limit.set(ratio.get(device), self.refresh_hz);
     }
 }
 

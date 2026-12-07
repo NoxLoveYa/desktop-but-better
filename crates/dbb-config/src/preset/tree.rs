@@ -2,8 +2,7 @@
 
 use serde_json::{Map, Value};
 
-/// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys.
-const LEAF_OBJECTS: [&str; 2] = ["top_bar.tray_expanded", "motion.fps_ratio"];
+use crate::LEAF_OBJECTS;
 
 /// A walk stopped by a limit of the import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
