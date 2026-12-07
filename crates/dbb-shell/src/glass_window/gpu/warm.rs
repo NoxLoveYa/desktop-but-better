@@ -250,14 +250,15 @@ pub(super) fn begin_rebuild<T>(
         return Rebuild::Held(loss.holders);
     }
     *w = Warm::Running;
-    let tries = if loss.removed {
+    let removed = loss.expect.removed;
+    let tries = if removed {
         REBUILD_RETRIES
     } else {
         WARM_RETRIES
     };
     retries.store(tries, Ordering::SeqCst);
     replacing.store(true, Ordering::SeqCst);
-    rebuilding.store(loss.removed, Ordering::SeqCst);
+    rebuilding.store(removed, Ordering::SeqCst);
     Rebuild::Started
 }
 
@@ -285,7 +286,7 @@ pub fn rebuild_lost_device(warn: bool) -> bool {
             replace::stop_watching();
             if let Some(loss) = loss {
                 replace::begin(loss.expect);
-                if loss.removed {
+                if loss.expect.removed {
                     log::info!("GPU device lost: a new one is made on the worker thread; the bars show the DWM glass meanwhile");
                 } else {
                     // Not removed by the driver: a display that moved to another adapter, or a present that failed on a

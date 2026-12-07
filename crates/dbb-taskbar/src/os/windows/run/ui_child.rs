@@ -3,7 +3,7 @@
 use super::super::{now_ms, ui, wnd};
 use super::{stop_grace_ms, Ctx, Flow, QUIT_GRACE_MS};
 use crate::reactor::Reactor;
-use crate::supervise::{accept_bar, Action, UiMsg, MAX_CRASHES};
+use crate::supervise::{accept_bar, Action, GiveUpWhy, UiMsg, MAX_CRASHES, MAX_RESTARTS};
 
 impl Ctx {
     /// 3.2: start `dbb-shell.exe --guard <hwnd>` once the guard owns the taskbar (state file written). Without the exe
@@ -90,7 +90,7 @@ impl Ctx {
                 log::warn!("respawning the UI in {delay_ms} ms (counted as a crash: {counted})");
                 self.respawn_at = Some(now + delay_ms);
             }
-            Action::GiveUp => self.give_up(),
+            Action::GiveUp(why) => self.give_up(why),
         }
     }
 
@@ -104,12 +104,18 @@ impl Ctx {
         }
     }
 
-    /// 3.4 step 3: more than 3 abnormal exits in 5 minutes. Restore the taskbar and stay alive without UI; `dbb --quit`
-    /// ends the guard. The hook and the timers stop, so the guard idles at zero cost and never hides again.
-    fn give_up(&mut self) {
-        log::error!(
-            "the UI exited abnormally more than {MAX_CRASHES} times in 5 minutes; restoring the taskbar and staying alive without UI (dbb --quit ends the guard)"
-        );
+    /// 3.4 step 3: more than 3 abnormal exits in 5 minutes, or more than 10 restart requests in 10 minutes. Restore the
+    /// taskbar and stay alive without UI; `dbb --quit` ends the guard. The hook and the timers stop, so the guard idles at
+    /// zero cost and never hides again.
+    fn give_up(&mut self, why: GiveUpWhy) {
+        match why {
+            GiveUpWhy::Crashes => log::error!(
+                "the UI exited abnormally more than {MAX_CRASHES} times in 5 minutes; restoring the taskbar and staying alive without UI (dbb --quit ends the guard)"
+            ),
+            GiveUpWhy::Restarts => log::error!(
+                "the UI asked for a restart more than {MAX_RESTARTS} times in 10 minutes; restoring the taskbar and staying alive without UI (dbb --quit ends the guard)"
+            ),
+        }
         self.retired = true;
         self.respawn_at = None;
         self.release_hotkey();

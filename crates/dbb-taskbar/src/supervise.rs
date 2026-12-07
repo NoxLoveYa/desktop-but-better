@@ -51,8 +51,17 @@ pub const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub enum Action {
     /// Start the UI again after `delay_ms` (0: now). `counted`: the exit counted as abnormal.
     Respawn { delay_ms: u64, counted: bool },
-    /// Too many abnormal exits: restore the taskbar, stay alive without UI.
-    GiveUp,
+    /// Too many abnormal exits or restarts: restore the taskbar, stay alive without UI.
+    GiveUp(GiveUpWhy),
+}
+
+/// Which budget ran out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GiveUpWhy {
+    /// More than [`MAX_CRASHES`] abnormal exits in [`CRASH_WINDOW_MS`].
+    Crashes,
+    /// More than [`MAX_RESTARTS`] restart requests (exit code 3) in [`RESTART_WINDOW_MS`].
+    Restarts,
 }
 
 /// The respawn policy (3.4): the n-th abnormal exit in the last 5 minutes respawns after 0 s, 1 s, 5 s; the 4th gives
@@ -77,7 +86,7 @@ impl Supervisor {
                 .retain(|t| now.saturating_sub(*t) < RESTART_WINDOW_MS);
             self.restarts.push(now);
             return if self.restarts.len() > MAX_RESTARTS {
-                Action::GiveUp
+                Action::GiveUp(GiveUpWhy::Restarts)
             } else {
                 Action::Respawn {
                     delay_ms: 0,
@@ -89,7 +98,7 @@ impl Supervisor {
             .retain(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS);
         self.crashes.push(now);
         match self.crashes.len() {
-            n if n > MAX_CRASHES => Action::GiveUp,
+            n if n > MAX_CRASHES => Action::GiveUp(GiveUpWhy::Crashes),
             n => Action::Respawn {
                 delay_ms: RESPAWN_DELAYS_MS[n - 1],
                 counted: true,

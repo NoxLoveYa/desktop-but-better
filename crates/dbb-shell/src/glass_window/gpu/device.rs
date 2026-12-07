@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{fence, AtomicBool, Ordering},
     Arc, Mutex,
 };
 
@@ -169,24 +169,51 @@ pub(super) struct Expect {
     pub(super) removed: bool,
 }
 
+/// What DXGI lists now, for [`Expect::rejects`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Listing {
+    /// The LUIDs of the adapters DXGI lists.
+    pub(super) luids: Vec<i64>,
+    /// DXGI lists at least one hardware adapter.
+    pub(super) hardware: bool,
+    /// The adapter that drives the display now ([`dbb_win::gpu_pick::display_adapter_luid`]).
+    pub(super) display: Option<i64>,
+}
+
 impl Expect {
     /// Why a new device (on adapter `new_luid`, `new_software` when that is a software one) must not be taken, or `None`
-    /// to take it. `listed` asks whether DXGI still lists an adapter (the old one): only asked when the LUID differs.
+    /// to take it. `listing` reads DXGI; it runs at most once, and only when the answer depends on it.
+    ///
+    /// - A software adapter after a hardware one is refused while the old adapter is still listed or any hardware adapter
+    ///   is: that is D3D12's fallback for a removed device that is still referenced. When no hardware adapter is listed
+    ///   (a driver that does not come back, a remote session) it is the only device there is, and a restart would take it
+    ///   too.
+    /// - Another LUID than the removed device's is refused while DXGI still lists the old adapter, unless it is the
+    ///   adapter that drives the display now.
     pub(super) fn rejects(
         &self,
         new_luid: Option<i64>,
         new_software: bool,
-        listed: impl FnOnce(i64) -> bool,
+        listing: impl FnOnce() -> Listing,
     ) -> Option<&'static str> {
-        if new_software && !self.software {
-            return Some("a software adapter replaces a hardware one");
+        let software_after_hardware = new_software && !self.software;
+        let other_luid = match (self.removed, self.luid, new_luid) {
+            (true, Some(old), Some(new)) if old != new => Some((old, new)),
+            _ => None,
+        };
+        if !software_after_hardware && other_luid.is_none() {
+            return None;
         }
-        if let (true, Some(old), Some(new)) = (self.removed, self.luid, new_luid) {
-            if old != new && listed(old) {
-                return Some("another adapter than the lost device's, which DXGI still lists");
-            }
+        let listing = listing();
+        let old_listed = self.luid.is_some_and(|old| listing.luids.contains(&old));
+        if software_after_hardware {
+            return (old_listed || listing.hardware)
+                .then_some("a software adapter replaces a hardware one");
         }
-        None
+        let (_, new) = other_luid?;
+        (old_listed && listing.display != Some(new)).then_some(
+            "another adapter than the lost device's, which DXGI still lists and which does not drive the display",
+        )
     }
 }
 
@@ -202,7 +229,6 @@ pub(super) struct Lost {
 /// What the replacement of a lost device needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Loss {
-    pub(super) removed: bool,
     /// Everything that still holds the old device: renders (windows), handle copies of sources and the threads that end
     /// their sessions.
     pub(super) holders: usize,
@@ -216,6 +242,10 @@ pub(super) fn count_holders<T>(
     tokens: &std::sync::Weak<()>,
     workers: usize,
 ) -> usize {
+    // Pairs with the fence in `replace::holder_gone`: the app sets `WAITING` (`watch_holders`), then counts; a holder
+    // decrements, then reads `WAITING`. With both fences either the count sees the decrement or the holder sees the flag
+    // (a store followed by a load on another variable is not ordered by acquire/release alone).
+    fence(Ordering::SeqCst);
     let renders = old.strong_count();
     renders
         + tokens
@@ -227,7 +257,6 @@ pub(super) fn count_holders<T>(
 impl Lost {
     fn loss(&self) -> Loss {
         Loss {
-            removed: self.expect.removed,
             holders: count_holders(
                 &self.old,
                 &self.tokens,

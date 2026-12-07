@@ -603,11 +603,11 @@ fails). So the replacement waits until nothing holds the old device:
    running (`holders::running_workers`: the capture session's end drops ring textures that hold the device too). If
    something still holds it, nothing starts and the log says once per loss, at warn: `GPU device lost: N holder(s)
    (renders, device handles, source threads) still hold the old device; the new one waits for them`. Windows wait
-   (`warming()`; `acquire` returns Err without a worker). The check runs again on events, not by polling: a dropped
-   token and an ending source thread post `WM_APP_SYSTEM` (`replace::holder_gone`; armed only while a replacement waits,
-   so the normal stop of a source posts nothing, and coalesced), and a one-shot app timer (`TIMER_REPLACE_RETRY`, 200 ms)
-   is armed while a replacement waits or the popup list was in use (`popup::drop_gpu` returned false), for a holder that
-   posts nothing. Otherwise, at info: `GPU device lost: a new one is made on the worker thread; the bars show the DWM
+   (`warming()`; `acquire` returns Err without a worker). The check runs again on events: a dropped token and an
+   ending source thread post `WM_APP_SYSTEM` (`replace::holder_gone`; armed only while a replacement waits, so the
+   normal stop of a source posts nothing, and coalesced), and in any case a one-shot app timer (`TIMER_REPLACE_RETRY`,
+   200 ms) looks again: it is armed while a replacement waits or the popup list was in use (`popup::drop_gpu` returned
+   false), for a holder that posts nothing, and it ends with the wait, at the latest at the 60 s deadline (item 4). Otherwise, at info: `GPU device lost: a new one is made on the worker thread; the bars show the DWM
    glass meanwhile` (a present that failed on a device the driver did not remove logs a neutral `GPU device replaced
    (not removed by the driver)`). A source is never started on a lost device: `retry_refraction` first drops a lost
    render (`check_device`) and does nothing while a device is lost, and `start_source` refuses a lost render.
@@ -617,13 +617,17 @@ fails). So the replacement waits until nothing holds the old device:
    lost). It looks at the slot after the wait and builds nothing when the UI is already leaving. Its end posts
    `WM_APP_SYSTEM`, which redraws every bar; each makes its swap chain on the new device (`glass GPU: <adapter>`), the
    lost state ends, and refraction starts again at that pass (the retry trigger).
-   **Never the software adapter.** While a lost device is replaced the worker refuses a device that is on the software
-   adapter (`wgpu::DeviceType::Cpu`, WARP) when the old one was hardware, and (when the driver removed the old device)
-   one on another LUID than the old one's while DXGI still lists the old adapter (`device::Expect::rejects`, pure and
-   tested; the LUID is kept in the lost state). A device made on the UI thread after the warm device could not present
-   (`new_shared`) is judged the same way. The rejection is an `Err` of the warm-up, logged at warn (`GPU replacement
-   rejected: adapter "…" (LUID …): …`): the retries run, and the fourth failure restarts the UI, whose fresh process gets
-   the hardware device. An adapter switch after a display change has another LUID on purpose and is not refused for it.
+   **Never the software adapter, when hardware is there.** While a lost device is replaced the worker refuses a device
+   that is on the software adapter (`wgpu::DeviceType::Cpu`, WARP) when the old one was hardware and DXGI still lists
+   the old adapter or any hardware adapter, and (when the driver removed the old device) one on another LUID than the
+   old one's while DXGI still lists the old adapter, unless that LUID is the adapter that drives the display now
+   (`gpu_pick::display_adapter_luid`) (`device::Expect::rejects`, pure and tested; the LUID is kept in the lost state;
+   DXGI is read only when the answer needs it). When DXGI lists no hardware adapter (a driver that does not come back,
+   a remote session) the software device is the only one there is and is taken: a restart would take it too. A device
+   made on the UI thread after the warm device could not present (`new_shared`) is judged the same way. The rejection
+   is an `Err` of the warm-up, logged at warn (`GPU replacement rejected: adapter "…" (LUID …): …`): the retries run,
+   and the fourth failure restarts the UI, whose fresh process gets the hardware device. An adapter switch after a
+   display change has another LUID on purpose and is not refused for it; it has one retry.
    A failed install (the warm device cannot present and the device made on the UI thread fails too) is stored in the
    slot as a failed warm-up (`replace::fail_install`) and posts `WM_APP_SYSTEM`, so the retry or the restart applies and
    `warming()` never stays true for a worker that does not exist.

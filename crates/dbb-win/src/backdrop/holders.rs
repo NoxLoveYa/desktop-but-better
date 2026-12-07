@@ -4,8 +4,9 @@
 //! per adapter to a process; a new one falls back to the software adapter while the removed one is referenced). Two kinds
 //! of holder are out of the app's sight: the copies of [`GpuHandles`](super::share::GpuHandles) that a source's threads
 //! carry, and those threads themselves (`mirror-start`, `mirror-stop`), which end the capture session and drop the ring's
-//! textures when they finish. Both tell the app when they end, so a replacement that waits is checked again on that event
-//! and never by polling.
+//! textures when they finish. Both tell the app when they end, so a replacement that waits is checked again on that event.
+//! A holder that tells nothing (a popup list in use) is caught by the app's 200 ms one-shot timer, which runs only while
+//! a replacement waits and for at most 60 s (the warm-up's fatal deadline); there is no polling loop.
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -69,10 +70,15 @@ impl WorkerGuard {
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::AcqRel);
-        if let Some(hook) = END_HOOK.get() {
-            hook();
-        }
+        end_worker(&RUNNING, END_HOOK.get().copied());
+    }
+}
+
+/// A worker ended: the count goes down first (whoever the hook wakes must already see it gone), then the hook runs.
+fn end_worker(running: &AtomicUsize, hook: Option<fn()>) {
+    running.fetch_sub(1, Ordering::AcqRel);
+    if let Some(hook) = hook {
+        hook();
     }
 }
 

@@ -17,6 +17,10 @@ fn respawn(delay_ms: u64) -> Action {
     }
 }
 
+fn crashes_gave_up() -> Action {
+    Action::GiveUp(GiveUpWhy::Crashes)
+}
+
 #[test]
 fn a_ui_that_dies_while_it_hosts_the_tray_gets_one_broadcast() {
     let mut t = TrayHosting::default();
@@ -47,8 +51,8 @@ fn the_fourth_abnormal_exit_in_five_minutes_gives_up() {
             Action::Respawn { counted: true, .. }
         ));
     }
-    assert_eq!(s.on_exit(30_000, 1, 5_000), Action::GiveUp);
-    assert_eq!(s.on_exit(31_000, 1, 5_000), Action::GiveUp); // stays given up while the window is full
+    assert_eq!(s.on_exit(30_000, 1, 5_000), crashes_gave_up());
+    assert_eq!(s.on_exit(31_000, 1, 5_000), crashes_gave_up()); // stays given up while the window is full
 }
 
 #[test]
@@ -71,7 +75,7 @@ fn a_clock_that_stands_still_counts_every_exit() {
     assert_eq!(s.on_exit(500, 1, 0), respawn(0));
     assert_eq!(s.on_exit(500, 1, 0), respawn(1_000));
     assert_eq!(s.on_exit(500, 1, 0), respawn(5_000));
-    assert_eq!(s.on_exit(500, 1, 0), Action::GiveUp);
+    assert_eq!(s.on_exit(500, 1, 0), crashes_gave_up());
 }
 
 #[test]
@@ -107,7 +111,8 @@ fn a_ui_that_restarts_itself_in_a_loop_makes_the_guard_give_up_and_restore_the_t
     }
     assert_eq!(
         s.on_exit(MAX_RESTARTS as u64 * 1_000, EXIT_RESTART, 60_000),
-        Action::GiveUp
+        Action::GiveUp(GiveUpWhy::Restarts),
+        "the restart budget, not the crash budget"
     );
     // The crash budget is untouched: restarts are not crashes.
     assert_eq!(s.crashes_in_window(), 0);
@@ -124,7 +129,7 @@ fn a_restart_request_from_a_ui_that_just_started_counts_as_a_crash() {
     assert_eq!(s.on_exit(0, EXIT_RESTART, 10), respawn(0));
     assert_eq!(s.on_exit(1, EXIT_RESTART, 10), respawn(1_000));
     assert_eq!(s.on_exit(2, EXIT_RESTART, 10), respawn(5_000));
-    assert_eq!(s.on_exit(3, EXIT_RESTART, 10), Action::GiveUp);
+    assert_eq!(s.on_exit(3, EXIT_RESTART, 10), crashes_gave_up());
     // Exactly at the minimum uptime it is a real restart request.
     let mut s = Supervisor::new();
     assert_eq!(

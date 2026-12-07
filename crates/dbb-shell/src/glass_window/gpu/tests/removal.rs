@@ -49,7 +49,6 @@ impl State {
 
 fn lost(removed: bool, holders: usize) -> Option<Loss> {
     Some(Loss {
-        removed,
         holders,
         expect: Expect {
             removed,
@@ -262,7 +261,7 @@ fn a_removed_device_is_flagged_by_its_watch_and_replaced_only_after_the_last_hol
     assert!(render.removed(), "GetDeviceRemovedReason fails now");
 
     let loss = pending_loss().expect("the lost device is remembered");
-    assert!(loss.removed);
+    assert!(loss.expect.removed);
     assert_eq!(loss.holders, 2, "the render of a window and a handle copy");
     CURRENT.with(|c| assert!(c.borrow().is_none(), "nothing takes the lost device again"));
 

@@ -172,10 +172,17 @@ impl App {
             WarmStep::Over => {}
             WarmStep::Slow { rearm_ms } => {
                 self.warm_slow_seen = true;
-                log::warn!(
-                    "GPU warm-up still running after {} ms: waiting for it off the UI thread; the Windows taskbar stays until a bar shows",
-                    crate::glass_window::WARM_SLOW_MS
-                );
+                if crate::glass_window::waiting_for_holders() {
+                    log::warn!(
+                        "GPU device lost: still waiting after {} ms for what holds the old device to let go; the Windows taskbar stays until a bar shows",
+                        crate::glass_window::WARM_SLOW_MS
+                    );
+                } else {
+                    log::warn!(
+                        "GPU warm-up still running after {} ms: waiting for it off the UI thread; the Windows taskbar stays until a bar shows",
+                        crate::glass_window::WARM_SLOW_MS
+                    );
+                }
                 // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends (`on_system`) or fires.
                 unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, rearm_ms, None) };
             }
