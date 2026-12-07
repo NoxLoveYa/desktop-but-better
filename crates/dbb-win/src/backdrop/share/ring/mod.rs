@@ -10,7 +10,7 @@ use std::sync::{
 use windows::{
     core::{Interface, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, HANDLE, LUID},
+        Foundation::{CloseHandle, HANDLE},
         Graphics::{
             Direct3D11::{
                 ID3D11Device5, ID3D11DeviceContext4, ID3D11Fence, ID3D11Texture2D,
@@ -40,40 +40,16 @@ use crate::backdrop::{
 };
 
 mod frame;
+mod handles;
 
 pub use frame::GpuFrame;
+pub use handles::GpuHandles;
 
 /// The BGRA format of captures; the glass's backdrop texture has the same one.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 /// `GENERIC_ALL`, the access mask of a shared fence handle.
 const GENERIC_ALL: u32 = 0x1000_0000;
-
-/// The glass's wgpu device: what a source needs to import textures into it. (The glass orders the
-/// reads itself, through its own queue: [`GpuFrame::wait_for_capture`].)
-#[derive(Clone, Debug)]
-pub struct GpuHandles {
-    /// The device the glass renders on; it must be a DX12 device.
-    pub device: wgpu::Device,
-}
-
-impl GpuHandles {
-    /// wgpu's `ID3D12Device`, as a new COM reference.
-    fn d3d12_device(&self) -> Result<ID3D12Device> {
-        // SAFETY: `as_hal` hands out the live hal device behind a guard; we only clone the COM
-        // pointer out of it and do not keep the guard.
-        let hal = unsafe { self.device.as_hal::<wgpu::hal::api::Dx12>() }.ok_or(
-            BackdropError::Unsupported("the glass device is not a DX12 device"),
-        )?;
-        Ok(hal.raw_device().clone())
-    }
-
-    /// The adapter wgpu renders on: the capture device must be created on the same one.
-    pub fn adapter_luid(&self) -> Result<LUID> {
-        // SAFETY: `GetAdapterLuid` has no preconditions on a live device.
-        Ok(unsafe { self.d3d12_device()?.GetAdapterLuid() })
-    }
-}
 
 struct Slot {
     /// The writer's view of the shared memory. Kept alive for the life of the ring.

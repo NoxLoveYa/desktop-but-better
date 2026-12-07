@@ -9,7 +9,7 @@ use std::sync::{
 
 use dbb_glass::{wgpu, LayerPipelines};
 use dbb_win::{
-    backdrop::OneShot,
+    backdrop::{holders::HolderToken, OneShot},
     comp::OverlayTarget,
     gpu_watch::RemovalWatch,
     surface::{LayerDevice, PresentRequest, WindowSurface},
@@ -26,7 +26,12 @@ pub struct Shared {
     pub(super) pipelines: LayerPipelines,
     lost: Arc<AtomicBool>,
     /// The LUID of the device's adapter (`None` when it cannot be read).
-    luid: Option<i64>,
+    pub(super) luid: Option<i64>,
+    /// The device runs on a software adapter (WARP).
+    pub(super) software: bool,
+    /// One count per [`GpuHandles`](dbb_win::backdrop::GpuHandles) copy a source carries ([`Shared::token`]), plus this
+    /// one: the lost state counts the copies after the app let go of the device.
+    holders: Arc<()>,
 }
 
 /// Flags the device lost; the first call logs it and wakes the app (`WM_APP_SYSTEM`), which has every window drop its
@@ -138,9 +143,50 @@ impl Shared {
         dbb_win::gpu_watch::is_removed(&self.device.gpu.device)
     }
 
+    /// A holder of this device for a [`GpuHandles`](dbb_win::backdrop::GpuHandles) copy: counted until it is dropped, and
+    /// its drop wakes a replacement that waits for it.
+    pub(super) fn token(&self) -> HolderToken {
+        HolderToken::new(self.holders.clone(), super::replace::holder_gone)
+    }
+
     /// Removes this device the way a driver reset does (`--simulate-removal`, tests): the watch hears of it.
     pub(super) fn simulate_removal(&self) -> Result<(), String> {
         dbb_win::gpu_watch::simulate_removal(&self.device.gpu.device)
+    }
+}
+
+/// What the replacement of a lost device must look like: the adapter the old one ran on. A replacement that is not on it
+/// when the old adapter is still there, or one on the software adapter when the old one was hardware, is D3D12's
+/// fallback while the removed device is still referenced, not a recovery.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Expect {
+    /// The old device's adapter (`None` when it could not be read).
+    pub(super) luid: Option<i64>,
+    /// The old device ran on a software adapter (so a software one is no step down).
+    pub(super) software: bool,
+    /// The driver removed the old device: its adapter must come back. A display that moved to another adapter has
+    /// another LUID on purpose.
+    pub(super) removed: bool,
+}
+
+impl Expect {
+    /// Why a new device (on adapter `new_luid`, `new_software` when that is a software one) must not be taken, or `None`
+    /// to take it. `listed` asks whether DXGI still lists an adapter (the old one): only asked when the LUID differs.
+    pub(super) fn rejects(
+        &self,
+        new_luid: Option<i64>,
+        new_software: bool,
+        listed: impl FnOnce(i64) -> bool,
+    ) -> Option<&'static str> {
+        if new_software && !self.software {
+            return Some("a software adapter replaces a hardware one");
+        }
+        if let (true, Some(old), Some(new)) = (self.removed, self.luid, new_luid) {
+            if old != new && listed(old) {
+                return Some("another adapter than the lost device's, which DXGI still lists");
+            }
+        }
+        None
     }
 }
 
@@ -148,24 +194,46 @@ impl Shared {
 /// for that adapter fails while a removed one is still referenced: the replacement waits until `old` has no holder left.
 pub(super) struct Lost {
     old: Weak<Shared>,
-    /// The driver removed it (`GetDeviceRemovedReason` fails), as against a display that moved to another adapter.
-    pub(super) removed: bool,
+    /// The copies of the handles a source carries ([`Shared::token`]).
+    tokens: std::sync::Weak<()>,
+    expect: Expect,
 }
 
 /// What the replacement of a lost device needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Loss {
     pub(super) removed: bool,
-    /// Renders (windows) that still hold the old device.
+    /// Everything that still holds the old device: renders (windows), handle copies of sources and the threads that end
+    /// their sessions.
     pub(super) holders: usize,
+    pub(super) expect: Expect,
 }
 
-impl Loss {
-    /// `holders` is how many strong references `old` still has.
-    pub(super) fn of<T>(old: &Weak<T>, removed: bool) -> Self {
-        Self {
-            removed,
-            holders: old.strong_count(),
+/// How many holders the old device has: `renders` strong references to the `Shared` itself, `tokens` strong references
+/// to its token count (one of them is the `Shared`'s own while it lives), `workers` source threads running.
+pub(super) fn count_holders<T>(
+    old: &Weak<T>,
+    tokens: &std::sync::Weak<()>,
+    workers: usize,
+) -> usize {
+    let renders = old.strong_count();
+    renders
+        + tokens
+            .strong_count()
+            .saturating_sub(usize::from(renders > 0))
+        + workers
+}
+
+impl Lost {
+    fn loss(&self) -> Loss {
+        Loss {
+            removed: self.expect.removed,
+            holders: count_holders(
+                &self.old,
+                &self.tokens,
+                dbb_win::backdrop::holders::running_workers(),
+            ),
+            expect: self.expect,
         }
     }
 }
@@ -193,7 +261,12 @@ pub(super) fn retire_lost() {
         LOST.with(|l| {
             *l.borrow_mut() = Some(Lost {
                 old: Rc::downgrade(&shared),
-                removed,
+                tokens: Arc::downgrade(&shared.holders),
+                expect: Expect {
+                    luid: shared.luid,
+                    software: shared.software,
+                    removed,
+                },
             })
         });
     }
@@ -202,12 +275,13 @@ pub(super) fn retire_lost() {
 /// The lost device (if any) and who holds it, after [`retire_lost`].
 pub(super) fn pending_loss() -> Option<Loss> {
     retire_lost();
-    LOST.with(|l| l.borrow().as_ref().map(|l| Loss::of(&l.old, l.removed)))
+    LOST.with(|l| l.borrow().as_ref().map(Lost::loss))
 }
 
 /// The new device is in place: the loss is over.
 pub(super) fn recovered() {
     LOST.with(|l| l.borrow_mut().take());
+    super::replace::loss_over();
 }
 
 /// A lost device waits for its replacement (flagged, or taken out already), without a peek that changes anything.
@@ -293,13 +367,21 @@ pub(super) fn build_shared(device: LayerDevice) -> Shared {
     });
     crate::memtrace::snap("after the pipelines");
     let luid = dbb_win::gpu_pick::wgpu_luid(&device.adapter);
+    let software = is_software(&device);
     Shared {
         device,
         pipelines,
         lost,
         luid,
+        software,
+        holders: Arc::new(()),
         _removal: removal,
     }
+}
+
+/// The device's adapter is a software one (WARP).
+pub(super) fn is_software(device: &LayerDevice) -> bool {
+    device.gpu.info.device_type == wgpu::DeviceType::Cpu
 }
 
 /// The device made from the first window's visual, on the calling thread: the way after a lost device, and when the

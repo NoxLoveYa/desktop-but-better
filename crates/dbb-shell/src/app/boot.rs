@@ -180,12 +180,23 @@ impl App {
                 unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, rearm_ms, None) };
             }
             WarmStep::Fatal => {
-                log::error!(
-                    "GPU warm-up still running after {} ms: it is stuck; the UI leaves",
-                    crate::glass_window::WARM_FATAL_MS
-                );
                 crate::glass_window::abandon_warm_up();
-                self.quit(Quit::Fatal);
+                // A lost device that is not replaced in time (a holder that never lets go, a worker stuck in the
+                // driver) is the driver's trouble: the restart (exit 3) is not counted as a crash by the guard, a fatal
+                // exit would spend its budget. A first warm-up that is stuck still ends with the error exit.
+                if crate::glass_window::device_lost() || crate::glass_window::replacing() {
+                    log::error!(
+                        "GPU device lost and not replaced after {} ms: the UI restarts",
+                        crate::glass_window::WARM_FATAL_MS
+                    );
+                    self.quit(Quit::Restart);
+                } else {
+                    log::error!(
+                        "GPU warm-up still running after {} ms: it is stuck; the UI leaves",
+                        crate::glass_window::WARM_FATAL_MS
+                    );
+                    self.quit(Quit::Fatal);
+                }
             }
         }
     }

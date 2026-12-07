@@ -40,6 +40,11 @@ pub const MAX_CRASHES: usize = 3;
 pub const CRASH_WINDOW_MS: u64 = 5 * 60 * 1000;
 /// A restart request from a UI that lived shorter than this is a crash loop in disguise: it counts as a crash.
 pub const MIN_RESTART_UPTIME_MS: u64 = 1_000;
+/// More than this many restart requests (exit code 3, uncounted as crashes) inside [`RESTART_WINDOW_MS`] also make the
+/// guard give up: a UI that restarts itself in a loop (a GPU that never comes back) must not keep the user without a
+/// taskbar. Looser than the crash budget: "Restart dbb" and a driver reset are normal now and then.
+pub const MAX_RESTARTS: usize = 10;
+pub const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 /// What the guard does after the UI process exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +56,13 @@ pub enum Action {
 }
 
 /// The respawn policy (3.4): the n-th abnormal exit in the last 5 minutes respawns after 0 s, 1 s, 5 s; the 4th gives
-/// up. Exit code 3 respawns at once and is not counted. Old exits fall out of the window, so a UI that ran fine for
-/// 5 minutes starts the sequence again from 0 s.
+/// up. Exit code 3 respawns at once and is not counted as a crash, but it has a looser budget of its own
+/// ([`MAX_RESTARTS`] in [`RESTART_WINDOW_MS`]). Old exits fall out of the window, so a UI that ran fine for 5 minutes
+/// starts the sequence again from 0 s.
 #[derive(Debug, Default)]
 pub struct Supervisor {
     crashes: Vec<u64>,
+    restarts: Vec<u64>,
 }
 
 impl Supervisor {
@@ -66,9 +73,16 @@ impl Supervisor {
     /// The UI process ended at `now` with `exit_code` after running `ran_ms`.
     pub fn on_exit(&mut self, now: u64, exit_code: u32, ran_ms: u64) -> Action {
         if exit_code == EXIT_RESTART && ran_ms >= MIN_RESTART_UPTIME_MS {
-            return Action::Respawn {
-                delay_ms: 0,
-                counted: false,
+            self.restarts
+                .retain(|t| now.saturating_sub(*t) < RESTART_WINDOW_MS);
+            self.restarts.push(now);
+            return if self.restarts.len() > MAX_RESTARTS {
+                Action::GiveUp
+            } else {
+                Action::Respawn {
+                    delay_ms: 0,
+                    counted: false,
+                }
             };
         }
         self.crashes

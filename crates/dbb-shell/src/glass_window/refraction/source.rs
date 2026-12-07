@@ -171,8 +171,12 @@ impl GlassWindow {
         if self.adopt_parked(now) {
             return;
         }
-        let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref())
-        else {
+        // A render on a lost device is no place for a source either: it would hold the old device (the replacement waits
+        // for every holder) and its textures are dead.
+        let (Some(monitor), Some(render)) = (
+            self.source_monitor_for(),
+            self.render.as_ref().filter(|r| !r.is_lost()),
+        ) else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;

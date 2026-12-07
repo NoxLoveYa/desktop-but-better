@@ -90,7 +90,7 @@ impl GlassWindow {
 
     /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model. Refraction
     /// ends with it: the source's textures live on the old device, and the new render starts in option B.
-    fn check_device(&mut self) {
+    pub(super) fn check_device(&mut self) {
         if self.render.as_ref().is_some_and(Render::is_lost) {
             self.drop_lost_render();
         }

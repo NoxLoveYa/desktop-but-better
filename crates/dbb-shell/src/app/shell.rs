@@ -252,8 +252,29 @@ impl App {
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.glass().drop_gpu();
         }
-        crate::popup::drop_gpu();
+        let popups_let_go = crate::popup::drop_gpu();
         crate::glass_window::rebuild_lost_device(true);
+        // What still holds the old device (a popup list in use, a source thread that ends silently) is looked at again
+        // shortly; the ones that post a message wake the replacement sooner. The 60 s warm-up deadline bounds the wait
+        // (`on_warm_deadline`: the UI restarts).
+        if !popups_let_go || crate::glass_window::waiting_for_holders() {
+            // SAFETY: our own window and timer id; a one-shot, killed when it fires.
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_REPLACE_RETRY,
+                    crate::glass_window::REPLACE_RETRY_MS,
+                    None,
+                )
+            };
+        }
+    }
+
+    /// The retry timer of a replacement that waits for holders of the old device ([`App::replace_lost_device`]).
+    pub(super) fn on_replace_retry_timer(&mut self) {
+        // SAFETY: our own window and timer id; a one-shot.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REPLACE_RETRY) };
+        self.replace_lost_device();
     }
 
     /// A warm-up starts (or starts again): its deadlines run from now (`on_warm_deadline`).
@@ -321,9 +342,10 @@ impl App {
                 crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
         }
-        // A warm-up that started in this pass (a lost device is being replaced) has its deadlines too: a first rebuild
-        // that hangs ends the UI like a stuck first warm-up. One that ran before keeps the deadline it has.
-        if crate::glass_window::warming() && !running_before {
+        // A warm-up that started in this pass (a lost device is being replaced, or waits for its holders) has its
+        // deadlines too: a rebuild that hangs ends the UI like a stuck first warm-up. One that ran before keeps the
+        // deadline it has, and a loss arms it once, whatever the number of passes the holders letting go cause.
+        if crate::glass_window::warm_deadline_due(running_before) {
             self.arm_warm_deadline();
         }
         // The text and plate colours follow the scheme.

@@ -24,6 +24,7 @@ fn rig() -> Option<Rig> {
     };
     let handles = GpuHandles {
         device: gpu.device.clone(),
+        token: None,
     };
     let d3d = D3d::on_adapter(handles.adapter_luid().expect("luid")).expect("capture device");
     let ring = SharedRing::new(&handles, &d3d, (W, H)).expect("ring");
@@ -305,6 +306,7 @@ fn two_rings_on_one_device_do_not_wait_for_each_other_while_the_reader_holds_a_s
     let Some(rig) = rig() else { return };
     let handles = GpuHandles {
         device: rig.gpu.device.clone(),
+        token: None,
     };
     let other = SharedRing::new(&handles, &rig.d3d, (W, H)).expect("a second ring on the device");
     let (back_a, back_b) = (

@@ -216,7 +216,8 @@ pub fn set_look(look: Look) {
 /// The GPU device was lost: every popup window, open or parked, lets go of it (renders, sources) so that the new device
 /// can be made. The open popups keep their windows and draw again when the new device is there; the pool of parked
 /// windows is released (a popup that opens later makes new ones). Called from the app's `WM_APP_SYSTEM` handler.
-pub fn drop_gpu() {
+/// `false` when the list of popups was in use (their GPU side stays for now): the caller asks again shortly.
+pub fn drop_gpu() -> bool {
     let busy = HOSTS
         .try_with(|h| match h.try_borrow_mut() {
             Ok(mut hosts) => {
@@ -232,9 +233,12 @@ pub fn drop_gpu() {
         })
         .unwrap_or(false);
     if busy {
-        log::warn!("popups: the list is in use; their GPU side is dropped at the next system pass");
+        log::warn!(
+            "popups: the list is in use; their GPU side is dropped at the next replacement check"
+        );
     }
     clear_pool();
+    !busy
 }
 
 /// The GPU became ready (or the wait for it was given up): open popups that were drawn without their overlay draw it

@@ -64,8 +64,9 @@ pub use content::{QuadSpec, TextSpec};
 pub use dbb_glass::mode;
 pub use gpu::{
     abandon_warm_up, device_lost, display_changed, rebuild_lost_device, release, replacing,
-    settle_warm_failure, simulate_removal, warm_restart, warm_running, warm_step, warm_up, warming,
-    WarmFailure, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
+    settle_warm_failure, simulate_removal, waiting_for_holders, warm_deadline_due, warm_restart,
+    warm_running, warm_step, warm_up, warming, WarmFailure, WarmStep, REPLACE_RETRY_MS,
+    WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, Spec};

@@ -112,7 +112,10 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
         WM_APP_SYSTEM => with_app(tag, |a| a.on_system()),
         // A refraction source has a frame, or its capture closed.
         WM_APP_BACKDROP => with_app(tag, |a| a.on_backdrop()),
-        WM_APP_RETRY_REFRACTION => with_app(tag, |a| a.retry_refraction()),
+        WM_APP_RETRY_REFRACTION => {
+            msgs::take_retry_refraction();
+            with_app(tag, |a| a.retry_refraction())
+        }
         // The volume, mute or output devices changed (`dbb_win::audio`'s worker).
         msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
         // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
@@ -215,6 +218,9 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
         WM_TIMER if wp.0 == TIMER_WARM_DEADLINE => with_app(tag, |a| a.on_warm_deadline()),
         WM_TIMER if wp.0 == TIMER_SIM_REMOVAL => with_app(tag, |a| a.on_sim_removal_timer()),
+        WM_TIMER if wp.0 == msgs::TIMER_REPLACE_RETRY => {
+            with_app(tag, |a| a.on_replace_retry_timer())
+        }
         WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
         WM_TIMER if wp.0 == msgs::TIMER_ACTIVATE_RETRY => {
             with_app(tag, |_| crate::apps::focus::on_retry_timer())
