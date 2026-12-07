@@ -48,8 +48,10 @@ fn a_removed_device_tells_the_watch_once_with_its_reason() {
         let _ = tx.send(reason.to_owned());
     })
     .expect("watch");
+    assert!(!is_removed(&gpu.device));
     simulate_removal(&gpu.device).expect("remove");
     let reason = rx.recv_timeout(Duration::from_secs(5)).expect("told");
+    assert!(is_removed(&gpu.device));
     assert!(reason.starts_with("DXGI_ERROR_"), "{reason}");
     assert!(
         rx.recv_timeout(Duration::from_millis(300)).is_err(),

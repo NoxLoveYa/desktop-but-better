@@ -53,6 +53,7 @@ mod throttle;
 
 use geometry::{frame_delay_for, has_glass, paused, pin_size, pinned_blur};
 use hold::{Parked, Smaller};
+pub use source::rearm_removal_log;
 use throttle::{Animating, Throttle};
 
 /// The glass redraws at most this often over busy content (owner decision, `docs/live-backdrop.md`).
@@ -372,6 +373,11 @@ impl GlassWindow {
     /// One compositor frame of the monitor this window is on, plus a little: what the two modes' sprites wait for.
     pub(super) fn frame_delay(&self) -> Duration {
         frame_delay_for(self.refraction.monitor.map_or(0, |m| m.refresh_hz))
+    }
+
+    /// A source exists or is parked: either holds the GPU device it was started with.
+    pub(super) fn holds_gpu_source(&self) -> bool {
+        self.refraction.source.is_some() || self.refraction.parked.is_some()
     }
 
     /// The GPU device went away (or the render was lost): the source's textures live on it, so refraction ends here. The

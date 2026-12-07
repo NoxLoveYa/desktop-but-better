@@ -11,7 +11,10 @@ use dbb_win::{
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
 
-use super::device::{build_shared, new_shared, track, Shared, CURRENT};
+use super::device::{
+    build_shared, loss_pending, new_shared, pending_loss, recovered, retire_lost, track, Loss,
+    Shared, CURRENT,
+};
 
 /// The slot between the worker thread of [`warm_up`] and the UI thread. `T` is the finished device (a type parameter so
 /// the state machine is tested without a GPU).
@@ -39,7 +42,9 @@ const REBUILD_RETRIES: u8 = 3;
 /// The wait before each such attempt, on the worker thread (never the UI thread): a device made while the driver resets
 /// fails or blocks.
 const REBUILD_WAIT: std::time::Duration = std::time::Duration::from_millis(750);
-/// The warm-up in progress replaces a lost device.
+/// The warm-up in progress (or its start) replaces a lost device.
+static REPLACING: AtomicBool = AtomicBool::new(false);
+/// The replacement is for a device the driver removed: the worker waits before each attempt.
 static REBUILDING: AtomicBool = AtomicBool::new(false);
 
 /// A warm-up that runs this long is slow (`App::on_warm_deadline`): it is logged once and the windows keep waiting off
@@ -171,6 +176,11 @@ impl<'a, T> Finisher<'a, T> {
         }
     }
 
+    /// The slot is not wanted any more (abandoned): nothing is stored, nobody is told.
+    pub(super) fn cancel(mut self) {
+        self.done = true;
+    }
+
     pub(super) fn finish(mut self, made: Result<T, String>) {
         self.done = true;
         if !store(self.slot, made) {
@@ -202,39 +212,81 @@ pub fn warm_up() {
     start_worker();
 }
 
-/// A lost device is to be replaced: the slot goes from `Idle` to `Running` and the retries are set. `false` when the
-/// device is not lost or a warm-up has the slot already (running, or its result waits to be taken). The caller starts the
-/// worker.
-pub(super) fn begin_rebuild<T>(
-    lost: bool,
-    slot: &Mutex<Warm<T>>,
-    retries: &AtomicU8,
-    rebuilding: &AtomicBool,
-) -> bool {
-    if !lost {
-        return false;
-    }
-    let Ok(mut w) = slot.lock() else { return false };
-    if !matches!(*w, Warm::Idle) {
-        return false;
-    }
-    *w = Warm::Running;
-    retries.store(REBUILD_RETRIES, Ordering::SeqCst);
-    rebuilding.store(true, Ordering::SeqCst);
-    true
+/// What [`begin_rebuild`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rebuild {
+    /// No lost device, or a warm-up has the slot already (running, or its result waits to be taken).
+    NotNeeded,
+    /// The slot is `Running` now: the caller starts the worker.
+    Started,
+    /// The old device is still held by this many renders: nothing is started, a new device would fail.
+    Held(usize),
 }
 
-/// The shared device was flagged lost (a driver reset, a failed present): a new one is made on the worker thread, and
-/// the windows, which dropped their renders and show the DWM glass alone, wait for the message that ends it. Once per
-/// loss; `true` when it started the worker.
-pub fn rebuild_lost_device() -> bool {
-    let lost = CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()));
-    if !begin_rebuild(lost, &WARM, &WARM_RETRIES_LEFT, &REBUILDING) {
-        return false;
+/// A lost device is to be replaced: when `loss` is `Some`, the slot is `Idle` and no render holds the old device any
+/// more, the slot goes to `Running` and the retries are set. The worker waits before each attempt only when the driver
+/// removed the device (it may still be resetting); a display that moved to another adapter has nothing to wait for.
+pub(super) fn begin_rebuild<T>(
+    loss: Option<Loss>,
+    slot: &Mutex<Warm<T>>,
+    retries: &AtomicU8,
+    replacing: &AtomicBool,
+    rebuilding: &AtomicBool,
+) -> Rebuild {
+    let Some(loss) = loss else {
+        return Rebuild::NotNeeded;
+    };
+    let Ok(mut w) = slot.lock() else {
+        return Rebuild::NotNeeded;
+    };
+    if !matches!(*w, Warm::Idle) {
+        return Rebuild::NotNeeded;
     }
-    log::info!("GPU device lost: a new one is made on the worker thread; the bars show the DWM glass meanwhile");
-    start_worker();
-    true
+    if loss.holders > 0 {
+        return Rebuild::Held(loss.holders);
+    }
+    *w = Warm::Running;
+    let tries = if loss.removed {
+        REBUILD_RETRIES
+    } else {
+        WARM_RETRIES
+    };
+    retries.store(tries, Ordering::SeqCst);
+    replacing.store(true, Ordering::SeqCst);
+    rebuilding.store(loss.removed, Ordering::SeqCst);
+    Rebuild::Started
+}
+
+/// The shared device was flagged lost (a driver reset, a failed present, another adapter for the display): once every
+/// window dropped its render, a new one is made on the worker thread, and the windows, which show the DWM glass alone,
+/// wait for the message that ends it. Once per loss; `true` when it started the worker. While a render still holds the
+/// old device nothing starts (`warn` logs that).
+pub fn rebuild_lost_device(warn: bool) -> bool {
+    let loss = pending_loss();
+    match begin_rebuild(loss, &WARM, &WARM_RETRIES_LEFT, &REPLACING, &REBUILDING) {
+        Rebuild::NotNeeded => false,
+        Rebuild::Held(n) => {
+            if warn {
+                log::warn!("GPU device lost: {n} render(s) still hold the old device; the new one waits for them");
+            }
+            false
+        }
+        Rebuild::Started => {
+            if loss.is_some_and(|l| l.removed) {
+                log::info!("GPU device lost: a new one is made on the worker thread; the bars show the DWM glass meanwhile");
+            } else {
+                log::info!("GPU adapter changed: a new device is made on the worker thread");
+            }
+            start_worker();
+            true
+        }
+    }
+}
+
+/// A lost device is being replaced (or waits for its replacement to start): a failed warm-up then is a driver's trouble,
+/// not the shell's (`App::on_system` restarts instead of failing).
+pub fn replacing() -> bool {
+    REPLACING.load(Ordering::SeqCst)
 }
 
 /// The worker thread of a warm-up whose slot is `Running`. A thread that cannot start is a failed warm-up.
@@ -245,6 +297,11 @@ fn start_worker() {
             let finisher = Finisher::new(&WARM, crate::msgs::post_system);
             if REBUILDING.load(Ordering::SeqCst) {
                 std::thread::sleep(REBUILD_WAIT);
+                // The UI may have left meanwhile: nothing is built during the shutdown.
+                if !is_running(&WARM) {
+                    finisher.cancel();
+                    return;
+                }
             }
             let made =
                 crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
@@ -258,9 +315,20 @@ fn start_worker() {
     }
 }
 
-/// The warm-up is still running: a window that wants its GPU side waits for the message that ends it.
+/// The warm-up is still running, or a lost device waits for its replacement to start: a window that wants its GPU side
+/// waits for the message that ends it.
 pub fn warming() -> bool {
+    warm_running() || (loss_pending() && is_idle(&WARM))
+}
+
+/// The worker of a warm-up runs now (a lost device that waits for its worker does not count).
+pub fn warm_running() -> bool {
     is_running(&WARM)
+}
+
+/// No warm-up has the slot.
+fn is_idle<T>(slot: &Mutex<Warm<T>>) -> bool {
+    slot.lock().is_ok_and(|w| matches!(*w, Warm::Idle))
 }
 
 /// A failed warm-up not handled yet, or one handled without a retry left.
@@ -290,9 +358,8 @@ pub(super) fn acquire(
     overlay: &OverlayTarget,
     size: [u32; 2],
 ) -> Result<(Rc<Shared>, WindowSurface), String> {
-    let current = CURRENT
-        .with(|c| c.borrow().clone())
-        .filter(|s| !s.is_lost());
+    retire_lost();
+    let current = CURRENT.with(|c| c.borrow().clone());
     if let Some(shared) = current {
         let (surface, _) =
             shared
@@ -307,10 +374,6 @@ pub(super) fn acquire(
     // it again, or leaves (`settle_warm_failure`, from the `WM_APP_SYSTEM` the worker posts).
     if has_failed(&WARM) {
         return Err("the GPU warm-up failed".into());
-    }
-    // A lost device is replaced by the worker (a device made here while the driver resets can block).
-    if rebuild_lost_device() {
-        return Err("the GPU device is being rebuilt".into());
     }
     // The warm device was made without a surface: this is the first time it meets one. A surface it cannot make
     // (format, alpha mode, adapter that cannot present) sends the window to the old path with a device of its own.
@@ -337,8 +400,10 @@ pub(super) fn acquire(
         Some(made) => made,
         None => new_shared(overlay, size)?,
     };
+    REPLACING.store(false, Ordering::SeqCst);
     REBUILDING.store(false, Ordering::SeqCst);
     track(&shared);
     CURRENT.with(|c| *c.borrow_mut() = Some(shared.clone()));
+    recovered();
     Ok((shared, surface))
 }

@@ -61,8 +61,13 @@ pub const KEEP: Duration = Duration::from_secs(60);
 pub type AdapterKey = (u32, i32);
 
 fn device_removed(d3d: &D3d) -> bool {
+    removal_reason(d3d) != 0
+}
+
+/// The HRESULT a removed device reports (0 while it lives).
+fn removal_reason(d3d: &D3d) -> i32 {
     // SAFETY: a plain call on a live device; a removed device reports why.
-    unsafe { d3d.device.GetDeviceRemovedReason() }.is_err()
+    unsafe { d3d.device.GetDeviceRemovedReason() }.map_or_else(|e| e.code().0, |()| 0)
 }
 
 static LENT: Mutex<Registry<Handle3d, Removal>> = Mutex::new(Registry::new());

@@ -7,7 +7,7 @@ use windows::{core::Interface, Win32::Graphics::Direct3D11::ID3D11Device4};
 use super::{
     device_removed,
     registry::{Handle, Notify},
-    LENT,
+    removal_reason, LENT,
 };
 use crate::backdrop::{
     capture::{lock, D3d},
@@ -31,7 +31,10 @@ impl Removal {
 }
 
 impl Notify for Removal {
-    fn device_removed(&self) {
+    fn device_removed(&self, reason: i32) {
+        self.counters
+            .removed_reason
+            .store(reason, Ordering::Release);
         self.counters.device_removed.store(true, Ordering::Release);
         self.wake.call();
     }
@@ -74,6 +77,10 @@ impl Handle for Handle3d {
     fn removed(&self) -> bool {
         device_removed(&self.d3d)
     }
+
+    fn removed_reason(&self) -> i32 {
+        removal_reason(&self.d3d)
+    }
 }
 
 /// `RegisterDeviceRemovedEvent` on a device: the event is waited for on the thread pool, which tells the holders of the
@@ -91,9 +98,15 @@ impl RemovedWatch {
     fn new(d3d: &D3d) -> Option<Self> {
         let device: ID3D11Device4 = d3d.device.cast().ok()?;
         let raw = d3d.device.as_raw() as isize;
-        let wait = PoolWait::new(move || tell_holders(raw))
-            .map_err(|e| log::debug!("device pool: no wait for a device removal: {e}"))
-            .ok()?;
+        let told = Reader(device.clone());
+        let wait = PoolWait::new(move || {
+            // SAFETY: a plain call on a device that this closure keeps alive.
+            let reason =
+                unsafe { told.0.GetDeviceRemovedReason() }.map_or_else(|e| e.code().0, |()| 0);
+            tell_holders(raw, reason);
+        })
+        .map_err(|e| log::debug!("device pool: no wait for a device removal: {e}"))
+        .ok()?;
         let event = wait.handle().arm()?;
         // SAFETY: a plain call on a live device; the event lives with `wait`, which is dropped after the unregister.
         let cookie = unsafe { device.RegisterDeviceRemovedEvent(event) }
@@ -119,10 +132,18 @@ unsafe impl Send for RemovedWatch {}
 // SAFETY: as above.
 unsafe impl Sync for RemovedWatch {}
 
-/// The device `raw` was removed (a pool thread): its holders are flagged and woken.
-fn tell_holders(raw: isize) {
+/// The device that the wait's callback asks for the reason it was removed.
+struct Reader(ID3D11Device4);
+
+// SAFETY: the device is created multithread protected.
+unsafe impl Send for Reader {}
+// SAFETY: as above.
+unsafe impl Sync for Reader {}
+
+/// The device `raw` was removed, for `reason` (a pool thread): its holders are flagged and woken.
+fn tell_holders(raw: isize, reason: i32) {
     let holders = lock(&LENT).holders_of(|h| h.raw() == raw);
     for holder in holders {
-        holder.device_removed();
+        holder.device_removed(reason);
     }
 }

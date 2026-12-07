@@ -31,7 +31,7 @@ impl Flag {
 }
 
 impl Notify for Flag {
-    fn device_removed(&self) {
+    fn device_removed(&self, _reason: i32) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -117,14 +117,14 @@ fn a_removed_device_flags_every_holder_of_that_device_and_no_other() {
     reg.adopt(B, &dev(2), other.clone());
     let (_, c_id) = reg.lend(A, &c).expect("lent");
     for sink in reg.holders_of(|d| d.id == 1) {
-        sink.device_removed();
+        sink.device_removed(0);
     }
     assert_eq!((a.told(), b.told(), c.told()), (1, 1, 1));
     assert_eq!(other.told(), 0, "another device's holder is not told");
     // A holder that let go is not told of what happens after.
     reg.give_back(&dev(1), c_id);
     for sink in reg.holders_of(|d| d.id == 1) {
-        sink.device_removed();
+        sink.device_removed(0);
     }
     assert_eq!((a.told(), b.told(), c.told()), (2, 2, 1));
 }
@@ -142,8 +142,13 @@ fn a_removal_sets_the_flag_of_the_source_and_wakes_its_owner() {
         }),
     );
     assert!(!counters.is_closed());
-    removal.device_removed();
+    removal.device_removed(0x887A_0006_u32 as i32);
     assert!(counters.is_closed(), "handled like a closed capture");
+    assert_eq!(
+        counters.removed_reason.load(Ordering::Acquire),
+        0x887A_0006_u32 as i32,
+        "the owner learns why"
+    );
     assert_eq!(woken.load(Ordering::SeqCst), 1);
     // A new session forgets it.
     counters.reset_closed();

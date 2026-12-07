@@ -13,8 +13,9 @@ pub(super) type HolderId = u64;
 
 /// Who is told when a device is removed.
 pub(super) trait Notify: Clone {
-    /// The driver removed or reset the device this holder runs on.
-    fn device_removed(&self);
+    /// The driver removed or reset the device this holder runs on; `reason` is the device's `GetDeviceRemovedReason` (an
+    /// HRESULT, 0 when it could not be read).
+    fn device_removed(&self, reason: i32);
 }
 
 /// A device that mirrors hold at the same time, and the holders: each is told when the device is removed.
@@ -30,6 +31,10 @@ pub(super) trait Handle: Clone {
     fn same(&self, other: &Self) -> bool;
     /// The driver removed or reset it.
     fn removed(&self) -> bool;
+    /// Why it was removed (an HRESULT; 0 when unknown).
+    fn removed_reason(&self) -> i32 {
+        0
+    }
 }
 
 /// The devices that mirrors hold now, by adapter, and the adapters a device is being made for.
@@ -199,7 +204,7 @@ pub(super) fn finish_making<H: Handle, S: Notify>(
     drop(reg);
     made.notify_all();
     if device.removed() {
-        sink.device_removed();
+        sink.device_removed(device.removed_reason());
     }
     id
 }

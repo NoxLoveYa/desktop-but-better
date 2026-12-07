@@ -1,7 +1,7 @@
 //! The shared device: its lost flag, the display-change check, and the release at shutdown.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -132,20 +132,94 @@ impl Shared {
         flag_removed(&self.lost, "present", why);
     }
 
+    /// The driver removed or reset the device (`GetDeviceRemovedReason` fails), as against one that is only replaced
+    /// because the display moved to another adapter.
+    pub(super) fn removed(&self) -> bool {
+        dbb_win::gpu_watch::is_removed(&self.device.gpu.device)
+    }
+
     /// Removes this device the way a driver reset does (`--simulate-removal`, tests): the watch hears of it.
     pub(super) fn simulate_removal(&self) -> Result<(), String> {
         dbb_win::gpu_watch::simulate_removal(&self.device.gpu.device)
     }
 }
 
+/// A device that was lost and not replaced yet. D3D12 gives one device per adapter to a process, and creating another
+/// for that adapter fails while a removed one is still referenced: the replacement waits until `old` has no holder left.
+pub(super) struct Lost {
+    old: Weak<Shared>,
+    /// The driver removed it (`GetDeviceRemovedReason` fails), as against a display that moved to another adapter.
+    pub(super) removed: bool,
+}
+
+/// What the replacement of a lost device needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Loss {
+    pub(super) removed: bool,
+    /// Renders (windows) that still hold the old device.
+    pub(super) holders: usize,
+}
+
+impl Loss {
+    /// `holders` is how many strong references `old` still has.
+    pub(super) fn of<T>(old: &Weak<T>, removed: bool) -> Self {
+        Self {
+            removed,
+            holders: old.strong_count(),
+        }
+    }
+}
+
 thread_local! {
-    /// The device of this (the UI) thread's windows.
+    /// The device of this (the UI) thread's windows. A lost one is taken out ([`retire_lost`]).
     pub(super) static CURRENT: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+    /// The lost device the windows are being moved off, until a new one is installed.
+    static LOST: RefCell<Option<Lost>> = const { RefCell::new(None) };
+}
+
+/// Takes a device that was flagged lost out of `CURRENT`, so nothing takes it again, and remembers it by a weak
+/// reference: our own reference goes, the windows' stay until they drop their renders.
+pub(super) fn retire_lost() {
+    let lost = CURRENT.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_some_and(|s| s.is_lost()) {
+            c.take()
+        } else {
+            None
+        }
+    });
+    if let Some(shared) = lost {
+        let removed = shared.removed();
+        LOST.with(|l| {
+            *l.borrow_mut() = Some(Lost {
+                old: Rc::downgrade(&shared),
+                removed,
+            })
+        });
+    }
+}
+
+/// The lost device (if any) and who holds it, after [`retire_lost`].
+pub(super) fn pending_loss() -> Option<Loss> {
+    retire_lost();
+    LOST.with(|l| l.borrow().as_ref().map(|l| Loss::of(&l.old, l.removed)))
+}
+
+/// The new device is in place: the loss is over.
+pub(super) fn recovered() {
+    LOST.with(|l| l.borrow_mut().take());
+}
+
+/// A lost device waits for its replacement (flagged, or taken out already), without a peek that changes anything.
+pub(super) fn loss_pending() -> bool {
+    LOST.with(|l| l.borrow().is_some())
+        || CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()))
 }
 
 /// Drops the shared device (at shutdown, after the windows are gone).
 pub fn release() {
     CURRENT.with(|c| c.borrow_mut().take());
+    recovered();
     // A pick still to come finds no device and does nothing (the timer stays: waiting for a callback here could take as
     // long as a DXGI enumeration).
     if let Ok(mut a) = ACTIVE.lock() {
@@ -166,9 +240,9 @@ pub fn release() {
     crate::memtrace::clear_device();
 }
 
-/// True when the shared device exists and was flagged lost: the app asks every window to redraw.
+/// True while a lost shared device is not replaced yet: the app has every window drop its render and makes a new device.
 pub fn device_lost() -> bool {
-    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()))
+    loss_pending()
 }
 
 /// `--simulate-removal`: removes the shared device as a driver reset does. The device watch tells the app, which then

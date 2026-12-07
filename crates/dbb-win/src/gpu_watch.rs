@@ -42,10 +42,15 @@ impl<T> Free<T> {
     }
 }
 
-// SAFETY: D3D12 devices and fences are free-threaded (any thread may call them).
-unsafe impl<T> Send for Free<T> {}
+// SAFETY: D3D12 devices and fences are free-threaded (any thread may call them). Only these two types: another COM
+// object may not be.
+unsafe impl Send for Free<ID3D12Device> {}
 // SAFETY: as above.
-unsafe impl<T> Sync for Free<T> {}
+unsafe impl Sync for Free<ID3D12Device> {}
+// SAFETY: as above.
+unsafe impl Send for Free<ID3D12Fence> {}
+// SAFETY: as above.
+unsafe impl Sync for Free<ID3D12Fence> {}
 
 /// The watch on one device; dropping it ends the watch (and releases what it holds of the device).
 pub struct RemovalWatch {
@@ -127,14 +132,26 @@ pub fn watch_removal(
     })
 }
 
+/// Whether the driver removed or reset `device` (`GetDeviceRemovedReason` fails). `false` for a device that is not DX12.
+pub fn is_removed(device: &wgpu::Device) -> bool {
+    d3d12_device(device).is_ok_and(|d3d| {
+        // SAFETY: a plain call on a live device.
+        unsafe { d3d.GetDeviceRemovedReason() }.is_err()
+    })
+}
+
 impl Drop for RemovalWatch {
     fn drop(&mut self) {
         self.dropping.store(true, Ordering::Release);
         // Completes the registered event now, so the pool can close it (see the module docs). A removed device has every
-        // fence at the value already, and a call on it is left alone (it crashed in the driver once).
+        // fence at the value already, and a call on it is left alone (it crashed in the driver once). The device may be
+        // removed between the check and the signal: the signal then fails (the fence is at the value already) and its
+        // result is dropped; the pool's closer sees the fence at the value and closes the event.
         // SAFETY: plain calls on a live device and fence.
         if unsafe { self.device.get().GetDeviceRemovedReason() }.is_ok() {
-            let _ = unsafe { self.fence.get().Signal(u64::MAX) };
+            if let Err(e) = unsafe { self.fence.get().Signal(u64::MAX) } {
+                log::debug!("GPU removal watch: the fence signal failed ({e}): the device went away meanwhile");
+            }
         }
     }
 }
