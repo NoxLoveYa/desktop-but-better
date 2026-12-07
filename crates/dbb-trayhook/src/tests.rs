@@ -112,18 +112,26 @@ unsafe extern "system" fn stand_in(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
 
 /// A message-only window of `class` on its own thread; dropped: the window is destroyed.
 struct Win {
+    /// The first window made.
     hwnd: HWND,
+    /// The windows made after it, of the same class (a squatter and its like; the system lists newer windows first).
+    more: Vec<HWND>,
     tid: u32,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Win {
     fn new(class: PCWSTR) -> Self {
+        Self::with_more(class, 0)
+    }
+
+    /// One window of `class`, then `more` others of the same class, all on one thread.
+    fn with_more(class: PCWSTR, more: usize) -> Self {
         let class = class.0 as usize;
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             let class = PCWSTR(class as *const u16);
-            // SAFETY: the class and the window belong to this thread, which pumps them until `WM_QUIT`.
+            // SAFETY: the class and the windows belong to this thread, which pumps them until `WM_QUIT`.
             unsafe {
                 let inst = GetModuleHandleW(None).unwrap();
                 let wc = WNDCLASSEXW {
@@ -134,33 +142,45 @@ impl Win {
                     ..Default::default()
                 };
                 assert_ne!(RegisterClassExW(&wc), 0, "the class");
-                let hwnd = CreateWindowExW(
-                    Default::default(),
-                    class,
-                    PCWSTR::null(),
-                    Default::default(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(HWND_MESSAGE),
-                    None,
-                    Some(inst.into()),
-                    None,
-                )
-                .unwrap();
-                tx.send((hwnd.0 as usize, GetCurrentThreadId())).unwrap();
+                let make = || {
+                    CreateWindowExW(
+                        Default::default(),
+                        class,
+                        PCWSTR::null(),
+                        Default::default(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        Some(inst.into()),
+                        None,
+                    )
+                    .unwrap()
+                };
+                let hwnd = make();
+                let others: Vec<HWND> = (0..more).map(|_| make()).collect();
+                let all: Vec<usize> = std::iter::once(hwnd)
+                    .chain(others.iter().copied())
+                    .map(|h| h.0 as usize)
+                    .collect();
+                tx.send((all, GetCurrentThreadId())).unwrap();
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     DispatchMessageW(&msg);
                 }
-                let _ = DestroyWindow(hwnd);
+                for h in std::iter::once(hwnd).chain(others) {
+                    let _ = DestroyWindow(h);
+                }
                 let _ = UnregisterClassW(class, Some(inst.into()));
             }
         });
-        let (hwnd, tid) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (all, tid) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut all = all.into_iter().map(|h| HWND(h as *mut c_void));
         Self {
-            hwnd: HWND(hwnd as *mut c_void),
+            hwnd: all.next().unwrap(),
+            more: all.collect(),
             tid,
             thread: Some(thread),
         }
@@ -232,6 +252,7 @@ fn a_send_that_times_out_stops_the_hook_for_a_while_and_a_good_one_does_not() {
     let _one = one();
     OBSERVER.store(0, Ordering::Relaxed);
     PAUSED_UNTIL.store(0, Ordering::Relaxed);
+    PAUSED_FOR.store(0, Ordering::Relaxed);
     SEEN.store(0, Ordering::SeqCst);
     STALL_MS.store(0, Ordering::SeqCst);
     let observer = Win::new(observer_class());
@@ -279,6 +300,7 @@ fn a_send_that_times_out_stops_the_hook_for_a_while_and_a_good_one_does_not() {
     assert_eq!(PAUSED_UNTIL.load(Ordering::Relaxed), 1, "and it stays shut");
     drop((tray, observer));
     PAUSED_UNTIL.store(0, Ordering::Relaxed);
+    PAUSED_FOR.store(0, Ordering::Relaxed);
     OBSERVER.store(0, Ordering::Relaxed);
 }
 
@@ -287,6 +309,7 @@ fn only_a_tray_call_with_data_is_sent_and_explorers_answer_goes_along() {
     let _one = one();
     OBSERVER.store(0, Ordering::Relaxed);
     PAUSED_UNTIL.store(0, Ordering::Relaxed);
+    PAUSED_FOR.store(0, Ordering::Relaxed);
     SEEN.store(0, Ordering::SeqCst);
     STALL_MS.store(0, Ordering::SeqCst);
     let _observer = Win::new(observer_class());
@@ -312,7 +335,14 @@ fn only_a_tray_call_with_data_is_sent_and_explorers_answer_goes_along() {
     assert_eq!(SEEN.load(Ordering::SeqCst), 0, "none of them was sent");
     tray_call(tray.hwnd, &bytes);
     assert_eq!(SEEN.load(Ordering::SeqCst), 1, "a tray call was");
-    assert_eq!(LAST_WP.load(Ordering::SeqCst), 1, "explorer answered TRUE");
+    let (tick, held) = filter::unpack_report(LAST_WP.load(Ordering::SeqCst) as usize);
+    assert!(held, "explorer answered TRUE");
+    // SAFETY: a plain call.
+    let age = filter::report_age(unsafe { GetTickCount64() }, tick);
+    assert!(
+        age < 5000,
+        "the report carries the tick of the call: {age} ms old"
+    );
     let cds = COPYDATASTRUCT {
         dwData: 1,
         cbData: 8,
@@ -323,6 +353,87 @@ fn only_a_tray_call_with_data_is_sent_and_explorers_answer_goes_along() {
         ..copydata_to(tray.hwnd, &cds)
     };
     call(0, Some(&refused));
-    assert_eq!(LAST_WP.load(Ordering::SeqCst), 0, "explorer answered FALSE");
+    let (_, held) = filter::unpack_report(LAST_WP.load(Ordering::SeqCst) as usize);
+    assert!(!held, "explorer answered FALSE");
+    OBSERVER.store(0, Ordering::Relaxed);
+}
+
+#[test]
+fn an_impostor_of_the_class_is_walked_past_and_the_walk_is_bounded() {
+    let _one = one();
+    OBSERVER.store(0, Ordering::Relaxed);
+    // A process of a lower integrity level than explorer cannot be made inside this one, so the judgment of the owner is
+    // given: `real` is the window made first (the one dbb made), the windows made after it are the squatters (the system lists
+    // newer windows first, so they are met first and walked past with `hwndChildAfter`).
+    let squatters = Win::with_more(observer_class(), 3);
+    let real = squatters.hwnd;
+    assert_eq!(squatters.more.len(), 3);
+    let judged = std::cell::RefCell::new(Vec::new());
+    // SAFETY: plain calls.
+    let found = unsafe {
+        find_observer(|h| {
+            judged.borrow_mut().push(h);
+            h == real
+        })
+    };
+    assert_eq!(found, Some(real), "found behind the impostors");
+    assert_eq!(judged.borrow().len(), 4, "three impostors, refused first");
+    assert_eq!(judged.borrow().last(), Some(&real));
+    assert_eq!(OBSERVER.load(Ordering::Relaxed), real.0 as isize);
+
+    // Nothing trusted: nothing is found and nothing is cached.
+    OBSERVER.store(0, Ordering::Relaxed);
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { find_observer(|_| false) }, None);
+    assert_eq!(OBSERVER.load(Ordering::Relaxed), 0);
+    drop(squatters);
+
+    // More impostors than candidates looked at: the walk stops (bounded work in explorer), the window behind them is not
+    // found. Squatters can deny the observer, not make explorer walk without end.
+    let many = Win::with_more(observer_class(), filter::MAX_CANDIDATES);
+    let real = many.hwnd;
+    let looked = std::cell::Cell::new(0usize);
+    // SAFETY: plain calls.
+    let found = unsafe {
+        find_observer(|h| {
+            looked.set(looked.get() + 1);
+            h == real
+        })
+    };
+    assert_eq!(looked.get(), filter::MAX_CANDIDATES);
+    assert_eq!(found, None, "the oldest window is the ninth: not reached");
+    OBSERVER.store(0, Ordering::Relaxed);
+}
+
+#[test]
+fn the_breaker_of_a_failed_window_does_not_hold_back_another_one() {
+    let _one = one();
+    OBSERVER.store(0, Ordering::Relaxed);
+    SEEN.store(0, Ordering::SeqCst);
+    STALL_MS.store(0, Ordering::SeqCst);
+    let observer = Win::new(observer_class());
+    let tray = Win::new(w!("Shell_TrayWnd"));
+    let bytes = [7u8; 16];
+    // SAFETY: a plain call.
+    let open_for_a_minute = unsafe { GetTickCount64() } + 60_000;
+    PAUSED_UNTIL.store(open_for_a_minute, Ordering::Relaxed);
+
+    // The pause is for some other window (a dbb that was restarted has a new one): this one is sent to.
+    PAUSED_FOR.store(observer.hwnd.0 as isize ^ 0x40, Ordering::Relaxed);
+    tray_call(tray.hwnd, &bytes);
+    assert_eq!(SEEN.load(Ordering::SeqCst), 1, "another window: sent");
+
+    // The pause is for this window: not sent.
+    PAUSED_FOR.store(observer.hwnd.0 as isize, Ordering::Relaxed);
+    tray_call(tray.hwnd, &bytes);
+    assert_eq!(
+        SEEN.load(Ordering::SeqCst),
+        1,
+        "the failed window: held back"
+    );
+
+    drop((tray, observer));
+    PAUSED_UNTIL.store(0, Ordering::Relaxed);
+    PAUSED_FOR.store(0, Ordering::Relaxed);
     OBSERVER.store(0, Ordering::Relaxed);
 }

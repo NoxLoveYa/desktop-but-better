@@ -280,7 +280,8 @@ fn the_verified_copy_is_held_against_writes_and_deletes_until_it_is_dropped() {
     let dir = tmp.0.join("hook");
     std::fs::write(&src, b"the hook that is loaded").unwrap();
     let held = ensure(&src, &dir).unwrap();
-    // Between the hash check and the load nobody can swap the file; reading (what the loader does) is allowed.
+    // While the hold lasts (the observer keeps it for its life) nobody can swap the file; reading (what a loader does) is
+    // allowed.
     assert!(std::fs::write(&held.path, b"swapped").is_err());
     assert!(std::fs::remove_file(&held.path).is_err());
     assert!(std::fs::rename(&held.path, dir.join("elsewhere.dll")).is_err());

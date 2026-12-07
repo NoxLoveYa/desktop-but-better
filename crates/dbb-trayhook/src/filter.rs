@@ -48,6 +48,36 @@ pub fn paused(now: u64, until: u64) -> bool {
     now < until
 }
 
+/// The `wParam` of a report: the low 32 bits of the tick (`GetTickCount64`) at which the hook read the call, shifted left by
+/// one, and in bit 0 whether explorer's answer to the call was non-zero. The observer takes the age of the report from the tick
+/// ([`report_age`]): a report that comes after the hook gave up waiting is a late one, not a fresh call.
+pub fn pack_report(tick: u64, answered: bool) -> usize {
+    (tick as u32 as usize).wrapping_shl(1) | usize::from(answered)
+}
+
+/// The tick (low 32 bits) and explorer's answer in a [`pack_report`] word.
+pub fn unpack_report(word: usize) -> (u32, bool) {
+    (word.wrapping_shr(1) as u32, word & 1 != 0)
+}
+
+/// Milliseconds from `tick` (the low 32 bits of a `GetTickCount64`) to `now` (a later one), across the 32-bit wrap.
+pub fn report_age(now: u64, tick: u32) -> u32 {
+    (now as u32).wrapping_sub(tick)
+}
+
+/// Whether a report this old reached the observer after the hook stopped waiting for it ([`crate::SEND_TIMEOUT_MS`]). A tick
+/// ahead of `now` wraps to a huge age and counts as late too.
+pub fn is_late(age_ms: u32) -> bool {
+    age_ms > crate::SEND_TIMEOUT_MS
+}
+
+/// Whether the hook sits out a call to `target` (the observer window it found, as a handle value) because a send to
+/// `failed` (the handle of the send that failed) opened the breaker at `until`: a lookup that finds another window is not
+/// held back by a failure of the old one.
+pub fn breaker_open(now: u64, until: u64, failed: isize, target: isize) -> bool {
+    paused(now, until) && failed == target
+}
+
 /// Whether a window whose process has integrity level `candidate` (the last sub-authority of its token's label SID) may be
 /// taken for dbb's observer by explorer, whose own level is `own`: not lower. A process of a lower level (a sandboxed one)
 /// that squats on the class would otherwise be handed every tray call, and could stall explorer's tray thread.

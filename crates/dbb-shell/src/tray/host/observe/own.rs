@@ -19,13 +19,15 @@ use dbb_win::tray::payload::MAX_PAYLOAD;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 
-use super::super::DW_DATA_TRAY;
+use super::super::{DW_DATA_TRAY, FORWARD_TIMEOUT_MS};
 
 /// Forwards remembered at most (the host has two in flight, and a timed-out one stays): the oldest is forgotten first.
 pub const RING: usize = 8;
 /// A forward whose report has not come this long after it was sent is forgotten: explorer did not take it, or its hook did
-/// not report it (a spent circuit breaker).
-pub const MAX_AGE: Duration = Duration::from_secs(10);
+/// not report it (a spent circuit breaker). Twice the forward's own wait: explorer that does handle a call handles it within
+/// that wait or soon after (the host stopped waiting, explorer's thread is merely busy), and one it still has not handled by
+/// then is not coming.
+pub const MAX_AGE: Duration = Duration::from_millis(2 * FORWARD_TIMEOUT_MS as u64);
 
 struct Entry {
     id: u64,

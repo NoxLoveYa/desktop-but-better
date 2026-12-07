@@ -2,9 +2,9 @@
 //!
 //! Our window sees only the calls that reach it. An app that added its icon to explorer before our window existed, or whose
 //! re-add landed on explorer's taskbar in a z-order gap, is invisible to it. The observer watches explorer's tray from
-//! inside: `dbb_trayhook.dll` (crate `dbb-trayhook`) is hooked (`WH_CALLWNDPROC`) onto the thread of explorer's
-//! `Shell_TrayWnd` (`WH_CALLWNDPROCRET`: after explorer handled the call, with its answer), copies every tray `WM_COPYDATA`
-//! explorer receives, and the answer, to a message-only window of ours, and each report is applied to the model like a call
+//! inside: `dbb_trayhook.dll` (crate `dbb-trayhook`) is hooked (`WH_CALLWNDPROCRET`: after explorer handled the call, with
+//! its answer) onto the thread of explorer's `Shell_TrayWnd`, copies every tray `WM_COPYDATA` explorer receives, the answer
+//! and the tick it read the call at, to a message-only window of ours, and each report is applied to the model like a call
 //! that reached us (without a forward and without a reply). An icon we do not hold is adopted only when explorer answered
 //! non-zero.
 //!
@@ -51,6 +51,8 @@ use super::{hwnd_of, with_state, Shared, HOST_HWND};
 pub(super) const WM_APP_OBSERVED: u32 = WM_APP + 2;
 /// Posted to the observer's window: explorer may have restarted, look for its tray thread again.
 const WM_APP_FOLLOW: u32 = WM_APP + 1;
+/// Posted to the observer's window before `WM_QUIT`: take the hook off now, while the loop still answers reports.
+const WM_APP_STOP: u32 = WM_APP + 3;
 
 /// Reports queued for the host at most; a call past that is counted and lost (the host's thread is stuck).
 const QUEUE: usize = 512;
@@ -160,10 +162,20 @@ impl Observer {
         };
     }
 
-    /// Ends the thread: the hook is removed, then the window goes. Waits for it, [`WAIT`] at most.
+    /// Ends the thread: the hook is removed (`WM_APP_STOP`, handled inside the message loop), then the loop ends and the window
+    /// goes. Waits for it, [`WAIT`] at most.
     pub fn stop(mut self) {
-        // SAFETY: a plain post to a thread id; a thread that is gone fails harmlessly.
-        let _ = unsafe { PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        // SAFETY: plain posts; a window or thread that is gone fails harmlessly. The two are queued in order: the hook goes
+        // while the loop still reads its queue, then the loop ends.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd_of(self.window)),
+                WM_APP_STOP,
+                WPARAM(0),
+                LPARAM(0),
+            );
+            let _ = PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
         if matches!(
             self.ended.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Timeout)

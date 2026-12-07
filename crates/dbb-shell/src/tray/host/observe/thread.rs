@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::Arc;
 
-use dbb_trayhook::{OBSERVED_TRAY_CALL, OBSERVER_CLASS};
+use dbb_trayhook::{filter, OBSERVED_TRAY_CALL, OBSERVER_CLASS};
 use dbb_win::tray::payload::{self, MAX_PAYLOAD};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -27,9 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::apply::Observed;
+use super::cache::Verified;
 use super::hook::{self, HookLib};
 use super::plan::{self, Follow, Tray};
-use super::{own, stamps, wake, WM_APP_FOLLOW};
+use super::{own, stamps, wake, WM_APP_FOLLOW, WM_APP_STOP};
 use crate::tray::host::explorer::find_explorer_tray;
 use crate::tray::host::forward::{read_picture, wants_icon};
 use crate::tray::host::{guarded, pid_of, wide, Shared, HOST_HWND};
@@ -79,14 +81,18 @@ struct ThreadState {
     hooked: Tray,
     /// Loaded when the first hook is installed (not at the start of a thread that has no tray window to hook yet).
     lib: Option<HookLib>,
+    /// The verified copy of the DLL, held open (shared for reading only) as long as the observer lives, after `lib`: explorer
+    /// maps the DLL by path when it first calls the hook and again after it restarts, and what it maps must be the file that
+    /// was hashed. Dropped after `lib` (field order).
+    verified: Option<Verified>,
+    /// The thread was told to stop: the hook is gone and a `follow` still in the queue installs none.
+    stopping: bool,
 }
 
 impl Drop for ThreadState {
-    /// The hook goes before the library (field drop order: this runs first).
+    /// The hook goes before the library (this runs before the fields drop) and the library before the file's hold.
     fn drop(&mut self) {
-        if let Some(h) = self.hook.take() {
-            hook::remove(h);
-        }
+        self.remove_hook();
         flush_lost(&self.shared);
     }
 }
@@ -137,9 +143,26 @@ impl ThreadState {
             .or_else(super::cache::default_dir)
             .ok_or("no folder for the hook DLL's copy")?;
         let copy = super::cache::ensure(&src, &dir)?;
-        // `copy` holds the file without write or delete sharing until the library is loaded.
+        // `copy` holds the file open, shared for reading only: nothing can change it while it is loaded here, and `verified`
+        // keeps it that way for explorer's own loads (the first hooked message, a follow after explorer restarted).
         self.lib = Some(HookLib::load(&copy.path)?);
+        self.verified = Some(copy);
         Ok(())
+    }
+
+    /// Takes the hook off explorer's thread (the library stays until the state drops).
+    fn remove_hook(&mut self) {
+        if let Some(h) = self.hook.take() {
+            hook::remove(h);
+        }
+        self.hooked = (0, 0);
+    }
+
+    /// The thread is about to leave its message loop: the hook goes now, while the window still answers, so explorer's tray
+    /// thread never sends a report to a window that no longer reads its queue (it would wait the full timeout for each).
+    fn stop(&mut self) {
+        self.stopping = true;
+        self.remove_hook();
     }
 
     /// Puts the hook on `now`'s thread (the old one is removed first: it died with explorer's old thread, or it is the same).
@@ -172,6 +195,9 @@ impl ThreadState {
     /// Explorer may have restarted (or has its tray window now, for a start that found none): hook its tray thread when it
     /// is not the one hooked.
     fn follow(&mut self) {
+        if self.stopping {
+            return;
+        }
         let now = current_tray(&self.target);
         if let Follow::Install { tid } = plan::follow(self.hooked, now) {
             if let Err(e) = self.install(now) {
@@ -277,6 +303,8 @@ fn start_up(args: &ThreadArgs) -> Result<Window, String> {
             hook: None,
             hooked: (0, 0),
             lib: None,
+            verified: None,
+            stopping: false,
         });
     });
     let now = current_tray(&args.target);
@@ -323,6 +351,18 @@ pub fn run(args: ThreadArgs, ready: Sender<Ready>) {
     drop(window);
 }
 
+/// Runs `f` on the thread's state when it exists and is not in use (a message sent to the window inside `follow` finds it
+/// borrowed: nothing is done then).
+fn with_free_state(f: impl FnOnce(&mut ThreadState)) {
+    STATE.with(|s| {
+        if let Ok(mut g) = s.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                f(st);
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn observer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // A panic must not unwind out of a window procedure: the message gets 0 and the host ends (`guarded`).
     guarded(
@@ -331,13 +371,11 @@ unsafe extern "system" fn observer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARA
         || match msg {
             WM_COPYDATA => on_report(wp, lp),
             WM_APP_FOLLOW => {
-                STATE.with(|s| {
-                    if let Ok(mut g) = s.try_borrow_mut() {
-                        if let Some(st) = g.as_mut() {
-                            st.follow();
-                        }
-                    }
-                });
+                with_free_state(ThreadState::follow);
+                LRESULT(0)
+            }
+            WM_APP_STOP => {
+                with_free_state(ThreadState::stop);
                 LRESULT(0)
             }
             // SAFETY: default handling of a message of our own window.
@@ -364,15 +402,21 @@ unsafe fn report_bytes(lp: LPARAM) -> Option<Vec<u8>> {
     }
 }
 
-/// One report of the hook: the bytes of a call explorer received, and in `wp` explorer's answer to it. Its sender is blocked
-/// until this returns (the hook runs after explorer's window procedure and before the sender gets its answer): copy the
-/// bytes, stamp the call, drop it when it is one of our own forwards, parse it, read the picture it carries, hand it to the
-/// host. Answers 1 for a report it took (or dropped as ours), 0 for what is not one.
+/// One report of the hook: the bytes of a call explorer received, and in `wp` the tick the hook read it at and explorer's
+/// answer to it ([`filter::unpack_report`]). Its sender is blocked until this returns (the hook runs after explorer's window
+/// procedure and before the sender gets its answer): copy the bytes, stamp the call, drop it when it is one of our own
+/// forwards, drop it (counted, never applied) when it is **late** (the hook gave up waiting `SEND_TIMEOUT_MS` after it read
+/// the call, so the sender may have been answered and its `HICON` freed, and a report that old is no fresh call), parse it, read
+/// the picture it carries, hand it to the host. Answers 1 for a report it took (or dropped), 0 for what is not one.
 fn on_report(wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: `lp` is the `lParam` of the `WM_COPYDATA` this window procedure got.
     let Some(bytes) = (unsafe { report_bytes(lp) }) else {
         return LRESULT(0);
     };
+    // SAFETY: a plain call.
+    let now = unsafe { GetTickCount64() };
+    let (tick, explorer_held) = filter::unpack_report(wp.0);
+    let late = filter::is_late(filter::report_age(now, tick));
     let stamp = stamps::next_stamp();
     let Some((tx, shared)) = STATE.with(|s| {
         s.try_borrow()
@@ -389,7 +433,10 @@ fn on_report(wp: WPARAM, lp: LPARAM) -> LRESULT {
         counters.own_dropped.fetch_add(1, Ordering::Relaxed);
         return LRESULT(1);
     }
-    let explorer_held = wp.0 != 0;
+    if late {
+        counters.observed_late.fetch_add(1, Ordering::Relaxed);
+        return LRESULT(1);
+    }
     let sent = match payload::parse(&bytes) {
         Ok(p) => {
             let image = wants_icon(&p).then(|| read_picture(&p)).flatten();

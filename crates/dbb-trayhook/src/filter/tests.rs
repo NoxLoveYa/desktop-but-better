@@ -89,6 +89,36 @@ fn after_a_failed_send_the_hook_sits_out_five_seconds_and_then_sends_again() {
 }
 
 #[test]
+fn the_breaker_holds_only_for_the_window_whose_send_failed() {
+    let until = pause_until(1000);
+    assert!(breaker_open(1000, until, 0x44, 0x44));
+    assert!(!breaker_open(1000, until, 0x44, 0x48), "another window");
+    assert!(!breaker_open(until, until, 0x44, 0x44), "past the pause");
+    assert!(!breaker_open(5, 0, 0, 0x44), "never failed");
+}
+
+#[test]
+fn a_report_carries_its_tick_and_explorers_answer_and_is_late_after_the_hooks_wait() {
+    for (tick, answered) in [(0u64, true), (1, false), (123_456, true), (u64::MAX, false)] {
+        let word = pack_report(tick, answered);
+        assert_eq!(unpack_report(word), (tick as u32, answered));
+    }
+    let now = 5_000_000_000u64; // past the 32-bit tick (49.7 days of uptime)
+    assert_eq!(report_age(now, now as u32), 0);
+    assert_eq!(report_age(now, (now - 7) as u32), 7);
+    let wrapped = u64::from(u32::MAX) - 3;
+    assert_eq!(
+        report_age(wrapped + 10, wrapped as u32),
+        10,
+        "across the wrap"
+    );
+    assert!(!is_late(0));
+    assert!(!is_late(crate::SEND_TIMEOUT_MS), "the timeout itself");
+    assert!(is_late(crate::SEND_TIMEOUT_MS + 1));
+    assert!(is_late(report_age(now, (now + 5) as u32)), "a tick ahead");
+}
+
+#[test]
 fn a_window_of_a_lower_integrity_level_than_explorers_is_not_the_observer() {
     const MEDIUM: u32 = 0x2000;
     const HIGH: u32 = 0x3000;

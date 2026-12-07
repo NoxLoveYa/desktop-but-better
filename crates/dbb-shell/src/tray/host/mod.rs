@@ -298,12 +298,14 @@ pub struct Counters {
     /// `WM_APP_PROCESS_EXIT` messages that named a process that still runs (ignored).
     pub false_process_exit: AtomicU32,
     /// The explorer observer (`observe`): calls explorer received that were applied; our own forwards it dropped; reports
-    /// older than a call that reached us (dropped); reports lost because the queue was full; hooks installed (the start's
-    /// and one per explorer restart); windows that refused a `TaskbarCreated` with `ERROR_ACCESS_DENIED` (UIPI).
+    /// older than a call that reached us (dropped); reports lost because the queue was full; reports that came after the hook
+    /// stopped waiting for them and were not our own forwards (dropped, never applied); hooks installed (the start's and one
+    /// per explorer restart); windows that refused a `TaskbarCreated` with `ERROR_ACCESS_DENIED` (UIPI).
     pub observed: AtomicU32,
     pub own_dropped: AtomicU32,
     pub stale_dropped: AtomicU32,
     pub observed_lost: AtomicU32,
+    pub observed_late: AtomicU32,
     pub hook_installs: AtomicU32,
     pub uipi_refused: AtomicU32,
 }

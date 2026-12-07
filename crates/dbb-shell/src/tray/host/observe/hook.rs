@@ -25,8 +25,8 @@ pub struct HookLib {
 }
 
 impl HookLib {
-    /// Loads the DLL at `path` (the cached copy, which the caller keeps open without write or delete sharing until this
-    /// returns) and finds `dbb_tray_hook`.
+    /// Loads the DLL at `path` (the cached copy, which the caller keeps open, shared for reading only, for as long as the
+    /// library is used) and finds `dbb_tray_hook`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: a NUL-terminated absolute path. The DLL has no `DllMain` work of its own.

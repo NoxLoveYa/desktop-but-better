@@ -4,8 +4,9 @@
 //! mapped file cannot be replaced or deleted. So the DLL is never loaded from where it ships (the install folder, `target\`):
 //! it is copied to `<settings dir>\hook\dbb_trayhook-<first 16 hex of its SHA-256>.dll` when no identical copy exists, and
 //! that copy is the one loaded. A new build has another name; the copies of other builds are deleted best effort (one that
-//! explorer still maps fails and is tried again at the next start). Between the hash check and the load the copy is held
-//! open without write or delete sharing ([`Verified`]), so what is loaded is what was checked. Credit: `CREDITS.md`.
+//! explorer still maps fails and is tried again at the next start). From the hash check on, the copy is held open, shared for
+//! reading only ([`Verified`]), for as long as the observer lives: dbb's own `LoadLibrary` and explorer's loads (the first
+//! hooked message, a follow after explorer restarted) map the file that was checked. Credit: `CREDITS.md`.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -80,8 +81,8 @@ fn read_dll(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// A copy of the DLL whose content was compared with its name and which **cannot change until this is dropped**: the file
-/// is held open without write or delete sharing, so what [`HookLib::load`] maps is what was hashed (no other process of the
-/// user can swap the file between the check and the load).
+/// is held open, shared for reading only (the loader needs no more), so nobody can write to it, replace it or delete it, and
+/// what [`HookLib::load`] maps, here or in explorer, is what was hashed. The observer keeps it for its whole life.
 ///
 /// [`HookLib::load`]: super::hook::HookLib::load
 pub struct Verified {

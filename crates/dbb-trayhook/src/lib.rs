@@ -14,8 +14,8 @@
 //! * no allocation, no logging, no file or registry access, no parsing: dbb parses the bytes with its own tested parser;
 //! * no `DllMain` work of its own, and the one Win32 call that waits (`SendMessageTimeoutW`) is bounded by
 //!   [`SEND_TIMEOUT_MS`] and `SMTO_ABORTIFHUNG`; a send that fails or times out stops the hook for [`filter::BREAKER_MS`]
-//!   (circuit breaker), so a stuck or missing dbb costs explorer's tray thread one short wait per five seconds, not one per
-//!   call;
+//!   (circuit breaker, for that window only), so a stuck or missing dbb costs explorer's tray thread one short wait per five
+//!   seconds, not one per call;
 //! * the window it sends to must be of the observer's class **and** belong to a process whose integrity level is at least
 //!   explorer's ([`trust`]): a sandboxed process cannot squat on the class and be handed explorer's tray calls.
 //!
@@ -51,7 +51,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// The `dwData` of the `WM_COPYDATA` the hook sends to the observer: a private 64-bit value ("DBBTRAY1"), so the observer
-/// takes nothing else for a report. Its `wParam` is explorer's answer to the call (`lResult`): non-zero when explorer took it.
+/// takes nothing else for a report. Its `wParam` is [`filter::pack_report`]: the tick the hook read the call at, and explorer's
+/// answer to it (`lResult`: non-zero when explorer took it).
 pub const OBSERVED_TRAY_CALL: usize = 0x4442_4254_5241_5931;
 
 /// The class of dbb's message-only observer window, which the hook looks up with `FindWindowExW(HWND_MESSAGE, ...)`.
@@ -94,13 +95,25 @@ static OBSERVER: AtomicIsize = AtomicIsize::new(0);
 /// The tick (`GetTickCount64`) before which nothing is sent: set by a send that failed ([`filter::pause_until`]).
 static PAUSED_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// The observer window (handle value) whose send failed: the pause holds for that window only ([`filter::breaker_open`]).
+static PAUSED_FOR: AtomicIsize = AtomicIsize::new(0);
+
 /// The observer window: the cached one while it exists and is still of the class, else the first window of
 /// [`OBSERVER_CLASS`] under `HWND_MESSAGE` whose process is trusted ([`trust::owner_is_trusted`], once per new handle; others
-/// are walked past with `hwndChildAfter`, [`filter::MAX_CANDIDATES`] at most).
+/// are walked past with `hwndChildAfter`, [`filter::MAX_CANDIDATES`] at most). `FindWindowExW` lists the newest window first.
 ///
 /// # Safety
 /// Plain Win32 calls with valid arguments.
 unsafe fn observer() -> Option<HWND> {
+    // SAFETY: plain calls.
+    unsafe { find_observer(|h| trust::owner_is_trusted(h)) }
+}
+
+/// [`observer`] with the judgment of a candidate's owner given (tests make windows a process cannot be made to own).
+///
+/// # Safety
+/// Plain Win32 calls with valid arguments; `trusted` is called with the handle of a live window of the class.
+unsafe fn find_observer(trusted: impl Fn(HWND) -> bool) -> Option<HWND> {
     let cached = OBSERVER.load(Ordering::Relaxed);
     if cached != 0 {
         let h = HWND(cached as *mut c_void);
@@ -123,8 +136,7 @@ unsafe fn observer() -> Option<HWND> {
             )
         }
         .ok()?;
-        // SAFETY: plain calls.
-        if unsafe { trust::owner_is_trusted(found) } {
+        if trusted(found) {
             OBSERVER.store(found.0 as isize, Ordering::Relaxed);
             return Some(found);
         }
@@ -161,16 +173,20 @@ unsafe fn report(cwp_ptr: LPARAM) {
         return;
     }
     // SAFETY: a plain call.
-    if filter::paused(
-        unsafe { GetTickCount64() },
-        PAUSED_UNTIL.load(Ordering::Relaxed),
-    ) {
-        return;
-    }
+    let now = unsafe { GetTickCount64() };
     // SAFETY: plain calls.
     let Some(observer) = (unsafe { observer() }) else {
         return;
     };
+    // The breaker is for the window whose send failed: a lookup that finds another one sends again.
+    if filter::breaker_open(
+        now,
+        PAUSED_UNTIL.load(Ordering::Relaxed),
+        PAUSED_FOR.load(Ordering::Relaxed),
+        observer.0 as isize,
+    ) {
+        return;
+    }
     let out = COPYDATASTRUCT {
         dwData: OBSERVED_TRAY_CALL,
         cbData: cds.cbData,
@@ -182,7 +198,7 @@ unsafe fn report(cwp_ptr: LPARAM) {
         SendMessageTimeoutW(
             observer,
             WM_COPYDATA,
-            WPARAM(cwp.lResult.0 as usize),
+            WPARAM(filter::pack_report(now, cwp.lResult.0 != 0)),
             LPARAM(&out as *const COPYDATASTRUCT as isize),
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
             SEND_TIMEOUT_MS,
@@ -190,11 +206,12 @@ unsafe fn report(cwp_ptr: LPARAM) {
         )
     };
     if sent.0 == 0 {
-        // The observer is hung, gone or too slow: stop for a while, so explorer's tray thread never waits more than once per
-        // pause.
+        // The observer is hung, gone or too slow: stop sending to this window for a while, so explorer's tray thread never
+        // waits more than once per pause.
         // SAFETY: a plain call.
-        let now = unsafe { GetTickCount64() };
-        PAUSED_UNTIL.store(filter::pause_until(now), Ordering::Relaxed);
+        let failed_at = unsafe { GetTickCount64() };
+        PAUSED_FOR.store(observer.0 as isize, Ordering::Relaxed);
+        PAUSED_UNTIL.store(filter::pause_until(failed_at), Ordering::Relaxed);
     }
 }
 

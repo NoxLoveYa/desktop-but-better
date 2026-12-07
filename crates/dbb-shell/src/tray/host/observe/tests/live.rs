@@ -51,11 +51,15 @@ pub(super) struct FakeTray {
     pub(super) tid: u32,
     /// Calls `send` made.
     sent: AtomicU32,
+    /// What [`RECEIVED`] was when this tray started (the counter is the process's: tests that ran before count in it).
+    received_at_start: u32,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeTray {
     pub(super) fn start() -> Self {
+        // A test that failed in the middle of its refused call left the answer at 0.
+        ANSWER.store(1, Ordering::SeqCst);
         Self::start_with(w!("Shell_TrayWnd"), fake_proc)
     }
 
@@ -65,6 +69,7 @@ impl FakeTray {
         proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
     ) -> Self {
         let class = class.0 as usize;
+        let received_at_start = RECEIVED.load(Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             let class = PCWSTR(class as *const u16);
@@ -109,8 +114,14 @@ impl FakeTray {
             hwnd,
             tid,
             sent: AtomicU32::new(0),
+            received_at_start,
             thread: Some(thread),
         }
+    }
+
+    /// Calls the fake tray window got since this tray started (not the ones of other trays or earlier tests).
+    pub(super) fn received(&self) -> u32 {
+        RECEIVED.load(Ordering::SeqCst) - self.received_at_start
     }
 
     /// Sends `bytes` as an app's `Shell_NotifyIcon` call; the answer is the fake window's.
@@ -193,6 +204,25 @@ pub(super) fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// The DLL's copy in `cache` cannot be written to or deleted (the observer holds it open, shared for reading only).
+fn assert_copy_is_held(cache: &std::path::Path) {
+    let copy = std::fs::read_dir(cache)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(crate::tray::host::observe::cache::is_copy_name)
+        })
+        .expect("the DLL's copy in the cache folder");
+    assert!(
+        std::fs::write(&copy, b"swapped").is_err(),
+        "held against writes"
+    );
+    assert!(std::fs::remove_file(&copy).is_err(), "held against deletes");
+}
+
 #[test]
 #[ignore = "needs the built dbb_trayhook.dll and no running dbb-shell; see the module's header"]
 fn a_call_explorer_received_reaches_the_model_through_the_hook_and_our_own_forwards_do_not() {
@@ -220,6 +250,10 @@ fn a_call_explorer_received_reaches_the_model_through_the_hook_and_our_own_forwa
         host.counters().hook_installs.load(Ordering::SeqCst) == 1
     });
     assert!(observer_window().is_some(), "the observer's window exists");
+
+    // 0. The verified copy of the DLL stays held while the observer lives (explorer loads it by path, on its first hooked
+    //    message and again after it restarts): nobody can swap or delete it.
+    assert_copy_is_held(&cache);
 
     // SAFETY: a stock icon handle needs no cleanup.
     let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap().0 as isize;
@@ -295,7 +329,7 @@ fn a_call_explorer_received_reaches_the_model_through_the_hook_and_our_own_forwa
         "no hook any more"
     );
     assert_eq!(
-        RECEIVED.load(Ordering::SeqCst),
+        tray.received(),
         tray.sent.load(Ordering::SeqCst),
         "every call reached the window, hooked or not"
     );
