@@ -86,6 +86,25 @@ fn the_request_names_the_front_window_only_when_a_join_is_allowed() {
 }
 
 #[test]
+fn a_front_window_named_without_a_front_join_is_what_the_helper_reads_as_fullscreen() {
+    // `ops::decide` guesses `front_fullscreen` from exactly this shape: a front window in the request, `join_front` off.
+    let j = join_flags(true, 0x1234, true, false);
+    assert!(!j.join_front && front_for_request(j, 0x1234) != 0);
+    // Not entitled: no front is named at all, so no fullscreen is guessed.
+    let j = join_flags(false, 0x1234, true, false);
+    assert_eq!(front_for_request(j, 0x1234), 0);
+    // A front that is no fullscreen app is joined.
+    assert!(join_flags(true, 0x1234, false, false).join_front);
+}
+
+#[test]
+fn a_restore_follows_only_an_activation_that_took_the_foreground() {
+    assert!(restore_follows(Status::Ok));
+    assert!(!restore_follows(Status::Refused));
+    assert!(!restore_follows(Status::NotUsable));
+}
+
+#[test]
 fn a_missing_pipe_runs_the_task_once_more_after_a_second() {
     assert!(!should_rerun_task(0, false));
     assert!(!should_rerun_task(RERUN_AFTER_MS - 1, false));

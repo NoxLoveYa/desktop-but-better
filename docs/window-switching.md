@@ -361,12 +361,21 @@ runs no action. It validates that the handle is a visible top-level window (`IsW
 refused every plain call and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in the normal
 path the same refused plain call is followed at once by a successful attach, whose activation clears the flash). The first
 call is the attached one: the attach to the foreground window's thread, then the target's thread, each checked with
-`GetForegroundWindow`, never a hung thread. `ops::decide` fixes what may be tried before any call, from the flags, the
-`front` of the request and `GetForegroundWindow()` read on entry (logged as `foreground on entry`): the foreground is still
-`front` → the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or
-raised. When no join took the foreground and no fullscreen app can be covered (the front window is not one dbb-shell judged
-fullscreen), the window only goes to the top of the z-order without activation (`SetWindowPos`, as §2.5 step 4b); the reply is
-`Refused` with the steps in its detail, and dbb-shell's Restore follows as always. `AllowSetForegroundWindow(helper pid)` is
+`GetForegroundWindow`, never a hung thread. The target's thread is joined only when no window holds the foreground (NULL on
+entry) or after the attach to the front thread failed while that window is still in front: attached to the target alone it
+gains no right while another thread holds the foreground (log: `target join skipped: foreground held by another thread`).
+`ops::decide` fixes what may be tried before any call, from the flags, the `front` of the request and the foreground read on
+entry (`GetForegroundWindow()` before any call of ours, logged as `foreground on entry`): the foreground is still `front` →
+the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or raised. When
+no join took the foreground, the window only goes to the top of the z-order without activation (`SetWindowPos`, as §2.5
+step 4b), and only if, **right before that call**, `GetForegroundWindow()` still equals the window the request was judged
+on and the joins did not stop on a changed foreground (`ops::raise_gate`; otherwise the detail says `z-order raise skipped:
+...`). Over a fullscreen app (a front window named while no front join is allowed) the raise is made only when the target is
+on another monitor than that window (`MonitorFromWindow` of both, as `covers_fullscreen_front` in the normal path; an unknown
+monitor means no raise). A minimised target is first shown with `ShowWindowAsync(SW_SHOWNOACTIVATE)` (the window and its
+popup, whichever is minimised), as §2.5 step 4b; no `SW_RESTORE` there, it would activate the window and flash its button.
+The reply is `Refused` with the steps in its detail. dbb-shell sends the Restore only after an activation that was `Ok`
+(`route::restore_follows`); after a refusal the window was shown by the raise. `AllowSetForegroundWindow(helper pid)` is
 still called by dbb-shell but nothing in the helper depends on it. **The fullscreen rules stay dbb-shell's** and travel as flags
 (`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
 all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
@@ -376,7 +385,9 @@ join and replies `Refused` with the reason ("the foreground window changed (0x..
 up fullscreen between dbb-shell's check and the helper's attach would have been joined. Never an Alt key, never synthetic
 input. Minimise and Restore
 only queue (`ShowWindowAsync`), so a hung window cannot stall the helper; Restore leaves a window that is not minimised
-alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5).
+alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5), the restore
+only when the raise step was an activation that took the foreground. A failed detach from a thread is logged in the detail
+(`(detach failed)`).
 
 **Routing** (`apps::admin`, called from `focus::bring_to_front_keyed` and `focus::try_minimize`):
 

@@ -1,6 +1,6 @@
 //! Which path a window takes (docs/window-switching.md 2.8). Pure.
 
-use dbb_admin_helper::protocol::Flags;
+use dbb_admin_helper::protocol::{Flags, Status};
 
 use super::{HelperState, Hwnd};
 
@@ -29,6 +29,11 @@ pub fn route(elevated: bool, helper: HelperState) -> Route {
 /// front or as the target (a kernel anti-cheat may read the attach as tampering). `front` is the foreground window the
 /// fullscreen answers were read on (`0`: none, so there is no front thread to join); the request carries it, and the helper
 /// joins only while it still is in front. The helper itself leaves out a hung thread.
+///
+/// Coupling with the helper (`ops::decide`, `front_fullscreen`): the helper cannot read "fullscreen"; it guesses that the
+/// front window of a request is a fullscreen app exactly when the request names one (`front_for_request` != 0) while
+/// `join_front` is off. That holds here because `join_front` is off with `attach` on and a front window only for a
+/// fullscreen front. A new reason to switch `join_front` off must be told to the helper some other way.
 pub fn join_flags(
     attach: bool,
     front: Hwnd,
@@ -49,6 +54,14 @@ pub fn front_for_request(flags: Flags, front: Hwnd) -> i64 {
     } else {
         0
     }
+}
+
+/// Whether the Restore of a minimised window follows an Activate reply: only when the activation took the foreground. A
+/// refused one only raised the window without activation, and a `SW_RESTORE` would activate it (and flash its button, which
+/// reveals the hidden Windows taskbar); the helper already queued `SW_SHOWNOACTIVATE` for it in that case
+/// (docs/window-switching.md 2.8).
+pub fn restore_follows(activate: Status) -> bool {
+    activate == Status::Ok
 }
 
 /// Whether a start whose pipe has not appeared yet runs the task a second time: once, when `since_run_ms` (since the first
