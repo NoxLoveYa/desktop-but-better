@@ -8,6 +8,8 @@
 //!   tab-probe docs  <exe>                      every Document and webContentsHost: path, offscreen, rect, name len+hash
 //!   tab-probe hooktest <exe|all> [secs]        count WinEvents the sweep's hook thread receives (no input)
 //!   tab-probe report <log>                     the sweep report from out/sweep-<time>.log (also after a crash)
+//!   tab-probe winui <exe> [--title-hash h|--title t]   the native (WinUI) layer only; never enters the web contents
+//!   tab-probe winui-watch <exe> <secs> [--title-hash h]   Name + structure events on the sidebar and toolbar scopes only
 //!
 //! No input, no focus, no clicks, no window changes. Only reads and listens. Names printed: selected items only
 //! (`sweep` prints only the length and a 4-char hash of a document name).
@@ -23,6 +25,7 @@ mod sweep_run;
 mod uia;
 mod watch;
 mod win;
+mod winui;
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -42,12 +45,18 @@ fn main() {
         eprintln!("usage: tab-probe title|tree|find|watch <exe stem> [baseline_s idle_s user_s]");
         eprintln!("       tab-probe sweep <exe stem> <secs> [poll_s]");
         eprintln!("       tab-probe report <sweep log>");
+        eprintln!("       tab-probe winui <exe stem> [--title-hash <hex>]");
+        eprintln!("       tab-probe winui-watch <exe stem> <secs> [--title-hash <hex>]");
         return;
     };
     let num = |i: usize, d: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let result = match mode.as_str() {
         "report" => sweep_log::report(exe),
         "sweep" => sweep_run::run(exe, num(3, 60), num(4, 2)),
+        "winui" => winui::title_hash(&args).and_then(|t| winui::run(exe, t)),
+        "winui-watch" => {
+            winui::title_hash(&args).and_then(|t| winui::run_watch(exe, num(3, 30), t))
+        }
         "docs" => docs::run(exe),
         "hooktest" => hooktest::run(exe, num(3, 10)),
         "title" => {
