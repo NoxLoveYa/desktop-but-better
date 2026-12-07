@@ -1,11 +1,14 @@
 //! What the three commands do to a window (docs/window-switching.md 2.8). The helper runs at high integrity, so User
 //! Interface Privilege Isolation lets it call these on the windows of administrator programs, which dbb-shell cannot.
 //!
-//! Every command first checks that the handle is a visible top-level window ([`usable`]). Activation follows the order of
-//! docs/window-switching.md 2.5: the plain `SetForegroundWindow` (dbb-shell called `AllowSetForegroundWindow` for this
-//! process just before), then the attaches the request allows (the thread of the foreground window, then the target's;
-//! never a hung thread; dbb-shell leaves out a fullscreen app's thread), each checked with `GetForegroundWindow`. Minimise
-//! and restore only queue (`ShowWindowAsync`), so a hung window cannot stall the helper. No synthetic input, no Alt.
+//! Every command first checks that the handle is a visible top-level window ([`usable`]). An activation **never makes a
+//! plain `SetForegroundWindow`**: this process is not the foreground process and holds no right, so Windows would refuse it
+//! and flash the target's taskbar button (which reveals the hidden Windows taskbar). The first call is the one made while
+//! attached to another thread, which is what gets the foreground (docs/window-switching.md 2.5): the thread of the
+//! foreground window, then the target's, as far as the request allows ([`decide`]; never a hung thread; dbb-shell leaves out
+//! a fullscreen app's thread), each checked with `GetForegroundWindow`. When no join is possible and nothing fullscreen can be
+//! covered, the window is only put on top of the z-order, without activation. Minimise and restore only queue
+//! (`ShowWindowAsync`), so a hung window cannot stall the helper. No synthetic input, no Alt.
 
 use windows::Win32::{
     Foundation::HWND,
@@ -14,8 +17,10 @@ use windows::Win32::{
         Input::KeyboardAndMouse::IsWindowEnabled,
         WindowsAndMessaging::{
             BringWindowToTop, GetAncestor, GetForegroundWindow, GetLastActivePopup,
-            GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-            SetForegroundWindow, ShowWindowAsync, GA_ROOT, SW_MINIMIZE, SW_RESTORE,
+            GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
+            IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindowAsync, GA_ROOT,
+            GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SW_MINIMIZE, SW_RESTORE, WS_EX_TOPMOST,
         },
     },
 };
@@ -72,7 +77,8 @@ fn is_foreground(w: HWND) -> bool {
     unsafe { GetForegroundWindow() == w }
 }
 
-/// `SetForegroundWindow`, checked with `GetForegroundWindow` (it reports success for some refusals).
+/// `SetForegroundWindow`, checked with `GetForegroundWindow` (it reports success for some refusals). Only called while this
+/// thread is attached to another one ([`attached_set`]): a plain call would be refused and flash the taskbar.
 fn set_foreground(w: HWND) -> bool {
     // SAFETY: a plain call with a handle by value.
     let _ = unsafe { SetForegroundWindow(w) };
@@ -80,14 +86,17 @@ fn set_foreground(w: HWND) -> bool {
 }
 
 /// One attached `SetForegroundWindow`: this thread joins `other` for the call and leaves again, whatever the result.
-fn attached_set(w: HWND, other: u32) -> Result<bool, ()> {
+/// `to_top`: `BringWindowToTop` first (not when a fullscreen app is in front: it could cover it).
+fn attached_set(w: HWND, other: u32, to_top: bool) -> Result<bool, ()> {
     // SAFETY: plain calls; the attachment is undone before returning.
     unsafe {
         let ours = GetCurrentThreadId();
         if !AttachThreadInput(ours, other, true).as_bool() {
             return Err(());
         }
-        let _ = BringWindowToTop(w);
+        if to_top {
+            let _ = BringWindowToTop(w);
+        }
         let taken = set_foreground(w);
         let _ = AttachThreadInput(ours, other, false);
         Ok(taken)
@@ -118,9 +127,8 @@ fn number(w: HWND) -> i64 {
     w.0 as isize as i64
 }
 
-/// Whether the foreground window is still `expected`, the one dbb-shell judged the join flags on (the fullscreen rules are
-/// its, decided on that window; a foreground window that changed since may be a fullscreen app it never judged). `Err` with
-/// the reason for the reply. Pure.
+/// Whether the foreground window is still `expected`, the one the joins were judged on. `Err` with the reason for the reply.
+/// Pure.
 pub fn front_unchanged(expected: i64, now: i64) -> Result<(), String> {
     if expected == now {
         Ok(())
@@ -131,48 +139,139 @@ pub fn front_unchanged(expected: i64, now: i64) -> Result<(), String> {
     }
 }
 
+/// What an activation does, decided before any window call from the request and the foreground window read on entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decision {
+    /// The joins that may be tried (a subset of the request's flags).
+    pub flags: Flags,
+    /// When no join took the foreground: put the window on top of the z-order, without activation.
+    pub raise: bool,
+    /// The front window is the fullscreen app dbb-shell judged (a front window named while no front join is allowed): no
+    /// `BringWindowToTop` and no raise over it.
+    pub front_fullscreen: bool,
+    /// The foreground window the joins are judged on (checked again right before each join).
+    pub judged_on: i64,
+    /// Why the request was cut down (`None`: it stands).
+    pub note: Option<&'static str>,
+}
+
+/// Pure. `front`: the foreground window dbb-shell judged the fullscreen rules on (`0`: none; the request names it only when a
+/// join is allowed). `now`: `GetForegroundWindow()` on entry, before any call of ours. There is no plain
+/// `SetForegroundWindow` in any case: it would be refused and flash the taskbar.
+///
+/// - no join allowed (a fullscreen app in front and as the target, or other input since the click): nothing is called;
+/// - the foreground is still `front`: the joins stand; the z-order raise only when that window is not a fullscreen app (a
+///   front window named while no front join is allowed is the fullscreen one dbb-shell judged);
+/// - the foreground is NULL while `front` was a window (a window losing activation, or none): no front thread to join, so
+///   only the target's, and the same raise rule: nothing is in front that a fullscreen rule could be about;
+/// - another window now: it may be a fullscreen app dbb-shell never judged, so nothing is joined or raised.
+pub fn decide(flags: Flags, front: i64, now: i64) -> Decision {
+    let front_fullscreen = front != 0 && !flags.join_front;
+    let mut d = Decision {
+        flags,
+        raise: !front_fullscreen,
+        front_fullscreen,
+        judged_on: now,
+        note: None,
+    };
+    if !flags.join_front && !flags.join_target {
+        d.raise = false;
+        d.note =
+            Some("no join allowed (fullscreen or other input since the click): nothing called");
+    } else if now == 0 && front != 0 {
+        d.flags.join_front = false;
+        d.note = Some("foreground is NULL here: front thread not joined");
+    } else if now != front {
+        d.flags = Flags::default();
+        d.raise = false;
+        d.note = Some("the foreground window changed: nothing joined or raised");
+    }
+    d
+}
+
+/// Whether the z-order raise goes to `HWND_TOPMOST` (a topmost window stays topmost, a normal one stays normal). Pure.
+pub fn topmost(ex_style: u32) -> bool {
+    ex_style & WS_EX_TOPMOST.0 != 0
+}
+
+/// Puts `w` on top of the z-order without activating it. Asynchronous: it does not wait on a hung window.
+fn raise_without_activation(w: HWND) -> bool {
+    // SAFETY: a plain read, then an asynchronous call on a handle checked as usable; a stale handle fails.
+    unsafe {
+        let after = if topmost(GetWindowLongPtrW(w, GWL_EXSTYLE) as u32) {
+            HWND_TOPMOST
+        } else {
+            HWND_TOP
+        };
+        SetWindowPos(
+            w,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .is_ok()
+}
+
+/// The joins in order, each checked right before it. `Ok(detail)`: one took the foreground; `Err(detail)`: none did.
+fn try_joins(target: HWND, front: i64, d: &Decision, mut detail: String) -> Result<String, String> {
+    let front_window = window(front);
+    // SAFETY: a plain call.
+    let ours = unsafe { GetCurrentThreadId() };
+    for (what, thread) in joins(
+        d.flags,
+        ours,
+        (thread_of(front_window), hung(front_window)),
+        (thread_of(target), hung(target)),
+    ) {
+        // Checked right before each join: a join of a thread needs the situation it was judged in.
+        // SAFETY: a plain call.
+        let now = number(unsafe { GetForegroundWindow() });
+        if let Err(why) = front_unchanged(d.judged_on, now) {
+            detail.push_str(&format!("; {what} thread {thread}: not joined, {why}"));
+            return Err(detail);
+        }
+        match attached_set(target, thread, !d.front_fullscreen) {
+            Ok(true) => return Ok(format!("{detail}; attach {what} thread {thread}: taken")),
+            Ok(false) => detail.push_str(&format!("; attach {what} thread {thread}: refused")),
+            Err(()) => detail.push_str(&format!("; attach {what} thread {thread}: not attached")),
+        }
+    }
+    Err(detail)
+}
+
 fn activate(hwnd: i64, flags: Flags, front: i64) -> Reply {
     let w = window(hwnd);
     if !usable(w) {
         return Reply::new(Status::NotUsable, "not a visible top-level window");
     }
     let target = foreground_target(w);
-    if set_foreground(target) {
-        return Reply::new(Status::Ok, "plain ok");
-    }
-    // The threads come from the window the flags were judged on, not from whatever is in front now.
-    let front_window = window(front);
+    // Read before any call of ours, so the log tells a foreground that was NULL already from one our calls changed.
     // SAFETY: a plain call.
-    let ours = unsafe { GetCurrentThreadId() };
-    let mut detail = String::from("plain refused");
-    for (what, thread) in joins(
-        flags,
-        ours,
-        (thread_of(front_window), hung(front_window)),
-        (thread_of(target), hung(target)),
-    ) {
-        // Checked right before each join: a join of a thread needs the situation the flags were judged in.
-        // SAFETY: a plain call.
-        let now = number(unsafe { GetForegroundWindow() });
-        if let Err(why) = front_unchanged(front, now) {
-            detail.push_str(&format!(
-                "; attach {what} thread {thread}: not joined, {why}"
-            ));
-            break;
-        }
-        match attached_set(target, thread) {
-            Ok(true) => {
-                return Reply::new(
-                    Status::Ok,
-                    format!("{detail}; attach {what} thread {thread}: taken"),
-                )
+    let now = number(unsafe { GetForegroundWindow() });
+    let d = decide(flags, front, now);
+    let mut detail = format!("no plain call; foreground on entry {now:#x}");
+    if let Some(note) = d.note {
+        detail.push_str(&format!("; {note}"));
+    }
+    match try_joins(target, front, &d, detail) {
+        Ok(detail) => Reply::new(Status::Ok, detail),
+        Err(mut detail) => {
+            if d.raise {
+                let done = raise_without_activation(target);
+                detail.push_str(&format!(
+                    "; z-order raise without activation: {}",
+                    if done { "queued" } else { "refused" }
+                ));
             }
-            Ok(false) => detail.push_str(&format!("; attach {what} thread {thread}: refused")),
-            Err(()) => detail.push_str(&format!("; attach {what} thread {thread}: not attached")),
+            Reply::new(Status::Refused, detail)
         }
     }
-    Reply::new(Status::Refused, detail)
 }
+
 fn minimize(hwnd: i64) -> Reply {
     let w = window(hwnd);
     if !usable(w) {

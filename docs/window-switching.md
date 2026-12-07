@@ -356,10 +356,18 @@ opened by the agent; the live check is step 6 of the owner's list below.
 calls from a high-integrity process, which UIPI lets through. It accepts **three commands, each on one window handle**:
 Activate (with flags), Minimise, Restore, plus the handshake Hello (its version). It starts nothing, takes no path and
 runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
-`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key and
-the z-order step: the plain `SetForegroundWindow` (dbb-shell calls `AllowSetForegroundWindow(helper pid)` just before,
-while the click is still the last input), then the attach to the foreground window's thread, then the target's thread,
-each checked with `GetForegroundWindow`, never a hung thread. **The fullscreen rules stay dbb-shell's** and travel as flags
+`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key, **and without the plain
+`SetForegroundWindow`** (owner's report 2026-12-07: the helper is not the foreground process and holds no right, so Windows
+refused every plain call and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in the normal
+path the same refused plain call is followed at once by a successful attach, whose activation clears the flash). The first
+call is the attached one: the attach to the foreground window's thread, then the target's thread, each checked with
+`GetForegroundWindow`, never a hung thread. `ops::decide` fixes what may be tried before any call, from the flags, the
+`front` of the request and `GetForegroundWindow()` read on entry (logged as `foreground on entry`): the foreground is still
+`front` → the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or
+raised. When no join took the foreground and no fullscreen app can be covered (the front window is not one dbb-shell judged
+fullscreen), the window only goes to the top of the z-order without activation (`SetWindowPos`, as §2.5 step 4b); the reply is
+`Refused` with the steps in its detail, and dbb-shell's Restore follows as always. `AllowSetForegroundWindow(helper pid)` is
+still called by dbb-shell but nothing in the helper depends on it. **The fullscreen rules stay dbb-shell's** and travel as flags
 (`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
 all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
 that window's handle goes in the request too (`front`, protocol version 2): the helper attaches to the front thread or to
@@ -968,7 +976,7 @@ possible; not by agents):
 | A kernel anti-cheat flags a process with a keyboard hook | Hook absent while a fullscreen app is in front (default); off by default overall |
 | DWM thumbnail of a minimised window is a placeholder | App icon in the box (designed in) |
 | Popup host changes touch every content (`MiddleDown/Up`) | Defaults keep behaviour; WS-E checks each `match` |
-| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. Whether the foreground grant from dbb-shell reaches the elevated helper (`AllowSetForegroundWindow` across integrity levels) is [U]: the helper's attach to the foreground thread is the fallback, and check 11 confirms it |
+| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. The helper makes no plain `SetForegroundWindow` (it would be refused and flash the taskbar, §2.8); its attach to the foreground thread is the way, and check 11 confirms it |
 | Large lists: 40 live thumbnails cost DWM GPU time while open | Visible rows only; nothing when closed; measured once (check 9) |
 
 Open for the owner (none blocks the build): liquid glass for the switcher; thumbnails on dock hover (Windows shows them
