@@ -12,12 +12,15 @@ use windows::{
     core::BOOL,
     Win32::{
         Foundation::{LPARAM, RECT},
-        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+        Graphics::{
+            Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
+        },
         UI::{
-            HiDpi::GetDpiForWindow,
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
-                InternalGetWindowText,
+                InternalGetWindowText, IsZoomed,
             },
         },
     },
@@ -26,10 +29,10 @@ use windows::{
 use std::ffi::c_void;
 
 use super::{
-    fidelity::{cull_occluded, hwnd, is_opaque, HasRect, WindowFacts},
+    fidelity::{corner_size, cull_occluded, frame_covers, hwnd, is_opaque, HasRect, WindowFacts},
     geometry::{shadow_margin, Margin, Rect, Region},
 };
-use crate::monitor::monitor_at;
+use crate::monitor::{monitor_at, monitor_info};
 
 /// A window behind the glass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,11 +250,36 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
     entries.reverse();
     if rules.occlusion_cull {
         let animating = rules.animating;
-        entries = cull_occluded(entries, &visible_region(region), |h| {
-            is_opaque(h) && !animating(h)
+        let visible = visible_region(region);
+        entries = cull_occluded(entries, &visible, |h| {
+            is_opaque(h) && !animating(h) && hides_region(h, &visible)
         });
     }
     Behind { entries, order }
+}
+
+/// True when window `h` hides all of `visible` with what it shows: its visible frame (not `GetWindowRect`, which
+/// holds the invisible resize border) covers it outside the rounded corners ([`frame_covers`]). A window whose frame DWM
+/// cannot say covers nothing. Maximised and fullscreen (frame covers its monitor) windows have square corners; the
+/// corner size follows the larger of the window's DPI and its monitor's.
+fn hides_region(h: isize, visible: &Rect) -> bool {
+    let Some(frame) = frame_bounds(h).filter(|f| f.width() > 0 && f.height() > 0) else {
+        return false;
+    };
+    // SAFETY: plain calls with a handle by value and live out pointers; a stale handle gives false / the nearest monitor.
+    let (zoomed, monitor) = unsafe {
+        (
+            IsZoomed(hwnd(h)).as_bool(),
+            MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST),
+        )
+    };
+    let fullscreen = monitor_info(monitor).is_some_and(|m| frame.covers(&Rect::of_monitor(&m)));
+    let (mut dx, mut dy) = (0u32, 0u32);
+    // SAFETY: as above.
+    let monitor_dpi = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }
+        .map_or(0, |()| dx);
+    let dpi = window_dpi(h).max(monitor_dpi);
+    frame_covers(frame, zoomed || fullscreen, corner_size(dpi), visible)
 }
 
 /// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is

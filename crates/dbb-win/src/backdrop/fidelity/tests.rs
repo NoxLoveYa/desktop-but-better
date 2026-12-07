@@ -164,3 +164,67 @@ fn an_opaque_window_that_covers_the_region_culls_what_is_below() {
     let short = vec![e(1, 0, 0, 99, 40), e(2, 5, 5, 20, 20)];
     assert_eq!(hwnds(cull_occluded(short, &visible, |_| true)), vec![1, 2]);
 }
+
+#[test]
+fn the_corner_square_scales_with_the_dpi() {
+    assert_eq!(corner_size(96), 16);
+    assert_eq!(corner_size(144), 24);
+    assert_eq!(corner_size(192), 32);
+    // Unknown DPI counts as 96.
+    assert_eq!(corner_size(0), 16);
+}
+
+#[test]
+fn a_maximised_window_covers_the_region() {
+    // The bar: top strip of a 2560-wide monitor, under a maximised window whose frame is the monitor.
+    let bar = r(0, 0, 2560, 40);
+    let frame = r(0, 0, 2560, 1400);
+    assert!(frame_covers(frame, true, 32, &bar));
+    // A corner of 0 is the same thing for any window that is not rounded.
+    assert!(frame_covers(frame, false, 0, &bar));
+}
+
+#[test]
+fn an_invisible_border_does_not_cover_the_region() {
+    // GetWindowRect would say yes (-7..); the visible frame starts at 0, 10 px below the top of the region.
+    let bar = r(100, 0, 700, 40);
+    let window_rect = r(93, -7, 800, 500);
+    let frame = r(100, 10, 793, 493);
+    assert!(window_rect.covers(&bar));
+    assert!(!frame_covers(frame, false, 16, &bar));
+    assert!(!frame_covers(frame, true, 0, &bar));
+}
+
+#[test]
+fn a_region_touching_a_rounded_corner_is_not_covered() {
+    let frame = r(0, 0, 1000, 800);
+    // Inside the frame, but its top-left reaches the 16 px corner square.
+    assert!(!frame_covers(frame, false, 16, &r(0, 0, 500, 40)));
+    assert!(!frame_covers(frame, false, 16, &r(500, 0, 1000, 40)));
+    assert!(!frame_covers(frame, false, 16, &r(0, 760, 1000, 800)));
+    assert!(!frame_covers(frame, false, 16, &r(15, 15, 500, 40)));
+    // Just outside the corner squares: covered. A region that clears the top rows is covered too.
+    assert!(frame_covers(frame, false, 16, &r(16, 0, 984, 40)));
+    assert!(frame_covers(frame, false, 16, &r(0, 16, 1000, 784)));
+    assert!(frame_covers(frame, false, 16, &r(0, 16, 500, 40)));
+    // Not even the frame.
+    assert!(!frame_covers(frame, false, 16, &r(0, 0, 1001, 40)));
+}
+
+#[test]
+fn a_frame_without_area_covers_nothing() {
+    let bar = r(0, 0, 100, 40);
+    assert!(!frame_covers(r(0, 0, 0, 0), true, 16, &bar));
+    assert!(!frame_covers(r(0, 0, 100, 0), false, 16, &bar));
+    // Inverted frames, with a negative corner: no panic, nothing covered.
+    assert!(!frame_covers(r(100, 100, 0, 0), false, 16, &bar));
+    assert!(!frame_covers(r(100, 100, 0, 0), true, -5, &bar));
+    assert!(!frame_covers(
+        r(0, 0, 200, 200),
+        false,
+        -5,
+        &r(10, 10, 5, 5)
+    ));
+    // A frame smaller than two corners cuts them down to half its shorter side.
+    assert!(!frame_covers(r(0, 0, 20, 20), false, 16, &r(0, 0, 20, 20)));
+}

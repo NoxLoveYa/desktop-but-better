@@ -141,3 +141,85 @@ Examined, not worth doing (numbers above):
    `published`, `same-pixels` per source.
 2. The spike of item 1 (the cheapest test with the biggest possible gain).
 3. Items 2, 4, 5 as the traces justify them; item 6 only if the owner asks.
+
+## 7. Phase 2 (2026-12-07): items 1, 2 and 4, and a fix to the single-window cull
+
+The spikes ran on branch `gpu-capture` (from 0e484ab), as `#[ignore]` tests that open their own windows on the
+secondary monitor (`WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`, no input, nothing activated). Debug build, 240 Hz secondary
+monitor, RTX 5080. Only the fix in 7.4 is merged code; items 1, 2 and 4 changed nothing in `main`.
+
+| Item | Result | In `main` |
+|---|---|---|
+| 1 Clip `rcSource` | No gain. | no |
+| 2 Cap before the gate | Costs more, not less. | no |
+| 4 Cull by a union of windows | Works on frameless popups; shelved after the audit. | no (branch `shelved/gpu-union-cull`, d758104) |
+| Single-window cull, visible frame and rounded corners | Look fix. | yes |
+
+### 7.1 Item 1: clipped `rcSource` gives no gain
+
+A 400x300 GDI stage window repaints one half every 16 ms; a mirror shows 150x200 of the static half, once with the whole
+stage as `rcSource` (what `layout_thumbnail` sends today), once with `rcSource` clipped to the shown part (destination
+moved by the same amount).
+
+| Stage repaints | `rcSource` whole | `rcSource` clipped |
+|---|---|---|
+| outside the shown part | 40.0 mirror frames/s | 39.8 mirror frames/s |
+| inside the shown part | 39.8 | 39.8 |
+| nothing | 0.0 | 0.0 |
+
+DWM marks a thumbnail dirty on any change of its source, whatever `rcSource` is, so a clip has no effect on
+`os-frames` and `layout_thumbnail` stays as it is. Tested with a GDI stage only; a flip-model app could differ, but the
+dirty unit is the window's redirection surface.
+
+### 7.2 Item 2: an early 60 fps cap costs more
+
+Built and measured (a `max_publish_hz` option on the feed: a frame less than one interval after the last published
+frame is kept unchecked, and the newest is checked when the interval ends), then removed. Test window changing every
+4 ms (244 changes/s), two interleaved runs of each, 6 s:
+
+| | os-frames/s | published/s | process Mcyc/s |
+|---|---|---|---|
+| no cap (today) | 35 / 39 | 26 / 30 | 189 / 164 |
+| cap 60 | 243 / 245 | 54 / 54 | 236 / 227 |
+
+The gate's wait for the GPU already limits a source to about 30 frames a second: the callback is held, and the frames
+that arrive meanwhile coalesce in the capture's mailbox. With a cap the callback returns at once, DWM delivers every
+frame, each costs a retain and a timer check, and the owner publishes about twice as many frames: more glass draws and
+20 to 40 % more CPU. The owner's trace (20 to 26 `os-frames` a second per top bar source) is far below 60 anyway.
+
+### 7.3 Item 4: union cull, built, shelved, not merged
+
+Built on `shelved/gpu-union-cull` (d758104): after the single-window cull, a window is dropped when every pixel of its
+reach over the visible region lies inside the union of the opaque windows above it. A spike with three own windows
+(one repainting every 16 ms under two opaque frameless popups side by side, together covering the region) went from 3 to
+2 registered thumbnails, from 40 to 0 mirror frames/s, with 0 bytes of the region different.
+
+It is not in `main`. The audit of the branch found:
+
+- a panic on inverted frames;
+- a rebuild of the window list on every drag of any opaque window on a common desktop;
+- pixel identity unproven for real rounded, DPI-scaled windows, Acrylic, extended-frame and region windows;
+- one frame missing when a window is uncovered.
+
+The gain is narrow: two windows side by side over the bar with something changing behind them. Reopen it only with
+those four points fixed and a pixel comparison on real windows.
+
+### 7.4 Single-window cull: visible frame and rounded corners
+
+Found by the same audit, in code that was already in `main`. `fidelity::cull_occluded` decided that one opaque window
+hides the whole region from `GetWindowRect`, which includes the invisible resize border (about 7 px at 96 DPI, more
+scaled) and ignores the Windows 11 rounded corners. A non-maximised window whose border or corner overlapped the
+region could cull windows that were visible there: a hole in the glass.
+
+Now the list is still pre-filtered by `GetWindowRect` (a window whose rectangle does not cover the region cannot cover
+it with a smaller frame), and `windows_set::hides_region` then decides with `fidelity::frame_covers`:
+
+- the frame is `DWMWA_EXTENDED_FRAME_BOUNDS`; a failed query or a frame of width or height 0 or less covers nothing;
+- a maximised window, or one whose frame covers its monitor (fullscreen), is square and covers its whole frame;
+- any other window must also leave the region out of a corner square at each frame corner: 16 px at 96 DPI, scaled by
+  the larger of the window's DPI and its monitor's (`corner_size`), at most half the frame's shorter side.
+
+It culls less than before, never more; a maximised window over the bar is culled as it was. Tests:
+`fidelity::tests` (`a_maximised_window_covers_the_region`, `an_invisible_border_does_not_cover_the_region`,
+`a_region_touching_a_rounded_corner_is_not_covered`, `a_frame_without_area_covers_nothing`,
+`the_corner_square_scales_with_the_dpi`).
