@@ -12,6 +12,8 @@ pub mod presets;
 pub mod rows;
 
 #[cfg(windows)]
+mod admin;
+#[cfg(windows)]
 pub mod app;
 #[cfg(windows)]
 mod clipboard;

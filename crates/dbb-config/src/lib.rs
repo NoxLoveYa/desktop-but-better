@@ -321,6 +321,15 @@ pub struct Switcher {
     pub in_fullscreen: bool,
 }
 
+/// `apps.*` (`docs/window-switching.md` 2.8): how the shell treats the windows of other programs. Stays on this machine,
+/// never in presets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Apps {
+    /// Bring windows of administrator programs (Task Manager) to the front, minimise and restore them through the opt-in
+    /// elevated helper. Switching it on installs the helper (one UAC prompt); off removes it. Off by default.
+    pub admin_windows: bool,
+}
+
 /// The whole file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -331,6 +340,7 @@ pub struct Settings {
     pub motion: Motion,
     pub accent: Accent,
     pub switcher: Switcher,
+    pub apps: Apps,
     pub monitors: Monitors,
     /// Stored by the guard in `Run`, mirrored here.
     pub start_at_signin: bool,

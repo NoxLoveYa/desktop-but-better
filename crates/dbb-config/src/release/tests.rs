@@ -114,14 +114,7 @@ fn the_bundled_file_has_nothing_personal_or_machine_specific() {
     let tray = root["top_bar"]["tray_expanded"].as_object().unwrap();
     assert_eq!(tray.keys().collect::<Vec<_>>(), ["*"]);
     let text = RELEASE_DEFAULTS_JSON.to_ascii_lowercase();
-    for needle in [
-        "users",
-        "appdata",
-        "c:\\",
-        ".exe",
-        "aumid",
-        "\\\\",
-    ] {
+    for needle in ["users", "appdata", "c:\\", ".exe", "aumid", "\\\\"] {
         assert!(!text.contains(needle), "{needle}");
     }
 }
@@ -131,6 +124,14 @@ fn window_previews_on_hover_are_on_in_the_code_and_the_release_defaults() {
     assert!(Settings::default().dock.hover_previews);
     assert!(release_defaults().dock.hover_previews);
     assert!(RELEASE_DEFAULTS_JSON.contains("\"hover_previews\": true"));
+}
+
+#[test]
+fn the_admin_helper_is_off_in_the_code_and_the_release_defaults() {
+    // It installs an elevated program: only the user's own switch (one UAC prompt) turns it on, never a default.
+    assert!(!Settings::default().apps.admin_windows);
+    assert!(!release_defaults().apps.admin_windows);
+    assert!(!RELEASE_DEFAULTS_JSON.contains("admin_windows"));
 }
 
 #[test]

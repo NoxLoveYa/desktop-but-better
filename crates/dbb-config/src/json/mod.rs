@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::store::Error;
 use crate::{
-    range, Accent, Clock, Dock, Glass, ItemBackground, Motion, Num, Settings, Switcher, TopBar,
+    range, Accent, Apps, Clock, Dock, Glass, ItemBackground, Motion, Num, Settings, Switcher,
+    TopBar,
 };
 use reader::{item_background, Reader};
 
@@ -46,6 +47,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let motion = read_motion(root, &mut w);
     let accent = read_accent(root, &mut w);
     let switcher = read_switcher(root, &mut w);
+    let apps = read_apps(root, &mut w);
 
     let mut r = Reader::root(root, &mut w);
     let monitors = r.choice("monitors");
@@ -59,6 +61,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         motion,
         accent,
         switcher,
+        apps,
         monitors,
         start_at_signin,
     };
@@ -201,6 +204,15 @@ fn read_switcher(root: &Obj, w: &mut Vec<String>) -> Switcher {
     Switcher {
         enabled: r.flag("enabled", d.enabled),
         in_fullscreen: r.flag("in_fullscreen", d.in_fullscreen),
+    }
+}
+
+/// The `apps` section.
+fn read_apps(root: &Obj, w: &mut Vec<String>) -> Apps {
+    let d = Apps::default();
+    let mut r = Reader::section(root, "apps", w);
+    Apps {
+        admin_windows: r.flag("admin_windows", d.admin_windows),
     }
 }
 

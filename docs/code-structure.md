@@ -1574,3 +1574,44 @@ back on exit) is the smoke test, when the owner is at the PC.
   them.
 - **Recommended over the limit: none.** Every file over 500 has a split above. Left as they are because they are
   under 500: `backdrop/win_event_hub.rs` (498), `params/tests.rs` (494), `backdrop/share/ring.rs` until its split.
+
+
+## `dbb-admin-helper` (2026-12-07)
+
+A small crate that is both a library and a program (`crates/dbb-admin-helper`, the one dependency is `windows`), made for the
+opt-in elevated helper of `window-switching.md` §2.8. It depends on none of the other crates, and `dbb-shell` and
+`dbb-settings` depend on it.
+
+```text
+crates/dbb-admin-helper/
+  src/
+    lib.rs            crate docs and the module list
+    protocol.rs       the wire format: Request (Hello | Command), Command (Activate, Minimize, Restore), Flags, Reply, Status;
+                      strict encode and decode                                                  (pure)
+    policy.rs         who may connect: Client, Expected, check (same session, the registered dbb-shell.exe)  (pure)
+    registration.rs   admin-helper.cfg text: client path and SID                                (pure)
+    names.rs          task, file and pipe names, SID text check                                 (pure)
+    cli.rs            --serve | --install --sid S | --uninstall                                 (pure)
+    state.rs          Status (off, on, out of date), exit codes and their sentences             (pure)
+    pipe.rs           overlapped read and write on a message pipe, cancel on timeout            (Windows)
+    server.rs         the helper's pipe: DACL for one SID, first instance, client check, serve until the client ends (Windows)
+    client.rs         dbb-shell's pipe: connect (SECURITY_IDENTIFICATION, server image check, handshake), call (Windows)
+    trust.rs          who may change what the helper runs: trusted SIDs, the verdict on one ACE or owner   (pure)
+    fsid.rs           file identity (128-bit file ID, volume serial), the SQOS-flagged open of a user path,
+                      canonical path, remote-file test                                          (Windows)
+    setup/            install_dir, status, the UAC request (request.rs), the elevated install and removal (elevated.rs),
+                      the task XML (xml.rs)                                                     (Windows)
+      source.rs       the running exe opened by its mapped image name, locked and proven, network
+                      redirectors refused (exit 10)                                             (Windows)
+      acl.rs          owner and DACL walk of the install folder and file, set-owner to Administrators (Windows)
+    winproc.rs        owned handle, image path and session of a process, the user's SID         (Windows)
+    main.rs, run.rs   the program: the three modes as exit codes
+    ops.rs            the three commands on a window (the helper's handler)
+  build.rs            link args for the exe: static CRT, /DEPENDENTLOADFLAG:0x800
+  tests/imports.rs    the built exe imports KnownDLLs only (PE import table against the registry list)
+```
+
+In `dbb-shell`: `apps/admin/` (`mod.rs` entry points `activate` and `minimize`, `elevation.rs` the integrity read and its cache
+per process, `route.rs` the pure routing, `state.rs` the helper's state, `worker.rs` the thread that starts the task and owns
+the connection), called from `apps/focus.rs`; `app/admin.rs` wires `apps.admin_windows`. In `dbb-settings`: `admin.rs` (the
+status lines) and the toggle in `os.rs` and `app/actions.rs`. In `dbb-config`: the `apps` section.

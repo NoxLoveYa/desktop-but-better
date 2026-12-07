@@ -30,6 +30,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("accent.highlights", json!(false)),
         ("switcher.enabled", json!(false)),
         ("switcher.in_fullscreen", json!(false)),
+        ("apps.admin_windows", json!(false)),
     ]
 }
 
@@ -74,6 +75,10 @@ fn a_file_without_the_new_keys_reads_as_before() {
     assert_eq!(s.accent.color, AccentColor::Default);
     assert!(!s.accent.highlights);
     assert_eq!(s.switcher, Switcher::default());
+    assert!(
+        !s.apps.admin_windows,
+        "the administrator helper is off unless asked for"
+    );
 }
 
 #[test]
@@ -121,7 +126,8 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
             "clock": {"date_format": 5},
             "motion": {"animations": 1, "speed": "fast"},
             "accent": {"color": "orange", "highlights": "yes"},
-            "switcher": {"enabled": "yes", "in_fullscreen": 1}
+            "switcher": {"enabled": "yes", "in_fullscreen": 1},
+            "apps": {"admin_windows": "yes"}
         }"#,
     )
     .unwrap();
@@ -300,6 +306,30 @@ fn changed_keys_report_each_new_key() {
     assert_eq!(
         change(|s| s.switcher.in_fullscreen = true),
         ["switcher.in_fullscreen"]
+    );
+    assert_eq!(
+        change(|s| s.apps.admin_windows = true),
+        ["apps.admin_windows"]
+    );
+}
+
+#[test]
+fn the_admin_helper_key_reads_true_and_writes_only_when_it_changes() {
+    let p = read("apps", "admin_windows", "true");
+    assert!(p.settings.apps.admin_windows && p.warnings.is_empty());
+    let old = Settings::default();
+    let mut new = old.clone();
+    new.apps.admin_windows = true;
+    let mut root = Obj::new();
+    apply_changes(&mut root, &old, &new, &[]);
+    assert_eq!(
+        Value::Object(root),
+        json!({"apps": {"admin_windows": true}})
+    );
+    // Written back as a default, it is the quiet "off".
+    assert_eq!(
+        at(&to_value(&Settings::default()), "apps.admin_windows"),
+        Some(&json!(false))
     );
 }
 

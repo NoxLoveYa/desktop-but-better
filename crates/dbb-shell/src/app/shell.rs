@@ -30,6 +30,7 @@ impl App {
         // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
         if display_changed || !changes.is_empty() {
             self.reinstall_switcher();
+            self.admin_environment_changed();
             // A hover preview is placed for the old screens and is short-lived: it closes (it is not made again).
             self.dock_ui.hover_close(&mut self.docks);
         }
@@ -379,7 +380,11 @@ impl App {
             // The tab title watcher runs only while the title is shown: it starts or stops with the setting.
             self.sync_fronts();
         }
-        // The keys that only a live state reads (`plan` has nothing for them).
+        self.apply_hooks(keys);
+    }
+
+    /// The keys that only a live state reads (`settings_watch::plan` has nothing for them).
+    fn apply_hooks(&mut self, keys: &[String]) {
         let hooks = settings_watch::hooks(keys);
         if hooks.bounce {
             self.dock_ui.set_bounce(self.settings.dock.bounce);
@@ -396,6 +401,9 @@ impl App {
         }
         if hooks.switcher {
             self.sync_switcher();
+        }
+        if hooks.admin_windows {
+            self.sync_admin();
         }
     }
 

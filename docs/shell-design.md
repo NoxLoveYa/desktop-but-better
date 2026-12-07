@@ -947,6 +947,7 @@ applies the difference. No polling.
 | `dock.multi_window_click` | `"list"` | list (a left click on an app with two or more windows opens its glass window list, like Windows' combined taskbar buttons) \| recent (activates its most recent window; minimises all of them when the app is in front: the 2026-12-04 rule) (planned, `window-switching.md` §2.3; in presets) | Settings window, Dock > Clicks ("Clicking an app with several windows") |
 | `dock.hover_previews` | true (code and release defaults) | bool: the pointer resting on a running app's icon shows its windows as live thumbnail cards above the icon (`window-switching.md` §2.4b; in presets) | Settings window, Dock > Icons ("Window previews on hover") |
 | `switcher.enabled`, `switcher.in_fullscreen` | false, false | bool, bool (planned, `window-switching.md` §3: the first replaces Windows' Alt+Tab with ours through a low-level keyboard hook; the second keeps the hook while a fullscreen app is in front, not recommended with anti-cheat games; both local, never in presets) | Settings window, General > Alt+Tab ("Use the dbb window switcher for Alt+Tab", "Also over full-screen games") |
+| `apps.admin_windows` | false (code and release defaults) | bool: bring windows of administrator programs (Task Manager) to the front, minimise and restore them through the opt-in elevated helper `dbb-admin-helper` (`window-switching.md` §2.8). The settings window's toggle installs the helper (one UAC prompt: a copy in `%ProgramFiles%\desktop-but-better\`, the task `desktop-but-better admin helper`, a registration of this `dbb-shell.exe`) and writes the key only when that worked; off removes it (one prompt). Local, never in presets | Settings window, General > Admin windows ("Control admin windows (such as Task Manager)"); a line at start says "out of date" or "not installed" |
 | `motion.animations`, `motion.speed` | true, 1.0 | bool (Windows' "Animation effects" off wins); 0.5..2.0 (planned) | Settings window, Appearance > Motion |
 | `accent.color`, `accent.highlights` | `"default"`, false | default (#3D7BFF) \| system \| `#rrggbb`; bool (planned) | Settings window, Appearance > Accent |
 | `monitors` | `"all"` | all \| primary | no |
@@ -984,6 +985,8 @@ Two sets of defaults exist, on purpose:
   default `{"*": true}`, never a monitor's device name. First-run autostart stays the user's choice. Owner decision,
   2026-12-06: the Alt+Tab switcher and `switcher.in_fullscreen` are **on** in the release defaults, so a fresh install
   sends the unassigned key 0xE8 on Alt+Tab and dock clicks over a fullscreen game (`window-switching.md` §3.3).
+  `apps.admin_windows` is **off** in both sets (it installs an elevated program: only the user's own switch and one UAC
+  prompt turn it on).
 
 The release defaults are used in three places:
 

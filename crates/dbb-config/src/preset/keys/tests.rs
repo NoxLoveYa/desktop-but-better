@@ -91,6 +91,8 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         // docs/window-switching.md: the switcher keys are never part of a shared preset.
         "switcher.enabled",
         "switcher.in_fullscreen",
+        // docs/window-switching.md 2.8: a preset never turns the administrator helper on.
+        "apps.admin_windows",
     ];
     spec.sort_unstable();
     assert_eq!(local, spec);

@@ -85,7 +85,14 @@ impl Running {
             reload_due: None,
             repaint_at: None,
             dbb_busy: false,
+            admin_busy: false,
         };
+        // The line about an installed helper that the setting does not match comes when a worker has read the two files.
+        if me.status.is_none() {
+            if let Err(e) = os::spawn_admin_status(proxy.clone()) {
+                log::warn!("admin helper status thread: {e}");
+            }
+        }
         if page == Page::Appearance {
             me.wanted.request();
             me.start_wallpaper();
@@ -194,6 +201,21 @@ impl Running {
             UserEvent::Dbb(job, outcome) => {
                 self.dbb_done(job, outcome);
                 self.window.request_redraw();
+            }
+            UserEvent::AdminHelper(on, result) => {
+                self.admin_helper_done(on, result);
+                self.window.request_redraw();
+            }
+            UserEvent::AdminStatus(installed) => {
+                // Only when nothing else is on the status line and no setup is running.
+                if self.status.is_none() && !self.admin_busy {
+                    let note =
+                        crate::admin::note(self.model.settings.apps.admin_windows, installed);
+                    if note.is_some() {
+                        self.status = note;
+                        self.window.request_redraw();
+                    }
+                }
             }
             UserEvent::DesktopChanged => {
                 self.wanted.changed(Instant::now());

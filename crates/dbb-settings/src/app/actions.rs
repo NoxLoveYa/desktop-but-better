@@ -144,9 +144,46 @@ impl Running {
         }
     }
 
+    /// Starts the elevated setup (`on`) or removal of the administrator helper on a worker: one UAC prompt.
+    /// [`Running::admin_helper_done`] carries out its result.
+    fn run_admin_helper(&mut self, on: bool) {
+        if self.admin_busy {
+            self.set_status("The administrator prompt is still open.", false);
+            return;
+        }
+        match os::spawn_admin_helper(on, self.proxy.clone()) {
+            Ok(()) => {
+                self.admin_busy = true;
+                self.set_status(
+                    "Waiting for your approval in the administrator prompt\u{2026}",
+                    false,
+                );
+            }
+            Err(e) => self.set_status(format!("Could not start the helper's setup: {e}"), true),
+        }
+    }
+
+    /// The worker of [`Running::run_admin_helper`] finished. The key is written only when the helper really changed, so the
+    /// file never says "on" without a helper (a cancelled prompt leaves the switch as it was).
+    pub(super) fn admin_helper_done(&mut self, on: bool, result: Result<(), String>) {
+        self.admin_busy = false;
+        let status = crate::admin::done(on, &result);
+        self.set_status(status.text, status.error);
+        if result.is_ok() {
+            self.apply_change("apps.admin_windows", Value::Bool(on), true);
+        }
+    }
+
     /// A control changed a key: the window shows it at once and the file follows (at once, or within `WRITE_DELAY` while
     /// a slider keeps moving).
     fn change(&mut self, key: &'static str, value: Value, urgent: bool) {
+        if key == "apps.admin_windows" {
+            // The helper is installed or removed first (one UAC prompt, on a worker); `admin_helper_done` writes the key.
+            if let Value::Bool(on) = value {
+                self.run_admin_helper(on);
+            }
+            return;
+        }
         if key == "start_at_signin" {
             // The Run entry is the guard's: dbb.exe writes it, on a worker; `dbb_done` applies the change.
             if let Value::Bool(on) = value {

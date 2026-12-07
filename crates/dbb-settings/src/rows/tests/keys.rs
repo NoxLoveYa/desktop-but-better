@@ -5,7 +5,13 @@ use dbb_config::{changed_keys, AccentColor};
 use super::*;
 
 /// Every new row: key, page, card, label.
-const NEW_ROWS: [(&str, Page, &str, &str); 24] = [
+const NEW_ROWS: [(&str, Page, &str, &str); 25] = [
+    (
+        "apps.admin_windows",
+        Page::General,
+        "Admin windows",
+        "Control admin windows (such as Task Manager)",
+    ),
     (
         "switcher.enabled",
         Page::General,
@@ -123,6 +129,7 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("accent.highlights", Value::Bool(true)),
         ("switcher.enabled", Value::Bool(true)),
         ("switcher.in_fullscreen", Value::Bool(true)),
+        ("apps.admin_windows", Value::Bool(true)),
     ]
 }
 
@@ -166,6 +173,7 @@ fn the_defaults_of_the_new_keys_are_todays_behaviour() {
         ("accent.highlights", Some(Value::Bool(false))),
         ("switcher.enabled", Some(Value::Bool(false))),
         ("switcher.in_fullscreen", Some(Value::Bool(false))),
+        ("apps.admin_windows", Some(Value::Bool(false))),
     ] {
         assert_eq!(get(&s, key), want, "{key}");
     }
@@ -369,6 +377,30 @@ fn the_switcher_rows_say_it_is_experimental_and_off_in_fullscreen_games() {
         "{}",
         full.hint
     );
+}
+
+#[test]
+fn the_admin_windows_row_is_a_toggle_that_says_why_and_what_the_helper_does() {
+    let r = row_of("apps.admin_windows").unwrap();
+    assert!(matches!(r.control, Control::Toggle));
+    assert!(r.gate.is_none(), "it needs no other switch");
+    for needle in [
+        "Task Manager",
+        "administrator",
+        "approval",
+        "only brings those windows to the front, minimises and restores them",
+        "ends when dbb ends",
+    ] {
+        assert!(r.hint.contains(needle), "{needle}: {}", r.hint);
+    }
+    let mut s = Settings::default();
+    assert!(!set(
+        &mut s,
+        "apps.admin_windows",
+        &Value::Name("on".into())
+    ));
+    assert!(!set(&mut s, "apps.admin_windows", &Value::Num(1.0)));
+    assert_eq!(s, Settings::default());
 }
 
 #[test]

@@ -172,6 +172,7 @@ fn every_key_survives_a_round_trip() {
         enabled: true,
         in_fullscreen: true,
     };
+    s.apps.admin_windows = true;
     s.monitors = Monitors::Primary;
     s.start_at_signin = true;
     let p = parse(&to_json(&s)).unwrap();

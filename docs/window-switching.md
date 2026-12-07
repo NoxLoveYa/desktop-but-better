@@ -327,7 +327,7 @@ window [U], so the animation goes to the bottom edge roughly under the dock. Acc
 | Tool windows | Not tracked. |
 | UWP | The `ApplicationFrameWindow` is the tracked window; grant both processes (§2.5 step 3). A suspended app's frame that is cloaked is not tracked. |
 | Hung window | No attach (as today); the plain call and the async restore never wait. DWM's ghost window stands in. |
-| Elevated window | `SetForegroundWindow` works across integrity levels [U]; `ShowWindowAsync` and `WM_CLOSE` to it may be refused by UIPI [U]. A refused call is logged; nothing retries. |
+| Elevated window | UIPI refuses every call of ours on it ([M] Task Manager, 2026-12-07, and §2.8). With `apps.admin_windows` on, the admin helper makes the calls (§2.8); otherwise the refusal stays, with one `info` line naming the window as elevated. `WM_CLOSE` (the window list's close glyph) is not one of the helper's three commands and is still refused. |
 | Full screen game in front, click on another monitor's dock | Plain `SetForegroundWindow` first: the user asked for it (an exclusive-fullscreen game may minimise, as with the taskbar). The game's thread is never joined (§3.3). With "Use in fullscreen apps" (`switcher.in_fullscreen`) on, a refused click also sends one unassigned key press (`VK 0xE8`) and asks again (§2.5 step 4, §3.3); the game's anti-cheat sees it. When the foreground is still refused (the game holds it), the window comes to the top of its own monitor without activation (§2.5 step 4b): our code never minimises the game. A click on the game's own monitor's dock is a normal activation. |
 
 ### 2.7 Model change
@@ -335,6 +335,191 @@ window [U], so the animation goes to the bottom edge roughly under the dock. Acc
 `apps::Model` keeps, per window, `opened: u64` (a sequence number given at first sight, kept across `Seen` updates)
 and exposes it in `WindowInfo.opened`. New `Model::switch_list() -> Vec<SwitchEntry>` (every tracked window, MRU order,
 with its `AppId`, title, monitor, minimised flag) and `Tracker::switch_list()`. Tests in `apps/model/tests.rs`.
+
+### 2.8 Elevated windows: the admin helper (owner decision 2026-12-07)
+
+**Cause.** Owner's report: the dock cannot bring Task Manager to the front or minimise it; every other app works. The log
+shows Windows refusing each call on the window (`plain refused (error 0 ...)`, `attach target thread ...: NotAttached`,
+`z-order raise ...: refused`, `minimize ...: 0 queued, 1 refused`). Task Manager runs at **high** integrity, dbb-shell at
+**medium**. User Interface Privilege Isolation (UIPI) blocks a lower-integrity process from window messages
+(`PostMessage` and `SendMessage` "return success but silently drop the window message"), from validating window handles and
+from attaching to a higher-integrity process ([V] Microsoft, "Windows Integrity Mechanism Design", section "User Interface
+Privilege Isolation (UIPI) and integrity"). That covers `ShowWindowAsync` (a post) and the attach rungs of §2.5; the plain
+`SetForegroundWindow` then has nothing left to stand on. Read-only check on this PC, 2026-12-07 [M]: dbb-shell, explorer and
+the agent shell read `TokenIntegrityLevel` 0x2000 (medium); processes started with "Run as administrator" (`memreduct`,
+`ctfmon`) read 0x3000 (high) with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` and `OpenProcessToken(TOKEN_QUERY)` from
+a medium process, so the shell can tell an elevated window from a normal one; `winlogon`, `csrss` and the other protected
+services refuse even that (`ERROR_ACCESS_DENIED`). Task Manager itself was not running (it needs a UAC click) and was not
+opened by the agent; the live check is step 6 of the owner's list below.
+
+**The helper.** `dbb-admin-helper.exe` (crate `crates/dbb-admin-helper`, depends on `windows` only) runs elevated and makes the
+calls from a high-integrity process, which UIPI lets through. It accepts **three commands, each on one window handle**:
+Activate (with flags), Minimise, Restore, plus the handshake Hello (its version). It starts nothing, takes no path and
+runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
+`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key and
+the z-order step: the plain `SetForegroundWindow` (dbb-shell calls `AllowSetForegroundWindow(helper pid)` just before,
+while the click is still the last input), then the attach to the foreground window's thread, then the target's thread,
+each checked with `GetForegroundWindow`, never a hung thread. **The fullscreen rules stay dbb-shell's** and travel as flags
+(`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
+all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
+that window's handle goes in the request too (`front`, protocol version 2): the helper attaches to the front thread or to
+the target's only while `GetForegroundWindow()` still equals it, checked right before each attach, and otherwise does not
+join and replies `Refused` with the reason ("the foreground window changed (0x.., now 0x..)"). Without it a game that came
+up fullscreen between dbb-shell's check and the helper's attach would have been joined. Never an Alt key, never synthetic
+input. Minimise and Restore
+only queue (`ShowWindowAsync`), so a hung window cannot stall the helper; Restore leaves a window that is not minimised
+alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5).
+
+**Routing** (`apps::admin`, called from `focus::bring_to_front_keyed` and `focus::try_minimize`):
+
+1. *Detection.* Per target window, dbb-shell reads its process's integrity level (`apps::admin::elevation`, read-only) and
+   compares it with its own: above ours, or a process that refuses even a limited open, is "elevated". The answer is cached
+   per process id, keyed by the process's creation time so a reused id never inherits an answer. Every other window takes
+   today's path unchanged.
+2. *Fallback.* An elevated window goes to the helper only while the helper is connected and current
+   (`route::route(elevated, state)`). Helper off, missing, out of date, refusing this program or not running: today's
+   refusal, plus one `info` line `activate 0x..: window of an elevated process (pid N); admin helper <state>: Windows will
+   refuse it (...)`. A click on an elevated window while the helper is "not running" starts it again, at most once per 10 s;
+   the setting, a display change and a session change start it at once.
+3. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
+   queues. The reply (`admin helper: activate 0x..: Ok: plain ok`) is logged when it comes; the activation's `Way` is
+   `Delegated`. Each call times out after 1.5 s, which drops the connection and marks the helper not running.
+
+**Setup and removal** (`apps.admin_windows`, off by default and in the release defaults, local, never in a preset). The
+settings window's toggle starts `dbb-admin-helper.exe --install --sid <SID>` (on) or `--uninstall` (off) with
+`ShellExecuteExW` and the `runas` verb: one UAC prompt each, on a worker, and the key is written only when the elevated run
+succeeded (a cancelled prompt leaves the switch as it was). The elevated run:
+
+- copies the helper into `%ProgramFiles%\desktop-but-better\` (the folder keeps its inherited permissions: administrators
+  write, users do not), because a task that ran a file the user can write would give every program of the user silent
+  admin rights. What is copied is **the running file itself, not a path**: the elevated run starts from the folder of
+  `dbb-settings.exe`, which the user can write, and Windows lets a running file be renamed, so a copy by path (`current_exe`
+  keeps the starting path) after the prompt would carry whatever program was put at that path into Program Files. Instead
+  the run reads the name the system has mapped as its image (`K32GetMappedFileNameW` on the image base follows a rename),
+  opens that file for reading **without** `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE` (from then on it cannot be written,
+  renamed or deleted), reads the mapped name again, opens the file at it and requires the same volume serial and 128-bit
+  file ID (`FileIdInfo`; the 64-bit index only where the file system has no `FileIdInfo`) as the open handle and the same
+  name from `GetFinalPathNameByHandleW`, and copies by reading from the handle (to a new file, then a rename). A swap after
+  the user approved the prompt therefore no longer works. A file on a network redirector (`\Device\Mup`,
+  `\Device\LanmanRedirector`, `\Device\WebDavRedirector`, and the handle's own `FileRemoteProtocolInfo` answer) is refused
+  with exit code 10: its server can change the bytes under any lock. Every open the elevated run makes of a path the user
+  controls (the running file, the file ID and canonical-name opens, `dbb-shell.exe` next to it) carries
+  `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`, so no server behind such a path can impersonate the elevated token.
+  **What this does not cover: code of the same user that swapped the file before the user approved the prompt.** The prompt
+  names `dbb-admin-helper.exe` and the file is not signed, so Windows shows "Unknown publisher" and the user cannot tell the
+  copy from a replaced one; only code signing (a certificate this project does not have) would close that.
+  **Static imports are KnownDLLs only.** The exe starts from a folder the user can write, and for a DLL that is not a
+  KnownDLL the loader looks in the exe's own folder first: a `VCRUNTIME140.dll` or `psapi.dll` planted there would run
+  elevated before any of our code. Whether `/DEPENDENTLOADFLAG` covers an exe's own static imports is not something to rely
+  on, and `SetDefaultDllDirectories` runs too late for them. So the question is removed instead: the C runtime is linked
+  statically for this binary only (`crates/dbb-admin-helper/build.rs`: `/NODEFAULTLIB` for `msvcrt`, `vcruntime`, `ucrt`;
+  `/DEFAULTLIB` for `libcmt`, `libvcruntime`, `libucrt`; no change to other crates or `.cargo/config.toml`), and the code
+  calls `K32GetMappedFileNameW` from `kernel32` instead of `GetMappedFileNameW` from `psapi.dll`. The exe imports only
+  KnownDLLs (`user32`, `advapi32`, `shell32`, `combase`, `oleaut32`), `kernel32`, `ntdll` and the `api-ms-win-core-*` API
+  sets (resolved by the loader's own schema to System32, never to a folder). `tests/imports.rs` parses the built exe's import
+  table and fails when any other DLL appears, reading the machine's KnownDLLs list from
+  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs` at test time; `cargo test --release -p dbb-admin-helper
+  --test imports` checks the release exe. As defence in depth the helper still calls
+  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main` and is linked with
+  `/DEPENDENTLOADFLAG:0x800`, so a DLL loaded later by name is never taken from the file's folder either;
+- checks the permissions before and after: the install folder (after it is created or found) and the installed file
+  (after the rename) must be owned by SYSTEM, Administrators or TrustedInstaller, and none of write, append, delete,
+  delete-child, `WRITE_DAC` or `WRITE_OWNER` may be granted to anyone else (`trust::ace_problem`; a deny entry only narrows;
+  an entry type that cannot be read is refused; a `CREATOR OWNER` entry flagged inherit-only is accepted: it does not apply
+  to the folder, and in a file created in it it turns into an entry for that file's owner, which the check of the installed
+  file covers). A folder the run creates itself gets the Administrators group as owner explicitly before the check (the
+  token's default owner may be the user); a folder that was there before is never re-owned, only judged. Otherwise the run
+  ends with exit code 9, removes the task and the installed file (an older task would still
+  run a file others can change), and the settings window says the folder's permissions are the problem;
+- writes the task definition into that same folder (never `%TEMP%`: the file is read by an elevated process), creates the
+  Task Scheduler task `desktop-but-better admin helper` from it (`schtasks /Create /XML`) and deletes the file: one user (the
+  SID), interactive logon only, highest privileges, **no trigger**, one instance, runs `<install>\dbb-admin-helper.exe --serve`;
+- writes `admin-helper.cfg` last (`client=<full path of the dbb-shell.exe next to the file it was started from>`,
+  `sid=<SID>`), so its presence means the setup finished. Paths come from `SHGetKnownFolderPath` and `GetSystemDirectoryW`,
+  never from an environment variable or an argument.
+
+The settings window shows the state: the toggle is on or off; a line at start says "out of date" when the installed copy
+differs byte for byte from the one next to `dbb-settings.exe`, "not installed" when the key is on without a helper, and
+"still installed" when the key is off with one. The two files are compared on a worker thread (sizes first, bytes only when
+the sizes match), never on the UI thread; the line appears when the worker is done, if nothing else is on the status line.
+The installed copy is replaced by switching the setting off and on. The elevated run is waited for without a time limit, and
+the toggle stays busy until it ends, so a second request cannot start while the first is still running; it starts in the
+system folder.
+
+**Accepted risk, said plainly.** With the helper on, **any program that runs as you can bring an elevated window (an admin
+console, say) to the front while you type**: the pipe takes only the one registered `dbb-shell.exe`, but code of the same user
+can run that file itself and send the commands, and the helper cannot tell the difference. What it can do is only what the
+three commands do (raise, minimise, restore a visible top-level window), never run anything. The settings toggle says the
+same in its hint.
+
+**Lifetime.** While the setting is on, dbb-shell starts the task once at its start (`schtasks /Run`, from the worker) and
+connects, waiting up to 6 s for the pipe (the one bounded wait, on the worker). The helper has no timer and no poll: one
+kernel wait on two handles (the pipe read and the client's process). It exits when the accepted client's process
+ends, when the pipe breaks, or when no client was accepted within 120 s of its start (one deadline taken before the loop, so
+neither a refused client nor anything else moves it, and a helper whose dbb-shell died first does not linger). If the pipe
+has not appeared a second after the task was run, the worker runs the task once more (the first run may have been lost).
+Switching the setting off drops the connection, which ends the helper. The helper serves only while its token is elevated
+(`--serve` exits with failure otherwise, so an unelevated copy never makes the pipe).
+
+**Pipe and security model.**
+
+- The pipe `\\.\pipe\dbb-admin-helper-<SID>` is made by the helper as the first instance of its name
+  (`FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance), message mode, `PIPE_REJECT_REMOTE_CLIENTS`, with a protected DACL
+  `D:P(A;;0x120183;;;<SID>)` (read and write data, read and write attributes, read control, synchronize: **not**
+  `FILE_CREATE_PIPE_INSTANCE`, so the user can talk to the pipe but never make another instance of it; dbb-shell opens it with
+  exactly those rights) and an explicit medium mandatory label `S:(ML;;NW;;;ME)` (the helper is high, dbb-shell medium):
+  only the current user. A program that made the name first makes the helper fail instead of being
+  served. dbb-shell checks, before sending anything, that the pipe's server is the installed helper's file (compared by file
+  identity: volume serial and file index) **and that the server process's token is elevated**
+  (`TokenIsElevated`, and high integrity or above when it can be read; a medium process reads this on a high one with
+  `PROCESS_QUERY_LIMITED_INFORMATION` and `TOKEN_QUERY`; an unreadable token counts as not elevated): an unelevated stand-in
+  that is the installed file, started by the user and listening on the name before the helper, is refused (`NotElevated`).
+  dbb-shell opens the pipe with `SECURITY_IDENTIFICATION`, so the server cannot impersonate it.
+- The helper checks the connecting client (`GetNamedPipeClientProcessId`): same session as the helper, and its image is the
+  `dbb-shell.exe` registered at setup, by file identity (both files are opened for attributes and their volume serial and
+  file index compared; when one cannot be opened, a text comparison with `CompareStringOrdinal(..., TRUE)` after unifying
+  separators and dropping a `\\?\` prefix decides). **This stops a program that connects by accident or a moved or renamed
+  dbb-shell; it does not stop code of the same user**, which can run the registered file itself (the accepted risk above). A refused client gets one
+  `Rejected` reply with the reason ("switch the setting off and on to register it again"), is disconnected, and the helper
+  waits for the next. A dbb-shell that moved (a rebuild elsewhere) is therefore refused until the setting is switched off and
+  on, and the log says so.
+- The protocol is a fixed 28-byte request (magic, version, operation, flags, reserved zero bytes, handle, front window;
+  version 2) with strict decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved
+  bytes or a handle that is not one (zero, or outside the 32 significant bits; the front window may also be zero) is
+  refused, never guessed. The version is read before the length, so a version 1 client (20 bytes) still learns that it is out
+  of date. Version mismatch: the helper replies `Version` with its own, dbb-shell falls back to its normal path and marks the
+  helper out of date.
+- What a stolen or rogue client could do is what the helper does: raise, minimise or restore a visible top-level window. The
+  consent is the UAC prompt of the setup; the registration binds one `dbb-shell.exe` and one user. The remaining weakness is
+  the prompt itself: a program of the user can start the same prompt (it names `dbb-admin-helper.exe`) and, if the user
+  approves, register a `dbb-shell.exe` placed next to its own copy of the helper, **or put its own program in place of the
+  helper before the user approves**; nothing short of code signing tells the copy from a replaced one (the copy taken after
+  approval is the file that was started, see Setup). A swap *after* approval no longer works. Without such a swap the result
+  is still only window control, never code execution, because the task runs the copy in Program Files and the pipe takes no
+  path.
+- The helper never touches explorer or the taskbar (AGENTS.md "Safety" is unchanged).
+
+**Decisions that were not obvious.**
+
+- Setup is the helper's own `--install` / `--uninstall`, so there is no second elevated program: the elevated run is the
+  exact file that is copied. Its client is the `dbb-shell.exe` in the folder it was started from, which is where the
+  settings window finds `dbb-admin-helper.exe` too (both ship in one folder).
+- `schtasks.exe` instead of the Task Scheduler COM interfaces: one command line each for create, run, end, query and delete
+  against a documented XML schema, no COM apartment in the shell, no extra `windows` features. The task is run without
+  parameters (the task definition has none per run), so the helper learns its client from the pipe.
+- An elevated setup under another account (a standard user giving administrator credentials) is refused (`--sid` must equal
+  the elevated token's user), because the task is registered for the account that asked.
+- Not done: closing an elevated window (`WM_CLOSE`, the window list's close glyph) and the z-order raise without activation
+  are not in the helper (three commands); the activation of an elevated window over a fullscreen app has no mask key.
+
+**Owner's live test, steps and log lines:** §6, check 11.
+
+### 2.9 Reading order for the code
+
+`apps/admin/` (`mod.rs` the entry points, `elevation.rs` detection and cache, `route.rs` the pure rules, `state.rs` the
+atomic state, `worker.rs` the thread), `crates/dbb-admin-helper/src/` (`protocol.rs`, `policy.rs`, `registration.rs`,
+`names.rs`, `cli.rs`, `state.rs` pure; `server.rs`, `client.rs`, `pipe.rs`, `winproc.rs`, `setup/` on the Windows API;
+`main.rs`, `run.rs`, `ops.rs` the program), `dbb-settings/src/admin.rs` and `os.rs` (the toggle).
 
 ## 3. Part 2: the Alt+Tab switcher
 
@@ -737,6 +922,16 @@ possible; not by agents):
    switcher open over 20 windows, DWM GPU time noted once.
 10. Log the class of Windows' switcher window once (for §3.3's foreground filter) and whether
     `EVENT_SYSTEM_SWITCHSTART` arrives on build 26300.
+11. Admin helper (§2.8; the owner clicks the UAC prompts, an agent never does): build `dbb-admin-helper`, `dbb-shell`
+    and `dbb-settings` into one folder (`cargo build -p dbb-admin-helper -p dbb-shell -p dbb-settings`, then run from
+    `target\debug`), start dbb-shell, open the settings window, General > Admin windows, switch the toggle on and approve
+    the UAC prompt: the status line says the helper is installed. Check `%ProgramFiles%\desktop-but-better\` holds
+    `dbb-admin-helper.exe` and `admin-helper.cfg`, and Task Scheduler holds the task `desktop-but-better admin helper`
+    (no trigger). The log shows `admin helper: connected (pid N)` within seconds. Start Task Manager (approve its
+    prompt), click its dock icon from behind, again to minimise, again to restore: the log shows
+    `admin helper: activate 0x..: Ok: plain ok` (or `attach ...: taken`), `minimize ... Ok: minimise queued`, and `restore ...`.
+    With the toggle off the same clicks log `window of an elevated process ... admin helper off`. Quit dbb-shell:
+    the helper process ends at once (Task Manager > Details). Switch the toggle off and approve: the files and the task go.
 
 ## 7. Decisions made (design agent, 2026-12-06)
 
@@ -773,7 +968,7 @@ possible; not by agents):
 | A kernel anti-cheat flags a process with a keyboard hook | Hook absent while a fullscreen app is in front (default); off by default overall |
 | DWM thumbnail of a minimised window is a placeholder | App icon in the box (designed in) |
 | Popup host changes touch every content (`MiddleDown/Up`) | Defaults keep behaviour; WS-E checks each `match` |
-| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Logged; Windows' taskbar has the same limit for non-UIAccess callers [U] |
+| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. Whether the foreground grant from dbb-shell reaches the elevated helper (`AllowSetForegroundWindow` across integrity levels) is [U]: the helper's attach to the foreground thread is the fallback, and check 11 confirms it |
 | Large lists: 40 live thumbnails cost DWM GPU time while open | Visible rows only; nothing when closed; measured once (check 9) |
 
 Open for the owner (none blocks the build): liquid glass for the switcher; thumbnails on dock hover (Windows shows them

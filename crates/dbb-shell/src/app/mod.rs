@@ -11,6 +11,7 @@
 //! Handlers still go through [`Serial`]: a blocking call inside one (COM, a sent message) can dispatch our window
 //! procedure again, and the message then waits and runs when the handler returns, in order. It is never dropped.
 
+mod admin;
 mod boot;
 mod cursor;
 mod layout;

@@ -42,6 +42,10 @@ pub enum Way {
     /// activated (`apps::focus::zorder`): it shows on its monitor, the keyboard stays where it was. Never set by
     /// `acquire`.
     Raised,
+    /// A window of an elevated program: the call was handed to the admin helper (`apps::admin`), which is not stopped by
+    /// User Interface Privilege Isolation. The helper's answer is logged when it comes; the shell does not wait for it. Never
+    /// set by `acquire`.
+    Delegated,
     /// Nothing worked: the keyboard will not reach the window.
     Failed,
 }
