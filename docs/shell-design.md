@@ -336,7 +336,8 @@ Only one autohide app bar per edge.
   tall gap leaves dead rows between them, which are not the dock's. The trigger's own leave is heard when something other
   than the trigger or the dock's input window lies under the cursor (a window that went topmost over the band,
   `View::covered_leave`), so the hover cannot stay on with nobody reporting. The trigger's moves are skipped while the
-  dock slides (the frame reads the cursor), and its enter also follows the cursor's x. The hand-over is seamless: the hover is "inside" on both sides of the border,
+  dock hides (it hears only leaves, which the slide's frames read); while it rises they follow the cursor's x, and its
+  enter does too. A drag carried from the glass into the strip hears the input window's leave, which cancels it. The hand-over is seamless: the hover is "inside" on both sides of the border,
   so crossing it either way sends no leave and enter and resets no spring; the leave of the input window that the
   system posts when the cursor goes on to the trigger is dropped (`View::is_handover`: the dock is up, the window under
   the cursor is the trigger, the cursor is in the hover area), but heard when anything else is under the cursor (a

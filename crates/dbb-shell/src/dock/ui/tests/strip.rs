@@ -264,6 +264,16 @@ fn the_leave_of_the_input_window_is_not_heard_when_the_cursor_went_on_to_the_tri
     v.state.inside = true;
     assert!(v.trigger_feeds());
     assert!(v.hands_over(w, Some(strip), true));
+    // An icon is being dragged: the leave is heard, it cancels the drag (the trigger does not report to a dragging dock).
+    v.drag = Some(Drag {
+        item: 0,
+        to: 0,
+        dx: 0.0,
+        targets: Vec::new(),
+        keys: Vec::new(),
+    });
+    assert!(!v.hands_over(w, Some(strip), true));
+    v.drag = None;
     // Something else is under the cursor (a menu over the glass): the leave is heard.
     assert!(!v.hands_over(w, Some((strip.0, g.top + 10)), false));
     assert!(!v.hands_over(w, Some(strip), false));

@@ -57,8 +57,9 @@ impl DockUi {
             owned = true;
             if event == Event::Move {
                 t.take_move();
-                // A slide reads the cursor every frame already.
-                if v.is_sliding() {
+                // A hiding dock hears only leaves, and the frames of its slide read them; a rising one follows the
+                // cursor's x through these moves (its frames only turn the hover on or off).
+                if v.ah.is_some_and(|m| m.phase() == autohide::Phase::Hiding) {
                     return;
                 }
             } else {

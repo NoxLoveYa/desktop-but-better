@@ -137,8 +137,9 @@ impl View {
 
     /// The leave of the input window `m` is the cursor going from it onto the trigger, in the strip: the hover stays on. The
     /// cursor is read from the system; `under_trigger` says whether the trigger is what lies under it. Only while the
-    /// trigger feeds the dock ([`View::trigger_feeds`]); anywhere else (a menu over the glass, the window below the dock)
-    /// the leave is heard.
+    /// trigger feeds the dock ([`View::trigger_feeds`]) and no icon is being dragged; anywhere else (a menu over the glass,
+    /// the window below the dock) the leave is heard. A drag hears the leave as before: it cancels the drag (the trigger
+    /// does not report to a dragging dock, so a drag carried into the strip would otherwise never end).
     pub(super) fn hands_over(
         &self,
         window: Rect,
@@ -147,13 +148,19 @@ impl View {
     ) -> bool {
         under_trigger
             && self.state.inside
+            && self.drag.is_none()
             && self.trigger_feeds()
             && cursor.is_some_and(|c| self.hover_holds(window, c.0, c.1))
     }
 
     /// [`View::hands_over`] for a message `m` of the input window, reading the window under the cursor (only for a leave).
+    /// The early return repeats part of `hands_over` on purpose: it saves the `WindowFromPoint` call.
     pub(super) fn is_handover(&self, m: Mouse, window: Rect, cursor: Option<(i32, i32)>) -> bool {
-        if m.kind != Kind::Leave || !self.state.inside || !self.trigger_feeds() {
+        if m.kind != Kind::Leave
+            || !self.state.inside
+            || self.drag.is_some()
+            || !self.trigger_feeds()
+        {
             return false;
         }
         let under = cursor.and_then(|(x, y)| dbb_win::window::window_from_point(x, y));
