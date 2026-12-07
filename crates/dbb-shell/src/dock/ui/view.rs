@@ -11,8 +11,6 @@ use crate::anim::{Anim, Animator, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
-use crate::dock::autohide::{self};
-use crate::dock::dodge;
 use crate::dock::items::{self, Slot};
 use crate::dock::layout::{self, Frame, Pose};
 use crate::dock::render::{self, Drawing};
@@ -189,27 +187,6 @@ impl View {
             right: w.left + p.right,
             bottom: w.top + p.bottom,
         })
-    }
-
-    /// Does the front window of this dock's monitor, as `front` says, cover it? `None` when the reading says nothing or
-    /// the dock is not placed.
-    pub(super) fn covered_by(&self, front: &dodge::Fronts) -> Option<bool> {
-        self.rest_glass()
-            .and_then(|glass| dodge::judge(front, glass, self.monitor))
-    }
-
-    /// The fronts are `front` (or this dock's glass is somewhere else): tells the rule whether its monitor's front window
-    /// covers it.
-    pub(super) fn sync_cover(&mut self, bar: &mut BarWindow, front: &dodge::Fronts) {
-        if let Some(out) = self.cover_out(front) {
-            self.apply_out(bar, out);
-        }
-    }
-
-    /// The rule's answer to `front`: `None` when the dock is not in the mode, is not placed or the reading says nothing.
-    pub(super) fn cover_out(&mut self, front: &dodge::Fronts) -> Option<autohide::Out> {
-        let cover = self.covered_by(front)?;
-        self.ah.as_mut().map(|m| m.cover(cover))
     }
 
     pub(super) fn update_geometry(&mut self, monitor_w: i32) {
@@ -512,7 +489,9 @@ impl View {
         layout::hover_bounds(&f)
     }
 
-    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock.
+    /// The glass at rest while the cursor is elsewhere; the glass and the raised icons while it is on the dock. Cut to
+    /// what shows on the monitor, as the visible window is (`View::apply_slide`): a dock that slides down takes no mouse
+    /// of the monitor below.
     pub(super) fn update_input(&mut self, bar: &mut BarWindow) {
         let Some(g) = self.geom else { return };
         let spans = match self.hover_bounds {
@@ -520,6 +499,8 @@ impl View {
             Some(b) => vec![b],
             None => crate::bar::input_spans(&[crate::dock::piece(&g.metrics)]),
         };
+        let clip = placement::clip(bar.glass().rect(), self.monitor);
+        let spans = placement::clip_spans(spans, clip);
         if let Err(e) = bar.glass().set_input(&spans) {
             log::warn!("dock input region: {e}");
         }

@@ -1,4 +1,5 @@
 use super::cover::placed_view;
+use super::cursor::window_of;
 use super::*;
 use crate::dock::autohide::Machine;
 
@@ -114,12 +115,15 @@ fn the_slide_is_on_its_way_in_the_two_moving_phases_only() {
 fn the_cursor_is_in_the_input_region_of_the_glass_and_of_the_raised_icons_while_hovered() {
     let mut v = view_with(shown());
     let g = crate::dock::piece(&v.geom.unwrap().metrics).rect;
+    let w = window_of(&v);
+    // Window pixels in, screen pixels out.
+    let holds = |v: &View, x: i32, y: i32| v.input_holds(w, w.left + x, w.top + y);
     let (mid, below) = ((g.left + g.right) / 2, g.bottom);
-    assert!(v.input_holds(mid, g.top + 5));
-    assert!(!v.input_holds(mid, below), "the bottom edge is exclusive");
-    assert!(!v.input_holds(g.left - 1, g.top + 5));
+    assert!(holds(&v, mid, g.top + 5));
+    assert!(!holds(&v, mid, below), "the bottom edge is exclusive");
+    assert!(!holds(&v, g.left - 1, g.top + 5));
     // Above the glass is the raised icons' place, in the input region only while the dock is hovered.
-    assert!(!v.input_holds(mid, g.top - 10));
+    assert!(!holds(&v, mid, g.top - 10));
     v.hover_bounds = Some((g.left, g.top - 20, g.right, g.bottom));
-    assert!(v.input_holds(mid, g.top - 10));
+    assert!(holds(&v, mid, g.top - 10));
 }

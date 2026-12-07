@@ -15,6 +15,7 @@ use dbb_config::DockSpace;
 use dbb_config::{DockMonitor, HoverEffect, Pin};
 
 mod cover;
+mod cursor;
 mod reveal;
 mod start;
 

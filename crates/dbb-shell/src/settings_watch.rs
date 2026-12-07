@@ -45,6 +45,8 @@ pub struct Hooks {
     pub bounce: bool,
     /// `dock.hover_previews`: the docks take it; off, an open hover preview closes.
     pub hover_previews: bool,
+    /// `dock.reveal_zone_px`: only the band of the reveal trigger changes height; nothing is laid out.
+    pub reveal_zone: bool,
     /// `switcher.*`: the Alt+Tab hook is wanted or not, and stays over fullscreen apps or not.
     pub switcher: bool,
     /// `apps.admin_windows`: the admin helper is started and connected, or dropped (`docs/window-switching.md` 2.8).
@@ -58,6 +60,7 @@ pub fn hooks(keys: &[String]) -> Hooks {
         motion: keys.iter().any(|k| k.starts_with("motion.")),
         bounce: keys.iter().any(|k| k == "dock.bounce"),
         hover_previews: keys.iter().any(|k| k == "dock.hover_previews"),
+        reveal_zone: keys.iter().any(|k| k == "dock.reveal_zone_px"),
         switcher: keys.iter().any(|k| k.starts_with("switcher.")),
         admin_windows: keys.iter().any(|k| k == "apps.admin_windows"),
     }
@@ -70,16 +73,9 @@ pub fn plan(keys: &[String]) -> Apply {
     for k in keys {
         match k.as_str() {
             "top_bar.enabled" | "dock.enabled" | "dock.monitor" | "monitors" => a.bars = true,
-            "top_bar.scale"
-            | "dock.scale"
-            | "top_bar.height_px"
-            | "dock.height_px"
-            | "dock.icon_px"
-            | "dock.gap_px"
-            | "dock.padding_px"
-            | "dock.bottom_gap_px"
-            | "dock.space"
-            | "dock.reveal_zone_px" => a.layout = true,
+            "top_bar.scale" | "dock.scale" | "top_bar.height_px" | "dock.height_px"
+            | "dock.icon_px" | "dock.gap_px" | "dock.padding_px" | "dock.bottom_gap_px"
+            | "dock.space" => a.layout = true,
             // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
             "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label"
             | "dock.show_running" | "dock.start_button" => a.layout = true,

@@ -5,7 +5,12 @@
 //!
 //! The procedure never touches the app state (see `msgs`): the first `WM_MOUSEMOVE` of an entry arms
 //! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = 1); the `WM_MOUSELEAVE`
-//! posts it again with 0. Two messages per visit of the cursor, none while it is elsewhere.
+//! posts it again with 0. Two messages per visit of the cursor, none while it is elsewhere. A button press or release
+//! on the window posts [`wm::TRIGGER_BUTTON`]: the band is over the dock's lower rows and its margins while the dock
+//! rises or is shown, so the app hands the click to the dock when it landed on it.
+//!
+//! Only the layout and the check of a hidden dock's trigger put the window on top of the topmost windows
+//! ([`Trigger::place`], [`Trigger::raise`]); a change of the dock's phase reshapes it where it stands ([`Trigger::reshape`]).
 //!
 //! A trigger with another monitor below it ([`Trigger::set_dwell`]) is a pass-through edge: the entry also arms
 //! `TME_HOVER` and posts the 1 only at `WM_MOUSEHOVER`, after [`DWELL_MS`](super::autohide::DWELL_MS) at rest.
@@ -28,16 +33,21 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
                 RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
                 ShowWindow, WindowFromPoint, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND,
-                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+                WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
 };
 
 use super::autohide::Zone;
+use super::input::{
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+};
 use super::wm;
+use crate::bar::Rect;
+use crate::glass_window::with_keys;
 
 const CLASS: PCWSTR = w!("DesktopButBetter.DockTrigger");
 /// `WM_MOUSELEAVE` (in `Win32::UI::Controls`, which the crate does not enable).
@@ -90,6 +100,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 )
             };
             post(hwnd, 0);
+            LRESULT(0)
+        }
+        // The band takes the click; the app decides whether it landed on the dock (rising under it) and hands it on.
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
+        | WM_MBUTTONUP => {
+            let window = u64::from(hwnd.0 as usize as u32);
+            crate::msgs::post(
+                wm::TRIGGER_BUTTON,
+                ((window << 32) | u64::from(msg)) as usize,
+                with_keys(lp.0, wp.0),
+            );
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
@@ -152,22 +173,44 @@ impl Trigger {
         self.hwnd.0 as isize
     }
 
-    /// Shows the window as `zone` says (screen pixels), topmost, without activating it. Only a change is applied.
+    /// The window's rectangle (screen pixels), `None` while it is hidden.
+    pub fn bounds(&self) -> Option<Rect> {
+        self.at.map(|z| z.bounds)
+    }
+
+    /// Shows the window as `zone` says (screen pixels), put on top of the topmost windows, without activating it. Only a
+    /// change is applied. The layout calls it; a change of phase calls [`Trigger::reshape`].
     pub fn place(&mut self, zone: Zone) {
+        self.put(zone, true);
+    }
+
+    /// [`Trigger::place`] for a change of shape (the dock's phase): the window keeps its place in the z-order, so the slide
+    /// of every reveal does not lift it over the topmost windows of other apps again (the touch keyboard, which sits on
+    /// the same edge). A window that is not shown yet is put on top.
+    pub fn reshape(&mut self, zone: Zone) {
+        self.put(zone, self.at.is_none());
+    }
+
+    fn put(&mut self, zone: Zone, raise: bool) {
         if self.at == Some(zone) {
             return;
         }
         let rect = zone.bounds;
+        let (after, flags) = if raise {
+            (Some(HWND_TOPMOST), SWP_NOACTIVATE)
+        } else {
+            (None, SWP_NOACTIVATE | SWP_NOZORDER)
+        };
         // SAFETY: plain calls on our own window.
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
-                Some(HWND_TOPMOST),
+                after,
                 rect.left,
                 rect.top,
                 rect.width().max(1),
                 rect.height().max(1),
-                SWP_NOACTIVATE,
+                flags,
             );
             self.shape(&zone);
             if self.at.is_none() {

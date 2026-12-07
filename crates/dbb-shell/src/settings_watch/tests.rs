@@ -30,7 +30,6 @@ fn sizes_relayout_and_glass_keys_restyle() {
         "dock.padding_px",
         "dock.bottom_gap_px",
         "dock.space",
-        "dock.reveal_zone_px",
     ] {
         assert_eq!(
             plan(&keys(&[k])),
@@ -264,6 +263,15 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
         hooks(&keys(&["dock.hover_previews"])),
         Hooks {
             hover_previews: true,
+            ..Hooks::default()
+        }
+    );
+    // The reveal zone only changes the height of the trigger's band: no layout, its own hook.
+    assert!(!plan(&keys(&["dock.reveal_zone_px"])).any());
+    assert_eq!(
+        hooks(&keys(&["dock.reveal_zone_px"])),
+        Hooks {
+            reveal_zone: true,
             ..Hooks::default()
         }
     );

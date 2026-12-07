@@ -7,9 +7,10 @@
 //!
 //! The glass of the dock stands `bottom_gap` above the edge, and a taller band reaches into its lower rows. While the dock
 //! is on its way or hidden the band is whole (the cursor stays on the trigger while the glass rises under it). Once the
-//! dock is settled shown, the band gives the glass back: the glass rows of the widest glass are a hole in the shape, so
+//! dock is settled shown, the band gives the glass back: the glass rows of the glass at rest are a hole in the shape, so
 //! the dock takes the cursor, its clicks and its hover there. What stays of the band is the gap under the glass and the
-//! margins: the cursor under the dock still counts as "on the dock".
+//! margins: the cursor under the dock still counts as "on the dock". The margins and the gap rows lie under the icons
+//! while they are magnified, so the trigger passes the clicks that land on the dock on to it (`dock::trigger`).
 
 use crate::bar::{scale, Rect};
 
@@ -30,8 +31,6 @@ pub struct Zone {
 pub struct Place {
     /// The glass of the dock at rest (not slid, not magnified), screen pixels.
     pub glass: Rect,
-    /// The width of the room the glass grows into while magnified (the sprite's bounds), centred on the glass.
-    pub widest: i32,
     /// The monitor the dock is on.
     pub monitor: Rect,
     /// The monitor's DPI (not the dock's own scale): the band and its margin are logical pixels of the screen.
@@ -59,13 +58,12 @@ pub fn zone(p: &Place, settled: bool) -> Zone {
     }
 }
 
-/// The glass rows of the widest glass inside `bounds`; `None` when the band does not reach them.
+/// The glass rows of the glass at rest inside `bounds`; `None` when the band does not reach them.
 fn cutout(p: &Place, bounds: Rect) -> Option<Rect> {
-    let left = (p.glass.left + p.glass.right - p.widest).div_euclid(2);
     let hole = Rect {
-        left: left.max(bounds.left),
+        left: p.glass.left.max(bounds.left),
         top: p.glass.top.max(bounds.top),
-        right: (left + p.widest).min(bounds.right),
+        right: p.glass.right.min(bounds.right),
         bottom: p.glass.bottom.min(bounds.bottom),
     };
     (hole.left < hole.right && hole.top < hole.bottom).then_some(hole)

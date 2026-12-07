@@ -276,14 +276,31 @@ Only one autohide app bar per edge.
   below it, but only where the dock stands once it is up (scrollbars, status bars, resize borders of maximised windows
   elsewhere are as before). The glass stands `bottom_gap` above the edge and the band reaches into its lower rows: the
   band is whole while the dock is hidden or on its way (the cursor stays on it while the glass rises under it), and
-  once the dock is settled shown the window gets a region without the rows of the widest glass (`zone`'s `cutout`), so
-  the dock takes the cursor and its clicks there; the gap under the glass and the margins stay the trigger, so the
-  cursor just under the dock still holds it up. The band follows the dock's width, monitor and DPI with the layout
-  (`View::sync_trigger`) and changes shape with the phase (`reshape_trigger`); nothing polls. `REVEAL_MS` is not a
+  once the dock is settled shown the window gets a region without the rows of the glass at rest (`zone`'s `cutout`,
+  the glass's own width, not the room the magnified glass grows into), so the dock takes the cursor and its clicks
+  there. The gap rows under the glass and the 16 px margins stay the trigger's **while the dock is shown too**, so the
+  cursor just under the dock still holds it up; they also lie under the grown icons of a magnified dock, so the trigger
+  posts its button presses and releases (`wm::TRIGGER_BUTTON`) and the dock takes the ones that land on what takes its
+  input (`View::route_click`, via `input_holds`): a click on a magnified icon works during the 200 ms reveal and after.
+  A click that lands elsewhere in the band is eaten, as the band always did. The trigger never activates. The band
+  follows the dock's width, monitor and DPI with the layout (`View::sync_trigger`, which raises it over the topmost
+  windows) and changes shape with the phase (`reshape_trigger`, `SWP_NOZORDER`: no raise per slide); `check_trigger`
+  raises it when a hidden dock's trigger is covered. A topmost window that sits on the same edge, the touch keyboard
+  for one, can therefore overlap the band after the layout raised it: it takes the cursor over its own pixels, and the
+  next layout or a covered hidden trigger puts the band on top again. Nothing polls. `dock.reveal_zone_px` alone
+  changes only the band (`DockUi::set_reveal_zone`, a hook), no layout. `REVEAL_MS` is not a
   reveal delay of the cursor: the cursor reveals at once (first move, or the dwell below); `REVEAL_MS` only holds the
   dock down for a cover that ends (150 ms, unchanged). The slide is 200 ms ease-out, and the hover effect of the icons
-  rides the same value (visual-design.md 1, "Auto-hide reveal"); `View::sync_cursor` reads the cursor once per frame of
-  the slide and when the trigger reports, because a cursor at rest under a window that moves gets no message.
+  rides the same value (visual-design.md 1, "Auto-hide reveal"). `View::sync_cursor` reads the cursor once per frame of
+  the slide and when the trigger reports; Windows may post a synthetic move to the window that ends up under a cursor at
+  rest, but not reliably (regions, layered windows), so the dock does not wait for it. The reading says "entered" or
+  "left" by `input_holds`, which is false off the dock's monitor (the sliding window reaches below its bottom edge,
+  over a monitor stacked there; the input region is cut to the monitor like the visible window's clip). **While the dock
+  hides it only hears leaves**: an enter from the glass sliding down over a cursor at rest would turn the hide into a
+  reveal and the glass would rise, pass the cursor, and go down again, for as long as the cursor stays (a lower
+  monitor, or `reveal_zone_px` under the scaled `bottom_gap`). A real move over the glass still brings it back. When the
+  dock settles shown with the hover on, the input window's `TME_LEAVE` is armed (`GlassWindow::arm_leave`), because
+  that window never saw the cursor move.
   When another monitor lies right under the span (`autohide::monitor_below`) the band is an edge the cursor passes
   through on its way there: the reveal then waits for the cursor to rest `DWELL_MS` (150 ms, `TME_HOVER`,
   event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden

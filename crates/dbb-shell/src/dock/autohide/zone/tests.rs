@@ -16,11 +16,10 @@ const MONITOR: Rect = Rect {
     bottom: 1440,
 };
 
-/// A 400 px wide, 80 px tall glass, centred on the monitor and 6 px above its bottom edge, in a 480 px wide room.
+/// A 400 px wide, 80 px tall glass, centred on the monitor and 6 px above its bottom edge.
 fn place(dpi: u32, zone_px: u32) -> Place {
     Place {
         glass: r(-1480, 1354, -1080, 1434),
-        widest: 480,
         monitor: MONITOR,
         dpi,
         zone_px,
@@ -60,7 +59,6 @@ fn the_band_stays_on_the_monitor() {
     // A glass that reaches both sides of the monitor: the band is clamped to it.
     let wide = Place {
         glass: r(-2560, 1354, 0, 1434),
-        widest: 2560,
         ..place(96, 8)
     };
     assert_eq!(zone(&wide, false).bounds, r(-2560, 1432, 0, 1440));
@@ -83,21 +81,12 @@ fn it_follows_the_dock_to_another_monitor_and_another_width() {
 }
 
 #[test]
-fn a_settled_dock_takes_the_rows_of_its_widest_glass_back() {
-    // 8 rows from 1432; the glass ends at 1434: two glass rows are in the band. The widest glass (480) is wider than the
-    // band (432), so the hole is the band's width.
+fn a_settled_dock_takes_the_rows_of_its_glass_at_rest_back() {
+    // 8 rows from 1432; the glass ends at 1434: two glass rows are in the band. The hole is the glass at rest (400 px),
+    // not the room it grows into while magnified: the 16 px margins on both sides stay the trigger's.
     let z = zone(&place(96, 8), true);
     assert_eq!(z.bounds, r(-1496, 1432, -1064, 1440));
-    assert_eq!(z.cutout, Some(r(-1496, 1432, -1064, 1434)));
-    // A widest glass narrower than the band leaves the margins its columns.
-    let narrow = Place {
-        widest: 400,
-        ..place(96, 8)
-    };
-    assert_eq!(
-        zone(&narrow, true).cutout,
-        Some(r(-1480, 1432, -1080, 1434))
-    );
+    assert_eq!(z.cutout, Some(r(-1480, 1432, -1080, 1434)));
 }
 
 #[test]
@@ -107,7 +96,8 @@ fn the_hole_never_reaches_the_gap_under_the_glass_or_the_margins() {
     // Under the glass (rows 1434..1440) the band stays: the cursor there is still "on the dock".
     assert_eq!(hole.bottom, 1434);
     assert!(hole.bottom < z.bounds.bottom);
-    // Beside the widest glass the margin stays only when the band reaches past it; the hole is inside the band.
+    // Beside the glass the margins stay; the hole is inside the band.
+    assert_eq!((hole.left, hole.right), (-1480, -1080));
     assert!(hole.left >= z.bounds.left && hole.right <= z.bounds.right);
     assert!(hole.top >= z.bounds.top);
 }
@@ -126,5 +116,5 @@ fn a_dock_resting_on_the_edge_gives_back_all_its_columns() {
         ..place(96, 8)
     };
     let z = zone(&flush, true);
-    assert_eq!(z.cutout, Some(r(-1496, 1432, -1064, 1440)));
+    assert_eq!(z.cutout, Some(r(-1480, 1432, -1080, 1440)));
 }

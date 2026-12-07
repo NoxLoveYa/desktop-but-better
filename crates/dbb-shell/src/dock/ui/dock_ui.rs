@@ -262,7 +262,7 @@ impl DockUi {
     }
 
     /// Every dock but the one that changed the items takes them (a reorder shows on all docks).
-    fn sync_views(&mut self, bars: &mut [BarWindow]) {
+    pub(super) fn sync_views(&mut self, bars: &mut [BarWindow]) {
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| v.apps_changed(sh, b));
         self.retain_icons();
@@ -373,6 +373,11 @@ impl DockUi {
             }
             wm::TRIGGER => {
                 self.on_trigger(bars, wparam, lparam == 1);
+                Delta::default()
+            }
+            wm::TRIGGER_BUTTON => {
+                let (window, msg) = crate::glass_window::unpack_input(wparam);
+                self.on_trigger_button(bars, window, msg, lparam);
                 Delta::default()
             }
             wm::AUTOHIDE => {
