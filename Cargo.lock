@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "appbar-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
@@ -332,14 +332,14 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cursor-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "dbb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-taskbar",
  "log",
@@ -347,14 +347,14 @@ dependencies = [
 
 [[package]]
 name = "dbb-admin-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "dbb-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "serde_json",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "dbb-glass"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "image",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "dbb-settings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-admin-helper",
  "dbb-config",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "dbb-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-admin-helper",
  "dbb-config",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "dbb-taskbar"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "windows",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "dbb-win"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-glass",
  "image",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "glass-lab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-glass",
  "image",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "glass-preview"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "dbb-glass",
@@ -1038,7 +1038,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "live-backdrop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-glass",
  "dbb-win",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "shell-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-glass",
  "dbb-win",
@@ -1975,7 +1975,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "start-pos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
 ]
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "tab-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -2124,7 +2124,7 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
 name = "tray-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbb-win",
  "image",
