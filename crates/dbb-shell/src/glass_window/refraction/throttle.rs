@@ -86,8 +86,9 @@ impl Throttle {
     }
 }
 
-/// What a dock animation means for the backdrop frames. The animation presents a frame at every compositor frame, so a
-/// backdrop frame that arrives meanwhile is only uploaded and rides on the next of them. That tick may never come (the
+/// What a dock animation means for the backdrop frames. The animation presents a frame at every compositor frame (at
+/// every due one under a frame-rate limit; a tick it skips renews the grace period without presenting), so a backdrop
+/// frame that arrives meanwhile is only uploaded and rides on the next of them. That tick may never come (the
 /// animator was cancelled outside a frame: a slide cut, animations switched off, a drag cancelled), so the draw is also
 /// owed at a deadline: the end of the grace period.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

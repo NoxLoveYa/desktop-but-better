@@ -76,6 +76,7 @@ impl Running {
             }
             Action::Select(page) => self.select(page),
             Action::Change { key, value, urgent } => self.change(key, value, urgent),
+            Action::SetFpsRatio(r) => self.change("motion.fps_ratio", Value::Ratios(r), false),
             Action::SetPins(list) => self.change("dock.pinned", Value::Pins(list), true),
             Action::AddPin => self.pick_program(),
             Action::OpenLogs => {

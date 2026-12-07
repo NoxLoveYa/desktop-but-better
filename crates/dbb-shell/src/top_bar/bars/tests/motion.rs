@@ -206,6 +206,34 @@ fn frames_move_a_run_on_at_the_pace_of_the_clock() {
 }
 
 #[test]
+fn a_run_that_ends_on_a_tick_that_is_not_due_still_presents() {
+    // `on_tray_frame` without the windows: tick the motion, then ask the bar's limit. 180 ms is 11 ticks of 60 Hz; at a
+    // quarter the frames are due at 0, 4, 8, 12: the run ends at tick 11 and still draws (the clock parks with it).
+    let clock = Clock::default();
+    let mut m = bar(&clock, row(2));
+    m.retarget(row(3), true);
+    let mut limit = crate::anim::FrameLimit::default();
+    limit.set(0.25, 60);
+    let (mut now, mut presented) = (0, Vec::new());
+    loop {
+        let tick = m.tick(now);
+        assert_ne!(tick, Tick::Idle, "no run");
+        let draws = limit.should_draw(now, FRAME, tick == Tick::Moving);
+        if draws {
+            presented.push(now / FRAME);
+        }
+        if tick == Tick::Done {
+            assert!(draws, "the ending tick presents");
+            break;
+        }
+        now += FRAME;
+        assert!(now < 100 * FRAME, "the run never ends");
+    }
+    assert_eq!(presented, [0, 4, 8, 11]);
+    assert_eq!(clock.0.holds.get(), 0, "parked");
+}
+
+#[test]
 fn each_bar_runs_on_its_own() {
     let clock = Clock::default();
     let (mut one, mut two) = (bar(&clock, row(2)), bar(&clock, row(2)));

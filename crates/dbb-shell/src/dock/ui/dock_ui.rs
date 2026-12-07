@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use dbb_config::Dock;
+use dbb_config::{Dock, FpsRatio};
 use dbb_win::frame_clock::{Frame as ClockFrame, FrameClock, FrameClockOptions};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -56,6 +56,7 @@ impl DockUi {
             views: Vec::new(),
             animations: true,
             speed: 1.0,
+            fps_ratio: FpsRatio::default(),
             dev_label: None,
             timer_at: None,
             icon_sizes: Vec::new(),
@@ -86,6 +87,11 @@ impl DockUi {
         for v in &mut self.views {
             v.animator.set_speed(k);
         }
+    }
+
+    /// `motion.fps_ratio`: from the next frame each dock draws at most its ratio of its monitor's refresh rate.
+    pub fn set_fps_ratio(&mut self, ratio: &FpsRatio) {
+        self.fps_ratio.clone_from(ratio);
     }
 
     /// `dock.bounce`: whether an app that starts bounces. A bounce that runs is left to end with the app's start.
@@ -426,11 +432,18 @@ impl DockUi {
             // An older frame than the latest posted, arriving late: the newer one draws.
             return;
         }
-        let target = ClockFrame::from_message(WPARAM(wparam), LPARAM(lparam)).target;
-        let sh = &mut self.shared;
+        let frame = ClockFrame::from_message(WPARAM(wparam), LPARAM(lparam));
+        let (sh, ratio) = (&mut self.shared, &self.fps_ratio);
         each(&mut self.views, bars, |v, b| {
             if v.animator.is_animating() {
-                v.on_frame(sh, b, monitors, target);
+                // Each dock's own monitor: its ratio and its refresh rate (both known at the tick, nothing is polled).
+                // A monitor that is gone (0) keeps no limit.
+                let hz = monitors
+                    .iter()
+                    .find(|m| m.device == b.device)
+                    .map_or(0, |m| m.refresh_hz);
+                v.limit.set(ratio.get(&b.device), hz);
+                v.on_frame(sh, b, monitors, frame);
             }
         });
     }

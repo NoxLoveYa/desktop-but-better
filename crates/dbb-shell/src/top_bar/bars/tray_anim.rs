@@ -9,13 +9,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dbb_config::Settings;
+use dbb_config::{FpsRatio, Settings};
 use dbb_win::frame_clock::{Frame, FrameClock, FrameClockOptions};
 use dbb_win::tray::table::IconKey;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use super::present::present;
-use super::{TopBars, WM_APP_TRAY_FRAME};
+use super::{BarState, TopBars, WM_APP_TRAY_FRAME};
 use crate::anim::{Anim, AnimId, Animator, ClockControl, Curve};
 use crate::bar::window::BarWindow;
 use crate::msgs;
@@ -215,6 +215,13 @@ impl<C: ClockControl> BarMotion<C> {
     }
 }
 
+impl BarState {
+    /// `motion.fps_ratio` of `device`, this bar's monitor, on the refresh rate that monitor had at the last layout.
+    pub(super) fn sync_limit(&mut self, device: &str, ratio: &FpsRatio) {
+        self.limit.set(ratio.get(device), self.refresh_hz);
+    }
+}
+
 impl TopBars {
     /// The clock of the rows' runs, made when the first bar is laid out (a parked thread: it posts nothing until a run holds
     /// it); `None` inside while the app window does not exist or the clock could not be made.
@@ -240,6 +247,7 @@ impl TopBars {
         let mut ended = Vec::new();
         for (device, st) in self.states.iter_mut() {
             st.motion.set_speed(settings.motion.speed);
+            st.sync_limit(device, &settings.motion.fps_ratio);
             if st.motion.set_enabled(on && live) {
                 ended.push(device.clone());
             }
@@ -266,17 +274,24 @@ impl TopBars {
             // An older frame than the latest posted, arriving late: the newer one draws.
             return;
         }
-        let now = Frame::from_message(WPARAM(wp), LPARAM(lp)).target;
+        let frame = Frame::from_message(WPARAM(wp), LPARAM(lp));
         let mut ended = false;
         for bar in bars.iter_mut() {
             let Some(st) = self.states.get_mut(&bar.device) else {
                 continue;
             };
-            let tick = st.motion.tick(now);
+            let tick = st.motion.tick(frame.target);
             if tick == Tick::Idle {
                 continue;
             }
             ended |= tick == Tick::Done;
+            // A bar with a frame-rate limit draws on some ticks only; the tick that ends its run always draws.
+            if !st
+                .limit
+                .should_draw(frame.target, frame.period, tick == Tick::Moving)
+            {
+                continue;
+            }
             present(
                 st,
                 bar,

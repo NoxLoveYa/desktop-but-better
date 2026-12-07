@@ -2,14 +2,27 @@
 //! `None` for a key that is not its own, so `get` and `set` try the sections in turn.
 
 use dbb_config::{
-    check_date_format, AccentColor, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, Settings,
+    check_date_format, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
+    IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    Settings,
 };
 
 use super::{choice, name, num_of, Value};
 
 fn num(n: f32) -> Value {
     Value::Num(f64::from(n))
+}
+
+/// `r` with every ratio clamped to its range, and the entries that repeat the default dropped (as the file reads it).
+fn clamped_ratios(r: &FpsRatio) -> FpsRatio {
+    let mut out = FpsRatio {
+        default: dbb_config::clamp_ratio(f64::from(r.default)) as f32,
+        ..FpsRatio::default()
+    };
+    for (device, ratio) in &r.monitors {
+        out.set(device, *ratio);
+    }
+    out
 }
 
 /// The value of a key in `s`; `None` for a key this window does not know.
@@ -123,6 +136,7 @@ fn get_look(s: &Settings, key: &str) -> Option<Value> {
     Some(match key {
         "motion.animations" => Value::Bool(s.motion.animations),
         "motion.speed" => num(s.motion.speed),
+        "motion.fps_ratio" => Value::Ratios(s.motion.fps_ratio.clone()),
         "accent.color" => Value::Name(s.accent.color.to_text()),
         "accent.highlights" => Value::Bool(s.accent.highlights),
         "switcher.enabled" => Value::Bool(s.switcher.enabled),
@@ -283,6 +297,13 @@ fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     match key {
         "motion.animations" => done(flag(v).map(|b| s.motion.animations = b)),
         "motion.speed" => done(num_of(key, v).map(|n| s.motion.speed = n as f32)),
+        "motion.fps_ratio" => done(match v {
+            Value::Ratios(r) => {
+                s.motion.fps_ratio = clamped_ratios(r);
+                Some(())
+            }
+            _ => None,
+        }),
         "accent.color" => done(match v {
             Value::Name(n) => AccentColor::from_text(n.trim()).map(|c| s.accent.color = c),
             _ => None,

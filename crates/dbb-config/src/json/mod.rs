@@ -181,6 +181,7 @@ fn read_motion(root: &Obj, w: &mut Vec<String>) -> Motion {
     Motion {
         animations: r.flag("animations", d.animations),
         speed: r.float("speed", &range::MOTION_SPEED),
+        fps_ratio: r.ratios("fps_ratio"),
     }
 }
 

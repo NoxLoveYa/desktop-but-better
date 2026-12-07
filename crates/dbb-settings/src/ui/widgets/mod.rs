@@ -1,6 +1,9 @@
 //! Cards, rows and the controls of a row: the pieces every page is made of.
 
+mod frame_rate;
 mod slider;
+
+pub use self::frame_rate::fps_card;
 
 use crate::rows::{get, is_enabled, ChoiceOpt, Control, Row, Value};
 use dbb_config::Settings;
