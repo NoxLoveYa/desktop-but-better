@@ -19,7 +19,7 @@
 use std::{
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -32,7 +32,7 @@ use windows::{
             BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
             PAINTSTRUCT,
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::{Com::CoIncrementMTAUsage, LibraryLoader::GetModuleHandleW},
         UI::{
             HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             WindowsAndMessaging::{
@@ -61,6 +61,7 @@ use crate::{
 
 mod drag;
 mod framed;
+mod hidden;
 
 /// The animated windows' colour step, shared by every animated window.
 static TICKS: AtomicU32 = AtomicU32::new(0);
@@ -211,8 +212,21 @@ struct Mirror {
     session: Option<CaptureSession>,
 }
 
+/// Keeps the process's multithreaded apartment alive for the rest of the run. Every test runs on its own thread, and the
+/// `windows` crate caches the activation factory of `GraphicsCaptureSession` in a static: when the thread of the first test
+/// ends, its implicit apartment goes with it and the cached factory is dead (an access violation in the next test's
+/// `GraphicsCaptureSession::IsSupported`, found with a stack of the fault). The product's threads outlive their sessions.
+fn keep_apartment() {
+    static COOKIE: OnceLock<isize> = OnceLock::new();
+    COOKIE.get_or_init(|| {
+        // SAFETY: a plain call; the cookie is never given back, so the apartment stays.
+        unsafe { CoIncrementMTAUsage() }.map_or(0, |c| c.0 as isize)
+    });
+}
+
 impl Mirror {
     fn start(region: Region) -> Self {
+        keep_apartment();
         let dest = create_hidden_window(region).expect("mirror window");
         pump(300);
         let frames = Arc::new(Mutex::new(0u64));
@@ -363,10 +377,15 @@ fn two_windows_side_by_side_hide_the_one_below_them() {
         ("with the union cull", true),
     ] {
         let found = mirror.list(region, cull, &accept);
-        let list: Vec<&str> = found.entries.iter().map(|e| name(e.hwnd)).collect();
+        let list: Vec<&str> = found
+            .entries
+            .iter()
+            .filter(|e| !e.culled)
+            .map(|e| name(e.hwnd))
+            .collect();
         let s = mirror.show(&found.entries, region, 4);
         println!(
-            "[cull] {what:<24}: registered {} {list:?}, {:.1} mirror frames/s while A repaints under B and C",
+            "[cull] {what:<24}: registered {}, shown {list:?}, {:.1} mirror frames/s while A repaints under B and C",
             s.registered, s.frames_per_s
         );
         shown.push(s);

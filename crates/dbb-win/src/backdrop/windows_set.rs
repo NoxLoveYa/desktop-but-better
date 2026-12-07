@@ -3,8 +3,8 @@
 //! It walks `EnumWindows` (the system's z-order, top to bottom) and cuts it to the windows
 //! *below* the mirror that matter: not skipped by the fidelity rule
 //! ([`WindowFacts::skip_reason`](super::fidelity::WindowFacts::skip_reason)), not ours, with a
-//! rectangle whose DWM shadow reaches the region, and not hidden under an opaque window that
-//! covers the whole region. Bottom to top is the order a compositor draws them in. Windows above
+//! rectangle whose DWM shadow reaches the region. A window hidden under opaque windows that cover
+//! its part of the region is in the list, marked culled. Bottom to top is the order a compositor draws them in. Windows above
 //! the mirror (so above the glass) are not behind it and never in the list: that keeps the glass
 //! out of the backdrop, and so does a popup that is above the glass.
 
@@ -49,6 +49,10 @@ pub struct WinEntry {
     pub hwnd: isize,
     /// `GetWindowRect` when the list was made.
     pub rect: Rect,
+    /// The occlusion cull found it hidden by opaque windows above it: its thumbnail stays registered, in its place of
+    /// the z-order, but is not visible (a hidden thumbnail costs DWM no mirror frame, `docs/gpu-pass.md` 7.3), so what
+    /// uncovers it is a property change and not a new registration.
+    pub culled: bool,
 }
 
 impl HasRect for WinEntry {
@@ -165,8 +169,8 @@ pub struct Rules<'a> {
     /// or size loop, one that is changing its zoom state, one whose thumbnail is DWM's placeholder (it shows nothing in
     /// the mirror). What is under them stays in the list until that is over.
     pub animating: &'a dyn Fn(isize) -> bool,
-    /// Drop every window hidden by the opaque windows above it: below one that covers the region alone, and below
-    /// several that cover it together.
+    /// Mark every window hidden by the opaque windows above it ([`WinEntry::culled`]): below one that covers the region
+    /// alone, and below several that cover it together.
     pub occlusion_cull: bool,
     /// Count a window's DWM shadow as part of it ([`window_margin`]).
     pub shadows: bool,
@@ -199,14 +203,15 @@ pub fn is_left_out(
 
 /// The window list of a rebuild.
 pub struct Behind {
-    /// The windows below the mirror that matter for the region, bottom to top.
+    /// The windows below the mirror that matter for the region, bottom to top; the ones the occlusion cull hides have
+    /// [`WinEntry::culled`] set.
     pub entries: Vec<WinEntry>,
     /// Every window below the mirror (ours excluded), bottom to top, the region not looked at: what
     /// is under a window that leaves, whether or not it reaches the region (an exiting window keeps
     /// its place above the first of them that is in the list).
     pub order: Vec<isize>,
-    /// What the occlusion cull left out of `entries` that reaches the region, and the windows that hide it: what is
-    /// hidden depends on where those are, so a change of one of them must make a new list ([`CullTrace::uncovered_by`]).
+    /// The windows that hide a culled entry: what is hidden depends on where those are, so a change of one of them must
+    /// make a new list ([`CullTrace::uncovered_by`]).
     pub cull: CullTrace,
 }
 
@@ -225,7 +230,11 @@ fn entry_if_reaching(
     if skipped() {
         return None;
     }
-    Some(WinEntry { hwnd: h, rect })
+    Some(WinEntry {
+        hwnd: h,
+        rect,
+        culled: false,
+    })
 }
 
 /// Whether window `h` at `rect`, with its shadow when `shadows`, touches `clip`.
@@ -286,10 +295,12 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
     }
 }
 
-/// A list entry with the DPI of its window, read once: the shadow reach and the corner size both use it.
+/// A list entry with the DPI and zoom state of its window, read once: the shadow reach, the corner size and the square
+/// test all use them.
 struct Judged {
     entry: WinEntry,
     dpi: u32,
+    zoomed: bool,
 }
 
 impl Judged {
@@ -311,8 +322,8 @@ impl HasRect for Judged {
 
 /// The occlusion cull of [`behind`] on `entries` (bottom to top), `visible` being the part of the region on a monitor:
 /// first every window below the highest one whose visible frame covers `visible` alone ([`hides_region`]), then every
-/// window whose part of `visible` the opaque windows above it cover together ([`cull_covered`]). `cull` gets what was
-/// left out and who hides it.
+/// window whose part of `visible` the opaque windows above it cover together ([`cull_covered`]). The windows found are
+/// marked [`WinEntry::culled`], and `cull` gets who hides them.
 fn cull_hidden(
     entries: Vec<WinEntry>,
     visible: &Rect,
@@ -325,33 +336,40 @@ fn cull_hidden(
         .into_iter()
         .map(|entry| Judged {
             dpi: window_dpi(entry.hwnd),
+            zoomed: is_zoomed(entry.hwnd),
             entry,
         })
         .collect();
-    let alone = |h: isize| window_is_opaque(h) && !animating(h) && hides_region(h, visible, screen);
-    if let Some(i) = occluder_index(&judged, visible, alone) {
-        let hidden: Vec<Rect> = judged[..i]
+    let alone = |j: &Judged| {
+        window_is_opaque(j.entry.hwnd)
+            && !animating(j.entry.hwnd)
+            && hides_region(j, visible, screen)
+    };
+    let from = occluder_index(&judged, visible, alone).unwrap_or(0);
+    if from > 0 {
+        let hides_something = judged[..from]
             .iter()
-            .filter_map(|j| j.reach(rules.shadows).intersect(visible))
-            .collect();
-        let h = judged[i].entry.hwnd;
-        if let Some(frame) =
-            judged_frame(frame_bounds(h), || window_rect(h), screen.map(|s| &s.rect))
-                .filter(|_| !hidden.is_empty())
-        {
-            cull.hidden.extend(hidden);
+            .any(|j| j.reach(rules.shadows).intersect(visible).is_some());
+        let h = judged[from].entry.hwnd;
+        let frame = judged_frame(frame_bounds(h), || window_rect(h), screen.map(|s| &s.rect));
+        if let Some(frame) = frame.filter(|_| hides_something) {
             cull.covers.push((h, frame));
         }
-        judged.drain(..i);
+        for j in &mut judged[..from] {
+            j.entry.culled = true;
+        }
     }
     let found = cull_covered(
-        judged,
+        &judged[from..],
         visible,
         |j| j.reach(rules.shadows),
-        |j| cover_shape(j.entry.hwnd, j.dpi, screen, animating),
+        |j| cover_shape(j, visible, screen, animating),
     );
     cull.merge(found.trace);
-    found.kept.into_iter().map(|j| j.entry).collect()
+    for (j, culled) in judged[from..].iter_mut().zip(found.culled) {
+        j.entry.culled = culled;
+    }
+    judged.into_iter().map(|j| j.entry).collect()
 }
 
 /// The monitor a rebuild's region is on, read once: its rectangle (a window whose frame covers it is fullscreen) and its
@@ -373,12 +391,16 @@ fn judged_frame(
         .filter(|f| f.width() > 0 && f.height() > 0)
 }
 
-/// True when a window with visible frame `frame` has square corners: it is maximised, or its frame covers the monitor
-/// `screen` (fullscreen).
-fn is_square(h: isize, frame: &Rect, screen: Option<&RegionScreen>) -> bool {
-    // SAFETY: a plain call with a handle by value; a stale handle gives false.
-    let zoomed = unsafe { IsZoomed(hwnd(h)) }.as_bool();
+/// True when a window with visible frame `frame` has square corners: it is maximised (`zoomed`), or its frame covers the
+/// monitor `screen` (fullscreen).
+fn is_square(zoomed: bool, frame: &Rect, screen: Option<&RegionScreen>) -> bool {
     zoomed || screen.is_some_and(|s| frame.covers(&s.rect))
+}
+
+/// `IsZoomed` of window `h` (false when the window is gone).
+pub fn is_zoomed(h: isize) -> bool {
+    // SAFETY: a plain call with a handle by value; a stale handle gives false.
+    unsafe { IsZoomed(hwnd(h)) }.as_bool()
 }
 
 /// The DPI the corners and border of a window of DPI `dpi` are drawn at ([`corner_size`], [`border_size`]): the larger of
@@ -387,13 +409,14 @@ fn drawn_dpi(dpi: u32, screen: Option<&RegionScreen>) -> u32 {
     dpi.max(screen.map_or(0, |s| s.dpi))
 }
 
-/// True when window `h` hides all of `visible` with what it shows: its visible frame (not `GetWindowRect`, which
+/// True when window `j` hides all of `visible` with what it shows: its visible frame (not `GetWindowRect`, which
 /// holds the invisible resize border) covers it outside the rounded corners ([`frame_covers`]) and outside its translucent
 /// border ring ([`inside_border`], not for a square window). A window whose frame DWM
 /// cannot say, or whose frame does not cover `visible`, covers nothing (decided before any other OS call). Maximised and
 /// fullscreen (frame covers `screen`, the monitor `visible` is on) windows have square corners; the corner size
 /// follows the larger of the window's DPI and that monitor's.
-fn hides_region(h: isize, visible: &Rect, screen: Option<&RegionScreen>) -> bool {
+fn hides_region(j: &Judged, visible: &Rect, screen: Option<&RegionScreen>) -> bool {
+    let h = j.entry.hwnd;
     let Some(frame) = judged_frame(frame_bounds(h), || window_rect(h), screen.map(|s| &s.rect))
     else {
         return false;
@@ -401,8 +424,8 @@ fn hides_region(h: isize, visible: &Rect, screen: Option<&RegionScreen>) -> bool
     if !frame.covers(visible) {
         return false;
     }
-    let square = is_square(h, &frame, screen);
-    let drawn = drawn_dpi(window_dpi(h), screen);
+    let square = is_square(j.zoomed, &frame, screen);
+    let drawn = drawn_dpi(j.dpi, screen);
     // The border on the edge of a rounded window's frame is translucent: a region on it shows what is below.
     (square || inside_border(&frame, border_size(drawn), visible))
         && frame_covers(frame, square, corner_size(drawn), visible)

@@ -6,11 +6,12 @@
 //! gaps remain, both one frame at most and both only a missed hole in the glass for that frame: a cover that is moved
 //! by a program (`SetWindowPos`, no move or size loop) is seen by its location event, after DWM drew the window there;
 //! and a cover that turns translucent without moving (a style change makes no event) is seen at its next location
-//! event or at the next structural event.
+//! event or at the next structural event. A program that moves a cover in steps (a tiling window manager) makes a new
+//! list at every step; each is a set of property updates, not new registrations.
 
 use super::super::{
     geometry::Rect,
-    windows_set::{self, behind, frame_bounds, Behind, Rules},
+    windows_set::{self, behind, Behind, Rules},
 };
 use super::{is_zoomed, ThumbTracker};
 
@@ -46,13 +47,13 @@ impl ThumbTracker {
         }
     }
 
-    /// True when window `h`, which is now at `rect`, may show what the last list left out: it hid a culled window and
-    /// its visible frame is not the one it hid it with, or it is not opaque any more. A window that hid nothing, or
-    /// one whose frame is unchanged, never does.
-    pub(super) fn may_uncover(&self, h: isize, rect: Rect) -> bool {
-        self.cull.is_cover(h)
-            && (self.cull.uncovered_by(h, frame_bounds(h).unwrap_or(rect))
-                || !windows_set::window_is_opaque(h))
+    /// True when window `h`, whose visible frame is now `frame`, may show what the last list culled: it hid a culled
+    /// window and its frame is not the one it hid it with, or it is not opaque any more; or it is culled itself and
+    /// has moved from where it was hidden. A window that hid nothing, or one whose frame is unchanged, never does.
+    pub(super) fn may_uncover(&self, h: isize, frame: Rect) -> bool {
+        self.set.is_culled(h)
+            || (self.cull.is_cover(h)
+                && (self.cull.uncovered_by(h, frame) || !windows_set::window_is_opaque(h)))
     }
 
     /// True when a window the last list counted as a cover turned out to have a placeholder thumbnail, which is known
@@ -85,3 +86,6 @@ impl ThumbTracker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

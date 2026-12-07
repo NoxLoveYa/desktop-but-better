@@ -1,4 +1,4 @@
-//! Windows hidden by several opaque windows at once: what [`cull_occluded`](super::cull_occluded) cannot see, because no
+//! Windows hidden by several opaque windows at once: what [`occluder_index`](super::occluder_index) cannot see, because no
 //! single window covers the whole region. Two windows snapped side by side hide everything under them, and a registered
 //! thumbnail of a hidden window keeps DWM rendering it (and its changes wake the mirror) for nothing. Pure geometry.
 
@@ -94,21 +94,14 @@ fn is_covered(need: Rect, covers: &[Rect]) -> bool {
         .all(|p| is_covered(*p, &covers[i + 1..]))
 }
 
-/// What a cull left out, and who hides it: what the tracker needs to know when a window moves.
+/// Who hides the culled windows: what the tracker needs to know when a window moves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CullTrace {
     /// The windows that hide a culled window, with the visible frame each hides it with.
     pub covers: Vec<(isize, Rect)>,
-    /// The part of each culled window's reach that is inside the visible region.
-    pub hidden: Vec<Rect>,
 }
 
 impl CullTrace {
-    /// True when nothing was culled.
-    pub fn is_empty(&self) -> bool {
-        self.hidden.is_empty()
-    }
-
     /// True when window `h` hides a culled window.
     pub fn is_cover(&self, h: isize) -> bool {
         self.covers.iter().any(|&(c, _)| c == h)
@@ -127,43 +120,41 @@ impl CullTrace {
                 self.covers.push((h, frame));
             }
         }
-        self.hidden.extend(other.hidden);
     }
 }
 
 /// The result of [`cull_covered`].
-pub struct Covered<E> {
-    /// The windows that stay, bottom to top.
-    pub kept: Vec<E>,
-    /// What was left out.
+pub struct Covered {
+    /// For each entry, bottom to top: its part of the region is hidden by the opaque windows above it.
+    pub culled: Vec<bool>,
+    /// Who hides what was culled.
     pub trace: CullTrace,
 }
 
-/// Drops every window whose part of `visible` is hidden by the opaque windows above it. `entries` are bottom to top.
+/// Finds every window whose part of `visible` is hidden by the opaque windows above it. `entries` are bottom to top.
 ///
 /// * `reach` is where a window can show, its frame with its shadow; a window whose reach misses `visible` is left alone.
 /// * `shape` is what an opaque window hides ([`Opaque`]), `None` for a window that hides nothing for sure (translucent,
 ///   animating, frame unknown).
 ///
-/// Each window is judged by the windows above it in the list that are kept, so a hidden window never hides another one
-/// by itself (it is covered anyway, and the shape of a window that is not drawn is not trusted). The covers are clipped
-/// to `visible` once; one that misses it hides nothing and is not kept as a cover. The trace names the covers that touch
-/// a culled window's hidden part.
+/// Each window is judged by the windows above it that are not culled, so a hidden window never hides another one by
+/// itself (it is covered anyway, and the shape of a window that is not drawn is not trusted). The covers are clipped to
+/// `visible` once; one that misses it hides nothing and is not kept as a cover. The trace names the covers that touch a
+/// culled window's hidden part.
 pub fn cull_covered<E: HasRect>(
-    entries: Vec<E>,
+    entries: &[E],
     visible: &Rect,
     reach: impl Fn(&E) -> Rect,
     shape: impl Fn(&E) -> Option<Opaque>,
-) -> Covered<E> {
+) -> Covered {
     // The covers' parts inside `visible`, and for each part the index in `covers` of its window.
     let mut parts: Vec<Rect> = Vec::new();
     let mut owner: Vec<usize> = Vec::new();
     // Window, frame, and whether a culled window's hidden part touches one of its parts.
     let mut covers: Vec<(isize, Rect, bool)> = Vec::new();
-    let mut hidden: Vec<Rect> = Vec::new();
-    let mut kept: Vec<E> = Vec::with_capacity(entries.len());
-    for e in entries.into_iter().rev() {
-        let need = reach(&e)
+    let mut culled = vec![false; entries.len()];
+    for (i, e) in entries.iter().enumerate().rev() {
+        let need = reach(e)
             .intersect(visible)
             .filter(|need| is_covered(*need, &parts));
         if let Some(need) = need {
@@ -172,10 +163,14 @@ pub fn cull_covered<E: HasRect>(
                     covers[o].2 = true;
                 }
             }
-            hidden.push(need);
+            culled[i] = true;
             continue;
         }
-        let shaped = shape(&e).and_then(|o| shape_rects(&o).map(|rects| (o.frame, rects)));
+        // The bottom window has nothing under it to hide: its shape is not asked for.
+        let shaped = (i > 0)
+            .then(|| shape(e))
+            .flatten()
+            .and_then(|o| shape_rects(&o).map(|rects| (o.frame, rects)));
         if let Some((frame, rects)) = shaped {
             let before = parts.len();
             parts.extend(rects.iter().filter_map(|r| r.intersect(visible)));
@@ -184,17 +179,15 @@ pub fn cull_covered<E: HasRect>(
                 covers.push((e.hwnd(), frame, false));
             }
         }
-        kept.push(e);
     }
-    kept.reverse();
     let covers = covers
         .into_iter()
         .filter(|c| c.2)
         .map(|(h, frame, _)| (h, frame))
         .collect();
     Covered {
-        kept,
-        trace: CullTrace { covers, hidden },
+        culled,
+        trace: CullTrace { covers },
     }
 }
 

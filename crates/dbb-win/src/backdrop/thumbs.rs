@@ -11,6 +11,11 @@
 //!
 //! DWM is told something only when the layout it results in changed: an unchanged update would
 //! still make DWM produce a mirror frame.
+//!
+//! A window the occlusion cull hides ([`WinEntry::culled`]) stays registered, in its place of the z-order, with its
+//! thumbnail not visible: DWM makes no mirror frame for a hidden thumbnail whose source repaints (measured, 7.3 of
+//! `docs/gpu-pass.md`), and what uncovers the window is a property update, not a new registration that would drop the
+//! thumbnails above it.
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -57,6 +62,8 @@ struct Thumb {
     rect: Rect,
     /// DWM showed its no-preview placeholder for this window: the thumbnail is hidden.
     placeholder: bool,
+    /// The occlusion cull hides this window ([`WinEntry::culled`]): the thumbnail stays registered but is not visible.
+    culled: bool,
     /// The layered opacity the thumbnail was last laid out with.
     opacity: u8,
     /// The shadow margin of the window's DPI, and `dpi / 96`: read while the window is alive, kept
@@ -274,11 +281,16 @@ impl ThumbSet {
         drops_leaving(&current, &wanted, leaving)
     }
 
-    /// What is known of the thumbnail of `src`.
+    /// True when `src` has a thumbnail that is registered but hidden by the occlusion cull.
+    pub fn is_culled(&self, src: isize) -> bool {
+        self.thumbs.iter().any(|t| t.src == src && t.culled)
+    }
+
+    /// What is known of the thumbnail of `src`; none for a culled one: nothing of it shows, so nothing animates it.
     pub fn info(&self, src: isize) -> Option<ThumbInfo> {
         self.thumbs
             .iter()
-            .find(|t| t.src == src)
+            .find(|t| t.src == src && !t.culled)
             .map(|t| ThumbInfo {
                 rect: t.rect,
                 dpi_scale: t.dpi_scale,
@@ -287,13 +299,13 @@ impl ThumbSet {
     }
 
     /// Tells DWM how thumbnail `i` looks now, unless it was told the same already. Hidden when the
-    /// grown, posed window misses the region or the window has no content of its own
-    /// (`placeholder`); the thumbnail's opacity is the window's layered opacity times the pose's.
+    /// grown, posed window misses the region, the window has no content of its own (`placeholder`) or the occlusion cull
+    /// hides it (`culled`); the thumbnail's opacity is the window's layered opacity times the pose's.
     fn lay_out(&mut self, i: usize) {
         let region = self.region;
         let t = &mut self.thumbs[i];
         let want = match layout_posed(t.rect, t.margin, region, t.pose.as_ref()) {
-            Some((source, dest)) if !t.placeholder => {
+            Some((source, dest)) if !t.placeholder && !t.culled => {
                 let fade = t.pose.map_or(1.0, |p| p.opacity.clamp(0.0, 1.0));
                 Applied::Shown {
                     source,
@@ -378,6 +390,7 @@ impl ThumbSet {
                         handle,
                         rect: e.rect,
                         placeholder,
+                        culled: e.culled,
                         opacity: 255,
                         margin: if self.shadows {
                             shadow_margin(96)
@@ -404,7 +417,9 @@ impl ThumbSet {
             let leaving = posing.leaving(src);
             let (shadows, t) = (self.shadows, &mut self.thumbs[i]);
             t.rect = e.rect;
-            if !leaving {
+            t.culled = e.culled;
+            // What a culled thumbnail would be laid out with is read when it stops being culled.
+            if !leaving && !e.culled {
                 t.opacity = layered_opacity(src);
                 t.margin = window_margin(src, shadows);
                 t.dpi_scale = dpi_scale(src);

@@ -500,12 +500,16 @@ fn on_frames(
 }
 impl Drop for CaptureSession {
     fn drop(&mut self) {
+        // First: taking the lock waits for a handler that is running to finish, and the flag keeps one that was about to
+        // start from running (it checks the flag under the same lock before it touches the pool). Only then are the
+        // handler removed and the session and the pool closed: a handler that ran on while they closed used a closing
+        // pool. The ring a later session reuses is written by that session only.
+        {
+            lock(&self._state.0).stopped = true;
+        }
         let _ = self.pool.RemoveFrameArrived(self.token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
-        // A handler that was running waits for no one: taking the lock waits for it to finish, and the flag keeps one
-        // that was about to start from running. The ring a later session reuses is then written by that session only.
-        lock(&self._state.0).stopped = true;
     }
 }
 

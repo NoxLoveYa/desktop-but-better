@@ -389,15 +389,17 @@ impl ThumbTracker {
         let prev = self.rects.get(&h).copied();
         if !self.set.contains(h)
             && self.animator.get(h).is_none()
+            && !self.cull.is_cover(h)
             && far_from(rect, prev, &self.region().rect())
         {
             self.note_far_window(h, rect, prev);
             return;
         }
+        // Read once: the maps below, the morph and the cull all use it.
+        let visible = frame_bounds(h).unwrap_or(rect);
         // A minimised window is parked far off screen: its rectangle is not one to remember.
         if !is_iconic(h) {
             let old = self.rects.insert(h, rect);
-            let visible = frame_bounds(h).unwrap_or(rect);
             let old_visible = self.visibles.insert(h, visible);
             let zoomed = is_zoomed(h);
             if zoomed != self.zoomed.contains(&h) {
@@ -423,15 +425,20 @@ impl ThumbTracker {
                 }
             }
         }
+        // A window that hid what the list culled and may not cover that any more makes a new list wherever it is (also
+        // one that is not registered, or no longer touches the region): `may_uncover` is false for any other window.
+        if self.may_uncover(h, visible) {
+            self.rebuild();
+            return;
+        }
         let clip = self.region().rect();
         // The shadow counts as part of the window.
         let touches = reach(h, rect, self.options.shadows)
             .intersect(&clip)
             .is_some();
         if self.set.contains(h) {
-            // Still touching the region: two rectangles. Otherwise the list changes. So does it when the window hid
-            // what the list left out and may not cover that any more (`may_uncover`: not for any other window).
-            if touches && !self.may_uncover(h, rect) {
+            // Still touching the region: two rectangles. Otherwise the list changes.
+            if touches {
                 self.set.move_window(h, rect);
                 self.shared.stats.moves.fetch_add(1, Ordering::Relaxed);
             } else {

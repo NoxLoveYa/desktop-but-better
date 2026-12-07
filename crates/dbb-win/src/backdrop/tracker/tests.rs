@@ -273,21 +273,21 @@ fn a_window_that_is_gone_never_starts_an_animation() {
 }
 
 /// A window that is never shown, at `x`, `y`: its rectangle is what the tracker reads. The caller destroys it.
-fn parked(x: i32, y: i32) -> isize {
+pub(super) fn parked(x: i32, y: i32) -> isize {
     use super::super::{mirror_window::create_window, source::HideMode};
     create_window(Region { x, y, w: 50, h: 50 }, HideMode::Under)
         .expect("a window")
         .0 as isize
 }
 
-fn destroy(h: isize) {
+pub(super) fn destroy(h: isize) {
     // SAFETY: the window was made by the test, on this thread.
     let _ = unsafe {
         windows::Win32::UI::WindowsAndMessaging::DestroyWindow(super::super::fidelity::hwnd(h))
     };
 }
 
-fn send(tracker: &mut ThumbTracker, kind: Kind, hwnd: isize) {
+pub(super) fn send(tracker: &mut ThumbTracker, kind: Kind, hwnd: isize) {
     tracker.handle(Event::Window {
         kind,
         hwnd,
@@ -405,7 +405,7 @@ fn opaque_popup(x: i32, y: i32) -> isize {
     .0 as isize
 }
 
-fn move_to(h: isize, x: i32, y: i32) {
+pub(super) fn move_to(h: isize, x: i32, y: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
@@ -438,17 +438,16 @@ fn only_a_cover_with_another_frame_or_a_style_that_is_not_opaque_may_uncover() {
     let frame_of = |h| frame_bounds(h).unwrap_or_else(|| rect_of(h));
     tracker.cull = CullTrace {
         covers: vec![(opaque, frame_of(opaque)), (layered, frame_of(layered))],
-        hidden: vec![region.rect()],
     };
     // A window that hid nothing never does.
-    assert!(!tracker.may_uncover(77, rect_of(opaque)));
+    assert!(!tracker.may_uncover(77, frame_of(opaque)));
     // The cover is where it was, and opaque: no.
-    assert!(!tracker.may_uncover(opaque, rect_of(opaque)));
+    assert!(!tracker.may_uncover(opaque, frame_of(opaque)));
     // It moved: yes.
     move_to(opaque, 30, 10);
-    assert!(tracker.may_uncover(opaque, rect_of(opaque)));
+    assert!(tracker.may_uncover(opaque, frame_of(opaque)));
     // A cover that is layered now hides nothing for sure, wherever it is.
-    assert!(tracker.may_uncover(layered, rect_of(layered)));
+    assert!(tracker.may_uncover(layered, frame_of(layered)));
     destroy(opaque);
     destroy(layered);
 }
@@ -490,7 +489,6 @@ fn a_move_size_loop_of_a_cover_makes_a_new_list_at_its_start() {
     // 5 hides a culled window: its loop shows what it hid before the first step.
     tracker.cull = CullTrace {
         covers: vec![(5, region.rect())],
-        hidden: vec![region.rect()],
     };
     send(&mut tracker, Kind::MoveSizeStart, 6);
     assert_eq!(rebuilds(), start, "6 hid nothing");

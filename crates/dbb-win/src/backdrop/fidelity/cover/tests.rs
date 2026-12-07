@@ -20,10 +20,6 @@ impl HasRect for Entry {
     }
 }
 
-fn hwnds(v: Vec<Entry>) -> Vec<isize> {
-    v.into_iter().map(|e| e.0).collect()
-}
-
 /// A window's reach: its rectangle grown by `shadow`.
 fn grown(e: &Entry, shadow: i32) -> Rect {
     r(
@@ -50,12 +46,18 @@ fn cull_border(
     shadow: i32,
 ) -> (Vec<isize>, CullTrace) {
     let found = cull_covered(
-        list,
+        &list,
         &visible,
         |e| grown(e, shadow),
         |e| Some(opaque(e.1, corner, border)),
     );
-    (hwnds(found.kept), found.trace)
+    (kept(&list, &found), found.trace)
+}
+
+/// The windows of `list` that are not culled.
+fn kept(list: &[Entry], found: &Covered) -> Vec<isize> {
+    let shown = list.iter().zip(&found.culled).filter(|(_, &c)| !c);
+    shown.map(|(e, _)| e.0).collect()
 }
 
 fn cull_trace(
@@ -115,14 +117,14 @@ fn a_window_that_does_not_hide_hides_nothing() {
         Entry(3, r(200, 0, 400, 1000)),
     ];
     // 3 is translucent (or animating): 1 shows through it.
-    let kept = cull_covered(
-        list,
+    let found = cull_covered(
+        &list,
         &visible,
         |e| e.1,
         |e| (e.0 != 3).then(|| opaque(e.1, 0, 0)),
     );
-    assert_eq!(hwnds(kept.kept), vec![1, 2, 3]);
-    assert!(kept.trace.is_empty());
+    assert_eq!(kept(&list, &found), vec![1, 2, 3]);
+    assert!(found.trace.covers.is_empty());
 }
 
 #[test]
@@ -260,7 +262,7 @@ fn a_cover_that_misses_the_region_is_not_kept_as_a_cover() {
 }
 
 #[test]
-fn the_trace_names_the_covers_and_the_hidden_parts_clipped_to_the_region() {
+fn the_trace_names_the_covers_of_what_was_culled() {
     let visible = r(100, 100, 300, 160);
     let list = vec![
         Entry(1, r(0, 0, 1000, 1000)),
@@ -269,14 +271,12 @@ fn the_trace_names_the_covers_and_the_hidden_parts_clipped_to_the_region() {
     ];
     let (kept, trace) = cull_trace(list, visible, 0, 0);
     assert_eq!(kept, vec![2, 3]);
-    // Window 1 is hidden: its reach inside the region is the whole region.
-    assert_eq!(trace.hidden, vec![visible]);
     assert!(trace.is_cover(2) && trace.is_cover(3) && !trace.is_cover(1));
-    // Nothing culled: an empty trace, and no window is a cover.
+    // Nothing culled: no window is a cover.
     let list = vec![Entry(1, r(0, 0, 1000, 1000)), Entry(2, r(0, 0, 150, 1000))];
     let (kept, trace) = cull_trace(list, visible, 0, 0);
     assert_eq!(kept, vec![1, 2]);
-    assert!(trace.is_empty() && trace.covers.is_empty());
+    assert!(trace.covers.is_empty());
 }
 
 #[test]
@@ -304,14 +304,11 @@ fn only_a_cover_with_another_frame_uncovers_what_it_hid() {
 fn a_trace_merges_without_listing_a_cover_twice() {
     let mut a = CullTrace {
         covers: vec![(1, r(0, 0, 10, 10))],
-        hidden: vec![r(0, 0, 5, 5)],
     };
     a.merge(CullTrace {
         covers: vec![(1, r(0, 0, 10, 10)), (2, r(5, 5, 20, 20))],
-        hidden: vec![r(1, 1, 2, 2)],
     });
     assert_eq!(a.covers, vec![(1, r(0, 0, 10, 10)), (2, r(5, 5, 20, 20))]);
-    assert_eq!(a.hidden.len(), 2);
 }
 
 #[test]

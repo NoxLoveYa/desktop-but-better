@@ -126,9 +126,10 @@ fn a_drag_of_a_window_that_hides_nothing_makes_no_new_list() {
         options,
         240,
     );
-    let listed = shared.stats.thumbs.load(Ordering::Relaxed);
-    println!("[drag] {listed} thumbnails of A, B, C, D (3: A is culled)");
-    assert_eq!(listed, 3, "A is culled");
+    let shown = shared.last_list.lock().unwrap().len();
+    let registered = shared.stats.thumbs.load(Ordering::Relaxed);
+    println!("[drag] {registered} thumbnails of A, B, C, D, {shown} shown (3: A is culled, registered but hidden)");
+    assert_eq!((registered, shown), (4, 3), "A is culled");
     // D moves down the region's side, one pixel a step.
     let result = counted(&shared, || {
         drag(&mut tracker, d, |i| (mon.x + 250, mon.y + 250 + i + 1))

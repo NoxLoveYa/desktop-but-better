@@ -28,6 +28,7 @@ pub fn merge_exiting<'a>(
             WinEntry {
                 hwnd: a.hwnd,
                 rect: a.rect,
+                culled: false,
             },
         );
     }

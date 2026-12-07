@@ -9,6 +9,10 @@
 
 use windows::Win32::{
     Foundation::HWND,
+    Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+    },
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::DestroyWindow},
 };
 
@@ -36,9 +40,34 @@ fn framed_scene(mon: &MonitorInfo) -> ([HWND; 3], Rect) {
     let a = window(spec(50, 0x30_8040, false));
     let b = window(spec(200, 0x20_20C0, true));
     let c = window(spec(700, 0xC0_4020, true));
+    set_backdrop(b);
     pump(300);
     let fb = frame_bounds(b.0 as isize).expect("frame of B");
     ([a, b, c], fb)
+}
+
+/// Sets the system backdrop type of `B` from `DBB_CULL_BACKDROP` (`main`, `tabbed` or `transient`: Mica, Mica Alt,
+/// acrylic): what the cull must not take for opaque shows in the case "inside its title bar". Unset: none.
+fn set_backdrop(b: HWND) {
+    let Ok(kind) = std::env::var("DBB_CULL_BACKDROP") else {
+        return;
+    };
+    let value = match kind.as_str() {
+        "main" => DWMSBT_MAINWINDOW,
+        "tabbed" => DWMSBT_TABBEDWINDOW,
+        _ => DWMSBT_TRANSIENTWINDOW,
+    };
+    // SAFETY: our own window and a live local of the size the attribute takes.
+    unsafe {
+        DwmSetWindowAttribute(
+            b,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &value.0 as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+    }
+    .expect("backdrop type");
+    println!("[cull] B has the system backdrop type {kind}");
 }
 
 /// Moves `C` so that its visible frame overlaps the visible frame `fb` of `B` by `overlap` pixels (0: they touch).
@@ -89,7 +118,7 @@ fn framed_case(mirror: &Mirror, whole: Region, scene: &[HWND; 3], case: &Case) {
         mirror.list(region, true, &accept),
         mirror.list(region, false, &accept),
     );
-    let has_a = |b: &Behind| b.entries.iter().any(|e| e.hwnd == ours[0]);
+    let has_a = |b: &Behind| b.entries.iter().any(|e| e.hwnd == ours[0] && !e.culled);
     assert!(has_a(&without), "{name}: A is behind the region");
     assert_eq!(has_a(&with), !case.a_is_culled, "{name}: A culled or kept");
     let seen = |entries: &[WinEntry]| crop(&mirror.show(entries, whole, 1).pixels, whole, region);
@@ -103,10 +132,11 @@ fn framed_case(mirror: &Mirror, whole: Region, scene: &[HWND; 3], case: &Case) {
         .cloned()
         .collect();
     let control = differing(&all, &seen(&forced));
+    let shown = |b: &Behind| b.entries.iter().filter(|e| !e.culled).count();
     println!(
-        "[cull] {name:<36}: thumbnails {} -> {}, {bytes} of {} region bytes differ; dropping A by hand would change {control}",
-        without.entries.len(),
-        with.entries.len(),
+        "[cull] {name:<36}: thumbnails shown {} -> {}, {bytes} of {} region bytes differ; dropping A by hand would change {control}",
+        shown(&without),
+        shown(&with),
         all.len()
     );
     if bytes != 0 {
@@ -170,6 +200,12 @@ fn framed_cases(f: Rect, dpi: i32) -> Vec<Case> {
             24,
             "one window, a pixel inside its edge",
             at(f.left + 1, f.top + 100, 20, 60),
+            true,
+        ),
+        case(
+            24,
+            "one window, inside its title bar",
+            at(f.left + 60, f.top + 8, 100, 16),
             true,
         ),
     ]

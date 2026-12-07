@@ -238,30 +238,17 @@ pub fn frame_covers(frame: Rect, square: bool, corner: i32, visible: &Rect) -> b
 }
 
 /// The place in `entries` (bottom to top) of the highest window that covers `visible` and is opaque: everything below it
-/// is hidden. A window is a candidate only when its `rect()` covers `visible`; `opaque` then decides (the real test: the
-/// visible frame, [`frame_covers`]).
+/// is hidden (what is under an opaque window cannot show in the region, and its updates, a live wallpaper or a game,
+/// would keep the mirror busy for nothing). A window is a candidate only when its `rect()` covers `visible`; `opaque`
+/// then decides (the real test: the visible frame, [`frame_covers`]).
 pub fn occluder_index<E: HasRect>(
     entries: &[E],
     visible: &Rect,
-    opaque: impl Fn(isize) -> bool,
+    opaque: impl Fn(&E) -> bool,
 ) -> Option<usize> {
     entries
         .iter()
-        .rposition(|e| e.rect().covers(visible) && opaque(e.hwnd()))
-}
-
-/// Drops every window below the highest one that covers `visible` and is opaque ([`occluder_index`]): what is under an
-/// opaque window cannot show in the region, and its updates (a live wallpaper, a game) would keep the mirror busy for
-/// nothing. `entries` are bottom to top.
-pub fn cull_occluded<E: HasRect>(
-    entries: Vec<E>,
-    visible: &Rect,
-    opaque: impl Fn(isize) -> bool,
-) -> Vec<E> {
-    match occluder_index(&entries, visible, opaque) {
-        Some(i) => entries.into_iter().skip(i).collect(),
-        None => entries,
-    }
+        .rposition(|e| e.rect().covers(visible) && opaque(e))
 }
 
 #[cfg(test)]

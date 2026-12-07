@@ -10,6 +10,19 @@ fn rules<'a>(animating: &'a dyn Fn(isize) -> bool) -> Rules<'a> {
     }
 }
 
+/// A list entry at `rect` with the DPI of a 100 % monitor, not maximised.
+fn judged(hwnd: isize, rect: Rect) -> Judged {
+    Judged {
+        entry: WinEntry {
+            hwnd,
+            rect,
+            culled: false,
+        },
+        dpi: 96,
+        zoomed: false,
+    }
+}
+
 #[test]
 fn a_window_is_left_out_when_listed_or_when_its_process_is_skipped() {
     let process_of = |h: isize| if h < 100 { 7 } else { 8 };
@@ -68,12 +81,12 @@ fn a_window_that_is_gone_has_no_rect_and_the_default_margin() {
         right: 100,
         bottom: 40,
     };
-    assert!(!hides_region(1, &visible, None));
+    assert!(!hides_region(&judged(1, visible), &visible, None));
     let screen = RegionScreen {
         rect: visible,
         dpi: 96,
     };
-    assert!(!hides_region(1, &visible, Some(&screen)));
+    assert!(!hides_region(&judged(1, visible), &visible, Some(&screen)));
     assert_eq!(window_margin(1, true), shadow_margin(96));
     assert_eq!(window_margin(1, false), Margin::ZERO);
     assert_eq!(window_dpi(1), 0);
@@ -149,7 +162,8 @@ fn a_window_that_misses_the_region_costs_no_fidelity_query() {
         listed,
         Some(WinEntry {
             hwnd: 5,
-            rect: shadow_only
+            rect: shadow_only,
+            culled: false
         })
     );
     assert_eq!(
@@ -198,19 +212,21 @@ fn the_visible_region_is_the_part_on_a_monitor() {
 #[test]
 fn a_window_that_is_gone_is_no_cover_and_a_cover_that_is_not_asked_costs_no_query() {
     let never = |_: isize| false;
-    assert_eq!(cover_shape(1, 96, None, &never), None, "no frame");
+    let visible = Rect {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 40,
+    };
+    let gone = judged(1, visible);
+    assert_eq!(cover_shape(&gone, &visible, None, &never), None, "no frame");
     let screen = RegionScreen {
-        rect: Rect {
-            left: 0,
-            top: 0,
-            right: 100,
-            bottom: 40,
-        },
+        rect: visible,
         dpi: 96,
     };
-    assert_eq!(cover_shape(1, 96, Some(&screen), &never), None);
+    assert_eq!(cover_shape(&gone, &visible, Some(&screen), &never), None);
     // A window that fades, moves or has no content is no cover before any OS call.
-    assert_eq!(cover_shape(1, 96, Some(&screen), &|_| true), None);
+    assert_eq!(cover_shape(&gone, &visible, Some(&screen), &|_| true), None);
 }
 
 #[test]
@@ -238,6 +254,7 @@ fn the_corner_of_a_cover_follows_the_larger_dpi_and_square_windows_have_none() {
         right: 100,
         bottom: 40,
     };
-    assert!(is_square(1, &frame, Some(&screen(96))));
-    assert!(!is_square(1, &frame, None));
+    assert!(is_square(false, &frame, Some(&screen(96))));
+    assert!(!is_square(false, &frame, None));
+    assert!(is_square(true, &frame, None), "maximised");
 }
