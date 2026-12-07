@@ -981,6 +981,222 @@ shell32: while we host, the app bar calls of every program (ours, the guard's `A
 (owner decision 2026-12-06: our speaker is the volume control; rule in "Tray row" above). **(8)** An app whose window sends `NIM_*` for another process's window can make
 the host post its callback messages to that window; a same-user process can post to it anyway, and the message set is small (the event ids, the id the app chose).
 
+#### 6.5 Icons added to explorer before or around the host: the explorer observer (spec, 2026-12-07)
+
+**Problem.** The NVIDIA icon and Riot Vanguard's icon never show in our tray. Seelen UI shows them.
+
+**Evidence (owner's PC, 2026-12-07, read-only probes; nothing was sent to other programs).**
+
+| What | Found |
+|---|---|
+| Integrity levels (`OpenProcessToken`, `TokenIntegrityLevel`, `TokenElevation`, `TokenElevationType`) | `vgtray.exe` (pid 14628), the five `NVIDIA Overlay.exe` (15596 …), explorer and dbb: **medium (0x2000), not elevated** (elevation type 3, limited). So UIPI does not explain Vanguard or the Overlay. `NVDisplay.Container.exe` pid 5384 runs **in session 1 but its token cannot be opened from medium** (`tasklist /v`: user N/A, a SYSTEM process started by the service pid 3464); same for `nvcontainer.exe` pid 13756. |
+| Which NVIDIA program owns the icon | `HKCU\Control Panel\NotifyIconSettings` (explorer's per-icon settings) has **"NVIDIA Settings", uid 1051, `NVDisplay.Container.exe`** (and an older `nvcontainer.exe` entry), **no entry for `NVIDIA Overlay.exe`**. The live owner window is a **message-only** window of pid 5384, class `NotificationIconWindowClass` (`FindWindowEx(HWND_MESSAGE, …)`). An earlier host run logged the same icon reaching us when the container started **after** the host: `tray call from pid 49384: NIM_SETVERSION … hwnd 0x201be uid 1051 callback 0xb00` (no exe name: its process cannot be opened). So the icon works with us when its add comes after the host. |
+| Vanguard's windows | `VanguardTrayWindowClass` (top-level, hidden, 0x80450), `VanguardPanelClass`, `VanguardTrayContextMenuHostClass`. Its exe is obfuscated: a string scan finds `Shell_NotifyIcon` but neither `TaskbarCreated` nor `ChangeWindowMessageFilter` (not conclusive). |
+| Order | explorer 20:23:27, NVIDIA containers 20:23:29, Overlay 20:23:33, vgtray 20:23:36, **dbb-shell 20:23:59**. Both icons were added to explorer 23 to 30 s before our window existed. |
+| What our host saw (`dbb-shell.log`, start at 20:23:59) | Broadcast `posted to 191 windows`; 9 icons held after 2 s (explorer's, better-mic, Discord ×2, memreduct, G HUB, Wallpaper Engine); **no call from vgtray or from pid 5384** in the 11 minutes logged. In the first 0.76 s the host logged **explorer's `Shell_TrayWnd` found before ours 9 times** (`was found before our window … raising it`) and spent its 3 rebroadcasts by 0.35 s. Any `Shell_NotifyIcon` made in one of those gaps went to explorer only, and our adoption path needs a later `NIM_MODIFY`, which static icons (Vanguard, NVIDIA Settings) never send. The run before showed the same for vgtray (only the saved-list restore put it back, never a call). |
+| Our broadcast | `EnumWindows` + `PostMessageW`: a failed post is silently not counted, so a UIPI refusal (higher-integrity receiver that did not allow `TaskbarCreated` with `ChangeWindowMessageFilterEx`) is invisible in the log. Message-only windows are never enumerated (nor reached by `HWND_BROADCAST`). |
+
+**Cause.** Not version or `NIF_GUID` handling: no call from either app reached our window at all, and nothing failed to parse. Not a
+different channel: both use `Shell_NotifyIcon`, which goes to the first `Shell_TrayWnd` (spike S3). The cause is that **we only see
+calls that reach our window**:
+
+1. Both apps added their icon to explorer before our window existed (sign-in order).
+2. After our `TaskbarCreated`, either they did not add again, or their add landed on explorer during one of the z-order gaps
+   (explorer's taskbar puts itself above ours again and again right after a broadcast; 9 times in 0.76 s here). The log cannot tell
+   the two apart; both end with the icon held by explorer only.
+3. For the NVIDIA container (a SYSTEM-integrity process), our post is also subject to UIPI; whether NVIDIA lets `TaskbarCreated`
+   through is unknown, and we do not log refusals.
+
+**How Seelen UI gets them (its technique, in our words).** Seelen UI does not compete with explorer for `FindWindow`. It keeps
+explorer as the only tray and **watches explorer's tray from inside**: it loads a small DLL of its own and installs a
+`WH_CALLWNDPROC` hook limited to **the thread that owns explorer's `Shell_TrayWnd`** (`SetWindowsHookEx` with that thread id), so
+the system maps the DLL into explorer and calls the hook before explorer's window procedure handles each sent message. The hook
+ignores everything except `WM_COPYDATA` with `dwData` 1 sent to a window of class `Shell_TrayWnd`, checks the size, reads the
+notify-icon data and passes add, modify, set-version and delete to the main process over IPC. When the hook is in place it
+broadcasts `TaskbarCreated` (`SendNotifyMessage` to `HWND_BROADCAST`) so apps add their icons again, now in its view. A modify or
+set-version for an icon it does not know is taken as an add (an icon added before the hook). Icons whose owner window is
+destroyed are dropped (a window-destroyed event, then `IsWindow` and a pid check). Clicks go straight to the app's window with
+`SendNotifyMessage` after `AllowSetForegroundWindow`. Seelen also copies the DLL to a file named by its content hash before
+loading it, because explorer can keep a hook DLL mapped after the hook is removed. It does **not** read explorer's existing
+icons: it reads only explorer's per-icon settings in the registry (order, pinned), never the live list. So Seelen also sees an
+icon only if its add or a later call happens while the hook is in. Because every call goes to explorer, no call is lost to a
+z-order race, and calls from elevated and SYSTEM processes reach explorer like any other (higher to lower integrity is allowed).
+
+**Options.**
+
+| Option | What | Cost / risk | Verdict |
+|---|---|---|---|
+| O1. Tune the host only | Deliver `TaskbarCreated` with `SendNotifyMessageW`, log UIPI refusals, start dbb earlier at sign-in | Small. Does not fix the race: an add made while explorer's window is first is still lost | Part of O3 (first two items) |
+| O2. Observer only (Seelen's model) | Remove our `Shell_TrayWnd`; mirror explorer through the hook | Loses what only a host can answer: `ABM_GETTASKBARPOS` and `Shell_NotifyIconGetRect` (menus would open at explorer's hidden bottom taskbar again: G HUB, Epic, 6.5 "Where an app's menu opens"). Code inside explorer | Rejected |
+| **O3. Host + explorer observer** | Keep the host as built. Add the hook on explorer's tray thread as a **second input**: every tray call that explorer receives **directly from an app** is applied to our model as if it had reached us | One small DLL in explorer (crash risk, below); ordering of two inputs | **Recommended** |
+
+**O3 design.**
+
+*Parts.*
+
+- **`dbb-trayhook`** (new cdylib crate, x64): one exported hook procedure. For each call: if `code < 0` or the message is not
+  `WM_COPYDATA`, call `CallNextHookEx` at once (one compare on the hot path). Else, if the target window's class is
+  `Shell_TrayWnd`, `dwData` is 1 and `1 <= cbData <= dbb_win::tray::payload::MAX_PAYLOAD` with a non-null `lpData`, find the
+  observer window (`FindWindowExW(HWND_MESSAGE, None, "DesktopButBetter.TrayObserver", None)`; cache the handle, re-check it with
+  `IsWindow`) and send it a `WM_COPYDATA` whose `dwData` is a private 64-bit magic (`OBSERVED_TRAY_CALL`) and whose bytes are
+  explorer's received bytes unchanged, with `SendMessageTimeoutW(SMTO_ABORTIFHUNG | SMTO_BLOCK, 100 ms)`. Then call
+  `CallNextHookEx`. Nothing else: no allocation, no logging, no file or registry access, no parsing (parsing stays in dbb with the
+  tested `payload::parse`). **It must not panic**: the release profile aborts on panic, which would end explorer. Lints
+  `deny(clippy::unwrap_used, expect_used, indexing_slicing, arithmetic_side_effects, panic)` on the crate; raw pointers only after
+  null and size checks; no `DllMain` work.
+- **Observer** (`dbb-shell/src/tray/host/observe.rs`, new thread `tray-observe`, owned by the host): a message-only window of class
+  `DesktopButBetter.TrayObserver`. On `WM_COPYDATA` with the magic: copy the bytes (size capped first), stamp them with the next
+  value of a process-wide call counter, drop them if they are **one of our own forwards** (below), parse them, and if the call
+  carries `NIF_ICON`, read the picture now with `icons::extract` (the app is still blocked in its call, so its `HICON` is valid).
+  Push `(stamp, packet, image)` into an `mpsc` channel and post `WM_APP_OBSERVED` (no payload) to the host window. Reply 1.
+  Nothing it does sends a message to explorer, so the hook's wait cannot deadlock.
+- **Host side**: on `WM_APP_OBSERVED` drain the channel and apply each observed call through the same path as a direct call
+  (`handle_packet`, watch the process, arm the order and snapshot saves, wake the UI), but **without a forward and without a reply**.
+  A `NIM_MODIFY` or `NIM_SETVERSION` for an unknown icon is taken as an add (explorer is handling that very call, so it holds the
+  icon); the deleted-keys block (32) still prevents ghosts; the adopted icon gets the same one `TaskbarCreated` per process
+  (`tell_once`). Log line: `tray observed from pid N (exe): NIM_* … -> outcome` (same rate limits as `tray call`).
+
+*Own forwards.* Explorer's hook also sees every call our host forwards. Before `forward()` sends a tray payload it pushes the
+bytes on a small shared stack (`Mutex<Vec<Vec<u8>>>`, depth at most `MAX_FORWARD_DEPTH`) and pops them after
+`SendMessageTimeoutW` returns. The observer runs while that send is in progress, so a report equal to a stacked payload is ours and
+is dropped (counted). Pure function `is_own_forward(stack, bytes)`.
+
+*Order of the two inputs.* A direct call is a sent message (handled at once on the host thread); an observed call reaches the host
+as a posted wake, so it can be handled after a newer direct call of the same app. Example: an app answers `TaskbarCreated` with
+`NIM_DELETE` (lands on explorer) then `NIM_ADD` (lands on us); applying the delete late would remove the fresh icon. So the host
+stamps each direct tray call on entry with the same counter and keeps, per icon key (GUID, else window and id), the stamp of the
+last direct call (bounded: 256 keys, oldest out). An observed call whose stamp is older than the last direct call of its key is
+dropped (counted, logged at debug). Pure: `Stamps::note_direct(key, stamp)`, `Stamps::is_stale(key, stamp)`.
+
+*Delivery of `TaskbarCreated`.* In `explorer::post_to` and `forward::tell_once`, use `SendNotifyMessageW` instead of
+`PostMessageW` (same skip rules, still per window, never `HWND_BROADCAST`). To a window of another thread it returns at once like
+a post, but the message is a sent one: `GetMessage` and `PeekMessage` dispatch it whatever filter the app's loop uses, before its
+posted messages. When it fails with `ERROR_ACCESS_DENIED` (UIPI), count the window and remember its process; the broadcast line
+adds `k refused by UIPI (pid exe, … at most 8)`. Pure: a `Refusals` collector and its formatter.
+
+*Hook life.*
+
+- Install when the host's window exists and **before the first broadcast** (so re-adds that land on explorer are seen), on the
+  observer thread: `LoadLibraryExW` of the cached copy, `GetProcAddress`, `GetWindowThreadProcessId(explorer's Shell_TrayWnd)` from
+  `find_explorer_tray`, `SetWindowsHookExW(WH_CALLWNDPROC, proc, module, that thread)`. One info line with explorer's pid and
+  thread. A failure is one warning; the host runs as today.
+- **DLL file**: never loaded from `target/` or the install folder directly. Copy `dbb_trayhook.dll` (next to `dbb-shell.exe`) to
+  `%LOCALAPPDATA%\desktop-but-better\hook\dbb_trayhook-<sha256 first 16 hex>.dll` when no identical copy exists (atomic write),
+  and delete other copies best effort (one still mapped by explorer fails and is retried at the next start). Reason: explorer may
+  keep a hook DLL mapped after `UnhookWindowsHookEx` **[U: when user32 unloads it is not documented]**, which would lock the build
+  output and the installed file.
+- **Explorer restart** (`explorer::on_taskbar_created` with `is_restart`): the old hook died with explorer's thread; call
+  `UnhookWindowsHookEx` on the old handle (a failure is fine) and install on the new tray thread before the 400 ms rebroadcast.
+- **Stop** (setting off, quit, end of session): `UnhookWindowsHookEx` before the window is destroyed and before the final
+  `TaskbarCreated`; then end the observer thread. A dbb crash: the system removes a thread's hooks when the thread ends
+  **[U: observed behaviour; check live once]**; a hook left behind finds no observer window and returns at once.
+- **Not installed** when dbb's own token is elevated (`TokenElevation`): explorer (medium) could not send to our window without
+  opening it with `ChangeWindowMessageFilterEx`, which we do not want. One info line. Not installed in an isolated (test) host
+  unless the test names a target thread.
+
+**Edge cases.**
+
+| Case | Behaviour |
+|---|---|
+| dbb starts after the apps (this report) | Broadcast after the hook: a re-add lands on us (direct) or on explorer (observed); both are held. An app that never re-adds is still missing: only the saved-list restore (same app instance) or an earlier start helps (open question 1). |
+| Explorer restarts | Hook re-installed on the new thread; apps re-add to the new explorer (observed) or to us. |
+| dbb restarts | New observer, new hook, same cached DLL; restore pass unchanged. |
+| An app restarts | Its new add reaches us or explorer; either is held. |
+| Elevated or SYSTEM app | Its calls to explorer are observed (higher to lower integrity is allowed). `TaskbarCreated` and click callbacks to it still need its own `ChangeWindowMessageFilterEx`; refusals are now logged. |
+| Message-only icon window (NVIDIA) | No broadcast reaches it (by design of Windows); the app decides from its other windows. Observation does not depend on it. |
+| Explorer hung | The hook is not called; nothing waits on our side. |
+| dbb hung | The hook's send ends after 100 ms or at once (`SMTO_ABORTIFHUNG`); explorer's tray thread waits at most that per call. |
+| A report spoofed by another program | Same trust as the host window: any same-user program can call `Shell_NotifyIcon` anyway. The bytes go through `payload::parse`. |
+
+**Safety.** The DLL runs inside explorer: a fault there ends explorer, which AGENTS.md forbids us to cause. Hence the minimal,
+no-panic hook above, reviewed line by line, and the in-process test below before any live run. We never unload anything from
+explorer by force and never start, kill or restart explorer; the live check of an explorer restart uses only the Task Scheduler
+route in AGENTS.md and only with the owner's OK. The taskbar restore paths (guard, `DBB_TRAY_HOSTING`, final `TaskbarCreated`)
+are unchanged; the hook does not touch taskbar visibility. Note for the owner: Vanguard is an anti-cheat; a thread hook in
+explorer is common (Seelen UI does it) but **[U]** whether any anti-cheat flags it.
+
+**Performance.** Event-driven: the hook costs one compare per message on explorer's tray thread and real work only for tray
+`WM_COPYDATA` (a few per second at most); the observer thread blocks in `GetMessage`; no timers, no polling. Counters (logged at
+debug when the host stops): observed calls, own forwards dropped, stale dropped, hook installs, UIPI refusals. One before/after
+idle measurement by the owner (same command as the hook counters run).
+
+**Tests.**
+
+- Pure (`cargo test -p dbb-shell`, `-p dbb-trayhook`): `is_own_forward`; `Stamps` (stale and fresh, bound of 256);
+  `Refusals` formatting; the hook's filter as a pure function (message, class match, `dwData`, size bounds); cached file name from
+  the content hash; the steps order (hook installed after the window and before the first broadcast, removed before the destroy and
+  the final broadcast) in the `steps` fake.
+- In-process, no explorer and no desktop window (`#[ignore]`, run once after `cargo build -p dbb-trayhook`): a test thread owns a
+  message-only window of class `Shell_TrayWnd` (built like the existing `fake_explorer`, which uses a private class; a
+  message-only window is never returned by `FindWindow`, so no app's call can reach it), the observer hooks **that** thread with the built DLL,
+  the test sends a `NIM_ADD` `WM_COPYDATA` to it and checks the host model holds the icon; a second send while the test marks it
+  as an own forward checks it is dropped.
+- Live only (owner, once, at the end): sign out and in with dbb starting after vgtray and the NVIDIA container; the log shows the
+  hook install, then `tray observed …` or `tray call …` lines from `vgtray.exe` and from the unnamed pid with uid 1051, or none
+  (then answer open question 1). An explorer restart check only with the owner's OK, through the Task Scheduler route.
+
+**Files.**
+
+- New `crates/dbb-trayhook/` (`Cargo.toml` with `crate-type = ["cdylib"]`, `src/lib.rs`, `src/filter.rs`, `src/filter/tests.rs`);
+  root `Cargo.toml`: workspace member (any new `windows` feature goes in `[workspace.dependencies]`).
+- `crates/dbb-shell/src/tray/host/observe.rs` (+ `observe/tests.rs`): thread, window, install and removal, DLL cache, stamps,
+  own-forward stack.
+- `host/forward.rs`: stamp direct calls, push and pop the own-forward stack, a shared apply path for observed calls (the file is
+  near the limit: move the observed path into `observe.rs` rather than grow it past 500 lines).
+- `host/explorer.rs`: `SendNotifyMessageW`, UIPI refusals; re-install on restart. `host/steps.rs`, `host/win32.rs`: the two new
+  steps. `host/mod.rs`: `WM_APP_OBSERVED`, the observer handle in `State`, counters.
+- Shipping: `dbb_trayhook.dll` next to `dbb-shell.exe` (same folder as `dbb-admin-helper.exe`).
+- Docs: the dev updates the 6.5 rows "The broadcast" and "Icons that went to explorer" when the code lands.
+
+**Build plan.** Each step is one brief; each ends with `cargo test -p` and `cargo clippy -p` on its crates and
+`tools\style\check.ps1` on the files touched.
+
+1. Broadcast with `SendNotifyMessageW` and the UIPI refusal count and log (`explorer.rs`, `forward.rs::tell_once`). Check: the
+   `Refusals` tests.
+2. `dbb-trayhook` crate with the pure filter and its tests. Check: tests, clippy with the deny list, the DLL exports the hook
+   (`LoadLibraryExW` + `GetProcAddress` in a dbb-shell unit test: loading it into our own process is harmless).
+3. Observer: cache copy, thread, window, own-forward stack, stamps, channel, host apply path. Check: pure tests and the in-process
+   `#[ignore]` test.
+4. Life: install before the first broadcast, re-install on explorer restart, removal on stop, off when elevated; counters. Check:
+   the steps-order test.
+5. Owner's live run (above); then the doc rows.
+
+**Microsoft documentation.**
+[Hooks overview](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-hooks),
+[`SetWindowsHookExW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw),
+[`CallWndProc`](https://learn.microsoft.com/en-us/windows/win32/winmsg/callwndproc),
+[`CWPSTRUCT`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-cwpstruct),
+[`CallNextHookEx`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-callnexthookex),
+[`UnhookWindowsHookEx`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unhookwindowshookex),
+[`LoadLibraryExW`](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw),
+[`GetProcAddress`](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getprocaddress),
+[`GetWindowThreadProcessId`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid),
+[`WM_COPYDATA`](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-copydata),
+[`COPYDATASTRUCT`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-copydatastruct),
+[`SendMessageTimeoutW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw),
+[`SendNotifyMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendnotifymessagew),
+[`PostMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew) (UIPI failure and
+`ERROR_ACCESS_DENIED`), [`GetMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagew)
+(sent messages are delivered during the call),
+[`FindWindowExW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-findwindowexw),
+[message-only windows](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#message-only-windows),
+[`Shell_NotifyIconW`](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw),
+[taskbar creation notification](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification),
+[`ChangeWindowMessageFilterEx`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changewindowmessagefilterex),
+[Mandatory Integrity Control](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control),
+[`GetTokenInformation`](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation)
+(`TokenIntegrityLevel`, `TokenElevation`),
+[`GetIconInfo`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-geticoninfo).
+
+**Open questions.**
+
+1. Does vgtray (and the NVIDIA container) answer `TaskbarCreated` at all? Step 5 tells: if neither sends anything after our
+   broadcast even to explorer, only being there first helps. Then the owner decides whether dbb should start at sign-in
+   from a Task Scheduler logon task instead of the `Run` key (3.5), which Windows delays.
+2. **[U]** Whether Seelen UI starts before these apps at sign-in on the owner's PC (it would explain its icons without any re-add).
+3. Should the observer later replace the rebroadcast and z-order machinery of the start (6.5 "Icons that went to explorer")? It
+   would make it redundant for apps that re-add; keep both until step 5 has data.
+
 ### 6.6 Accessibility basics
 
 - M1: glass menus with full keyboard navigation (arrows, Enter, Esc, access keys; W11); high-contrast mode
