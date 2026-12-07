@@ -5,10 +5,12 @@
 //! window off every monitor shows the thumbnails [`behind`] lists; a capture session on it counts its frames and keeps the
 //! newest one.
 //!
-//! * `two_windows_side_by_side_hide_the_one_below_them`: frameless popups, the lower one repaints every 16 ms.
-//! * `framed_covers_hide_exactly_what_they_hide`: `WS_OVERLAPPEDWINDOW` windows (rounded corners, invisible resize
-//!   border, shadow) touching at a seam, regions over the seam, at its corner and just below the corner squares.
-//! * `drag::*`: what a drag costs the tracker with and without the cull's move rule.
+//! * `two_windows_side_by_side_hide_the_one_below_them`: frameless popups overlapping by 20 px, the lower one repaints
+//!   every 16 ms.
+//! * `framed::framed_covers_hide_exactly_what_they_hide`: `WS_OVERLAPPEDWINDOW` windows (rounded corners, invisible
+//!   resize border, translucent border ring, shadow) touching or overlapping, regions over the seam, at its corner,
+//!   just below the corner squares and on a frame edge; the bytes of each region are compared with and without the cull.
+//! * `drag::*`: what a drag costs the tracker (`stats.rebuilds`, `busy_ns`).
 //!
 //! `cargo test -p dbb-win --lib capture::spike::cull -- --ignored --nocapture --test-threads 1`
 //!
