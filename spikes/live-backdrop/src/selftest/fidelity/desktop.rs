@@ -140,6 +140,7 @@ pub fn run(env: &TestEnv) -> Report {
         &[WinEntry {
             hwnd: progman,
             rect,
+            culled: false,
         }],
         &Posing::none(),
     );
